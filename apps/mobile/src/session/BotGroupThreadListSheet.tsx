@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
+import type { ChatThreadListOptions, ChatThreadListPage } from '@/chat/chatServerClient';
 import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
@@ -142,22 +143,62 @@ function ThreadRow({
 }
 
 /** Quiet in-group 话题 index sheet on mobile (mirrors Desktop's ChatThreadListPanel). */
+const SERVER_THREAD_PAGE_LIMIT = 20;
+const SERVER_SEARCH_DEBOUNCE_MS = 200;
+
+function mergeLiveThreads(
+  serverItems: readonly BotGroupThreadSummary[],
+  liveThreads: readonly BotGroupThreadSummary[],
+  filter: BotGroupThreadFilter,
+  includeLiveOnly: boolean,
+): BotGroupThreadSummary[] {
+  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
+  const seen = new Set<string>();
+  const merged = serverItems.map(item => {
+    seen.add(item.rootId);
+    const live = liveById.get(item.rootId);
+    if (!live) return item;
+    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    return {
+      ...item,
+      unread: live.unread,
+      ...(live.following !== undefined ? { following: live.following } : {}),
+      replyCount: Math.max(item.replyCount, live.replyCount),
+      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
+      ...(live.participated ? { participated: true } : {}),
+      ...(live.mentionedMe ? { mentionedMe: true } : {}),
+    };
+  });
+  if (includeLiveOnly) {
+    for (const live of liveThreads) {
+      if (seen.has(live.rootId)) continue;
+      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
+      merged.unshift(live);
+    }
+  }
+  return merged;
+}
+
 export function BotGroupThreadListSheet({
   visible,
+  groupId,
   threads,
   filter,
   onFilterChange,
   syncing = false,
+  listThreads,
   identityFor,
   onSelect,
   onClose,
   onClosed,
 }: {
   visible: boolean;
+  groupId?: string;
   threads: readonly BotGroupThreadSummary[];
   filter: BotGroupThreadFilter;
   onFilterChange(next: BotGroupThreadFilter): void;
   syncing?: boolean;
+  listThreads?: (options?: Omit<ChatThreadListOptions, 'members'>, signal?: AbortSignal) => Promise<ChatThreadListPage>;
   identityFor: BotGroupIdentityLookup;
   onSelect(rootId: string, focusMessageId?: string): void;
   onClose(): void;
@@ -167,17 +208,143 @@ export function BotGroupThreadListSheet({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const serverIndexEnabled = typeof listThreads === 'function';
+  const pageCacheRef = useRef<Map<string, ChatThreadListPage>>(new Map());
+  const requestSeqRef = useRef(0);
+  const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const [serverState, setServerState] = useState<{
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    items: BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+    loadingMore: boolean;
+    loadMoreError: boolean;
+  }>({ status: 'idle', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+
+  useEffect(() => {
+    setQuery('');
+    setDebouncedQuery('');
+  }, [groupId]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!serverIndexEnabled || !trimmed) {
+      setDebouncedQuery(trimmed);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), SERVER_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query, serverIndexEnabled]);
+
+  useEffect(() => {
+    if (!visible || !serverIndexEnabled || !listThreads) return;
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
+    const seq = ++requestSeqRef.current;
+    const controller = new AbortController();
+    const cacheKey = `${groupId ?? ''}:${filter}`;
+    const cached = !debouncedQuery ? pageCacheRef.current.get(cacheKey) : undefined;
+    setServerState(cached
+      ? { status: 'ready', items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+      : { status: 'loading', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    void listThreads({
+      scope: filter,
+      limit: SERVER_THREAD_PAGE_LIMIT,
+      ...(debouncedQuery ? { query: debouncedQuery } : {}),
+    }, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        if (!debouncedQuery) {
+          pageCacheRef.current.delete(cacheKey);
+          pageCacheRef.current.set(cacheKey, result);
+          while (pageCacheRef.current.size > 24) {
+            const oldestKey = pageCacheRef.current.keys().next().value;
+            if (oldestKey === undefined) break;
+            pageCacheRef.current.delete(oldestKey);
+          }
+        }
+        setServerState({
+          status: 'ready',
+          items: result.threads,
+          hasMore: result.hasMore,
+          nextBefore: result.nextBefore,
+          loadingMore: false,
+          loadMoreError: false,
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        setServerState(previous => ({ ...previous, status: 'error', loadingMore: false }));
+      });
+    return () => { controller.abort(); };
+  }, [debouncedQuery, filter, groupId, listThreads, reloadNonce, serverIndexEnabled, visible]);
+
+  const handleLoadMore = useCallback(() => {
+    if (!serverIndexEnabled || !listThreads || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
+    const seq = requestSeqRef.current;
+    const cursor = serverState.nextBefore;
+    loadMoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+    setServerState(previous => ({ ...previous, loadingMore: true, loadMoreError: false }));
+    void listThreads({
+      scope: filter,
+      before: cursor,
+      limit: SERVER_THREAD_PAGE_LIMIT,
+      ...(debouncedQuery ? { query: debouncedQuery } : {}),
+    }, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        setServerState(previous => {
+          const seen = new Set(previous.items.map(item => item.rootId));
+          const appended = result.threads.filter(item => !seen.has(item.rootId));
+          return {
+            ...previous,
+            status: 'ready',
+            items: [...previous.items, ...appended],
+            hasMore: result.hasMore,
+            nextBefore: result.nextBefore,
+            loadingMore: false,
+            loadMoreError: false,
+          };
+        });
+      })
+      .catch(() => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
+      });
+  }, [debouncedQuery, filter, listThreads, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore]);
+
+  useEffect(() => () => { loadMoreControllerRef.current?.abort(); }, []);
 
   const options = useMemo<readonly FileBrowserSegmentOption<BotGroupThreadFilter>[]>(() => [
     { value: 'mine', label: t(key('filterMine')), testID: 'botGroup.threadIndex.filter.mine' },
     { value: 'all', label: t(key('filterAll')), testID: 'botGroup.threadIndex.filter.all' },
   ], [t]);
 
-  const { unread, recent } = useMemo(
-    () => filterBotGroupThreads(threads, filter, query),
-    [threads, filter, query],
-  );
+  const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
+    if (!serverIndexEnabled) return threads;
+    if (serverState.items.length > 0) {
+      return mergeLiveThreads(serverState.items, threads, filter, !debouncedQuery);
+    }
+    if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
+      return threads;
+    }
+    return [];
+  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threads]);
+
+  const { unread, recent } = useMemo(() => {
+    if (serverIndexEnabled && debouncedQuery) {
+      return filterBotGroupThreads(effectiveThreads, 'all', '');
+    }
+    return filterBotGroupThreads(effectiveThreads, filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
+  const effectiveSyncing = serverIndexEnabled
+    ? serverState.status === 'loading' || query.trim() !== debouncedQuery
+    : syncing;
   const emptyKey = query.trim()
     ? 'indexEmptySearch'
     : filter === 'mine'
@@ -234,16 +401,28 @@ export function BotGroupThreadListSheet({
           ) : null}
         </View>
 
-        {totalShown === 0 && syncing ? (
+        {totalShown === 0 && effectiveSyncing ? (
           <View style={styles.empty} testID="botGroup.threadIndex.syncing">
             <ActivityIndicator size="small" color={colors.textTertiary} />
             <Text style={styles.emptyText}>{t(key('syncingHistory'))}</Text>
+          </View>
+        ) : totalShown === 0 && serverIndexEnabled && serverState.status === 'error' ? (
+          <View style={styles.empty} testID="botGroup.threadIndex.error">
+            <MessagesSquare size={iconSize.xl} color={colors.textTertiary} />
+            <MainWindowActionButton
+              density="compact"
+              action={{
+                label: t(key('loadFailed')),
+                onPress: () => setReloadNonce(n => n + 1),
+                testID: 'botGroup.threadIndex.retry',
+              }}
+            />
           </View>
         ) : totalShown === 0 ? (
           <View style={styles.empty}>
             <MessagesSquare size={iconSize.xl} color={colors.textTertiary} />
             <Text style={styles.emptyText}>{t(key(emptyKey))}</Text>
-            {!query.trim() && filter !== 'all' && threads.length > 0 ? (
+            {!query.trim() && filter !== 'all' && (serverIndexEnabled || threads.length > 0) ? (
               <MainWindowActionButton
                 density="compact"
                 action={{
@@ -282,7 +461,45 @@ export function BotGroupThreadListSheet({
                 ))}
               </>
             ) : null}
-            {syncing ? (
+            {serverIndexEnabled && serverState.loadMoreError ? (
+              <View style={styles.syncingFooter}>
+                <MainWindowActionButton
+                  density="compact"
+                  action={{
+                    label: t(key('loadFailed')),
+                    onPress: handleLoadMore,
+                    testID: 'botGroup.threadIndex.loadMoreRetry',
+                  }}
+                />
+              </View>
+            ) : serverIndexEnabled && serverState.loadingMore ? (
+              <View style={styles.syncingFooter} testID="botGroup.threadIndex.loadingMore">
+                <ActivityIndicator size="small" color={colors.textTertiary} />
+                <Text style={styles.metaText}>{t(key('loadingMore'))}</Text>
+              </View>
+            ) : serverIndexEnabled && serverState.hasMore && serverState.nextBefore ? (
+              <View style={styles.syncingFooter}>
+                <MainWindowActionButton
+                  density="compact"
+                  action={{
+                    label: t(key('loadMore')),
+                    onPress: handleLoadMore,
+                    testID: 'botGroup.threadIndex.loadMore',
+                  }}
+                />
+              </View>
+            ) : serverIndexEnabled && serverState.status === 'error' ? (
+              <View style={styles.syncingFooter}>
+                <MainWindowActionButton
+                  density="compact"
+                  action={{
+                    label: t(key('loadFailed')),
+                    onPress: () => setReloadNonce(n => n + 1),
+                    testID: 'botGroup.threadIndex.retry',
+                  }}
+                />
+              </View>
+            ) : effectiveSyncing ? (
               <View style={styles.syncingFooter} testID="botGroup.threadIndex.syncing">
                 <ActivityIndicator size="small" color={colors.textTertiary} />
                 <Text style={styles.metaText}>{t(key('syncingHistory'))}</Text>

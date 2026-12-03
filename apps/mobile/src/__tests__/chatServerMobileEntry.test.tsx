@@ -296,6 +296,117 @@ describe('opening a group the account already knows', () => {
     expect(peekChatThreadIndex(newest)?.cursor).toBe('109');
     expect((await readChatThreadIndex(oldest))?.cursor).toBe('100');
   });
+  // Regression (0.1.157): mobile backfillThreads must prioritize followed and newest read_seq threads
+  // from snapshot.reads instead of tying all historical reads at seq 0.
+  it('prioritizes followed and newest read_seq threads when snapshot.reads exceeds the mobile hydrate cap', async () => {
+    const socket = sockets();
+    const other = '00000000-0000-4000-8000-000000000002';
+    const filler = Array.from({ length: 100 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-0000007${String(i).padStart(5, '0')}`,
+      seq: String(300 + i), authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+      createdAt: '2026-10-01T00:00:00.000Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text', text: `Main ${i}` }],
+    })).reverse();
+    const staleReads = Array.from({ length: 42 }, (_, i) => ({
+      thread_key: `00000000-0000-4000-8000-0000008${String(i).padStart(5, '0')}`,
+      read_seq: String(10 + i),
+      following: false,
+    }));
+    const newestFollowedId = '00000000-0000-4000-8000-000000899999';
+    const newestReadRoot = {
+      id: newestFollowedId, seq: '250', authorId: self, author: { id: self, kind: 'human', name: 'Me' },
+      createdAt: '2026-10-01T00:00:00.000Z', deleted: false, threadRootId: null, replyCount: 1,
+      content: [{ type: 'text', text: 'Newest followed topic' }],
+    };
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.endsWith('/snapshot')) {
+        const result = await original(path, options);
+        return {
+          ...result, cursor: '400', messages: filler,
+          reads: [{ thread_key: 'main', read_seq: '400' }, ...staleReads, { thread_key: newestFollowedId, read_seq: '251', following: true }],
+        };
+      }
+      if (path.includes(`/messages/${newestFollowedId}`)) return newestReadRoot;
+      if (path.includes(`threadRootId=${newestFollowedId}`)) return [];
+      if (path.includes('/messages/')) return { ...newestReadRoot, id: path.split('/').pop()!, seq: '10', authorId: other, content: [{ type: 'text', text: 'Old topic' }] };
+      if (path.includes('before=')) return [];
+      if (path.includes('/messages?')) return filler;
+      return original(path, options);
+    });
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    await act(async () => { chat.backfillThreads!(); });
+    const ids = chat.state.kind === 'ready' ? chat.state.group.threads?.map(t => t.rootId) : [];
+    expect(ids).toContain(newestFollowedId);
+  });
+
+  // Unit tier: when /me advertises capabilities.groupThreadIndex = 1, Mobile exposes
+  // supportsGroupThreadIndex, skips client backfillThreads, and queries /threads directly.
+  it('uses server /threads pagination and skips client backfill when capabilities.groupThreadIndex is 1', async () => {
+    const socket = sockets();
+    const other = '00000000-0000-4000-8000-000000000002';
+    const rootId = '00000000-0000-4000-8000-000000900001';
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path === '/v1/me') {
+        return { actor: { id: self, kind: 'human', name: 'Me' }, capabilities: { groupThreadIndex: 1 } };
+      }
+      if (path.includes('/threads?')) {
+        return {
+          threads: [{
+            replyCount: 3, lastReplySeq: '90', lastReplyAt: '2026-10-02T00:00:00.000Z',
+            following: true, participated: false, mentionedMe: true,
+            unread: { count: 2, mentioned: true, latestSeq: '90' },
+            root: {
+              id: rootId, seq: '10', authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+              createdAt: '2026-10-01T00:00:00.000Z', deleted: false, threadRootId: null, replyCount: 3,
+              content: [{ type: 'text', text: '服务端分页话题' }],
+            },
+            latestReply: {
+              id: '00000000-0000-4000-8000-000000900002', seq: '90', authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+              createdAt: '2026-10-02T00:00:00.000Z', deleted: false, threadRootId: rootId,
+              content: [{ type: 'text', text: '最新回复' }],
+            },
+            lastMention: {
+              id: '00000000-0000-4000-8000-000000900002', seq: '90', authorId: other, author: { id: other, kind: 'human', name: 'Bob' },
+              createdAt: '2026-10-02T00:00:00.000Z', deleted: false, threadRootId: rootId,
+              content: [{ type: 'text', text: '@Me 看看' }],
+            },
+            recentResponders: [{ id: '00000000-0000-4000-8000-000000900002', authorId: other, authorName: 'Bob' }],
+            codeRefUrls: [],
+          }],
+          hasMore: true,
+          nextBefore: '90',
+        };
+      }
+      return original(path, options);
+    });
+    showChat = true;
+    await render();
+    await socket.frame({ type: 'ready', actorId: self });
+    expect(chat.state).toMatchObject({ kind: 'ready', group: { supportsGroupThreadIndex: true } });
+
+    h.auth.apiFetch.mockClear();
+    await act(async () => { chat.backfillThreads!(); });
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+
+    const page = await chat.listThreads!({ scope: 'mine', limit: 20 });
+    expect(page).toMatchObject({
+      hasMore: true,
+      nextBefore: '90',
+      threads: [expect.objectContaining({
+        rootId,
+        rootText: '服务端分页话题',
+        replyCount: 3,
+        following: true,
+        mentionedMe: true,
+        unread: { count: 2, mentioned: true, latest: 90 },
+      })],
+    });
+    expect(requests().some(path => path.includes('/threads'))).toBe(true);
+  });
   it('reuses the identity and the room the list just verified', async () => {
     await render();
     expect(roster.items).toHaveLength(1);

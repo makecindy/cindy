@@ -9,7 +9,7 @@ import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 // The app's `@/i18n` sets up this default instance; importing it here would pull React bindings into a plain client.
 import i18next from 'i18next';
@@ -735,7 +735,21 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number } };
+
+export interface ChatThreadListOptions {
+  scope?: BotGroupThreadFilter;
+  before?: string;
+  limit?: number;
+  query?: string;
+  members?: readonly ChatMember[];
+}
+
+export interface ChatThreadListPage {
+  threads: BotGroupThreadSummary[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
 /** What every screen of one signed-in account may share: who it is on the Chat Server and the
  * read in flight for it. `request` must be fenced to the account, never to one screen, so a
  * screen that closes cannot fail the read another screen is waiting on. */
@@ -905,6 +919,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
   let supportsGroupAssistant = false;
+  let supportsGroupThreadIndex = false;
   function adopt(capabilities: ChatMe['capabilities']) {
     supportsDissolve = capabilities?.groupLifecycleVersion === 1;
     supportsListRemoval = capabilities?.conversationListStateVersion === 1;
@@ -918,6 +933,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsMemberMentionAll = capabilities?.groupMemberMentionAll === 1;
     supportsMemberInvites = capabilities?.groupMemberInvites === 1;
     supportsGroupAssistant = capabilities?.groupAssistant === 1;
+    supportsGroupThreadIndex = capabilities?.groupThreadIndex === 1;
   }
   // A screen opened after another already knows what the account's server supports.
   if (account.known) adopt(account.known.capabilities);
@@ -1074,7 +1090,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const known = account.known;
       return known?.capabilities?.groupAssistant === 1 ? account.groupAssistant?.get(`${known.id}\n${roomId}`)?.revision : undefined;
     },
-    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsScopedStop: singleSpeaker }),
+    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsGroupThreadIndex, supportsScopedStop: singleSpeaker }),
     async groupSettings(roomId: string) {
       const [snapshot, self] = await Promise.all([
         request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`), identity(),
@@ -1502,6 +1518,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       const rootIds = new Set<string>();
       const mentionRoots = new Set(mentions.flatMap(message => message.threadRootId ?? []));
+      const followedRoots = new Set<string>();
       const priorityRootIds = new Set(mentionRoots);
       const latestSeqByRoot = new Map<string, bigint>();
       const noteSeq = (rootId: string, seqStr: string) => {
@@ -1522,11 +1539,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (read.thread_key !== 'main') {
           rootIds.add(read.thread_key);
           priorityRootIds.add(read.thread_key);
+          if (read.following) followedRoots.add(read.thread_key);
+          if (read.read_seq) noteSeq(read.thread_key, read.read_seq);
         }
       }
       const hydrateRootIds = [...rootIds].sort((a, b) => {
         const mentionDiff = Number(mentionRoots.has(b)) - Number(mentionRoots.has(a));
         if (mentionDiff) return mentionDiff;
+        const followDiff = Number(followedRoots.has(b)) - Number(followedRoots.has(a));
+        if (followDiff) return followDiff;
         const prioDiff = Number(priorityRootIds.has(b)) - Number(priorityRootIds.has(a));
         if (prioDiff !== 0) return prioDiff;
         const diff = (latestSeqByRoot.get(b) ?? 0n) - (latestSeqByRoot.get(a) ?? 0n);
@@ -1837,6 +1858,119 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }
       await drain();
       return { ...page, threadSources, threadRoots, previewMessages, threadRetryAt };
+    },
+    async listThreads(roomId: string, options: ChatThreadListOptions = {}, signal?: AbortSignal): Promise<ChatThreadListPage> {
+      const room = chatId(roomId);
+      const self = await identity();
+      if (!supportsGroupThreadIndex) throw new Error('UNSUPPORTED_OPERATION');
+      const limit = Math.max(1, Math.min(50, Math.floor(options.limit ?? 20)));
+      const scope = options.scope === 'mine' ? 'mine' : 'all';
+      const query = options.query?.trim() ?? '';
+      const before = options.before?.trim() ?? '';
+      const params = new URLSearchParams({
+        limit: String(limit),
+        scope,
+        ...(before ? { before: chatCursor(before) } : {}),
+        ...(query ? { q: query } : {}),
+      });
+      type ServerThreadRow = {
+        replyCount: number;
+        lastReplySeq: string;
+        lastReplyAt: string;
+        following?: boolean;
+        participated?: boolean;
+        mentionedMe?: boolean;
+        unread?: { count: number; mentioned: boolean; latestSeq?: string | null };
+        root: ChatMessage | null;
+        latestReply: ChatMessage | null;
+        lastMention?: ChatMessage | null;
+        recentResponders?: Array<{ id: string; authorId: string; authorName: string }>;
+        codeRefUrls?: string[];
+      };
+      const [page, members] = await Promise.all([
+        request<{ threads: ServerThreadRow[]; hasMore: boolean; nextBefore: string | null }>(
+          `/conversations/${room}/threads?${params}`, 'GET', undefined, undefined, signal,
+        ),
+        options.members ? Promise.resolve(options.members) : request<ChatMember[]>(`/conversations/${room}/members`, 'GET', undefined, undefined, signal),
+      ]);
+      const authorName = (message: ChatMessage) => {
+        const member = members.find(candidate => candidate.id === message.authorId);
+        return member ? memberName(member, members, self) : message.author.name;
+      };
+      const plainTextFor = (message: ChatMessage) => {
+        if (message.deleted || readBotGroupThreadShareCard(message)) return '';
+        const raw = bodyBlocks(message)
+          .filter(block => !(message.author.kind === 'bot' && readBotGroupLiveTaskCard(block)))
+          .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? ''])
+          .join('\n');
+        return mobileMarkdownPreviewText(raw);
+      };
+      const snippetFor = (message: ChatMessage) => {
+        const text = plainTextFor(message);
+        if (text) return text;
+        const media = chatMessageAttachments(message)[0];
+        return media ? media.name : '';
+      };
+      const threads: BotGroupThreadSummary[] = [];
+      for (const row of page.threads ?? []) {
+        const root = row.root;
+        if (!root || root.deleted) continue;
+        const rootCreatedAt = Date.parse(root.createdAt);
+        const rootPlainText = plainTextFor(root);
+        const rootFallback = !rootPlainText ? describeBotGroupThreadRootFallback(root) : null;
+        const latest = row.latestReply;
+        const mention = row.lastMention;
+        const unreadCount = Math.max(0, Number(row.unread?.count ?? 0));
+        const unreadLatest = unreadCount > 0 && row.unread?.latestSeq ? Number(row.unread.latestSeq) : undefined;
+        const responders = row.recentResponders?.length
+          ? row.recentResponders.map(r => {
+              const member = members.find(candidate => candidate.id === r.authorId);
+              return {
+                id: r.id,
+                authorBotId: r.authorId,
+                authorName: member ? memberName(member, members, self) : r.authorName,
+              };
+            })
+          : latest ? [{ id: latest.id, authorBotId: latest.authorId, authorName: authorName(latest) }] : [];
+        const refs = extractBotGroupThreadCodeRefsFromMessages([
+          ...(latest ? [latest] : []),
+          ...(row.codeRefUrls ?? []).map(url => ({ content: [{ type: 'text', text: url }] })),
+          ...(root.origin !== 'system' ? [root] : []),
+        ]);
+        threads.push({
+          rootId: root.id,
+          rootAuthorName: authorName(root),
+          rootAuthorBotId: root.authorId,
+          rootText: rootPlainText || rootFallback?.text || '',
+          ...(rootFallback ? { rootKind: rootFallback.kind } : {}),
+          ...(Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),
+          replyCount: Math.max(0, Number(row.replyCount ?? 0)),
+          unread: {
+            count: unreadCount,
+            mentioned: row.unread?.mentioned === true,
+            ...(unreadLatest !== undefined && Number.isFinite(unreadLatest) ? { latest: unreadLatest } : {}),
+          },
+          following: row.following === true,
+          ...(row.participated ? { participated: true } : {}),
+          ...(row.mentionedMe ? { mentionedMe: true } : {}),
+          ...(mention ? {
+            lastMention: {
+              messageId: mention.id,
+              authorName: authorName(mention),
+              text: snippetFor(mention),
+              createdAt: Date.parse(mention.createdAt),
+            },
+          } : {}),
+          ...(responders.length > 0 ? { responders } : {}),
+          ...(refs.length > 0 ? { refs } : {}),
+          lastReply: latest ? { authorName: authorName(latest), text: snippetFor(latest), createdAt: Date.parse(latest.createdAt) } : null,
+        });
+      }
+      return {
+        threads,
+        hasMore: page.hasMore === true,
+        nextBefore: typeof page.nextBefore === 'string' && page.nextBefore.length > 0 ? page.nextBefore : null,
+      };
     },
     async followThread(roomId: string, rootId: string, following: boolean, operationId: string) {
       const room = chatId(roomId);

@@ -3,7 +3,7 @@
  * slot so the main timeline stays unobstructed and list ↔ thread transitions happen in place.
  * Decouples findability (participated / @mentioned / followed) from notifications (follow).
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { prStatusKey, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
@@ -289,6 +289,48 @@ function ThreadIndexRow({
   );
 }
 
+export type ServerThreadListPageCache = {
+  threads: BotGroupThreadSummary[];
+  hasMore: boolean;
+  nextBefore: string | null;
+};
+
+const SERVER_THREAD_PAGE_LIMIT = 20;
+const SERVER_SEARCH_DEBOUNCE_MS = 200;
+
+function mergeLiveThreadOverlay(
+  serverItems: readonly BotGroupThreadSummary[],
+  liveThreads: readonly BotGroupThreadSummary[],
+  filter: BotGroupThreadFilter,
+  includeLiveOnly: boolean,
+): BotGroupThreadSummary[] {
+  const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
+  const seen = new Set<string>();
+  const merged = serverItems.map(item => {
+    seen.add(item.rootId);
+    const live = liveById.get(item.rootId);
+    if (!live) return item;
+    const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    return {
+      ...item,
+      unread: live.unread,
+      ...(live.following !== undefined ? { following: live.following } : {}),
+      replyCount: Math.max(item.replyCount, live.replyCount),
+      ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
+      ...(live.participated ? { participated: true } : {}),
+      ...(live.mentionedMe ? { mentionedMe: true } : {}),
+    };
+  });
+  if (includeLiveOnly) {
+    for (const live of liveThreads) {
+      if (seen.has(live.rootId)) continue;
+      if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
+      merged.unshift(live);
+    }
+  }
+  return merged;
+}
+
 export function ChatThreadListPanel({
   groupId,
   threads,
@@ -296,6 +338,8 @@ export function ChatThreadListPanel({
   filter,
   onFilterChange,
   syncing = false,
+  serverIndexed = false,
+  pageCache,
   onOpenThread,
   onLocateRoot,
   onRefresh,
@@ -308,6 +352,8 @@ export function ChatThreadListPanel({
   filter: BotGroupThreadFilter;
   onFilterChange: (filter: BotGroupThreadFilter) => void;
   syncing?: boolean;
+  serverIndexed?: boolean;
+  pageCache?: Map<string, ServerThreadListPageCache>;
   onOpenThread: (rootId: string, focusMessageId?: string) => void;
   onLocateRoot?: (rootId: string) => void;
   onRefresh?: () => void;
@@ -317,9 +363,30 @@ export function ChatThreadListPanel({
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
   const [query, setQuery] = useState('');
-  const [olderOpen, setOlderOpen] = useState(false);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [olderExpandedOverride, setOlderExpandedOverride] = useState<boolean | null>(null);
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
   const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const serverIndexEnabled = serverIndexed && typeof window.electronAPI?.maker?.chatServer?.listThreads === 'function';
+  const cacheKey = `${groupId}:${filter}`;
+  const [serverState, setServerState] = useState<{
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    items: BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+    loadingMore: boolean;
+    loadMoreError: boolean;
+  }>(() => {
+    if (!serverIndexEnabled) {
+      return { status: 'idle', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+    }
+    const cached = pageCache?.get(cacheKey);
+    return cached
+      ? { status: 'ready', items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+      : { status: 'loading', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+  });
+  const requestSeqRef = useRef(0);
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -330,22 +397,134 @@ export function ChatThreadListPanel({
     return () => { mountedRef.current = false; };
   }, []);
 
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!serverIndexEnabled || !trimmed) {
+      setDebouncedQuery(trimmed);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), SERVER_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query, serverIndexEnabled]);
+
+  useEffect(() => {
+    if (!serverIndexEnabled) return;
+    const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
+    if (!listThreads) return;
+    const seq = ++requestSeqRef.current;
+    const keyForCache = `${groupId}:${filter}`;
+    const cached = !debouncedQuery ? pageCache?.get(keyForCache) : undefined;
+    setServerState(cached
+      ? { status: 'ready', items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+      : { status: 'loading', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    void (async () => {
+      try {
+        const result = await listThreads({
+          groupId,
+          scope: filter,
+          limit: SERVER_THREAD_PAGE_LIMIT,
+          ...(debouncedQuery ? { query: debouncedQuery } : {}),
+        });
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        if (!result.ok) {
+          setServerState(previous => ({ ...previous, status: 'error', loadingMore: false }));
+          return;
+        }
+        if (!debouncedQuery && pageCache) {
+          pageCache.delete(keyForCache);
+          pageCache.set(keyForCache, { threads: result.threads, hasMore: result.hasMore, nextBefore: result.nextBefore });
+          while (pageCache.size > 24) {
+            const oldestKey = pageCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            pageCache.delete(oldestKey);
+          }
+        }
+        setServerState({
+          status: 'ready',
+          items: result.threads,
+          hasMore: result.hasMore,
+          nextBefore: result.nextBefore,
+          loadingMore: false,
+          loadMoreError: false,
+        });
+      } catch {
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        setServerState(previous => ({ ...previous, status: 'error', loadingMore: false }));
+      }
+    })();
+  }, [debouncedQuery, filter, groupId, pageCache, reloadNonce, serverIndexEnabled]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!serverIndexEnabled || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
+    const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
+    if (!listThreads) return;
+    const seq = requestSeqRef.current;
+    const cursor = serverState.nextBefore;
+    setServerState(previous => ({ ...previous, loadingMore: true, loadMoreError: false }));
+    try {
+      const result = await listThreads({
+        groupId,
+        scope: filter,
+        before: cursor,
+        limit: SERVER_THREAD_PAGE_LIMIT,
+        ...(debouncedQuery ? { query: debouncedQuery } : {}),
+      });
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      if (!result.ok) {
+        setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
+        return;
+      }
+      setServerState(previous => {
+        const seen = new Set(previous.items.map(item => item.rootId));
+        const appended = result.threads.filter(item => !seen.has(item.rootId));
+        return {
+          ...previous,
+          status: 'ready',
+          items: [...previous.items, ...appended],
+          hasMore: result.hasMore,
+          nextBefore: result.nextBefore,
+          loadingMore: false,
+          loadMoreError: false,
+        };
+      });
+      setOlderExpandedOverride(true);
+    } catch {
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
+    }
+  }, [debouncedQuery, filter, groupId, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore]);
+
   const options = useMemo<readonly SegmentedOption<BotGroupThreadFilter>[]>(() => [
     { value: 'mine', label: t(key('filterMine')) },
     { value: 'all', label: t(key('filterAll')) },
   ], [t]);
 
-  const { unread, recent } = useMemo(
-    () => filterBotGroupThreads(threads, filter, query),
-    [threads, filter, query],
-  );
+  const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
+    if (!serverIndexEnabled) return threads;
+    if (serverState.items.length > 0) {
+      return mergeLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery);
+    }
+    if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
+      return threads;
+    }
+    return [];
+  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threads]);
+
+  const { unread, recent } = useMemo(() => {
+    if (serverIndexEnabled && debouncedQuery) {
+      return filterBotGroupThreads(effectiveThreads, 'all', '');
+    }
+    return filterBotGroupThreads(effectiveThreads, filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
+  const effectiveSyncing = serverIndexEnabled
+    ? serverState.status === 'loading' || query.trim() !== debouncedQuery
+    : syncing;
 
   const weekStart = new Date();
   const dayStart = weekStart.setHours(0, 0, 0, 0);
   const cutoff = weekStart.setDate(weekStart.getDate() - 6);
   const searching = query.trim().length > 0;
-  const showOlder = olderOpen || searching;
   const sections = useMemo(() => {
     const today: BotGroupThreadSummary[] = [];
     const week: BotGroupThreadSummary[] = [];
@@ -363,6 +542,9 @@ export function ChatThreadListPanel({
       { label: 'ccAgent.sidebar.dateGroup.older', rows: older, older: true },
     ].filter(section => section.rows.length);
   }, [cutoff, dayStart, recent, unread]);
+  const hasRecent = sections.some(section => !section.older);
+  const olderOpen = olderExpandedOverride ?? !hasRecent;
+  const showOlder = olderOpen || searching;
   const visiblePrs = useMemo(() => {
     const map = new Map<string, PrIdentity>();
     for (const thread of sections.flatMap(section => section.older && !showOlder ? [] : section.rows)) {
@@ -426,7 +608,26 @@ export function ChatThreadListPanel({
     try {
       const result = await api.followThread({ groupId, rootId: thread.rootId, following: !thread.following });
       if (!result.ok) toast.error(t(chatErrorKey(result.errorCode)));
-      else onRefresh?.();
+      else {
+        if (serverIndexEnabled) {
+          setServerState(previous => ({
+            ...previous,
+            items: previous.items.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
+          }));
+          if (pageCache) {
+            for (const scope of ['mine', 'all'] as const) {
+              const entry = pageCache.get(`${groupId}:${scope}`);
+              if (entry) {
+                pageCache.set(`${groupId}:${scope}`, {
+                  ...entry,
+                  threads: entry.threads.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
+                });
+              }
+            }
+          }
+        }
+        onRefresh?.();
+      }
     } catch {
       toast.error(t('bots.groupChat.server.requestFailed'));
     } finally {
@@ -507,12 +708,27 @@ export function ChatThreadListPanel({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {totalShown === 0 && syncing ? (
+          {totalShown === 0 && effectiveSyncing ? (
             <div data-testid="bot-group-thread-syncing" className="flex flex-col items-center justify-center px-6 py-12 text-center">
               <Spinner size={18} className="text-[var(--text-tertiary)]" />
               <p className="mt-2.5 text-13 text-[var(--text-secondary)]">
                 {t(key('syncingHistory'))}
               </p>
+            </div>
+          ) : totalShown === 0 && serverIndexEnabled && serverState.status === 'error' ? (
+            <div data-testid="bot-group-thread-load-error" className="flex flex-col items-center justify-center px-6 py-12 text-center">
+              <MessagesSquare size={22} aria-hidden className="text-[var(--text-tertiary)]" />
+              <Button
+                type="button"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                className="mt-3"
+                data-testid="bot-group-thread-retry"
+                onClick={() => setReloadNonce(n => n + 1)}
+              >
+                {t(key('loadFailed'))}
+              </Button>
             </div>
           ) : totalShown === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
@@ -520,7 +736,7 @@ export function ChatThreadListPanel({
               <p className="mt-2.5 text-13 text-[var(--text-secondary)]">
                 {t(key(emptyKey))}
               </p>
-              {!query.trim() && filter !== 'all' && threads.length > 0 ? (
+              {!query.trim() && filter !== 'all' && (serverIndexEnabled || threads.length > 0) ? (
                 <Button
                   type="button"
                   variant="secondary"
@@ -541,7 +757,7 @@ export function ChatThreadListPanel({
                     <button
                       type="button"
                       aria-expanded={olderOpen}
-                      onClick={() => setOlderOpen(open => !open)}
+                      onClick={() => setOlderExpandedOverride(!olderOpen)}
                       className={cn('flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-12 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]', FOCUS)}
                     >
                       <ChevronRight size={13} aria-hidden className={olderOpen ? 'rotate-90' : undefined} />
@@ -566,7 +782,52 @@ export function ChatThreadListPanel({
                   ))}
                 </section>
               ))}
-              {syncing ? (
+              {serverIndexEnabled && serverState.loadMoreError ? (
+                <div className="flex items-center justify-center px-3 py-2.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    data-testid="bot-group-thread-load-more-retry"
+                    onClick={() => void handleLoadMore()}
+                  >
+                    {t(key('loadFailed'))}
+                  </Button>
+                </div>
+              ) : serverIndexEnabled && serverState.loadingMore ? (
+                <div data-testid="bot-group-thread-loading-more" className="flex items-center justify-center gap-1.5 px-3 py-3 text-12 text-[var(--text-tertiary)]">
+                  <Spinner size={12} />
+                  <span>{t(key('loadingMore'))}</span>
+                </div>
+              ) : serverIndexEnabled && serverState.hasMore && serverState.nextBefore ? (
+                <div className="flex items-center justify-center px-3 py-2.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    className="w-full"
+                    data-testid="bot-group-thread-load-more"
+                    onClick={() => void handleLoadMore()}
+                  >
+                    {t(key('loadMore'))}
+                  </Button>
+                </div>
+              ) : serverIndexEnabled && serverState.status === 'error' ? (
+                <div className="flex items-center justify-center px-3 py-2.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    data-testid="bot-group-thread-retry"
+                    onClick={() => setReloadNonce(n => n + 1)}
+                  >
+                    {t(key('loadFailed'))}
+                  </Button>
+                </div>
+              ) : effectiveSyncing ? (
                 <div data-testid="bot-group-thread-syncing" className="flex items-center justify-center gap-1.5 px-3 py-3 text-12 text-[var(--text-tertiary)]">
                   <Spinner size={12} />
                   <span>{t(key('syncingHistory'))}</span>

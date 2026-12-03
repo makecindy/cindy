@@ -13531,6 +13531,9 @@
           "indexEmptySearch": "Nenhum tópico correspondente",
           "viewAllThreads": "Ver todos os tópicos",
           "syncingHistory": "Carregando tópicos anteriores…",
+          "loadMore": "Carregar mais tópicos",
+          "loadingMore": "Carregando mais tópicos…",
+          "loadFailed": "Falha ao carregar, tentar novamente",
           "rootKind": {
             "task": "Tarefa",
             "image": "Imagem",

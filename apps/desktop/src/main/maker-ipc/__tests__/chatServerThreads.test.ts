@@ -567,4 +567,51 @@ describe('summaryReplies targeted invalidation and concurrency', () => {
     expect(projection.sources(room, [rootA], []).has(rootA)).toBe(false);
     expect(projection.sources(otherRoom, [rootB], []).get(rootB)?.id).toBe(rootB);
   });
+
+  // Regression (0.1.157): a 429 RATE_LIMITED error must abort remaining queued items in the batch,
+  // respect cooldown across sibling reads, and still notify `filled` for summary hydration so the UI
+  // does not stay stuck on `threadsSyncing: true` forever.
+  it('aborts remaining hydration reads on 429 and still notifies filled so syncing clears', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const summaryThreadPage = vi.fn();
+    const io = { ...makeIo(), summaryThreadPage };
+    const projection = createThreadProjection(io);
+    const rateLimited = Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + 45_000 });
+    summaryThreadPage.mockRejectedValue(rateLimited);
+
+    const entries = Array.from({ length: 12 }, (_, i) => ({
+      rootId: `20000000-0000-4000-8000-000000001${String(i).padStart(3, '0')}`,
+      expectedReplyCount: 2,
+      knownReplies: [] as ThreadMessage[],
+    }));
+    projection.summaryReplies(room, entries, false);
+    await projection.settled();
+
+    // Shared concurrency caps initial wave to <= 4 and aborts the remaining 8 instead of hammering 429s.
+    expect(summaryThreadPage.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(projection.hasPending(room)).toBe(false);
+    expect(io.filled).toHaveBeenCalledWith(room);
+
+    // Sibling root reads during the 429 cooldown must wait instead of firing more requests.
+    io.message.mockClear();
+    projection.sources(room, [rootA], [], { notifyOnFail: true });
+    expect(io.message).not.toHaveBeenCalled();
+    projection.dispose();
+  });
+
+  // Regression (0.1.157): previews must accept explicit raw snapshot completeness so a 100-message
+  // server window shortened by hidden notices still fetches missing preview replies.
+  it('fetches fallback previews when caller signals raw snapshot was not short despite filtered length < 100', async () => {
+    const io = makeIo();
+    const projection = createThreadProjection(io);
+    const root = message({ id: rootA, replyCount: 2 });
+    const olderReplies = [reply('r2', rootA), reply('r1', rootA)];
+    const filteredSnapshot = Array.from({ length: 98 }, (_, i) => message({ id: `shown-${i}` }));
+    io.threadPage.mockResolvedValue(olderReplies);
+
+    projection.previews(room, [root], filteredSnapshot, false);
+    await projection.settled();
+    expect(io.threadPage).toHaveBeenCalledTimes(1);
+    expect(projection.previews(room, [root], filteredSnapshot, false).get(rootA)?.replies.map(r => r.id)).toEqual(['r1', 'r2']);
+  });
 });

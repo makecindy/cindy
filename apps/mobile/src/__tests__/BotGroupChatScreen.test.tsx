@@ -4845,6 +4845,54 @@ it('opens the in-group thread index sheet, filters tabs and search, and jumps to
   });
 });
 
+// Unit tier: when group.supportsGroupThreadIndex is true, Mobile thread sheet loads page 1 via
+// chat.listThreads without triggering backfillThreads, appends page 2 on Load more, and recovers
+// from a transient load-more failure via retry.
+it('paginates server-indexed threads in BotGroupThreadListSheet with Load more and retry', async () => {
+  const listThreads = vi.fn()
+    .mockResolvedValueOnce({
+      threads: [{
+        rootId: 'root-p1', rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+        rootText: 'First server thread', rootCreatedAt: Date.now() - 60_000,
+        replyCount: 2, following: false, participated: true,
+        unread: { count: 0, mentioned: false },
+        lastReply: { authorName: 'Me', text: 'Page 1 reply', createdAt: Date.now() - 30_000 },
+      }],
+      hasMore: true,
+      nextBefore: '120',
+    })
+    .mockRejectedValueOnce(new Error('RATE_LIMITED'))
+    .mockResolvedValueOnce({
+      threads: [{
+        rootId: 'root-p2', rootAuthorName: 'Bob', rootAuthorBotId: 'bob',
+        rootText: 'Second server thread', rootCreatedAt: Date.now() - 10 * 86_400_000,
+        replyCount: 5, following: true, participated: false,
+        unread: { count: 0, mentioned: false },
+        lastReply: { authorName: 'Bob', text: 'Page 2 reply', createdAt: Date.now() - 9 * 86_400_000 },
+      }],
+      hasMore: false,
+      nextBefore: null,
+    });
+  const backfillThreads = vi.fn();
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  h.chat.backfillThreads = backfillThreads;
+  await render(group({ serverBacked: true, supportsGroupThreadIndex: true, threads: [] }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(backfillThreads).not.toHaveBeenCalled();
+  expect(byId('botGroup.threadIndex.row.root-p1')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.loadMore')).not.toBeNull();
+
+  await click('botGroup.threadIndex.loadMore');
+  expect(byId('botGroup.threadIndex.loadMoreRetry')).not.toBeNull();
+
+  await click('botGroup.threadIndex.loadMoreRetry');
+  expect(byId('botGroup.threadIndex.row.root-p2')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.loadMore')).toBeNull();
+  expect(listThreads).toHaveBeenLastCalledWith({ scope: 'mine', before: '120', limit: 20 }, expect.anything());
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();

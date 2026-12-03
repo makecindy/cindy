@@ -129,6 +129,7 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsMemberMentionAll: caps?.groupMemberMentionAll === 1, supportsMentionAudiences: caps?.groupMentionAudiences === 1,
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
     groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
+    supportsGroupThreadIndex: caps?.groupThreadIndex === 1,
   };
 }
 
@@ -152,6 +153,7 @@ interface GroupCapabilities {
   independentReplies: boolean;
   groupAssistant: boolean;
   supportsPublicAddress: boolean;
+  supportsGroupThreadIndex?: boolean;
 }
 
 export function createChatGroupProjection(ports: {
@@ -305,7 +307,7 @@ export function createChatGroupProjection(ports: {
    */
   function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
-      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress } = capabilities;
+      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress, supportsGroupThreadIndex } = capabilities;
     // Every member may share a group's public address; personal links keep their own permission.
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const selfId = ports.selfId();
@@ -326,6 +328,7 @@ export function createChatGroupProjection(ports: {
     return {
       conversationKind: direct ? 'direct' as const : 'group' as const,
       serverBacked: true, supportsPersonalMentionHistory: !direct && supportsPersonalMentionHistory,
+      ...(!direct && supportsGroupThreadIndex ? { supportsGroupThreadIndex: true } : {}),
       supportsGroupLeave: !direct, supportsDissolve: !direct && supportsDissolve, supportsListRemoval,
       supportsMemberAvatar: !direct && supportsMemberAvatar, ...(!direct && supportsMessageReaders ? { supportsMessageReaders: true } : {}),
       supportsNotificationSettings: !direct && supportsNotificationSettings,

@@ -7374,4 +7374,96 @@ describe('sidebar topic reply navigation', () => {
     await screen.findByTestId('bot-group-thread-list-panel');
     expect(mocks.getBotGroup).not.toHaveBeenCalled();
   });
+
+  // Unit tier: when "与我有关" only has threads older than 7 days, auto-expand the Older section so
+  // the panel does not appear blank behind a single collapsed header button.
+  it('auto-expands the Older section when no unread or recent threads exist in the active filter', async () => {
+    const oldRootId = '80000000-0000-4000-8000-000000000052';
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: {
+        ...detail({
+          serverBacked: true,
+          threadsReady: true,
+          threads: [
+            {
+              rootId: oldRootId,
+              rootAuthorName: 'Alice',
+              rootAuthorBotId: 'alice',
+              rootText: 'Older participated topic',
+              rootCreatedAt: Date.now() - 14 * 86_400_000,
+              replyCount: 2,
+              following: false,
+              participated: true,
+              unread: { count: 0, mentioned: false },
+              lastReply: { authorName: 'Me', text: 'Done', createdAt: Date.now() - 10 * 86_400_000 },
+            },
+          ],
+        }),
+      },
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    expect(within(panel).getByText('Older participated topic')).toBeTruthy();
+    const olderBtn = within(panel).getByRole('button', { name: /ccAgent.sidebar.dateGroup.older/ });
+    expect(olderBtn.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  // Unit tier: when group.supportsGroupThreadIndex is true, opening the thread panel queries
+  // chatServer.listThreads directly without getBotGroup backfill, paginates via "Load more",
+  // and recovers cleanly from page errors via the retry button.
+  it('loads paginated server threads on demand, appends older pages on Load more, and supports retry', async () => {
+    const recentId = '80000000-0000-4000-8000-000000000061';
+    const olderId = '80000000-0000-4000-8000-000000000062';
+    const listThreads = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        threads: [{
+          rootId: recentId, rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+          rootText: 'Recent mine thread', rootCreatedAt: Date.now() - 60_000,
+          replyCount: 2, following: false, participated: true,
+          unread: { count: 0, mentioned: false },
+          lastReply: { authorName: 'Me', text: 'Latest', createdAt: Date.now() - 30_000 },
+        }],
+        hasMore: true,
+        nextBefore: '500',
+      })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'RATE_LIMITED' })
+      .mockResolvedValueOnce({
+        ok: true,
+        threads: [{
+          rootId: olderId, rootAuthorName: 'Bob', rootAuthorBotId: 'bob',
+          rootText: 'Older historical thread', rootCreatedAt: Date.now() - 20 * 86_400_000,
+          replyCount: 4, following: true, participated: false,
+          unread: { count: 0, mentioned: false },
+          lastReply: { authorName: 'Bob', text: 'History', createdAt: Date.now() - 15 * 86_400_000 },
+        }],
+        hasMore: false,
+        nextBefore: null,
+      });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({ serverBacked: true, supportsGroupThreadIndex: true, threads: [] }),
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    mocks.getBotGroup.mockClear();
+
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Recent mine thread');
+    expect(mocks.getBotGroup).not.toHaveBeenCalled();
+    expect(listThreads).toHaveBeenCalledWith({ groupId: 'g1', scope: 'mine', limit: 20 });
+
+    // First Load more fails -> explicit retry button appears; retry succeeds and auto-expands Older.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    const retryBtn = await within(panel).findByTestId('bot-group-thread-load-more-retry');
+    fireEvent.click(retryBtn);
+    await within(panel).findByText('Older historical thread');
+    expect(listThreads).toHaveBeenLastCalledWith({ groupId: 'g1', scope: 'mine', before: '500', limit: 20 });
+    expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
+  });
 });

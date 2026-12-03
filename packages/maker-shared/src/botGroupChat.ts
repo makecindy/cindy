@@ -756,6 +756,8 @@ export function chatGroupNotificationPreference(
 
 export interface BotGroupSummary {
   supportsPersonalMentionHistory?: boolean;
+  /** Server supports paginated, server-filtered group thread index (`GET /conversations/:id/threads`). */
+  supportsGroupThreadIndex?: boolean;
   /** Execution snapshot already included by server-backed group summaries; absent on older hosts. */
   round?: BotGroupRoundView;
   /** Manager-controlled friend invitations; absent on old servers/hosts. */
@@ -1406,6 +1408,20 @@ export interface ChatServerApi {
     executionFailures?: BotGroupExecutionFailureView[];
     readBefore?: number;
     following?: boolean;
+  }>>;
+  /**
+   * Paginated, server-filtered group thread list (`capabilities.groupThreadIndex === 1`).
+   */
+  listThreads?(input: {
+    groupId: string;
+    scope?: 'mine' | 'all';
+    before?: string;
+    limit?: number;
+    query?: string;
+  }): Promise<ChatServerResult<{
+    threads: BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
   }>>;
   /**
    * Sets whether the reader follows a Thread (bot-group-chat.md §10「关注开关」) and answers what
