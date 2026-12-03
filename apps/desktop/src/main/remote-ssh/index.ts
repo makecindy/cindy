@@ -474,6 +474,7 @@ export async function ensureRemoteAgentInstalled(
       `远端 ${hostId} 还没安装 ${friendlyKind}。请到 设置 → 远端机器 → 展开 ${hostId} → ${friendlyKind} 那行点"安装"。`,
     );
   }
+  if (probe.fromPath) return;
   const entry = { installedVersion };
   if (!cached) remoteAgentInstalledCache.set(hostId, new Map([[agentKind, entry]]));
   else cached.set(agentKind, entry);
@@ -540,6 +541,7 @@ export async function ensureRemoteAgentInstalledOrInstall(
       nodeVersion: null,
       installed: true,
       installedVersion: cached?.get(agentKind)?.installedVersion ?? null,
+      fromPath: false,
       installDir: '',
       binaryPath: null,
       error: null,
@@ -556,6 +558,7 @@ export async function ensureRemoteAgentInstalledOrInstall(
       nodeVersion: null,
       installed: true,
       installedVersion: null,
+      fromPath: false,
       installDir: '',
       binaryPath: null,
       error: null,
@@ -1953,6 +1956,9 @@ export function registerRemoteSshIpc(): void {
     }
     // 装好后清 cache, 下次 maker:send 前置检查会重 stat 一次确认。
     remoteAgentInstalledCache.get(host.id)?.delete(agentKind);
+    // #14881:安装来源可能从 PATH 自装切到托管(或反之),pi 二进制路径缓存必须同步失效,
+    // 否则重新安装后新会话仍跑旧入口。
+    invalidateRemotePiPathCaches(host.id);
 
     try {
       // claude-code 远端走 cc-mgr daemon —— 装完 CLI 顺手把 cc-mgr.mjs bundle 也
@@ -2004,6 +2010,8 @@ export function registerRemoteSshIpc(): void {
       await uninstallRemoteAgent(host, agentKind);
       // 卸载后清 cache, 避免下次 send 命中 stale "已装" 跳过检查。
       remoteAgentInstalledCache.get(host.id)?.delete(agentKind);
+      // #14881:卸载托管版后来源可能切到 PATH 自装,pi 二进制路径缓存必须同步失效。
+      invalidateRemotePiPathCaches(host.id);
       return { ok: true as const };
     } catch (err) {
       throwIpcError('SSH_EXEC_FAILED', String((err as Error).message ?? err));
@@ -2110,7 +2118,7 @@ export function registerRemoteSshIpc(): void {
       }
     }
 
-    const cmd = oneShotCommand(agentKind, probe.binaryPath, envBlock != null);
+    const cmd = oneShotCommand(agentKind, probe.binaryPath, envBlock != null, probe.fromPath);
     // STDIN protocol when envBlock present: <KEY=value>\n...\n\n<prompt>
     //                       when absent:    <prompt>
     // Note: serializeEnvBlock returns lines joined with '\n' (no trailing
@@ -2794,6 +2802,8 @@ function oneShotCommand(
    *        case — secrets only live in stdin.
    */
   expectEnvBlock: boolean,
+  /** 探针识别自用户 PATH(非托管布局,#14881):不套托管 env 推导,改用登录-shell。 */
+  fromPath = false,
 ): string {
   // Resolve env / PATH setup per-agent.
   //   claude-code: binaryPath looks like
@@ -2808,7 +2818,7 @@ function oneShotCommand(
   //   reads its rollouts / auth / config from our isolated tree (same path
   //   the daemon uses — see codex-remote-transport.ts:codexCmd).
   let envSetup: string;
-  if (agentKind === 'codex') {
+  if (agentKind === 'codex' && !fromPath) {
     const codexHome = binaryPath.replace(/\/packages\/standalone\/current\/codex$/, '');
     const installRoot = codexHome.replace(/\/codex-home$/, '');
     const markerPath = `${installRoot}/agent-proxy.env`;
@@ -2822,10 +2832,14 @@ function oneShotCommand(
     // pi 是 bun 编译自包含二进制,无需 PATH-prepend;PI_CODING_AGENT_DIR 由
     // env block 注入(指向远端 one-shot models.json)。
     envSetup = '';
-  } else {
+  } else if (!fromPath) {
     const installDir = binaryPath.replace(/\/node_modules\/\.bin\/[^/]+$/, '');
     const nodeBinDir = `${installDir}/node/bin`;
     envSetup = `export PATH=${shellQuoteSh(nodeBinDir)}:"$PATH"`;
+  } else {
+    // 用户自装(#14881):托管布局推导(CODEX_HOME / nodeBinDir)会指向不存在的路径,
+    // 反而遮住用户环境;node/mise 解析交给下方登录-shell 的用户 PATH。
+    envSetup = '';
   }
 
   const agentArgs = agentKind === 'codex' ? 'exec --skip-git-repo-check -' : agentKind === 'pi' ? '--print --model cindy/dummy-quick --offline' : '--print';
@@ -2873,7 +2887,10 @@ function oneShotCommand(
   }
   // Single-line + bash -c so `ps` on remote shows the wrapper script (which
   // contains no secrets) rather than args with env vars baked in.
-  return `bash -c ${shellQuoteSh(script.trim())}`;
+  // 用户自装(#14881)用 bash -l:加载用户 profile 的 PATH(mise/nvm),与探针/安装同口径。
+  return fromPath
+    ? `bash -l -c ${shellQuoteSh(script.trim())}`
+    : `bash -c ${shellQuoteSh(script.trim())}`;
 }
 
 function shellQuoteSh(s: string): string {

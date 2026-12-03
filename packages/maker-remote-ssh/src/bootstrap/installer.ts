@@ -45,6 +45,8 @@ export interface ProbeResult {
   /** agent binary exists, runs, returned a `--version` string. */
   installed: boolean;
   installedVersion: string | null;
+  /** 识别自登录-shell PATH 的用户自装(mise/nvm/包管理器),而非 Cindy 托管目录(#14881)。缺省=false。 */
+  fromPath?: boolean;
   installDir: string;
   binaryPath: string | null;
   /** Terminal-failure message if probe gave up. */
@@ -97,6 +99,36 @@ if [ -x "$BIN_PATH" ]; then
   # "10.83.0" 误匹配 "0.83.0" 的子串陷阱 —— R3 验证)。
   V_LAST="${'$'}{V##* }"
   [ "$V_LAST" = "$PI_VERSION" ] || [ "$V_LAST" = "v$PI_VERSION" ] && { printf 'READY %s\n' "$V"; exit 0; }
+fi
+# 终端安装识别(#14881):仅当完全无托管 pi 时才按登录-shell PATH 找用户自装;
+# 托管二进制在场但版本不符时仍 NOT_INSTALLED,交给升级路径。
+if [ ! -x "$BIN_PATH" ] && [ ! -f "$INSTALL_DIR/.installed-pi" ]; then
+  PATH_BIN="$(command -v pi 2>/dev/null || true)"
+  if [ -n "$PATH_BIN" ]; then
+    # 同 claude 分支:mise shim 指向 mise 本体,仅确为 shim 时才 mise which 解引用。
+    RESOLVED="$PATH_BIN"
+    IS_MISE_SHIM=0
+    case "$PATH_BIN" in */mise/shims/*) IS_MISE_SHIM=1 ;; esac
+    LINK_TARGET="$(readlink "$PATH_BIN" 2>/dev/null || true)"
+    if [ -n "$LINK_TARGET" ] && [ "$(basename "$LINK_TARGET")" = "mise" ]; then IS_MISE_SHIM=1; fi
+    if [ "$IS_MISE_SHIM" = "1" ]; then
+      RESOLVED=""
+      MISE_CMD="$(command -v mise 2>/dev/null || true)"
+      [ -z "$MISE_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && MISE_CMD="$HOME/.local/bin/mise"
+      [ -z "$MISE_CMD" ] && [ -x /usr/local/bin/mise ] && MISE_CMD=/usr/local/bin/mise
+      if [ -n "$MISE_CMD" ]; then
+        M="$("$MISE_CMD" which pi 2>/dev/null || true)"
+        [ -n "$M" ] && RESOLVED="$M"
+      fi
+    else
+      R="$(readlink -f "$PATH_BIN" 2>/dev/null || true)"
+      [ -n "$R" ] && [ "$(basename "$R")" != "mise" ] && RESOLVED="$R"
+    fi
+    if [ -n "$RESOLVED" ] && [ "$(basename "$RESOLVED")" != "mise" ]; then
+      V="$("$RESOLVED" --version 2>/dev/null | head -1 || true)"
+      if [ -n "$V" ]; then printf 'PATH_READY %s\t%s\n' "$RESOLVED" "$V"; exit 0; fi
+    fi
+  fi
 fi
 printf 'NOT_INSTALLED\n'; exit 0
 `;
@@ -232,6 +264,9 @@ if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
     fi
   fi
 fi
+# codex/claude 不认 PATH 自装(#14881 范围):正式任务走 createSshDaemonTransport /
+# cc-manager 的托管布局(隔离 CODEX_HOME / 托管 shim),自装进不了该链。
+# PATH 识别仅 pi(见 PI_PROBE_SH);claude/codex 的 daemon 链适配留 follow-up。
 printf 'NOT_INSTALLED\n'; exit 0
 `;
 
@@ -595,6 +630,7 @@ function blankState(agentKind: RemoteAgentKind): ProbeResult {
     nodeVersion: null,
     installed: false,
     installedVersion: null,
+    fromPath: false,
     installDir: '',
     binaryPath: null,
     error: null,
@@ -644,6 +680,14 @@ function parseProbeLine(line: string, state: ProbeResult, kind: RemoteAgentKind)
   } else if (line.startsWith('READY ')) {
     state.installed = true;
     state.installedVersion = line.slice('READY '.length).trim();
+  } else if (line.startsWith('PATH_READY ')) {
+    // 用户自装(#14881):路径与版本用 TAB 分隔(两者都可能含空格,不得按空格截断)。
+    const rest = line.slice('PATH_READY '.length);
+    const tab = rest.indexOf('\t');
+    state.binaryPath = (tab === -1 ? rest : rest.slice(0, tab)).trim();
+    state.installedVersion = tab === -1 ? null : rest.slice(tab + 1).trim();
+    state.installed = true;
+    state.fromPath = true;
   } else if (line.startsWith('NOT_INSTALLED')) {
     state.installed = false;
   } else if (line.startsWith('ERROR ')) {

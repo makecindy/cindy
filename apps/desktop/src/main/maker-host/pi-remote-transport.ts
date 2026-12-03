@@ -106,7 +106,7 @@ export function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-/** per-host 远端 pi 二进制路径 cache(probe 一次,后续命中)。 */
+/** per-host 托管 Pi 入口缓存；外部 PATH 安装每次重新探测。 */
 const remotePiBinaryPathCache = new Map<string, string>();
 
 /**
@@ -119,12 +119,13 @@ export async function resolveRemotePiBinaryPath(host: RemoteHost): Promise<strin
   const cached = remotePiBinaryPathCache.get(hostId);
   if (cached) return cached;
   const probe = await probeRemoteAgent(host, 'pi');
-  if (!probe.binaryPath) {
+  if (!probe.installed || !probe.binaryPath) {
     throw new Error(
       `pi not installed on remote host ${hostId} — run install (Settings → Remote → Pi) or wait for silent install`,
     );
   }
-  remotePiBinaryPathCache.set(hostId, probe.binaryPath);
+  // External package managers can replace PATH entries without a Cindy invalidation event.
+  if (!probe.fromPath) remotePiBinaryPathCache.set(hostId, probe.binaryPath);
   return probe.binaryPath;
 }
 

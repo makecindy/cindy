@@ -31,6 +31,8 @@ import {
   createRemotePiFileOps,
   createSshPiTransport,
   killRemotePiManagerSession,
+  invalidateRemotePiPathCaches,
+  resolveRemotePiBinaryPath,
   shellQuote,
 } from '../pi-remote-transport.js';
 import type { PiTransportCloseInfo } from '@cindy/maker-core';
@@ -55,6 +57,42 @@ vi.mock('../pi-manager-client.js', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe('remote Pi installation changes', () => {
+  const hostId = 'path-pi-host';
+  beforeEach(() => invalidateRemotePiPathCaches(hostId));
+
+  it('uses the new PATH entry even when an external update keeps the same version', async () => {
+    const exec = vi.fn()
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'PATH_READY /tools/a/pi\t1.5.2\n', stderr: '' })
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'PATH_READY /tools/b/pi\t1.5.2\n', stderr: '' });
+    const host = { id: hostId, exec } as unknown as RemoteHost;
+    await expect(resolveRemotePiBinaryPath(host)).resolves.toBe('/tools/a/pi');
+    await expect(resolveRemotePiBinaryPath(host)).resolves.toBe('/tools/b/pi');
+  });
+
+  it('rejects a removed PATH installation rather than returning an absent managed binary', async () => {
+    const exec = vi.fn()
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'PATH_READY /tools/a/pi\t1.5.2\n', stderr: '' })
+      .mockResolvedValueOnce({ exitCode: 0, stdout: 'INSTALL_DIR /home/test/.xdt-server/v1\nNOT_INSTALLED\n', stderr: '' });
+    const host = { id: hostId, exec } as unknown as RemoteHost;
+    await resolveRemotePiBinaryPath(host);
+    await expect(resolveRemotePiBinaryPath(host)).rejects.toThrow('pi not installed');
+  });
+
+  it('keeps the managed entry cached until explicit invalidation', async () => {
+    const exec = vi.fn().mockResolvedValue({
+      exitCode: 0, stdout: 'INSTALL_DIR /home/test/.xdt-server/v1\nREADY 1.5.2\n', stderr: '',
+    });
+    const host = { id: hostId, exec } as unknown as RemoteHost;
+    await expect(resolveRemotePiBinaryPath(host)).resolves.toBe('/home/test/.xdt-server/v1/pi/pi');
+    await expect(resolveRemotePiBinaryPath(host)).resolves.toBe('/home/test/.xdt-server/v1/pi/pi');
+    expect(exec).toHaveBeenCalledTimes(1);
+    invalidateRemotePiPathCaches(hostId);
+    await resolveRemotePiBinaryPath(host);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('pi remote transport shellQuote', () => {
