@@ -228,6 +228,7 @@ export function EditableRouteTitle({ value, label, hint, onCommit }: {
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
           if (event.key === 'Enter') {
             event.preventDefault();
             commit();
@@ -237,7 +238,7 @@ export function EditableRouteTitle({ value, label, hint, onCommit }: {
             cancel();
           }
         }}
-        className="-mx-2 -my-0.5 w-[min(320px,100%)] rounded-lg border border-[var(--accent-emphasis)] bg-[var(--settings-theme-card-bg)] px-2 py-0.5 text-20 font-medium leading-[1.3] text-[var(--settings-section-title)] outline-none ring-2 ring-[var(--focus-ring-soft)]"
+        className="-my-0.5 w-80 max-w-full min-w-0 rounded-lg border border-[var(--accent-emphasis)] bg-[var(--settings-theme-card-bg)] px-2 py-0.5 text-20 font-medium leading-[1.3] text-[var(--settings-section-title)] outline-none ring-2 ring-[var(--focus-ring-soft)]"
       />
     );
   }
@@ -254,7 +255,7 @@ export function EditableRouteTitle({ value, label, hint, onCommit }: {
         sent.current = null;
         setEditing(true);
       }}
-      className="group -mx-2 -my-0.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg border border-transparent px-2 py-0.5 text-left text-20 font-medium leading-[1.3] text-[var(--settings-section-title)] outline-none transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] hover:border-[var(--settings-theme-card-border)] hover:bg-[var(--surface-chip)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+      className="group -my-0.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg border border-transparent px-2 py-0.5 text-left text-20 font-medium leading-[1.3] text-[var(--settings-section-title)] outline-none transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] hover:border-[var(--settings-theme-card-border)] hover:bg-[var(--surface-chip)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
     >
       <span className="min-w-0 truncate">{value}</span>
       <Pencil

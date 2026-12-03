@@ -457,4 +457,29 @@ describe('ModelGroupsSection route type selector', () => {
     expect(h.config.sourceRoutes![0]!.id).toBe('sr-keep');
     expect(screen.getByTestId('model-groups-source-route')).toBeTruthy();
   });
+
+  it('keeps the inline route title button and input free of negative horizontal margin so short names are not clipped', async () => {
+    h.config = {
+      routes: [{ id: 'r-expert', name: '专家', strategy: 'order', candidates: [] }],
+    };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-expert');
+
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const titleButton = within(detail).getByRole('button', { name: 'modelGroups.settings.name' });
+    // SettingsPageHeader 的标题区为 shrink-to-fit；负横向 margin 叠加 max-w-full 会把按钮裁短 16px，导致「专家」被截成「专…」。
+    expect(titleButton.className).not.toMatch(/(^|\s)-mx-/);
+    expect(titleButton.textContent).toBe('专家');
+
+    fireEvent.click(titleButton);
+    const input = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
+    expect(input.className).not.toMatch(/(^|\s)-mx-/);
+
+    fireEvent.change(input, { target: { value: '资深专家' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(h.config.routes[0]?.name).toBe('专家');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(h.config.routes[0]?.name).toBe('资深专家'));
+  });
 });
