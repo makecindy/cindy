@@ -133,7 +133,7 @@ export function UnifiedModelRail({
           (candidate.kind === 'model-groups' && !candidate.deviceId)
           || (candidate.kind === 'provider' && isSourceRouteProviderId(candidate.providerId)));
         const separatorBefore =
-          item.kind === 'all' ||
+          (item.kind === 'all' && previous !== undefined) ||
           (itemDeviceId !== null && (!previous || railItemDeviceId(previous) !== itemDeviceId)) ||
           (itemDeviceId === null && routeItem(previous) && !routeItem(item));
         const engineTab = item.kind === 'plugin-engine'
@@ -586,7 +586,7 @@ function RailButtonView({
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快到期还没用完：一个与提示点一样大的小饼图
+  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快过期还没用完：一个与提示点一样大的小饼图
   // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
   const mixedExpiringLeft = mixed ? expiringLeft(mixed.resetSoon) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;

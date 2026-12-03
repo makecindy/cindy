@@ -10,6 +10,7 @@ import fr from '@/i18n/locales/fr/common.json';
 import de from '@/i18n/locales/de/common.json';
 import ptPT from '@/i18n/locales/pt-PT/common.json';
 import ptBR from '@/i18n/locales/pt-BR/common.json';
+import id from '@/i18n/locales/id/common.json';
 import lzh from '@/i18n/locales/zh-Hant-x-lzh/common.json';
 import lzhHans from '@/i18n/locales/zh-Hans-x-lzh/common.json';
 import en from '@/i18n/locales/en/common.json';
@@ -35,7 +36,7 @@ import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/com
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { getDraft as getNewMakerDraft, patchDraft } from '@/state/newMakerDraft';
 
-const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, fr, de, 'pt-PT': ptPT, 'pt-BR': ptBR, 'zh-Hant-x-lzh': lzh, 'zh-Hans-x-lzh': lzhHans };
+const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, fr, de, 'pt-PT': ptPT, 'pt-BR': ptBR, id, 'zh-Hant-x-lzh': lzh, 'zh-Hans-x-lzh': lzhHans };
 const raw = JSON.stringify({ error: {
   message: 'X-OpenAI-Internal-Codex-Responses-Lite requires `parallel_tool_calls` to be false.',
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
@@ -68,17 +69,29 @@ it.each([
 // #12240, unit: the live banner must explain both options for a retained
 // queue head. The same network error without that recovery cannot promise
 // that the original input is still waiting to be sent.
-it.each([true, false])('describes the original input only for a queue-head retry (%s)', async queuedSendRecovery => {
+const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
+// #14861: local cleanup can fail on either side of acceptance. Only the
+// retained manual queue head gives the banner evidence to offer the original.
+it.each([
+  [remoteFailure, 'other-computer', true],
+  [remoteFailure, 'other-computer', false],
+  [cleanupFailure, undefined, true],
+  [cleanupFailure, undefined, false],
+] as const)('describes the original input only for a queue-head retry (%s, %s, %s)', async (error, agentDeviceId, queuedSendRecovery) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
   const retry = vi.fn();
   render(<I18nextProvider i18n={i18n}>
-    <ErrorBanner error="LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms"
-      agentKind="codex" agentDeviceId="other-computer" queuedSendRecovery={queuedSendRecovery}
+    <ErrorBanner error={error}
+      agentKind="codex" agentDeviceId={agentDeviceId} queuedSendRecovery={queuedSendRecovery}
       retryText="original input" onRetry={retry} />
   </I18nextProvider>);
   const hint = screen.queryByText('Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.');
   expect(Boolean(hint)).toBe(queuedSendRecovery);
+  if (error === cleanupFailure) {
+    expect(screen.getByText(queuedSendRecovery ? en.newChat.pendingQueue.queued : en.chat.errorBanner.replyFailed)).toBeTruthy();
+  }
   fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
   expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
 });
@@ -374,6 +387,18 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(locales[locale].chat.ghostHook.blockedFallback)).toBeTruthy();
     expect(screen.queryByText(locales[locale].chat.errorBanner.replyFailed)).toBeNull();
     expect(screen.queryByText(locales[locale].chat.errorBanner.networkShowRaw)).toBeNull();
+  });
+
+  // #14225, unit: a route with all sources off was shown as a provider/model failure.
+  it.each(['Daily', ''])('explains why the selected route cannot send (name=%j)', async (name) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
+    const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: ' + JSON.stringify({ name, reasons: name ? ['off'] : [] });
+    render(<I18nextProvider i18n={i18n}><ErrorMessageCard message={message} /></I18nextProvider>);
+    const summary = name ? i18n.t('modelGroups.picker.switchUnavailable', { name }) + ' ' + i18n.t('modelGroups.why.off')
+      : i18n.t('modelGroups.picker.selectedRouteUnavailable');
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(screen.queryByText(i18n.t('chat.remoteError.MODEL_SELECTION_UNAVAILABLE'))).toBeNull();
   });
 
   it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'DEVICE_LINK_BUSY', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY'])('preserves curated %s guidance and follows language changes', async code => {

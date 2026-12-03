@@ -53,7 +53,75 @@
       "memory": "内存",
       "lastSeen": "最近在线",
       "deviceId": "设备 ID"
-    }
+    },
+    "quickActionsSection": "快捷操作",
+    "infoSection": "设备信息",
+    "manageSection": "管理",
+    "liveStatus": {
+      "sectionTitle": "实时状态",
+      "refreshA11y": "刷新实时状态",
+      "loading": "正在读取实时状态…",
+      "updateRequired": "更新这台电脑上的 Cindy 后可查看实时状态。",
+      "unavailable": "暂时无法读取实时状态。",
+      "cpuLabel": "CPU",
+      "memoryLabel": "内存",
+      "diskLabel": "磁盘",
+      "cpuValue": "{{percent}}% · {{cores}} 核",
+      "cpuCoresOnly": "{{cores}} 核",
+      "memoryValue": "可用 {{available}} / {{total}}",
+      "diskValue": "剩余 {{free}} / {{total}}",
+      "activeNow": "正在使用",
+      "idleMinutes": "空闲 {{count}} 分钟",
+      "idleHours": "空闲 {{count}} 小时",
+      "onBattery": "电池供电",
+      "onBatteryShort": "电池",
+      "pluggedIn": "已接电源",
+      "noRunningTasks": "空闲就绪",
+      "runningTasksCount": "{{count}} 个任务运行中",
+      "compactCpu": "CPU {{percent}}%",
+      "compactMemoryFree": "可用内存 {{size}}",
+      "compactDiskFree": "磁盘余 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "剩余",
+      "totalAndUsed": "共 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "共 {{total}}",
+      "coresMeta": "{{cores}} 核",
+      "loadMeta": "负载 {{load}}",
+      "refreshShort": "刷新"
+    },
+    "peerUpdate": {
+      "sectionTitle": "应用更新",
+      "checking": "正在检查更新…",
+      "availableTitle": "有新版本 {{version}}",
+      "currentVersion": "当前版本 {{version}}",
+      "action": "更新",
+      "actionA11y": "将 Cindy 更新至 {{version}}",
+      "downloading": "正在下载 {{version}}…",
+      "relaunching": "正在重启更新到 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更新完成后该电脑会自动重新连接，可离开此页面。",
+      "upToDate": "已是最新版本",
+      "recheckA11y": "重新检查 Cindy 更新",
+      "checkFailed": "暂时无法检查更新。",
+      "listBadgeA11y": "更新「{{name}}」上的 Cindy 到 {{version}}",
+      "confirm": {
+        "title": "更新「{{name}}」上的 Cindy？",
+        "description": "将把 Cindy 从 {{from}} 更新到 {{to}}。更新完成后该设备会重启 Cindy，远程连接会短暂断开。",
+        "busyWarning": "该设备当前有运行中的任务或后台工作，重启会将其打断。",
+        "linuxPermissionHint": "Linux 受管安装可能需要在目标设备上输入系统密码。",
+        "windowsPermissionHint": "若安装在受保护目录，可能需要在目标设备上确认系统权限。",
+        "action": "立即更新"
+      },
+      "feedback": {
+        "started": "已开始将「{{name}}」更新到 {{version}}",
+        "relaunching": "「{{name}}」正在重启更新到 {{version}}",
+        "versionChanged": "「{{name}}」的新版本已变化，请重新确认。",
+        "noUpdate": "「{{name}}」当前没有可安装的新版本。",
+        "busy": "「{{name}}」正在执行另一次更新，请稍后再试。",
+        "failed": "未能更新「{{name}}」上的 Cindy。"
+      }
+    },
+    "systemSection": "系统与版本"
   },
   "common": {
     "cancel": "取消",
@@ -443,7 +511,8 @@
       "view": {
         "card": "卡片",
         "text": "文字",
-        "list": "列表"
+        "list": "列表",
+        "avatars": "头像"
       },
       "taskInfoHeading": "任务信息",
       "taskInfo": {
@@ -521,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "切换到收件箱",
         "leaveInbox": "切换到任务列表"
+      },
+      "sortByHeading": "排序",
+      "groupHint": {
+        "device": "最外层",
+        "dialogue": "没有项目的任务",
+        "automation": "自动化运行的任务"
+      },
+      "sortByHint": {
+        "priority": "等你处理的在前",
+        "recency": "刚动过的在前",
+        "created": "新建的在前"
+      },
+      "projectOrderHint": {
+        "custom": "长按并拖动项目行"
+      },
+      "filterSelectedHarnesses": "已选 {{count}} 个",
+      "filterVendorPluginHeading": "来自插件",
+      "hideHeading": "隐藏",
+      "hideOptions": {
+        "automations": "自动化任务",
+        "taskCreated": "由其他任务创建的任务",
+        "teammates": "伙伴的任务"
+      },
+      "taskInfoSection": {
+        "identity": "任务标识",
+        "meta": "右侧信息 · 按勾选顺序显示"
       }
     },
     "search": {
@@ -571,6 +666,8 @@
       "saveA11y": "保存设备名"
     },
     "renameSession": {
+      "aiAction": "AI 重命名",
+      "aiGenerate": "AI 生成",
       "title": "重命名任务",
       "placeholder": "任务标题",
       "savingA11y": "正在保存任务标题",

@@ -42,12 +42,13 @@ export function createKeepSessionTaskChoice({
     changesRoute: boolean;
     preserveModelGroupBinding?: boolean;
     changesEffort?: boolean;
+    effort?: string;
   }): Promise<void> => {
     if (choice.changesRoute) {
       onExplicitRouteSelected?.(sessionId);
       if (!choice.preserveModelGroupBinding) unbindModelGroupSession(sessionId);
     } else if (choice.changesEffort) {
-      markModelGroupSessionTaskEffort(sessionId);
+      markModelGroupSessionTaskEffort(sessionId, choice.effort);
     }
     await updateScheduledPreference(sessionId, null).catch(() => false);
     await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
@@ -99,6 +100,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           changesRoute,
           preserveModelGroupBinding,
           changesEffort: normalizedPatch.effort !== undefined,
+          ...(typeof normalizedPatch.effort === 'string' ? { effort: normalizedPatch.effort } : {}),
         });
       }
       return result;

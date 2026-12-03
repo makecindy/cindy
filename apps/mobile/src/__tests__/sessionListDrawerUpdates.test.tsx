@@ -25,11 +25,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rubberBand, SessionListDrawer, useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from '@/session/SessionListDrawer';
 import { SessionFloatingDrawer, SessionTaskDrawerProvider } from '@/session/SessionTaskDrawer';
 import { motionDuration } from '@/theme/tokens';
+import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import type { MobileHomeProps } from '@/session/HomeSurface';
 import type { useSessionPaneDivider } from '@/session/SessionPaneDivider';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
-const native = vi.hoisted(() => ({ platform: 'ios', presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
+const native = vi.hoisted(() => ({ platform: 'ios', presentationEnabled: false, window: { width: 669, height: 951 }, home: null as MobileHomeProps | null, widths: [] as number[], mounts: 0, unmounts: 0, instances: 0, modalMounts: 0, modalUnmounts: 0, modalVisible: null as boolean | null, modalOnShow: null as (() => void) | null, modalOnDismiss: null as (() => void) | null, residentAvailable: true, sharedAvailable: true, handoffAvailable: false, dock: null as (() => void) | null, activeEffects: 0, reduceMotion: true,
   attachedGestures: new Set<unknown>(), routeFocused: true, routeListeners: {} as Record<string, Set<() => void>>,
   timings: [] as { to: number; config: { duration: number }; done?: (finished: boolean) => void }[], values: [] as { value: any }[], divider: null as any, pans: {} as Record<string, Record<string, (...args: any[]) => void>>, gesture: {} as Record<string, (event?: any) => void>, cancel: vi.fn() }));
 vi.mock('@/session/HomeSurface', async () => {
@@ -124,10 +125,20 @@ vi.mock("react-native", async () => {
       children,
     );
   };
+  const Modal = ({ children, visible, onShow, onDismiss }: { children: ReactNode; visible: boolean; onShow?: () => void; onDismiss?: () => void }) => {
+    native.modalVisible = visible;
+    native.modalOnShow = onShow ?? null;
+    native.modalOnDismiss = onDismiss ?? null;
+    useEffect(() => {
+      native.modalMounts++;
+      return () => { native.modalUnmounts++; };
+    }, []);
+    return visible ? <div data-testid="native.modal">{children}</div> : null;
+  };
   return {
     View,
     Pressable: View,
-    Modal: ({ children, visible }: { children: ReactNode; visible: boolean }) => visible ? <div data-testid="native.modal">{children}</div> : null,
+    Modal,
     AccessibilityInfo: { setAccessibilityFocus: vi.fn() },
     AppState: {
       get currentState() { return 'active'; },
@@ -237,7 +248,7 @@ describe('shared Home drawer host', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     native.platform = 'ios'; native.presentationEnabled = false; native.window = { width: 669, height: 951 };
-    native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
+    native.home = null; native.widths = []; native.mounts = 0; native.unmounts = 0; native.instances = 0; native.modalMounts = 0; native.modalUnmounts = 0; native.modalVisible = null; native.modalOnShow = null; native.modalOnDismiss = null; native.residentAvailable = true; native.sharedAvailable = true; native.handoffAvailable = false; native.dock = null; native.activeEffects = 0;
     native.attachedGestures = new Set(); native.routeFocused = true; native.routeListeners = {};
     native.values = []; native.gesture = {}; native.divider = null; native.pans = {};
     native.reduceMotion = true; native.timings = [];
@@ -911,6 +922,55 @@ describe('shared Home drawer host', () => {
     expect(native.unmounts).toBe(1);
     expect(props.onClosed).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
+  });
+  // Unit regression (iOS Fabric Modal teardown): closing or docking a floating
+  // drawer previously unmounted <Modal visible> directly while visible=true,
+  // triggering Fabric's snapshot teardown without controlled onDismiss. Keep the
+  // <Modal> mounted after first open and dismiss via visible={false}.
+  it('keeps the floating Modal mounted and dismisses via visible=false across close and handoff', async () => {
+    native.handoffAvailable = true;
+    const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+    setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+    const render = (open: boolean, persistent = false) => root.render(
+      <SessionListDrawer {...props} open={open} persistent={persistent} aboveSystemBar={!persistent} retainedHeight={900} />,
+    );
+    try {
+      await act(async () => render(false));
+      expect(native.modalMounts).toBe(0);
+
+      await act(async () => render(true));
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalUnmounts).toBe(0);
+      expect(native.modalVisible).toBe(true);
+      await act(async () => native.modalOnShow?.());
+
+      // Closing transitions visible to false without unmounting the Modal host.
+      await act(async () => render(false));
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalUnmounts).toBe(0);
+      expect(native.modalVisible).toBe(false);
+      expect(container.querySelector('[data-testid="native.modal"]')).toBeNull();
+      expect(props.onClosed).toHaveBeenCalledTimes(1);
+      await act(async () => native.modalOnDismiss?.());
+
+      // Rotation handoff keeps the same Modal alive and hides via visible=false after docking.
+      await act(async () => render(true, false));
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalVisible).toBe(true);
+      await act(async () => render(true, true));
+      expect(native.modalVisible).toBe(true);
+      await act(async () => native.dock?.());
+      expect(native.modalMounts).toBe(1);
+      expect(native.modalUnmounts).toBe(0);
+      expect(native.modalVisible).toBe(false);
+
+      const modalEvents = logs
+        .filter(entry => entry.scope === 'lifecycle' && entry.args[0] === 'task drawer modal')
+        .map(entry => (entry.args[1] as { event?: string })?.event);
+      expect(modalEvents).toEqual(['present', 'show', 'hide', 'dismiss', 'present', 'hide']);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
   });
 });
 

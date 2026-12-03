@@ -41,6 +41,7 @@ export interface AgentNetClientTransport {
   ownerPinnedHttp?: boolean;
   fetch?: typeof globalThis.fetch;
   createWebSocket?: (url: string, options: WebSocket.ClientOptions) => WebSocket | Promise<WebSocket>;
+  directReadTimeoutMs?: number;
 }
 /** The host supplies its existing account-authenticated HTTP client for enrollment/renewal. */
 export function createEnrollmentRequest(identity: Identity, name: string): EnrollmentRequest {
@@ -104,6 +105,7 @@ export async function pollTenantJoin(base: string, requestId: string, pollToken:
 }
 /** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
+export const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 export class AgentNetClient {
   readonly base: string;
   /** Uploads the relay granted direct transfer for (until complete). */
@@ -328,7 +330,7 @@ export class AgentNetClient {
   }
   private async directRead(target: DirectMediaRequest, range: string | undefined, signal?: AbortSignal): Promise<Response | undefined> {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 30_000); unrefTimer(timer);
+    const timer = setTimeout(() => deadline.abort(), this.transport.directReadTimeoutMs ?? DIRECT_READ_HEADER_TIMEOUT_MS); unrefTimer(timer);
     try {
       let response: Response;
       try {
@@ -363,7 +365,8 @@ export class AgentNetClient {
  * signatures stay on the host and never enter the relay or a worker broker. */
 export function createDelegationApprover(client: AgentNetClient, assertCurrent: () => void,
   authorize: (request: DelegationRequest) => Promise<boolean>,
-  onError: (code: string) => void = () => undefined) {
+  onError: (code: string, request: DelegationRequest, error: unknown, phase: 'authorize' | 'issue') => void = () => undefined,
+  onIssued: (request: DelegationRequest, delegation: Delegation) => void = () => undefined) {
   let closed = false;
   const latest = new Map<string, DelegationRequest>(), pending = new Map<string, DelegationRequest>();
   const running = new Map<string, AbortController>(), attempted = new Set<string>(), retried = new Set<string>();
@@ -374,12 +377,16 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       const [key, request] = pending.entries().next().value!; pending.delete(key);
       if (latest.get(request.id) !== request || attempted.has(key)) continue;
       attempted.add(key); const controller = new AbortController(); running.set(key, controller);
+      let phase: 'authorize' | 'issue' = 'authorize';
       void Promise.resolve().then(async () => {
         if (!await authorize(request)) throw new Error('SHARING_AUTHORIZATION_DENIED');
         if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
-        return client.acceptDelegationRequest(request, () => {
-        if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
+        phase = 'issue';
+        const delegation = await client.acceptDelegationRequest(request, () => {
+          if (closed) throw new Error('AGENT_NET_OWNER_CHANGED'); assertCurrent();
         }, controller.signal);
+        onIssued(request, delegation);
+        return delegation;
       }).catch(error => {
         if (closed || latest.get(request.id) !== request) return;
         if (!retried.has(key)) {
@@ -388,7 +395,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
             timers.delete(timer);
             if (!closed && latest.get(request.id) === request) { attempted.delete(key); pending.set(key, request); drain(); }
           }, 1000); unrefTimer(timer); timers.add(timer);
-        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED');
+        } else onError(error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'SHARING_AUTHORIZATION_FAILED', request, error, phase);
       }).finally(() => { running.delete(key); drain(); });
     }
   }

@@ -4,7 +4,7 @@ import { createPrivateKey, randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import { currentLinkTraffic } from './linkTraffic.desktop.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
-import { AgentNetWorkerSocket, type AgentNetAppSocket, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
+import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
@@ -20,6 +20,7 @@ import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAg
 import { acceptTransportStatement } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
 import { authorizeAgentNetSharingRequest, prepareAgentNetSharingPrimary } from './agentNetSharingPolicy.js';
+import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
 import { createLogger } from '../logger';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { isMobilePlatform } from './controllerPlatform.js';
@@ -52,6 +53,15 @@ export function supportsLinkedProviderShares(base: string, root: string): boolea
  * STUN 和 UDP 中转、只走 443 上的中转，直到下次重建（2026-11-17 审查）；失败时沿用上次的。服务明确说没有 UDP 时清掉。
  */
 const lastUdpServer = new Map<string, string>();
+/** 每个 Agent-Net 服务最近一次 `/info` 返回的 mode（供资源专用连接复用，避免重复 HTTP 探测并严守自建中继边界）。 */
+const lastRelayMode = new Map<string, unknown>();
+/**
+ * 资源专用连接 `/info` 无 UDP 广告或查询失败时的有界负缓存时间（ms），防止永久锁死在 WebSocket 中转，
+ * 同时避免高频重建对只跑 WS 的旧部署反复打 `/info`；同 base 并发重查单飞合并。
+ */
+const SCOPED_NO_UDP_CACHE_TTL_MS = 60_000;
+const lastNoUdpInfoAt = new Map<string, number>();
+const scopedInfoInFlight = new Map<string, Promise<void>>();
 /** 官方 Device Link 设备列表里的一台设备：设备号与它自报的平台。 */
 export interface DeviceLinkListedDevice { deviceId: string; platform?: string | null }
 /** 本账号 Device Link 设备列表的读取（deviceLinkApi.desktop.ts 装上）。 */
@@ -182,6 +192,30 @@ export function agentNetDeviceAccepted(deviceId: string): boolean {
 }
 /** 资源专用连接（openScopedAgentNetAppSocket）：受邀者凭证上的连接，或本机在另一个网络上的分享资源。 */
 const scopedSockets = new Set<AgentNetAppSocket>();
+function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
+  return createDelegationApprover(api, assertCurrent, async request => {
+    const diagnostic = createAgentNetSharingDiagnostics({ ...request, role: 'host' });
+    const context = { requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion };
+    const startedAt = Date.now();
+    diagnostic({ ...context, stage: 'authorize', outcome: 'started' });
+    try {
+      const allowed = await authorizeAgentNetSharingRequest(request);
+      diagnostic({ ...context, stage: 'authorize', outcome: allowed ? 'ok' : 'denied', startedAt });
+      return allowed;
+    } catch (error) {
+      diagnostic({ ...context, stage: 'authorize', outcome: 'failed', error, startedAt }); throw error;
+    }
+  }, (_code, request, error, phase) => {
+    // Authorization already reports its own denial/error. Error names cannot
+    // identify the failed phase: a commit may reject with the same code.
+    if (phase !== 'issue') return;
+    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'failed',
+      requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion, error });
+  }, (request, delegation) => {
+    createAgentNetSharingDiagnostics({ ...request, role: 'host' })({ stage: 'issue', outcome: 'ok', grant: delegation,
+      requestId: request.id, requestExpiresAt: request.expiresAt, memberVersion: request.scope.memberVersion });
+  });
+}
 /**
  * 跨账号对端的会话该用哪条连接：它在 Device Link 那边登记的那条（agentNetSharing.ts 的 installRoute），
  * 会话只出现在原来分享帧会走的地方。'primary' 是主连接；null 是不用会话（停用、已退出、没登记）。
@@ -704,19 +738,73 @@ function agentNetNative(): { binding: string } | undefined {
 }
 /** Resource-only sockets do not replace the main topology/presence connection.
  * DeviceLink's routing owner closes them on resource/account disposal. */
-export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCurrent: () => void): Promise<AgentNetAppSocket> {
+export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCurrent: () => void,
+  onRelayClosed?: AgentNetSocketOptions['onRelayClosed']): Promise<AgentNetAppSocket> {
   assertCurrent();
   const module = await loadCore(); assertCurrent();
+  let primaryStun: string | null = lastUdpServer.get(api.base) ?? null;
+  let relayUdpServer: string | undefined = primaryStun ?? undefined;
+  let mode: unknown = lastRelayMode.get(api.base);
+  // 资源专用连接（供应商分享/共享任务）同样需要中转 UDP 与 STUN 候选，否则从建链起就长期锁在 WebSocket 中转上；
+  // 优先复用已有正向 UDP 缓存，无 UDP 或首次查询失败的负结果按 SCOPED_NO_UDP_CACHE_TTL_MS（60s）有界过期且单飞重查，
+  // 避免服务升级启用 UDP 后永久锁在 WS，也防止首次失败未命中负缓存反复等 3 秒或失败覆盖已有正缓存。
+  const lastNoUdpAt = lastNoUdpInfoAt.get(api.base);
+  const hasFreshNegativeCache = !primaryStun && lastNoUdpAt !== undefined
+    && Date.now() - lastNoUdpAt < SCOPED_NO_UDP_CACHE_TTL_MS;
+  if (!primaryStun && !hasFreshNegativeCache) {
+    let probe = scopedInfoInFlight.get(api.base);
+    if (!probe) {
+      probe = (async () => {
+        try {
+          const response = await outboundFetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(3_000) });
+          const info: unknown = await response.json();
+          if (response.ok) {
+            if (info && typeof info === 'object') {
+              lastRelayMode.set(api.base, (info as { mode?: unknown }).mode);
+            }
+            const server = agentNetStunServer(api.base, info);
+            if (server) {
+              lastUdpServer.set(api.base, server);
+              lastNoUdpInfoAt.delete(api.base);
+            } else {
+              lastUdpServer.delete(api.base);
+              lastNoUdpInfoAt.set(api.base, Date.now());
+            }
+          } else {
+            lastNoUdpInfoAt.set(api.base, Date.now());
+          }
+        } catch {
+          // 失败不抹除已有正缓存，只记短暂负缓存避免紧接着的并发重建反复超时。
+          if (!lastUdpServer.has(api.base)) lastNoUdpInfoAt.set(api.base, Date.now());
+        } finally {
+          if (scopedInfoInFlight.get(api.base) === probe) scopedInfoInFlight.delete(api.base);
+        }
+      })();
+      scopedInfoInFlight.set(api.base, probe);
+    }
+    await probe;
+    assertCurrent();
+    primaryStun = lastUdpServer.get(api.base) ?? null;
+    relayUdpServer = primaryStun ?? undefined;
+    mode = lastRelayMode.get(api.base);
+  }
+  const isOfficialBase = !activeSelfHostedRelay() && api.base === officialAgentNetBase() && mode !== 'self-hosted';
+  const peerOfficialBase = isOfficialBase ? getOfficialAgentNetPeerBase(api.base) : null;
+  const initialPeerStun = peerOfficialBase ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
+  const stunServers = mergeStunServers(primaryStun, initialPeerStun);
   const workerFile = [path.join(process.resourcesPath ?? '', 'agent-net', 'node-worker.mjs'),
     path.join(app.getAppPath(), 'resources', 'agent-net', 'node-worker.mjs'),
     path.join(app.getAppPath(), '..', '..', 'packages', 'agent-net', 'dist', 'node-worker.mjs')].find(file => fs.existsSync(file));
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
-  const approver = api.delegation ? null : createDelegationApprover(api, assertCurrent, authorizeAgentNetSharingRequest);
+  const approver = api.delegation ? null : sharingDelegationApprover(api, assertCurrent);
   const connectedAt = new Map<string, number>();
   try {
     const socket = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent, module, log: agentNetLog,
+      ...(stunServers.length ? { stunServers } : {}),
+      ...(relayUdpServer ? { relayUdpServer } : {}),
+      ...(isOfficialBase ? { webrtcRuntime: desktopAgentNetRtcRuntime, webrtcRole: 'responder' as const } : {}),
       observeUdpTraffic: read => currentLinkTraffic().track('agent-net', read), native: agentNetNative(),
-      userId: authManager.getCurrentUserId() ?? '', scoped: true,
+      userId: authManager.getCurrentUserId() ?? '', scoped: true, onRelayClosed,
       onDelegationRequests: requests => approver?.update(requests),
       onPathChanged(deviceId, route) { if (route) connectedAt.set(deviceId, performance.now()); else connectedAt.delete(deviceId); } });
     try { assertCurrent(); } catch (error) { socket.close(); throw error; }
@@ -783,7 +871,10 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     // UDP may be published on its own host (e.g. NLB beside an HTTPS ALB); relays without one keep the API host.
     const server = response.ok ? agentNetStunServer(api.base, info) : null;
     answered = response.ok;
-    if (answered && info && typeof info === 'object') primaryMode = (info as { mode?: unknown }).mode;
+    if (answered && info && typeof info === 'object') {
+      primaryMode = (info as { mode?: unknown }).mode;
+      lastRelayMode.set(api.base, primaryMode);
+    }
     if (relay && answered) {
       if (Array.isArray((info as { features?: unknown })?.features) && (info as { features: unknown[] }).features.includes('private-sharing-v1'))
         privateSharingRoots.set(api.base, api.rootPublicKey);
@@ -796,8 +887,8 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     }
     // The relay forwards datagrams on the same UDP port as its STUN when it hands out UDP credentials;
     // an older relay never does, and the session stays on its WebSocket.
-    if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); }
-    else if (answered) lastUdpServer.delete(api.base);
+    if (server) { primaryStun = server; relayUdpServer = server; lastUdpServer.set(api.base, server); lastNoUdpInfoAt.delete(api.base); }
+    else if (answered) { lastUdpServer.delete(api.base); lastNoUdpInfoAt.set(api.base, Date.now()); }
   } catch { assertOwner(); }
   const remembered = answered ? undefined : lastUdpServer.get(api.base);
   if (remembered) { primaryStun = remembered; relayUdpServer = remembered; }
@@ -817,7 +908,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
     path.join(app.getAppPath(), 'resources', 'agent-net', 'node-worker.mjs'),
     path.join(app.getAppPath(), '..', '..', 'packages', 'agent-net', 'dist', 'node-worker.mjs')].find((file) => fs.existsSync(file));
   if (!workerFile) throw new Error('AGENT_NET_WORKER_BUNDLE_MISSING');
-  let approver = createDelegationApprover(api, assertOwner, authorizeAgentNetSharingRequest);
+  let approver = sharingDelegationApprover(api, assertOwner);
   // 每次和对端换上一条连接都会报一次路径（之前的连接带着它的会话一起关了），断开时报 null。
   const connectedAt = new Map<string, number>();
   const notifyCovered = new Set<string>();
@@ -909,7 +1000,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
         assertOwner(); if (current !== socket) return;
         if (next.certificate.signature !== activeCertificate) {
           await socket.replaceClient(next);
-          approver.close(); approver = createDelegationApprover(next, assertOwner, authorizeAgentNetSharingRequest);
+          approver.close(); approver = sharingDelegationApprover(next, assertOwner);
           activeCertificate = next.certificate.signature;
         }
         scheduleRenewal(next.certificate.expiresAt);

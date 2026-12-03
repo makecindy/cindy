@@ -722,6 +722,47 @@ it.each([
     modelId: "shared-model", effort: "high", fast: false }, { deviceId: "share:abc" })).toBe(false);
   expect(fixture.invoke).toHaveBeenCalledTimes(calls);
 });
+// Tier: unit. The same plugin/model exists on both computers. Persist the actual
+// settings request and remount the screen to verify source-sensitive readback.
+it("saves a shared plugin engine and restores it after reopening task settings", async () => {
+  managedScreen();
+  fixture.catalogAccountId = "demo";
+  fixture.blocks = [{ id: "capabilities", primitive: "plugin-capabilities", data: { tasks: true } }];
+  const engine = { key: "demo:engine", providerId: "acp-plugin:demo:engine", name: "Engine",
+    availability: { state: "available" }, models: [{ id: "model", displayName: "Local model", efforts: [] }] };
+  fixture.maker.listPluginEngines.mockResolvedValue([engine]);
+  fixture.wire.mockImplementation(async (host, channel, [query]) => {
+    if (host !== "mac" || channel !== "maker:model-catalog:read") return;
+    if (query.op === "locations") return { locations: [{ agentDeviceId: "share:abc", name: "Shared" }] };
+    if (query.agentDeviceId === "share:abc") return [{ ...engine,
+      remoteUse: { supported: true, enabled: true }, models: [{ id: "model", displayName: "Shared model", efforts: [] }] }];
+  });
+  let preferences = { revision: "tasks-1", config: {}, remoteRoutes: true, permissionModes: ["ask"], defaultPermissionMode: "ask" };
+  fixture.invoke.mockImplementation(async (_invoke, _device, _plugin, action, input) => {
+    if (action === "task-settings:set") preferences = { ...preferences, revision: "tasks-2", config: input.model };
+    return preferences;
+  });
+  await openDetail();
+  const openPicker = () => act(async () => {
+    [...element.querySelectorAll("button")].find(button => button.textContent?.includes("plugins.taskModel"))!.click();
+  });
+  await openPicker();
+  const options = () => fixture.props.get("taskModelPicker").unified.pluginEngines;
+  const shared = options().engines.find((item: any) => item.deviceId === "share:abc");
+  expect(shared).toBeDefined();
+  await act(async () => options().onSelect({ providerId: shared.providerId, modelId: "model", deviceId: shared.deviceId }));
+  expect(preferences.config).toEqual({ agentKind: "acp", providerId: engine.providerId, model: "model",
+    agentDeviceId: "share:abc", fastMode: false });
+  fixture.management.state.online = false;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  fixture.management.state.online = true;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  expect(element.textContent).toContain("Shared model");
+  await openPicker();
+  expect(options().active).toMatchObject({ providerId: engine.providerId, modelId: "model", deviceId: "share:abc" });
+  await act(async () => options().onSelect({ providerId: engine.providerId, modelId: "model" }));
+  expect(preferences.config).toMatchObject({ agentDeviceId: null });
+});
 // Codex review (c656f8da): on a wide screen the market stays beside an installed detail. While an update read its
 // market detail, the market could start an install, and both reached begin with two consent sheets.
 it("holds the management slot while an update reads its market detail, so the market cannot install beside it", async () => {

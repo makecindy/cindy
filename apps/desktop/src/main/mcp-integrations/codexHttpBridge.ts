@@ -22,7 +22,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createCatalogTransport, type ObservedMcpToolCallResult } from './antigravityToolCatalog.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { runWithLiziMcpSessionContext, type LiziMcpSessionContext } from '@cindy/mcps';
+import {
+  getLiziMcpSessionContext,
+  runWithLiziMcpSessionContext,
+  type LiziMcpSessionContext,
+} from '@cindy/mcps';
+import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
 
 import {
   createMcpToolResultBucket,
@@ -720,13 +725,25 @@ async function startCodexHttpBridge(
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
             else pruneOrphanTransports(Date.now(), false);
           },
-          ...(sessionQuery && findReceiptBucket(sessionQuery, ownerSessionInstanceId)
-            ? {
-                onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
-                  findReceiptBucket(sessionQuery, ownerSessionInstanceId)?.record(receipt);
-                },
-              }
-            : {}),
+          onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
+            const alsCtx = getLiziMcpSessionContext();
+            const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
+            const targetInstanceId = ownerSessionInstanceId ?? alsCtx?.sessionInstanceId;
+            if (!targetSessionId) return;
+            const acpBucket = findReceiptBucket(targetSessionId, targetInstanceId);
+            if (acpBucket) {
+              acpBucket.record(receipt);
+              return;
+            }
+            recordHostMcpPresentationReceipt({
+              sessionId: targetSessionId,
+              serverName: receipt.serverName,
+              toolName: receipt.toolName,
+              input: receipt.input,
+              fullText: receipt.fullText,
+              isError: receipt.isError,
+            });
+          },
         });
       } finally {
         if (handshake && handshakeInstance !== undefined && --handshake.pending === 0) {

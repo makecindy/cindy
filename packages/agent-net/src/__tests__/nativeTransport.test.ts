@@ -6,6 +6,24 @@ import { AgentNetSocket } from '../portableSocket.js';
 import { NativeTransport, encodeNativeIo, type NativeEnginePort } from '../nativeTransport.js';
 import type { PeerChannel } from '../types.js';
 
+it('does not offer TURN on an older relay-UDP engine before late relay discovery', async () => {
+  const local = generateIdentity('phone');
+  const engine: NativeEnginePort = {
+    command: async <T>(command: Record<string, unknown>) => (command.op === 'identity'
+      ? { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000, features: ['relay-udp-v2'] }
+      : command.op === 'poll' ? { packets: [], connections: [] } : undefined) as T,
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, { admit: () => true, admittedPeers: () => [], onIncoming() {},
+    relay: { deviceId: local.deviceId, udpCredentials: () => null,
+      uplink: { kind: 'agent-net', onDatagram() {}, send() {}, close() {} } },
+    webrtcRole: 'initiator', webrtcRuntime: { create: () => { throw new Error('unexpected WebRTC session'); } } });
+  try {
+    await transport.configureUdpServer('192.0.2.1:3478');
+    expect(transport.webrtcOverlay?.capabilityMessage().rtc ?? []).toEqual([]);
+  } finally { await transport.close(); }
+});
+
 // Unit at the production NativeTransport IO boundary: a poll is still initializing
 // an existing peer when another peer starts dialing. The old snapshot cannot
 // declare that newer connection missing. The handover tests below never dial

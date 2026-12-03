@@ -8,6 +8,7 @@
  * (规则 7:先有内容再刷新)。纯逻辑零 react-native,node 可单测。
  */
 import { isProviderAccessDeniedError, MetadataSnapshotExpiry } from '@cindy/device-link';
+import { getColdStartValue, metadataDiskDeadline, putColdStartValue, subscribeColdStart } from './mobileColdStartCache';
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 
 type CapabilityListener = (value: MobileAgentCapabilities | null) => void;
@@ -46,6 +47,7 @@ export function fetchAgentCapabilities(
     return raw;
   }, (error: unknown) => {
     if (isAgentCapabilitiesGenerationCurrent(deviceId, generation) && isProviderAccessDeniedError(error)) {
+      putColdStartValue('capabilities', key, null);
       retireSnapshot(key);
     }
     throw error;
@@ -62,7 +64,7 @@ export function buildAgentCapabilitiesCacheKey(deviceId: string, agentKind: stri
 }
 
 export function getCachedAgentCapabilities(key: string): MobileAgentCapabilities | null {
-  return expiry.valid(key) ? cache.get(key) ?? null : null;
+  return expiry.valid(key) ? cache.get(key) ?? getColdStartValue('capabilities', key) : null;
 }
 
 /** 捕获设备当前能力代际；请求完成时必须带回同一代际才能提交。 */
@@ -85,12 +87,18 @@ export function subscribeAgentCapabilities(
 ): () => void {
   const key = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
   const bucket = listeners.get(key) ?? new Set<CapabilityListener>();
+  const stopDisk = subscribeColdStart(() => { if (!cache.has(key)) listener(getColdStartValue('capabilities', key)); });
   bucket.add(listener);
   listeners.set(key, bucket);
   return () => {
+    stopDisk();
     bucket.delete(listener);
     if (bucket.size === 0) listeners.delete(key);
   };
+}
+
+export function hasAgentCapabilitiesConsumers(deviceId: string, agentKind: string): boolean {
+  return listeners.has(buildAgentCapabilitiesCacheKey(deviceId, agentKind));
 }
 
 /** 只提交当前设备代际的结果；成功后通知已挂载页面一次性换入完整快照。 */
@@ -106,9 +114,11 @@ export function commitAgentCapabilities(
   const requestedAt = (raw && typeof raw === 'object' ? requestTimes.get(raw) : undefined)
     ?? { wall: Date.now(), mono: performance.now() };
   if (!expiry.remember(key, raw, requestedAt, () => retireSnapshot(key))) {
+    putColdStartValue('capabilities', key, null);
     retireSnapshot(key);
     return false;
   }
+  putColdStartValue('capabilities', key, value, metadataDiskDeadline(raw, requestedAt));
   cache.set(key, value);
   for (const listener of listeners.get(key) ?? []) listener(value);
   return true;
@@ -137,6 +147,7 @@ export function markAgentCapabilitiesStaleForDevice(deviceId: string): void {
 
 /** device-link:设备下线 / 切换时按 deviceId 前缀驱逐(与 providers 缓存同时机由调用方触发)。 */
 export function evictAgentCapabilitiesForDevice(deviceId: string): void {
+  for (const agent of ['claude-code', 'codex', 'pi']) putColdStartValue('capabilities', buildAgentCapabilitiesCacheKey(deviceId, agent), null);
   const prefix = `${deviceId} `;
   deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
   for (const key of cache.keys()) {

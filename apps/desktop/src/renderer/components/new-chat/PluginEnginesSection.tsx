@@ -130,6 +130,11 @@ export interface PluginEngineSessionPickerProps {
    * (picker stays open). Without a level the engine keeps its own.
    */
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  /**
+   * Adjusts only the reasoning effort of the current model without changing model/provider or
+   * detaching an active smart-route binding (marks taskEffort on the binding).
+   */
+  onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
 
 /** A plugin engine chosen for an existing task's next message; the switch applies when it is sent. */

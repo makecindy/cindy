@@ -1,3 +1,4 @@
+import { resolveResumeSource } from '@/session/mobileSessionResume';
 import { NotificationReconciliationBridge } from './NotificationReconciliationBridge';
 import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef } from 'react';
@@ -181,10 +182,11 @@ export function PushNotificationsBridge() {
 
   // 通知点击路由:后台点击经 response listener,冷启动 / 回前台经 last response 补偿
   useEffect(() => {
-    if (!isPushSupported()) return;
+    if (!isPushSupported()) { resolveResumeSource('push', false); return; }
     const consumeResponse = (response: NotificationResponse): void => {
       // A button on the alert (allow / deny / reply) is carried out in the background;
       // only an ordinary tap navigates.
+      resolveResumeSource('push', true);
       if (handleNotificationActionResponse(response)) return;
       const deepLink = parseNotificationResponseDeepLink(response);
       if (!deepLink) return;
@@ -203,8 +205,9 @@ export function PushNotificationsBridge() {
       void Notifications.getLastNotificationResponseAsync()
         .then((response) => {
           if (response) consumeResponse(response);
+          else resolveResumeSource('push', false);
         })
-        .catch(() => undefined);
+        .catch(() => resolveResumeSource('push', true));
     };
 
     const sub = Notifications.addNotificationResponseReceivedListener((response) => {

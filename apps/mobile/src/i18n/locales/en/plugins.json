@@ -194,6 +194,8 @@
     "uninstallBody": "This removes the plugin, its credentials and private settings from {{device}}. Library items and existing task content are kept.",
     "reject": "Cancel",
     "allow": "Allow and continue",
+    "confirmUpdateRunningEngine": "Interrupt and update",
+    "runningEngineTasksWarning": "Active tasks using this plugin’s engine: {{count}}. Updating restarts the engine and interrupts those tasks.",
     "review": "Review source and permissions",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "Version to install: {{version}}",

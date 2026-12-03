@@ -24,6 +24,7 @@ import {
 } from '../controller/poller';
 import { remoteAgentInvoker } from '../controller/runClient';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
+import { admitTaskAction, assertTaskActionCurrent, hasTaskActionAuthorization, TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization';
 import { EventLog } from '../eventLog';
 import { REMOTE_AGENT_HOST_IDLE_MS } from '../host/runHost';
 
@@ -721,5 +722,166 @@ describe('link errors', () => {
       clock += 5_000;
     }
     expect(wedged.lost?.reason).toBe('unreachable');
+  });
+
+  /** 测试价值
+   * - 生产入口与可观察结果：`isRetryableLinkError` 与 `RemoteAgentPoller` 面对 Agent-Net 瞬态传输错误码
+   *   （`SESSION_REPLACED`、`LINK_TIMEOUT`、`AGENT_NET_SOCKET_CLOSED`、`NATIVE_CONNECTION_CLOSED` 等）须按可重试退避处理，
+   *   不得单次失败就级联杀死同设备上所有并发远端任务；真正不可重试错误终止批次时须输出脱敏 `warn` 诊断。
+   * - Bug／规则依据：供应商组 9 机实测单次传输瞬断引发同机多并发任务集体报 `session_event_loop_crashed`（G5）；`log-upload-and-redaction.md`。
+   * - 现有覆盖缺口：已有测试只覆盖 `NOT_CONNECTED` 与 `INVOKE_TIMEOUT`，未覆盖 Agent-Net 瞬态错误码及同机多任务防级联。
+   * - 最小失败输入：同机挂载 3 个并发 run，第 1 轮 poll 依次抛 `SESSION_REPLACED`、`LINK_TIMEOUT`、`NATIVE_CONNECTION_CLOSED`，随后恢复返回数据；另测不可重试业务错误终止并记录 `warn`。
+   * - tier：unit（假时钟）。
+   */
+  it('treats transient Agent-Net transport errors as retryable without cascade-killing concurrent runs and warns on non-retryable batch failure', async () => {
+    vi.useFakeTimers();
+    const { isRetryableLinkError } = await import('../controller/poller');
+    for (const code of [
+      'SESSION_REPLACED',
+      'LINK_TIMEOUT',
+      'AGENT_NET_SOCKET_CLOSED',
+      'AGENT_NET_SESSION_CLOSED',
+      'AGENT_NET_TRANSPORT_BACKPRESSURE',
+      'NATIVE_CONNECTION_CLOSED',
+      'NATIVE_CONNECT_TIMEOUT',
+      'NATIVE_TRANSPORT_BACKPRESSURE',
+      'ECONNRESET',
+      'ETIMEDOUT',
+    ]) {
+      expect(isRetryableLinkError(Object.assign(new Error(`transient ${code}`), { code })), code).toBe(true);
+    }
+    expect(isRetryableLinkError(Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] denied'), { code: 'REMOTE_AGENT_FORBIDDEN' }))).toBe(false);
+
+    let clock = 0;
+    const transientErrors = ['SESSION_REPLACED', 'LINK_TIMEOUT', 'NATIVE_CONNECTION_CLOSED'];
+    let attempt = 0;
+    const warn = vi.fn();
+    const runs = [collector(randomUUID()), collector(randomUUID()), collector(randomUUID())];
+    const poller = new RemoteAgentPoller(
+      async () => {
+        const code = transientErrors[attempt++];
+        if (code) throw Object.assign(new Error(`transient ${code}`), { code });
+        return {
+          runs: runs.map((r) => ({
+            runId: r.run.runId,
+            cursor: 2,
+            data: Buffer.from('ok').toString('base64'),
+            done: true,
+          })),
+        };
+      },
+      { warn },
+      () => clock,
+    );
+    for (const r of runs) poller.register(r.run);
+    for (let i = 0; i < 6 && runs.some((r) => !r.done); i++) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      clock += 5_000;
+    }
+    expect(runs.every((r) => r.lost === null && r.done && r.text() === 'ok')).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+
+    // Non-retryable error terminates batch and logs structured redacted warning.
+    const fatalRun = collector(randomUUID());
+    new RemoteAgentPoller(
+      async () => {
+        throw Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] secret-user-prompt-should-not-matter'), { code: 'REMOTE_AGENT_FORBIDDEN' });
+      },
+      { warn },
+      () => clock,
+    ).register(fatalRun.run);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fatalRun.lost?.reason).toBe('read-failed');
+    expect(warn).toHaveBeenCalledWith(
+      'remote agent poller terminating runs after non-retryable poll failure',
+      { reason: 'read-failed', code: 'REMOTE_AGENT_FORBIDDEN', runCount: 1 },
+    );
+  });
+
+  // 2026-12-02 现场：会话 A 调 send_to_session 启动同对端远程任务时，共享 RemoteAgentPoller
+  // 继承了该工具调用的 AsyncLocalStorage 授权上下文；随后同一对端上会话 B 的反向请求与后台
+  // 唤醒全部落在该已过期上下文里，触发 TASK_ACTION_AUTHORIZATION_EXPIRED 静默丢弃唤醒。
+  it('clears ambient task-action authorization before running the shared poll loop and run callbacks', async () => {
+    // Use real timers so Node's AsyncLocalStorage propagates across timers/microtasks
+    // (fake timers drop ALS context on scheduled callbacks and would hide a missing exit).
+    let current = true;
+    const decision = await admitTaskAction(
+      { sessionId: 'session-sender', server: 'cindy_helper', tool: 'send_to_session', args: { targetSessionId: 'target' } },
+      {
+        key: 'turn-1',
+        ownerInput: true,
+        delegated: true,
+        assertCurrent: async () => {
+          if (!current) throw new TaskActionAuthorizationError('The active input changed.');
+        },
+      },
+    );
+    if (!decision.ok || !decision.run) throw new Error('expected send_to_session action to be admitted');
+
+    const seenInInvoke: boolean[] = [];
+    const seenInOnData: boolean[] = [];
+    let onDataChecked = 0;
+    let onLostSawAuth: boolean | undefined;
+    let timerSawStore: boolean | undefined;
+
+    const runAId = randomUUID();
+    const runBId = randomUUID();
+    const delivered = new Set<string>();
+    const poller = new RemoteAgentPoller(async (args) => {
+      seenInInvoke.push(hasTaskActionAuthorization());
+      await assertTaskActionCurrent();
+      const req = args[0] as { runs: Array<{ runId: string; cursor: number }> };
+      const fresh = req.runs.filter((r) => !delivered.has(r.runId));
+      if (fresh.length > 0) {
+        for (const r of fresh) delivered.add(r.runId);
+        return {
+          runs: fresh.map((r) => ({
+            runId: r.runId,
+            cursor: 1,
+            data: Buffer.from('x').toString('base64'),
+          })),
+        };
+      }
+      throw Object.assign(new Error('[REMOTE_AGENT_FORBIDDEN] stop'), { code: 'REMOTE_AGENT_FORBIDDEN' });
+    });
+
+    const runA: PolledRun = {
+      runId: runAId,
+      onData: () => {
+        seenInOnData.push(hasTaskActionAuthorization());
+        onDataChecked += 1;
+      },
+      onLost: () => {
+        onLostSawAuth = hasTaskActionAuthorization();
+      },
+    };
+    const runB: PolledRun = {
+      runId: runBId,
+      onData: () => {
+        seenInOnData.push(hasTaskActionAuthorization());
+        onDataChecked += 1;
+      },
+      onLost: () => {},
+    };
+
+    await decision.run(async () => {
+      setTimeout(() => {
+        timerSawStore = hasTaskActionAuthorization();
+      }, 0);
+      poller.register(runA);
+      poller.register(runB);
+    });
+    // Revoke the originating send_to_session action immediately after registration returns.
+    current = false;
+
+    await vi.waitFor(() => {
+      expect(timerSawStore).toBe(true);
+      expect(onDataChecked).toBe(2);
+      expect(onLostSawAuth).toBe(false);
+    });
+
+    expect(seenInInvoke.length).toBeGreaterThanOrEqual(2);
+    expect(seenInInvoke.every((flag) => flag === false)).toBe(true);
+    expect(seenInOnData).toEqual([false, false]);
   });
 });

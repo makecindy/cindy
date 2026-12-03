@@ -60,6 +60,14 @@ Node Host 与桌面控制端沿用上述工具签名、manifest 和 receipt。lo
 拒绝本次确认；不排队、不重试、不关闭其它客户端，原任务事件流不变。
 Node Host 的本机 `history` 查询增量接入相同回调和 owner 数据库，沿用原工具参数、分页、
 错误与来源范围。任务动作的输入快照与确认复用共享实现，不新增身份字段、任务副本或批准记录。
+
+`control` 项目工具走同一 Desktop／Node Host 项目回调，使用网关核验的 owner 和安装身份。
+同账号跨电脑查询、创建和编辑继续使用既有项目目录及设置通道，目标端的 v6／v7 能力判断保留。
+Desktop 的移动、批量改名、标签与应用默认模型继续使用各自既有的本机处理器。任务特定的标签接口
+缺少 `session_ids` 时报 `INVALID_ARGS`，标签范围标记仅在执行宿主的数据库事务传递。
+当前任务专用的标题、工作树、共享状态与邀请对插件返回 `UNSUPPORTED_CAPABILITY`。
+宿主升级沿用已声明组的有效安装批准和原参数，不要求存量插件重新安装或确认。旧宿主保留原回执。
+
 Node Host 未装配的服务返回 MCP `UNSUPPORTED_CAPABILITY`，附当前执行环境不支持的说明；当前包括生产调度器。
 Desktop 原有暂未就绪场景仍返回 `HOST_NOT_READY`。不新增调用字段，也不改变旧宿主返回值。
 Node Host 的 browser 平台 provider 同时供 Agent 与插件使用，保留原后端与客户端门禁。

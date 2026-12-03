@@ -205,6 +205,7 @@ jobs:
           node scripts/check-typecheck-shards.mjs
           node scripts/typecheck-shard.mjs tsconfig.main.json
           node scripts/typecheck-shard.mjs tsconfig.main-tests.json
+          node scripts/typecheck-shard.mjs tsconfig.main-tests-b.json
 
   typecheck-desktop-renderer:
     name: Typecheck (Desktop renderer)
@@ -291,7 +292,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck mobile
-        run: pnpm --filter mobile typecheck
+        run: pnpm mobile:typecheck
 
   # Linux Desktop 单测使用与 Windows 相同的确定性按耗时 8 分片；Mobile 与轻量 packages
   # 拆到独立并行 job，避免压在 8 片关键路径上，也避免小包在 16 个分片里反复冷启动 Vitest。
@@ -914,6 +915,10 @@ jobs:
       # Windows coverage outside the unit pool, with one worker and the same timeout.
       - name: Run Desktop to Host Git snapshot chain
         run: pnpm --dir apps/desktop exec vitest run --project git-integration src/main/maker-host/__tests__/hostGitSnapshotChain.git-integration.test.ts --maxWorkers=1
+
+      # Real commits run outside the parallel unit pool, behind the same required gate.
+      - name: Run Windows bot group Git regression
+        run: pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupWorkDir.git-integration.test.ts --maxWorkers=1
 
       # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
       - name: Run companion database regressions
