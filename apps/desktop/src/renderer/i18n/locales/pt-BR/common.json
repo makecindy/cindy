@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "A conexão remota não está pronta. Verifique sua rede e tente novamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode trocar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness necessário.",
@@ -1894,6 +1895,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar a última seleção",
       "title": "Permissão padrão para novas tarefas"
     },
     "imConnection": {
@@ -9678,8 +9680,8 @@
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo oferecido por ele, ele lê a primeira mensagem e escolhe um dos seus modelos conectados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Renderiza cartões de mensagens",
-        "cardExternalLink": "Os cartões podem declarar links externos que abrem seu navegador após confirmação",
-        "cardExternalLinkDetail": "Clicar em um link de cartão exibe uma caixa de diálogo de confirmação; a URL só abre no navegador do sistema após sua aprovação. Apenas endereços http/https são permitidos.",
+        "cardExternalLink": "Ao selecionar um link externo no cartão, ele abre diretamente no navegador",
+        "cardExternalLinkDetail": "Clicar em um link de cartão abre a URL diretamente no navegador do sistema. Apenas endereços http/https são permitidos.",
         "notify": "Pode mostrar dicas do sistema (faixa discreta no topo da tela)",
         "notifyDetail": "O texto das dicas é fornecido por este plugin e identificado com seu nome; as dicas desaparecem automaticamente e nunca bloqueiam seu trabalho.",
         "badge": "Pode acender um indicador de não lido na entrada Plugins",
@@ -13771,6 +13773,7 @@
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
           "chooseComputer": "Selecionar computador",
+          "thisComputer": "Este computador",
           "notifications": {
             "title": "Notificações de mensagens",
             "all": "Todas as mensagens",
@@ -25265,7 +25268,11 @@
       "lessBusy": "Outras fontes estão executando tarefas, então esta livre vai primeiro",
       "paygFallback": "Assinaturas e fontes compartilhadas indisponíveis; usando pagamento por uso",
       "paygReserve": "Reserva de pagamento por uso; usada apenas quando outras fontes não estiverem disponíveis",
-      "standbyQuotaNeutral": "Restam {{left}}% da cota, redefinida {{reset}}; não escolhida desta vez"
+      "standbyQuotaNeutral": "Restam {{left}}% da cota, redefinida {{reset}}; não escolhida desta vez",
+      "secondaryFallback": "Fontes principais indisponíveis ou apertadas; usando fonte reserva",
+      "secondaryReserve": "Nível reserva; guardado enquanto houver fontes principais disponíveis",
+      "tierFallback": "Fontes principais e reservas indisponíveis; usando fonte de contingência",
+      "tierReserve": "Nível de contingência; usado apenas quando os níveis superiores estiverem indisponíveis"
     },
     "settings": {
       "autoSwitch": {
@@ -25350,7 +25357,17 @@
         "needOtherRoute": "Crie outra rota para poder trocar para ela por horário."
       },
       "sourceEffortFollow": "Seguir a rota",
-      "sourceEffort": "Esforço de raciocínio desta fonte"
+      "sourceEffort": "Esforço de raciocínio desta fonte",
+      "tier": "Prioridade",
+      "tierAria": "Prioridade de “{{name}}”",
+      "tierHint": "Usa Principal, depois Reserva e por fim Contingência. No mesmo nível, escolhe por cota e carga.",
+      "tierDefault": "Padrão",
+      "tierFollowSource": "Seguir fonte",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Reserva",
+        "fallback": "Contingência"
+      }
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",

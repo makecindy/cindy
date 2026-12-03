@@ -112,6 +112,8 @@ describe('mobileHomeListCache', () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
     await cacheHomeListSnapshot(USER_ID, [
+      // A creation preview must never cold-start as an ordinary task.
+      makeSession('preview', 'dev-a', { creationPreviewOnly: true }),
       makeSession('s-a1', 'dev-a', { updatedAt: isoAt(3) }),
       makeSession('s-a2', 'dev-a', { updatedAt: isoAt(5) }),
       makeSession('s-b1', 'dev-b', { updatedAt: isoAt(4) }),

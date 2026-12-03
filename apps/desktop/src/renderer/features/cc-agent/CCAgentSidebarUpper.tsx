@@ -286,6 +286,7 @@ import {
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
+import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
@@ -3619,10 +3620,11 @@ function ExpandedView({
           const session = sessionsByIdRef.current.get(sessionId);
           if (session?.status === 'archived') return false;
           const isInbox = taskListModeRef.current === 'inbox';
-          const action = isInbox ? 'complete' : 'archive';
-          // An offline archive announces itself, with its own undo (queueOfflineArchive).
-          const queuesOfflineArchive = !isInbox && canQueueOfflineSessionArchive(session);
           const rowKey = sessionRowKey(session ?? { id: sessionId });
+          if (isInbox && (!session || getInboxWorkingRow(rowKey) !== false)) return false;
+          const action = isInbox ? 'complete' : 'archive';
+          // Offline archive already shows its own notice with Undo.
+          const queuesOfflineArchive = !isInbox && canQueueOfflineSessionArchive(session);
           const attempt = isInbox ? markInboxDisposition(rowKey) : null;
           let succeeded = false;
           void (async () => {

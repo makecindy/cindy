@@ -175,7 +175,11 @@ describe('route cells in the rail', () => {
     const own = screen.getByRole('button', { name: 'own routes' });
     expect(own.querySelector('[data-route-source-mark]')).toBeNull();
     expect(own.querySelectorAll('svg')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: 'sroute:openai' }).querySelector('[data-route-source-mark]')).not.toBeNull();
+    const route = screen.getByRole('button', { name: 'sroute:openai' }).querySelector('[data-route-source-mark]');
+    expect(route).not.toBeNull();
+    // The shared badge now permits 7px in Worker pills (DESIGN §15.14);
+    // the rail is a 16px production entry and must keep its 9px star.
+    expect(route?.querySelector('svg:last-child')?.getAttribute('width')).toBe('9');
     expect(screen.getByRole('button', { name: 'openai' }).querySelector('[data-route-source-mark]')).toBeNull();
   });
 });
