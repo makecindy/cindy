@@ -3,9 +3,17 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
-import { isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { GHOST_HARNESS_ID_RE, isValidPluginResourceId } from '@cindy/plugin-protocol';
 
-import { handleIncomingDeepLink, openMainWindowRemoteControlSettings, openMainWindowSession, setDeepLinkMainWindow, takePendingDeepLink } from '../../main/deepLink';
+import {
+  handleIncomingDeepLink,
+  openMainWindowPluginEngineSettings,
+  openMainWindowRemoteControlSettings,
+  openMainWindowSession,
+  setDeepLinkMainWindow,
+  takePendingDeepLink,
+} from '../../main/deepLink';
+import { isPluginInstanceKey } from '../../shared/pluginIdentity';
 
 vi.mock('electron', () => ({ app: { focus: vi.fn() }, BrowserWindow: class {} }));
 vi.mock('../../main/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn() }) }));
@@ -23,7 +31,15 @@ const compiled = ts.transpileModule(`const bridge = {${source.slice(start, end)}
 
 function connect() {
   let listener: ((payload: unknown) => void) | undefined;
-  const bridge = new Function('parseSettingsNavigationTarget', 'fanOutDeepLinkNavigate', 'isDeepLinkProviderConnectId', 'isValidPluginResourceId', `${compiled}; return bridge;`)(
+  const bridge = new Function(
+    'parseSettingsNavigationTarget',
+    'fanOutDeepLinkNavigate',
+    'isDeepLinkProviderConnectId',
+    'isValidPluginResourceId',
+    'isPluginInstanceKey',
+    'GHOST_HARNESS_ID_RE',
+    `${compiled}; return bridge;`,
+  )(
     parseSettingsNavigationTarget,
     (callback: (payload: unknown) => void) => {
       listener = callback;
@@ -31,6 +47,8 @@ function connect() {
     },
     () => false,
     isValidPluginResourceId,
+    isPluginInstanceKey,
+    GHOST_HARNESS_ID_RE,
   ) as { onDeepLinkNavigate(callback: (payload: unknown) => void): () => void };
   const received: unknown[] = [];
   bridge.onDeepLinkNavigate((payload) => received.push(payload));
@@ -181,4 +199,60 @@ it('delivers device-bound settings through the live bridge and cold-start buffer
   setDeepLinkMainWindow(null);
   handleIncomingDeepLink(href, 'argv');
   expect(takePendingDeepLink()).toEqual(expected);
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：openMainWindowPluginEngineSettings 经真实 preload onDeepLinkNavigate 适配器送达渲染层回调，或拒绝冷启动排队与非法 engineKey。
+ * - Bug／规则依据：PR #13383 新增 plugin-engine-settings 后未加入 preload onDeepLinkNavigate 白名单，导致插件设置页点击「在模型供应商里管理」返回 200 却被 preload 静默丢弃；规则见 electron-security-and-process-boundaries.md §4 与 plugin-security-and-authoring.md「插件页面打开自己引擎的供应商设置」。
+ * - 现有覆盖缺口：main/__tests__/deepLink.test.ts 直接替身了 webContents.send，未经过 preload 白名单过滤。
+ * - 最小失败输入：openMainWindowPluginEngineSettings('_root__cindy-antigravity-acp:agy') 在已加载主窗口触发后 received 为空。
+ * - tier：unit（内存替身窗口 + 真实 preload 片段转译执行）。
+ * - 实测耗时：3.79s（pnpm --dir apps/desktop exec vitest run src/preload/__tests__/deepLinkIslandEntryBridge.test.ts）。
+ */
+describe('plugin-engine-settings across the preload deep-link bridge', () => {
+  it('delivers valid plugin engine keys to a ready main window without cold-start buffering', () => {
+    const { received, deliver } = connect();
+    for (const engineKey of [
+      '_root__cindy-antigravity-acp:agy',
+      'agy-plugin:agy',
+      '_ns__acme__cindy-antigravity-acp:agy',
+    ]) {
+      expect(openMainWindowPluginEngineSettings(engineKey)).toBe(true);
+    }
+    deliver({
+      type: 'plugin-engine-settings',
+      engineKey: '_root__cindy-antigravity-acp:agy',
+      url: 'https://untrusted.example.test',
+    });
+    expect(received).toEqual([
+      { type: 'plugin-engine-settings', engineKey: '_root__cindy-antigravity-acp:agy' },
+      { type: 'plugin-engine-settings', engineKey: 'agy-plugin:agy' },
+      { type: 'plugin-engine-settings', engineKey: '_ns__acme__cindy-antigravity-acp:agy' },
+      { type: 'plugin-engine-settings', engineKey: '_root__cindy-antigravity-acp:agy' },
+    ]);
+    setDeepLinkMainWindow(null);
+    expect(openMainWindowPluginEngineSettings('_root__cindy-antigravity-acp:agy')).toBe(false);
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('drops malformed plugin-engine-settings payloads', () => {
+    const { received, deliver } = connect();
+    for (const engineKey of [
+      undefined,
+      null,
+      7,
+      '',
+      'agy',
+      ':agy',
+      'agy-plugin:',
+      '../evil:agy',
+      '_ns/acme/helper:agy',
+      'agy-plugin:agy:extra',
+      'agy-plugin:UPPER',
+    ]) {
+      deliver({ type: 'plugin-engine-settings', engineKey });
+    }
+    expect(received).toEqual([]);
+  });
 });
