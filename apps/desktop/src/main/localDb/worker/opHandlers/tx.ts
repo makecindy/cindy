@@ -19,7 +19,7 @@ import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { normalizeBotName } from '../../../../shared/botCreation.js';
 import { inferBotTemplatePresetId } from '../../../../shared/botTemplatePreset.js';
-import { isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
+import { isEditableVisibleUserRow, isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
 // inproc 回滚口：仅在 XDT_DB_INPROC=true 时使用。
 // 默认热路径走 file worker（dbWorker.ts + dispatcher），这里要和同名 tx handler 保持一致。
 
@@ -880,12 +880,12 @@ function botsFinishRuntime(db: Database.Database, args: unknown): boolean {
 
 function insertBotSession(db: Database.Database, s: Record<string, unknown>): void {
   db.prepare(`INSERT INTO sessions
-    (id, title, working_dir, workspace_kind, model, effort, permission_mode, status,
+    (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, status,
      sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window,
      fast_mode, plan_mode_enabled, cleared_at, pinned_at, user_send_at, agent_kind,
      orca_role, parent_session_id, forked_at_message_id, worktree_path, extra_dirs,
      remote_host_id, provider_id, source, created_at, updated_at, agent_device_id, project_dir)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, 0, 0, 0, 0, ?, 0, NULL, NULL, NULL,
+    VALUES (?, ?, 'default', ?, ?, ?, ?, ?, 'active', NULL, 0, 0, 0, 0, ?, 0, NULL, NULL, NULL,
      ?, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(expectString(s.id, 'session.id'), expectString(s.title, 'session.title'),
       nullableString(s.workingDir), expectString(s.workspaceKind, 'session.workspaceKind'),
@@ -2132,7 +2132,7 @@ function sessionsRenameTitles(db: Database.Database, args: unknown): Array<{
     'SELECT id, title, working_dir AS workingDir, updated_at AS updatedAt FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = db.prepare(
-    'UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND (? IS NULL OR title = ?) AND (? IS NULL OR updated_at = ?) RETURNING id, title, working_dir AS workingDir, updated_at AS updatedAt',
+    "UPDATE sessions SET title = ?, title_source = 'user', updated_at = ? WHERE id = ? AND (? IS NULL OR title = ?) AND (? IS NULL OR updated_at = ?) RETURNING id, title, working_dir AS workingDir, updated_at AS updatedAt",
   );
   const transaction = db.transaction(() => {
     const applied: Array<{
@@ -2484,10 +2484,10 @@ function imRotateSession(
   const readPrevious = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1');
   const insertCurrent = db.prepare(
     `INSERT INTO sessions (
-      id, title, working_dir, workspace_kind, model, effort, permission_mode,
+      id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode,
       fast_mode, status, agent_kind, provider_id, source, im_bot_context_id,
       im_user_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const retirePrevious = db.prepare(
     `UPDATE sessions
@@ -2584,7 +2584,7 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
       })();
   const rows = db
     .prepare(
-      `SELECT id, client_id, role, created_at, agent_meta, tool_use_id
+      `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
        FROM messages
       WHERE session_id = ?
         AND rewind_at IS NULL`,
@@ -2596,7 +2596,16 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
   // 并发落库的新轮次被保住;错误前缀被 main 侧识别为 REWIND_TARGET_NOT_LATEST。
   if (requireLatestUser) {
     for (const row of rows) {
-      if (row.role !== 'user') continue;
+      if (
+        !isEditableVisibleUserRow({
+          role: row.role,
+          clientId: row.client_id,
+          content: row.content,
+          agentMeta: row.agent_meta,
+        })
+      ) {
+        continue;
+      }
       const isNewer =
         row.created_at > targetCreatedAt ||
         (row.created_at === targetCreatedAt && targetMessageId !== null && row.id > targetMessageId);
@@ -2930,6 +2939,7 @@ interface RewindMessageRow {
   id: string;
   client_id: string;
   role: string;
+  content?: string | null;
   created_at: number;
   agent_meta: string | null;
   tool_use_id: string | null;
@@ -3624,7 +3634,7 @@ function orcaUpsertWorker(db: Database.Database, args: unknown): void {
       const remote = asRecord(payload.remoteExecution, 'remoteExecution');
       if (remote.proxySession !== undefined) {
         const proxy = asRecord(remote.proxySession, 'remoteExecution.proxySession');
-        db.prepare("INSERT INTO sessions (id, title, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+        db.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
           sessionId, expectString(proxy.title, 'proxySession.title'),
           expectString(proxy.model, 'proxySession.model'),
           proxy.effort == null ? 'high' : expectString(proxy.effort, 'proxySession.effort'),

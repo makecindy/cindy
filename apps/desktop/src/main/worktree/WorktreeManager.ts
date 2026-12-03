@@ -52,11 +52,19 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
 import { hasKeepSentinel } from './safety';
 import {
+  inspectWorktreeStatus,
   isIncompleteCheckoutWorktreeDirty,
   isWorktreeDirty,
   listNonReproducibleIgnoredFiles,
 } from './dirty';
-import { hasActiveGitOperation } from './conflictSnapshot';
+import {
+  inspectGitOperationState,
+  inspectGitOperationStateInDir,
+  resolveWorktreeGitDirFast,
+  type GitOperationStateKind,
+} from './conflictSnapshot';
+import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
+import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
@@ -1655,28 +1663,121 @@ async function createWorktreeInner(
 }
 
 /**
- * 删除/归档确认框的 worktree 预检(P1):有没有会被回收的 worktree、是否有未提交
- * 更改。ephemeral(scheduler 池)不算——它不走删除回收。查询失败按最保守的
- * "有脏改动"报,确认文案宁可多提示。
+ * Bounded wall-clock budget for archive/delete preflight (`getRemovalPreview`).
+ * Measured on Windows NTFS against this monorepo: `git status --porcelain` takes
+ * ~200–520ms while direct `.git` + `lstat` gitdir inspection takes ~0.5–1ms.
+ * 2,000ms gives ~4x headroom on healthy repos while ensuring a slow/stalled Git
+ * process is cancelled via `OperationBudget` (with bounded tree cleanup) and
+ * immediately surfaces an honest confirmation prompt instead of hanging archive.
+ */
+export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+
+export interface RemovalPreviewOptions {
+  /** Override the preflight time budget (tests only; never exposed over IPC). */
+  budgetMs?: number;
+}
+
+function isPreviewTimeoutError(error: unknown): boolean {
+  if (error instanceof SnapshotOperationDeadlineError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { timedOut?: unknown; aborted?: unknown; name?: unknown; code?: unknown };
+  return (
+    candidate.timedOut === true
+    || candidate.aborted === true
+    || candidate.name === 'AbortError'
+    || candidate.code === 'ETIMEDOUT'
+  );
+}
+
+/**
+ * 删除/归档确认框的 worktree 预检(P1):区分真实文件改动、真实进行中 Git 操作/冲突、
+ * 孤立 REBASE_HEAD 历史标记与有界预算内的超时/检查失败。ephemeral(scheduler 池)不算——
+ * 它不走删除回收。超时/失败仍保留 `dirty: true` 供旧远端/手机端 fail-closed，但通过
+ * `state` 告知新端真实原因且不开放 `canDiscardChanges`。
  */
 export async function getRemovalPreview(
   sessionId: string,
-): Promise<{ hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }> {
+  options?: RemovalPreviewOptions,
+): Promise<WorktreeRemovalPreview> {
   const meta = store.get(sessionId);
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
+  const discardFlag = meta.quarantinePath ? {} : { canDiscardChanges: true as const };
+  const rawBudget = options?.budgetMs;
+  const budgetMs =
+    typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0
+      ? rawBudget
+      : REMOVAL_PREVIEW_BUDGET_MS;
+
   try {
-    await fs.access(worktreePath);
-  } catch {
-    return { hasWorktree: false, dirty: false };
+    return await new OperationBudget(budgetMs).run(async (): Promise<WorktreeRemovalPreview> => {
+      try {
+        await operationWait(fs.access(worktreePath));
+      } catch (error) {
+        if (isPreviewTimeoutError(error)) throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { hasWorktree: false, dirty: false };
+        }
+        return { hasWorktree: true, dirty: true, state: 'check-failed' };
+      }
+
+      // Fast path (~0.5-1ms): read `<worktreePath>/.git` and inspect operation markers
+      // directly before spawning `git status --porcelain`.
+      const fastGitDir = await operationWait(resolveWorktreeGitDirFast(worktreePath));
+      let gitOpState: GitOperationStateKind | null = null;
+      if (fastGitDir) {
+        gitOpState = await operationWait(inspectGitOperationStateInDir(fastGitDir));
+        if (gitOpState === 'active') {
+          return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+        }
+      }
+
+      const status = await inspectWorktreeStatus(worktreePath, { repairSafeDirectory: false });
+      if (status.status === 'timed-out') {
+        return { hasWorktree: true, dirty: true, state: 'timed-out' };
+      }
+      if (status.status === 'error') {
+        return { hasWorktree: true, dirty: true, state: 'check-failed' };
+      }
+      if (status.status === 'unmerged') {
+        return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+      }
+      if (status.status === 'dirty') {
+        if (gitOpState === null) {
+          const resolvedState = await operationWait(
+            inspectGitOperationState(worktreePath, {
+              repairSafeDirectory: false,
+            }),
+          );
+          if (resolvedState === 'active') {
+            return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+          }
+        }
+        return { hasWorktree: true, dirty: true, state: 'dirty', ...discardFlag };
+      }
+
+      // Working tree is clean: verify (or re-verify after `git status` to close concurrent
+      // rebase/merge start races) that no active Git operation exists.
+      const finalGitOpState = fastGitDir
+        ? await operationWait(inspectGitOperationStateInDir(fastGitDir))
+        : await operationWait(inspectGitOperationState(worktreePath, { repairSafeDirectory: false }));
+      if (finalGitOpState === 'active') {
+        return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+      }
+      return {
+        hasWorktree: true,
+        dirty: false,
+        state: 'clean',
+        ...(finalGitOpState === 'orphan-rebase-head' ? { orphanRebaseHead: true as const } : {}),
+      };
+    });
+  } catch (error) {
+    if (isPreviewTimeoutError(error)) {
+      return { hasWorktree: true, dirty: true, state: 'timed-out' };
+    }
+    return { hasWorktree: true, dirty: true, state: 'check-failed' };
   }
-  const dirty = await isWorktreeDirty(worktreePath)
-    || await hasActiveGitOperation(worktreePath).catch(() => true);
-  return {
-    hasWorktree: true,
-    dirty,
-    ...(meta.quarantinePath ? {} : { canDiscardChanges: true as const }),
-  };
 }
 
 // ── removeWorktreeForSession (无 IPC, 仅会话显式删除/归档路径调) ─────────────

@@ -14,11 +14,14 @@
  */
 
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
 export interface BackgroundJobExitEvent {
   id: string;
   exitCode: number | null;
   errored: boolean;
+  /** 工作类后台命令超过运行上限被执行器自动终止时为 true。 */
+  timedOut?: boolean;
 }
 
 export interface RemoteExecBackgroundContinuation {
@@ -65,6 +68,7 @@ interface TrackedBatch {
 }
 
 function formatExitStatus(job: BackgroundJobExitEvent): string {
+  if (job.timedOut) return 'timed out';
   if (job.errored) return 'failed to run';
   return job.exitCode !== null ? `exit code ${job.exitCode}` : 'status unknown';
 }
@@ -72,6 +76,9 @@ function formatExitStatus(job: BackgroundJobExitEvent): string {
 export function formatBackgroundJobContinuationMessage(jobs: readonly BackgroundJobExitEvent[]): string {
   if (jobs.length === 1) {
     const job = jobs[0]!;
+    if (job.timedOut) {
+      return `Background command ${job.id} timed out. Call BashOutput with bash_id="${job.id}" to read the partial output and continue the task.`;
+    }
     const verb = job.errored ? 'failed to start' : job.exitCode !== null ? 'completed' : 'exited';
     const detail = job.errored
       ? ''
@@ -223,8 +230,9 @@ export class RemoteExecBackgroundNotifier {
     this.trackedBatches.set(clientId, batch);
 
     const message = formatBackgroundJobContinuationMessage(jobs);
+    // 后台命令自然退出属于宿主自发续跑，不继承子进程/定时器偶然带入的任务动作授权上下文。
     void Promise.resolve()
-      .then(() => this.opts.continuation.dispatch({
+      .then(() => runTaskActionRequest(() => this.opts.continuation.dispatch({
         sessionId: this.opts.sessionId,
         clientId,
         message,
@@ -233,7 +241,7 @@ export class RemoteExecBackgroundNotifier {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');
           }
         },
-      }))
+      })))
       .then((result) => {
         if (!result.ok) {
           this.trackedBatches.delete(clientId);

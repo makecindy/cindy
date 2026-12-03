@@ -16,7 +16,6 @@ import { createProviderGroupRemoteClient } from '../remoteClient';
 import { handleProviderGroupRemote } from '../remoteHandler';
 import { createProviderGroupExternalLoad } from '../externalLoad';
 import { readSharedGroupStatus, SHARED_GROUP_STATUS_TIMEOUT_MS } from '../sharedStatus';
-import type { ProviderGroupOwnerScope } from '../runtime';
 
 // Isolate the catalog reader's local preference port; never read the test runner's owner profile.
 vi.mock('../../maker-host/model-disable-store.js', () => ({
@@ -602,8 +601,9 @@ describe('anonymous status with partial member reads', () => {
     const directory = createProviderGroupDirectory(deps({ localRunning: async () => 0 }));
     const router = createProviderGroupRouter({ directory, readGroup,
       listBindings: () => ({}), isTurnRunning: () => false, now: () => Date.now() });
+    const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
     const statusDeps = {
-      scope: () => ({ router, isCurrent: () => true }) as ProviderGroupOwnerScope,
+      scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup, readCaps: vi.fn(), isIncapable: () => false,
     };
     expect(await readSharedGroupStatus(statusDeps, 'anthropic')).toEqual(['available']);
@@ -644,8 +644,9 @@ describe('anonymous status with partial member reads', () => {
           version: 1, agents: [{ kind: 'claude-code', available: true }], maxRuns: 4, uploadChunkBytes: 1024, maxPayloadBytes: 4096,
           virtualWorkspace: true, guestRelay: true,
         } satisfies RemoteAgentCaps));
+        const externalLoad = createProviderGroupExternalLoad({ now: () => Date.now() });
         const statusDeps = {
-          scope: () => ({ router, isCurrent: () => true }) as ProviderGroupOwnerScope,
+          scope: () => ({ router, externalLoad, isCurrent: () => true }),
           readGroup: () => config, readCaps, isIncapable: () => false,
         };
         const first = readSharedGroupStatus(statusDeps, 'anthropic');

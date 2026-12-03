@@ -119,6 +119,7 @@ import type {
   ProviderWireProtocol,
 } from '@cindy/model-providers';
 import { SettingsTextInput } from './SettingsTextInput';
+import { ProviderKeySyncCheckbox } from './ProviderKeySyncCheckbox';
 import { CURRENT_CINDY_REGION } from '@/../shared/brandRegion';
 import {
   configuredPresetAgents,
@@ -883,6 +884,59 @@ export function ProviderConnectionDialog({
     codex: 0,
     pi: 0,
   });
+  // Each edited source keeps its own choices. null waits for hydrated defaults;
+  // a target can belong to only one source, and an independent edit releases it.
+  const [keySync, setKeySync] = useState<Partial<Record<
+    DialogAgentKind, Partial<Record<DialogAgentKind, boolean>> | null
+  >>>({});
+  const keySyncTargetsFor = useCallback((source: DialogAgentKind) => {
+    const savedSource = initial?.runtimes[source];
+    if (!editing || authMode !== 'apiKey' || initial?.auth?.native ||
+      !keyHydrationReady || keyHydrationFailed[source] || !savedSource ||
+      !rt[source].baseUrl.trim() || !rt[source].apiKey.trim() ||
+      rt[source].baseUrl.trim() !== savedSource.baseUrl.trim() ||
+      rt[source].modelsUrl.trim() !== (savedSource.modelsUrl ?? '').trim() ||
+      rt[source].apiKey.trim() === loadedKeyRef.current[source].trim()) return [];
+    return VISIBLE_AGENTS.filter(agent => {
+      const saved = initial.runtimes[agent];
+      return agent !== source && saved?.baseUrl.trim() &&
+        !keyHydrationFailed[agent] && keyEditRevisionRef.current[agent] === 0 &&
+        rt[agent].baseUrl.trim() === saved.baseUrl.trim() &&
+        rt[agent].modelsUrl.trim() === (saved.modelsUrl ?? '').trim();
+    });
+  }, [editing, authMode, initial, keyHydrationReady, keyHydrationFailed, rt]);
+  useEffect(() => {
+    if (!keyHydrationReady || !Object.values(keySync).some(choice => choice === null)) return;
+    setKeySync(previous => {
+      const next = { ...previous };
+      const claimed = new Set(VISIBLE_AGENTS.flatMap(source =>
+        keySyncTargetsFor(source).filter(target => next[source]?.[target])));
+      let changed = false;
+      for (const source of Object.keys(previous) as DialogAgentKind[]) {
+        if (next[source] !== null || !rt[source].apiKey.trim() ||
+          rt[source].apiKey.trim() === loadedKeyRef.current[source].trim()) continue;
+        const selected: Partial<Record<DialogAgentKind, boolean>> = {};
+        for (const target of keySyncTargetsFor(source)) {
+          selected[target] = !claimed.has(target) && Boolean(loadedKeyRef.current[target].trim()) &&
+            loadedKeyRef.current[target].trim() === loadedKeyRef.current[source].trim();
+          if (selected[target]) {
+            claimed.add(target);
+            // A temporarily reverted/removed source must not revive a stale
+            // checked claim after this default assigns the target elsewhere.
+            for (const other of VISIBLE_AGENTS) {
+              if (other !== source && next[other]?.[target]) {
+                next[other] = { ...next[other], [target]: false };
+              }
+            }
+          }
+        }
+        next[source] = selected;
+        changed = true;
+      }
+      return changed ? next : previous;
+    });
+  }, [keySync, keySyncTargetsFor, keyHydrationReady, rt]);
+  const keySyncTargets = keySync[activeTab] !== undefined ? keySyncTargetsFor(activeTab) : [];
 
   // 已存供应商在编辑态的基线快照:端点/协议/鉴权模式取自已存配置,apiKey 取回填值,
   // headers 取已存非密文头(自定义鉴权头是 main-only 密文,不回读进表单)。测试连接 /
@@ -2176,6 +2230,13 @@ export function ProviderConnectionDialog({
       );
       return;
     }
+    // The existing save submits config + per-runtime keys together. Selection is a
+    // save-time intent, not a live copy, so deselecting/cancelling never edits a target.
+    for (const source of VISIBLE_AGENTS) for (const agent of keySyncTargetsFor(source)) {
+      if (runtimes[source] && runtimes[agent] && keySync[source]?.[agent]) {
+        keys[agent] = rt[source].apiKey.trim();
+      }
+    }
     // OAuth 形态：四个必填字段 + 端点必须 https（与 main 侧校验同规则，先在表单挡住）。
     let auth: CustomProviderConfig['auth'];
     if (authMode === 'oauth') {
@@ -2302,6 +2363,8 @@ export function ProviderConnectionDialog({
     rowId,
     reportFieldError,
     keyHydrationReady,
+    keySync,
+    keySyncTargetsFor,
     rt,
     authMode,
     oauthFlow,
@@ -2789,6 +2852,16 @@ export function ProviderConnectionDialog({
                       value={f.apiKey}
                       onChange={(v) => {
                         keyEditRevisionRef.current[activeTab] += 1;
+                        setKeySync(previous => {
+                          const next = { ...previous };
+                          for (const source of VISIBLE_AGENTS) {
+                            if (source !== activeTab && next[source]) {
+                              next[source] = { ...next[source], [activeTab]: false };
+                            }
+                          }
+                          if (next[activeTab] === undefined) next[activeTab] = null;
+                          return next;
+                        });
                         patch(activeTab, (x) => ({ ...x, apiKey: v }));
                       }}
                       placeholder={keyPlaceholder}
@@ -2797,6 +2870,41 @@ export function ProviderConnectionDialog({
                     />
                   )}
                 </FormField>
+                {keySyncTargets.length > 0 && (
+                  <fieldset className="mt-2 flex min-w-0 flex-col gap-1 border-0 border-t border-solid border-[var(--border-default)] pt-3">
+                    <legend className="sr-only">{t('settings.providers.custom.keySync.title')}</legend>
+                    <div className="text-13 font-medium text-[var(--settings-section-title)]">
+                      {t('settings.providers.custom.keySync.title')}
+                    </div>
+                    {keySyncTargets.map(agent => (
+                      <label key={agent} className="flex min-h-9 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 text-13 text-[var(--settings-section-title)]">
+                        <ProviderKeySyncCheckbox checked={keySync[activeTab]?.[agent] === true} disabled={saving}
+                          onChange={event => {
+                            const checked = event.currentTarget.checked;
+                            setKeySync(previous => {
+                              const next = { ...previous };
+                              if (checked) for (const source of VISIBLE_AGENTS) {
+                                if (source !== activeTab && next[source]) {
+                                  next[source] = { ...next[source], [agent]: false };
+                                }
+                              }
+                              next[activeTab] = { ...next[activeTab], [agent]: checked };
+                              return next;
+                            });
+                          }} />
+                        <span>{t(TAB_META[agent].labelKey)}</span>
+                        <span className="text-12 text-[var(--settings-section-desc)]">
+                          {t(loadedKeyRef.current[agent].trim() === loadedKeyRef.current[activeTab].trim()
+                            ? 'settings.providers.custom.keySync.sameKey'
+                            : 'settings.providers.custom.keySync.differentKey')}
+                        </span>
+                      </label>
+                    ))}
+                    <p className="text-12 text-[var(--settings-section-desc)]">
+                      {t('settings.providers.custom.keySync.help')}
+                    </p>
+                  </fieldset>
+                )}
               </div>
             )}
 

@@ -404,7 +404,6 @@
     "forkConfirm": "另开差事",
     "forkCancel": "罢",
     "modelSwitchPreparation": {
-      "pending": "下则消息",
       "preparing": "正备…",
       "failed": "切换未成",
       "usingPrevious": "此则用 {{actual}}，{{target}} 尚未备"
@@ -511,6 +510,12 @@
     "createRejectedResend": "所书已归，可修之而再发。"
   },
   "menu": {
+    "fork": "另开差事",
+    "forkDescription": "自最近已毕之答另开差事，前文随之。",
+    "forkFailed": "未能另开差事",
+    "forkNoReply": "近来对答中未见已毕之答。可开原差事，择一答另起。",
+    "forkPending": "电脑尚未回报，可再查询此事。",
+    "forkCheckList": "差事或已开。请先阅差事录，再定是否另开。",
     "moveToProject": "移差事",
     "moveFailed": "移差事未成",
     "moveRunning": "差事方行，毕后再移",

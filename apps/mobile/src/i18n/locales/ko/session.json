@@ -404,7 +404,6 @@
     "forkConfirm": "새 세션 시작",
     "forkCancel": "취소",
     "modelSwitchPreparation": {
-      "pending": "다음 메시지",
       "preparing": "준비 중…",
       "failed": "전환 실패",
       "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
@@ -511,6 +510,12 @@
     "createRejectedResend": "내용을 되돌려 놓았습니다. 필요하면 수정한 뒤 다시 보내세요."
   },
   "menu": {
+    "fork": "작업 분기",
+    "forkDescription": "마지막으로 완료된 답변까지의 대화를 이어받아 새 작업을 시작합니다.",
+    "forkFailed": "작업을 분기할 수 없습니다",
+    "forkNoReply": "최근 기록에서 완료된 답변을 찾을 수 없습니다. 작업을 열어 분기할 답변을 선택하세요.",
+    "forkPending": "컴퓨터가 아직 작업 생성을 확인하지 않았습니다. 이 요청의 결과를 다시 확인할 수 있습니다.",
+    "forkCheckList": "컴퓨터가 이미 작업을 생성했을 수 있습니다. 다시 분기하기 전에 작업 목록을 확인하세요.",
     "moveToProject": "세션 이동",
     "moveFailed": "세션을 이동하지 못했습니다",
     "moveRunning": "이 세션은 실행 중입니다. 완료된 후 이동하세요.",
