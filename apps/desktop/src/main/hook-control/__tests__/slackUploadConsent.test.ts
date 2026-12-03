@@ -202,7 +202,8 @@ it('resumes the original file after a click and reuses the receipt when the gate
                   name: 'slack_get_file_upload_url',
                   inputSchema: {
                     type: 'object',
-                    properties: { filename: { type: 'string' }, length: { type: 'integer' } },
+                    properties: { filename: { type: 'string' }, content_length: { type: 'integer' } },
+                    required: ['filename', 'content_length'],
                   },
                 },
                 {
@@ -243,7 +244,7 @@ it('resumes the original file after a click and reuses the receipt when the gate
         return ok({ status: 'authorization_required', teamId: 'T1', scope: 'files:write' });
       }
       if (args?.name === 'slack_get_file_upload_url') {
-        expect(args.arguments).toEqual({ filename: 'bill.pdf', length: bytes.length });
+        expect(args.arguments).toEqual({ filename: 'bill.pdf', content_length: bytes.length });
         return ok({
           structuredContent: { upload_url: 'https://files.slack.com/upload/private-value', file_id: 'F1' },
         });

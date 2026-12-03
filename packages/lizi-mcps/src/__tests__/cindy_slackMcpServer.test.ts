@@ -308,12 +308,12 @@ describe('Slack personal file delivery', () => {
       let authorized = ['ready', 'no_thread', 'unknown', 'ssh', 'ssh_ready'].includes(scenario);
       let user = 'U1';
       const shares: unknown[] = [];
-      const schema = (name: string, properties: Record<string, unknown>) => ({ name, inputSchema: { type: 'object', properties } });
+      const schema = (name: string, properties: Record<string, unknown>, required: string[]) => ({ name, inputSchema: { type: 'object', properties, required } });
       const string = { type: 'string' };
       const ok = (result: unknown) => ({ ok: true as const, result });
       const catalog = () => ({ tools: authorized ? [
-        schema('slack_get_file_upload_url', { filename: string, length: { type: 'integer' } }),
-        schema('slack_complete_file_upload', { file_id: string, channel_id: string, ...(scenario !== 'no_thread' && { thread_ts: string }) }),
+        schema('slack_get_file_upload_url', { filename: string, content_length: { type: 'integer' }, snippet_type: string, alt_txt: string }, ['filename', 'content_length']),
+        schema('slack_complete_file_upload', { file_id: string, title: string, channel_id: string, initial_comment: string, ...(scenario !== 'no_thread' && { thread_ts: string }) }, ['file_id']),
       ] : scenario === 'legacy' ? [] : [{ name: 'cindy_request_file_upload_access' }] });
       const { bridge } = makeBridge();
       bridge.authorizeUpload = vi.fn(async consent => {
@@ -330,7 +330,7 @@ describe('Slack personal file delivery', () => {
         const body = args?.name === 'slack_get_file_upload_url'
           ? { upload_url: 'https://files.slack.com/upload/private-test', file_id: 'F1' }
           : { ok: true, files: [{ id: 'F1' }] };
-        if (args?.name === 'slack_get_file_upload_url') expect(args.arguments).toEqual({ filename: 'bill.pdf', length: bytes.length });
+        if (args?.name === 'slack_get_file_upload_url') expect(args.arguments).toEqual({ filename: 'bill.pdf', content_length: bytes.length });
         else {
           shares.push(args);
           if (scenario === 'unknown') return { ok: false, error: { code: 'TIMEOUT', message: 'private-test' } };
@@ -372,7 +372,7 @@ describe('Slack personal file delivery', () => {
         expect(JSON.stringify(result)).not.toContain('private-test');
         if (scenario === 'ready' || scenario === 'grant' || scenario === 'unknown' || scenario === 'ssh_ready') {
           expect(post).toHaveBeenCalledTimes(1);
-          expect(post.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', body: bytes });
+          expect(post.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', body: bytes, headers: { 'Content-Length': String(bytes.length), 'Content-Type': 'application/pdf' } });
           expect(shares).toEqual([{ name: 'slack_complete_file_upload', arguments: { file_id: 'F1', channel_id: 'D1', thread_ts: '123.456' } }]);
           expect(result).toMatchObject(scenario === 'unknown' ? { errorCode: 'SHARE_RESULT_UNKNOWN' } :
             { ok: true, data: { status: 'shared', file_id: 'F1' } });

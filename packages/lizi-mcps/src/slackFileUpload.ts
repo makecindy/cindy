@@ -253,7 +253,7 @@ export async function slackFileAction(input: {
   if (
     !supports(
       tools.find((t) => object(t).name === RESERVE),
-      { filename: 'string', length: 'integer' },
+      { filename: 'string', content_length: 'integer' },
     ) ||
     !supports(
       tools.find((t) => object(t).name === COMPLETE),
@@ -263,7 +263,7 @@ export async function slackFileAction(input: {
     fail('UPLOAD_SCHEMA_UNSUPPORTED');
   const upstream = (name: string, args: Record<string, unknown>) =>
     call('callTool', { name, arguments: args }, teamId);
-  const reserved = mcpPayload(await upstream(RESERVE, { filename: source.filename, length: source.length }));
+  const reserved = mcpPayload(await upstream(RESERVE, { filename: source.filename, content_length: source.length }));
   if (
     typeof reserved.upload_url !== 'string' ||
     typeof reserved.file_id !== 'string' ||

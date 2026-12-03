@@ -1,6 +1,7 @@
 import { constants, promises as fs } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
+import mime from 'mime';
 
 export interface SlackFileSnapshot {
   length: number;
@@ -71,11 +72,14 @@ export async function postSlackFile(
   }
   await assertCurrent();
   const timeout = AbortSignal.timeout(120_000);
-  const response = await fetch(url, {
+  const response = await fetch(address, {
     method: 'POST',
     redirect: 'error',
     credentials: 'omit',
-    headers: { 'Content-Type': 'application/octet-stream' },
+    headers: {
+      'Content-Type': mime.getType(file) ?? 'application/octet-stream',
+      'Content-Length': String(bytes.length),
+    },
     body: bytes,
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
