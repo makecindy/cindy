@@ -81,6 +81,7 @@ import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
 import { WorkspaceSearchField } from '@/session/WorkspaceSearchField';
+import { WorkspaceSearchEmptyState } from '@/session/WorkspaceSearchEmptyState';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -6888,14 +6889,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     );
                   })}
                 </View>
-              ) : workspaceCatalogPending ? (
-                <ActivityIndicator color={colors.textSecondary} size="small" />
               ) : (
-                <Text style={styles.workspaceEmptyText}>
-                  {workspaceQuery.trim()
-                    ? t('devices.presentation.sessionList.context.noResults')
-                    : t('session.new.noProjects')}
-                </Text>
+                <WorkspaceSearchEmptyState
+                  pending={workspaceCatalogPending}
+                  hasQuery={Boolean(workspaceQuery.trim())}
+                />
               )}
               <View style={styles.workspaceDivider} />
               <Pressable
@@ -7689,14 +7687,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     marginTop: 1,
-  },
-  // 成句说明:§3「说明、提示」档 13/18 · textSecondary。
-  workspaceEmptyText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
   },
   workspaceDivider: {
     backgroundColor: colors.border,
