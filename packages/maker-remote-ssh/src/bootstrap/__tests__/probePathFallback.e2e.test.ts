@@ -54,11 +54,11 @@ function runProbe(script: string, args: string[], home: string, binDir: string):
 const itPosix = process.platform === 'win32' ? it.skip : it;
 
 describe('#14881 探针脚本 PATH 识别（外部进程层）', () => {
-  itPosix('claude：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
+  itPosix('claude：PATH 自装不认（cc-manager daemon 链要求托管 shim，留 follow-up）', () => {
     const { home, binDir } = stubEnv('claude');
     const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, binDir);
-    expect(out).toContain(`PATH_READY ${realpathSync(path.join(binDir, 'claude'))}\tclaude 9.9.9`);
-    expect(out).not.toContain('NOT_INSTALLED');
+    expect(out).toContain('NOT_INSTALLED');
+    expect(out).not.toContain('PATH_READY');
   });
 
   itPosix('pi：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
@@ -95,12 +95,12 @@ describe('#14881 探针脚本 PATH 识别（外部进程层）', () => {
     const home = mkdtempSync(path.join(tmpdir(), 'probe-home-'));
     const spaced = mkdtempSync(path.join(tmpdir(), 'probe spaced-'));
     created.push(home, spaced);
-    const stub = path.join(spaced, 'claude');
-    writeFileSync(stub, '#!/usr/bin/env bash\necho "claude 9.9.9"\n');
+    const stub = path.join(spaced, 'pi');
+    writeFileSync(stub, '#!/usr/bin/env bash\necho "pi 9.9.9"\n');
     chmodSync(stub, 0o755);
     writeFileSync(path.join(home, '.profile'), `export PATH="${spaced}:$PATH"\n`);
-    const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, spaced);
-    expect(out).toContain(`PATH_READY ${realpathSync(stub)}\tclaude 9.9.9`);
+    const out = runProbe(extractScript('const PI_PROBE_SH = String.raw`'), ['v1', '9.9.9'], home, spaced);
+    expect(out).toContain(`PATH_READY ${realpathSync(stub)}\tpi 9.9.9`);
   });
 });
 describe('#14881 mise shim 语义（外部进程层）', () => {
@@ -149,18 +149,18 @@ describe('#14881 mise shim 语义（外部进程层）', () => {
   });
 
   itPosix('非 shim 的 PATH 命中不被 mise which 覆盖（保留用户 PATH 选择）', () => {
-    const { home, binDir } = stubEnv('claude');
+    const { home, binDir } = stubEnv('pi');
     // mise 在 PATH 上但 which 返回另一份旧入口;命中入口是普通文件,不应被覆盖。
     const miseDir = mkdtempSync(path.join(tmpdir(), 'probe-mise-'));
     created.push(miseDir);
-    const other = path.join(miseDir, 'claude-old');
-    writeFileSync(other, '#!/usr/bin/env bash\necho "claude 0.0.1"\n');
+    const other = path.join(miseDir, 'pi-old');
+    writeFileSync(other, '#!/usr/bin/env bash\necho "pi 0.0.1"\n');
     chmodSync(other, 0o755);
     writeFileSync(path.join(miseDir, 'mise'), `#!/usr/bin/env bash\nif [ "$1" = "which" ]; then echo "${other}"; else echo "mise 2025.1.0"; fi\n`);
     chmodSync(path.join(miseDir, 'mise'), 0o755);
     writeFileSync(path.join(home, '.profile'), `export PATH="${binDir}:${miseDir}:$PATH"\n`);
-    const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, binDir);
-    expect(out).toContain(`PATH_READY ${realpathSync(path.join(binDir, 'claude'))}\tclaude 9.9.9`);
-    expect(out).not.toContain('claude-old');
+    const out = runProbe(extractScript('const PI_PROBE_SH = String.raw`'), ['v1', '9.9.9'], home, binDir);
+    expect(out).toContain(`PATH_READY ${realpathSync(path.join(binDir, 'pi'))}\tpi 9.9.9`);
+    expect(out).not.toContain('pi-old');
   });
 });

@@ -264,44 +264,9 @@ if [ -f "$SENTINEL" ] && { [ -x "$BIN_PATH" ] || [ -f "$BIN_PATH" ]; }; then
     fi
   fi
 fi
-# 终端安装识别(#14881):仅当**完全没有托管安装**时才按登录-shell PATH 找用户自装
-# (mise/nvm/包管理器)。托管 sentinel 在场但版本/布局不符时仍报 NOT_INSTALLED,
-# 让升级路径接管,不得用终端版本顶替托管 pin。
-# codex 除外:正式任务/模型列表走 createSshDaemonTransport 的隔离 CODEX_HOME 托管布局,
-# 自装路径进不了该链(会 127),故 codex 仍只认托管,见 PR #15246 范围说明。
-HAS_MANAGED=0
-[ -f "$SENTINEL" ] && HAS_MANAGED=1
-if [ "$AGENT_KIND" != "codex" ] && [ "$HAS_MANAGED" = "0" ]; then
-  PATH_BIN="$(command -v "$BIN_NAME" 2>/dev/null || true)"
-  if [ -n "$PATH_BIN" ]; then
-    # 解析真实分发路径(#14881 review):Pi 按二进制父目录找 examples/extensions 资源。
-    # mise shim 是指向 mise 本体的符号链接,readlink -f 会解析成 mise(错);
-    # 仅当命中确为 mise shim 时才用 mise which 解引用,否则保留 PATH 选择。
-    RESOLVED="$PATH_BIN"
-    IS_MISE_SHIM=0
-    case "$PATH_BIN" in */mise/shims/*) IS_MISE_SHIM=1 ;; esac
-    LINK_TARGET="$(readlink "$PATH_BIN" 2>/dev/null || true)"
-    if [ -n "$LINK_TARGET" ] && [ "$(basename "$LINK_TARGET")" = "mise" ]; then IS_MISE_SHIM=1; fi
-    if [ "$IS_MISE_SHIM" = "1" ]; then
-      # shim 本身不是引擎;解引用失败宁可 NOT_INSTALLED,不得拿 shim/mise 的版本顶替。
-      RESOLVED=""
-      MISE_CMD="$(command -v mise 2>/dev/null || true)"
-      [ -z "$MISE_CMD" ] && [ -x "$HOME/.local/bin/mise" ] && MISE_CMD="$HOME/.local/bin/mise"
-      [ -z "$MISE_CMD" ] && [ -x /usr/local/bin/mise ] && MISE_CMD=/usr/local/bin/mise
-      if [ -n "$MISE_CMD" ]; then
-        M="$("$MISE_CMD" which "$BIN_NAME" 2>/dev/null || true)"
-        [ -n "$M" ] && RESOLVED="$M"
-      fi
-    else
-      R="$(readlink -f "$PATH_BIN" 2>/dev/null || true)"
-      [ -n "$R" ] && [ "$(basename "$R")" != "mise" ] && RESOLVED="$R"
-    fi
-    if [ -n "$RESOLVED" ] && [ "$(basename "$RESOLVED")" != "mise" ]; then
-      V="$("$RESOLVED" --version 2>/dev/null | head -1 || true)"
-      if [ -n "$V" ]; then printf 'PATH_READY %s\t%s\n' "$RESOLVED" "$V"; exit 0; fi
-    fi
-  fi
-fi
+# codex/claude 不认 PATH 自装(#14881 范围):正式任务走 createSshDaemonTransport /
+# cc-manager 的托管布局(隔离 CODEX_HOME / 托管 shim),自装进不了该链。
+# PATH 识别仅 pi(见 PI_PROBE_SH);claude/codex 的 daemon 链适配留 follow-up。
 printf 'NOT_INSTALLED\n'; exit 0
 `;
 

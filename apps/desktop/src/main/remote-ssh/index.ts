@@ -2009,6 +2009,8 @@ export function registerRemoteSshIpc(): void {
       await uninstallRemoteAgent(host, agentKind);
       // 卸载后清 cache, 避免下次 send 命中 stale "已装" 跳过检查。
       remoteAgentInstalledCache.get(host.id)?.delete(agentKind);
+      // #14881:卸载托管版后来源可能切到 PATH 自装,pi 二进制路径缓存必须同步失效。
+      invalidateRemotePiPathCaches(host.id);
       return { ok: true as const };
     } catch (err) {
       throwIpcError('SSH_EXEC_FAILED', String((err as Error).message ?? err));
