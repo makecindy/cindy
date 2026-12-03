@@ -5118,6 +5118,27 @@ export default async function cindyBridge(piApi: any) {
     .map((block: any) => block.text)
     .join('\n')
     .trim();
+  // 记账前的来源判定：pi 的 schema 拒收文本是一处固定模板(pi-ai validation.js)——
+  // 「Validation failed for tool <toolName>: + errors + Received arguments + args JSON」。
+  // 只看前缀会把「工具自己返回 isError 且文案恰好引用该前缀」的自定义/MCP 工具错误
+  // 当成拒收(codex review)，误记后下一请求整对被删，模型看不到工具的真实失败。
+  // 判据取完整结构：自己的工具名锚 + Received arguments 尾锚 + 尾随可解析 JSON。
+  // 执行来源信号不存在：pi 对每个调用(含拒收)都先发 tool_execution_start
+  // (agent-loop 顺序/并行两路都在 prepareToolCall 之前)，历史消息也无合成标记
+  // (实测 details:{} 与真实工具错误相同)。残余风险只剩故意整格式伪装自身错误的
+  // 工具，属模仿 pi 内部文案，不是意外引用。
+  const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
+    if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
+    if (!text.startsWith('Validation failed for tool "' + toolName + '":')) return false;
+    const tailAt = text.indexOf('\n\nReceived arguments:\n');
+    if (tailAt < 0) return false;
+    try {
+      JSON.parse(text.slice(tailAt + '\n\nReceived arguments:\n'.length));
+    } catch {
+      return false;
+    }
+    return true;
+  };
   const rememberRejectedToolCall = (id: unknown): void => {
     if (typeof id !== 'string' || rejectedToolCallIds.has(id)) return;
     // 上限只限内存不拦记账：满了淘汰最早的证据（Set 保插入序），新拒收必须进来。
@@ -5131,7 +5152,7 @@ export default async function cindyBridge(piApi: any) {
   };
   pi.on('tool_result', async (evt: any) => {
     if (!evt || evt.isError !== true) return;
-    if (rejectedToolCallText(evt.content).startsWith(REJECTED_TOOL_CALL_TEXT)) {
+    if (isValidatorRejectionText(rejectedToolCallText(evt.content), evt.toolName)) {
       rememberRejectedToolCall(evt.toolCallId);
     }
   });
@@ -5145,7 +5166,7 @@ export default async function cindyBridge(piApi: any) {
     for (const entry of entries) {
       const message = entry?.message;
       if (entry?.type !== 'message' || message?.role !== 'toolResult' || message.isError !== true) continue;
-      if (rejectedToolCallText(message.content).startsWith(REJECTED_TOOL_CALL_TEXT)) {
+      if (isValidatorRejectionText(rejectedToolCallText(message.content), message.toolName)) {
         rememberRejectedToolCall(message.toolCallId);
       }
     }

@@ -2136,7 +2136,7 @@ describe('cindy-bridge extension source', () => {
     // 装载器已改整源加载：hook 走真实 before_provider_request 管道
     // (completeChatToolHistory → 拒收剔除 → Chat 线 ID 缩短)，不再手维护切片。
     // tier: unit（进程内执行生成的 hook，不 spawn Pi）。
-    const rejectionText = 'Validation failed for tool "codemode":\n  - bad';
+    const rejectionText = 'Validation failed for tool "codemode":\n  - bad\n\nReceived arguments:\n{}';
     const longId = 'call_' + 'x'.repeat(70);
     // 真实 pi 载荷的 tool_calls 都带 function.name；缺 name 会被管道里的
     // completeChatToolHistory 整条剔除（那是另一条 #14523 行为，与本用例无关）。
@@ -2164,7 +2164,7 @@ describe('cindy-bridge extension source', () => {
       live.fire('before_provider_request', { payload: payload() }, ctx);
 
     const live = await loadRejectedRequestHooks();
-    await live.fire('tool_result', { isError: true, toolCallId: longId, toolName: 'read', input: {},
+    await live.fire('tool_result', { isError: true, toolCallId: longId, toolName: 'codemode', input: {},
       content: [{ type: 'text', text: rejectionText }] }, ctx);
     expect((await request(live)).messages).toEqual(expectedMessages);
 
@@ -2172,9 +2172,9 @@ describe('cindy-bridge extension source', () => {
     const restarted = await loadRejectedRequestHooks();
     await restarted.fire('session_start', {}, {
       sessionManager: { getBranch: () => [
-        { type: 'message', message: { role: 'toolResult', toolCallId: longId, isError: true,
+        { type: 'message', message: { role: 'toolResult', toolCallId: longId, toolName: 'codemode', isError: true,
           content: [{ type: 'text', text: rejectionText }] } },
-        { type: 'message', message: { role: 'toolResult', toolCallId: 'ok', isError: true,
+        { type: 'message', message: { role: 'toolResult', toolCallId: 'ok', toolName: 'bash', isError: true,
           content: [{ type: 'text', text: 'ordinary failure' }] } },
       ] },
       ui: { notify: vi.fn() },
@@ -2189,7 +2189,7 @@ describe('cindy-bridge extension source', () => {
     // 最早的证据被淘汰。Bug 依据：原实现在上限后静默 return，长会话从第 65 个畸形
     // 调用起拒收过滤失效，pi#12150 锁死复发。最小失败输入：先记满 64 条，第 65 条
     // 拒收后发请求。tier: unit（进程内执行生成的 hook，不 spawn Pi）。
-    const rejectionText = 'Validation failed for tool "codemode":\n  - bad';
+    const rejectionText = 'Validation failed for tool "codemode":\n  - bad\n\nReceived arguments:\n{}';
     const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
     const ctx = { model, ui: { notify: vi.fn() } };
     const live = await loadRejectedRequestHooks();
@@ -2218,6 +2218,45 @@ describe('cindy-bridge extension source', () => {
     expect(wire).not.toContain('call_65');
     expect(wire).toContain('call_1');
     expect(wire).toContain('"ok"');
+  });
+
+  it('does not record a tool-originated error that merely quotes the validation prefix (codex P2)', async () => {
+    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_result 原生 hook；可观察结果是
+    // 引用校验前缀的自定义/MCP 工具错误不会被记入拒收集合，其调用对在下一请求原样
+    // 保留（模型能看到工具的真实失败）。Bug 依据：原实现只按前缀记账，工具错误文案
+    // 恰好引用 `Validation failed for tool "` 就会被误记并整对删除。最小失败输入：
+    // isError 事件带「同前缀但非完整校验结构」的文本，再发请求。tier: unit。
+    const model = { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } };
+    const ctx = { model, ui: { notify: vi.fn() } };
+    const live = await loadRejectedRequestHooks();
+    // 同前缀但名字锚不匹配（嵌入的是别的工具名）：
+    await live.fire('tool_result', { isError: true, toolCallId: 'call_echo_a', toolName: 'log_reader', input: {},
+      content: [{ type: 'text', text: 'Validation failed for tool "codemode": bad' }] }, ctx);
+    // 名字锚匹配但缺 Received arguments 尾锚：
+    await live.fire('tool_result', { isError: true, toolCallId: 'call_echo_b', toolName: 'log_reader', input: {},
+      content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad' }] }, ctx);
+    // 尾锚在但尾随内容不可解析为 JSON：
+    await live.fire('tool_result', { isError: true, toolCallId: 'call_echo_c', toolName: 'log_reader', input: {},
+      content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad\n\nReceived arguments:\nnot-json' }] }, ctx);
+    const payload = {
+      messages: [
+        { role: 'user', content: 'go' },
+        { role: 'assistant', content: null, tool_calls: [
+          { id: 'call_echo_a', type: 'function', function: { name: 'log_reader' } } ] },
+        { role: 'tool', tool_call_id: 'call_echo_a', content: 'file not found: validation.log' },
+        { role: 'assistant', content: null, tool_calls: [
+          { id: 'call_echo_b', type: 'function', function: { name: 'log_reader' } } ] },
+        { role: 'tool', tool_call_id: 'call_echo_b', content: 'Validation failed for tool "log_reader": bad' },
+        { role: 'assistant', content: null, tool_calls: [
+          { id: 'call_echo_c', type: 'function', function: { name: 'log_reader' } } ] },
+        { role: 'tool', tool_call_id: 'call_echo_c', content: 'Validation failed for tool "log_reader": bad\n\nReceived arguments:\nnot-json' },
+      ],
+    };
+    const messages = await live.fire('before_provider_request', { payload }, ctx);
+    const wire = JSON.stringify(messages);
+    expect(wire).toContain('call_echo_a');
+    expect(wire).toContain('call_echo_b');
+    expect(wire).toContain('call_echo_c');
   });
 
   it('registers the native PowerShell overlay on Windows when Pi exports its factory', () => {
