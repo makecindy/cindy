@@ -16,6 +16,8 @@ export interface PeerPathMetrics {
   peerRelayVia?: PeerRelayVia | null;
   /** Underlying direct transport (`'webrtc'` when direct P2P uses WebRTC DataChannel instead of native UDP). */
   directTransport?: 'udp' | 'webrtc';
+  /** Present while WebRTC carries traffic (P2P or TURN); null until that carrier has an RTT sample. */
+  webrtcRttMs?: number | null;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -46,8 +48,8 @@ export interface PeerChannel {
    */
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
-  /** Live RTT of both direct and relay paths (when measured) plus the local path preference. */
-  pathMetrics?(): PeerPathMetrics;
+  /** Live RTT and preference. A passive read leaves standby probing and route observations to the transport. */
+  pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   /** Change the local path preference (`auto` / `direct` / `relay`) and sync it with the peer on the control stream. */
   setPathPreference?(preference: PathPreference): void;
   /** The peer's authenticated direct UDP address while `path()` is `'direct'`, so a fast foreground resume can dial it first. */

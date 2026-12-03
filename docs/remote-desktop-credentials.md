@@ -106,12 +106,30 @@ signing or add a user setting. Keep the same certificate across local rebuilds.
 The helper is signed with a stable identifier and verified before entering the
 build cache; cached executables are verified before use.
 
+On supported Macs, the stable Personal runtime builds the credential helper and
+its SwiftPM resource bundle when preparing the signed app. Its receipt selects
+the bundled helper, whose certificate and identifier are checked before launch.
+Source checkouts and older Personal runtimes use a source-hashed signed binary
+cache and share SwiftPM build products under a per-profile build lock.
+
 An identity created by an older ad-hoc helper may require one macOS Keychain
 approval after switching to the signed build. Preserve that key and all saved pins;
-do not reset the Keychain or broaden its ACL. Setup/signing calls have a bounded
-50-second allowance within the existing remote desktop transport budget, and
-background status polling pauses during those calls. Ordinary remote desktop
-connections do not depend on this helper or on that authorization.
+do not reset the Keychain or broaden its ACL. The 50-second setup RPC allowance
+starts after local helper startup. The host polls native status while an
+authenticated peer is active and stops after the last one closes or expires.
+Background polls pause during interactive setup. Incoming exchanges still
+validate native session expiry and the console account.
+
+The desktop viewer reads local settings when host capabilities arrive. A failed
+unlock leaves the last confirmed settings visible. Windows can reuse one idle
+helper, and concurrent operations use separate native sessions. Closing a window
+during authentication revokes its operation.
+
+Current iOS native builds advertise local descriptor support. Earlier native
+builds still receive the access token during configuration. A new protected
+operation can wait briefly for a system authentication sheet to yield focus.
+Entering the background cancels credential use. Opening the Face ID sheet
+keeps the current viewer and security settings on screen.
 
 ## Setup diagnostics
 

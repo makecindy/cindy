@@ -66,6 +66,65 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
 });
 
+// Unit: remote-provider ACP tasks (agentDeviceId set) must still resolve through get_session_runtime
+// and expose their provider device id and route source instead of falling through to the built-in reader.
+it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
+  const { deps, live, service } = setup({ exists: false, live: false });
+  const getSessionRuntime = createLocalSessionRuntimeReader({
+    readAcpTask: async (id) => (id === 'remote-acp' ? {
+      model: 'gemini-4-neon',
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      agentDeviceId: 'dev-studio-1',
+    } : null),
+    readActivity: async (id) => ({
+      ...await deps.getSessionActivitySnapshot(),
+      sessionId: id,
+      phase: 'running',
+      source: 'live',
+    }),
+    live: (id) => (id === 'remote-acp' ? { ...live, agentKind: 'acp', model: 'gemini-4-neon' } : undefined),
+    readControl: async (_id, agentDeviceId) => ({
+      runtimeGeneration: 2,
+      fallbackEnabled: false,
+      routeSource: {
+        kind: agentDeviceId ? 'device' : 'local',
+        providerDeviceId: agentDeviceId ?? 'local',
+        providerDeviceName: agentDeviceId ? 'Mac Studio' : null,
+        managedBy: null,
+      },
+    }),
+    ownerGuard: () => () => true,
+    readOther: service.getSessionRuntime,
+  });
+  const server = createXdtHelperMcpServer({ sessionControl: { ...service, getSessionRuntime } },
+    { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+  try {
+    const response = await server.hostTools.call('get_session_runtime', { session_id: 'remote-acp' });
+    const part = response.content[0];
+    expect(JSON.parse(part.type === 'text' ? part.text : '{}')).toMatchObject({
+      ok: true,
+      session_id: 'remote-acp',
+      phase: 'running',
+      generation: 2,
+      effective: {
+        harness: 'acp',
+        model: 'gemini-4-neon',
+        provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        provider_device_id: 'dev-studio-1',
+      },
+      route_source: {
+        kind: 'device',
+        provider_device_id: 'dev-studio-1',
+        provider_device_name: 'Mac Studio',
+      },
+    });
+  } finally {
+    await server.close();
+  }
+});
+
 function item(origin?: AgentInputQueuedMessage['origin']): AgentInputQueuedMessage {
   return {
     clientId: 'queued-1',
