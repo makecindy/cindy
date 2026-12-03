@@ -5293,8 +5293,26 @@ function setState(
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
+  let disposedTailOnHistoryLoad: string | null = null;
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
+    if (!prev.historyLoaded && next.historyLoaded && !next.error) {
+      const intent = _disposedLiveErrorIntents.get(sessionId);
+      if (intent) {
+        const tail = findErrorTailMessage(next.messages, next.disposedErrorPersistId);
+        if (tail && isUndisposedErrorRowFor(tail, intent.text, next.disposedErrorPersistId)) {
+          _disposedLiveErrorIntents.delete(sessionId);
+          disposedTailOnHistoryLoad = tail.clientId;
+          next = {
+            ...next,
+            disposedErrorPersistId: tail.clientId,
+            messages: next.messages.map((m) =>
+              m.clientId === tail.clientId && m.role === 'error' ? { ...m, errorDismissed: true } : m,
+            ),
+          };
+        }
+      }
+    }
   }
   const previousIssueRequestId = prev.pendingIssueConfirm?.requestId;
   if (previousIssueRequestId && next.pendingIssueConfirm?.requestId !== previousIssueRequestId) {
@@ -5304,6 +5322,9 @@ function setState(
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
   }
   sessions.set(sessionId, next);
+  if (disposedTailOnHistoryLoad) {
+    void markLiveErrorRowDisposed(sessionId, disposedTailOnHistoryLoad);
+  }
   _touchSession(sessionId);
   if (!existing) {
     _evictLruIfNeeded(sessionId);
@@ -16405,6 +16426,20 @@ function setQueueEditLock(sessionId: string, clientId: string, locked: boolean):
   ).catch((err) => log.warn('setQueueEditLock failed:', err));
 }
 
+/**
+ * 设置/清除队列停点。clientId = 挂起那一条(它及之后不再自动派发),null = 恢复。
+ * 与其它队列编辑同口径:只靠 main 回填的 projection,本地不预改队列。
+ */
+function setQueueHold(sessionId: string, clientId: string | null): void {
+  if (!sessionId) return;
+  const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  runInputProjectionOperation(sessionId, (input) =>
+    boundaryOpts
+      ? input.setHold(sessionId, clientId, boundaryOpts)
+      : input.setHold(sessionId, clientId),
+  ).catch((err) => log.warn('setQueueHold failed:', err));
+}
+
 function moveQueueItem(sessionId: string, clientId: string, targetIndex: number): void {
   if (!sessionId || !clientId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
@@ -18025,6 +18060,16 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     requestInputProjection(sessionId);
     return Promise.resolve(false);
   }
+  if (queued.held === true) {
+    // 这条是用户设的停点:先拦在发起侧,不白跑一次 IPC;宿主仍会按自己的队列再判一次,
+    // 因为投影可能还没收到别处设下的停点。
+    log.warn('steerQueuedMessage rejected: queued message is paused', {
+      sessionId,
+      clientId,
+    });
+    requestInputProjection(sessionId);
+    return Promise.resolve(false);
+  }
   return withAgentSendDispatch(
     sessionId,
     () => Promise.resolve(false),
@@ -18217,27 +18262,24 @@ function popQueueTail(sessionId: string): boolean {
  * 用户点了 live 横幅的重试或关闭:这次错误算已处置。尾部横幅跳过同一 persistId,
  * 并尽快把即将/已经落库的 error 行标 dismissed。离开视图不会走这里。
  */
-function disposeLiveErrorPersist(sessionId: string): void {
+function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
   const state = sessions.get(sessionId);
   const persistId = state?.errorPersistId;
   if (persistId) {
-    markLiveErrorRowDisposed(sessionId, persistId);
-    return;
+    return markLiveErrorRowDisposed(sessionId, persistId);
   }
   const pending = currentPendingErrorRow(sessionId);
   if (pending) {
-    void pending.then((id) => {
-      if (id) markLiveErrorRowDisposed(sessionId, id);
-    });
-    return;
+    return pending.then((id) => (id ? markLiveErrorRowDisposed(sessionId, id) : false));
   }
-  if (!state?.error) return;
+  if (!state?.error) return Promise.resolve(false);
   const tailRowId = getLiveErrorMessageClientId(state);
-  if (tailRowId) markLiveErrorRowDisposed(sessionId, tailRowId);
+  const persistPromise = tailRowId ? markLiveErrorRowDisposed(sessionId, tailRowId) : Promise.resolve(false);
   _disposedLiveErrorIntents.set(sessionId, {
     text: state.error,
     queueIds: new Set(state.pendingQueue.map((item) => item.clientId)),
   });
+  return persistPromise;
 }
 
 function currentPendingErrorRow(sessionId: string): Promise<string | undefined> | undefined {
@@ -18259,17 +18301,19 @@ function matchesRetriedInput(
   return head.originalSyntheticTrigger === 'continue' && head.retrySourceClientId === sourceId;
 }
 
-function markLiveErrorRowDisposed(sessionId: string, clientId: string): void {
+function markLiveErrorRowDisposed(sessionId: string, clientId: string): Promise<boolean> {
   setState(sessionId, (s) =>
     s.disposedErrorPersistId === clientId ? s : { ...s, disposedErrorPersistId: clientId },
   );
-  void dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
+  return dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
     // 落库失败时 errorDismissed 已回滚;这里一并撤掉跳过标记,让尾部错误提示重新出现、
     // 用户可以再关一次。否则提示被藏着,重启后这一行又冒出来。
-    if (persisted || sessions.get(sessionId)?.disposedErrorPersistId !== clientId) return;
-    setState(sessionId, (s) =>
-      s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
-    );
+    if (!persisted && sessions.get(sessionId)?.disposedErrorPersistId === clientId) {
+      setState(sessionId, (s) =>
+        s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
+      );
+    }
+    return persisted;
   });
 }
 
@@ -18416,9 +18460,9 @@ function cancelUsageLimitWait(sessionId: string): void {
  * Dismiss the error banner without retrying. Also disposes the bound persist row
  * so the same error does not reappear as a tail banner in this view.
  */
-function clearError(sessionId: string): void {
-  if (!sessionId) return;
-  disposeLiveErrorPersist(sessionId);
+function clearError(sessionId: string): Promise<boolean> {
+  if (!sessionId) return Promise.resolve(false);
+  const disposed = disposeLiveErrorPersist(sessionId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runInputProjectionOperation(sessionId, (input) =>
     boundaryOpts ? input.clearError(sessionId, boundaryOpts) : input.clearError(sessionId),
@@ -18446,6 +18490,7 @@ function clearError(sessionId: string): void {
       errorPersistId: null,
     };
   });
+  return disposed;
 }
 
 function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
@@ -20837,6 +20882,8 @@ export const makerChatStore = {
   setQueueExpanded,
   /** Resume a paused queue and try dispatching the current head. */
   resumeQueue,
+  /** Set (clientId) or clear (null) the queue stop point; held rows never auto-send. */
+  setQueueHold,
   /** Move a queued row to a new insertion index. */
   moveQueueItem,
   /** Toggle a short-lived edit/drag lock that prevents auto-drain races. */

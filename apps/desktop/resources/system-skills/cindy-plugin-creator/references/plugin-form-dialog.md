@@ -46,6 +46,7 @@ if (r.ok && r.outcome === 'submit') {
 | `select` | 下拉 | 选项的 value;不在选项里时为空串 | `options`(≤50,value ≤512 字)、`placeholder`、`required` |
 | `choice` | 分段单选 | 选项的 value;缺省第一个 | `options`(≤5,label ≤12 字) |
 | `switch` | 开关 | 布尔 | — |
+| `model` | Cindy 统一模型选择器 | `PluginModelPickerRoute` 或 `null`(未选 / 跟随默认) | `placeholder`、`clearLabel`(列表首行「跟随 / 恢复默认」选项文案,≤80 字)、`allowRemote`(布尔,缺省 `false`,设为 `true` 才允许选其他电脑与分享来源)、`required` |
 | `list` | 一张张可增删的卡片 | `[{ id?, <字段 key>: 值 }]` | `itemLabel`、`addText`、`maxItems`(1–20)、`fields`(≤8 个基础字段,不能再套列表) |
 
 所有字段都有 `key`(字母开头、字母数字下划线、≤32,不能是 `id`)与 `label`(≤40),可选 `hint`(≤120)。
@@ -53,8 +54,7 @@ if (r.ok && r.outcome === 'submit') {
 
 版式:弹窗固定高度,内容在中间滚动;每个字段一行,左边标签(约 6 个汉字宽,长了会换行)、右边控件,
 所以**标签尽量短、能不写 hint 就不写**,让 placeholder 和选项本身把意思说清。列表条目平时收成一行摘要,
-同时只展开一条编辑:摘要标题取条目里**第一个 `text` 字段**的内容,副标题是各 `select` / `choice` 的选中项
-(按字段顺序),所以把最能代表这一条的文字字段放在第一个。必填项在用户点保存时才检查,没填的条目会被展开并就地提示。
+同时只展开一条编辑:摘要标题取条目里**第一个 `text` 字段**的内容,副标题是各 `select` / `choice` / 已选 `model` 的选中项(未选的 `model` 不占位,按字段顺序),所以把最能代表这一条的文字字段放在第一个。必填项在用户点保存时才检查,没填的条目会被展开并就地提示。
 
 规则与红线:
 
@@ -76,4 +76,6 @@ if (r.ok && r.outcome === 'submit') {
   同款确认框再问一次,用户确认后才回 `outcome: 'action'`。删除这类操作请同时给 `danger` 与 `confirm`;
 - 手机插件页(带 `mobilePageId`)与 Node Host 暂不支持,分别回 UNAVAILABLE 与不支持;
 - **检测接口再用**:旧版 Cindy 没有 `cindy.form`(`typeof cindy.form !== 'function'`),新增的
-  `form` 声明在旧客户端只是保留数据、不生效;插件要能退回自己的页面,`minCindyVersion` 不能替代这一步。
+  `form` 声明在旧客户端只是保留数据、不生效;已经支持 `cindy.form` 但尚未支持 `type: 'model'` 的
+  旧版本会在请求里带 `model` 字段时返回 `INVALID_REQUEST`。插件要能按需降级或退回自己的页面,
+  `minCindyVersion` 不能替代这一步。
