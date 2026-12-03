@@ -356,11 +356,29 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     const liveId = idFor("maker:input:get")!;
     const before = { connections: relay.connections.get("host"), depth: host.client.getReliableSendQueueDepth("phone") };
     expect(before.depth).toBe(2);
+    let phoneOfflineOnHost = false;
+    cleanups.push(host.client.onPresenceChanged(presence => {
+      if (presence.deviceId === "phone" && !presence.online) phoneOfflineOnHost = true;
+    }));
     const close = once(phone.sockets.at(-1)!, "close");
     relay.disconnect("phone");
     const [closeCode] = await close;
     expect(closeCode).toBe(1006);
+    await until(() => expect(phoneOfflineOnHost).toBe(true));
+    // Stop dropping while phone is offline so the relay returns real DEVICE_OFFLINE to host,
+    // while still blocking premature delivery if phone reconnects before open() under heavy CI load.
+    relay.dropFrames(frame =>
+      (relay.connections.get("phone") ?? 0) > 1
+      && frame.kind === "invoke-result"
+      && frame.src === "host"
+      && frame.dst === "phone");
     await until(() => expect(host.client.isLinkReady("phone")).toBe(false));
+    // Drain any pre-link-down frames already written to host's TCP socket before snapshotting afterClose.
+    const beforeBarrier = relay.frames.length;
+    host.client.sendPresence({ busy: false });
+    await until(() => expect(relay.frames.slice(beforeBarrier).some(
+      frame => frame.src === "host" && frame.kind === "presence-set",
+    )).toBe(true));
     const afterClose = relay.frames.length;
     expect(await expired).toEqual({ error: "INVOKE_TIMEOUT" });
     expect(host.client.getReliableSendQueueDepth("phone")).toBeGreaterThan(0);

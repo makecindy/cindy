@@ -24,7 +24,9 @@ export interface SetSessionHiddenInput {
   now?: number;
 }
 
-export function createSetSessionHidden(publish: (sessionId: string, hidden: boolean, time: string) => void) {
+export function createSetSessionHidden(
+  publish: (sessionId: string, hidden: boolean, time: string, status: string) => void,
+) {
   return async function setSessionHidden(input: SetSessionHiddenInput): Promise<boolean> {
     const client = input.db ?? getDbClient();
     const now = input.now ?? Date.now();
@@ -37,13 +39,13 @@ export function createSetSessionHidden(publish: (sessionId: string, hidden: bool
         ne(sessions.status, 'deleted'),
         input.hidden ? isNull(sessions.hiddenAt) : isNotNull(sessions.hiddenAt),
       ))
-      .returning({ id: sessions.id });
+      .returning({ id: sessions.id, status: sessions.status });
     if (!updated.length) return false;
     noteSessionHidden(input.sessionId, input.hidden, client);
     // 账号已切换时不向新账号的窗口广播旧账号的任务变化。
     if (getCurrentDbClientSnapshot()?.client !== client) return true;
     const iso = new Date(now).toISOString();
-    publish(input.sessionId, input.hidden, iso);
+    publish(input.sessionId, input.hidden, iso, updated[0]!.status);
     return true;
   };
 }

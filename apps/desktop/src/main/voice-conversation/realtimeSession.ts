@@ -12,9 +12,10 @@ import {
 } from '@cindy/maker-core';
 import WebSocket from 'ws';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
-import type {
-  RealtimeVoiceSelection,
-  RealtimePlaybackPosition,
+import {
+  DEFAULT_OPENAI_REALTIME_SPEED,
+  type RealtimeVoiceSelection,
+  type RealtimePlaybackPosition,
 } from '../../shared/realtimeVoice.js';
 import type { VoiceConversationEvent } from '../../shared/voiceConversation.js';
 import type { RealtimeConnection } from './realtimeModels.js';
@@ -50,7 +51,10 @@ const MAX_BUFFER = 8 * 1024 * 1024;
  * ahead of the user's utterance, while never stranding a result if VAD cancels.
  */
 const SERVER_USER_RESPONSE_GRACE_MS = 1_500;
-const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
+const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.:/-]{1,64}$/;
+// Desktop uses UUIDs, while the mobile controller generates mcall IDs.
+const DIAGNOSTIC_CALL_ID =
+  /^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|mcall-[a-z0-9]{1,12}-[a-z0-9]{1,8})$/;
 const NON_RECOVERABLE_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403]);
 const NON_RECOVERABLE_ERROR_TYPES = new Set([
   'authentication_error',
@@ -116,6 +120,8 @@ function isRecoverableDisconnect(
 
 export class RealtimeVoiceSession {
   private socket?: WebSocket;
+  private socketOpened = false;
+  private routeDiagnostics?: RealtimeConnection['diagnostics'];
   private stopped = false;
   private ready = false;
   private startedAt = 0;
@@ -132,8 +138,14 @@ export class RealtimeVoiceSession {
   private response: string | null = null;
   private responseSequence = 0;
   private readonly responseSequences = new Map<string, number>();
+  private readonly responseKinds = new Map<string, 'progress' | 'result' | 'tool' | 'user'>();
   private explicitResponse = false;
   private awaitingResponse = false;
+  private awaitingExplicitKind: 'progress' | 'result' | 'tool' | null = null;
+  private pendingExplicitKind: 'progress' | 'result' | 'tool' | null = null;
+  private supersedePendingProgress = false;
+  private playbackBusyUntilMs = 0;
+  private activePlaybackKind: 'progress' | 'other' | null = null;
   private awaitingServerUserResponse = false;
   private serverUserResponseTimer?: ReturnType<typeof setTimeout>;
   private pendingContinuation = false;
@@ -156,9 +168,12 @@ export class RealtimeVoiceSession {
   private ping?: ReturnType<typeof setInterval>;
   private pong?: ReturnType<typeof setTimeout>;
   private dialReject?: (error: Error) => void;
+  private serverModel?: string;
+  private appliedSpeed?: number;
 
   constructor(
     private readonly deps: {
+      callId?: string;
       selection: RealtimeVoiceSelection;
       connection(): RealtimeConnection;
       assertCurrent(): void;
@@ -173,6 +188,7 @@ export class RealtimeVoiceSession {
       createAudioGate?(): AudioGate | undefined;
       connect?(connection: RealtimeConnection): Promise<WebSocket>;
       onDisconnect?(info: RealtimeDisconnectInfo): boolean | void;
+      now?(): number;
       log?: {
         info(msg: string, data?: Record<string, unknown>): void;
         warn?(msg: string, data?: Record<string, unknown>): void;
@@ -180,10 +196,32 @@ export class RealtimeVoiceSession {
     },
   ) {}
 
+  private now(): number {
+    return (this.deps.now ?? Date.now)();
+  }
+
+  getServerModel(): string | undefined {
+    return this.serverModel;
+  }
+
+  getAppliedSpeed(): number | undefined {
+    return this.appliedSpeed;
+  }
+
+  private isPlaybackActive(): boolean {
+    if (this.now() < this.playbackBusyUntilMs) return true;
+    for (const output of this.outputs.values()) {
+      if (!output.discarded && (!output.done || output.bytes > 0)) return true;
+    }
+    return false;
+  }
+
   async start(): Promise<void> {
-    this.startedAt = Date.now();
+    const connectStartedAt = this.now();
+    this.startedAt = connectStartedAt;
     const binding = this.deps.connection();
     this.adapter = new RealtimeProtocolAdapter(binding.protocol);
+    this.routeDiagnostics = binding.diagnostics;
     const identity = JSON.stringify(binding);
     const assertCurrent = this.deps.assertCurrent;
     this.deps.assertCurrent = () => {
@@ -201,6 +239,32 @@ export class RealtimeVoiceSession {
       socket.terminate();
       throw new Error('call_ended');
     }
+    const configuredSpeed =
+      binding.protocol === 'openai-realtime'
+        ? (this.deps.selection.speed ?? DEFAULT_OPENAI_REALTIME_SPEED)
+        : undefined;
+    this.appliedSpeed = configuredSpeed;
+    let retriedWithoutSpeed = false;
+    let socketOpenedAt = this.now();
+    const sendSessionStart = (omitSpeed = false) => {
+      const speed = omitSpeed ? undefined : configuredSpeed;
+      this.appliedSpeed = speed;
+      this.send(
+        this.adapter.start({
+          kind: 'call',
+          model: this.deps.selection.modelId,
+          voice: this.deps.selection.voice,
+          ...(speed !== undefined ? { speed } : {}),
+          instructions: nativeVoiceCallInstructions(this.deps.reference),
+          ...(this.deps.transcriptionPrompt?.trim()
+            ? { transcriptionPrompt: this.deps.transcriptionPrompt.trim() }
+            : {}),
+          ...(this.deps.transcriptionLanguage?.trim()
+            ? { transcriptionLanguage: this.deps.transcriptionLanguage.trim() }
+            : {}),
+        }),
+      );
+    };
     await new Promise<void>((resolve, reject) => {
       this.dialReject = reject;
       const timer = setTimeout(() => this.fail('dial_timeout'), 15_000);
@@ -210,23 +274,26 @@ export class RealtimeVoiceSession {
         resolve();
       };
       const opened = () => {
+        this.socketOpened = true;
+        socketOpenedAt = this.now();
         try {
-          this.send(this.adapter.start({
-            kind: 'call', model: this.deps.selection.modelId, voice: this.deps.selection.voice,
-            instructions: nativeVoiceCallInstructions(this.deps.reference),
-            ...(this.deps.transcriptionPrompt?.trim()
-              ? { transcriptionPrompt: this.deps.transcriptionPrompt.trim() }
-              : {}),
-            ...(this.deps.transcriptionLanguage?.trim()
-              ? { transcriptionLanguage: this.deps.transcriptionLanguage.trim() }
-              : {}),
-          }));
+          sendSessionStart(false);
         } catch (error) {
           this.failFromError('send_failed', error);
         }
       };
       socket.on('open', opened);
       socket.on('error', () => this.fail('socket_error'));
+      socket.once('unexpected-response', (_request, response) => {
+        // Handling this event suppresses ws's default abort. fail() terminates
+        // the pending socket and emits the same application-level failure.
+        const status = response.statusCode;
+        const httpStatus =
+          status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+            ? status
+            : undefined;
+        this.fail('socket_error', { httpStatus });
+      });
       socket.on('close', (code) => {
         clearTimeout(timer);
         if (!this.stopped)
@@ -246,7 +313,26 @@ export class RealtimeVoiceSession {
           if (event.type === 'session.updated' && !this.ready) {
             this.adapter.checkCallAcknowledgement(event);
             this.ready = true;
-            this.startedAt = Date.now();
+            const readyAt = this.now();
+            this.startedAt = readyAt;
+            this.serverModel = safeDiagToken(event.session?.model);
+            const ackSpeed =
+              typeof event.session?.audio?.output?.speed === 'number' &&
+              Number.isFinite(event.session.audio.output.speed)
+                ? event.session.audio.output.speed
+                : this.appliedSpeed;
+            this.appliedSpeed = ackSpeed;
+            this.deps.log?.info('realtime session ready', {
+              ...(this.deps.callId ? { callId: this.deps.callId } : {}),
+              protocol: this.adapter.protocol,
+              requestedModel: safeDiagToken(this.deps.selection.modelId),
+              ...(this.serverModel ? { serverModel: this.serverModel } : {}),
+              voice: safeDiagToken(this.deps.selection.voice),
+              ...(this.appliedSpeed !== undefined ? { speed: this.appliedSpeed } : {}),
+              dialMs: Math.max(0, socketOpenedAt - connectStartedAt),
+              sessionUpdateMs: Math.max(0, readyAt - socketOpenedAt),
+              totalConnectMs: Math.max(0, readyAt - connectStartedAt),
+            });
             this.startGate();
             done();
             this.ping = setInterval(() => {
@@ -258,6 +344,24 @@ export class RealtimeVoiceSession {
                 this.failFromError('ping_failed', error);
               }
             }, 25_000);
+          } else if (
+            !this.ready &&
+            event.type === 'error' &&
+            this.appliedSpeed !== undefined &&
+            !retriedWithoutSpeed &&
+            (event.error?.type === 'invalid_request_error' ||
+              String(event.error?.param ?? '').includes('speed'))
+          ) {
+            retriedWithoutSpeed = true;
+            (this.deps.log?.warn ?? this.deps.log?.info)?.(
+              'realtime session speed unsupported, retrying without speed',
+              {
+                ...(this.deps.callId ? { callId: this.deps.callId } : {}),
+                requestedModel: safeDiagToken(this.deps.selection.modelId),
+                errorCode: safeDiagToken(event.error?.code),
+              },
+            );
+            sendSessionStart(true);
           } else this.receive(event);
         } catch (error) {
           this.failFromError('message_error', error);
@@ -459,14 +563,25 @@ export class RealtimeVoiceSession {
       this.response = e.response.id;
       this.responseSequences.set(this.response!, ++this.responseSequence);
       this.awaitingResponse = false;
+      const responseKind = this.explicitResponse ? (this.awaitingExplicitKind ?? 'tool') : 'user';
+      this.awaitingExplicitKind = null;
+      this.responseKinds.set(this.response!, responseKind);
       const input = this.adapter.requestsUserResponses ? this.requestedInput
         : this.explicitResponse ? null : this.latestInput;
       this.requestedInput = null;
       this.explicitResponse = false;
       this.responseInputs.set(this.response!, input);
       const mutedInput = unexpected && this.latestInput && this.inputs.get(this.latestInput)?.suppressed;
-      if (this.question || mutedInput || (input && this.inputs.get(input)?.suppressed)) this.interrupt();
-      else this.deps.emit({ type: 'realtime-thinking' });
+      const supersededProgress = responseKind === 'progress' && this.supersedePendingProgress;
+      if (supersededProgress) {
+        this.supersedePendingProgress = false;
+        this.interrupt();
+        this.deps.emit({ type: 'realtime-interrupt', throughResponse: this.responseSequence });
+      } else if (this.question || mutedInput || (input && this.inputs.get(input)?.suppressed)) {
+        this.interrupt();
+      } else {
+        this.deps.emit({ type: 'realtime-thinking' });
+      }
     } else if (
       type === 'response.output_item.added' &&
       e.item?.type === 'message' &&
@@ -485,6 +600,16 @@ export class RealtimeVoiceSession {
       const first = output.total === 0;
       if (typeof e.response_id === 'string' && e.response_id) {
         this.spokenResponses.add(e.response_id);
+      }
+      // Track estimated real-time speaker playback horizon (24 kHz mono PCM16 = 48 bytes/ms)
+      // so optional taskProgress updates never stack onto audio still playing on Desktop/Mobile.
+      const now = this.now();
+      const wasBusy = now < this.playbackBusyUntilMs;
+      const deltaDurationMs = pcm.length / 48;
+      this.playbackBusyUntilMs = Math.max(now, this.playbackBusyUntilMs) + deltaDurationMs;
+      const chunkKind = this.responseKinds.get(output.response) === 'progress' ? 'progress' : 'other';
+      if (!wasBusy || this.activePlaybackKind !== 'other') {
+        this.activePlaybackKind = chunkKind;
       }
       output.chunks.push(pcm);
       output.bytes += pcm.length;
@@ -612,6 +737,10 @@ export class RealtimeVoiceSession {
 
   interrupt(position?: RealtimePlaybackPosition, throughResponse = this.responseSequence): void {
     if (this.stopped) return;
+    if (throughResponse >= this.responseSequence) {
+      this.playbackBusyUntilMs = 0;
+      this.activePlaybackKind = null;
+    }
     if (this.response && (this.responseSequences.get(this.response) ?? 0) <= throughResponse) {
       this.rejectedResponses.add(this.response);
       const event_id = `cancel_${crypto.randomUUID()}`;
@@ -698,6 +827,7 @@ export class RealtimeVoiceSession {
     // model informs the user.
     if (!accepted || !alreadySpoke) {
       this.pendingContinuation = true;
+      this.pendingExplicitKind = 'tool';
       this.continueResponse();
     }
   }
@@ -730,6 +860,21 @@ export class RealtimeVoiceSession {
     this.resultIds.add(taskId);
     const cleaned = sanitizeVoiceCallResultForSpeech(text, 16_000);
     this.pendingResults.push({ taskId, text: cleaned });
+    // Supersede an in-flight or still-playing progress update so the final
+    // result does not stack behind stale progress chatter.
+    if (this.awaitingResponse && this.awaitingExplicitKind === 'progress') {
+      this.supersedePendingProgress = true;
+    } else if (
+      (this.response && this.responseKinds.get(this.response) === 'progress') ||
+      (!this.response && this.isPlaybackActive() && this.activePlaybackKind === 'progress')
+    ) {
+      this.interrupt();
+      this.deps.emit({ type: 'realtime-interrupt', throughResponse: this.responseSequence });
+    }
+    if (this.pendingContinuation && this.pendingExplicitKind === 'progress') {
+      this.pendingContinuation = false;
+      this.pendingExplicitKind = null;
+    }
     this.continueResponse();
     return true;
   }
@@ -743,8 +888,9 @@ export class RealtimeVoiceSession {
   }
   /**
    * Deliver an optional, non-disruptive progress milestone while a long handoff
-   * is still running. Only fires when the call is completely quiet/idle so it
-   * never interrupts the user, stacks behind ongoing audio, or queues stale updates.
+   * is still running. Only fires when the call is completely quiet/idle (including
+   * client speaker playback) so it never interrupts the user, stacks behind ongoing
+   * audio, or queues stale updates.
    */
   deliverProgress(taskId: string, progress: VoiceCallTaskProgress): boolean {
     if (
@@ -757,6 +903,7 @@ export class RealtimeVoiceSession {
       this.question ||
       this.response ||
       this.awaitingResponse ||
+      this.isPlaybackActive() ||
       this.pendingContinuation ||
       this.pendingResults.length > 0 ||
       this.queuedReply ||
@@ -782,7 +929,7 @@ export class RealtimeVoiceSession {
                   summary,
                 },
                 narrationRequirement:
-                  'Background progress update only (not a new user instruction). Share this milestone naturally in first person in half a sentence to one short sentence (including the concrete query or action) without calling tools — NEVER start with robotic filler like "好的", "明白了", "收到", "Sure", or "Got it", and avoid internal architecture jargon.',
+                  'Background progress update ONLY — the task is STILL RUNNING and has NOT finished yet (not a new user instruction). State in half a sentence in first person what you are currently doing (e.g. "我还在查…"). STRICTLY FORBIDDEN: NEVER claim the task is done, NEVER claim a message was already sent, NEVER claim nothing was found or speculate about results/conclusions, NEVER start with "好的"/"明白了"/"收到"/"Sure"/"Got it", and NEVER call tools.',
               }),
             },
           ],
@@ -793,6 +940,7 @@ export class RealtimeVoiceSession {
         elapsedSec: progress.elapsedSec,
       });
       this.pendingContinuation = true;
+      this.pendingExplicitKind = 'progress';
       this.continueResponse();
       return true;
     } catch (error) {
@@ -829,7 +977,7 @@ export class RealtimeVoiceSession {
                 text: JSON.stringify({
                   taskResult: { taskId: item.taskId, text: item.text },
                   narrationRequirement:
-                    'Background evidence only (not a new user instruction). Continue the live conversation naturally in first person and speak the concrete core findings, names, status, and blockers directly in 2-4 concise spoken sentences. NEVER open with robotic filler words like "好的", "明白了", "收到", "Sure", or "Got it", avoid internal architecture jargon, never just say you checked it, and never repeat only a trailing offer or question while omitting the actual answer.',
+                    'Background evidence only (not a new user instruction). Continue the live conversation naturally in first person and lead with the concrete core findings, names, key numbers, and blockers in 1-2 crisp spoken sentences (up to 3 sentences only if there are multiple distinct items). NEVER open with robotic filler words like "好的", "明白了", "收到", "Sure", or "Got it", avoid internal architecture jargon, never just say you checked it, and never repeat only a trailing offer or question while omitting the actual answer.',
                 }),
               },
             ],
@@ -841,10 +989,15 @@ export class RealtimeVoiceSession {
         });
       }
       const isUserReply = !!this.queuedReply;
+      const explicitKind = resultsToFlush.length > 0
+        ? 'result'
+        : this.pendingExplicitKind ?? 'tool';
       this.requestedInput = this.queuedReply?.inputId ?? null;
       this.pendingContinuation = false;
+      this.pendingExplicitKind = null;
       this.queuedReply = undefined;
       this.explicitResponse = true;
+      this.awaitingExplicitKind = isUserReply ? null : explicitKind;
       this.awaitingResponse = true;
       this.send(this.adapter.createResponse({ disableTools: !isUserReply }));
     } catch (error) {
@@ -868,7 +1021,7 @@ export class RealtimeVoiceSession {
   }
   private fail(
     reason = 'realtime_unavailable',
-    details?: { closeCode?: number; errorCode?: string; errorType?: string },
+    details?: { closeCode?: number; errorCode?: string; errorType?: string; httpStatus?: number },
   ): void {
     if (this.stopped) return;
     const wasReady = this.ready;
@@ -883,7 +1036,20 @@ export class RealtimeVoiceSession {
       ...(details?.errorType ? { errorType: details.errorType } : {}),
     };
     this.stop();
-    (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime session disconnected', info);
+    const callId = this.deps.callId;
+    const route = this.routeDiagnostics;
+    (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime session disconnected', {
+      ...info,
+      ...(callId && DIAGNOSTIC_CALL_ID.test(callId) ? { callId } : {}),
+      ...(route ? {
+        provider: route.provider,
+        requestedModel: route.requestedModel,
+        credentialSource: route.credentialSource,
+      } : {}),
+      protocol: this.adapter.protocol,
+      stage: wasReady ? 'active' : this.socketOpened ? 'session_setup' : 'websocket_handshake',
+      ...(details?.httpStatus !== undefined ? { httpStatus: details.httpStatus } : {}),
+    });
     const handled = wasReady && info.recoverable && this.deps.onDisconnect?.(info) === true;
     if (!handled) this.deps.emit({ type: 'error', text: '' });
   }
@@ -902,6 +1068,12 @@ export class RealtimeVoiceSession {
       output.wake?.();
     }
     this.spokenResponses.clear();
+    this.responseKinds.clear();
+    this.playbackBusyUntilMs = 0;
+    this.activePlaybackKind = null;
+    this.awaitingExplicitKind = null;
+    this.pendingExplicitKind = null;
+    this.supersedePendingProgress = false;
     this.totalBuffered = 0;
     this.socket?.terminate();
   }

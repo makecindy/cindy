@@ -182,7 +182,9 @@ export type VoiceConversationEvent = {
     | { type: 'ended' }
     | { type: 'call-record'; record: VoiceCallRecord }
     /** "Recognize my voice" muted speech judged to be someone else. */
-    | { type: 'speaker-filtered' };
+    | { type: 'speaker-filtered' }
+    /** Local dictation temporarily suspended/resumed this desktop call's mic and playback. */
+    | { type: 'dictation-suspended'; suspended: boolean };
 };
 export type VoiceCallSelection = VoiceConversationSelection | RealtimeVoiceSelection;
 export type VoiceConversationStart = VoiceCallSelection & {

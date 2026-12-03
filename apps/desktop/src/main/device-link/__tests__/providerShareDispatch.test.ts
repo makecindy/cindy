@@ -161,17 +161,78 @@ describe('provider share link admission', () => {
     expect(String(refusals[0][0])).toContain('provider-not-remote');
   });
 
-  it('refuses guests without access or without the capability', () => {
+  // Unit regression (2026-11-30): refusing an unleased guest at link-open must close with 'user'
+  // (immediate LINK_NOT_OPEN without durable revocation or transport-timeout reopen/breaker loops).
+  it('refuses guests without access with user close and without capability with revoked close', () => {
     const client = fakeClient();
     __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
     state.access = ACCESS;
     __testing.handleLinkOpen(client, GUEST, 'req-2', { capabilities: [] } as never, 0, true);
     expect(client.sendLinkAccept).not.toHaveBeenCalled();
     expect(client.closeLink).toHaveBeenCalledTimes(2);
+    expect(client.closeLink).toHaveBeenNthCalledWith(1, GUEST, 'user', 'inbound');
+    expect(client.closeLink).toHaveBeenNthCalledWith(2, GUEST, 'revoked', 'inbound');
+  });
+
+  // Unit regression (2026-11-30): when a previously accepted guest link loses access (e.g. delegated lease expiry)
+  // and later hits admission with ACCESS_REVOKED, dispatch must close the stale inbound link so the guest tears it down
+  // instead of sending further invokes hours later. Transient owner readiness denials must keep the link open.
+  it('closes a stale accepted guest link after an ACCESS_REVOKED admission refusal, but not on transient readiness denials', async () => {
+    let denial: string | null = null;
+    setProviderShareAccess({
+      guestAccess: () => state.access,
+      denial: () => denial,
+      ensureKnown: async () => undefined,
+      hasShares: () => true,
+    });
+    const client = fakeClient();
+    __testing.setActiveClient(client);
+    state.access = ACCESS;
+    __testing.handleLinkOpen(client, GUEST, 'open-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
+
+    // Transient readiness denial keeps the link intact.
+    state.access = null;
+    denial = 'snapshot-not-loaded';
+    await __testing.handleInvoke(client, GUEST, 'inv-pending', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
+    expect(client.closeLink).not.toHaveBeenCalled();
+
+    // Definitive ACCESS_REVOKED admission refusal sends the error result and closes the stale inbound link with 'user'.
+    denial = 'delegation-expired';
+    await __testing.handleInvoke(client, GUEST, 'inv-expired', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
+    expect(vi.mocked(client.sendInvokeResult).mock.calls.at(-1)?.[2]).toEqual({
+      ok: false,
+      error: { code: 'ACCESS_REVOKED', message: 'provider share is not available' },
+    });
+    expect(client.closeLink).toHaveBeenCalledExactlyOnceWith(GUEST, 'user', 'inbound');
   });
 });
 
 describe('provider share invoke', () => {
+  // Unit / real invoke boundary: metadata must survive as bounded wire causes,
+  // so O cannot turn an owner's refusal into another executor's grant/check.
+  // Previous coverage only exercised admission denials, not handler exceptions.
+  it.each([
+    [{ statusCode: 401 }, 'ACCESS_DENIED'],
+    [{ status: 403 }, 'ACCESS_DENIED'],
+    [{ statusCode: 404 }, 'ACCESS_DENIED'],
+    [{ code: 'PERMISSION_DENIED', statusCode: 503 }, 'ACCESS_DENIED'],
+    [{ code: 'NOT_FOUND' }, 'ACCESS_DENIED'],
+    [{ statusCode: 400 }, 'INVALID'],
+    [{ statusCode: 429 }, 'RATE_LIMITED'],
+    [{ statusCode: 503 }, 'UNAVAILABLE'],
+  ] as const)('keeps handler failure %j as a bounded %s response', async (metadata, expected) => {
+    state.access = ACCESS;
+    const handle = vi.fn(async () => { throw Object.assign(new Error('owner-private-details'), metadata); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringContaining(`[REMOTE_AGENT_${expected}]`) } });
+    expect(JSON.stringify(response)).not.toContain('owner-private-details');
+    if (expected === 'ACCESS_DENIED' && !response.ok) {
+      expect(sharedTaskFailureReason(Object.assign(new Error(response.error.message), { code: response.error.code }))).toBe('denied');
+    }
+  });
+
   // #10848 unit: real dispatch admission, post-handler and send/outbox gates
   // must retain bounded pending diagnostics without admitting or leaking data.
   it.each(['snapshot-not-loaded', 'member-cleanup-pending'])('keeps %s pending at admission and after the handler', async (denial) => {

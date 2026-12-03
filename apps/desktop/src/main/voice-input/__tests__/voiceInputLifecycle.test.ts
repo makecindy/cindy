@@ -40,6 +40,12 @@ const m = vi.hoisted(() => {
     isOverlaySender: false,
     overlayTarget: null as { processName: string; bundleId?: string } | null,
     overlayContext: null as { selectionBefore: string; selectedText: string; selectionAfter: string } | null,
+    voiceConversationLease: false,
+    canSuspendVoiceCall: false,
+    suspendVoiceCall: vi.fn(async () => true),
+    resumeVoiceCall: vi.fn(async () => {}),
+    logInfo: vi.fn(),
+    logWarn: vi.fn(),
     handlers: new Map<string, (...args: any[]) => any>(),
     listeners: new Map<string, (...args: any[]) => any>(),
     restore: vi.fn(async (_id: number | symbol | 'remote-desktop') => {}), unregister: vi.fn(),
@@ -51,9 +57,15 @@ vi.mock('electron', () => ({ app: { isPackaged: true, once: vi.fn(), on: vi.fn()
   ipcMain: { handle: (name: string, fn: (...args: any[]) => any) => m.handlers.set(name, fn),
     on: (name: string, fn: (...args: any[]) => any) => m.listeners.set(name, fn) },
   shell: {}, systemPreferences: { getMediaAccessStatus: () => 'granted' } }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }) }));
-vi.mock('../../voice-conversation/index.js', () => ({ registerVoiceConversationIpc: vi.fn() }));
-vi.mock('../../voice-conversation/lease.js', () => ({ hasVoiceConversationLease: () => false }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: m.logInfo, warn: m.logWarn }) }));
+vi.mock('../../voice-conversation/index.js', () => ({
+  registerVoiceConversationIpc: vi.fn(() => ({
+    canSuspendForDictation: () => m.canSuspendVoiceCall,
+    suspendForDictation: m.suspendVoiceCall,
+    resumeFromDictation: m.resumeVoiceCall,
+  })),
+}));
+vi.mock('../../voice-conversation/lease.js', () => ({ hasVoiceConversationLease: () => m.voiceConversationLease }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => m.owner,
   getActiveAppSession: () => ({ dataOwnerId: m.owner }), isAppSessionBoundaryPending: () => m.boundary }));
 vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffectiveAuxiliaryModelChainSnapshot: () => 'chain' }));
@@ -150,6 +162,12 @@ beforeEach(() => {
   m.isOverlaySender = false;
   m.overlayTarget = null;
   m.overlayContext = null;
+  m.voiceConversationLease = false;
+  m.canSuspendVoiceCall = false;
+  m.suspendVoiceCall.mockClear().mockResolvedValue(true);
+  m.resumeVoiceCall.mockClear().mockResolvedValue(undefined);
+  m.logInfo.mockClear();
+  m.logWarn.mockClear();
   m.restore.mockClear();
   m.unregister.mockClear();
 });
@@ -403,6 +421,65 @@ describe('registered main dictation lifecycle (#6656)', () => {
       } else {
         expect(capturedContext).not.toHaveProperty('activeApp');
       }
+    } finally {
+      refine.mockRestore();
+    }
+  });
+
+  it('suspends a suspendable local voice call during dictation and rejects when another voice lease is non-suspendable', async () => {
+    const event = windowEvent();
+    m.voiceConversationLease = true;
+    m.canSuspendVoiceCall = false;
+
+    const blocked = await invoke('start', event, { refinementEnabled: false });
+    expect(blocked.ok).toBe(false);
+    expect(m.providers).toHaveLength(0);
+    expect(m.suspendVoiceCall).not.toHaveBeenCalled();
+
+    m.canSuspendVoiceCall = true;
+    const p = plan();
+    p.connect.resolve();
+    p.disposed.resolve();
+    const muteRes = await invoke('mute-system-audio', event);
+    expect(muteRes).toEqual({ ok: true });
+    expect(m.suspendVoiceCall).toHaveBeenCalledTimes(1);
+
+    const started = await invoke('start', event, { refinementEnabled: false });
+    expect(started.ok).toBe(true);
+    expect(m.suspendVoiceCall).toHaveBeenCalledTimes(2);
+    expect(m.providers).toHaveLength(1);
+
+    await invoke('stop', event);
+    expect(m.resumeVoiceCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a classified safe reason without transcript text when refinement returns no_change', async () => {
+    const refine = vi.spyOn(DictationRefiner.prototype, 'refine').mockResolvedValue({
+      accepted: false,
+      rejectionReason: 'no_change',
+      sourceSegmentIds: [],
+      basedOnText: 'secret-spoken-phrase',
+      elapsedMs: 12,
+    });
+    const event = windowEvent();
+    const p = plan();
+    p.connect.resolve();
+    p.disposed.resolve();
+    try {
+      const started = await invoke('start', event, { refinementEnabled: true });
+      expect(started.ok).toBe(true);
+      await invoke('stop', event);
+      const summaryCall = m.logInfo.mock.calls.find(
+        ([message]) => message === 'refinement latency summary',
+      );
+      expect(summaryCall).toBeDefined();
+      expect(summaryCall![1]).toMatchObject({
+        outcome: 'rejected',
+        reason: 'no_change',
+        basedOnChars: 'secret-spoken-phrase'.length,
+      });
+      expect(summaryCall![1]).not.toHaveProperty('refinedChars');
+      expect(JSON.stringify(summaryCall![1])).not.toContain('secret-spoken-phrase');
     } finally {
       refine.mockRestore();
     }

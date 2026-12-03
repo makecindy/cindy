@@ -3,11 +3,19 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { DeviceLinkClient, PROTOCOL_VERSION, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+import { DeviceLinkClient, PROVIDER_METADATA_TRUST_MS, PROTOCOL_VERSION, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   type Envelope, type WsLike, type ProviderPickerModel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import { useDeviceProviders, type UseDeviceProvidersResult } from '@/device-link/useDeviceProviders';
-import { clearAllDeviceProviders, evictDeviceProviders, fetchDeviceProviders, fetchDeviceProvidersFresh } from '@/device-link/deviceProvidersCache';
+import {
+  clearAllDeviceProviders,
+  evictDeviceProviders,
+  fetchDeviceProviders,
+  fetchDeviceProvidersFresh,
+  getCachedDeviceProviders,
+  invalidateDeviceProvidersForRefresh,
+  markDeviceProvidersStale,
+} from '@/device-link/deviceProvidersCache';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 
@@ -517,5 +525,66 @@ describe('model catalog failure recovery', () => {
     await advance(60_000);
     expect(values.b.providers[0].id).toBe('b');
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  // Regression (2026-12-01): transient offline and push refreshes must keep cached models
+  // visible across mounted hooks and newly opened pickers until fresh sync settles, while
+  // explicit eviction / revocation still clears immediately.
+  // PR #14296 unit regression: old peers without providerContinuity could leave stale rows
+  // in the picker indefinitely. Feed a successful legacy response through the real hook and go offline.
+  it('expires the mounted legacy provider catalog while offline', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValueOnce(catalog('legacy'));
+    await render();
+    expect(values.a.providers.map(provider => provider.id)).toEqual(['legacy']);
+
+    state.context.status = 'offline';
+    await act(async () => markDeviceProvidersStale('a'));
+    await render();
+    await advance(PROVIDER_METADATA_TRUST_MS - 1);
+    expect(values.a.providers.map(provider => provider.id)).toEqual(['legacy']);
+    await advance(1);
+    expect(values.a.providers).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains bounded display providers across transient offline stale mark and refresh remounts', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValue(catalog('cached'));
+    await render('a', false);
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('cached');
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Transient offline marks cache stale without wiping displayed models or hammering offline host.
+    await act(async () => { markDeviceProvidersStale('a'); });
+    expect(getCachedDeviceProviders('a')).toBeUndefined();
+    expect(values.a.providers[0].id).toBe('cached');
+    expect(values.a.ready).toBe(false);
+    expect(values.a.loading).toBe(false);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Opening the picker while stale quietly re-syncs without clearing cached models first.
+    let resolveResync!: (value: ReturnType<typeof catalog>) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveResync = resolve; }));
+    await render('a', true);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(values.a.providers[0].id).toBe('cached');
+    await act(async () => { resolveResync(catalog('fresh')); });
+    expect(values.a.ready).toBe(true);
+    expect(values.a.providers[0].id).toBe('fresh');
+
+    // A newly mounted picker during an in-flight refresh also starts from the retained display snapshot.
+    await act(async () => { invalidateDeviceProvidersForRefresh('a'); });
+    read.mockImplementationOnce(() => new Promise(() => undefined));
+    await act(async () => root.render(null));
+    await render('a', true);
+    expect(values.a.providers[0].id).toBe('fresh');
+
+    // Hard eviction (revocation / control-off / removal) clears both cache and retained display snapshot.
+    read.mockImplementation(() => new Promise(() => undefined));
+    await act(async () => { evictDeviceProviders('a'); });
+    expect(values.a.providers).toEqual([]);
+    expect(getCachedDeviceProviders('a', { allowRetainedDisplay: true })).toBeUndefined();
   });
 });

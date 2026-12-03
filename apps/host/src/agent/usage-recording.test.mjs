@@ -462,6 +462,143 @@ test('usage-recording: the owner teardown waits for the Pi writes and starts no 
   assert.equal(receiptRows(ownerA, h.id).length, 1);
 });
 
+// Case 16: ACP plugin engine turns write model ledger tokens and message-level turnUsageDetails
+// (including generation durationMs and trace) through the shared Host usage recorder.
+test('usage-recording: ACP turn records model tokens and message turnUsageDetails with durationMs and trace', async () => {
+  const h = harness({ agentKind: 'acp' });
+  const trace = {
+    durationMs: 3200,
+    requests: 1,
+    speed: [[1000, 52.4], [3200, 56.3]],
+    requestRateTimes: [3200],
+    marks: [[3200, 20, 1]],
+    reportedOutputTokens: 180,
+  };
+  await h.begin();
+  h.reply('acp-reply', 'acp done');
+  h.emit({
+    type: 'done',
+    source: 'acp',
+    data: {
+      type: 'acp/prompt_end',
+      status: 'completed',
+      usageModel: 'gemini-4-neon',
+      usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+      durationMs: 3200,
+      turnDurationMs: 4100,
+      generationTrace: trace,
+    },
+  });
+  await h.settled();
+  assert.equal(h.added().model.input, 1000);
+  assert.equal(h.added().model.output, 180);
+  const rows = ownerA.sqlite.prepare(`SELECT client_id AS clientId, agent_meta AS agentMeta FROM messages WHERE session_id = ? AND role = 'assistant'`).all(h.id);
+  assert.equal(rows.length, 1);
+  const meta = JSON.parse(rows[0].agentMeta ?? '{}');
+  assert.equal(meta.turnUsageDetails.inputTokens, 1000);
+  assert.equal(meta.turnUsageDetails.outputTokens, 180);
+  assert.equal(meta.turnUsageDetails.cacheReadTokens, 200);
+  assert.equal(meta.turnUsageDetails.model, 'gemini-4-neon');
+  assert.equal(meta.turnUsageDetails.durationMs, 3200);
+  assert.equal(meta.turnUsageDetails.turnDurationMs, 4100);
+  assert.deepEqual(meta.turnUsageDetails.trace, trace);
+});
+
+test('usage-recording: ACP turn and background manual compact receipts persist to the Host owner DB once per generation', async () => {
+  const h = harness({ agentKind: 'acp' });
+  await h.begin();
+  h.emit({
+    type: 'done',
+    data: {
+      type: 'acp/prompt_end',
+      usageModel: 'gemini-3-pro',
+      usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1 },
+      usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 300, cacheCreationTokens: 0 },
+    },
+  });
+  // Duplicate event for the same generation must not double-count.
+  h.emit({
+    type: 'done',
+    data: {
+      type: 'acp/prompt_end',
+      usageModel: 'gemini-3-pro',
+      usagePrice: { currency: 'USD', inputPerMtok: 2, outputPerMtok: 4, cacheReadPerMtok: 1 },
+      usage: { inputTokens: 1_000, outputTokens: 200, cacheReadTokens: 300, cacheCreationTokens: 0 },
+    },
+  });
+  // Background manual compact usage persists without suppressing the next foreground generation.
+  h.emit({
+    type: 'account_usage',
+    turnScope: 'background',
+    data: {
+      type: 'acp/compact_usage',
+      usageModel: 'gemini-3-pro',
+      usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+    },
+  });
+  await h.settled();
+  const t = h.added();
+  assert.deepEqual(t.model, { input: 1_500, output: 300 });
+  assert.equal(t.sessionTokens, 2_100);
+});
+
+test('usage-recording: Codex incremental receipts (subagent + terminal error) commit once and deduplicate with done', async () => {
+  const h = harness({ agentKind: 'codex', provider: 'xd' });
+  await h.begin();
+  h.emit({ type: 'status', source: 'codex', data: { isRunning: true } });
+  const rootSeg = {
+    id: 'codex:host:1', model: 'gpt-5.4', modelConfirmed: true, priceVariant: 'standard',
+    inputTokens: 120, outputTokens: 30, cacheReadTokens: 50, cacheCreateTokens: 0,
+  };
+  const subSeg = {
+    id: 'codex-child:host:2', model: 'gpt-5.3-codex-spark', modelConfirmed: true, priceVariant: 'standard',
+    inputTokens: 200, outputTokens: 40, cacheReadTokens: 60, cacheCreateTokens: 0,
+  };
+  h.emit({
+    type: 'account_usage',
+    source: 'codex',
+    data: {
+      type: 'codex/usage_receipt',
+      usage: {
+        execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'gpt-5.4' },
+        promptTokens: 120, completionTokens: 30, cachedTokens: 50, cacheCreationTokens: 0,
+        segments: [rootSeg],
+      },
+    },
+  });
+  h.emit({
+    type: 'account_usage',
+    source: 'codex',
+    data: {
+      type: 'codex/usage_receipt',
+      isSubagent: true,
+      usage: {
+        execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'gpt-5.3-codex-spark' },
+        promptTokens: 200, completionTokens: 40, cachedTokens: 60, cacheCreationTokens: 0,
+        segments: [subSeg],
+      },
+    },
+  });
+  h.reply('codex-reply');
+  h.emit({
+    type: 'done',
+    source: 'codex',
+    data: {
+      type: 'codex/event/task_complete',
+      usage: {
+        execution: { providerId: 'xd', credentialMode: 'gateway-key', model: 'gpt-5.4' },
+        promptTokens: 120, completionTokens: 30, cachedTokens: 50, cacheCreationTokens: 0,
+        segments: [rootSeg],
+      },
+    },
+  });
+  await h.settled();
+  const t = h.added();
+  assert.deepEqual(t.model, { input: 320, output: 70 });
+  assert.equal(t.sessionTokens, 500);
+  assert.equal(t.task.tokens, 500);
+});
+
 // Case 12: per-party usage (provider-usage-by-party.json) is not written in phase 1.
 test('usage-recording: no per-party usage file was written', () => {
   const found = [];

@@ -447,7 +447,7 @@ describe('durable worktree maintenance', () => {
     state.records = [
       { ...record('kept'), reason: 'user-kept', retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 } },
       { ...record('identity'), reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
-      { ...record('conflict'), reason: 'unmerged-conflict', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('conflict'), reason: 'unmerged-conflict', conflictSnapshotRetry: true, retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
       { ...record('submodule'), reason: 'submodule-unsupported', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
       { ...record('pending-enotempty'), phase: 'pending', reason: 'ENOTEMPTY', snapshot: { head: 'h', tree: 't', indexTree: 'i', commit: 'c', ref: 'refs/cindy/worktree-recovery/id/2', indexHash: 'x', untracked: true }, retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 0 } },
     ];
@@ -455,6 +455,31 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(write).not.toHaveBeenCalled();
     expect(closeAndRecycle).not.toHaveBeenCalled();
+  });
+  it('unpauses a historical unmerged-conflict pause once on startup and does not loop if it pauses again', async () => {
+    state.records = [{
+      ...record('legacy-conflict'),
+      reason: 'unmerged-conflict',
+      attempts: 1,
+      retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+    }];
+    state.rows = [{ id: 'legacy-conflict', status: 'archived', source: 'desktop', currentDatabase: true }];
+    closeAndRecycle.mockImplementation(async () => {
+      state.records = [{
+        ...state.records[0],
+        reason: 'unmerged-conflict',
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      }];
+    });
+
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('legacy-conflict', 'archived');
+    expect(state.records[0].conflictSnapshotRetry).toBe(true);
+
+    maintenance.stop();
+    maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+    await maintenance.start();
+    expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
   it('unpauses a historical directory-replaced record once when only stat.dev drifted across reboot', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dev-drift-'));

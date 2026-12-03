@@ -28,6 +28,7 @@ import {
   modelGroupsConfigForRemote,
   modelGroupUniformEffort,
   normalizeModelGroupsConfig,
+  resolveModelGroupCandidateEffort,
   sanitizeModelGroupSelection,
   type ModelGroupRoute,
   type ModelGroupResolveResult,
@@ -418,14 +419,16 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
-  // 2026-11-29 用户裁决：每个来源可单独配推理强度，新任务还能只给这个任务调。生效顺序 任务 → 来源 → 路由，
-  // 取选中模型支持的第一档。最小失败输入：来源配了 low、路由是 high，旧代码只看路由给 high。tier: unit。
+  // 2026-11-29 / 2026-12-02 用户裁决：每个来源可单独配推理强度，任务内/新建也能只给这个任务调。
+  // 生效顺序 任务 → 来源 → 路由；用户手动选过的任务档位（taskEffort: true）遇到不支持该精确档位的模型时，
+  // 按就近钳位规则落到该模型支持的最接近档位，不再退回来源 / 路由默认值。
   /** 20 点不走时段例外，选中 a 的 claude(只支持 low / high)。 */
   it.each([
     ['the source effort over the route', 'high', 'low', undefined, 'low'],
     ['the route when the source effort is unsupported', 'high', 'xhigh', undefined, 'high'],
     ['the task effort over source and route', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
-    ['the source when the task effort is unsupported', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'low'],
+    ['nearest supported tier when the task effort exceeds target model max', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'high'],
+    ['nearest supported tier when the task effort is below target model min', 'high', 'high', { effort: 'minimal', taskEffort: true }, 'low'],
     ['no task effort without the task flag', undefined, undefined, { effort: 'high' }, undefined],
   ] as const)('prefers %s', async (_name, routeEffort, sourceEffort, context, expected) => {
     const groups = hoursConfig(toR2(9, 18));
@@ -441,6 +444,19 @@ describe('createModelGroupResolver', () => {
     });
     expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
+  });
+
+  // 2026-12-02 回归：任务手动选了跨厂商高档（如 xhigh / max / medium），切到支持不同档位集合的目标模型时：
+  // 1) xhigh 在仅支持 [low, medium, high, max] 的模型上就近等价为 max；
+  // 2) max 在仅支持 [low, medium, high, xhigh] 的模型上就近等价为 xhigh；
+  // 3) 目标模型不支持任何思考强度（efforts: []）时返回 undefined，不胡乱带档位。
+  it('clamps task effort across vendor equivalents and drops when target model supports no efforts', () => {
+    const baseRoute = { effort: 'low' };
+    const baseCandidate = { effort: 'low' };
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'max'], { effort: 'xhigh', taskEffort: true })).toBe('max');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'xhigh'], { effort: 'max', taskEffort: true })).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'high'], { effort: 'medium', taskEffort: true })).toBe('low');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, [], { effort: 'xhigh', taskEffort: true })).toBeUndefined();
   });
 
   // 按钮与说明只在所有开着的来源想用同一档时写一档；来源之间不同时不写，免得写「高」却按「低」跑。
@@ -863,16 +879,22 @@ it('asks for the quota readings on hand only when the request is for display', a
     id: 'a', name: 'a', source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
     models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
   } as unknown as ProviderView;
-  const quotaWindows = vi.fn(async (_options?: { cached?: boolean }) => new Map<string, ModelGroupTraceQuota[]>());
+  const quotaWindows = vi.fn(async (options?: { cached?: boolean; passive?: boolean }) => {
+    void options;
+    return new Map<string, ModelGroupTraceQuota[]>();
+  });
   const resolver = createModelGroupResolver({
     config: () => groups, views: async () => [view], agents: () => ['codex'],
     harnessInstalled: async () => true, quotaWindows, scope: () => 'owner', now: () => NOW,
   });
   const selection = { type: 'route', id: 'r1' } as const;
   await resolver.resolve({ selection, dryRun: true, cachedQuota: true });
+  await resolver.resolve({ selection, dryRun: true, cachedQuota: true, passiveQuota: true });
   await resolver.resolve({ selection, dryRun: true });
   await resolver.resolve({ selection });
-  expect(quotaWindows.mock.calls.map(([options]) => options?.cached === true)).toEqual([true, false, false]);
+  expect(quotaWindows.mock.calls.map(([options]) => [options?.cached === true, options?.passive === true])).toEqual([
+    [true, false], [true, true], [false, false], [false, false],
+  ]);
 });
 
 it('resolves SSH native Codex candidates from the SSH host catalog without local openai login or local codex install', async () => {
@@ -996,4 +1018,205 @@ it('skips held standalone and account-qualified Keys before preview or dispatch'
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ outcome: 'unavailable' });
   held = false;
   expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ outcome: 'routed', route: { providerId: 'key' } });
+});
+
+// 2026-12-01 用户裁决(model-groups.md §合并的供应商当来源)：自定义路由里的一行可以引用合并的供应商的一个模型。
+// 生产入口：createModelGroupResolver().resolve(经 modelGroupRouteFor 展开)；可观察结果：任务落在哪个真实成员上、说明里各成员的状态。
+// 现有覆盖缺口：此前路由的每一行就是一个来源，没有「一行背后是几个成员、分两层挑」的分支。
+// 最小失败输入：一行引用合并了 a、b 的供应商(自动)，后面跟一个普通来源，路由按顺序——修复前这一行只当成存着的那个成员 a，
+// b 的额度明天作废也不会用。tier：unit，真实 resolver 与注入依赖。
+describe('a source that refers to a combined provider', () => {
+  const view = (id: string) => ({
+    id, name: id.toUpperCase(), source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+  }) as unknown as ProviderView;
+  const plain = (providerId: string) => ({ agentKind: 'codex' as const, providerId, model: 'gpt' });
+  const merged = { ...plain('a'), merged: { id: 'auto:openai', model: 'gpt' } };
+  const groups = (
+    strategy: ModelGroupRoute['strategy'],
+    candidates: ModelGroupRoute['candidates'],
+    members: ModelGroupRoute['candidates'] = [plain('a'), plain('b')],
+    innerStrategy: ModelGroupRoute['strategy'] = 'expiring',
+  ): ModelGroupsConfig => ({
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
+    routes: [
+      { id: 'r1', name: 'Mine', strategy, candidates },
+      ...(members.length > 0 ? [{ id: 'src:gpt', name: 'GPT', strategy: innerStrategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt' }, candidates: members }] : []),
+    ],
+  });
+  const make = (config: ModelGroupsConfig) => createModelGroupResolver({
+    config: () => config, views: async () => [view('a'), view('b'), view('api')], agents: () => ['codex'], harnessInstalled: async () => true,
+    // a 的周额度周日才重置，b 的明天重置：合并的供应商自己(自动)会先用 b。
+    quotaWindows: async () => new Map([['a', [week(26, 100)]], ['b', [week(39, 20)]]]), scope: () => 'owner', now: () => NOW,
+  });
+  const selection = { type: 'route', id: 'r1' } as const;
+  const states = (result: ModelGroupResolveResult) => result.trace.map((entry) => `${entry.providerId}:${entry.state}`);
+
+  it('lets the combined provider choose the member and the route choose the row', async () => {
+    const result = await make(groups('order', [merged, plain('api')])).resolve({ selection, dryRun: true });
+    expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'b' }, why: 'order' });
+    expect(result.outcome === 'routed' && 'via' in result.route).toBe(false);
+    expect(states(result)).toEqual(['a:standby', 'b:picked', 'api:standby']);
+    // 这条路由里只有这一行时，原因写它在行里是怎么挑出来的，不写「只有这一个」。
+    const alone = await make(groups('order', [merged])).resolve({ selection, dryRun: true });
+    expect(alone).toMatchObject({ route: { providerId: 'b' }, why: 'expiring' });
+  });
+
+  // §3.3, PR #14167 (unit): resolving and adopting a mixed route must advance by row.
+  // The flat weighted-route cases do not exercise the expanded signature at commit time.
+  it.each(['rotate', 'weighted'] as const)('%s advances between rows after adoption', async (strategy) => {
+    const resolver = make(groups(strategy, [merged, plain('api')]));
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const adopted = await resolver.resolve({ selection });
+      resolver.commit(adopted.decisionId!);
+      if (adopted.outcome === 'routed') picks.push(adopted.route.providerId);
+    }
+    expect(picks).toEqual(['b', 'api', 'b', 'api']);
+  });
+
+  // §3.3, PR #14167 (unit): the inner rotation changes the representative from a to b.
+  // With equally healthy rows the outer automatic rotation must still advance to api.
+  it('advances the automatic rotation when the previous row now has a different representative', () => {
+    const outer = route('expiring');
+    outer.candidates = outer.candidates.map((candidate, index) => index < 2
+      ? { ...candidate, via: { key: 'combined', name: 'Combined', strategy: 'rotate' } }
+      : candidate);
+    const picked = pickModelGroupCandidate(outer, [fact(null), fact(null), fact(null)], {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(plain('a')),
+    });
+    expect(picked.trace[picked.index!]).toMatchObject({ providerId: 'api', state: 'picked' });
+  });
+
+  // §3.3, PR #14167 (unit): outer order must supply the inner cheapest picker with real prices.
+  // Flat cheapest tests never use a non-cheapest outer route.
+  it('reads listed prices for the combined provider inside an ordered route', async () => {
+    const quote = (providerId: string, outputPerMtok: number) => ({
+      providerId, modelId: 'gpt', outputPerMtok, inputPerMtok: 1,
+      currency: 'USD' as const, source: 'user-override' as const, approximate: false,
+    });
+    const config = groups('order', [merged], undefined, 'cheapest');
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [view('a'), view('b')], agents: () => ['codex'],
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+      pricing: async () => ({ gateway: null, reference: { a: { gpt: quote('a', 10) }, b: { gpt: quote('b', 2) } } }),
+    });
+    expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { providerId: 'b' }, why: 'cheapest' });
+  });
+
+  // §3.3, PR #14167 (unit): during reevaluation a nested headroom picker uses the same
+  // 20-point retention threshold as a flat route, even under outer order.
+  it.each([
+    ['order', 80, 1],
+    ['order', 10, 0],
+    ['rotate', 80, 2],
+  ] as const)('re-evaluates inner headroom under outer %s with a %i-point lead', (strategy, lead, index) => {
+    const combined = [plain('a'), plain('b')].map((candidate) => ({
+      ...candidate, via: { key: 'combined', name: 'Combined', strategy: 'headroom' as const },
+    }));
+    const members = [fact([week(90, 100)]), fact([week(90 - lead, 100)])];
+    const [candidates, facts] = strategy === 'order'
+      ? [combined, members]
+      : [[plain('api'), ...combined], [fact(null), ...members]];
+    expect(pickModelGroupCandidate({ ...route(strategy), candidates }, facts, {
+      now: NOW, keepKey: modelGroupCandidateKey(plain('a')),
+    }).index).toBe(index);
+  });
+
+  // §3.3, PR #14167 (unit): the resolver must count an overlapping unsplit pool once in
+  // either order. The exact-key duplicate test below has no account-slot suffix.
+  it.each([false, true])('only counts the first appearance of a local pool (combined first: %s)', async (combinedFirst) => {
+    const candidates = combinedFirst ? [merged, plain('a')] : [plain('a'), merged];
+    const config = groups('order', candidates, [
+      { ...plain('a'), accountId: 'slot-1' }, { ...plain('a'), accountId: 'slot-2' },
+    ]);
+    const result = await make(config).resolve({ selection, dryRun: true });
+    expect(result.trace.map((entry) => entry.accountId ?? null)).toEqual(combinedFirst ? ['slot-1', 'slot-2'] : [null]);
+    expect(result).toMatchObject({ route: combinedFirst ? { accountId: 'slot-1' } : { providerId: 'a' } });
+  });
+
+  it('counts a source once, follows the row switch, and skips a row whose combined provider is gone', async () => {
+    // a 既单独列在前面、又在合并的那一行里：只算前面那一次，按顺序就是它。
+    const twice = await make(groups('order', [plain('a'), merged, plain('api')])).resolve({ selection, dryRun: true });
+    expect(states(twice)).toEqual(['a:picked', 'b:standby', 'api:standby']);
+    const off = await make(groups('order', [{ ...merged, off: true }, plain('api')])).resolve({ selection, dryRun: true });
+    expect(states(off)).toEqual(['a:skipped', 'b:skipped', 'api:picked']);
+    // 这个模型上已经没有成员：这一行按关掉算，不退回去用存着的那个成员 a。
+    const gone = await make(groups('order', [merged, plain('api')], [])).resolve({ selection, dryRun: true });
+    expect(states(gone)).toEqual(['a:skipped', 'api:picked']);
+  });
+
+  it('keeps the reference when the configuration is saved and never stores the expansion', () => {
+    const saved = normalizeModelGroupsConfig({ routes: [{ id: 'r1', name: 'Mine', strategy: 'order',
+      candidates: [{ ...merged, via: { key: 'k', strategy: 'order', name: 'OpenAI' } }] }] });
+    expect(saved.routes[0].candidates).toEqual([merged]);
+    expect(modelGroupCandidateKey(merged)).not.toBe(modelGroupCandidateKey(plain('a')));
+  });
+});
+
+describe('flattened multi-account plugin engine candidates', () => {
+  // 2026-12-02 用户裁决（PR #14390）：拆平后的插件引擎多账号候选（agentKind: 'acp' + accountId）
+  // 各自读取对应账号的可用性、标签与独立配额，挑出余量更优的账号。Tier: unit。
+  it('resolves per-account availability, labels, and quotas for acp candidates with accountId', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyRoute: ModelGroupRoute = {
+      id: 'auto:antigravity:gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      strategy: 'headroom',
+      parent: { id: 'auto:antigravity', name: 'Antigravity' },
+      candidates: [
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+      ],
+    };
+    const accountFacts: Record<string, { available: boolean; label: string; running: number }> = {
+      a1: { available: false, label: 'a1@example.test', running: 0 },
+      a2: { available: true, label: 'a2@example.test', running: 0 },
+      a3: { available: true, label: 'a3@example.test', running: 0 },
+    };
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [agyRoute] }),
+      views: async () => [],
+      pluginEngines: () => [{
+        key: '_root__cindy-antigravity-acp:agy',
+        ghostId: '_root__cindy-antigravity-acp',
+        harnessId: 'agy',
+        providerId: agyProviderId,
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['medium', 'high'] }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+        defaultModelAllowed: true,
+      }],
+      localAccount: (providerId, accountId, _model, agent) => {
+        expect(providerId).toBe(agyProviderId);
+        expect(agent).toBe('acp');
+        return accountFacts[accountId] ?? null;
+      },
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map([
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a2'), [week(80, 100)]],
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a3'), [
+          { ...week(20, 100), models: ['gemini-4-neon'] },
+          // #14336：不支持候选模型的用尽窗口不应淘汰有余量的账号。
+          { ...week(100, 100), models: ['claude-opus-5'] },
+        ]],
+      ]),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: agyRoute.id }, dryRun: true });
+    expect(resolved).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+    });
+    expect(resolved.trace.map((entry) => ({ accountId: entry.accountId, sourceName: entry.sourceName, state: entry.state }))).toEqual([
+      { accountId: 'a1', sourceName: 'Antigravity · a1@example.test', state: 'skipped' },
+      { accountId: 'a2', sourceName: 'Antigravity · a2@example.test', state: 'standby' },
+      { accountId: 'a3', sourceName: 'Antigravity · a3@example.test', state: 'picked' },
+    ]);
+  });
 });

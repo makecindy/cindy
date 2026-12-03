@@ -44,6 +44,8 @@ export type SendToSessionCallback = (params: {
   effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
   /** create 模式可选:显式 Fast 开关；缺省继承 dispatcher。jump 忽略。 */
   fast?: boolean | 'ultrafast';
+  /** create 模式可选:显式模型组(智能路由) id，取 list_available_models 的 model_groups[].id；省略时若来源任务绑定了本机模型组且未改写模型/来源则自动继承。jump 忽略。 */
+  modelGroup?: string;
   /** create 模式可选:新任务的 Agent 所在电脑；null = 本机，缺省继承 dispatcher。jump 不传。 */
   agentDeviceId?: string | null;
 }) => Promise<
@@ -80,6 +82,7 @@ export type SendToSessionCallback = (params: {
       effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
+      modelGroup?: string | null;
     },
     | "REMOTE_UNSUPPORTED"
     | "REMOTE_DEVICE_OFFLINE"
@@ -140,6 +143,8 @@ export interface SendToSessionDeps {
   sendToSession: SendToSessionCallback;
   /** 缺省 = host 不支持跨电脑投递;deviceId::sessionId 目标返 REMOTE_UNSUPPORTED。 */
   sendToRemoteSession?: SendToRemoteSessionCallback;
+  /** Host-built task link; accepts local ids or deviceId::sessionId. No lookup or permission grant. */
+  sessionUrl?: (sessionId: string) => string;
   /** Uses the signed-in user's existing guest membership, never same-account control. */
   sendToSharedTask?: (params: {
     target: string; message: string; deliveryId?: string; context: LiziMcpSessionContext;
@@ -148,6 +153,24 @@ export interface SendToSessionDeps {
         delivery_state: 'pending' | 'accepted'; wake_kind: 'queued' | 'accepted' }
     | { ok: false; errorCode: string; message: string; task_link?: string; delivery_id?: string }
   >;
+}
+
+function buildTargetSessionUrl(
+  sessionUrl: ((sessionId: string) => string) | undefined,
+  targetSessionId: string,
+  targetDeviceId?: string,
+): { sessionUrl?: string } {
+  if (!sessionUrl) return {};
+  const qualified = parseQualifiedSessionId(targetSessionId);
+  let linkKey = targetSessionId;
+  if (targetDeviceId && targetDeviceId !== LOCAL_AGENT_DEVICE) {
+    if (!qualified) {
+      linkKey = `${targetDeviceId}::${targetSessionId}`;
+    } else if (qualified.deviceId === LOCAL_AGENT_DEVICE) {
+      linkKey = `${targetDeviceId}::${qualified.sessionId}`;
+    }
+  }
+  return { sessionUrl: sessionUrl(linkKey) };
 }
 
 // 这是 LLM 点进 handoff 类目、看到本工具后的行为说明;选类目阶段的协同规避另见
@@ -159,7 +182,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   `【已有任务】发消息必须传 target_session_id（${sessionDeliveryScope(supportsRemote, supportsShared)}）；不知道 id 先用 history/list_sessions 查找。只有明确新建任务时才省略 target_session_id。新建时省略 project_path 继承来源归属，传已有项目路径切换项目，传 null 创建不绑项目的任务。`,
   ...(supportsShared ? [
     '【共享任务】别人共享给当前账号且已加入的任务：target_session_id 直接传「复制任务链接」得到的完整 Cindy 链接（与 get_shared_task_progress 相同），或该链接中 device 的完整共享引用加 ::sessionId。保留共享身份，不能改成房主 deviceId::sessionId 或裸 ID；不自动加入、不创建替代任务。仅发送显式 message，不附带本机历史、附件或工具权限；原任务保留执行者、模型、工作目录与权限。',
-    '共享投递返回 task_link、delivery_id、delivery_state=pending/accepted；pending 对应 wake_kind=queued，无需重试；accepted 对应 wake_kind=accepted，仅证明原任务已接受输入，不证明仍在运行或执行成功。DELIVERY_UNKNOWN 时消息可能已入队，保留 task_link 和 delivery_id；再次调用相同 target_session_id、message 并带 delivery_id 只对账，绝不重发。unknown 不能证明未送达，不能换新 ID 重发；也可用 get_shared_task_progress 查看进展。只读、退出、移除、撤销共享、旧版或不可用均明确失败，不改走同账号远控。',
+    '共享投递返回 task_link（可直接写成 [任务标题](task_link) 返回给用户）、delivery_id、delivery_state=pending/accepted；pending 对应 wake_kind=queued，无需重试；accepted 对应 wake_kind=accepted，仅证明原任务已接受输入，不证明仍在运行或执行成功。DELIVERY_UNKNOWN 时消息可能已入队，保留 task_link 和 delivery_id；再次调用相同 target_session_id、message 并带 delivery_id 只对账，绝不重发。unknown 不能证明未送达，不能换新 ID 重发；也可用 get_shared_task_progress 查看进展。只读、退出、移除、撤销共享、旧版或不可用均明确失败，不改走同账号远控。',
   ] : []),
   "",
   '⚠️【不要用于"开协同 / 多 worker"或内部临时子步骤】本工具 create 模式会创建用户侧边栏可见的普通独立任务（不会隐藏，也不进入 Orca 协同分组或 Lead 右侧 worker 栏）。只服务于当前任务的临时代码检查、独立复核、调研或拆分子步骤，优先用当前引擎原生 subagent；用户明确需要多 worker 协同 team 时才使用 cindy_orca。只有在确实需要独立的、用户可见的业务任务（如跟进 issue / jira / pr 或长期独立工作流）时才用本工具新建任务。',
@@ -169,7 +192,8 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   ...(supportsRemote ? [
     "- 目标在另一台电脑:target_session_id 传 deviceId::sessionId(history 类目 list_sessions 用 device 参数查到的 id 就是这个形式),消息经远程控制通道发给那台电脑上的既有任务,对方显示来自本任务。要求对方电脑在线并已开启远程控制。",
   ] : []),
-  "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务；device 指向另一台电脑时采用那台电脑的新任务默认。返回 wake_kind=created、target_session_id、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
+  "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务；device 指向另一台电脑时采用那台电脑的新任务默认。返回 wake_kind=created、target_session_id、sessionUrl（可直接引用给用户）、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
+  "【任务链接】本机与跨电脑投递/新建成功时回执附带 sessionUrl（含所属电脑，支持桌面与手机打开）；回复用户提及该任务时直接写成 [任务标题](sessionUrl)，不要只贴裸 target_session_id。",
   "【项目】本机省略 project_path 时继承来源任务的项目。远程创建不继承来源电脑的路径；省略项目时按目标 working_dir 匹配已有项目，否则创建不绑项目的任务。list_projects(device) 查询目标电脑项目。来源本来不绑项目时：working_dir 在某个已登记且可见的项目里，就归到最近的那个项目（回执 project_note 会说明）；否则新任务也不绑项目。无法可靠确定来源归属时明确失败。也可显式复用 get_current_session_id.project_path；跨项目用 control/list_projects 选择已有项目。传 project_path:null 明确创建不绑项目的任务。临时目录、仓库子目录、worktree 都不会变成新项目。确需新增或恢复项目时，单独调用 create_project。",
   "",
   "【执行配置(仅 create 模式)】agent_kind 可选 claude-code / codex / pi / acp；model 使用宿主模型目录返回的精确 id；effort / fast 按目标模型能力校验。只改内置 Agent 却留下不属于目标 Agent 的继承模型会返 INVALID_ARGS，不会自动挑列表第一项。跨 Agent/model 时模型来源交给 host 既有默认路由解析。acp = 插件提供的执行引擎(取 list_available_models 的 plugin_engines)：provider_id 传该项 provider_id(形如 acp-plugin:…；来源本身已是插件引擎且未换引擎时可省)，model 传其 models[].id(省略或 default = 由引擎自选；有模型关闭或受限时须明确传模型 id)，effort 按该模型的 efforts 校验，不支持 fast。本机完全不传这些字段时保持原有 dispatcher 继承行为；远程创建按目标电脑默认配置。jump 模式忽略这些字段，不修改既有 session。",
@@ -398,6 +422,15 @@ export function registerSendToSessionTool(
         .describe(
           "仅 create 模式可选:Fast 模式开关。目标 Agent/provider/model 不支持时创建前失败；jump 模式忽略。",
         ),
+      model_group: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe(
+          '仅本机 create 模式可选:智能路由 / 模型组 id，取 list_available_models 的 model_groups[].id。不能与 agent_kind / model / provider_id / provider_device_id 同传；省略且未改写模型/来源时，若来源任务绑定了本机模型组则自动继承并持续托管。jump 忽略。',
+        ),
       agent_device_id: z
         .string()
         .trim()
@@ -424,6 +457,7 @@ export function registerSendToSessionTool(
       model,
       effort,
       fast,
+      model_group,
       agent_device_id,
     }) => {
       if (target_session_id && device !== undefined)
@@ -434,6 +468,17 @@ export function registerSendToSessionTool(
       if (!target_session_id && provider_device_id !== undefined && agent_device_id !== undefined
         && provider_device_id !== agent_device_id)
         return errorPayload("INVALID_ARGS", "provider_device_id 与旧名 agent_device_id 指向不同位置，请只选一个供应商位置。");
+      if (
+        !target_session_id
+        && model_group !== undefined
+        && (agent_kind !== undefined || model !== undefined || provider_id !== undefined
+          || provider_device_id !== undefined || agent_device_id !== undefined)
+      ) {
+        return errorPayload(
+          "INVALID_ARGS",
+          "model_group 与 agent_kind / model / provider_id / provider_device_id 不能同时提供；传 model_group 时由模型组决定具体来源，可搭配 effort 或 fast。",
+        );
+      }
       const ctx = deps.getSessionContext();
       // URLs and scoped references must never reach local lookup/create or the
       // same-account remote handoff. The Host validates the full shared target.
@@ -466,9 +511,11 @@ export function registerSendToSessionTool(
           dispatcherSessionId: ctx.sessionId,
         });
         if (!remote.ok) return errorPayload(remote.errorCode, remote.message);
+        const qualifiedId = `${qualified.deviceId}::${qualified.sessionId}`;
         return okPayload({
-          target_session_id,
+          target_session_id: qualifiedId,
           target_device_id: qualified.deviceId,
+          ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, qualified.deviceId),
           agent_kind: remote.agentKind,
           wake_kind: remote.wakeKind,
           ...(remote.wakeKind === "queued" ? { note: queuedNote + remoteQueueCheck } : {}),
@@ -492,6 +539,7 @@ export function registerSendToSessionTool(
         ...(localTargetId === undefined && provider_id !== undefined ? { providerId: provider_id } : {}),
         ...(effort !== undefined ? { effort } : {}),
         ...(fast !== undefined ? { fast } : {}),
+        ...(localTargetId === undefined && model_group !== undefined ? { modelGroup: model_group } : {}),
         // jump 不改既有任务的位置：只在 create 时传。
         ...(localTargetId === undefined ? toHostAgentDeviceId(provider_device_id ?? agent_device_id) : {}),
       });
@@ -503,13 +551,17 @@ export function registerSendToSessionTool(
             `${BRAND_NAME} 主进程会话服务尚未就绪。请告知用户稍等几秒后重试。`,
           );
         }
-        return errorPayload(result.errorCode, result.message, result.recoverySessionId ? { target_session_id: result.recoverySessionId } : {});
+        return errorPayload(result.errorCode, result.message, result.recoverySessionId ? {
+          target_session_id: result.recoverySessionId,
+          ...buildTargetSessionUrl(deps.sessionUrl, result.recoverySessionId),
+        } : {});
       }
 
       const isCreated = result.wakeKind === "created" || result.wakeKind === "provisioning";
       return okPayload({
         target_session_id: result.targetSessionId,
         ...(result.targetDeviceId ? { target_device_id: result.targetDeviceId } : {}),
+        ...buildTargetSessionUrl(deps.sessionUrl, result.targetSessionId, result.targetDeviceId),
         agent_kind: result.agentKind,
         wake_kind: result.wakeKind,
         ...(result.wakeKind === "queued" ? { note: queuedNote + localQueueCheck } : {}),
@@ -552,6 +604,7 @@ export function registerSendToSessionTool(
         ...(result.effort !== undefined ? { effort: result.effort } : {}),
         ...(result.fastMode !== undefined ? { fast_mode: result.fastMode } : {}),
         ...(result.providerId !== undefined ? { provider_id: result.providerId } : {}),
+        ...(result.modelGroup ? { model_group: result.modelGroup } : {}),
       });
     },
   });

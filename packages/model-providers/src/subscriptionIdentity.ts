@@ -27,10 +27,33 @@ export function subscriptionModelsCoveredBy(source: ProviderView, target: Provid
       (source[kind] ?? []).filter(model => !model.disabled).every(model => target[kind]?.some(candidate => candidate.id === model.id && !candidate.disabled)));
 }
 
+const isXaiSubscription = (provider: Pick<ProviderView, 'id' | 'auth'>): boolean =>
+  provider.id === 'xai' || provider.auth?.native === 'xai';
+
+/** Stable non-credential key for an xAI OAuth login (no separate workspace dimension). */
+export function xaiAccountKey(identity: string | null | undefined): string | undefined {
+  const normalized = typeof identity === 'string' ? identity.trim().toLowerCase() : '';
+  return normalized ? `xai:${normalized}` : undefined;
+}
+
+/**
+ * Account identity keys used for same-owner folding and auto-route deduplication.
+ * OpenAI / Anthropic pools publish verified `subscriptionAccountKeys` (with workspace ids);
+ * xAI OAuth has no workspace dimension, so a confirmed `subscriptionAccount.identity` also
+ * identifies the same SuperGrok quota across computers and custom connection ids (including
+ * peers on older builds that do not yet emit `subscriptionAccountKeys` for xAI).
+ */
+export function effectiveSubscriptionAccountKeys(provider: ProviderView): readonly string[] | undefined {
+  if (provider.subscriptionAccountKeys?.length) return provider.subscriptionAccountKeys;
+  if (provider.connected === false || !isXaiSubscription(provider)) return undefined;
+  const key = xaiAccountKey(provider.subscriptionAccount?.identity);
+  return key ? [key] : undefined;
+}
+
 /** Verified identity equality, never a grant or permission to move a task. */
 export function sameSubscriptionAccounts(a: ProviderView, b: ProviderView): boolean {
-  const left = a.subscriptionAccountKeys;
-  const right = b.subscriptionAccountKeys;
+  const left = effectiveSubscriptionAccountKeys(a);
+  const right = effectiveSubscriptionAccountKeys(b);
   return Array.isArray(left) && Array.isArray(right) && left.length > 0 && left.length === right.length
     && left.every(key => typeof key === 'string' && key.length > 0)
     && right.every(key => typeof key === 'string' && key.length > 0)
@@ -42,8 +65,8 @@ export function sameSubscriptionAccounts(a: ProviderView, b: ProviderView): bool
  * reaches no quota that `outer` does not. Identity only, never a grant or permission to move a task.
  */
 export function subscriptionAccountsWithin(inner: ProviderView, outer: ProviderView): boolean {
-  const left = inner.subscriptionAccountKeys;
-  const right = outer.subscriptionAccountKeys;
+  const left = effectiveSubscriptionAccountKeys(inner);
+  const right = effectiveSubscriptionAccountKeys(outer);
   return Array.isArray(left) && Array.isArray(right) && left.length > 0
     && left.every(key => typeof key === 'string' && key.length > 0 && right.includes(key));
 }
@@ -52,13 +75,15 @@ export function subscriptionAccountsWithin(inner: ProviderView, outer: ProviderV
  * known different subscriptions are never folded just because both are called OpenAI.
  */
 export function sameRunLocationProvider(local: ProviderView, remote: ProviderView): boolean {
-  if (local.subscriptionAccountKeys?.length && remote.subscriptionAccountKeys?.length)
+  const leftKeys = effectiveSubscriptionAccountKeys(local);
+  const rightKeys = effectiveSubscriptionAccountKeys(remote);
+  if (leftKeys?.length && rightKeys?.length)
     return sameSubscriptionAccounts(local, remote);
   if (!local.connected && local.id === remote.id) return true;
   const localIdentity = local.openAiAccount?.identity ?? local.subscriptionAccount?.identity;
   const remoteIdentity = remote.openAiAccount?.identity ?? remote.subscriptionAccount?.identity;
   // An older peer may only advertise an email, which is not a workspace identity.
-  if (local.subscriptionAccountKeys?.length || remote.subscriptionAccountKeys?.length) return false;
+  if (leftKeys?.length || rightKeys?.length) return false;
   if ((local.auth?.native === 'codex' || remote.auth?.native === 'codex' || local.id === 'openai') && (localIdentity || remoteIdentity)) return false;
   if (localIdentity && remoteIdentity && localIdentity.trim().toLowerCase() !== remoteIdentity.trim().toLowerCase()) return false;
   return local.id === remote.id;
@@ -72,7 +97,7 @@ export function duplicateSubscriptionProviders(providers: readonly ProviderView[
   const representatives: ProviderView[] = [];
   for (const provider of providers) {
     if (!provider.connected || provider.suspended || provider.removed || provider.subscriptionPoolAlias
-      || provider.subscriptionAccountKeys?.length !== 1 || (provider as { group?: unknown }).group) continue;
+      || effectiveSubscriptionAccountKeys(provider)?.length !== 1 || (provider as { group?: unknown }).group) continue;
     const representative = representatives.find(other => sameSubscriptionAccounts(provider, other)
       && subscriptionModelsCoveredBy(provider, other, isVisible));
     if (representative) duplicates.set(provider.id, representative.id);

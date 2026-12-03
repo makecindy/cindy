@@ -2,8 +2,10 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
@@ -35,6 +37,8 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import {
   canOfferCodexHistoryRecovery,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
@@ -44,6 +48,7 @@ import {
   parseGeminiInputRateLimit,
   PROVIDER_SAFETY_REFUSAL_REASON,
   localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
   isRemoteAgentResumeRejectedError,
 } from '@cindy/maker-shared/error-redaction';
@@ -96,7 +101,9 @@ interface ErrorBannerProps {
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
   retryText?: string | null;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, confirmedRecoveryClientId?: string | null) => void;
+  /** Captures the live recovery item clientId synchronously at click time, before any switch await. */
+  getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   /** 已停止且有任务上下文，但无原始恢复记录：发送现有隐藏续跑指令。 */
   onContinueAfterError?: () => Promise<void>;
@@ -174,6 +181,21 @@ function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) 
   );
 }
 
+/**
+ * 插件引擎的账号需要登录时，带用户去这个引擎在「模型供应商」里的账号区（插件声明了登录方式时在那里登录；
+ * 账号区有账号要登录时会自动展开）。只跳转，不在这里发起登录。
+ */
+function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  return (
+    <Button size="sm" compact type="button" data-split-pane-route-action="" data-testid="plugin-engine-sign-in-action"
+      onClick={() => navigate(pluginEngineSettingsPath(engineKey))}>
+      {t('chat.errorBanner.pluginEngineSignIn')}
+    </Button>
+  );
+}
+
 export function ErrorBanner({
   onChooseComputer,
   error,
@@ -183,6 +205,7 @@ export function ErrorBanner({
   outputLimit,
   retryText,
   onRetry,
+  getRecoveryClientId,
   queuedSendRecovery,
   onContinueAfterError,
   onCancel,
@@ -472,7 +495,8 @@ export function ErrorBanner({
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
     ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
-  const remoteGuidance = remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined;
+  const remoteGuidance = localizeUnavailableModelGroup(error, t)
+    ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = parseTerminalRateLimitRetryProgress(error, errorReason);
   const isCodexUsageLimitError =
     agentKind === 'codex' && usageLimitRecovery?.isAccountUsageLimit === true
@@ -538,18 +562,25 @@ export function ErrorBanner({
     // retry alongside settings, without claiming that cached credentials recovered.
     (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const safeRetryText = !hideRetry && retryText ? retryText : null;
-  const showQueuedSendRecovery = queuedSendRecovery && Boolean(safeRetryText)
-    && !isRecoverable && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE';
+  const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
+  let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
+    && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
     : !hideRetry && !isRecoverable && !requiresAgentErrorConfigurationChange(error)
       ? onContinueAfterError : undefined;
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
-  const handleRetry = async () => {
+  const handleRetry = async (capturedRecoveryClientId?: string | null) => {
     if (!retryAction || retryInFlight.current) return;
     if (safeRetryText) {
-      onRetry(safeRetryText);
+      if (capturedRecoveryClientId !== undefined) {
+        onRetry(safeRetryText, capturedRecoveryClientId);
+      } else if (getRecoveryClientId) {
+        onRetry(safeRetryText, getRecoveryClientId());
+      } else {
+        onRetry(safeRetryText);
+      }
       return;
     }
     retryInFlight.current = true;
@@ -566,6 +597,7 @@ export function ErrorBanner({
   const [switchingModelGroupSource, setSwitchingModelGroupSource] = useState(false);
   const handleModelGroupSwitch = async () => {
     if (!modelGroupSwitch || switchingModelGroupSource || retryInFlight.current) return;
+    const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
     setSwitchingModelGroupSource(true);
     let switched = false;
     try {
@@ -576,7 +608,7 @@ export function ErrorBanner({
       setSwitchingModelGroupSource(false);
     }
     // 取消了确认或没换成：什么都不动，错误、等待与重试照旧。
-    if (switched) await handleRetry();
+    if (switched) await handleRetry(capturedRecoveryClientId);
   };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
@@ -590,6 +622,16 @@ export function ErrorBanner({
       ? undefined
       : sharedTaskRecoveryFor(error, agentDeviceId);
   const subscriptionGuidance = localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
+  // 插件引擎（如 Antigravity）的账号需要登录：给一个去账号区登录的入口。只给本机任务——账号登在执行任务的
+  // 那台电脑上，远程或分享任务在这里打开的是控制端自己的设置，修不了出错的那个账号。需要「验证」的 Google 账号
+  // 是另一回事（文案已说明在浏览器里验证），不在这里冒充登录。
+  const pluginEngineSignInKey =
+    isLocalAuthSession && !sharedRecoveryReason
+    && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
+      || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+      || isAcpSignInRequiredStartupError(error))
+      ? pluginEngineKeyFromProviderId(authProviderId)
+      : null;
   const externalProviderName = resolveExternalErrorProviderName({
     providerId: authProviderId,
     providers: errorProviders,
@@ -854,8 +896,14 @@ export function ErrorBanner({
         providerName: externalProviderName,
       });
     } else {
-      displayError = localizedReasonError ?? t(preconditionMessage === undefined
-        ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
+        && !localizedReasonError && preconditionMessage === undefined) {
+        displayError = t('newChat.pendingQueue.queued');
+        showQueuedSendRecovery = true;
+      } else {
+        displayError = localizedReasonError ?? t(preconditionMessage === undefined
+          ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      }
     }
     hasSpecialGuidance = false;
   }
@@ -1059,6 +1107,7 @@ export function ErrorBanner({
       actions={
         <>
           {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
+          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
             <Button size="sm" compact type="button" onClick={onChooseComputer}>
               {t('sharedTaskRecovery.choose')}

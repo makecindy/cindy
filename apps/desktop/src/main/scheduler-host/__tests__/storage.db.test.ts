@@ -24,7 +24,7 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitchRows';
 import { recordScheduleRunCostDirect, applyScheduleRunCostMetaChange } from '../runCostLedger';
-import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage } from '../storage';
+import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage, type ScheduleSidebarIndexRun } from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
@@ -1062,6 +1062,122 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       const third = await harness.storage.listSidebarIndexRuns();
       expect(third).not.toBe(first);
       expect(third.some((run) => run.runId === 'run-cache-2')).toBe(true);
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('coalesces concurrent listSidebarIndexRuns reads without parallel fan-out and isolates post-write reads', async () => {
+    const harness = createStorageHarness();
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'sch-sf' }));
+      await harness.storage.insertRun({
+        id: 'run-sf-1',
+        scheduleId: 'sch-sf',
+        status: 'success',
+        firedAt: 1,
+      });
+
+      let rawAllCalls = 0;
+      let active = 0;
+      let peak = 0;
+      let gate: PromiseWithResolvers<void> | null = null;
+      const oldRowsCaptured = Promise.withResolvers<void>();
+      const releaseOldRows = Promise.withResolvers<void>();
+      let pauseOldRows = false;
+      let failNextRawAll = false;
+      const transport: DbTransport = {
+        async send<R>(op: string, args: unknown): Promise<R> {
+          const { sql: querySql, params } = args as { sql: string; params: unknown[] };
+          if (op === 'rawAll') {
+            rawAllCalls += 1;
+            if (failNextRawAll) {
+              failNextRawAll = false;
+              throw new Error('transient worker read error');
+            }
+            peak = Math.max(peak, ++active);
+            try {
+              if (gate) {
+                const currentGate = gate;
+                gate = null;
+                await currentGate.promise;
+              }
+              const rows = harness.sqlite.prepare(querySql).raw().all(...params);
+              // The sessionless terminal fixture appears only in the unread rows.
+              if (pauseOldRows && rows.some((row) => Array.isArray(row) && row[0] === 'run-sf-1')) {
+                pauseOldRows = false;
+                oldRowsCaptured.resolve();
+                await releaseOldRows.promise;
+              }
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              return rows as R;
+            } finally {
+              active -= 1;
+            }
+          }
+          if (op === 'run' || op === 'rawRun') {
+            const info = harness.sqlite.prepare(querySql).run(...params);
+            return { changes: info.changes, lastInsertRowid: Number(info.lastInsertRowid) } as R;
+          }
+          throw new Error(`unexpected operation: ${op}`);
+        },
+        on() {},
+        onTerminated() {},
+        async close() {},
+      };
+      const db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
+      const coalescingStorage = new DrizzleScheduleStorage(() => db);
+
+      // 1) 8 concurrent callers share a single read pass and keep peak DB RPC concurrency at 1.
+      const firstGate = Promise.withResolvers<void>();
+      gate = firstGate;
+      const concurrent = Array.from({ length: 8 }, () => coalescingStorage.listSidebarIndexRuns());
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      firstGate.resolve();
+      const results = await Promise.all(concurrent);
+      for (const runs of results) expect(runs).toBe(results[0]);
+      expect(results[0].map((r) => r.runId)).toEqual(['run-sf-1']);
+      const singlePassCalls = rawAllCalls;
+      expect(singlePassCalls).toBeLessThanOrEqual(12);
+      expect(peak).toBe(1);
+
+      // 2) Start cold so the old flight captures unread rows rather than reusing the cache.
+      const storage = new DrizzleScheduleStorage(() => db);
+      pauseOldRows = true;
+      const preWriteRead = storage.listSidebarIndexRuns();
+      let postWriteRuns: ScheduleSidebarIndexRun[];
+      try {
+        await Promise.race([
+          oldRowsCaptured.promise,
+          preWriteRead.then(() => {
+            throw new Error('old read completed before capturing unread rows');
+          }),
+        ]);
+
+        await storage.insertRun({
+          id: 'run-sf-2',
+          scheduleId: 'sch-sf',
+          status: 'failed',
+          firedAt: 3,
+        });
+        postWriteRuns = await storage.listSidebarIndexRuns();
+        expect(postWriteRuns.some((r) => r.runId === 'run-sf-2')).toBe(true);
+      } finally {
+        releaseOldRows.resolve();
+        await preWriteRead;
+      }
+
+      expect((await preWriteRead).map((r) => r.runId)).toEqual(['run-sf-1']);
+      // Stale pre-write flight must not overwrite the fresher post-write cache entry.
+      // Compare identity: a revision check would otherwise silently rebuild an overwritten cache.
+      const afterSettled = await storage.listSidebarIndexRuns();
+      expect(afterSettled).toBe(postWriteRuns);
+
+      // 3) A failed in-flight read does not stick; the next caller recovers cleanly.
+      failNextRawAll = true;
+      await expect(storage.listSidebarIndexRuns()).rejects.toThrow('transient worker read error');
+      const recovered = await storage.listSidebarIndexRuns();
+      expect(recovered.some((r) => r.runId === 'run-sf-2')).toBe(true);
     } finally {
       harness.close();
     }
@@ -2856,6 +2972,7 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       readAt: 10_500,
       failureRecovered: false,
       failureKind: 'rate-limit',
+      preRunTransientQuiet: true,
       prCheckDiagnosis: { kind: 'rate-limit', device: 'Dash的Mac Studio', failures: 1, retryAt: 50_000 },
     });
 
@@ -2907,6 +3024,15 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       updatedAt: new Date(escalatedAt + 500).toISOString(),
     });
     expect(await storage.getUnreadRunCount()).toBe(1);
+    const indexAfterEscalation = await storage.listSidebarIndexRuns();
+    const escalatedRow = indexAfterEscalation.find((r) => r.runId === 'rl-24h');
+    expect(escalatedRow).toMatchObject({
+      runId: 'rl-24h',
+      status: 'failed',
+      failureRecovered: false,
+      failureKind: 'rate-limit',
+    });
+    expect(escalatedRow?.preRunTransientQuiet).toBeUndefined();
     expect(await storage.getTransientPrecheckOutageState('sch-1', 'rl-after')).toEqual({
       firstUnrecoveredFiredAt: 10_000,
       lastEscalatedFiredAt: escalatedAt,
@@ -2972,5 +3098,71 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       firstUnrecoveredFiredAt: null,
       lastEscalatedFiredAt: null,
     });
+
+    // 6) Non-PR transient stderr tokens (truncated JSON / EAI_AGAIN) track outages in SQL
+    //    identically to JS without SQLite LIKE wildcard false positives on `_`.
+    await storage.insertRun({
+      id: 'json-glitch',
+      scheduleId: 'sch-1',
+      firedAt: escalatedAt + 30_000,
+      finishedAt: escalatedAt + 30_500,
+      readAt: escalatedAt + 30_500,
+      status: 'failed',
+      errorMsg: 'pre-run hook failed with exit code 1: main-scan failed (status 1): unexpected end of JSON input',
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 25,
+        stdout: '',
+        stderr: 'main-scan failed (status 1): unexpected end of JSON input',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        transientQuiet: true,
+      },
+    });
+    expect(await storage.getTransientPrecheckOutageState('sch-1', 'json-next')).toEqual({
+      firstUnrecoveredFiredAt: escalatedAt + 30_000,
+      lastEscalatedFiredAt: null,
+    });
+    await storage.insertRun({
+      id: 'skip-ok-2',
+      scheduleId: 'sch-1',
+      firedAt: escalatedAt + 35_000,
+      status: 'skipped',
+      readAt: escalatedAt + 35_000,
+      preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
+    });
+    for (const [id, stderr, offset] of [
+      ['non-transient-underscore', 'custom EAIXAGAIN error', 40_000],
+      ['shell-syntax-error', 'bash: -c: line 1: unexpected EOF while looking for matching quote', 50_000],
+    ] as const) {
+      await storage.insertRun({
+        id,
+        scheduleId: 'sch-1',
+        firedAt: escalatedAt + offset,
+        finishedAt: escalatedAt + offset + 500,
+        status: 'failed',
+        errorMsg: 'pre-run hook failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: 1,
+          durationMs: 10,
+          stdout: '',
+          stderr,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        },
+      });
+      expect(await storage.getTransientPrecheckOutageState('sch-1', 'next-run')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+    }
   } finally { h.close(); }
 });

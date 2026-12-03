@@ -4,6 +4,7 @@ import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?u
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { useEffect, useRef } from 'react';
 import { Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { BotGroupSummary } from '../../../src/shared/botGroupChat';
 import { BotGroupSidebarRow } from '../../../src/renderer/features/bots/BotGroupSidebarRow';
@@ -51,6 +52,8 @@ interface GroupData {
   name: string;
   members: Array<{ botId: string; name: string }>;
   messages: number;
+  entryReadSequence?: string;
+  unreadBacklog?: boolean;
   sidebar: boolean;
   /** A server group with teammates' bubbles: quote, reactions, thread entry and a task card. */
   bubbles?: boolean;
@@ -58,6 +61,7 @@ interface GroupData {
   longHuman?: boolean;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
+  reactionRecents?: boolean;
   replyComposer?: boolean;
   /** A single-speaker server group: nobody was named, so everyone answers in turn (bot-group-chat.md §4.0/§7.0). */
   arrangement?: Queue;
@@ -353,8 +357,9 @@ function groupFrom(data: GroupData) {
     organizerBotId: data.members[0]?.botId ?? null,
     projectDir: null,
     lastMessage: data.topicPreview ? { messageId: '40000000-0000-4000-8000-000000000002',
-      threadRootId: '40000000-0000-4000-8000-000000000001', authorKind: 'bot', authorName: 'Cindy',
-      preview: '已经补充了测试结果，详细说明放在这个话题里。', createdAt: Date.now() } : null,
+      // Hosts quote only main-chat messages (bot-group-chat.md「群里显示什么」); a task card reads as its title.
+      threadRootId: null, authorKind: 'bot', authorName: 'Cindy', task: true,
+      preview: '核对登录页跳转并补充测试结果，详细说明放在任务话题里', createdAt: Date.now() } : null,
     speakingBotIds: data.workState ? data.workParallel ? ['a', 'b'] : ['a'] : [],
     planningBotId: data.planningForeign ? 'a' : null,
     openPlan: data.workQueuedStep ? { id: 'queued-plan', kind: 'work', status: 'running', currentStep: 0, stepCount: 2, currentBotName: 'Aster', currentStepStatus: 'running' } : null,
@@ -369,6 +374,7 @@ function groupFrom(data: GroupData) {
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
     ...(data.bubbles || data.longHuman || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
+    ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
     // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
     ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null,
       assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
@@ -385,6 +391,7 @@ function groupFrom(data: GroupData) {
       : bubbles ? bubbles.map(m => (data.threadUnread && UNREAD[m.id as string] ? { ...m, threadUnread: UNREAD[m.id as string] } : m))
       : Array.from({ length: data.messages }, (_, i) => ({
       id: `m${i}`,
+      ...(data.entryReadSequence ? { isSelf: false } : {}),
       sequence: i + 1,
       kind: 'message',
       authorKind: 'user',
@@ -410,6 +417,7 @@ void mountPage({
   route: '/bots/groups/fixture-group' + (ctx.data.direct ? '?conversationKind=direct' : ''),
   host: (ctx) => {
     const data = ctx.data as unknown as GroupData;
+    if (data.reactionRecents) setDataOwnerGeneration('fixture-account');
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
     if (data.threadWork) {
       group.round = { status: 'running', canContinue: false, speakers: [
@@ -487,7 +495,14 @@ void mountPage({
         onCompanionCloudChanged: subscription('companionCloudChanged'),
         polishWorkingStatus: async () => null,
         listBotGroups: async () => ({ ok: true, groups: (ctx.data as unknown as GroupData).settings ? [group] : [] }),
-        getBotGroup: async () => {
+        getBotGroup: async (_id, options = {}) => {
+          if (data.unreadBacklog) {
+            const messages = options.afterSequence === undefined ? group.messages.slice(-100)
+              : group.messages.filter(row => BigInt(row.sequence) > BigInt(options.afterSequence!)).slice(0, options.limit);
+            return { ok: true, group: { ...group, messages, hasMoreBefore: true,
+              forwardCursor: messages.length === options.limit ? String(messages.at(-1)!.sequence) : null,
+              serverUnread: { count: 1000, mentioned: false } } };
+          }
           if (planReadHeld) return new Promise(resolve => { planReads.push(() => resolve({ ok: true, group })); });
           return { ok: true, group };
         },
@@ -525,9 +540,13 @@ void mountPage({
               : input.messageId.endsWith('short-sent') ? [] : [{ actorId: 'g', name: 'Ada', readAt: T0 + 5 * MINUTE, formerMember: false }];
             return { ok: true, readers: { messageId: input.messageId, eligibleCount: 6, readCount: readers.length, listed: true, readers } };
           },
-          react: data.reactionMotion ? async () => ({ ok: false, errorCode: 'SERVICE_ERROR' }) : forbid('maker.chatServer.react'),
+          react: data.reactionRecents ? async () => ({ ok: true })
+            : data.reactionMotion ? async () => ({ ok: false, errorCode: 'SERVICE_ERROR' }) : forbid('maker.chatServer.react'),
           ownedBots: async () => ({ ok: true, bots: [] }),
-          manage: forbid('maker.chatServer.manage'),
+          manage: data.unreadBacklog ? async input => {
+            if (input.action.type !== 'read') return forbid('maker.chatServer.manage')();
+            return { ok: true };
+          } : forbid('maker.chatServer.manage'),
           ...(data.threadPanel || data.readReceipts || data.topicPreview ? { thread, followThread } : {}),
           ...(data.sharePending ? { shareToMain: () => new Promise(() => {}) } : {}),
         },

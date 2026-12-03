@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
  * 测试价值
- * - 生产入口与可观察结果: ImBotSection 主页每个聊天软件只出现一次, 点进子页只显示该软件的官方卡与自己的机器人,
- *   返回回到主页; 设置搜索结果直接打开对应子页(含更深一层)。
- * - 规则依据: 2026-11-24 用户选定方案 A(一个聊天软件一行, 点进去设置); 设置搜索落点契约
- *   (settingsSearchCatalog.guard)。
+ * - 生产入口与可观察结果: ImBotSection 主页每个聊天软件只出现一次; 点进去是这个软件的机器人列表(官方、自己的、
+ *   伙伴专属各一行, 末尾「添加机器人」), 点一个机器人进它的设置页, 返回逐级退回; 设置搜索结果直接打开对应页面。
+ * - 规则依据: 2026-11-24 用户选定方案 A(一个聊天软件一行, 点进去设置); 2026-11-30 主人定稿「一个平台一组机器人,
+ *   每个机器人同一套设置」; 设置搜索落点契约(settingsSearchCatalog.guard)。
  * - 现有覆盖为何不够: 旧用例断言的是 11 张折叠卡的分区布局, 结构已整体替换; 「服务器频道」搜索结果过去只滚到
  *   没展开的卡上(新结构改为直接打开那一页), 需要回归。
  * - 最小失败输入 / tier: jsdom unit; 子渠道组件以测试替身渲染, 官方组件替身回报各渠道可见。
@@ -20,6 +20,7 @@ import imBotSearch from '../ImBotSection.settings-search';
 
 const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
+const telegramState = vi.hoisted(() => ({ configured: true }));
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: authState.mode, dataOwnerId: 'owner-1', user: null }),
@@ -54,7 +55,7 @@ vi.mock('../WecomBotSection', () => ({ WecomBotSettings: () => null, useWecomLis
 vi.mock('../DingTalkBotSection', () => ({ DingTalkBotSettings: () => null, useDingTalkListStatus: () => offStatus }));
 vi.mock('../TelegramBotSection', () => ({
   TelegramBotSettings: () => <div data-testid="personal-telegram" />,
-  useTelegramListStatus: () => ({ configured: true, tone: 'connected', labelKey: 'settings.telegramBot.status.connected' }),
+  useTelegramListStatus: () => ({ configured: telegramState.configured, tone: 'connected', labelKey: 'settings.telegramBot.status.connected' }),
 }));
 vi.mock('../DiscordBotSection', async () => {
   const { useImBotNav } = await import('../ImBotPageParts');
@@ -87,6 +88,8 @@ function renderWithSearch(entryId?: string) {
 }
 
 const appRows = () => [...document.querySelectorAll('[data-im-bot-app]')].map((row) => row.getAttribute('data-im-bot-app'));
+const botRows = () => [...document.querySelectorAll('[data-im-bot-row]')].map((row) => row.getAttribute('data-im-bot-row'));
+const backButton = () => screen.getByRole('button', { name: 'settings.imBot.nav.backTo' });
 
 describe('ImBotSection', () => {
   beforeEach(() => {
@@ -102,22 +105,35 @@ describe('ImBotSection', () => {
     });
     authState.mode = 'cloud';
     officialShows.length = 0;
+    telegramState.configured = true;
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   });
 
-  it('lists every chat app once, connected ones first, and opens an app page with only its own bots', () => {
+  it('lists every chat app once, connected ones first; an app page lists its bots and each bot opens its own page', () => {
     renderWithSearch();
 
     // Telegram 既有官方机器人又有自己的机器人, 主页只出现一次; 已连接的排在「已连接」组。
     expect(appRows()).toEqual(['telegram', 'wechat', 'feishu', 'wecom', 'dingtalk', 'slack', 'discord', 'x']);
     expect(screen.getByRole('heading', { name: 'settings.imBot.list.connected' })).toBeTruthy();
 
+    // 平台页: 只有连上的机器人(官方的没开就不列), 末尾「添加机器人」; 设置页不在这一层。
     fireEvent.click(document.querySelector('[data-im-bot-app="telegram"]')!);
-    expect(screen.getByTestId('official-telegram')).toBeTruthy();
-    expect(screen.getByTestId('personal-telegram')).toBeTruthy();
-    expect(appRows()).toEqual([]);
+    expect(botRows()).toEqual(['personal', 'add']);
+    expect(screen.queryByTestId('personal-telegram')).toBeNull();
+    expect(screen.queryByTestId('official-telegram')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.nav.backTo' }));
+    fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
+    expect(screen.getByTestId('personal-telegram')).toBeTruthy();
+    fireEvent.click(backButton());
+    expect(botRows()).toEqual(['personal', 'add']);
+
+    // 添加: 官方机器人一行进官方那一页; 自己的机器人已经连了一个, 不能再点。
+    fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-telegram')).toBeTruthy();
+
+    fireEvent.click(backButton());
+    fireEvent.click(backButton());
     expect(appRows()).toHaveLength(8);
     // 官方机器人始终只挂一份: 换页只换显示范围。
     expect(new Set(officialShows)).toEqual(new Set(['list', 'telegram']));
@@ -152,8 +168,17 @@ describe('ImBotSection', () => {
       await act(async () => {});
       // 升级前在「伙伴 → 消息平台」配好的飞书机器人会出现在「已连接」组，不会误落到「还可以连接」。
       expect(appRows().slice(0, 2)).toEqual(['feishu', 'telegram']);
+      // 伙伴专属机器人在飞书的机器人列表里占一行, 写明交给谁。
+      fireEvent.click(document.querySelector('[data-im-bot-app="feishu"]')!);
+      expect(botRows()).toEqual(['add']);
+      expect(document.body.textContent).toContain('settings.imBot.replyTarget.summary');
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
       fireEvent.click(document.querySelector('[data-im-bot-app="telegram"]')!);
+      fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
       expect(screen.getByTestId('personal-telegram')).toBeTruthy();
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(botRows()).toEqual(['personal', 'add']);
       fireEvent.keyDown(document.body, { key: 'Escape' });
       expect(appRows()).toHaveLength(8);
     } finally {
@@ -192,11 +217,27 @@ describe('ImBotSection', () => {
     expect(screen.getByRole('radio', { name: 'settings.feishuBot.services.lark' }).getAttribute('aria-checked')).toBe('true');
   });
 
-  it('keeps the Lark choice for the setup page when the official Feishu bot is also offered', async () => {
+  it('opens the setup form with Lark chosen from the Lark search result when the official Feishu bot is also offered', async () => {
     renderWithSearch('imBot.lark');
 
     await act(async () => {});
-    fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.ways.setUp' }));
     expect(screen.getByRole('radio', { name: 'settings.feishuBot.services.lark' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  // 2026-12-01 实机验收发现: 在机器人页解绑后停在填写表单, 标题还是旧机器人名。解绑(连着 → 没了)要回到机器人列表。
+  it('returns to the bot list after the bot on the open page is unbound', () => {
+    const view = renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="telegram"]')!);
+    fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
+    expect(screen.getByTestId('personal-telegram')).toBeTruthy();
+
+    telegramState.configured = false;
+    view.rerender(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup={null} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    expect(screen.queryByTestId('personal-telegram')).toBeNull();
+    expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
   });
 });

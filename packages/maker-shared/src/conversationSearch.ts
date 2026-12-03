@@ -94,6 +94,7 @@ export interface ConversationSearchFilters {
   lastActivity?: ConversationSearchLastActivityFilter;
   sessionIds?: string[] | null;
   workingDirs?: string[] | null;
+  projectTasksOnly?: boolean;
 }
 
 export type ConversationSearchMatchKind = 'title' | 'content' | 'both';

@@ -101,7 +101,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       restoreNewSessionDraft({ userTouchedWorkspaceRef, userTouchedRuntimeRef, appliedPermissionMemoryRef,
         runtimeActionSeqRef, firstMessageRef, firstMessageSelectionRef, setFirstMessageSelection,
         attachmentsRef, prePlanPermissionModeRef, setAttachments: bindings.setAttachments,
-        setPlanModeDraftOn: () => {}, setRemoteAgentChoice: () => {}, setDraft }, ...args);
+        setPlanModeDraftOn: () => {}, setRemoteAgentChoice: () => {}, setPluginEngineChoice: () => {}, setDraft }, ...args);
     }, []);
     const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
       deviceOptions, preferredDeviceId: newSessionPreferences?.device?.deviceId,

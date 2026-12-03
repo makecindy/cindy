@@ -345,4 +345,27 @@ describe('PR popover presentation', () => {
       .toBe('cindy://session/follow-task');
     expect(reference.settingsLabel).toBeNull();
   });
+
+  // New 3-scope PR settings panel uses data-ghost-pr-settings="PR 设置": popover dialog must keep
+  // the scope header intact (without deleting its first child) and read the clean label.
+  it('preserves the full 3-scope settings container when marked with data-ghost-pr-settings', () => {
+    const html = [
+      '<div data-ghost-width="full">',
+      '<button data-ghost-action="prui:settings" aria-label="收起 PR 设置"></button>',
+      '<div data-ghost-pr-open-only="octo/repo#42" style="margin-left:auto"><button data-ghost-action="pr:follow" aria-label="自动跟进"></button></div>',
+      '<div data-ghost-pr-open-only="octo/repo#42"><div data-ghost-pr-settings="PR 设置" style="border-top:1px solid var(--border-default);padding:12px 16px">',
+      '<div class="scope-bar"><button data-ghost-action="prset:scope:pr" data-ghost-selected="">本 PR</button><button data-ghost-action="prset:scope:repo">本仓库</button><button data-ghost-action="prset:scope:global">所有任务</button></div>',
+      '<button data-ghost-toggle="off" data-ghost-action="prset:autoMerge">全绿后自动合并</button>',
+      '</div></div>',
+      '</div>',
+    ].join('');
+    const projected = projectPrCard(html, 'Following');
+    expect(projected.settingsLabel).toBe('PR 设置');
+    expect(projected.summaryHtml).toContain('pr:follow');
+    expect(projected.summaryHtml).not.toContain('prset:scope:pr');
+    const panel = document.createElement('div');
+    panel.innerHTML = projected.settingsHtml!;
+    expect(panel.querySelector('[data-ghost-action="prset:scope:pr"]')).not.toBeNull();
+    expect(panel.querySelector('[data-ghost-action="prset:autoMerge"]')).not.toBeNull();
+  });
 });

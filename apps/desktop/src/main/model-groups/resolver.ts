@@ -12,9 +12,11 @@ import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js'
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
 import { USD_TO_CNY_FIXED_RATE, type ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import {
+  expandMergedSources,
   modelGroupCandidateKey,
-  modelGroupEffortChain,
+  modelGroupCandidateRowKey,
   modelGroupWeight,
+  resolveModelGroupCandidateEffort,
   type ModelGroupAppliedException,
   type ModelGroupCandidate,
   type ModelGroupResolveRequest,
@@ -51,6 +53,11 @@ export interface ModelGroupLocalAccountFact {
   payAsYouGo?: boolean;
 }
 
+export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  scopedTo?: string | null;
+  models?: readonly string[];
+}
+
 export interface ModelGroupResolverDeps {
   billingUnavailable?(providerId: string): boolean;
   config(): ModelGroupsConfig;
@@ -76,7 +83,7 @@ export interface ModelGroupResolverDeps {
    * 各订阅来源当前的额度窗口，键是 modelGroupQuotaKey：本机的按供应商连接 ID，别的电脑上的再加那台的设备 id。
    * 本机连接的额度不会拿去给别的电脑上同 ID 的连接用。
    */
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>>;
   /**
    * 本机近 14 天用量画像（纯内存读，绝不上传）：
    * 正式选路时同步 0ms 返回；仅 dryRun（「试一下」）冷启动时允许短等预热。
@@ -90,7 +97,7 @@ export interface ModelGroupResolverDeps {
    * 本机多账号订阅池里单个账号此刻的事实（由拆平后的扁平候选使用）：
    * 是否可用（已登录、未暂停、支持此模型）以及给用户看的账号显示名。
    */
-  localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind): ModelGroupLocalAccountFact | null;
+  localAccount?(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null;
   /** Unqualified local sources use their own connection's current health. */
   localCandidateAvailable?(view: ProviderView, agent: AgentKind): boolean;
   /**
@@ -202,26 +209,37 @@ function scopedWindowApplies(scopedTo: string, modelId: string, modelName: strin
 
 /** 「按权重」计数对应的那份权重：来源或权重变了，旧计数按新比例算不对，从头开始。 */
 function weightSignature(route: ModelGroupRoute): string {
-  return route.candidates.map((candidate) => `${modelGroupCandidateKey(candidate)}=${modelGroupWeight(candidate.weight)}`).join('\u0001');
+  const rows = new Map(route.candidates.map((candidate) => [
+    modelGroupCandidateRowKey(candidate), modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
+  ]));
+  return JSON.stringify([...rows]);
+}
+
+function usesStrategy(route: ModelGroupRoute, strategy: ModelGroupRoute['strategy']): boolean {
+  return route.strategy === strategy || route.candidates.some((candidate) => !candidate.off && candidate.via?.strategy === strategy);
 }
 
 export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   /** 「轮流」「用完再换」上一次选中的候选；只在内存里，重启后从第一个开始。 */
-  const lastPicked = new Map<string, string>();
+  const lastPicked = new Map<string, { sourceKey: string; rowKey: string }>();
   /** 「按权重」每条路线的计数与当时的权重；只在内存里，重启或改了来源、权重后重新开始。 */
   const weightCounters = new Map<string, { signature: string; counters: ReadonlyMap<string, number> }>();
   const countersFor = (key: string, signature: string) => {
     const stored = weightCounters.get(key);
     return stored?.signature === signature ? stored.counters : undefined;
   };
-  const pending = new Map<string, {
-    scope: string; at: number; selection: ModelGroupResolveRequest['selection']; result: ModelGroupResolveResult; routeId?: string;
+  interface AdoptedPick {
+    routeId: string;
+    rowKey: string;
     weightStep?: { step: RouteWeightStep; signature: string };
+  }
+  const pending = new Map<string, {
+    scope: string; at: number; selection: ModelGroupResolveRequest['selection']; result: ModelGroupResolveResult;
+    pick?: AdoptedPick;
   }>();
 
   function prepare(
-    request: ModelGroupResolveRequest, scope: string, result: ModelGroupResolveResult, routeId?: string,
-    weightStep?: { step: RouteWeightStep; signature: string },
+    request: ModelGroupResolveRequest, scope: string, result: ModelGroupResolveResult, pick?: AdoptedPick,
   ): ModelGroupResolveResult {
     if (request.dryRun || scope !== deps.scope()) return result;
     // 未采用的结果不写盘；限制暂存数量和生命周期，避免取消操作不断积累。
@@ -231,8 +249,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     while (pending.size >= 128) pending.delete(pending.keys().next().value!);
     const decisionId = randomUUID();
     pending.set(decisionId, {
-      scope, at: deps.now(), selection: { ...request.selection }, result, routeId,
-      ...(weightStep ? { weightStep } : {}),
+      scope, at: deps.now(), selection: { ...request.selection }, result, pick,
     });
     return { ...result, decisionId };
   }
@@ -242,15 +259,20 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     pending.delete(decisionId);
     if (!item || item.scope !== deps.scope() || deps.now() - item.at > 60 * 60_000) return false;
     deps.recordDecision?.(item.selection, item.result);
-    if (item.result.outcome === 'routed' && item.routeId) {
-      lastPicked.set(`${item.scope}\u0000${item.routeId}`, modelGroupCandidateKey(item.result.route));
+    if (item.result.outcome === 'routed' && item.pick) {
+      const { routeId, rowKey, weightStep } = item.pick;
+      const key = `${item.scope}\u0000${routeId}`;
+      const sourceKey = modelGroupCandidateKey(item.result.route);
+      lastPicked.set(key, { sourceKey, rowKey });
       deps.onCommitPick?.(item.result.route);
-      const key = `${item.scope}\u0000${item.routeId}`;
       // 选路之后改了来源或权重：这一步是按旧比例算的，不记，按新配置从头开始。
-      const routeNow = item.weightStep && deps.config().routes.find((route) => route.id === item.routeId);
-      if (item.weightStep && routeNow && weightSignature(routeNow) === item.weightStep.signature) {
-        const { signature, step } = item.weightStep;
-        weightCounters.set(key, { signature, counters: applyRouteWeightStep(countersFor(key, signature), step) });
+      if (weightStep) {
+        const config = deps.config();
+        const routeNow = config.routes.find((route) => route.id === routeId);
+        const { signature, step } = weightStep;
+        if (routeNow?.strategy === 'weighted' && weightSignature(expandMergedSources(routeNow, config)) === signature) {
+          weightCounters.set(key, { signature, counters: applyRouteWeightStep(countersFor(key, signature), step) });
+        }
       }
     }
     return true;
@@ -301,6 +323,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     remoteInvocableOnly = false,
     sshHostId?: string,
     dryRun = false,
+    passiveQuota = false,
     continuingSourceKey?: string,
   ): Promise<ModelGroupCandidateFacts[]> {
     const agents = deps.agents();
@@ -319,9 +342,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       : Promise.resolve(null);
     // cachedQuota(只为显示)：用手头的读数，不等一份新的；dryRun(「试一下」)允许取新快照。
     const quota = await deps.quotaWindows(
-      cachedQuota || dryRun ? { ...(cachedQuota ? { cached: true } : {}), ...(dryRun ? { dryRun: true } : {}) } : undefined,
+      cachedQuota || dryRun || passiveQuota ? { ...(cachedQuota ? { cached: true } : {}), ...(dryRun ? { dryRun: true } : {}), ...(passiveQuota ? { passive: true } : {}) } : undefined,
     ).catch(() => new Map<string, never[]>());
-    const pricing = route.strategy === 'cheapest' && deps.pricing ? await deps.pricing().catch(() => null) : null;
+    const pricing = usesStrategy(route, 'cheapest') && deps.pricing ? await deps.pricing().catch(() => null) : null;
     const sshCodex = await sshCodexPromise;
     const installed = new Map<string, boolean>();
     for (const candidate of route.candidates) {
@@ -343,9 +366,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       for (const id of localProviders) if (deps.billingUnavailable(id)) heldProviders.add(id);
     }
     // SSH 目录里的连接不代表本机同 ID 的来源，不能用本机任务给它算负载。
-    const runningSourceCounts = route.strategy === 'expiring' && !sshHostId ? deps.runningSourceCounts?.() : undefined;
+    const runningSourceCounts = usesStrategy(route, 'expiring') && !sshHostId ? deps.runningSourceCounts?.() : undefined;
     return Promise.all(route.candidates.map(async (candidate) => {
       const { agentDeviceId } = candidate;
+      const needsPrice = route.strategy === 'cheapest' || candidate.via?.strategy === 'cheapest';
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
       // The catalogs of other execution devices and SSH supply their own access
       // decision. For a local candidate, check the live grant including its model.
@@ -360,9 +384,17 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const engine = key && engineList ? engineList.find((item) => item.key === key) : undefined;
         const modelEntry = engine?.models.find((item) => item.id === candidate.model);
         const modelName = modelEntry?.displayName ?? candidate.model;
-        const sourceName = engine?.name ?? candidate.providerId;
-        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId))
-          ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+        const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
+          ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
+          : null;
+        const baseSourceName = engine?.name ?? candidate.providerId;
+        const sourceName = accountFact?.label && accountFact.label !== baseSourceName
+          ? `${baseSourceName} · ${accountFact.label}`
+          : baseSourceName;
+        const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
+          ?.filter((window) => window.models !== undefined
+            ? window.models.includes(candidate.model)
+            : !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
           .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
         const locationAllowed = !agentDeviceId
           || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));
@@ -377,10 +409,14 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed
+          && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+        const sourceRunning = candidate.accountId
+          ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
+          : running;
+        const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const effort = available
-          ? modelGroupEffortChain(route, candidate, context)
-            .find((value) => isPluginEngineEffort(value) && !!modelEntry?.efforts?.includes(value))
+          ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
           : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = detail?.imageInput === true;
@@ -390,8 +426,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           modelName,
           sourceName,
           windows: windows && windows.length > 0 ? windows : null,
-          ...(route.strategy === 'cheapest' ? { price: null } : {}),
-          ...(running > 0 ? { running } : {}),
+          ...(needsPrice ? { price: null } : {}),
+          ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
           acceptsImage,
         };
       }
@@ -449,14 +485,18 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const isShare = !!agentDeviceId && isProviderShareAgentDeviceId(agentDeviceId);
       const payAsYouGo = accountFact?.payAsYouGo ?? (!isShare && isPayAsYouGoProvider(view));
       const sourceRunning = candidate.accountId
-        ? (route.strategy === 'expiring' && !sshHostId ? accountFact?.running ?? 0 : 0)
+        ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
       return {
         available,
         ...(() => {
+          const supportedEfforts = available
+            ? (model?.efforts ?? []).filter((value) =>
+                isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents),
+              )
+            : [];
           const effort = available
-            ? modelGroupEffortChain(route, candidate, context)
-              .find((value) => isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents))
+            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;
           return effort ? { effort } : {};
         })(),
@@ -469,7 +509,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ...(inner ? { inner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
-        ...(route.strategy === 'cheapest'
+        ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }
           : {}),
         // 与设置里「能看图」开关同一判断：用户改过就按用户的，否则按目录声明，再按模型名推断。
@@ -512,14 +552,18 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         request.remoteInvocableOnly === true,
         request.sshHostId,
         request.dryRun === true,
+        request.passiveQuota === true,
       ),
-      route.strategy === 'expiring' && deps.usageProfile
+      usesStrategy(route, 'expiring') && deps.usageProfile
         ? Promise.resolve(deps.usageProfile({ dryRun: request.dryRun === true })).catch(() => null)
         : Promise.resolve(null),
     ]);
+    const key = `${scope}\u0000${route.id}`;
+    const last = lastPicked.get(key);
+    const signature = route.strategy === 'weighted' ? weightSignature(target.route) : undefined;
     const picked = pickModelGroupCandidate(route, facts, {
-      now, lastPickedKey: lastPicked.get(`${scope}\u0000${route.id}`) ?? null, needsImage,
-      weightCounters: countersFor(`${scope}\u0000${route.id}`, weightSignature(target.route)),
+      now, lastPickedKey: last?.sourceKey, lastPickedRowKey: last?.rowKey, needsImage,
+      weightCounters: signature === undefined ? undefined : countersFor(key, signature),
       usageProfile,
     });
     const exceptions: ModelGroupAppliedException[] = [
@@ -545,7 +589,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       modelName: entry.modelName, sourceName: entry.sourceName,
       why: entry.why, quota: entry.quota, trace: picked.trace,
       ...(exceptions.length > 0 ? { exceptions } : {}),
-    }, route.id, picked.weightStep ? { step: picked.weightStep, signature: weightSignature(target.route) } : undefined);
+    }, {
+      routeId: route.id,
+      rowKey: modelGroupCandidateRowKey(candidate),
+      weightStep: picked.weightStep && signature !== undefined ? { step: picked.weightStep, signature } : undefined,
+    });
   }
 
   /** 一条路线每个候选此刻的事实(与新任务解析同一判断)；不推进「轮流」的位置与「按权重」的计数。 */
@@ -554,7 +602,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, options?.continuingSourceKey);
+    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, false, options?.continuingSourceKey);
   }
 
   function dispose(): void {

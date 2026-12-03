@@ -1,4 +1,7 @@
-import type { RealtimeProtocol } from '../../shared/realtimeVoice.js';
+import {
+  realtimeSpeedRange,
+  type RealtimeProtocol,
+} from '../../shared/realtimeVoice.js';
 
 const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
 
@@ -108,7 +111,7 @@ export class RealtimePcmResampler {
   }
 }
 
-type SessionOptions = { model: string; voice: string } & (
+type SessionOptions = { model: string; voice: string; speed?: number } & (
   | {
       kind: 'call';
       instructions: string;
@@ -137,6 +140,15 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
       const transcriptionModel = call ? options.transcriptionModel?.trim() : undefined;
       const prompt = call ? options.transcriptionPrompt?.trim() : undefined;
       const language = call ? normalizeTranscriptionLanguage(options.transcriptionLanguage) : undefined;
+      const range = realtimeSpeedRange(protocol);
+      const speed =
+        range &&
+        typeof options.speed === 'number' &&
+        Number.isFinite(options.speed) &&
+        options.speed >= range.min &&
+        options.speed <= range.max
+          ? Math.round(options.speed * 100) / 100
+          : undefined;
       session = {
         type: 'realtime', ...instructions, output_modalities: ['audio'],
         ...(call && { tools: [{ type: 'function', ...handoff }] }),
@@ -155,7 +167,11 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
               : {}),
             turn_detection: { ...vad, create_response: true, interrupt_response: true },
           } : { turn_detection: null },
-          output: { format: { type: 'audio/pcm', rate: 24000 }, voice },
+          output: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            voice,
+            ...(speed !== undefined ? { speed } : {}),
+          },
         },
       };
       break;

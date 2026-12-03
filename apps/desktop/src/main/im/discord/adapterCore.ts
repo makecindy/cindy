@@ -55,7 +55,7 @@ export function buildDiscordAdapterCore(
   // 完全访问是主人对这条任务的明确授权: 只有主人触发的轮次取缔逐轮确认策略,
   // 对象身份记录这批 policy(WeakSet 不延长排队 policy 的生命周期)。
   const ownerTurnPolicies = new WeakSet<object>();
-  const prepareContext = createDiscordContext(discordIm, options.connectionKey);
+  const prepareContext = createDiscordContext(discordIm, options.connectionKey, ports.supportsChannelTools);
   return {
     channel: 'discord',
     im: discordIm,

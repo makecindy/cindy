@@ -64,6 +64,42 @@ export function resolveSchedulerRunIdCandidates(
 }
 
 /**
+ * Resolve caller-run exemption for `schedule_delete` / `schedule_pause`.
+ *
+ * - Task callers pass their own `sessionId`; if that session currently owns an
+ *   in-flight run, exempt that run so self-cleanup does not abort the active turn.
+ * - Plugin callers never carry a `sessionId` (permission boundary). Instead, ask
+ *   the Host for the verified `sessionId`s currently blocked waiting on an
+ *   in-flight tool call into this plugin. Any in-flight run of the target schedule
+ *   that belongs to one of those sessions is waiting for this plugin call to return
+ *   and must be exempted to avoid self-aborting the turn.
+ */
+export function resolveScheduleStopExemptOptions(
+  scheduler: Pick<Scheduler, 'resolveInflightRunForSession'>,
+  deps: Pick<SchedulerMcpDeps, 'getPluginPendingCallSessionIds'>,
+  sessionContext: LiziMcpSessionContext | undefined,
+): { exemptRunId?: string; exemptRunIds?: readonly string[] } | undefined {
+  const sessionId = sessionContext?.sessionId;
+  if (sessionId) {
+    const exemptRunId = scheduler.resolveInflightRunForSession(sessionId);
+    return exemptRunId ? { exemptRunId } : undefined;
+  }
+  const pluginId = sessionContext?.hostCaller?.kind === 'plugin'
+    ? sessionContext.hostCaller.pluginId
+    : undefined;
+  if (!pluginId || !deps.getPluginPendingCallSessionIds) return undefined;
+  const runIds = new Set<string>();
+  for (const pendingSessionId of deps.getPluginPendingCallSessionIds(pluginId)) {
+    if (!pendingSessionId) continue;
+    const runId = scheduler.resolveInflightRunForSession(pendingSessionId);
+    if (runId) runIds.add(runId);
+  }
+  if (runIds.size === 0) return undefined;
+  if (runIds.size === 1) return { exemptRunId: [...runIds][0] };
+  return { exemptRunIds: [...runIds] };
+}
+
+/**
  * 校验 cronExpr / timezone 在工具层就合法。
  *
  * 背景:intervalMs 模式下引擎用 `now + intervalMs` 算 nextFireAt,**不再**走

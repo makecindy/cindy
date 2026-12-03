@@ -151,6 +151,61 @@ describe('remote voice call device-link contract', () => {
         selection: {
           mode: 'realtime',
           providerId: 'xd',
+          modelId: 'cindy/realtime-pro',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          speed: 1.25,
+        },
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      selection: {
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime-pro',
+        voice: 'marin',
+        protocol: 'openai-realtime',
+        speed: 1.25,
+      },
+    });
+    // Out-of-range or non-OpenAI speed is rejected cleanly.
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          speed: 2.0,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'qwen-byok',
+          agent: 'codex',
+          modelId: 'qwen-audio-3.0-realtime-plus',
+          voice: 'longanqian',
+          protocol: 'qwen-audio-realtime',
+          speed: 1.1,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
           agent: 'codex',
           modelId: 'cindy/realtime',
           voice: 'marin',

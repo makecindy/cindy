@@ -19,7 +19,7 @@ import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../../../shared/scheduledModelBaseline.js';
 import { normalizeBotName } from '../../../../shared/botCreation.js';
 import { inferBotTemplatePresetId } from '../../../../shared/botTemplatePreset.js';
-import { isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
+import { isEditableVisibleUserRow, isSyntheticUserMessageContent } from '../../../../shared/interruptedTurn.js';
 // inproc 回滚口：仅在 XDT_DB_INPROC=true 时使用。
 // 默认热路径走 file worker（dbWorker.ts + dispatcher），这里要和同名 tx handler 保持一致。
 
@@ -2054,6 +2054,9 @@ function messageDelete(
         ) as Array<{ id: string }>;
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
+      const deleteTranscript = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
+        ? db.prepare('DELETE FROM subagent_transcript_entries WHERE run_id = ?')
+        : null;
       const scrubSubagent = db.prepare(
         `UPDATE subagent_runs
             SET title = NULL,
@@ -2074,6 +2077,7 @@ function messageDelete(
             code: 'PRECONDITION_FAILED',
           });
         }
+        deleteTranscript?.run(runId);
       }
     }
 
@@ -2580,7 +2584,7 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
       })();
   const rows = db
     .prepare(
-      `SELECT id, client_id, role, created_at, agent_meta, tool_use_id
+      `SELECT id, client_id, role, content, created_at, agent_meta, tool_use_id
        FROM messages
       WHERE session_id = ?
         AND rewind_at IS NULL`,
@@ -2592,7 +2596,16 @@ function rewindCommit(db: Database.Database, args: unknown): string[] {
   // 并发落库的新轮次被保住;错误前缀被 main 侧识别为 REWIND_TARGET_NOT_LATEST。
   if (requireLatestUser) {
     for (const row of rows) {
-      if (row.role !== 'user') continue;
+      if (
+        !isEditableVisibleUserRow({
+          role: row.role,
+          clientId: row.client_id,
+          content: row.content,
+          agentMeta: row.agent_meta,
+        })
+      ) {
+        continue;
+      }
       const isNewer =
         row.created_at > targetCreatedAt ||
         (row.created_at === targetCreatedAt && targetMessageId !== null && row.id > targetMessageId);
@@ -2926,6 +2939,7 @@ interface RewindMessageRow {
   id: string;
   client_id: string;
   role: string;
+  content?: string | null;
   created_at: number;
   agent_meta: string | null;
   tool_use_id: string | null;
@@ -3012,6 +3026,14 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
   );
   const transaction = db.transaction(() => {
+    if (payload.sourceAnchorClientId != null && !db.prepare(
+      `SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id
+       WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ?
+         AND m.client_id = ? AND m.rewind_at IS NULL AND m.role IN ('user', 'assistant')
+         AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)`,
+    ).get(sourceSessionId, sourceClearedAt, expectString(payload.sourceAnchorClientId, 'sourceAnchorClientId'))) {
+      throw invalidArgs('Source fork point changed while preparing fork');
+    }
     if (newSession.source === 'side-chat' && !db.prepare(
       "SELECT 1 FROM sessions WHERE id = ? AND status = 'active' AND cleared_at IS ?",
     ).get(sourceSessionId, sourceClearedAt)) {
@@ -3049,10 +3071,15 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
       throw invalidArgs('Source history changed while preparing fork');
     }
     const childCreatedAt = expectNumber(newSession.createdAt, 'newSession.createdAt');
-    // Keep inherited history strictly before the side-chat visibility boundary,
-    // without moving the child into the future or changing source timestamps.
-    const historyTimeOffset = newSession.source === 'side-chat'
-      ? sourceMessages.reduce((offset, message) => Math.max(offset, message.created_at - childCreatedAt + 1), 0)
+    // Keep inherited history before the fresh context boundary without changing
+    // the source. Imported synthetic future times must not survive a later clear.
+    // Ordinary native forks have no new boundary and retain their timestamps.
+    const historyBoundary = newSession.source === 'side-chat' ? childCreatedAt
+      : payload.recoveryMarker != null
+        ? expectNumber(asRecord(payload.recoveryMarker, 'recoveryMarker').createdAt, 'recoveryMarker.createdAt')
+        : null;
+    const historyTimeOffset = historyBoundary !== null
+      ? sourceMessages.reduce((offset, message) => Math.max(offset, message.created_at - historyBoundary + 1), 0)
       : 0;
     db.prepare(
       `INSERT INTO sessions (

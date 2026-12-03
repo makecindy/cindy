@@ -22,15 +22,14 @@ import {
   ImBotBlockCard,
   ImBotPersonalWay,
   ImBotSetupGuide,
-  ImBotSetupRow,
   ImBotStatusText,
   ImBotSubPage,
-  ImCompanionBotsSection,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
-import { ImChannelProjectRows } from './ImChannelProjectRows';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 
 const DISCORD_DEVELOPER_PORTAL_URL = 'https://discord.com/developers/applications';
@@ -509,7 +508,7 @@ export function DiscordBotSettings() {
 
   const connected = status.kind === 'connected';
   useEffect(() => {
-    if (connected && nav.page === 'setup') nav.back();
+    if (connected && nav.page === 'setup') nav.open('personal');
   }, [connected, nav]);
 
   const lifecycleRow = (
@@ -522,12 +521,6 @@ export function DiscordBotSettings() {
   );
 
   switch (nav.page) {
-    case 'model':
-      return (
-        <ImBotSubPage title={t('settings.imBot.rows.model')} description={name}>
-          <ImBotBlockCard><ImDefaultSettingsSection channel="discord" embedded /></ImBotBlockCard>
-        </ImBotSubPage>
-      );
     case 'channels':
       return (
         <ImBotSubPage title={t('settings.imBot.rows.discordChannels')} description={name}>
@@ -555,34 +548,27 @@ export function DiscordBotSettings() {
 
   if (!connected) {
     return (
-      <>
-        <ImBotPersonalWay id={imBotSettings.discord.targetId} configured={false}>
-          {nav.multiWay ? (
-            <ImBotSetupRow settingId={imBotSettings.discord.id} hint={t('settings.imBot.ways.personalSetupHint.discord')}
-              status={status.kind === 'idle' ? undefined
-                : <ImBotStatusText tone={statusTone[status.kind]}>{t(statusKey[status.kind])}</ImBotStatusText>} />
-          ) : (
-            <ImBotBlockCard><DiscordSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
-          )}
-        </ImBotPersonalWay>
-        <ImCompanionBotsSection channel="discord" />
-      </>
+      <ImBotPersonalWay id={imBotSettings.discord.targetId}>
+        <ImBotBlockCard><DiscordSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
+      </ImBotPersonalWay>
     );
   }
 
   return (
-    <>
-      <ImBotPersonalWay id={imBotSettings.discord.targetId}>
-        <SettingsCard>
-          <ImReplyTargetField target={replyTarget} setting="discord" />
-          {toCompanion ? null : <ImChannelProjectRows channel="discord" appName={t('settings.imBot.apps.discord')} settingId={imBotSettings.discord.id} />}
-        </SettingsCard>
-        <SettingsCard>
+    <ImPersonalBotLayout
+      id={imBotSettings.discord.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="discord" />}
+      defaults={<ImBotDefaultsCard channel="discord" appName={name} settingId={imBotSettings.discord.id} />}
+      chats={<ImChatSettingsCard channel="discord" />}
+      more={(
+        <>
           <SettingsRow title={t('settings.imBot.rows.discordChannels')} hint={t('settings.imBot.rows.discordChannelsHint')}
             chevron onClick={() => nav.open('channels')} />
-        </SettingsCard>
-        {toCompanion ? null : <ImChatSettingsCard channel="discord" />}
-        <SettingsCard>{lifecycleRow}</SettingsCard>
+          {lifecycleRow}
+        </>
+      )}
+      connection={(
         <SettingsCard>
           <SettingsRow
             title={status.appId}
@@ -593,9 +579,8 @@ export function DiscordBotSettings() {
           <SettingsRow data-settings-search-action="Disconnect this bot account" danger title={t('settings.imBot.rows.unbind')}
             disabled={isDisconnecting} onClick={() => void handleDisconnectClick()} />
         </SettingsCard>
-      </ImBotPersonalWay>
-      <ImCompanionBotsSection channel="discord" />
-    </>
+      )}
+    />
   );
 }
 

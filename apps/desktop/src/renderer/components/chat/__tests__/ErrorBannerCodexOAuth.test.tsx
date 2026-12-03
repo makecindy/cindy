@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -404,11 +404,42 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     ['[SUBSCRIPTION_ACCOUNT_LIMITED] diagnostic', 'limited'],
     ['[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', 'loginRequired'],
     ['The task subscription account requires login or quota reset', 'legacy'],
+    // #14170 review: a plugin engine refusing session/new until it signs in carries only this text.
+    ['The agent needs you to sign in before it can start a session', 'loginRequired'],
   ])('localizes subscription startup failure %s', (message, key) => {
     const error = `LAZY_CREATE_FAILED: ${message}`;
     render(<ErrorBanner error={error} retryText="original" onRetry={vi.fn()} agentKind="cc" />);
     expect(screen.getByText(`chat.subscriptionAccountError.${key}`)).toBeTruthy();
     expect(screen.queryByText(error)).toBeNull();
+  });
+
+  // Unit (jsdom), 2026-11-30 user report: an Antigravity task that fails because its account is
+  // signed out only said "sign in again on the computer running the task" with no way to get there.
+  // Local plugin-engine sign-in failures open that engine's accounts in Model Providers; verification,
+  // remote/shared tasks and built-in providers keep their own guidance and get no sign-in button.
+  const engineProvider = 'acp-plugin:ghost-1:agy~ab12cd34';
+  it.each([
+    ['runtime auth-required', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, undefined, true],
+    ['startup login-required', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, engineProvider, undefined, true],
+    ['session open auth-required', 'LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session', undefined, engineProvider, undefined, true],
+    ['verification', 'Google account verification is required.', 'acp-auth-required', engineProvider, undefined, false],
+    ['remote task', 'The agent needs you to sign in again.', 'acp-auth-required', engineProvider, 'other-computer', false],
+    ['built-in provider', 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] diagnostic', undefined, 'anthropic', undefined, false],
+  ] as const)('plugin engine sign-in action for %s', (_case, error, reason, providerId, agentDeviceId, offered) => {
+    function Where() {
+      const location = useLocation();
+      return <span data-testid="where">{location.pathname + location.search}</span>;
+    }
+    render(<MemoryRouter><ErrorBanner error={error} errorReason={reason} providerId={providerId}
+      agentDeviceId={agentDeviceId} onRetry={vi.fn()} retryText="original" /><Where /></MemoryRouter>);
+    const action = screen.queryByRole('button', { name: 'chat.errorBanner.pluginEngineSignIn' });
+    if (!offered) {
+      expect(action).toBeNull();
+      return;
+    }
+    fireEvent.click(action!);
+    expect(screen.getByTestId('where').textContent)
+      .toBe('/settings?tab=providers&pluginEngine=ghost-1%3Aagy%7Eab12cd34');
   });
 
   it('localizes the Codex resume preflight marker without exposing the host envelope', () => {
@@ -1352,6 +1383,38 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     if (retries) expect(retry).toHaveBeenCalledWith('retry this turn');
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
   });
+
+  // PR #14854 / r4773000074, unit: model-group switch-and-retry must capture the live
+  // recovery clientId synchronously at click time, before awaiting onSwitch, so a newer
+  // unattended failure arriving mid-switch cannot inherit the owner's click confirmation.
+  // Entry: ErrorBanner. Minimal failing input: getRecoveryClientId changes during onSwitch.
+  it.each([['failed-before-switch'], [null]] as const)(
+    'captures recovery clientId (%s) before awaiting model group switch',
+    async (initialRecoveryId) => {
+      let liveRecoveryId: string | null = initialRecoveryId;
+      const retry = vi.fn();
+      const onSwitch = vi.fn(async () => {
+        liveRecoveryId = 'unattended-during-switch';
+        return true;
+      });
+      render(
+        <ErrorBanner
+          error="usageLimitExceeded"
+          retryText="retry this turn"
+          onRetry={retry}
+          getRecoveryClientId={() => liveRecoveryId}
+          agentKind="cc"
+          usageLimitWait={{ resumeAt: Date.now() + 60 * 60 * 1000 }}
+          onCancelUsageLimitWait={vi.fn()}
+          usageLimitRecovery={{ resetAtMs: null, isAccountUsageLimit: true }}
+          modelGroupSwitch={{ label: 'modelGroups.switchOffer.action', onSwitch }}
+        />,
+      );
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'modelGroups.switchOffer.action' })));
+      expect(onSwitch).toHaveBeenCalledOnce();
+      expect(retry).toHaveBeenCalledExactlyOnceWith('retry this turn', initialRecoveryId);
+    },
+  );
 
   it('offers a confirmed reset at a local ChatGPT limit without retrying the turn', async () => {
     const key = '00000000-0000-4000-8000-000000000001';

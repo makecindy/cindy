@@ -339,6 +339,7 @@ interface View {
   unlisten: (() => void)[];
   stopContext?: () => void;
   links: Map<string, { url: string; claim: () => void; resolve: (success: boolean) => void }>;
+  parseCindyLink?: (url: string) => string | undefined;
   composerDrag?: ComposerDragTickets;
   composerAttachmentResources: Set<string>;
   composerAttachmentInFlight: boolean;
@@ -1281,7 +1282,7 @@ export class McpAppsHost {
         };
         bridge.onopenlink = async (params) => {
           await assertCurrent();
-          const url = safeAppLink(params.url);
+          const url = (config.plugin && view.parseCindyLink?.(params.url)) || safeAppLink(params.url);
           if (view.links.size >= 4) throw new Error('MCP_APP_LINK_LIMIT');
           const id = randomUUID();
           const success = await new Promise<boolean>((resolve) => {
@@ -1676,6 +1677,10 @@ export class McpAppsHost {
     if (view.initialized) view.bridge.setHostContext(view.context);
   }
 
+  allowCindyLinks(caller: string, sessionId: string | null, viewId: string, parse: (url: string) => string | undefined): void {
+    this.ownedView(caller, sessionId, viewId).parseCindyLink = parse;
+  }
+
   async authorizeLink(
     caller: string,
     sessionId: string | null,
@@ -1901,6 +1906,13 @@ export class McpAppsHost {
         if (owner === this.deps.owner()) removals.forEach((remove) => remove());
       },
     };
+  }
+
+  hasActivePluginViews(instance: string): boolean {
+    for (const view of this.views.values()) {
+      if (view.connection.config.plugin?.instance === instance) return true;
+    }
+    return false;
   }
 
   async revokePluginConnections(instance?: string): Promise<void> {

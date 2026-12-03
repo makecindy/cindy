@@ -83,7 +83,9 @@ export function useSidebarSearchSources() {
   return useContext(SidebarSearchSourcesContext);
 }
 
-export function ConversationSearchProvider({ children }: { children: ReactNode }) {
+export function ConversationSearchProvider({
+  children, isRail = false, isHidden = false,
+}: { children: ReactNode; isRail?: boolean; isHidden?: boolean }) {
   const navigate = useNavigate();
   const projectFilterRequest = useConversationSearchRequest();
   const [openSignal, setOpenSignal] = useState(0);
@@ -127,7 +129,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
         : [],
     [persistentLocalProjects, selectedMachineId],
   );
-  const { projects } = useProjectGroups(
+  const { projects, pinned } = useProjectGroups(
     searchSessions,
     aliases,
     false,
@@ -152,12 +154,13 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   // useCallback 稳定引用,避免 hook 内 lock effect 因回调每帧变化而反复触发。
   const handleProgrammaticOpen = useCallback(() => setOpenSignal((n) => n + 1), []);
   const search = useConversationSearch({
-    enabled: true,
+    enabled: !isRail && !isHidden,
     navigate,
     allKnownProjects: visibleProjects,
+    pinnedSessions: pinned,
     allowedSessionIds,
     pluginSources: sourceControls.pluginSources,
-    projectFilterRequest,
+    projectFilterRequest: isRail ? null : projectFilterRequest,
     machineSelection: selectedMachineId,
     searchDevices,
     onProgrammaticOpen: handleProgrammaticOpen,
@@ -167,6 +170,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
   // already-open search too. Clear a locked hidden project, and prune hidden
   // keys from a normal multi-project filter instead of retaining stale IDs.
   useEffect(() => {
+    if (isRail) return;
     if (
       search.lockedProjectKey &&
       (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, window.electronAPI.platform) ||
@@ -182,7 +186,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
       return;
     }
     if (search.lockedProjectKey) return;
-    if (search.projectSelection === 'all') return;
+    if (!Array.isArray(search.projectSelection)) return;
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       visibleProjects,
@@ -195,6 +199,7 @@ export function ConversationSearchProvider({ children }: { children: ReactNode }
       return;
     search.setProjectSelection(next.length > 0 ? next : 'all');
   }, [
+    isRail,
     hiddenProjectKeys,
     selectedMachineId,
     visibleProjects,

@@ -161,4 +161,34 @@ describe('Make result dots at the real message ingress', () => {
     created({ sessionId, message: message('failed') });
     expect(getSessionAttentionKind(sessionId)).toBeUndefined();
   });
+
+  // 启动日志回归：sidebarWindowPreload 不暴露 ghosts.onTaskViewOpen，
+  // initGlobalListeners 不得把它按必选通道记录 unsubscribe not returned 告警。
+  it('treats ghosts.onTaskViewOpen as optional when omitted by a secondary preload', () => {
+    makerChatStore.__teardownGlobalListeners();
+    const logToMain = vi.fn();
+    const subscribe = () => () => {};
+    vi.stubGlobal('window', {
+      electronAPI: {
+        logToMain,
+        ghosts: {},
+        maker: {
+          onEvent: subscribe,
+          onStatusChanged: subscribe,
+          onInputProjection: subscribe,
+          onInteractionRequest: subscribe,
+          onInteractionDismissed: subscribe,
+        },
+        localDb: { messages: { onCreated: subscribe } },
+        deviceLink: { onRemotePush: subscribe },
+        onUsageMessageTurnCost: subscribe,
+      },
+    });
+    makerChatStore.initGlobalListeners();
+    expect(logToMain).not.toHaveBeenCalledWith(
+      'warn',
+      'CcAgentChatStore',
+      expect.stringContaining('ghosts-task-view-open'),
+    );
+  });
 });

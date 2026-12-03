@@ -64,7 +64,7 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
   return (
     <main className="flex h-screen items-end justify-end p-6">
       <div data-quick-trigger className="flex h-[30px] items-center">
-        <ModelSelector
+        <ModelSelector purpose="chat"
           useMorphPopover
           showEffortShortcut
           modelId={current.modelId} currentProviderId={current.providerId} effort={current.effort}

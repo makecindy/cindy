@@ -4706,6 +4706,62 @@ describe('ask_user persist first-write-wins', () => {
     });
   });
 
+  it('persists sanitized image refs on answered ask_user rows and omits raw paths/base64', async () => {
+    const blobUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const request = { kind: 'ask_user_question', requestId: 'ask-with-images', questions: [{ question: 'Pick one?' }] };
+    const persistId = onInteractionMessage(SESSION, request);
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request, {
+      answers: {},
+      attachments: [
+        {
+          id: 'img-1',
+          name: 'shot.png',
+          originalName: 'shot.png',
+          path: '/Users/alice/secret/shot.png',
+          ext: '.png',
+          size: 42,
+          category: 'image',
+          mimeType: 'image/png',
+          url: blobUrl,
+          base64: 'SHOULD_NOT_PERSIST',
+        },
+        {
+          id: 'img-inline',
+          name: 'fallback.png',
+          path: 'clipboard://1',
+          ext: '.png',
+          size: 12,
+          category: 'image',
+          mimeType: 'image/png',
+          base64: 'INLINE_ONLY',
+        },
+      ],
+    });
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      persistId,
+      expect.objectContaining({
+        requestId: 'ask-with-images',
+        status: 'answered',
+        answers: {},
+        images: [{ url: blobUrl, mimeType: 'image/png', originalName: 'shot.png' }],
+      }),
+      { text: '', acceptedAt: expect.any(Number) },
+    );
+
+    // Caller-supplied decision.images without validated attachments must never be persisted.
+    const spoofedRequest = { kind: 'ask_user_question', requestId: 'ask-spoofed-images', questions: [{ question: 'Spoof?' }] };
+    const spoofedPersistId = onInteractionMessage(SESSION, spoofedRequest);
+    onInteractionResolved(SESSION, spoofedPersistId, 'ask_user_question', spoofedRequest, {
+      answers: { 'Spoof?': 'Yes' },
+      images: [{ url: blobUrl, mimeType: 'image/png', originalName: 'spoof.png' }],
+    });
+    await flushWrites();
+    const spoofedCall = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === spoofedPersistId);
+    expect(spoofedCall?.[2]).not.toHaveProperty('images');
+  });
+
   it('ignores a later cancelled write after the winner already answered', async () => {
     const persistId = onInteractionMessage(SESSION, {
       kind: 'ask_user_question',
@@ -4923,4 +4979,49 @@ it('does not publish a pending media import after its owner is superseded', asyn
   await pending;
   await drainPersistQueue();
   expect(updateMessageContent).not.toHaveBeenCalled();
+});
+
+// Regression: closing an ask_user card with empty {} answers persisted status='answered'
+// instead of 'cancelled', hiding unanswered questions as answered in history.
+// Entry: onInteractionMessage + onInteractionResolved; tier: unit.
+it('persists empty ask_user closes as cancelled and saves skippedKeys and answeredBy on answered rows', async () => {
+  const emptyReq = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-empty',
+    questions: [{ question: 'Pick?' }],
+  };
+  const emptyId = onInteractionMessage(SESSION, emptyReq);
+  expect(emptyId).toBeTruthy();
+  onInteractionResolved(SESSION, emptyId, 'ask_user_question', emptyReq, {
+    answers: {},
+  });
+  const collabReq = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-collab',
+    questions: [{ question: 'Q1?' }, { question: 'Q2?' }],
+  };
+  const collabId = onInteractionMessage(SESSION, collabReq);
+  expect(collabId).toBeTruthy();
+  onInteractionResolved(SESSION, collabId, 'ask_user_question', collabReq, {
+    answers: { 'Q1?': 'A', 'Q2?': '' },
+    skippedKeys: ['Q2?'],
+    answeredBy: { kind: 'shared_member', displayName: 'Fico', memberId: 'm2' },
+  });
+  await drainPersistQueue();
+
+  const updates = vi.mocked(updateMessageContent).mock.calls;
+  const rawEmpty = updates.find(([, id]) => id === emptyId)?.[2];
+  const emptyPayload = (typeof rawEmpty === 'string' ? JSON.parse(rawEmpty) : rawEmpty) as Record<string, unknown>;
+  expect(emptyPayload.status).toBe('cancelled');
+  expect(emptyPayload.answers).toEqual({});
+
+  const rawCollab = updates.find(([, id]) => id === collabId)?.[2];
+  const collabPayload = (typeof rawCollab === 'string' ? JSON.parse(rawCollab) : rawCollab) as Record<string, unknown>;
+  expect(collabPayload.status).toBe('answered');
+  expect(collabPayload.skippedKeys).toEqual(['Q2?']);
+  expect(collabPayload.answeredBy).toEqual({
+    kind: 'shared_member',
+    displayName: 'Fico',
+    memberId: 'm2',
+  });
 });

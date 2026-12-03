@@ -16,6 +16,8 @@ import { useTranslation } from 'react-i18next';
 
 import { ChatImageView } from '@/components/chat/ChatImageView';
 import { ImageMissingPlaceholder } from '@/components/chat/ImageMissingPlaceholder';
+import { openHtmlFileByPreference } from '@/components/chat/messageLinkActions';
+import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { UserAttachmentChip } from '@/components/chat/UserAttachmentChip';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -76,6 +78,10 @@ export function BotGroupMessageAttachments({
         key={slot.attachment.id}
         file={{ name, path: slot.path }}
         onOpenTextPreview={(chip) => {
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(slot.path)) {
+            void openHtmlFileByPreference('', slot.path, t, undefined, 'external');
+            return;
+          }
           chipRef.current = chip;
           setTextPreview({ path: slot.path, name });
         }}

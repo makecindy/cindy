@@ -617,6 +617,9 @@ describe("realtime voice AI harness helpers", () => {
     expect(stampedZh).toContain("仅作历史参考，实时状态可能已变化");
     expect(stampedZh).toContain("避免重复派发进行中的同一任务");
     expect(stampedZh).toContain("不要反复把“后台”“主任务”“工具调用”");
+    expect(stampedZh).toContain("默认极致精炼");
+    expect(stampedZh).toContain("该轮直接静默发出工具调用");
+    expect(stampedZh).toContain("严禁提前宣称已完成");
     expect(stampedZh).not.toContain("我让后台去查");
 
     const stampedEn = nativeVoiceCallInstructions({
@@ -630,5 +633,7 @@ describe("realtime voice AI harness helpers", () => {
     expect(stampedEn).toContain("[11-30 02:41] User: Check online devices");
     expect(stampedEn).toContain("timestamped historical background");
     expect(stampedEn).toContain("Avoid duplicate in-flight handoffs");
+    expect(stampedEn).toContain("invoke the tool silently with zero spoken preamble");
+    expect(stampedEn).toContain("NEVER claim it is done");
   });
 });

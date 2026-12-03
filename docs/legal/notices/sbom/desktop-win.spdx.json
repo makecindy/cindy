@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/94ec0a915fe4de84058335bd2a12f6115863b075c820a3742d13bd560a2c7113",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/63dc5124bba2a097e551d85658e6bcbf4e5a5d7f07bae151fb4a5c415eafdacd",
   "creationInfo": {
-    "created": "2026-11-26T11:54:25Z",
+    "created": "2026-12-01T07:42:34Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -43,8 +43,8 @@
     },
     {
       "name": "Cindy agent-net WebAssembly core",
-      "SPDXID": "SPDXRef-Package-4f87c16230f51606",
-      "versionInfo": "sha256:420e3217ba5863676d57db473aa00e388fefb7c9ef5f6d73ed89e46b6996ca2a",
+      "SPDXID": "SPDXRef-Package-6d0a92da3af9ecee",
+      "versionInfo": "sha256:ecfc3098efaf82d1d623576d57a77355ad7daa7dc8d65d4a2a553b0d95ab0c39",
       "downloadLocation": "https://github.com/makecindy/cindy/tree/main/packages/agent-net-core",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -9520,6 +9520,23 @@
       ]
     },
     {
+      "name": "@xmldom/xmldom",
+      "SPDXID": "SPDXRef-Package-9178c0b7131a166c",
+      "versionInfo": "0.9.10",
+      "downloadLocation": "https://github.com/xmldom/xmldom",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.9.10"
+        }
+      ]
+    },
+    {
       "name": "@xterm/addon-clipboard",
       "SPDXID": "SPDXRef-Package-8eaddaef2aabf7b6",
       "versionInfo": "0.1.0",
@@ -17851,8 +17868,8 @@
     },
     {
       "name": "playwright-core",
-      "SPDXID": "SPDXRef-Package-cef2817a15cc7b24",
-      "versionInfo": "1.63.0",
+      "SPDXID": "SPDXRef-Package-b0728f8c562491cf",
+      "versionInfo": "1.64.0",
       "downloadLocation": "https://github.com/microsoft/playwright",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -17862,7 +17879,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/playwright-core@1.63.0"
+          "referenceLocator": "pkg:npm/playwright-core@1.64.0"
         }
       ]
     },
@@ -21167,7 +21184,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4f87c16230f51606"
+      "relatedSpdxElement": "SPDXRef-Package-6d0a92da3af9ecee"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -24002,6 +24019,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-9178c0b7131a166c"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-8eaddaef2aabf7b6"
     },
     {
@@ -26452,7 +26474,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-cef2817a15cc7b24"
+      "relatedSpdxElement": "SPDXRef-Package-b0728f8c562491cf"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

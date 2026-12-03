@@ -156,6 +156,8 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
+import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import {
   sessionAccountCodexPayload,
   sessionAccountDisplay,
@@ -911,6 +913,11 @@ interface TodaySpendChipProps {
    * 缺省 = 任务所在电脑:本机任务读本机,deviceLinkDeviceId 非空时读被控端。
    */
   usageAccount?: UsageAccountLocation;
+  /**
+   * 任务选的是一条路由、或一个有几个账号的本机供应商时，它成员的混合余额(由任务视图读好交进来，
+   * features/model-groups/TaskMixedBalance.tsx)：给了就写平均余额，不写任务此刻落在的那一个账号。
+   */
+  mixedBalance?: RouteBalance | null;
 }
 
 export function TodaySpendChip({
@@ -925,8 +932,10 @@ export function TodaySpendChip({
   remoteHostId,
   deviceLinkDeviceId,
   usageAccount = TASK_USAGE_ACCOUNT,
+  mixedBalance = null,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
+  const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
   const formatterLocale = i18n.resolvedLanguage ?? i18n.language;
   // 账号余量从哪台电脑读:Agent 在任务所在电脑时就是那台(本机,或 deviceLinkDeviceId 的被控端);
   // 远程 Agent 在另一台电脑时是那台(经 device-link 读它的镜像,与模型选择器同一份)。
@@ -2004,7 +2013,17 @@ export function TodaySpendChip({
       : <span className="tabular-nums opacity-60">{DEFAULT_MONEY_SYMBOL}</span>;
   }
 
+  if (mixed) {
+    // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
+    // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
+    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
+    account = account.windows.length > 0 || account.identity
+      ? { ...account, title: t('modelGroups.balance.current') }
+      : { windows: [] };
+  }
+
   if (
+    !mixed &&
     !account.emptyText &&
     !account.windows.length &&
     !quotaCardSessionUsage &&
@@ -2015,7 +2034,7 @@ export function TodaySpendChip({
 
   // Claude warnings are attached to their own window or explicit rejection
   // segment. Neither the separators nor the task value inherit an alert color.
-  const chipAlertingFallback = usesXaiQuotaForm
+  const chipAlertingFallback = !mixed && usesXaiQuotaForm
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
@@ -2144,6 +2163,8 @@ export function TodaySpendChip({
           className="w-auto max-w-[calc(100vw-16px)] border-0 bg-transparent p-0 shadow-none"
         >
           <QuotaHoverCard
+            header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={windowLabelNowMs} /> : undefined}
+            sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
             account={codexQuotaReadFailed || remoteCodexRefresh.failed ? {
               ...account,
               refreshFailure: liveRemoteCodex

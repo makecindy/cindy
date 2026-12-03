@@ -1722,6 +1722,7 @@ export function CreateWorkerPopover({
                 <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
               ) : null}
               <ModelSelector
+                purpose="task-config"
                 openRequest={modelPickerOpenRequest}
                 onOpenRequestConsumed={(request) => setModelPickerOpenRequest((pending) => pending === request ? 0 : pending)}
                 ariaContext={savedModelUnavailable && !activePluginEngine ? t('orca.createWorker.savedModelUnavailable') : undefined}

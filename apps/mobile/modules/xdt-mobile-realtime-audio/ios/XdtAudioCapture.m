@@ -129,6 +129,52 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
             voiceProcessing:(BOOL)voiceProcessing
          playbackSampleRate:(double)playbackSampleRate
                       error:(NSError **)error {
+  return [self startWithSampleRate:sampleRate
+                   voiceProcessing:voiceProcessing
+                playbackSampleRate:playbackSampleRate
+             allowCarRouteFallback:NO
+                             error:error];
+}
+
+- (BOOL)startWithSampleRate:(double)sampleRate
+            voiceProcessing:(BOOL)voiceProcessing
+         playbackSampleRate:(double)playbackSampleRate
+      allowCarRouteFallback:(BOOL)allowCarRouteFallback
+                      error:(NSError **)error {
+  if (!voiceProcessing) {
+    return [self startEngineWithSampleRate:sampleRate
+                                fullDuplex:NO
+                     enableVoiceProcessing:NO
+                        playbackSampleRate:playbackSampleRate
+                                     error:error];
+  }
+  NSError *vpStartError = nil;
+  if ([self startEngineWithSampleRate:sampleRate
+                           fullDuplex:YES
+                enableVoiceProcessing:YES
+                   playbackSampleRate:playbackSampleRate
+                                error:&vpStartError]) {
+    return YES;
+  }
+  if (!allowCarRouteFallback) {
+    if (error) *error = vpStartError;
+    return NO;
+  }
+  // External CarPlay / CarAudio routes can reject VoiceProcessingIO during
+  // format negotiation or StartIO; fall back to standard full-duplex capture and
+  // playback only on CarAudio routes (head units provide hardware AEC).
+  return [self startEngineWithSampleRate:sampleRate
+                              fullDuplex:YES
+                   enableVoiceProcessing:NO
+                      playbackSampleRate:playbackSampleRate
+                                   error:error];
+}
+
+- (BOOL)startEngineWithSampleRate:(double)sampleRate
+                       fullDuplex:(BOOL)fullDuplex
+            enableVoiceProcessing:(BOOL)enableVoiceProcessing
+               playbackSampleRate:(double)playbackSampleRate
+                            error:(NSError **)error {
   [self stop];
   // A graph whose input unit survived session deactivation can accept start()
   // yet deliver no frames after a route/configuration change. Create it only
@@ -136,7 +182,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   _engine = [AVAudioEngine new];
   AVAudioInputNode *input = _engine.inputNode;
   _voiceProcessingActive = NO;
-  if (voiceProcessing) {
+  if (enableVoiceProcessing) {
     NSError *vpError = nil;
     if ([input setVoiceProcessingEnabled:YES error:&vpError]) {
       _voiceProcessingActive = YES;
@@ -147,6 +193,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
       !isfinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) {
     if (error) *error = [NSError errorWithDomain:@"XdtAudioCapture" code:1
       userInfo:@{NSLocalizedDescriptionKey: @"Microphone did not provide a supported PCM format."}];
+    [self stop];
     return NO;
   }
   atomic_store(&_ring->written, 0);
@@ -177,9 +224,9 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   [_engine attachNode:_sink];
   [_engine connect:input to:_sink format:format];
 
-  if (voiceProcessing) {
+  if (fullDuplex) {
     // Attach full-duplex streaming speech & cue players on the SAME AVAudioEngine
-    // so hardware VoiceProcessingIO receives the exact downlink echo reference.
+    // so hardware VoiceProcessingIO (when active) receives the exact downlink echo reference.
     _playbackFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
                                                        sampleRate:_playbackRate
                                                          channels:1

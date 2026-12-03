@@ -95,6 +95,7 @@ function toRemoteSelection(
     modelId: selection.modelId,
     voice: selection.voice,
     protocol: selection.protocol,
+    ...(selection.speed !== undefined ? { speed: selection.speed } : {}),
   };
 }
 
@@ -195,6 +196,7 @@ export class RemoteVoiceCallBridge {
     const call = this.active;
     if (!call || call.sender !== sender || call.callId !== event.callId) return;
     const inner = event.event;
+    if (inner.type === 'dictation-suspended') return;
     if (inner.type === 'realtime-audio') {
       void this.pumpRealtimeAudio(call, event.callId, inner.itemId);
       return;

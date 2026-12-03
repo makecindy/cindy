@@ -20,6 +20,7 @@ import {
   type UsageCardAccount,
   type UsageCardWindow,
 } from './usageCardModel';
+import { QuotaCardDivider as CardDivider, QuotaExpiringBlock } from './MixedBalanceCard';
 import { QuotaBar, quotaSeverity, type QuotaSeverity } from './QuotaBar';
 import { quotaLevelFromSeverity, strongerQuotaLevel } from '@cindy/maker-shared/quota-level';
 
@@ -54,6 +55,10 @@ export interface QuotaHoverCardProps {
   windowAction?: React.ReactNode;
   /** Provider-specific manual actions, inside the existing scrollable card. */
   children?: React.ReactNode;
+  /** A line above the account: what the whole route has left, when the account below is only the one in use. */
+  header?: React.ReactNode;
+  /** Further blocks after the account (the route's other sources, quota about to expire), each under its own divider. */
+  sections?: React.ReactNode[];
   /** Embedded settings surface shares content without a second card frame. */
   variant?: 'popover' | 'embedded';
   /** The settings identity row already names this subscription and plan. */
@@ -96,10 +101,6 @@ function effectiveQuotaSeverity(window: UsageCardWindow['window']): QuotaSeverit
     quotaSeverity(window.utilization),
     quotaLevelFromSeverity(typeof window.severity === 'string' ? window.severity : null),
   );
-}
-
-function CardDivider() {
-  return <div aria-hidden="true" className="mx-4 my-1.5 h-px bg-[var(--border-default)]" />;
 }
 
 /** 将 pace 偏差映射成不承诺精确耗尽时间的粗略趋势。 */
@@ -459,6 +460,8 @@ function SessionUsageSection({
 export function QuotaHoverCard({
   windowAction,
   children,
+  header,
+  sections,
   variant = 'popover',
   hideIdentity = false,
   account,
@@ -481,6 +484,7 @@ export function QuotaHoverCard({
     windows,
     details = [],
     notices = [],
+    expiring = [],
     emptyText,
     updatedAt,
   } = account;
@@ -528,9 +532,11 @@ export function QuotaHoverCard({
           subgrid && SUBGRID_LAYER,
         )}
       >
+        {header}
+        {header && (title || windows.length > 0 || emptyText) ? <CardDivider /> : null}
         {title && (!embedded || !hideIdentity) ? (
           <>
-            <div className="flex items-center gap-2 px-4 pb-2 pt-3 text-12 text-[var(--text-secondary)]">
+            <div className={cn('flex items-center gap-2 px-4 pb-2 text-12 text-[var(--text-secondary)]', header ? 'pt-1' : 'pt-3')}>
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0 font-medium">{title}</span>
                 {identity ? (
@@ -603,6 +609,12 @@ export function QuotaHoverCard({
             </div>
           </React.Fragment>
         ))}
+        {expiring.length ? (
+          <>
+            {!embedded && <CardDivider />}
+            <QuotaExpiringBlock items={expiring} nowMs={nowMs} t={t} />
+          </>
+        ) : null}
         {details.length ? (
           <>
             {!embedded && <CardDivider />}
@@ -618,6 +630,13 @@ export function QuotaHoverCard({
             </section>
           </>
         ) : null}
+
+        {sections?.map((section, index) => (
+          <React.Fragment key={index}>
+            <CardDivider />
+            {section}
+          </React.Fragment>
+        ))}
 
         {/* 附加内容（如费用明细的长说明）不参与 w-max 卡片的宽度计算，只填满已有宽度并换行。 */}
         {children ? <div className="w-0 min-w-full">{children}</div> : null}
