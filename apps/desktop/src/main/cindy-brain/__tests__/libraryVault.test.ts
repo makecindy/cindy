@@ -1823,6 +1823,70 @@ describe('LibraryVault', () => {
       expect((await fs.promises.readdir(path.dirname(target))).filter(n => n.startsWith('.cindy-library-publish-'))).toEqual([]);
     });
 
+    it('win32 writeCommit 首次搬运(暂存→待发布)退避期间暂存文件被原子替换时中止，不发布替换内容、旧目标保留', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'stream/keep.bin', content: 'old!!' })).toMatchObject({ ok: true });
+
+      const begin = await vault.writeBegin({ path: 'stream/keep.bin', totalBytes: 5 });
+      if (!begin.ok) throw new Error(begin.message);
+      await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'hello' });
+
+      const target = path.join(libraryRoot, 'stream', 'keep.bin');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let moveAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (path.basename(String(dst)).startsWith('.cindy-library-publish-')) {
+          moveAttempts += 1;
+          if (moveAttempts === 1) {
+            // 退避窗口内暂存文件被同大小的新文件原子替换(dev/ino 变化)。
+            const swap = `${String(src)}.swap`;
+            await fs.promises.writeFile(swap, 'evil!');
+            await realRename(swap, src);
+            throw errno('EBUSY', 'stage lock');
+          }
+        }
+        await realRename(src, dst);
+      });
+
+      const committed = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+      expect(committed).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(moveAttempts).toBe(1);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('old!!');
+      expect((await fs.promises.readdir(path.dirname(target))).filter(n => n.startsWith('.cindy-library-publish-'))).toEqual([]);
+    });
+
+    it('win32 write 原子就位(临时文件→目标)退避期间临时文件被原子替换时中止，不就位替换内容、旧目标保留', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'docs/keep.txt', content: 'old!!' })).toMatchObject({ ok: true });
+
+      const target = path.join(libraryRoot, 'docs', 'keep.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let placeAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === target) {
+          placeAttempts += 1;
+          if (placeAttempts === 1) {
+            const swap = `${String(src)}.swap`;
+            await fs.promises.writeFile(swap, 'evil!');
+            await realRename(swap, src);
+            throw errno('EBUSY', 'place lock');
+          }
+        }
+        await realRename(src, dst);
+      });
+
+      const written = await driveFakeRetryTimers(() => vault.write({ path: 'docs/keep.txt', content: 'new!!' }));
+      expect(written).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(placeAttempts).toBe(1);
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('old!!');
+    });
+
     it.each(['delete-file', 'delete-dir', 'rename-overwrite', 'rename-exclusive'] as const)(
       'win32 %s 热点遇瞬时锁后退避重试并成功',
       async (mode) => {

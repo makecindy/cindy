@@ -23,12 +23,67 @@ export class TransientRetryAbortedError extends Error {
   }
 }
 
+/**
+ * 退避窗口内源文件被替换（dev/ino、类型或大小变化）时抛出。与会话/目录失效的
+ * {@link TransientRetryAbortedError} 同属不可重试，调用方应中止并丢弃缓存摘要。
+ */
+export class TransientRetrySourceChangedError extends TransientRetryAbortedError {
+  readonly sourceChanged = true as const;
+
+  constructor() {
+    super('Source replaced during transient lock retry');
+    this.name = 'TransientRetrySourceChangedError';
+  }
+}
+
 export interface Win32TransientRetryOptions {
   /**
    * 每次重试前必须执行的现时校验回调：抛错或返回 false 时立即中止，不再执行后续写入/删除。
    */
   assertCurrent: () => void | boolean | Promise<void | boolean>;
+  /**
+   * 被搬运/链接的源路径。给出时在首次尝试前记下它的身份（dev/ino/类型/文件大小），
+   * 每次重试前与重试耗尽放弃前复验；被替换即抛 {@link TransientRetrySourceChangedError}。
+   * `renameWithTransientRetry` 总是以 oldPath 填入。
+   */
+  sourcePath?: string;
   delaysMs?: readonly number[];
+}
+
+interface SourceIdentity {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  kind: 'file' | 'dir' | 'symlink' | 'other';
+}
+
+function toSourceKind(st: fs.BigIntStats): SourceIdentity['kind'] {
+  if (st.isSymbolicLink()) return 'symlink';
+  if (st.isFile()) return 'file';
+  if (st.isDirectory()) return 'dir';
+  return 'other';
+}
+
+async function readSourceIdentity(sourcePath: string): Promise<SourceIdentity | null> {
+  try {
+    const st = await fs.promises.lstat(sourcePath, { bigint: true });
+    return { dev: st.dev, ino: st.ino, size: st.size, kind: toSourceKind(st) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ino=0（部分 Windows 网络盘拿不到稳定身份）时只比对类型与文件大小，不误拒存量卷；
+ * 首次未能读到身份时 fail-closed，不在无身份的情况下重试。
+ */
+async function isSourceIdentityCurrent(sourcePath: string, expected: SourceIdentity | null): Promise<boolean> {
+  if (expected === null) return false;
+  const current = await readSourceIdentity(sourcePath);
+  if (current === null || current.kind !== expected.kind) return false;
+  if (expected.kind === 'file' && current.size !== expected.size) return false;
+  if (expected.ino === 0n) return true;
+  return current.dev === expected.dev && current.ino === expected.ino;
 }
 
 export function isWin32TransientFsError(error: unknown): boolean {
@@ -86,6 +141,11 @@ export async function withWin32TransientRetry<T>(
   options: Win32TransientRetryOptions,
 ): Promise<T> {
   const delays = options.delaysMs ?? WIN32_TRANSIENT_RETRY_DELAYS_MS;
+  const { sourcePath } = options;
+  // 只有 win32 会进入退避；其他平台不额外读取源身份。
+  const sourceIdentity = sourcePath !== undefined && process.platform === 'win32'
+    ? await readSourceIdentity(sourcePath)
+    : null;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await operation();
@@ -94,6 +154,10 @@ export async function withWin32TransientRetry<T>(
         throw error;
       }
       if (attempt >= delays.length) {
+        // 放弃前复验：调用方可能保留源文件供同一请求重试，被替换的源不能留作"原字节"。
+        if (sourcePath !== undefined && !(await isSourceIdentityCurrent(sourcePath, sourceIdentity))) {
+          throw new TransientRetrySourceChangedError();
+        }
         throw markErrorRetryable(error);
       }
       await delay(delays[attempt]);
@@ -101,17 +165,21 @@ export async function withWin32TransientRetry<T>(
       if (current === false) {
         throw new TransientRetryAbortedError();
       }
+      if (sourcePath !== undefined && !(await isSourceIdentityCurrent(sourcePath, sourceIdentity))) {
+        throw new TransientRetrySourceChangedError();
+      }
     }
   }
 }
 
 /**
  * Win32 瞬时锁退避版 `fs.promises.rename`；非 `win32` 与确定性错误原样直通。
+ * 源身份复验总是开启（sourcePath = oldPath），调用方无法遗漏。
  */
 export async function renameWithTransientRetry(
   oldPath: string,
   newPath: string,
-  options: Win32TransientRetryOptions,
+  options: Omit<Win32TransientRetryOptions, 'sourcePath'>,
 ): Promise<void> {
-  await withWin32TransientRetry(() => fs.promises.rename(oldPath, newPath), options);
+  await withWin32TransientRetry(() => fs.promises.rename(oldPath, newPath), { ...options, sourcePath: oldPath });
 }

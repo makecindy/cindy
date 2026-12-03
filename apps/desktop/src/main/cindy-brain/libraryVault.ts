@@ -32,6 +32,7 @@ import {
   isWin32TransientFsError,
   renameWithTransientRetry,
   TransientRetryAbortedError,
+  TransientRetrySourceChangedError,
   withWin32TransientRetry,
 } from '../utils/renameWithTransientRetry.js';
 
@@ -401,6 +402,9 @@ function decodeContent(
 
 /** Node fs 错误 → 结构化失败(ENOENT 收敛为 NOT_FOUND,其余原样带 message;Win32 重试耗尽透传 retryable)。 */
 function fsFailure(err: unknown, fallback: LibraryErrorCode, message: string): LibraryFailure {
+  if (err instanceof TransientRetrySourceChangedError) {
+    return { ok: false, errorCode: 'INTERNAL', message: '源文件在等待期间已变更，操作已中止' };
+  }
   if (err instanceof TransientRetryAbortedError) {
     return { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: 'Library 实例已作废或目录已变更，操作已中止' };
   }
@@ -1095,6 +1099,7 @@ export class LibraryVault {
         try {
           await withWin32TransientRetry(() => fs.promises.link(tmp, target), {
             assertCurrent: guard.assertCurrent,
+            sourcePath: tmp,
           });
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
@@ -1644,6 +1649,7 @@ export class LibraryVault {
         if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await withWin32TransientRetry(() => replaceFile(publishing, resolved.target), {
           assertCurrent: async () => (await guard.assertCurrent()) && (await isPublishingIdentityCurrent()),
+          sourcePath: publishing,
         });
         published = true;
       } catch (err) {
@@ -1651,7 +1657,7 @@ export class LibraryVault {
           await this.abortStreamUnlocked(stream.streamId).catch(() => {});
           return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，分块提交已中止');
         }
-        if (publishingChanged) {
+        if (publishingChanged || err instanceof TransientRetrySourceChangedError) {
           await this.abortStreamUnlocked(stream.streamId).catch(() => {});
           return fail('INTERNAL', '待发布文件在等待期间已变更，分块提交已中止');
         }
@@ -2215,6 +2221,7 @@ export class LibraryVault {
           // 下次覆盖写/rename 自愈——比「先查再 rename」的 TOCTOU 窗口安全。
           await withWin32TransientRetry(() => fs.promises.link(src.target, dst.target), {
             assertCurrent: assertSourceIdentityCurrent,
+            sourcePath: src.target,
           });
           linked = true;
           // 重试 unlink 前还须确认目标仍是刚链接的同一对象:退避期间目标被替换时,

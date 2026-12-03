@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -6,6 +8,7 @@ import {
   isWin32TransientFsError,
   renameWithTransientRetry,
   TransientRetryAbortedError,
+  TransientRetrySourceChangedError,
   WIN32_TRANSIENT_RETRY_DELAYS_MS,
   withWin32TransientRetry,
 } from '../renameWithTransientRetry.js';
@@ -17,7 +20,9 @@ import {
  * - Bug / 规则依据：makecindy/cindy#14943（Windows Defender / 索引器占句柄导致作品库 rename 偶发 EPERM/EBUSY/EACCES）。
  * - 现有覆盖缺口：replaceFile.test.ts 仅测单次回退，不含 Win32 退避序列、assertCurrent 闸与 retryable 标记。
  * - 最小失败输入：win32 下 rename 前 N 次抛 EPERM；移除重试后 N=2 用例立即变红。
- * - tier：unit（纯 fake timers + 内存 spy，零真实等待与磁盘 IO）。
+ * - 源身份复验：退避期间源文件被原子替换（dev/ino 变）、改写（大小变）或删除时，重试与耗尽放弃前都抛
+ *   TransientRetrySourceChangedError 且不再执行 rename；移除复验后对应用例变红。
+ * - tier：unit（fake timers + spy，零真实等待；源文件为 os.tmpdir 下的小文件，仅 lstat/写入）。
  */
 
 function errnoError(code: string, message = code): NodeJS.ErrnoException {
@@ -45,8 +50,10 @@ async function runWithRecordedBackoff<T>(
     (error) => { outcome = { ok: false, error }; },
   );
   try {
-    for (let i = 0; i <= steps && outcome === undefined; i += 1) {
-      await vi.advanceTimersToNextTimerAsync();
+    // 源身份复验会做真实 lstat：每轮先让出给 IO（setImmediate 未被 fake），再推进下一个退避定时器。
+    for (let i = 0; i <= steps * 50 && outcome === undefined; i += 1) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
     }
     await pending;
     return { outcome: outcome!, delays };
@@ -56,13 +63,20 @@ async function runWithRecordedBackoff<T>(
 }
 
 describe('renameWithTransientRetry (#14943)', () => {
-  beforeEach(() => {
+  let dir = '';
+  const src = (name: string) => path.join(dir, name);
+
+  beforeEach(async () => {
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-rename-retry-'));
+    await fs.promises.writeFile(src('tmp.part'), 'staged');
+    await fs.promises.writeFile(src('a.tmp'), 'staged');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    await fs.promises.rm(dir, { recursive: true, force: true });
   });
 
   it.each([1, 2, 5, 6] as const)(
@@ -77,7 +91,7 @@ describe('renameWithTransientRetry (#14943)', () => {
       const assertCurrent = vi.fn();
 
       const { outcome, delays } = await runWithRecordedBackoff(() =>
-        renameWithTransientRetry('tmp.part', 'target.json', { assertCurrent }),
+        renameWithTransientRetry(src('tmp.part'), 'target.json', { assertCurrent }),
       );
 
       expect(outcome).toEqual({ ok: true, value: undefined });
@@ -99,7 +113,7 @@ describe('renameWithTransientRetry (#14943)', () => {
       const assertCurrent = vi.fn();
 
       const { outcome, delays } = await runWithRecordedBackoff(() =>
-        renameWithTransientRetry('a.tmp', 'a.json', { assertCurrent }),
+        renameWithTransientRetry(src('a.tmp'), 'a.json', { assertCurrent }),
       );
 
       expect(outcome.ok).toBe(true);
@@ -116,7 +130,7 @@ describe('renameWithTransientRetry (#14943)', () => {
     const assertCurrent = vi.fn();
 
     const { outcome, delays } = await runWithRecordedBackoff(() =>
-      renameWithTransientRetry('tmp.part', 'target.json', { assertCurrent }),
+      renameWithTransientRetry(src('tmp.part'), 'target.json', { assertCurrent }),
     );
 
     expect(outcome.ok).toBe(false);
@@ -140,7 +154,7 @@ describe('renameWithTransientRetry (#14943)', () => {
       const assertCurrent = vi.fn();
 
       await expect(
-        renameWithTransientRetry('tmp.part', 'target.json', { assertCurrent }),
+        renameWithTransientRetry(src('tmp.part'), 'target.json', { assertCurrent }),
       ).rejects.toBe(err);
 
       expect(renameSpy).toHaveBeenCalledTimes(1);
@@ -158,7 +172,7 @@ describe('renameWithTransientRetry (#14943)', () => {
       const assertCurrent = vi.fn();
 
       await expect(
-        renameWithTransientRetry('tmp.part', 'target.json', { assertCurrent }),
+        renameWithTransientRetry(src('tmp.part'), 'target.json', { assertCurrent }),
       ).rejects.toBe(err);
 
       expect(renameSpy).toHaveBeenCalledTimes(1);
@@ -179,7 +193,7 @@ describe('renameWithTransientRetry (#14943)', () => {
       });
 
       const { outcome, delays } = await runWithRecordedBackoff(() =>
-        renameWithTransientRetry('tmp.part', 'target.json', { assertCurrent }),
+        renameWithTransientRetry(src('tmp.part'), 'target.json', { assertCurrent }),
       );
 
       expect(outcome.ok).toBe(false);
@@ -193,6 +207,99 @@ describe('renameWithTransientRetry (#14943)', () => {
       expect(delays).toEqual([50]);
     },
   );
+
+  it.each(['swap', 'rewrite', 'delete'] as const)(
+    '退避期间源文件被%s时，重试前抛 TransientRetrySourceChangedError 且不再 rename',
+    async (mode) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const source = src('tmp.part');
+      let calls = 0;
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (from === source && to === src('target.json')) {
+          calls += 1;
+          if (mode === 'swap') {
+            // 同大小、不同对象：只有 dev/ino 能看出来
+            await fs.promises.writeFile(src('evil.tmp'), 'evil!!');
+            await realRename(src('evil.tmp'), source);
+          } else if (mode === 'rewrite') {
+            await fs.promises.appendFile(source, '+more');
+          } else {
+            await fs.promises.unlink(source);
+          }
+          throw errnoError('EBUSY');
+        }
+        return realRename(from, to);
+      });
+      const assertCurrent = vi.fn(() => true);
+
+      const { outcome, delays } = await runWithRecordedBackoff(() =>
+        renameWithTransientRetry(source, src('target.json'), { assertCurrent }),
+      );
+
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error).toBeInstanceOf(TransientRetrySourceChangedError);
+        expect(outcome.error).toBeInstanceOf(TransientRetryAbortedError);
+        expect(isRetryableFsError(outcome.error)).toBe(false);
+      }
+      expect(calls).toBe(1);
+      expect(renameSpy).toHaveBeenCalledTimes(1);
+      expect(assertCurrent).toHaveBeenCalledTimes(1);
+      expect(delays).toEqual([50]);
+      expect(fs.existsSync(src('target.json'))).toBe(false);
+    },
+  );
+
+  it('重试耗尽放弃前也复验源身份：最后一次尝试期间被替换时不返回 retryable 原错误', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const source = src('tmp.part');
+    let calls = 0;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (from === source) {
+        calls += 1;
+        if (calls === WIN32_TRANSIENT_RETRY_DELAYS_MS.length + 1) {
+          await fs.promises.writeFile(src('evil.tmp'), 'evil!!');
+          await realRename(src('evil.tmp'), source);
+        }
+        throw errnoError('EPERM', 'still locked');
+      }
+      return realRename(from, to);
+    });
+    const assertCurrent = vi.fn(() => true);
+
+    const { outcome } = await runWithRecordedBackoff(() =>
+      renameWithTransientRetry(source, src('target.json'), { assertCurrent }),
+    );
+
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.error).toBeInstanceOf(TransientRetrySourceChangedError);
+      expect(isRetryableFsError(outcome.error)).toBe(false);
+    }
+    expect(calls).toBe(WIN32_TRANSIENT_RETRY_DELAYS_MS.length + 1);
+  });
+
+  it('withWin32TransientRetry 给出 sourcePath 时同样复验（link/replace 类调用方）', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const source = src('a.tmp');
+    let attempts = 0;
+    const { outcome } = await runWithRecordedBackoff(() =>
+      withWin32TransientRetry(
+        async () => {
+          attempts += 1;
+          await fs.promises.rm(source);
+          await fs.promises.writeFile(source, 'evil!');
+          throw errnoError('EPERM');
+        },
+        { assertCurrent: () => true, sourcePath: source },
+      ),
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.error).toBeInstanceOf(TransientRetrySourceChangedError);
+    expect(attempts).toBe(1);
+  });
 
   it('识别 cindy-windows-atomic-rename.exe 的瞬时共享/访问锁 stderr，对非瞬时 OS 错误不重试', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
