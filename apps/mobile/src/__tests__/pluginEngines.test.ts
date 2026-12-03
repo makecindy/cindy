@@ -991,9 +991,9 @@ it('asks every known catalogue for a re-read after the app returns to the foregr
     vi.useFakeTimers();
     try {
       let resolveSlow!: (list: MobilePluginEngine[]) => void;
-      const slowInvoke = vi.fn<RemoteInvoke>()
+      const slowInvoke = vi.fn()
         .mockImplementationOnce(() => new Promise<MobilePluginEngine[]>((resolve) => { resolveSlow = resolve; }))
-        .mockImplementation(async () => []);
+        .mockImplementation(async () => []) as unknown as RemoteInvoke;
       const slowRead = loadControlledPluginEngines('resume-host', 'resume-inflight', slowInvoke, {
         force: true,
         isActive: () => true,
