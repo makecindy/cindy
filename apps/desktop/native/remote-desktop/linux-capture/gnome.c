@@ -61,6 +61,8 @@ static struct {
   int cursor_known, cursor_visible, cursor_opaque, cursor_x, cursor_y,
       cursor_width, cursor_height, hot_x, hot_y;
   char *cursor_png;
+  unsigned char *cursor_pixels;
+  int cursor_bgra;
   const char *cursor_shape;
 } g;
 
@@ -304,19 +306,28 @@ static void read_cursor(struct spa_buffer *buffer) {
       SPA_PTROFF(cursor, cursor->bitmap_offset, struct spa_meta_bitmap);
   uint32_t width = bitmap->size.width, height = bitmap->size.height;
   g.cursor_known = 1;
+  int bgra = bitmap->format == SPA_VIDEO_FORMAT_BGRA;
+  if (!width || !height || (!bgra && bitmap->format != SPA_VIDEO_FORMAT_RGBA) ||
+      width > 256 || height > 256 || bitmap->stride < (int32_t)(width * 4) ||
+      bitmap->offset < sizeof(*bitmap) ||
+      bitmap->offset > meta->size - cursor->bitmap_offset ||
+      (size_t)bitmap->stride * (height - 1) + width * 4 >
+          meta->size - cursor->bitmap_offset - bitmap->offset) {
+    free(g.cursor_png);
+    g.cursor_png = NULL;
+    return;
+  }
+  const unsigned char *pixels = SPA_PTROFF(bitmap, bitmap->offset, uint8_t);
+  if (g.cursor_png && g.cursor_width == (int)width &&
+      g.cursor_height == (int)height &&
+      g.hot_x == cursor->hotspot.x && g.hot_y == cursor->hotspot.y &&
+      g.cursor_bgra == bgra &&
+      cindy_same_pixels(g.cursor_pixels, pixels, width * 4, bitmap->stride,
+                        height))
+    return;
   free(g.cursor_png);
   g.cursor_png = NULL;
   g.cursor_opaque = 0;
-  if (!width || !height)
-    return; /* An empty raster is a hidden pointer. */
-  int bgra = bitmap->format == SPA_VIDEO_FORMAT_BGRA;
-  if ((!bgra && bitmap->format != SPA_VIDEO_FORMAT_RGBA) || width > 256 ||
-      height > 256 || bitmap->stride < (int32_t)(width * 4) ||
-      bitmap->offset > meta->size - cursor->bitmap_offset ||
-      (size_t)bitmap->stride * (height - 1) + width * 4 >
-          meta->size - cursor->bitmap_offset - bitmap->offset)
-    return;
-  const unsigned char *pixels = SPA_PTROFF(bitmap, bitmap->offset, uint8_t);
   size_t count = (size_t)width * height;
   unsigned char *premultiplied = malloc(count * 4), *rgba = malloc(count * 4);
   if (premultiplied && rgba) {
@@ -355,6 +366,12 @@ static void read_cursor(struct spa_buffer *buffer) {
                          ? match_shape(premultiplied, (int)width, (int)height,
                                        g.hot_x, g.hot_y)
                          : NULL;
+    /* Retain the producer's bytes for comparison, before channel/alpha conversion. */
+    cindy_copy_pixels(premultiplied, pixels, width * 4, bitmap->stride, height);
+    free(g.cursor_pixels);
+    g.cursor_pixels = premultiplied;
+    g.cursor_bgra = bgra;
+    premultiplied = NULL;
   }
   free(premultiplied);
   free(rgba);
@@ -382,6 +399,13 @@ static void cursor_json(void) {
 }
 
 /* --- PipeWire stream ---------------------------------------------------- */
+static void discard_frame(void) {
+  free(g.frame);
+  g.frame = NULL;
+  g.frame_size = 0;
+  free(g.line);
+  g.line = NULL;
+}
 static void on_param_changed(void *data, uint32_t id,
                              const struct spa_pod *param) {
   (void)data;
@@ -416,9 +440,9 @@ static void on_param_changed(void *data, uint32_t id,
   g.width = info.size.width;
   g.height = info.size.height;
   g.frame_serial++;
-  free(g.frame);
-  g.frame = NULL;
-  g.frame_size = 0;
+  discard_frame();
+  free(g.cursor_png);
+  g.cursor_png = NULL;
   uint8_t buffer[1024];
   struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
   const struct spa_pod *params[3];
@@ -444,39 +468,55 @@ static void on_param_changed(void *data, uint32_t id,
                                  CURSOR_META_SIZE(1024, 1024)));
   pw_stream_update_params(g.stream, params, count);
 }
+static void read_frame(struct spa_buffer *buffer) {
+  struct spa_meta_header *header =
+      spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(*header));
+  if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) {
+    discard_frame();
+    g.cursor_visible = 0;
+    return;
+  }
+  if (g.overlay)
+    read_cursor(buffer);
+  struct spa_data *d = buffer->n_datas ? buffer->datas : NULL;
+  struct spa_chunk *chunk = d ? d->chunk : NULL;
+  if (!chunk || !chunk->size) {
+    /* Mutter marks the empty pixel chunk CORRUPTED on cursor-only updates.
+     * The header and cursor metadata are still valid in that case. */
+    if (!g.overlay || !spa_buffer_find_meta_data(buffer, SPA_META_Cursor,
+                                                 sizeof(struct spa_meta_cursor)))
+      discard_frame();
+    return;
+  }
+  uint32_t row = g.width * 4;
+  uint32_t stride = chunk->stride > 0 ? (uint32_t)chunk->stride : row;
+  if ((chunk->flags & (SPA_CHUNK_FLAG_CORRUPTED | SPA_CHUNK_FLAG_EMPTY)) ||
+      !d->data || !g.width || !g.height || chunk->stride < 0 || stride < row ||
+      chunk->offset > d->maxsize || chunk->size > d->maxsize - chunk->offset ||
+      (size_t)stride * (g.height - 1) + row > chunk->size) {
+    discard_frame();
+    return;
+  }
+  size_t size = (size_t)row * g.height;
+  const unsigned char *source = (const unsigned char *)d->data + chunk->offset;
+  if (g.frame_size != size) {
+    discard_frame();
+    g.frame = malloc(size);
+    if (!g.frame)
+      return;
+    g.frame_size = size;
+  } else if (cindy_same_pixels(g.frame, source, row, stride, g.height)) {
+    return;
+  }
+  cindy_copy_pixels(g.frame, source, row, stride, g.height);
+  g.frame_serial++;
+}
+
 static void on_process(void *data) {
   (void)data;
   struct pw_buffer *b;
   while ((b = pw_stream_dequeue_buffer(g.stream))) {
-    struct spa_buffer *buffer = b->buffer;
-    /* Metadata may arrive without pixels when only the pointer moved. */
-    if (g.overlay)
-      read_cursor(buffer);
-    struct spa_meta_header *header =
-        spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(*header));
-    struct spa_data *d = &buffer->datas[0];
-    int corrupted = (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) ||
-                    (d->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED);
-    uint32_t row = g.width * 4;
-    uint32_t stride = d->chunk->stride > 0 ? (uint32_t)d->chunk->stride : row;
-    if (!corrupted && d->data && d->chunk->size && g.width && stride >= row &&
-        d->chunk->offset <= d->maxsize &&
-        (size_t)stride * (g.height - 1) + row <=
-            d->maxsize - d->chunk->offset) {
-      size_t size = (size_t)row * g.height;
-      if (g.frame_size != size) {
-        free(g.frame);
-        g.frame = malloc(size);
-        g.frame_size = g.frame ? size : 0;
-      }
-      if (g.frame) {
-        const unsigned char *source =
-            (const unsigned char *)d->data + d->chunk->offset;
-        for (uint32_t y = 0; y < g.height; y++)
-          memcpy(g.frame + (size_t)y * row, source + (size_t)y * stride, row);
-        g.frame_serial++;
-      }
-    }
+    read_frame(b->buffer);
     pw_stream_queue_buffer(g.stream, b);
   }
 }
@@ -813,6 +853,7 @@ done:
   free(g.scaled);
   free(g.line);
   free(g.cursor_png);
+  free(g.cursor_pixels);
   g_free(cursor_theme);
   g_object_unref(bus);
   return status;

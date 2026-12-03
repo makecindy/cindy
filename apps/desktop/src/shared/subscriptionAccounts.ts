@@ -201,6 +201,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
+  /** Active failure/limit cooldowns by normalized cooling scope (`''` = account-wide, else `claude:<family>` / `model:<id>`) → expiry ms. Older hosts omit it. */
+  coolingScopes?: Record<string, number>;
 }
 export interface SubscriptionPoolView {
   /**

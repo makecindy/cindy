@@ -307,7 +307,14 @@ export function prepareSessionEvent(
       noteClaudeSessionTurnState(session.id, true);
       if (!wasInTurn) {
         if (!deps.gitSnapshotCoordinator?.hasPendingTurnStart(session.id)) {
-          void deps.gitSnapshotCoordinator?.onTurnStart(session.id);
+          // 兜底 onTurnStart 会在记录 dispatch intent 前因会话关闭/中止而 reject（如 Snapshot cancelled）；
+          // 此处为 fire-and-forget，必须接住 rejection 避免主进程打出 unhandledRejection。
+          void Promise.resolve(deps.gitSnapshotCoordinator?.onTurnStart(session.id)).catch((error) => {
+            deps.log.debug('fallback git snapshot turn-start failed or cancelled', {
+              sessionId: session.id,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
         }
         deps.workerTurnStartSequencer.start(session.id, async () => {
           await deps.orcaTeamServiceForEvents?.handleWorkerTurnStarted(session.id);

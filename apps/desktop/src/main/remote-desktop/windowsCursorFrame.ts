@@ -2,8 +2,35 @@ import { isRemoteDesktopCursor, type RemoteDesktopCursorFrame } from '@cindy/dev
 
 type EncodeCursor = (bgra: Buffer, size: { width: number; height: number }) => Buffer;
 const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const pngHeader = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 
-/** Convert bounded local BGRA into the existing cross-device PNG cursor contract.
+function cursorPng(
+  raw: Record<string, unknown>,
+  width: number,
+  height: number,
+  encode: EncodeCursor,
+) {
+  if (typeof raw.png === 'string') {
+    if (raw.png.length < 44 || raw.png.length > 65536 || raw.png.length % 4 !== 0) return null;
+    const header = Buffer.from(raw.png.slice(0, 32), 'base64');
+    return header.length === 24 &&
+      header.subarray(0, 16).equals(pngHeader) &&
+      header.readUInt32BE(16) === width &&
+      header.readUInt32BE(20) === height
+      ? raw.png
+      : null;
+  }
+  const { bgra } = raw;
+  const bytes = width * height * 4;
+  if (typeof bgra !== 'string' || bgra.length !== Math.ceil(bytes / 3) * 4 || !base64.test(bgra))
+    return null;
+  const pixels = Buffer.from(bgra, 'base64');
+  if (pixels.length !== bytes) return null;
+  const png = encode(pixels, { width, height });
+  return png.length <= 49152 ? png.toString('base64') : null;
+}
+
+/** Accept a negotiated local PNG or convert a legacy helper’s bounded BGRA.
  * Invalid/unavailable cursor metadata drops only the overlay, never the desktop picture.
  */
 export function decodeWindowsCursorFrame(
@@ -26,7 +53,7 @@ export function decodeWindowsCursorFrame(
   const result: RemoteDesktopCursorFrame = { jpeg: frame.jpeg, cursor: null };
   if (!('cursor' in frame) || !frame.cursor || typeof frame.cursor !== 'object') return result;
   const raw = frame.cursor as Record<string, unknown>;
-  const { width, height, bgra } = raw;
+  const { width, height } = raw;
   if (
     typeof width !== 'number' ||
     typeof height !== 'number' ||
@@ -35,10 +62,7 @@ export function decodeWindowsCursorFrame(
     width < 1 ||
     width > 256 ||
     height < 1 ||
-    height > 256 ||
-    typeof bgra !== 'string' ||
-    bgra.length !== Math.ceil((width * height * 4) / 3) * 4 ||
-    !base64.test(bgra)
+    height > 256
   )
     return result;
   const geometry = [raw.x, raw.y, raw.hotX, raw.hotY];
@@ -53,11 +77,9 @@ export function decodeWindowsCursorFrame(
     hotY = raw.hotY as number;
   if (x < 0 || x > 1 || y < 0 || y > 1 || hotX < 0 || hotX > width || hotY < 0 || hotY > height)
     return result;
-  const pixels = Buffer.from(bgra, 'base64');
-  if (pixels.length !== width * height * 4) return result;
   try {
-    const png = encode(pixels, { width, height });
-    if (png.length > 49152) return result;
+    const png = cursorPng(raw, width, height, encode);
+    if (!png) return result;
     const scale = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
     const cursor = {
       visible: raw.visible,
@@ -67,7 +89,7 @@ export function decodeWindowsCursorFrame(
       height: height / scale,
       hotX: hotX / scale,
       hotY: hotY / scale,
-      png: png.toString('base64'),
+      png,
       ...(typeof raw.shape === 'string' && raw.shape.length <= 32 ? { shape: raw.shape } : {}),
     };
     if (isRemoteDesktopCursor(cursor)) result.cursor = cursor;

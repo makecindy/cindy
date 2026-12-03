@@ -22,6 +22,7 @@ import {
   MODEL_GROUP_EXPANDED_LIMIT,
   MODEL_GROUP_EXPANDED_PREFIX,
   MODEL_GROUP_LIMITS,
+  modelGroupTierRank,
   type ModelGroupAgentKind,
   type ModelGroupCandidate,
   type ModelGroupRoute,
@@ -38,6 +39,7 @@ import {
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
 import { isOrganizationPluginNamespace, parsePluginStoragePart } from '../../shared/pluginIdentity.js';
+import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
 const GROUP_KIND: Partial<Record<AgentKind, ModelGroupAgentKind>> = { 'claude-code': 'cc', codex: 'codex', pi: 'pi' };
@@ -215,7 +217,7 @@ interface RunnableProviderModel {
 function runnableProviderModels(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts'>,
   view: ProviderView,
-  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight'>,
+  source: Pick<ModelGroupSource, 'agentDeviceId' | 'accountId' | 'off' | 'weight' | 'tier'>,
   account?: SourceCatalogAccount,
 ): RunnableProviderModel[] {
   if (!usable(view)) return [];
@@ -239,7 +241,9 @@ function runnableProviderModels(
         agentKind, providerId: view.id, model: wire,
         ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
         ...(source.accountId ? { accountId: source.accountId } : {}),
-        ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
+        ...(source.off ? { off: true } : {}),
+        ...(source.weight ? { weight: source.weight } : {}),
+        ...(source.tier ? { tier: source.tier } : {}),
       };
       if (!catalog.available(candidate, views, agents)) continue;
       seen.add(key);
@@ -444,9 +448,12 @@ export function buildAutoSourceRoutes(
     // 升级兼容：旧版整供应商停用/排序记录自动继承给刚拆平的本机账号成员，直到用户单独调整。
     const saved = config.autoSources?.[id] ?? [];
     const rank = new Map(saved.map((source, index) => [modelGroupSourceKey(source), { index, source }]));
-    const savedFor = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) =>
-      rank.get(modelGroupSourceKey(source))
-      ?? (source.accountId ? rank.get(modelGroupSourceKey({ providerId: source.providerId })) : undefined);
+    const savedFor = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) => {
+      const exact = rank.get(modelGroupSourceKey(source));
+      if (exact) return { ...exact, exact: true as const };
+      const whole = source.accountId ? rank.get(modelGroupSourceKey({ providerId: source.providerId })) : undefined;
+      return whole ? { ...whole, exact: false as const } : undefined;
+    };
     const offKeys = new Set<string>();
     for (const member of found) {
       const source = {
@@ -456,22 +463,43 @@ export function buildAutoSourceRoutes(
       };
       if (savedFor(source)?.source.off) offKeys.add(memberSourceKey(member));
     }
-    const own = withoutRepeatedAccounts(found, catalog, offKeys);
+    // 本家自有成员默认按优先级档位稳定排好(主力订阅在前 → 企业 BYOK / 共享在备用 → 个人按量 API Key 在兜底)，
+    // 即使供应商列表里曾把 BYOK 拖到前面，自动合成路由默认仍优先订阅；用户调过 autoSources 的照用户存的来。
+    const own = withoutRepeatedAccounts(found, catalog, offKeys)
+      .map((member, index) => ({
+        member,
+        index,
+        rank: modelGroupTierRank(defaultModelGroupSourceTier({
+          providerId: member.id,
+          agentDeviceId: member.agentDeviceId,
+          provider: member.view,
+          accountPayAsYouGo: Boolean(member.account?.apiConnectionId),
+        })),
+      }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map(({ member }) => member);
     if (own.length === 0) continue;
     // 只并同名模型的来源排在这一家自己的成员后面(用户排过的按他排的)，同样算一个来源：自己一个连接 + 一个这样的来源也合成一条。
     const members = [...own, ...sameModelSources(family, own)];
     if (single ? members.length !== 1 : members.length < 2) continue;
-    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly }): ModelGroupSource => ({
-      providerId,
-      ...(agentDeviceId ? { agentDeviceId } : {}),
-      ...(accountId ? { accountId } : {}),
-      ...(sameModelsOnly ? { sameModelsOnly } : {}),
+    const detected = members.map(({ id: providerId, agentDeviceId, accountId, sameModelsOnly, account }) => ({
+      source: {
+        providerId,
+        ...(agentDeviceId ? { agentDeviceId } : {}),
+        ...(accountId ? { accountId } : {}),
+        ...(sameModelsOnly ? { sameModelsOnly } : {}),
+      } satisfies ModelGroupSource,
+      accountPayAsYouGo: Boolean(account?.apiConnectionId),
     }));
     const ordered = detected
-      .map((source, index) => ({ source, index, saved: savedFor(source) }))
+      .map(({ source, accountPayAsYouGo }, index) => ({ source, accountPayAsYouGo, index, saved: savedFor(source) }))
       .sort((a, b) => (a.saved ? a.saved.index : saved.length + a.index) - (b.saved ? b.saved.index : saved.length + b.index) || a.index - b.index)
-      .map(({ source, saved: kept }): ModelGroupSource => ({
-        ...source, ...(kept?.source.off ? { off: true } : {}), ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+      .map(({ source, accountPayAsYouGo, saved: kept }): ModelGroupSource => ({
+        ...source,
+        ...(kept?.source.off ? { off: true } : {}),
+        ...(kept?.source.weight ? { weight: kept.source.weight } : {}),
+        // 整供应商旧记录的 tier 只继承给订阅账号，不把订阅档位误继承给新并入账号池的按量 API Key。
+        ...(kept?.source.tier && (kept.exact || !accountPayAsYouGo) ? { tier: kept.source.tier } : {}),
       }));
     routes.push({
       id,
@@ -528,7 +556,12 @@ function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
       if (accounts) {
         changed = true;
         for (const account of accounts) {
-          const item: ModelGroupSource = { ...source, accountId: account.id };
+          const { tier: wholeTier, ...sourceRest } = source;
+          const item: ModelGroupSource = {
+            ...sourceRest,
+            ...(wholeTier && !account.apiConnectionId ? { tier: wholeTier } : {}),
+            accountId: account.id,
+          };
           const key = modelGroupSourceKey(item);
           if (seen.has(key)) continue;
           seen.add(key);
@@ -611,7 +644,9 @@ export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: S
           agentKind: 'acp', providerId: engine.providerId, model: model.id,
           ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
           ...(source.accountId ? { accountId: source.accountId } : {}),
-          ...(source.off ? { off: true } : {}), ...(source.weight ? { weight: source.weight } : {}),
+          ...(source.off ? { off: true } : {}),
+          ...(source.weight ? { weight: source.weight } : {}),
+          ...(source.tier ? { tier: source.tier } : {}),
         };
         if (catalog.pluginEngineAvailable && !catalog.pluginEngineAvailable(candidate, engine)) continue;
         seen.add(key);

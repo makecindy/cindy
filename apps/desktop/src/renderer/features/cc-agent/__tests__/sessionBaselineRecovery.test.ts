@@ -59,6 +59,14 @@ const code = callbackCode('handleSend');
 const slashCode = callbackCode('maybeDispatchDesktopSlashCommand');
 const catalogCode = callbackCode('getHelpCommandsSnapshot');
 
+function bindSend(env: Record<string, unknown>) {
+  // These cases exercise baseline recovery and normal dispatch without a managed route.
+  return runInNewContext(code, {
+    effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
+    ...env,
+  });
+}
+
 it.each(['recovery', 'gateway-recovery', 'gateway-running', 'ordinary', 'missing-offer', 'pending', 'new-provider', 'new-model', 'new-intent', 'no-composer-offer'])(
   'defers old-Harness authentication only for the unchanged recovery route (%s)', async (scenario) => {
     const auth = vi.fn(async () => ({ proceed: false }));
@@ -68,7 +76,7 @@ it.each(['recovery', 'gateway-recovery', 'gateway-running', 'ordinary', 'missing
     const session = { source: gateway || scenario === 'ordinary' ? 'desktop' : 'bot',
       runtimeBaselineRecoveryPending: scenario !== 'missing-offer',
       runtimePending: scenario === 'pending' ? route : null, runtimeEffective: route };
-    const send = runInNewContext(code, { readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
+    const send = bindSend({ readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
       sessionHandoffPreparing: false, invalidateHistoryRecoveryNavigation: vi.fn(), getDataOwnerGeneration: () => 1,
       remoteDeviceId: null, catalogDeviceId: undefined, displayAgentKind: 'codex', isCodex: true, session,
       pluginEngineTask: false, pluginEngineSwitchIntent: null,
@@ -92,7 +100,7 @@ it('authenticates the recovered Harness on subsequent sends after a legacy proje
   const auth = vi.fn(async (vendor: string) => ({ proceed: vendor === 'pi' }));
   const beforeEnqueue = vi.fn(async () => false);
   const displayAgentKind = dbToMakerAgentKind(session.agentKind);
-  const send = runInNewContext(code, { readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
+  const send = bindSend({ readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
     sessionHandoffPreparing: false, invalidateHistoryRecoveryNavigation: vi.fn(), getDataOwnerGeneration: () => 1,
     remoteDeviceId: null, catalogDeviceId: undefined, displayAgentKind, isCodex: displayAgentKind === 'codex', session,
     pluginEngineTask: false, pluginEngineSwitchIntent: null, agentSwitchIntent: null, vendorAuthGate: { checkAndConfirm: auth },
@@ -161,7 +169,7 @@ function setup(options: {
   };
   Object.assign(environment, { getHelpCommandsSnapshot: runInNewContext(catalogCode, environment) });
   Object.assign(environment, { maybeDispatchDesktopSlashCommand: runInNewContext(slashCode, environment) });
-  const send = runInNewContext(code, environment);
+  const send = bindSend(environment);
   return { send, auth, storeSend, dispatchCommand, recordRebalance, order, getStoreOpts: () => storeOpts };
 }
 
