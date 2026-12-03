@@ -89,6 +89,7 @@ function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] =
     // 真实 store 写入
     patchDraft, patchVendorPrefs, setEffortForModel, setFastModeForModel, getFastModeForModel,
     resolveDraftProviderForModel, setProviderModelEffort, setProviderModelFast, dbToMakerAgentKind,
+    suppressRemoteFollowRef: { current: false },
     stripProjectRelativeMentions: noop,
     recordRecentDeviceUsage: noop, rememberDeviceTaskWorkspace: noop, rememberRemoteDraftDefaults: noop,
     setRemoteDraftState: noop, setDlSel: noop,

@@ -1977,6 +1977,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const pendingSshRestoreRef = useRef<{
     hostId: string; model: string; effort: Effort; fastMode: boolean | 'ultrafast';
   } | null>(null);
+  // #14669:本次目标切换已按项目历史恢复引擎时,退出远控的引擎回退不得覆盖它。
+  const suppressRemoteFollowRef = useRef(false);
   // #14669 SSH-CODEX-RESTORE-SEED: applyDraftTarget 只登记恢复组合;SSH 的显示/提交读
   // useSshCodexDraftSelection(组件内 state,按主机+owner 键控),必须等主机切换传播且目录
   // ready 后在这里播种,hook 会按目标主机目录校准该组合。
@@ -2345,7 +2347,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       currentVendor: draft.vendor,
       defaultsReady: defaults !== undefined,
       selectedAgentKind: defaults?.selectedAgentKind,
+      exitFallbackSuppressed: suppressRemoteFollowRef.current,
     });
+    suppressRemoteFollowRef.current = false;
     if (next) switchVendor(next, { remoteFollow: true });
   }, [
     dataOwnerId,
@@ -3710,6 +3714,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
       });
       if (engineRestore) {
+        suppressRemoteFollowRef.current = true;
         // 来源与模型成对恢复:目录能证明历史来源不提供该模型时才归 null(跟随默认路由),
         // 否则保留历史来源 —— 浅合并留下旧来源会造出「显式但不可路由」的组合,发送入口直接拒。
         const restoredSource = resolveDraftProviderForModel(

@@ -128,4 +128,10 @@ describe('projectEngineRestorePatch (#14669)', () => {
       [row({ remoteHostId: null })],
     )).toBeNull();
   });
+
+  it('worktree 会话按项目归属(projectDir)匹配,不因执行 cwd 是 worktree 路径而漏掉', () => {
+    expect(projectEngineRestorePatch(current, target, [
+      row({ workingDir: '/root/projects/demo/.worktrees/feat-x', projectDir: '/root/projects/demo' }),
+    ])).toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', providerId: null, effort: 'high', fastMode: false });
+  });
 });

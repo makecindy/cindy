@@ -18,6 +18,8 @@ import type { Effort } from '@/lib/userPreferences.types';
 
 export interface ProjectEngineHistoryRow {
   workingDir: string | null;
+  /** 项目归属根目录;worktree 会话的 workingDir 是 worktree 路径,归属仍看 projectDir。 */
+  projectDir?: string | null;
   remoteHostId?: string | null;
   deviceLinkDeviceId?: string | null;
   agentDeviceId?: string | null;
@@ -73,7 +75,9 @@ export function projectEngineRestorePatch(
   let latestMs = -Infinity;
   for (const row of history) {
     if (row.workspaceKind === 'dialogue') continue;
-    if (targetKey(row) !== wanted) continue;
+    // 按项目归属匹配:worktree 会话的执行 cwd 不是项目根,直接比 workingDir 会漏掉它们。
+    const owned: ProjectEngineTarget = { ...row, workingDir: row.projectDir ?? row.workingDir };
+    if (targetKey(owned) !== wanted) continue;
     const ms = Date.parse(row.updatedAt);
     if (!Number.isFinite(ms)) continue;
     if (ms > latestMs) {
