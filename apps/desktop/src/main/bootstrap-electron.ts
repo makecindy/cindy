@@ -19,6 +19,12 @@ import { randomUUID } from 'node:crypto';
 import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
+import {
+  getResumableFileTransferRemoteHandler,
+  registerClipboardTransferFiles,
+  registerResumableFileTransferIpc,
+  revokeClipboardTransferLease,
+} from './device-link/resumableFileTransfer.desktop';
 import { registerTaskMigrationIpc } from './task-migration/service';
 import { registerSetupMigration } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
@@ -745,6 +751,7 @@ import {
   registerRemoteDesktopIpc,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
+  setRemoteDesktopClipboardFileTransferPort,
   startLinuxAwayCover,
 } from './remote-desktop';
 import { registerLocalNetworkIpc } from './local-network/index.js';
@@ -818,6 +825,7 @@ import {
   setSessionsSubscribedListener,
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
+  setResumableFileTransferRemoteHandler,
   getCloudPrivateInvokeHandler,
   getProviderGroupRemoteHandler,
 } from './device-link/dispatch.desktop';
@@ -11805,6 +11813,16 @@ app.on('ready', async () => {
   registerProviderGroupRemoteHandler({ onGroupChanged: () => providerGroupReshare.kick('group') });
   registerProviderGroupReshare();
   registerFilePeerIpc();
+  setResumableFileTransferRemoteHandler(getResumableFileTransferRemoteHandler());
+  setRemoteDesktopClipboardFileTransferPort({
+    registerFiles: registerClipboardTransferFiles,
+    revokeLease: revokeClipboardTransferLease,
+  });
+  const stopResumableFileTransfer = registerResumableFileTransferIpc();
+  app.once('will-quit', () => {
+    setRemoteDesktopClipboardFileTransferPort(null);
+    stopResumableFileTransfer();
+  });
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,

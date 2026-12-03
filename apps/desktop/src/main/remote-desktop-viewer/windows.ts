@@ -55,7 +55,11 @@ import { readViewerPreferences, writeViewerPreferences } from './preferences.js'
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
-import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
+import {
+  readLocalClipboardFilePaths,
+  transferDesktopClipboardContent,
+} from '../remote-desktop/clipboard.js';
+import { desktopResumableFileTransferManager } from '../device-link/resumableFileTransfer.desktop.js';
 
 const log = createLogger('remote-viewer');
 
@@ -219,6 +223,30 @@ export class RemoteDesktopViewerWindows {
       owner: activeOwnerScopeKey,
       readClipboard: () => clipboard.readText(),
       writeClipboard: (value) => clipboard.writeText(value),
+      clipboardFiles: {
+        readLocalFiles: () => readLocalClipboardFilePaths(),
+        receiveRemoteFiles: async (deviceId, files) => {
+          for (const file of files) {
+            void desktopResumableFileTransferManager
+              .receiveFile({
+                peerDeviceId: deviceId,
+                source: { kind: 'clipboard', token: file.token },
+              })
+              .catch(() => {});
+          }
+        },
+        sendLocalFiles: async (deviceId, paths) => {
+          for (const localFilePath of paths) {
+            void desktopResumableFileTransferManager
+              .sendFile({
+                peerDeviceId: deviceId,
+                localFilePath,
+                target: { kind: 'clipboard' },
+              })
+              .catch(() => {});
+          }
+        },
+      },
       preferences: readViewerPreferences,
       savePreferences: writeViewerPreferences,
       resolution: readViewerResolution,

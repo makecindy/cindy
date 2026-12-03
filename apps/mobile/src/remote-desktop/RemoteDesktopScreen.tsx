@@ -78,6 +78,11 @@ import { controlFailureAction, remoteDesktopErrorCode } from "./controlFailure";
 import { transferClipboardContent } from "./clipboardTransfer";
 import * as Clipboard from "expo-clipboard";
 import { RemoteDesktopClipboardButton } from "./RemoteDesktopClipboardButton";
+import { RemoteDesktopFileTransferSheet } from "./RemoteDesktopFileTransferSheet";
+import {
+  createMobileResumableFileTransferManager,
+  type MobileFileTransferRecord,
+} from "@/device-link/resumableFileTransfer";
 import { RemoteDesktopMouseControls } from "./RemoteDesktopMouseControls";
 import { useTranslation } from "react-i18next";
 import {
@@ -303,6 +308,56 @@ export function RemoteDesktopSession({
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   const link = useDeviceLink();
+  const [fileTransferOpen, setFileTransferOpen] = useState(false);
+  const [fileTransfers, setFileTransfers] = useState<MobileFileTransferRecord[]>([]);
+  const fileTransferManagerRef = useRef<ReturnType<
+    typeof createMobileResumableFileTransferManager
+  > | null>(null);
+  if (!fileTransferManagerRef.current) {
+    fileTransferManagerRef.current = createMobileResumableFileTransferManager({
+      invokePeer: (peer, channel, args) => link.invoke(peer, channel, args),
+    });
+  }
+  useEffect(() => {
+    const manager = fileTransferManagerRef.current;
+    if (!manager) return;
+    return manager.subscribe((records) => {
+      setFileTransfers(records.filter((item) => item.peerDeviceId === deviceId));
+    });
+  }, [deviceId]);
+  const pickAndSendFile = useCallback(async () => {
+    const manager = fileTransferManagerRef.current;
+    if (!manager || !deviceId) return;
+    try {
+      const picker = await import("expo-document-picker");
+      const picked = await picker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
+      if (picked.canceled || !picked.assets?.length) return;
+      for (const asset of picked.assets) {
+        if (!asset.uri || !asset.name) continue;
+        void manager
+          .sendFile({
+            peerDeviceId: deviceId,
+            uri: asset.uri,
+            fileName: asset.name,
+            mimeType: asset.mimeType ?? undefined,
+            target: { kind: "inbox" },
+          })
+          .catch(() => {});
+      }
+    } catch {
+      /* picker dismissed or unavailable */
+    }
+  }, [deviceId]);
+  const shareReceivedFile = useCallback(async (uri: string) => {
+    try {
+      const sharing = await import("expo-sharing");
+      if (await sharing.isAvailableAsync()) {
+        await sharing.shareAsync(uri);
+      }
+    } catch {
+      /* user dismissed share sheet */
+    }
+  }, []);
   const [hostCaps, setHostCaps] = useState<{
     deviceId: string;
     value: RemoteDesktopCapabilities;
@@ -1041,7 +1096,26 @@ export function RemoteDesktopSession({
       remotePresentation?.readClipboard &&
       remotePresentation?.writeClipboard
     ) {
-      await transferClipboardContent(action, current!.lease, request, check);
+      const manager = fileTransferManagerRef.current;
+      const supportsClipboardFiles = Boolean(caps?.clipboardFiles && manager && deviceId);
+      await transferClipboardContent(action, current!.lease, request, check, {
+        ...(supportsClipboardFiles
+          ? {
+              acceptFiles: true,
+              onFiles: async (files) => {
+                setFileTransferOpen(true);
+                for (const file of files) {
+                  void manager!
+                    .receiveFile({
+                      peerDeviceId: deviceId,
+                      source: { kind: "clipboard", token: file.token },
+                    })
+                    .catch(() => {});
+                }
+              },
+            }
+          : {}),
+      });
       return;
     }
     if (action === "paste" && (await Clipboard.hasImageAsync()))
@@ -4000,6 +4074,7 @@ export function RemoteDesktopSession({
       enabled={!connectionPending && canInput}
       supported={caps?.clipboardText === true}
       transfer={transferClipboard}
+      onOpenFileTransfer={deviceId ? () => setFileTransferOpen(true) : undefined}
       tint={colors.textSecondary}
     />
   );
@@ -4899,6 +4974,31 @@ export function RemoteDesktopSession({
           }}
         />
       )}
+      {fileTransferOpen ? (
+        <RemoteDesktopFileTransferSheet
+          visible={fileTransferOpen}
+          records={fileTransfers}
+          onClose={() => setFileTransferOpen(false)}
+          onSendFile={() => {
+            void pickAndSendFile();
+          }}
+          onPause={(id) => {
+            fileTransferManagerRef.current?.pause(id);
+          }}
+          onResume={(id) => {
+            fileTransferManagerRef.current?.resume(id);
+          }}
+          onCancel={(id) => {
+            fileTransferManagerRef.current?.cancel(id);
+          }}
+          onShare={(uri) => {
+            void shareReceivedFile(uri);
+          }}
+          onClearFinished={() => {
+            fileTransferManagerRef.current?.clearFinished();
+          }}
+        />
+      ) : null}
     </RemoteKeyboardLayout>
   );
 }

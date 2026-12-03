@@ -42,6 +42,7 @@ import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contrac
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
+import { createResumableFileTransferHost } from '../../desktop/src/main/device-link/resumableFileTransferCore.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -1485,6 +1486,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
     },
   });
+  const hostResumableTransfer = createResumableFileTransferHost({
+    captureOwner: () => ({
+      stagingRoot: ownerScopedUserDataPath('resumable-transfers'),
+      receiveRoot: path.join(deps.profileDir, 'received-files'),
+      current,
+    }),
+    validateWorkdir: async (workdir) => {
+      const check = await checkRemoteWorkingDir(workdir);
+      if (!check.allowed) return { ok: false, message: check.reason };
+      return { ok: true, canonicalDir: workdir };
+    },
+  });
+  dispatch.setResumableFileTransferRemoteHandler({
+    handle: (raw, controllerDeviceId, assertAccessCurrent) =>
+      hostResumableTransfer.handle(controllerDeviceId, raw, assertAccessCurrent),
+    revokePeer: (controllerDeviceId) => hostResumableTransfer.revokePeer(controllerDeviceId),
+  });
   dispatch.setPeerAppUpdateRemoteHandler({
     async handle(raw) {
       assertCurrent();
@@ -2175,6 +2193,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
       dispatch.setRemoteAgentHandler(null);
       dispatch.setDeviceRemoteSettingsRemoteHandler(null);
+      dispatch.setResumableFileTransferRemoteHandler(null);
+      await hostResumableTransfer.dispose().catch(() => {});
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();

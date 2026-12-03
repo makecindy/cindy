@@ -34,7 +34,7 @@ export class ClipboardTransfer {
       action: 'copy' | 'paste',
       content: RemoteClipboardContent | undefined,
       isCurrent: () => boolean,
-      options?: { sync?: boolean; version?: string },
+      options?: { sync?: boolean; version?: string; acceptFiles?: boolean },
     ) => Promise<RemoteClipboardContent | { version: string } | void>,
   ): Promise<unknown> {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -58,7 +58,7 @@ export class ClipboardTransfer {
       const data =
         request.action === 'copy'
           ? JSON.stringify(
-              await (request.sync
+              await (request.sync || request.acceptFiles
                 ? transfer('copy', undefined, isCurrent, request)
                 : transfer('copy', undefined, isCurrent)),
             )

@@ -402,3 +402,10 @@ OAuth 代码、App 密钥或任务签名密钥。`schedule_get.webhookStatus` �
 项目自动图标：`get_project_icon` 与设置页共用主机发现／缓存入口，支持跨电脑查询来源及候选；`update_project_info` 传 null 恢复自动，传候选 data URI 主动采用头像。共享任务访客不开放该读写能力。
 
 普通自动化和 Agent 的 `schedule_create / schedule_update` 均可配置指定 GitHub PR 的状态、合并、评审、CI 触发条件（`prTrigger`），见 [单条 GitHub PR](schedule-webhook-trigger.md#单条-github-pr)。
+
+### 跨电脑双向大文件断点续传（提案，待维护者确认）
+
+用户可在桌面与手机端经 `device-link:file-transfer:v1` 向同账号已授权电脑发送/拉取大文件并暂停、断点续传或取消；Agent 通过 `cindy_helper` 的 `transfer_file_between_devices` 复用同一主机传输引擎与路径边界（`devices.file-transfer` 首层索引可发现）。
+
+- **同账号与目录边界**：仅限当前账号名下已开启远控的电脑（精确 ID 来自 `list_machines`）；共享任务访客与供应商分享受邀者一律拒绝。本地发送源与拉取落盘严格限定在当前任务 `workingDir`（含 `realpath` 与反符号链接校验）或用户安全收件目录 `inbox`，默认冲突策略为 `rename`，不静默覆盖同名文件。
+- **权限档位**：`status` / `list` 属只读查询；`send` / `receive` / `resume` / `cancel` 不继承可信 helper 的静默放行，统一交给当前任务权限档位（Full Access 免审批、Auto 审阅、Ask 确认）。

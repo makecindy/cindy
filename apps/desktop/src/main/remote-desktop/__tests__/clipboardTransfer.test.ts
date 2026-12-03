@@ -45,6 +45,47 @@ describe('clipboard transfer idle expiry', () => {
     expect(legacy.id).toBeTruthy();
     buffer.reset();
   });
+  it('forwards acceptFiles on manual copy when negotiated and omits it for legacy copy', async () => {
+    const buffer = new ClipboardTransfer();
+    const seen: Array<{ acceptFiles?: boolean } | undefined> = [];
+    const transfer = vi.fn(async (_action, _content, _current, opts?: { acceptFiles?: boolean }) => {
+      seen.push(opts);
+      return opts?.acceptFiles
+        ? {
+            files: [
+              {
+                token: '11111111-2222-3333-4444-555555555555',
+                name: 'report.pdf',
+                size: 512,
+              },
+            ],
+          }
+        : { text: 'plain' };
+    });
+    const negotiated = (await buffer.handle(
+      { op: 'clipboardContent', lease: 'lease', action: 'copy', acceptFiles: true },
+      () => true,
+      transfer,
+    )) as { id: string; length: number };
+    expect(seen[0]?.acceptFiles).toBe(true);
+    const read = (await buffer.handle(
+      { op: 'clipboardContent', lease: 'lease', action: 'read', id: negotiated.id, offset: 0 },
+      () => true,
+      transfer,
+    )) as { data: string };
+    expect(JSON.parse(read.data)).toMatchObject({
+      files: [{ name: 'report.pdf', size: 512 }],
+    });
+    buffer.reset();
+
+    await buffer.handle(
+      { op: 'clipboardContent', lease: 'lease', action: 'copy' },
+      () => true,
+      transfer,
+    );
+    expect(seen[1]).toBeUndefined();
+    buffer.reset();
+  });
   it('passes the expected version through inline writes and rejects stale completion', async () => {
     const buffer = new ClipboardTransfer();
     let current = true;

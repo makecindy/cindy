@@ -2,6 +2,7 @@ import {
   CLIPBOARD_CHUNK_CHARS,
   CLIPBOARD_MAX_CHARS,
   parseClipboardContent,
+  type RemoteClipboardFileEntry,
 } from "./remoteClipboard.js";
 import type { RemoteDesktopRequest } from "./remoteDesktop.js";
 
@@ -15,6 +16,10 @@ export async function transferClipboardContent(
     read(): Promise<string>;
     write(json: string): Promise<void>;
     progress?(done: number, total: number): void;
+    /** Opt-in when both peers advertise `clipboardFiles: true`. */
+    acceptFiles?: boolean;
+    /** Called instead of `write` when remote copy returned negotiated file references. */
+    onFiles?(files: RemoteClipboardFileEntry[]): Promise<void>;
   },
 ): Promise<void> {
   let id: string | undefined;
@@ -56,10 +61,12 @@ export async function transferClipboardContent(
       await request({ op: "clipboardContent", lease, action: "commit", id });
       check();
     } else {
+      const acceptFiles = Boolean(clipboard.acceptFiles && clipboard.onFiles);
       const result = await request<{ id: string; length: number }>({
         op: "clipboardContent",
         lease,
         action: "copy",
+        ...(acceptFiles ? { acceptFiles: true } : {}),
       });
       id = result.id;
       if (typeof id !== "string" || !id)
@@ -91,7 +98,12 @@ export async function transferClipboardContent(
         clipboard.progress?.(json.length, result.length);
       }
       check();
-      parseClipboardContent(json);
+      const parsed = parseClipboardContent(json, { allowFiles: acceptFiles });
+      if (parsed.files?.length && clipboard.onFiles) {
+        await clipboard.onFiles(parsed.files);
+        check();
+        return;
+      }
       await clipboard.write(json);
       check();
     }

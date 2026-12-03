@@ -1,0 +1,585 @@
+/**
+ * Mobile pure-JS/TS resumable chunked file transfer adapter (zero native / cold-update changes).
+ *
+ * Uses existing Expo packages (`expo-file-system`, `@noble/hashes/sha256`) and shares the exact
+ * wire contract & backpressure/watchdog driver from `@cindy/device-link`.
+ */
+
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
+import {
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
+  RESUMABLE_FILE_CHUNK_BYTES,
+  RESUMABLE_FILE_MAX_BYTES,
+  createResumableTransferControl,
+  extractFileTransferErrorCode,
+  isProviderSharePeer,
+  isSharedTaskPeer,
+  runResumableDownload,
+  runResumableUpload,
+  sanitizeTransferFileName,
+  type FileConflictPolicy,
+  type ResumableFileTransferErrorCode,
+  type ResumableFileTransferRequest,
+  type ResumableInvoke,
+  type ResumableTransferDirection,
+  type ResumableTransferProgress,
+  type ResumableTransferSource,
+  type ResumableTransferState,
+  type ResumableTransferTarget,
+} from '@cindy/device-link';
+
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += BASE64_CHARS[(triple >> 18) & 0x3f]!;
+    out += BASE64_CHARS[(triple >> 12) & 0x3f]!;
+    out += i + 1 < bytes.length ? BASE64_CHARS[(triple >> 6) & 0x3f]! : '=';
+    out += i + 2 < bytes.length ? BASE64_CHARS[triple & 0x3f]! : '=';
+  }
+  return out;
+}
+
+const BASE64_LOOKUP = (() => {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE64_CHARS.length; i++) {
+    table[BASE64_CHARS.charCodeAt(i)] = i;
+  }
+  return table;
+})();
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const len = base64.length;
+  if (len === 0) return new Uint8Array(0);
+  const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((len * 3) / 4 - pad);
+  let pos = 0;
+  for (let i = 0; i < len; i += 4) {
+    const c0 = BASE64_LOOKUP[base64.charCodeAt(i)] ?? 0;
+    const c1 = BASE64_LOOKUP[base64.charCodeAt(i + 1)] ?? 0;
+    const c2 = i + 2 < len && base64[i + 2] !== '=' ? (BASE64_LOOKUP[base64.charCodeAt(i + 2)] ?? 0) : 0;
+    const c3 = i + 3 < len && base64[i + 3] !== '=' ? (BASE64_LOOKUP[base64.charCodeAt(i + 3)] ?? 0) : 0;
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (pos < out.length) out[pos++] = (triple >> 16) & 0xff;
+    if (pos < out.length) out[pos++] = (triple >> 8) & 0xff;
+    if (pos < out.length) out[pos++] = triple & 0xff;
+  }
+  return out;
+}
+
+export interface MobileFileHandleLike {
+  offset: number | null;
+  readBytes(length: number): Uint8Array | Promise<Uint8Array>;
+  writeBytesSync(bytes: Uint8Array): void;
+  close(): void;
+}
+
+export interface MobileFileStoragePort {
+  readFileInfo(uri: string): Promise<{ size: number; exists: boolean }>;
+  openRead(uri: string): Promise<MobileFileHandleLike> | MobileFileHandleLike;
+  createStagingFile(
+    id: string,
+  ):
+    | Promise<{ uri: string; open(): MobileFileHandleLike; remove(): void; size(): number }>
+    | { uri: string; open(): MobileFileHandleLike; remove(): void; size(): number };
+  commitStagedFile(
+    stagedUri: string,
+    fileName: string,
+    conflictPolicy: FileConflictPolicy,
+  ): Promise<{ savedUri: string; finalName: string }>;
+}
+
+function splitFileName(fileName: string): { stem: string; ext: string } {
+  const dot = fileName.lastIndexOf('.');
+  if (dot <= 0) return { stem: fileName, ext: '' };
+  return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
+}
+
+function createExpoFileStoragePort(): MobileFileStoragePort {
+  const loadFs = () => import('expo-file-system');
+  const stagingDir = async () => {
+    const { Directory, Paths } = await loadFs();
+    const dir = new Directory(Paths.cache, 'resumable-transfers');
+    dir.create({ intermediates: true, idempotent: true });
+    return dir;
+  };
+  const receiveDir = async () => {
+    const { Directory, Paths } = await loadFs();
+    const dir = new Directory(Paths.document, 'cindy-received');
+    dir.create({ intermediates: true, idempotent: true });
+    return dir;
+  };
+
+  return {
+    async readFileInfo(uri) {
+      const { File } = await loadFs();
+      const file = new File(uri);
+      return { exists: file.exists, size: file.exists ? (file.size ?? 0) : 0 };
+    },
+    async openRead(uri) {
+      const { File } = await loadFs();
+      return new File(uri).open() as unknown as MobileFileHandleLike;
+    },
+    async createStagingFile(id) {
+      const { File } = await loadFs();
+      const file = new File(await stagingDir(), `${id}.part`);
+      if (!file.exists) file.create();
+      return {
+        uri: file.uri,
+        open: () => file.open() as unknown as MobileFileHandleLike,
+        remove: () => {
+          try {
+            if (file.exists) file.delete();
+          } catch {
+            /* best-effort cleanup */
+          }
+        },
+        size: () => (file.exists ? (file.size ?? 0) : 0),
+      };
+    },
+    async commitStagedFile(stagedUri, fileName, conflictPolicy) {
+      const { File } = await loadFs();
+      const safeName = sanitizeTransferFileName(fileName);
+      if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
+      const dir = await receiveDir();
+      const source = new File(stagedUri);
+      const pickDest = (): { dest: InstanceType<typeof File>; finalName: string } => {
+        if (conflictPolicy === 'overwrite') {
+          const dest = new File(dir, safeName);
+          if (dest.exists) dest.delete();
+          return { dest, finalName: safeName };
+        }
+        const first = new File(dir, safeName);
+        if (!first.exists) return { dest: first, finalName: safeName };
+        if (conflictPolicy === 'reject') throw new Error('FILE_TRANSFER_EXISTS');
+        const { stem, ext } = splitFileName(safeName);
+        for (let i = 1; i <= 9999; i++) {
+          const candidateName = `${stem} (${i})${ext}`;
+          const candidate = new File(dir, candidateName);
+          if (!candidate.exists) return { dest: candidate, finalName: candidateName };
+        }
+        throw new Error('FILE_TRANSFER_EXISTS');
+      };
+      const { dest, finalName } = pickDest();
+      source.move(dest);
+      return { savedUri: dest.uri, finalName };
+    },
+  };
+}
+
+async function computeStreamSha256(
+  handle: MobileFileHandleLike,
+  size: number,
+  chunkSize = RESUMABLE_FILE_CHUNK_BYTES,
+): Promise<string> {
+  const hash = sha256.create();
+  let offset = 0;
+  while (offset < size) {
+    const toRead = Math.min(chunkSize, size - offset);
+    handle.offset = offset;
+    const chunk = await handle.readBytes(toRead);
+    if (!chunk.length) break;
+    hash.update(chunk);
+    offset += chunk.length;
+  }
+  return bytesToHex(hash.digest());
+}
+
+export interface MobileFileTransferRecord {
+  id: string;
+  remoteTransferId?: string;
+  peerDeviceId: string;
+  direction: ResumableTransferDirection;
+  fileName: string;
+  size: number;
+  sha256: string;
+  transferredBytes: number;
+  speedBps: number;
+  etaSeconds: number | null;
+  state: ResumableTransferState;
+  savedUri?: string;
+  errorCode?: ResumableFileTransferErrorCode;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MobileResumableFileTransferDeps {
+  invokePeer(
+    peerDeviceId: string,
+    channel: string,
+    args: unknown[],
+  ): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+  storage?: MobileFileStoragePort;
+  now?: () => number;
+  nextId?: () => string;
+}
+
+interface InternalMobileTransfer {
+  record: MobileFileTransferRecord;
+  control: ReturnType<typeof createResumableTransferControl>;
+  resumeFn?: () => Promise<MobileFileTransferRecord>;
+}
+
+let fallbackSeq = 0;
+const defaultNextId = () => `mft-${Date.now().toString(36)}-${(++fallbackSeq).toString(36)}`;
+
+export function createMobileResumableFileTransferManager(
+  deps: MobileResumableFileTransferDeps,
+) {
+  const storage = deps.storage ?? createExpoFileStoragePort();
+  const now = deps.now ?? Date.now;
+  const nextId = deps.nextId ?? defaultNextId;
+  const transfers = new Map<string, InternalMobileTransfer>();
+  const listeners = new Set<(records: MobileFileTransferRecord[]) => void>();
+
+  const snapshot = (): MobileFileTransferRecord[] =>
+    [...transfers.values()]
+      .map((item) => ({ ...item.record }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+  const emit = () => {
+    const list = snapshot();
+    for (const listener of listeners) {
+      try {
+        listener(list);
+      } catch {
+        /* observer only */
+      }
+    }
+  };
+
+  const assertSameAccountPeer = (peerDeviceId: string) => {
+    if (!peerDeviceId || isSharedTaskPeer(peerDeviceId) || isProviderSharePeer(peerDeviceId)) {
+      throw new Error('FILE_TRANSFER_DENIED');
+    }
+  };
+
+  const makeInvoke = (peerDeviceId: string): ResumableInvoke => {
+    return async <T = unknown>(req: ResumableFileTransferRequest): Promise<T> => {
+      assertSameAccountPeer(peerDeviceId);
+      const response = await deps.invokePeer(peerDeviceId, RESUMABLE_FILE_TRANSFER_CHANNEL, [req]);
+      if (!response.ok) {
+        throw new Error(response.error?.message || response.error?.code || 'FILE_TRANSFER_UNAVAILABLE');
+      }
+      return response.result as T;
+    };
+  };
+
+  const applyProgress = (
+    item: InternalMobileTransfer,
+    progress: ResumableTransferProgress,
+  ) => {
+    item.record.remoteTransferId = progress.transferId;
+    item.record.transferredBytes = progress.transferredBytes;
+    item.record.size = progress.totalBytes;
+    item.record.speedBps = progress.speedBps;
+    item.record.etaSeconds = progress.etaSeconds;
+    item.record.state = progress.state;
+    item.record.updatedAt = now();
+    emit();
+  };
+
+  async function sendFile(params: {
+    peerDeviceId: string;
+    uri: string;
+    fileName: string;
+    mimeType?: string;
+    target?: ResumableTransferTarget;
+    conflictPolicy?: FileConflictPolicy;
+    chunkSize?: number;
+  }): Promise<MobileFileTransferRecord> {
+    assertSameAccountPeer(params.peerDeviceId);
+    const safeName = sanitizeTransferFileName(params.fileName);
+    if (!safeName) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
+    const info = await storage.readFileInfo(params.uri);
+    if (!info.exists) throw new Error('FILE_TRANSFER_NOT_FOUND');
+    if (info.size > RESUMABLE_FILE_MAX_BYTES) throw new Error('FILE_TRANSFER_TOO_LARGE');
+
+    const hashHandle = await storage.openRead(params.uri);
+    let fileSha256: string;
+    try {
+      fileSha256 = await computeStreamSha256(hashHandle, info.size);
+    } finally {
+      hashHandle.close();
+    }
+
+    const id = nextId();
+    const t = now();
+    const control = createResumableTransferControl();
+    const record: MobileFileTransferRecord = {
+      id,
+      peerDeviceId: params.peerDeviceId,
+      direction: 'upload',
+      fileName: safeName,
+      size: info.size,
+      sha256: fileSha256,
+      transferredBytes: 0,
+      speedBps: 0,
+      etaSeconds: null,
+      state: 'pending',
+      createdAt: t,
+      updatedAt: t,
+    };
+
+    const item: InternalMobileTransfer = { record, control };
+    transfers.set(id, item);
+    emit();
+
+    const run = async (
+      remoteId: string | undefined,
+      activeControl: ReturnType<typeof createResumableTransferControl>,
+    ): Promise<MobileFileTransferRecord> => {
+      const handle = await storage.openRead(params.uri);
+      try {
+        const result = await runResumableUpload({
+          fileName: safeName,
+          size: info.size,
+          sha256: fileSha256,
+          mimeType: params.mimeType,
+          target: params.target ?? { kind: 'inbox' },
+          conflictPolicy: params.conflictPolicy ?? 'rename',
+          transferId: remoteId,
+          chunkSize: params.chunkSize,
+          now,
+          control: activeControl,
+          invoke: makeInvoke(params.peerDeviceId),
+          readChunk: async (offset, length) => {
+            handle.offset = offset;
+            const bytes = await handle.readBytes(length);
+            return {
+              data: uint8ArrayToBase64(bytes),
+              chunkSha256: bytesToHex(sha256(bytes)),
+            };
+          },
+          onProgress: (progress) => applyProgress(item, progress),
+        });
+        item.record.remoteTransferId = result.transferId;
+        item.record.state = 'completed';
+        item.record.transferredBytes = result.size;
+        item.record.fileName = result.fileName;
+        item.record.errorCode = undefined;
+        item.record.updatedAt = now();
+        emit();
+        return { ...item.record };
+      } catch (error) {
+        item.record.state = activeControl.isCancelled ? 'cancelled' : 'failed';
+        item.record.errorCode =
+          extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
+        item.record.updatedAt = now();
+        emit();
+        throw error;
+      } finally {
+        handle.close();
+      }
+    };
+
+    item.resumeFn = () => {
+      const nextControl = createResumableTransferControl();
+      item.control = nextControl;
+      item.record.state = 'active';
+      item.record.errorCode = undefined;
+      item.record.updatedAt = now();
+      emit();
+      return run(item.record.remoteTransferId, nextControl);
+    };
+
+    return run(undefined, control);
+  }
+
+  async function receiveFile(params: {
+    peerDeviceId: string;
+    source: ResumableTransferSource;
+    conflictPolicy?: FileConflictPolicy;
+    chunkSize?: number;
+  }): Promise<MobileFileTransferRecord> {
+    assertSameAccountPeer(params.peerDeviceId);
+    const id = nextId();
+    const staged = await storage.createStagingFile(id);
+    const t = now();
+    const control = createResumableTransferControl();
+    const record: MobileFileTransferRecord = {
+      id,
+      peerDeviceId: params.peerDeviceId,
+      direction: 'download',
+      fileName: '',
+      size: 0,
+      sha256: '',
+      transferredBytes: 0,
+      speedBps: 0,
+      etaSeconds: null,
+      state: 'pending',
+      createdAt: t,
+      updatedAt: t,
+    };
+
+    const item: InternalMobileTransfer = { record, control };
+    transfers.set(id, item);
+    emit();
+
+    const run = async (
+      remoteId: string | undefined,
+      activeControl: ReturnType<typeof createResumableTransferControl>,
+    ): Promise<MobileFileTransferRecord> => {
+      const initialOffset = staged.size();
+      try {
+        const result = await runResumableDownload({
+          source: params.source,
+          transferId: remoteId,
+          initialOffset,
+          chunkSize: params.chunkSize,
+          now,
+          control: activeControl,
+          invoke: makeInvoke(params.peerDeviceId),
+          writeChunk: async (offset, dataBase64, chunkSha256, meta) => {
+            if (!item.record.fileName) {
+              item.record.fileName = meta.fileName;
+              item.record.size = meta.size;
+              item.record.sha256 = meta.sha256;
+            }
+            const bytes = base64ToUint8Array(dataBase64);
+            if (chunkSha256 && bytesToHex(sha256(bytes)) !== chunkSha256) {
+              throw new Error('FILE_TRANSFER_INTEGRITY');
+            }
+            const handle = staged.open();
+            try {
+              handle.offset = offset;
+              handle.writeBytesSync(bytes);
+            } finally {
+              handle.close();
+            }
+          },
+          commitDownload: async (meta) => {
+            const verifyHandle = staged.open();
+            let actualHash: string;
+            try {
+              if (staged.size() !== meta.size) {
+                throw new Error('FILE_TRANSFER_INTEGRITY');
+              }
+              actualHash = await computeStreamSha256(verifyHandle, meta.size);
+            } finally {
+              verifyHandle.close();
+            }
+            if (actualHash !== meta.sha256) {
+              staged.remove();
+              throw new Error('FILE_TRANSFER_INTEGRITY');
+            }
+            const committed = await storage.commitStagedFile(
+              staged.uri,
+              meta.fileName,
+              params.conflictPolicy ?? 'rename',
+            );
+            item.record.fileName = committed.finalName;
+            return { savedPath: committed.savedUri };
+          },
+          discardLocalPartial: async () => {
+            staged.remove();
+          },
+          onProgress: (progress) => applyProgress(item, progress),
+        });
+        item.record.remoteTransferId = result.transferId;
+        item.record.state = 'completed';
+        item.record.transferredBytes = result.size;
+        item.record.savedUri = result.savedPath;
+        item.record.errorCode = undefined;
+        item.record.updatedAt = now();
+        emit();
+        return { ...item.record };
+      } catch (error) {
+        item.record.state = activeControl.isCancelled ? 'cancelled' : 'failed';
+        item.record.errorCode =
+          extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
+        item.record.updatedAt = now();
+        emit();
+        throw error;
+      }
+    };
+
+    item.resumeFn = () => {
+      const nextControl = createResumableTransferControl();
+      item.control = nextControl;
+      item.record.state = 'active';
+      item.record.errorCode = undefined;
+      item.record.updatedAt = now();
+      emit();
+      return run(item.record.remoteTransferId, nextControl);
+    };
+
+    return run(undefined, control);
+  }
+
+  function pause(id: string): boolean {
+    const item = transfers.get(id);
+    if (!item || item.record.state !== 'active') return false;
+    item.control.pause();
+    item.record.state = 'paused';
+    item.record.updatedAt = now();
+    emit();
+    return true;
+  }
+
+  function resume(id: string): boolean {
+    const item = transfers.get(id);
+    if (!item) return false;
+    if (item.control.isPaused) {
+      item.control.resume();
+      item.record.state = 'active';
+      item.record.updatedAt = now();
+      emit();
+      return true;
+    }
+    if (item.record.state === 'failed' && item.resumeFn) {
+      void item.resumeFn().catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  function cancel(id: string): boolean {
+    const item = transfers.get(id);
+    if (!item) return false;
+    if (item.record.state === 'completed' || item.record.state === 'cancelled') return false;
+    item.control.cancel();
+    item.record.state = 'cancelled';
+    item.record.updatedAt = now();
+    emit();
+    return true;
+  }
+
+  function clearFinished(): void {
+    for (const [id, item] of [...transfers]) {
+      if (
+        item.record.state === 'completed' ||
+        item.record.state === 'failed' ||
+        item.record.state === 'cancelled'
+      ) {
+        transfers.delete(id);
+      }
+    }
+    emit();
+  }
+
+  function subscribe(listener: (records: MobileFileTransferRecord[]) => void): () => void {
+    listeners.add(listener);
+    listener(snapshot());
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  return {
+    sendFile,
+    receiveFile,
+    pause,
+    resume,
+    cancel,
+    clearFinished,
+    list: snapshot,
+    subscribe,
+  };
+}

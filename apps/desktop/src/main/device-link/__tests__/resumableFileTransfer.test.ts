@@ -1,0 +1,426 @@
+/**
+ * Production entry points: `createResumableFileTransferHost`, `createResumableFileTransferManager`,
+ * and real `createInboundDispatch` routing for `device-link:file-transfer:v1`.
+ * Protects:
+ * - Bidirectional resumable chunked upload & download + disconnect resume from persisted `.part`;
+ * - Full-file & per-chunk SHA-256 integrity rejection (never commits corrupted bytes);
+ * - Strict workdir/inbox containment, path traversal (`..`), and symlink escape rejection;
+ * - Default non-overwriting `rename` conflict policy + `reject` / `overwrite`;
+ * - Immediate cleanup on cancel and automatic GC of expired partial files;
+ * - Same-account-only gate: shared-task guests, provider-share invitees, revoked controllers,
+ *   and cross-controller transferId hijacks are strictly rejected;
+ * - Opaque clipboard file handoff tokens (no raw paths, lease-bound revocation).
+ * Tier: unit (real temp filesystem under os.tmpdir, in-process dispatch, deterministic clock).
+ */
+
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
+  providerShareGuestPeer,
+  sharedTaskGuestPeer,
+  type ResumableTransferSnapshot,
+} from '@cindy/device-link';
+import { createInboundDispatch } from '../dispatch.js';
+import {
+  createResumableFileTransferHost,
+  createResumableFileTransferManager,
+} from '../resumableFileTransferCore.js';
+
+const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
+
+async function canCreateSymlinks(dir: string): Promise<boolean> {
+  const probe = path.join(dir, '.symlink-probe');
+  try {
+    await fs.symlink(dir, probe);
+    await fs.unlink(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('resumableFileTransferCore + dispatch security boundaries', () => {
+  let tmpRoot: string;
+  let stagingRoot: string;
+  let receiveRoot: string;
+  let workdir: string;
+  let outsideDir: string;
+  let ownerCurrent = true;
+  let fakeNow = 1_700_000_000_000;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rft-'));
+    stagingRoot = path.join(tmpRoot, 'staging');
+    receiveRoot = path.join(tmpRoot, 'receive');
+    workdir = path.join(tmpRoot, 'workdir');
+    outsideDir = path.join(tmpRoot, 'outside');
+    await Promise.all([
+      fs.mkdir(stagingRoot, { recursive: true }),
+      fs.mkdir(receiveRoot, { recursive: true }),
+      fs.mkdir(workdir, { recursive: true }),
+      fs.mkdir(outsideDir, { recursive: true }),
+    ]);
+    ownerCurrent = true;
+    fakeNow = 1_700_000_000_000;
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  function createHost(ttlMs = 60_000) {
+    return createResumableFileTransferHost({
+      captureOwner: () => ({
+        stagingRoot,
+        receiveRoot,
+        current: () => ownerCurrent,
+      }),
+      validateWorkdir: async (candidate) => {
+        if (path.resolve(candidate) === path.resolve(workdir)) {
+          return { ok: true, canonicalDir: workdir };
+        }
+        return { ok: false, message: 'workdir not registered' };
+      },
+      now: () => fakeNow,
+      ttlMs,
+      checkFreeSpace: async () => true,
+    });
+  }
+
+  it('completes bidirectional resumable upload and download with disconnect offset recovery and default rename conflict policy', async () => {
+    const host = createHost();
+    const srcFile = path.join(tmpRoot, 'payload.bin');
+    const content = Buffer.alloc(64 * 1024);
+    for (let i = 0; i < content.length; i++) content[i] = (i * 31) & 0xff;
+    await fs.writeFile(srcFile, content);
+
+    // Pre-existing file with the same name must NOT be overwritten by default (`rename`).
+    const existingPath = path.join(workdir, 'payload.bin');
+    await fs.writeFile(existingPath, Buffer.from('original-user-file'));
+
+    let dropCount = 0;
+    const manager = createResumableFileTransferManager({
+      captureOwner: () => ({
+        stagingRoot: path.join(tmpRoot, 'client-staging'),
+        receiveRoot: path.join(tmpRoot, 'client-receive'),
+        current: () => ownerCurrent,
+      }),
+      invokePeer: async (_peer, req) => {
+        if (req.action === 'chunk' && req.data && req.offset === 16 * 1024 && dropCount === 0) {
+          dropCount++;
+          throw new Error('CONNECTION_LOST');
+        }
+        return host.handle('ctrl-owner-1', req);
+      },
+      now: () => fakeNow,
+    });
+
+    const uploadRecord = await manager.sendFile({
+      peerDeviceId: 'host-1',
+      localFilePath: srcFile,
+      target: { kind: 'workdir', workdir },
+      chunkSize: 16 * 1024,
+    });
+
+    expect(dropCount).toBe(1);
+    expect(uploadRecord.state).toBe('completed');
+    expect(uploadRecord.fileName).toBe('payload (1).bin');
+    expect(await fs.readFile(existingPath, 'utf8')).toBe('original-user-file');
+    const landed = await fs.readFile(path.join(workdir, 'payload (1).bin'));
+    expect(landed.equals(content)).toBe(true);
+
+    // Download the landed file back from workdir through the same protocol.
+    const downloadRecord = await manager.receiveFile({
+      peerDeviceId: 'host-1',
+      source: { kind: 'workdir', workdir, relPath: 'payload (1).bin' },
+      chunkSize: 16 * 1024,
+    });
+    expect(downloadRecord.state).toBe('completed');
+    expect(downloadRecord.savedPath).toBeTruthy();
+    const downloaded = await fs.readFile(downloadRecord.savedPath!);
+    expect(downloaded.equals(content)).toBe(true);
+
+    await host.dispose();
+  });
+
+  it('rejects tampered SHA-256 on chunk and finalize without committing to destination', async () => {
+    const host = createHost();
+    const realBytes = Buffer.from('trusted-file-contents');
+    const wrongHash = sha256(Buffer.from('different-contents'));
+
+    const init = (await host.handle('ctrl-1', {
+      action: 'init',
+      direction: 'upload',
+      fileName: 'tampered.txt',
+      size: realBytes.length,
+      sha256: wrongHash,
+      target: { kind: 'workdir', workdir },
+    })) as ResumableTransferSnapshot;
+
+    // Wrong per-chunk hash is rejected immediately.
+    await expect(
+      host.handle('ctrl-1', {
+        action: 'chunk',
+        transferId: init.transferId,
+        offset: 0,
+        data: realBytes.toString('base64'),
+        chunkSha256: wrongHash,
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_INTEGRITY');
+
+    // Writing without chunkSha256 is caught on finalize full-file SHA-256 check.
+    await host.handle('ctrl-1', {
+      action: 'chunk',
+      transferId: init.transferId,
+      offset: 0,
+      data: realBytes.toString('base64'),
+    });
+    await expect(
+      host.handle('ctrl-1', {
+        action: 'finalize',
+        transferId: init.transferId,
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_INTEGRITY');
+
+    // Destination file must not exist, and staging `.part` must be removed.
+    await expect(fs.access(path.join(workdir, 'tampered.txt'))).rejects.toThrow();
+    await expect(fs.access(path.join(stagingRoot, `${init.transferId}.part`))).rejects.toThrow();
+    await host.dispose();
+  });
+
+  it('blocks path traversal and symlink escapes on both upload targets and download sources', async () => {
+    const host = createHost();
+    const data = Buffer.from('secret');
+    const hash = sha256(data);
+
+    // Path traversal via relDir and fileName
+    await expect(
+      host.handle('ctrl-1', {
+        action: 'init',
+        direction: 'upload',
+        fileName: 'ok.txt',
+        size: data.length,
+        sha256: hash,
+        target: { kind: 'workdir', workdir, relDir: '../outside' },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_PATH_ESCAPE');
+
+    // Unregistered workdir rejected
+    await expect(
+      host.handle('ctrl-1', {
+        action: 'init',
+        direction: 'upload',
+        fileName: 'ok.txt',
+        size: data.length,
+        sha256: hash,
+        target: { kind: 'workdir', workdir: outsideDir },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    if (await canCreateSymlinks(workdir)) {
+      const outsideSecret = path.join(outsideDir, 'secret.txt');
+      await fs.writeFile(outsideSecret, 'top-secret');
+
+      // Symlinked directory inside workdir pointing outside
+      const escapeDirLink = path.join(workdir, 'escape-dir');
+      await fs.symlink(outsideDir, escapeDirLink);
+      await expect(
+        host.handle('ctrl-1', {
+          action: 'init',
+          direction: 'upload',
+          fileName: 'drop.txt',
+          size: data.length,
+          sha256: hash,
+          target: { kind: 'workdir', workdir, relDir: 'escape-dir' },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_SYMLINK_REJECTED');
+
+      // Symlinked file inside workdir pointing outside on download
+      const escapeFileLink = path.join(workdir, 'escape-file.txt');
+      await fs.symlink(outsideSecret, escapeFileLink);
+      await expect(
+        host.handle('ctrl-1', {
+          action: 'init',
+          direction: 'download',
+          source: { kind: 'workdir', workdir, relPath: 'escape-file.txt' },
+        }),
+      ).rejects.toThrow('FILE_TRANSFER_SYMLINK_REJECTED');
+    }
+
+    await host.dispose();
+  });
+
+  it('cleans up partial files immediately on cancel and sweeps expired partials automatically', async () => {
+    const host = createHost(10_000);
+    const data = Buffer.from('partial-bytes');
+    const hash = sha256(data);
+
+    const t1 = (await host.handle('ctrl-1', {
+      action: 'init',
+      direction: 'upload',
+      fileName: 'cancel-me.bin',
+      size: data.length,
+      sha256: hash,
+      target: { kind: 'inbox' },
+    })) as ResumableTransferSnapshot;
+    await host.handle('ctrl-1', {
+      action: 'cancel',
+      transferId: t1.transferId,
+    });
+    await expect(fs.access(path.join(stagingRoot, `${t1.transferId}.part`))).rejects.toThrow();
+    await expect(fs.access(path.join(stagingRoot, `${t1.transferId}.meta.json`))).rejects.toThrow();
+
+    const t2 = (await host.handle('ctrl-1', {
+      action: 'init',
+      direction: 'upload',
+      fileName: 'expire-me.bin',
+      size: data.length,
+      sha256: hash,
+      target: { kind: 'inbox' },
+    })) as ResumableTransferSnapshot;
+    fakeNow += 20_000;
+    await host.sweepExpired();
+    await expect(fs.access(path.join(stagingRoot, `${t2.transferId}.part`))).rejects.toThrow();
+    await host.dispose();
+  });
+
+  it('enforces same-account-only dispatch: rejects shared-task guests, provider-share invitees, and cross-controller hijacks', async () => {
+    const host = createHost();
+    const dispatch = createInboundDispatch({
+      readDeviceLinkSettings: () => ({
+        remoteControlEnabled: true,
+        revokedControllers: ['ctrl-revoked'],
+      }),
+      // Even if outer shared-task admission passes, the RESUMABLE_FILE_TRANSFER_CHANNEL
+      // defense-in-depth `!isSameAccountController(src)` gate MUST refuse guests.
+      captureSharedTaskPeer: () => ({
+        sessionId: 'shared-session-1',
+        sharedTaskId: 'task-1',
+        role: 'guest',
+        memberId: 'member-1',
+        deviceId: 'guest-dev-1',
+        isCurrent: () => true,
+      }),
+      sharedTaskAccessFailure: () => ({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } }),
+      assertSharedTaskInvoke: () => {},
+      delegatedProviderShareGuestAccess: () => false,
+      locallyProvenProviderShareDelegation: () => false,
+      noteControllerAccessDenied: () => {},
+      noteControllerAccessAllowed: () => {},
+    } as never);
+    dispatch.setProviderShareAccess({
+      guestAccess: () => ({
+        shareId: 'share-1',
+        providerId: 'prov-1',
+        memberId: 'member-1',
+        deviceId: 'invitee-dev-1',
+      }),
+    } as never);
+    dispatch.setResumableFileTransferRemoteHandler({
+      handle: (raw, peer, assertAccess) => host.handle(peer, raw, assertAccess),
+      revokePeer: (peer) => host.revokePeer(peer),
+    });
+
+    // Shared-task guest is rejected
+    const sharedPeer = sharedTaskGuestPeer('task-1', 'member-1', 'guest-dev-1');
+    const sharedRes = await dispatch.runInvoke(sharedPeer, {
+      channel: RESUMABLE_FILE_TRANSFER_CHANNEL,
+      args: [{ action: 'caps' }],
+    });
+    expect(sharedRes.ok).toBe(false);
+    if (!sharedRes.ok) expect(sharedRes.error.code).toBe('CHANNEL_NOT_ALLOWED');
+
+    // Provider-share invitee is rejected
+    const providerPeer = providerShareGuestPeer('share-1', 'member-1', 'invitee-dev-1');
+    const providerRes = await dispatch.runInvoke(providerPeer, {
+      channel: RESUMABLE_FILE_TRANSFER_CHANNEL,
+      args: [{ action: 'caps' }],
+    });
+    expect(providerRes.ok).toBe(false);
+    if (!providerRes.ok) expect(providerRes.error.code).toBe('CHANNEL_NOT_ALLOWED');
+
+    // Revoked controller is rejected
+    const revokedRes = await dispatch.runInvoke('ctrl-revoked', {
+      channel: RESUMABLE_FILE_TRANSFER_CHANNEL,
+      args: [{ action: 'caps' }],
+    });
+    expect(revokedRes.ok).toBe(false);
+    if (!revokedRes.ok) expect(revokedRes.error.code).toBe('ACCESS_REVOKED');
+
+    // Same-account controller succeeds, and another controller cannot hijack its transferId
+    const data = Buffer.from('owned-by-ctrl-a');
+    const initRes = await dispatch.runInvoke('ctrl-a', {
+      channel: RESUMABLE_FILE_TRANSFER_CHANNEL,
+      args: [
+        {
+          action: 'init',
+          direction: 'upload',
+          fileName: 'mine.txt',
+          size: data.length,
+          sha256: sha256(data),
+          target: { kind: 'inbox' },
+        },
+      ],
+    });
+    expect(initRes.ok).toBe(true);
+    if (!initRes.ok) throw new Error('expected initRes.ok');
+    const transferId = (initRes.result as ResumableTransferSnapshot).transferId;
+
+    const hijackRes = await dispatch.runInvoke('ctrl-b', {
+      channel: RESUMABLE_FILE_TRANSFER_CHANNEL,
+      args: [{ action: 'status', transferId }],
+    });
+    expect(hijackRes.ok).toBe(false);
+    if (!hijackRes.ok) expect(hijackRes.error.message).toContain('FILE_TRANSFER_DENIED');
+
+    dispatch.setProviderShareAccess(null);
+    dispatch.setResumableFileTransferRemoteHandler(null);
+    await host.dispose();
+  });
+
+  it('mints opaque clipboard handoff tokens bound to peer + lease without exposing raw paths', async () => {
+    const host = createHost();
+    const clipFile = path.join(workdir, 'slides.pdf');
+    const body = Buffer.from('%PDF-1.7-sample');
+    await fs.writeFile(clipFile, body);
+
+    const entries = await host.registerClipboardFiles('ctrl-owner', 'lease-42', [clipFile]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ name: 'slides.pdf', size: body.length });
+    expect(JSON.stringify(entries[0])).not.toContain(workdir);
+
+    // Other controller cannot redeem the token
+    await expect(
+      host.handle('ctrl-other', {
+        action: 'init',
+        direction: 'download',
+        source: { kind: 'clipboard', token: entries[0]!.token },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    // Owning controller can download
+    const dl = (await host.handle('ctrl-owner', {
+      action: 'init',
+      direction: 'download',
+      source: { kind: 'clipboard', token: entries[0]!.token },
+    })) as ResumableTransferSnapshot;
+    expect(dl.fileName).toBe('slides.pdf');
+    expect(dl.sha256).toBe(sha256(body));
+
+    // Ending the lease revokes the clipboard handoff token
+    host.revokeClipboardLease('lease-42');
+    await expect(
+      host.handle('ctrl-owner', {
+        action: 'init',
+        direction: 'download',
+        source: { kind: 'clipboard', token: entries[0]!.token },
+      }),
+    ).rejects.toThrow('FILE_TRANSFER_DENIED');
+
+    await host.dispose();
+  });
+});

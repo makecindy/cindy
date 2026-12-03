@@ -1841,6 +1841,102 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.listAgents(callerSessionId);
         },
       },
+      fileTransfer: {
+        execute: async (context, params) => {
+          const callerSessionId = context.sessionId;
+          if (!callerSessionId || isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {
+            return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Cross-device file transfer is only available to same-account owner tasks' };
+          }
+          const { isProviderSharePeer, isSharedTaskPeer, extractFileTransferErrorCode } = await import('@cindy/device-link');
+          if (params.deviceId && (isSharedTaskPeer(params.deviceId) || isProviderSharePeer(params.deviceId))) {
+            return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Cross-device file transfer is not allowed for shared-task or provider-share peers' };
+          }
+          const { desktopResumableFileTransferManager } = await import('../device-link/resumableFileTransfer.desktop.js');
+          const { resolveSafeSourceFile, resolveSafeDestinationDir } = await import('../device-link/resumableFileTransferCore.js');
+          if (params.action === 'list') {
+            const items = desktopResumableFileTransferManager.list();
+            const transfers = params.deviceId ? items.filter((item) => item.peerDeviceId === params.deviceId) : items;
+            return { ok: true as const, scope: 'same-account', transfers };
+          }
+          if (params.action === 'status') {
+            if (!params.transferId) {
+              return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'transfer_id is required for status' };
+            }
+            const item = desktopResumableFileTransferManager.get(params.transferId);
+            if (!item) return { ok: false as const, errorCode: 'FILE_TRANSFER_NOT_FOUND', message: 'Transfer not found' };
+            return { ok: true as const, transfer: item };
+          }
+          if (params.action === 'resume') {
+            if (!params.transferId) {
+              return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'transfer_id is required for resume' };
+            }
+            const resumed = desktopResumableFileTransferManager.resume(params.transferId);
+            if (!resumed) return { ok: false as const, errorCode: 'FILE_TRANSFER_NOT_FOUND', message: 'Transfer is not paused or resumable' };
+            return { ok: true as const, transfer: desktopResumableFileTransferManager.get(params.transferId) };
+          }
+          if (params.action === 'cancel') {
+            if (!params.transferId) {
+              return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'transfer_id is required for cancel' };
+            }
+            const cancelled = desktopResumableFileTransferManager.cancel(params.transferId);
+            return { ok: true as const, cancelled, transfer: desktopResumableFileTransferManager.get(params.transferId) };
+          }
+          if (!params.deviceId) {
+            return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'device_id is required (use list_machines to find the exact same-account computer ID)' };
+          }
+          if (params.action === 'send') {
+            if (!context.workingDir) {
+              return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'Current task has no local working directory' };
+            }
+            if (!params.localPath) {
+              return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'local_path (relative to the current task working directory) is required' };
+            }
+            try {
+              const safeSource = await resolveSafeSourceFile(context.workingDir, params.localPath);
+              const target =
+                params.targetKind === 'workdir' && params.remoteWorkdir
+                  ? {
+                      kind: 'workdir' as const,
+                      workdir: params.remoteWorkdir,
+                      ...(params.remoteRelPath ? { relDir: params.remoteRelPath } : {}),
+                    }
+                  : { kind: 'inbox' as const };
+              const record = await desktopResumableFileTransferManager.sendFile({
+                peerDeviceId: params.deviceId,
+                localFilePath: safeSource,
+                target,
+                conflictPolicy: params.conflictPolicy ?? 'rename',
+              });
+              return { ok: true as const, transfer: record };
+            } catch (error) {
+              const code = extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
+              return { ok: false as const, errorCode: code, message: `File transfer send failed (${code})` };
+            }
+          }
+          if (params.action === 'receive') {
+            if (!params.remoteWorkdir || !params.remoteRelPath) {
+              return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'remote_workdir and remote_rel_path are required for receive' };
+            }
+            try {
+              const localDestDir =
+                params.targetKind !== 'inbox' && context.workingDir
+                  ? await resolveSafeDestinationDir(context.workingDir, params.localPath, false)
+                  : undefined;
+              const record = await desktopResumableFileTransferManager.receiveFile({
+                peerDeviceId: params.deviceId,
+                source: { kind: 'workdir', workdir: params.remoteWorkdir, relPath: params.remoteRelPath },
+                localDestDir,
+                conflictPolicy: params.conflictPolicy ?? 'rename',
+              });
+              return { ok: true as const, transfer: record };
+            } catch (error) {
+              const code = extractFileTransferErrorCode(error) ?? 'FILE_TRANSFER_UNAVAILABLE';
+              return { ok: false as const, errorCode: code, message: `File transfer receive failed (${code})` };
+            }
+          }
+          return { ok: false as const, errorCode: 'INVALID_PARAMS', message: 'Unsupported action' };
+        },
+      },
       ...(deps.machineDirectory ? { machines: {
         requestRemoteControl: async ({ callerSessionId, deviceId, purpose }: { callerSessionId: string; deviceId: string; purpose: string }) => {
           if (isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {
