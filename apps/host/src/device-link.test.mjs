@@ -399,6 +399,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
     getMaker: () => ({ getSessionMeta: async id => {
       beforeControlMetaRead?.();
+      if (id === 'acp-control') return { ...controlProfile, agentKind: 'acp', permissionMode: 'ask' };
       return ['task', 'worker-control', 'proxy-control', 'deleted-control', 'deleted-with-error'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
     },
       getSession: id => id === 'task' ? controlLive : null }),
@@ -2105,6 +2106,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.deepEqual(read.runtime.routeSource, {
           kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
         });
+        // #14179 / PR #15212 review: a plugin-engine task on the Host is not missing. set_session_runtime
+        // must say the engine is unsupported (not NOT_FOUND) and must not write a runtime change.
+        await db.drizzle.insert(sessions).values({ id: 'acp-control', source: 'desktop', status: 'active',
+          agentKind: 'acp', model: 'fixture-model', title: 'Plugin engine fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const writesBefore = controlMutations.length;
+        const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
+          patch: { effort: 'high' } });
+        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
+        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
       });
 
       // Integration on the existing live relay: the earlier v1 matrix exercised only

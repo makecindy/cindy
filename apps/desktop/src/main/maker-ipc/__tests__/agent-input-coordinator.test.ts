@@ -10372,7 +10372,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     };
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
-      sessionExists: async () => true, getLiveSession: () => live,
+      sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {
@@ -10447,7 +10447,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     };
     h.setTurnSessionIdentity(live);
     const service = createSessionControlService({
-      sessionExists: async () => true, getLiveSession: () => live,
+      sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
       getSessionActivitySnapshot: vi.fn(), getSessionRuntimeDetails: vi.fn(), setSessionRuntime: vi.fn(),
       assertExternalInputAllowed: async () => undefined,
       createQueuedMessage: async ({ queuedMessageId, message, callerSessionId }) => makeItem(queuedMessageId, message, {

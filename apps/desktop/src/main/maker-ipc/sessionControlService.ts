@@ -152,8 +152,11 @@ export interface SessionControlServiceDeps {
     beforeDelivery?: () => Promise<void>;
   }): Promise<{ ok: true; result: unknown } | Failure<string>>;
   sessionExists(sessionId: string): Promise<boolean>;
-  /** The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here. */
-  isPluginEngineTask?(sessionId: string): Promise<boolean>;
+  /**
+   * The task runs on a plugin-provided engine (ACP), whose runtime is not controlled here.
+   * Required so both launchers (Desktop and Node Host) wire it.
+   */
+  isPluginEngineTask(sessionId: string): Promise<boolean>;
   getLiveSession(sessionId: string): SessionControlLiveSession | null;
   getSessionActivitySnapshot(sessionId: string): Promise<SessionActivitySnapshot>;
   getSessionRuntimeDetails(sessionId: string): Promise<SessionRuntimeDetails>;
@@ -596,7 +599,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
       // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
-      if (await deps.isPluginEngineTask?.(params.targetSessionId)) {
+      if (await deps.isPluginEngineTask(params.targetSessionId)) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
       }
