@@ -1,5 +1,3 @@
-import { isImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
-import { getActiveInteractionRoute } from '../../maker-ipc/interactionRouter.js';
 import { personalFeishuCardGeneration } from '../shared/personalChannelStore.js';
 import type { FeishuIM } from '@cindy/im';
 import type { FeishuBotHostSession } from '@cindy/mcps';
@@ -15,11 +13,9 @@ function bindingId(im: FeishuToolTransport, id: string, create = false) {
   if (!generation) return null;
   return JSON.stringify([id, im.getOwnerOpenId(), generation, id === 'personal' ? personalFeishuCardGeneration() : 0]);
 }
-let personal: FeishuToolTransport | undefined;
 export function attachPersonalCards(im: FeishuIM, id: string | undefined, binding?: string | (() => string | null)) {
   const connection = { id: id ?? 'personal', companion: typeof binding === 'function' ? binding : () => binding ?? null };
   connections.set(im, connection);
-  if (!id) personal = im;
   const current = (row: CardRecord) => connections.get(im) === connection && im.getStatus().kind === 'connected' &&
     row.route.channel === 'personal' && row.route.bindingId === bindingId(im, connection.id) &&
     row.route.scopeId === im.getBotAppId() && row.route.companion === connection.companion();
@@ -53,11 +49,9 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   });
   const status = im.onStatusChange(s => { if (s.kind === 'connected') { delay = 1000; recover(); } });
   if (im.getStatus().kind === 'connected') recover();
-  return () => { connections.delete(im); if (personal === im) personal = undefined; clearTimeout(retry); status(); handle(); };
+  return () => { connections.delete(im); clearTimeout(retry); status(); handle(); };
 }
-export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession, fallback?: () => Promise<{
-  im: FeishuToolTransport; assertCurrent(): void;
-}>) {
+export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession) {
   if (!session.sessionId || !session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');
   const official = submitOfficialCardOperation(session, input);
   if (official) return official;
@@ -67,18 +61,10 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
     const current = readImRuntimePorts().maker().getSession(session.sessionId!);
     if (!current || current.instanceId !== session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');
     if (readChannelToolScope(session) !== scope) throw new Error('CARD_ROUTE_CHANGED');
-    if (!scope && input.op === 'create') {
-      const source = session.vendorOptions?.source;
-      if (isImDefaultSettingsChannel(source) || source === 'x') throw new Error('CARD_SCOPE_UNAVAILABLE');
-      // An official bot can take over an existing task without changing its vendorOptions.
-      const origin = getActiveInteractionRoute(current)?.origin;
-      if (origin && origin.kind !== 'desktop' &&
-          !(origin.kind === 'im' && origin.channel === 'feishu') &&
-          !(origin.kind === 'hook' && origin.source === 'feishu')) throw new Error('CARD_SCOPE_UNAVAILABLE');
-    }
   };
   live();
-  if (!scope && input.op !== 'create') {
+  if (!scope) {
+    if (input.op === 'create') throw new Error('CARD_SCOPE_UNAVAILABLE');
     const row = await readOwnedTaskCard(session.sessionId, input.cardId ?? '');
     live();
     if (row.route.channel === 'official') {
@@ -98,29 +84,25 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
       apply: (state, req, save) => applyCardKit(im, { chatId: row.chatId! }, state, req, save, check,
         state.submissions.filter(s => s.once).map(s => s.action), state.sequence) }, input);
   }
-  if (typeof session.vendorOptions?.source === 'string' && session.vendorOptions.source.endsWith('-hook')) throw new Error('CARD_UNSUPPORTED');
-  const selected = !scope && fallback ? await fallback() : null;
-  const im = scope?.im ?? selected?.im ?? personal;
-  const binding = im && connections.get(im);
-  const scopeId = im?.getBotAppId();
-  const ownerId = im?.getOwnerOpenId();
-  const respondent = scope?.respondent ?? (!scope ? ownerId : undefined);
-  if (!im || !binding || !scopeId || !ownerId || !respondent) throw new Error('CARD_SCOPE_UNAVAILABLE');
+  const { im, respondent } = scope;
+  const binding = connections.get(im);
+  const scopeId = im.getBotAppId();
+  const ownerId = im.getOwnerOpenId();
+  if (!binding || !scopeId || !ownerId || !respondent) throw new Error('CARD_SCOPE_UNAVAILABLE');
   const grant = bindingId(im, binding.id, true);
   if (!grant) throw new Error('CARD_ROUTE_UNAVAILABLE');
   const companion = binding.companion();
   const assertCurrent = () => {
     live();
-    selected?.assertCurrent();
     if (connections.get(im) !== binding || im.getBotAppId() !== scopeId || im.getOwnerOpenId() !== ownerId ||
         bindingId(im, binding.id) !== grant || binding.companion() !== companion) throw new Error('CARD_ROUTE_CHANGED');
   };
   const route = { channel: 'personal' as const, scopeId, respondent, ownerOpenId: ownerId, bindingId: grant,
-    companion, group: scope?.chatKind === 'group', conversation: scope?.laneUserId ?? ownerId };
-  return operateTaskCard(session.sessionId, { route, requestId: scope?.inputClientId ?? session.sessionId, assertCurrent,
-    groupMemberOpenId: scope?.chatKind === 'group' && !scope.requesterIsOwner ? respondent : undefined,
-    apply: (state, req, save) => applyCardKit(im, { chatId: scope?.chatId ?? ownerId,
-      ...(scope?.threadId ? { replyTo: scope.triggerMessageId, thread: true } : {}) },
+    companion, group: scope.chatKind === 'group', conversation: scope.laneUserId };
+  return operateTaskCard(session.sessionId, { route, requestId: scope.inputClientId ?? session.sessionId, assertCurrent,
+    groupMemberOpenId: scope.chatKind === 'group' && !scope.requesterIsOwner ? respondent : undefined,
+    apply: (state, req, save) => applyCardKit(im, { chatId: scope.chatId,
+      ...(scope.threadId ? { replyTo: scope.triggerMessageId, thread: true } : {}) },
       state, req, save, assertCurrent, state.submissions.filter(s => s.once).map(s => s.action), state.sequence),
   }, input);
 }

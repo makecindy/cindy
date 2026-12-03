@@ -193,8 +193,8 @@ export function createHostToolService(options: Options) {
   // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
-    feishuTaskCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
-    feishuTaskCard: (input, session) => {
+    feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
+    feishuInteractiveCard: (input, session) => {
       if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
           options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
       return runFeishuCard(input, session);

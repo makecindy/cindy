@@ -148,6 +148,7 @@ it('allows only the creator, the owner or the original task to edit a personal g
   };
   try {
     const { cardId } = await run('alice', { op: 'create', operationId: 'group-card', streaming: true, card: {} });
+    await expect(run(null, { op: 'create', operationId: 'after-turn', card })).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
     send.mockClear();
     const stream = { op: 'stream', operationId: 'chunk', cardId, revision: 2, text: 'Draft' } as const;
     const close = { op: 'close', operationId: 'finish', cardId, revision: 3, text: 'Final' } as const;
@@ -195,13 +196,13 @@ it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
     } }) : undefined;
     try {
       const result = runFeishuCard({ op: 'create', operationId: origin, card: { title: 'Notice' } }, ctx);
-      if (origin === 'wecom' || origin === 'adopted-telegram') {
+      if (origin !== 'feishu') {
         await expect(result).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
         expect(send).not.toHaveBeenCalled();
       } else {
         await expect(result).resolves.toMatchObject({ revision: 1 });
         expect(send).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
-          receive_id: origin === 'desktop' ? 'ou_owner' : 'oc_group',
+          receive_id: 'oc_group',
         }) }));
       }
     } finally { endScope?.(); lease?.release(); detach(); }

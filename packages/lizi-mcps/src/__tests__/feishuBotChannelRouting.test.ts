@@ -165,21 +165,24 @@ describe('Feishu notification delivery result', () => {
   });
 });
 
-// Unit: call_tool used to hide the legacy numeric code and return no advice for missing CardKit scopes.
+// Unit: the card tool used to hide the legacy numeric code and return no advice for missing CardKit scopes.
 it('returns actionable card permission messages without adding advice to unrelated failures', async () => {
-  const taskCard = vi.fn();
-  const { client, cleanup } = await makeHarness({ ...makeDeps(), taskCard });
+  const interactiveCard = vi.fn();
+  const { client, cleanup } = await makeHarness({ ...makeDeps(), interactiveCard });
   const store = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
   try {
+    const tools = await readAllDescriptions(client);
+    expect(tools.has('entry:interactive_card')).toBe(true);
+    expect(tools.has('registry:interactive_card')).toBe(false);
     for (const [errorCode, notice] of [
       ['CARD_PERMISSION_MISSING_STORE_APP', store], ['FEISHU_99991672', store],
       ['CARD_PERMISSION_MISSING_ORG_APP', '这个飞书机器人还没开通“创建与更新卡片”权限，请企业管理员在飞书开发者后台开通，如有提示再发布新版本。'],
       ['CARD_PERMISSION_MISSING_PERSONAL_APP', '你的飞书机器人还没开通“创建与更新卡片”权限，请在飞书开发者后台开通，如有提示再发布新版本。'],
       ['CARD_SCOPE_UNAVAILABLE', ''],
     ] as const) {
-      taskCard.mockRejectedValueOnce(new Error(errorCode));
-      const result = await client.callTool({ name: 'call_tool', arguments: {
-        name: 'task_card', args: { op: 'create', operationId: 'create' },
+      interactiveCard.mockRejectedValueOnce(new Error(errorCode));
+      const result = await client.callTool({ name: 'interactive_card', arguments: {
+        op: 'create', operationId: 'create',
       } });
       expect(result.isError).toBe(true);
       expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({
