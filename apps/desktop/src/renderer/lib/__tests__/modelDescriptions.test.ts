@@ -10,6 +10,12 @@ import { localizedModelDescription, modelDescriptionKey } from '../modelDescript
 import { matchesModelName } from '../modelDisplayNames';
 
 const locales = { en, 'zh-CN': cn, 'zh-TW': tw, ja, ko };
+// These exact Ark routes add tariffs without an editorial description family.
+const arkPriceOnlyIds = new Set([
+  'volcengine-api/doubao-seed-evolving',
+  'volcengine-api/doubao-seed-character-260628',
+  'volcengine-api/doubao-seed-character-251128',
+]);
 const i18n = createInstance();
 beforeAll(async () => {
   await i18n.init({ lng: 'zh-CN', fallbackLng: false, resources: Object.fromEntries(
@@ -18,10 +24,16 @@ beforeAll(async () => {
 });
 
 describe('local model descriptions', () => {
-  it('covers every bundled model and wire route in all five languages', () => {
+  it('covers bundled descriptions and leaves unclassified Ark price routes without copy', () => {
     for (const model of registry.models) {
       for (const id of [model.id, ...model.routes.map((route) => route.modelId)]) {
         const key = modelDescriptionKey({ id });
+        if (!key && arkPriceOnlyIds.has(model.id)) {
+          for (const lng of Object.keys(locales)) {
+            expect(localizedModelDescription({ id }, i18n.getFixedT(lng)), `${id}: ${lng}`).toBeUndefined();
+          }
+          continue;
+        }
         expect(key, id).toBeTruthy();
         for (const [lng, resource] of Object.entries(locales)) {
           expect(resource.modelDescriptions, `${id}: ${lng}`).toHaveProperty(key!);
@@ -42,6 +54,10 @@ describe('local model descriptions', () => {
     expect(localizedModelDescription({ id: 'chatgpt/gpt-5.6-sol' }, t))
       .toBe(localizedModelDescription({ id: 'codex/gpt-5.6-sol' }, t));
     expect(localizedModelDescription({ id: 'gpt-5.3-codex-spark' }, t)).toBe(cn.modelDescriptions.quickCoding);
+    for (const id of ['muse-wonder-1.0', 'meta/muse-wonder-1.0', 'xd/meta-muse-wonder-1.0']) {
+      expect(localizedModelDescription({ id }, t), id).toBe(cn.modelDescriptions.complexWork);
+    }
+    expect(localizedModelDescription({ id: 'meta/muse-spark-1.3' }, t)).toBe(cn.modelDescriptions.everydayWork);
   });
 
   it('keeps the long-context variant warning instead of replacing it with a general blurb', () => {
@@ -56,6 +72,8 @@ describe('local model descriptions', () => {
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'image_generation' }, t)).toBe(cn.modelDescriptions.image);
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'audio_transcription' }, t)).toBe(cn.modelDescriptions.transcription);
     expect(localizedModelDescription({ id: 'gpt-new', mode: 'future_unknown_mode' }, t)).toBeUndefined();
+    // A new non-chat category must not fall through to a vendor's coding description.
+    expect(localizedModelDescription({ id: 'gpt-new', mode: 'evaluation' }, t)).toBeUndefined();
     expect(localizedModelDescription({ id: 'new-company/new-video', mode: 'video_generation' }, t)).toBe(cn.modelDescriptions.video);
   });
 

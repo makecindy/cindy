@@ -21,6 +21,7 @@ export function ProviderShareDialog({
   maxWidth = 460,
   closeLabel,
   initialFocusRef,
+  returnFocusTo,
   busy = false,
   role = 'dialog',
   testId,
@@ -32,6 +33,8 @@ export function ProviderShareDialog({
   /** 设了就在右上角显示 ×(带 Tip 与无障碍名称)。有「取消」按钮的弹窗不要设。 */
   closeLabel?: string;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /** 手动打开的弹窗关闭时回到触发按钮；按钮已从列表或页面移除则不抢焦点。 */
+  returnFocusTo?: HTMLElement | null;
   /** 操作进行中：Esc 不关闭。 */
   busy?: boolean;
   role?: 'dialog' | 'alertdialog';
@@ -40,13 +43,13 @@ export function ProviderShareDialog({
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next && busy) return; onOpenChange(next); }}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-[10000]" style={WINDOW_DRAG_STYLE}>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE}>
           <Dialog.Content
             role={role}
             data-testid={testId}
             aria-describedby={undefined}
             className={cn(
-              'modal-panel fixed inset-0 z-[10000] m-auto h-fit',
+              'modal-panel fixed inset-0 z-modal m-auto h-fit',
               'flex max-h-[85vh] w-full flex-col overflow-y-auto overscroll-contain p-4',
               'text-[var(--text-primary)]',
             )}
@@ -64,9 +67,13 @@ export function ProviderShareDialog({
                   }
                 : undefined
             }
+            onCloseAutoFocus={returnFocusTo ? (event) => {
+              event.preventDefault();
+              if (returnFocusTo.isConnected) returnFocusTo.focus();
+            } : undefined}
           >
             {closeLabel && (
-              <Tip text={closeLabel} contentClassName="z-[10001]">
+              <Tip text={closeLabel}>
                 <Button
                   variant="secondary"
                   size="md"
@@ -101,7 +108,7 @@ export function ProviderShareDialogTitle({
   );
 }
 
-/** 弹窗底部按钮行：右对齐、可换行；主操作在前，取消在后(DESIGN §4)。 */
+/** 弹窗底部按钮行：右对齐、可换行；取消（或拒绝、关闭）在左，主操作在右(DESIGN §4 Button order)。 */
 export function ProviderShareDialogFooter({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn('mt-6 flex shrink-0 flex-wrap justify-end gap-2.5', className)}>{children}</div>;
 }

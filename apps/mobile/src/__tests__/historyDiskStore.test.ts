@@ -40,6 +40,19 @@ describe('history disk cache', () => {
     expect(await restarted.read('first', current)).toBe('hello');
     expect(h.io.read).toHaveBeenCalledTimes(2); // index and requested body only
   });
+  // Reopening cached chats must not rewrite the whole index just to touch LRU metadata:
+  // the production store has no eviction quota. Existing restart tests did not count IO.
+  it('reads cached conversations without index writes, but persists missing-file cleanup', async () => {
+    const h = fixture();
+    await h.cache.write('chat', 'saved conversation', current);
+    vi.mocked(h.io.write).mockClear();
+    for (let i = 0; i < 20; i++) expect(await h.cache.read('chat', current)).toBe('saved conversation');
+    expect(h.io.write).not.toHaveBeenCalled();
+    const index = JSON.parse(h.files.get('index.json')!);
+    h.files.delete(index.chat.file);
+    expect(await h.cache.read('chat', current)).toBeNull();
+    expect(JSON.parse(h.files.get('index.json')!)).not.toHaveProperty('chat');
+  });
   it('retains existing history above the old GiB quota when adding another view', async () => {
     const h = fixture();
     const index: Record<string, unknown> = {};
@@ -126,5 +139,16 @@ describe('history disk cache', () => {
     await h.cache.clear();
     expect(await new HistoryDiskStore(h.io).read('s', current)).toBeNull();
     expect([...h.files.keys()]).toEqual(['index.json']);
+  });
+  it('skips redundant view and index disk writes when content is unchanged', async () => {
+    const h = fixture();
+    expect(await h.cache.write('s', '{"messages":["a"]}', current)).toBe(true);
+    const writesAfterFirst = vi.mocked(h.io.write).mock.calls.length;
+    expect(await h.cache.write('s', '{"messages":["a"]}', current)).toBe(true);
+    expect(vi.mocked(h.io.write).mock.calls.length).toBe(writesAfterFirst);
+    // Changing content writes a new view and updates index.json.
+    expect(await h.cache.write('s', '{"messages":["a","b"]}', current)).toBe(true);
+    expect(vi.mocked(h.io.write).mock.calls.length).toBeGreaterThan(writesAfterFirst);
+    expect(await h.cache.read('s', current)).toBe('{"messages":["a","b"]}');
   });
 });

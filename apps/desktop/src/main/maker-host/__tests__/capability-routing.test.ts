@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { buildDesktopCapabilityRoutingPolicy } from '../capability-routing.js';
+import { findUnenforcedCapabilityRoutes } from '@cindy/maker-core';
+
+import {
+  buildDesktopCapabilityRoutingPolicy,
+  resolveHostSuppressedSkillPaths,
+  withHostSuppressedSkillPaths,
+} from '../capability-routing.js';
 
 function codexPluginRoutes(cindyBrowserEnabled: boolean, codexBrowserUseAvailable = true) {
   return buildDesktopCapabilityRoutingPolicy({
@@ -10,7 +19,8 @@ function codexPluginRoutes(cindyBrowserEnabled: boolean, codexBrowserUseAvailabl
     (override) =>
       override.source.kind === 'harness-plugin'
       && override.source.harness === 'codex'
-      && override.source.surface === 'plugin',
+      && override.source.surface === 'plugin'
+      && override.capabilityId !== 'output-delivery',
   );
 }
 
@@ -82,7 +92,9 @@ describe('buildDesktopCapabilityRoutingPolicy', () => {
     });
     const routes = policy.overrides.filter(
       (route) =>
-        route.source.id !== 'computer-use@openai-bundled' && route.source.surface === 'plugin',
+        route.source.id !== 'computer-use@openai-bundled'
+        && route.source.surface === 'plugin'
+        && route.capabilityId !== 'output-delivery',
     );
 
     expect(routes.map((route) => route.source.id)).toEqual([
@@ -138,5 +150,121 @@ describe('buildDesktopCapabilityRoutingPolicy', () => {
       }),
     ]);
     expect(browserRoutes[0]?.replacement).toBeUndefined();
+  });
+});
+
+describe('desktop capability routing stays enforceable', () => {
+  const variants = [true, false, undefined].flatMap((cindyBrowserEnabled) =>
+    [true, false].flatMap((codexBrowserUseAvailable) =>
+      [true, false].flatMap((codexBrowserUseProvisioned) =>
+        [undefined, 'remote-1'].flatMap((remoteHostId) =>
+          [true, false].map((cindyComputerAvailable) => ({
+            cindyBrowserEnabled,
+            codexBrowserUseAvailable,
+            codexBrowserUseProvisioned,
+            remoteHostId,
+            cindyComputerAvailable,
+          })),
+        ),
+      ),
+    ),
+  );
+
+  it('only emits routes that a harness adapter applies', () => {
+    for (const variant of variants) {
+      expect(findUnenforcedCapabilityRoutes(buildDesktopCapabilityRoutingPolicy(variant)))
+        .toEqual([]);
+    }
+  });
+
+  it('hides vendor-UI output surfaces in every runtime', () => {
+    for (const variant of variants) {
+      const sources = buildDesktopCapabilityRoutingPolicy(variant).overrides
+        .filter((route) => route.capabilityId === 'output-delivery')
+        .map((route) => `${route.source.harness}:${route.source.surface}:${route.source.id}:${route.invocation}`);
+      expect(sources).toEqual([
+        'claude-code:tool:SendUserFile:disabled',
+        'claude-code:tool:Artifact:disabled',
+        'claude-code:mcp:claude.ai Claude Docs:disabled',
+        'claude-code:skill:artifact-design:disabled',
+        'claude-code:skill:artifact-diagramming:disabled',
+        'claude-code:skill:artifact-capabilities:disabled',
+        'claude-code:skill:anthropic-skills:docs:disabled',
+        'codex:plugin:visualize@openai-bundled:disabled',
+      ]);
+    }
+  });
+});
+
+// Regression: upstream `cua-driver connect` / `cua-driver skills install` links
+// ~/.cua-driver/skills/cua-driver into ~/.agents/skills and ~/.claude/skills,
+// prompting harnesses (especially ACP without a Bash guard) to run the raw
+// cua-driver CLI in foreground mode instead of cindy_computer.
+describe('host-suppressed desktop-driver Skill paths', () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+  const mkHome = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-cap-routing-skills-'));
+    tempDirs.push(dir);
+    return dir;
+  };
+
+  it('returns empty on a clean home and leaves user-disabled paths untouched', async () => {
+    const homeDir = mkHome();
+    expect(await resolveHostSuppressedSkillPaths({ homeDir, env: {} })).toEqual([]);
+    const userDisabled = ['/user/disabled/skill'];
+    expect(await withHostSuppressedSkillPaths(userDisabled, { homeDir, env: {} })).toBe(userDisabled);
+  });
+
+  it('collects symlinked and standalone cua-driver Skills across agent roots while ignoring unrelated skills and empty dirs', async () => {
+    const homeDir = mkHome();
+    const cuaSkill = path.join(homeDir, '.cua-driver', 'skills', 'cua-driver');
+    const agentsLink = path.join(homeDir, '.agents', 'skills', 'cua-driver');
+    const claudeLink = path.join(homeDir, '.claude', 'skills', 'cua-driver');
+    const codexCopy = path.join(homeDir, '.codex', 'skills', 'cua-driver');
+    const customCuaHome = path.join(homeDir, 'custom-cua-home');
+    const customCuaSkill = path.join(customCuaHome, 'skills', 'cua-driver');
+    const unrelatedSkill = path.join(homeDir, '.agents', 'skills', 'my-skill');
+    const emptyPiDir = path.join(homeDir, '.pi', 'agent', 'skills', 'cua-driver');
+
+    fs.mkdirSync(cuaSkill, { recursive: true });
+    fs.writeFileSync(path.join(cuaSkill, 'SKILL.md'), '---\nname: cua-driver\n---\n');
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.mkdirSync(path.dirname(agentsLink), { recursive: true });
+    fs.symlinkSync(cuaSkill, agentsLink, linkType);
+    fs.mkdirSync(path.dirname(claudeLink), { recursive: true });
+    fs.symlinkSync(cuaSkill, claudeLink, linkType);
+    fs.mkdirSync(codexCopy, { recursive: true });
+    fs.writeFileSync(path.join(codexCopy, 'skill.md'), '---\nname: cua-driver\n---\n');
+    fs.mkdirSync(customCuaSkill, { recursive: true });
+    fs.writeFileSync(path.join(customCuaSkill, 'SKILL.md'), '---\nname: cua-driver\n---\n');
+    fs.mkdirSync(unrelatedSkill, { recursive: true });
+    fs.writeFileSync(path.join(unrelatedSkill, 'SKILL.md'), '---\nname: my-skill\n---\n');
+    fs.mkdirSync(emptyPiDir, { recursive: true });
+
+    const resolved = await resolveHostSuppressedSkillPaths({
+      homeDir,
+      env: { CUA_DRIVER_RS_HOME: customCuaHome },
+    });
+
+    expect(resolved).toContain(cuaSkill);
+    expect(resolved).toContain(fs.realpathSync.native(cuaSkill));
+    expect(resolved).toContain(agentsLink);
+    expect(resolved).toContain(claudeLink);
+    expect(resolved).toContain(codexCopy);
+    expect(resolved).toContain(customCuaSkill);
+    expect(resolved).not.toContain(unrelatedSkill);
+    expect(resolved).not.toContain(emptyPiDir);
+
+    const merged = await withHostSuppressedSkillPaths(['/user/off'], {
+      homeDir,
+      env: { CUA_DRIVER_RS_HOME: customCuaHome },
+    });
+    expect(merged).toContain('/user/off');
+    expect(merged).toContain(agentsLink);
   });
 });

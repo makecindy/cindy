@@ -1,4 +1,5 @@
-import type { DesktopIceServer, RemoteDesktopRequest } from '@cindy/device-link';
+import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
+import type { DesktopVideoIceConfig, RemoteDesktopRequest } from '@cindy/device-link';
 
 export const REMOTE_VIEWER = {
   OPEN: 'remote-desktop-viewer:open',
@@ -18,15 +19,83 @@ export const REMOTE_VIEWER = {
   INPUT_FOCUS: 'remote-desktop-viewer:input-focus',
   PREFERENCES: 'remote-desktop-viewer:preferences',
   SAFETY: 'remote-desktop-viewer:safety',
+  CLIPBOARD_SYNC: 'remote-desktop-viewer:clipboard-sync',
   CREDENTIAL: 'remote-desktop-viewer:credential',
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
 } as const;
 
+/**
+ * A device screen shown inside an app window (a sidebar tab) rather than in its
+ * own viewer window. Main owns the target and lease exactly as for a viewer
+ * window; these channels only carry what a device screen needs.
+ */
+export const LIVE_SCREEN_EMBED = {
+  OPEN: 'live-screen-embed:open',
+  REQUEST: 'live-screen-embed:request',
+  ICE: 'live-screen-embed:ice',
+  CLOSE: 'live-screen-embed:close',
+  CHANNEL_REPLY: 'live-screen-embed:channel-reply',
+  ACTIVE: 'live-screen-embed:active',
+  CHANNEL_REQUEST: 'live-screen-embed:channel-request',
+} as const;
+export const LIVE_SCREEN_EMBED_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** Preload bridge of the embedded device screen; `embedId` names one mounted panel. */
+export interface LiveScreenEmbedBridge {
+  /** Binds a new connection to this panel; any earlier one of the same id ends. */
+  open(embedId: string, target: RemoteViewerTarget): Promise<RemoteViewerState>;
+  request(
+    embedId: string,
+    generation: number,
+    request: RemoteDesktopRequest,
+    mediaAttempt?: string,
+  ): Promise<unknown>;
+  ice(embedId: string, generation: number, mediaAttempt: string): Promise<DesktopVideoIceConfig>;
+  close(embedId: string): Promise<void>;
+  channelReply(
+    embedId: string,
+    generation: number,
+    id: string,
+    outcome: RemoteViewerChannelOutcome,
+  ): Promise<void>;
+  /** Main ended the connection (account change, this computer locked or went to sleep). */
+  onActive(listener: (payload: { embedId: string; state: RemoteViewerState }) => void): () => void;
+  onChannelRequest(
+    listener: (payload: { embedId: string } & RemoteViewerChannelRequest) => void,
+  ): () => void;
+}
+
 export interface RemoteViewerTarget {
   deviceId: string;
   name: string;
+  /** 代输入 live view: only the window this waiting request is about (the host picks it). */
+  handoff?: string;
+  /**
+   * A plugin live screen (such as a simulator) from that computer's `screens`
+   * list: only that device's picture, with input going to the plugin. `name`
+   * is the listed name, shown until the host's lease confirms it.
+   */
+  screen?: RemoteViewerScreen;
+}
+export interface RemoteViewerScreen {
+  plugin: string;
+  pluginIdentity?: string;
+  id: string;
+  name?: string;
+}
+/** Two targets open the same viewer window only when they show the same thing. */
+export function sameViewerScope(
+  a: Pick<RemoteViewerTarget, 'deviceId' | 'handoff' | 'screen'> | null | undefined,
+  b: Pick<RemoteViewerTarget, 'deviceId' | 'handoff' | 'screen'>,
+): boolean {
+  return (
+    a?.deviceId === b.deviceId &&
+    a.handoff === b.handoff &&
+    a.screen?.plugin === b.screen?.plugin &&
+    a.screen?.pluginIdentity === b.screen?.pluginIdentity &&
+    a.screen?.id === b.screen?.id
+  );
 }
 export interface RemoteViewerState {
   target: RemoteViewerTarget | null;
@@ -41,17 +110,21 @@ export interface RemoteViewerPreferences {
   hostMute: boolean;
   clipboardSync: boolean;
   lockOnExit: boolean;
+  idleTimeoutMinutes: number;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
-  privacyScreen: false,
+  privacyScreen: true,
   hostMute: false,
   clipboardSync: false,
-  lockOnExit: false,
+  lockOnExit: true,
+  idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
 };
 export interface RemoteViewerSafety {
   privacyActive: boolean;
   notice: string | null;
+  /** New skipped/conflicting snapshot; idle polls keep the occurrence. Local IPC only. */
+  clipboardNoticeVersion?: number;
   clipboardProgress: number | null;
 }
 /**
@@ -71,9 +144,16 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     return null;
   const width = v.width as number,
     height = v.height as number;
-  if (v.kind === 'mode' && typeof v.modeId === 'string' && v.modeId.length > 0 && v.modeId.length <= 256)
+  if (
+    v.kind === 'mode' &&
+    typeof v.modeId === 'string' &&
+    v.modeId.length > 0 &&
+    v.modeId.length <= 256
+  )
     return { kind: 'mode', modeId: v.modeId, width, height };
-  return v.kind === 'fit' && width <= 2560 && height <= 2560 ? { kind: 'fit', width, height } : null;
+  return v.kind === 'fit' && width <= 2560 && height <= 2560
+    ? { kind: 'fit', width, height }
+    : null;
 }
 
 /** A request Main asks the viewer window to send over its live media data channel. */
@@ -84,9 +164,7 @@ export interface RemoteViewerChannelRequest {
 }
 /** How a channel request ended; `relay` means it was never sent, so Main may use the relay. */
 export type RemoteViewerChannelOutcome =
-  | { kind: 'result'; value: unknown }
-  | { kind: 'relay' }
-  | { kind: 'error'; code: string };
+  { kind: 'result'; value: unknown } | { kind: 'relay' } | { kind: 'error'; code: string };
 
 export function parseRemoteViewerChannelOutcome(value: unknown): RemoteViewerChannelOutcome | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -112,7 +190,7 @@ export interface RemoteDesktopViewerApi {
     request: RemoteDesktopRequest,
     mediaAttempt?: string,
   ): Promise<unknown>;
-  ice(generation: number, mediaAttempt: string): Promise<DesktopIceServer[]>;
+  ice(generation: number, mediaAttempt: string): Promise<DesktopVideoIceConfig>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;
@@ -130,6 +208,8 @@ export interface RemoteDesktopViewerApi {
     patch?: Partial<RemoteViewerPreferences>,
   ): Promise<RemoteViewerPreferences>;
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
+  /** One clipboard sync pass now (copy/paste in the picture) instead of at the next poll. */
+  clipboardSync?(generation: number): Promise<RemoteViewerSafety>;
   /** Main routes channel-eligible requests through the window's media data channel. */
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
   channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;

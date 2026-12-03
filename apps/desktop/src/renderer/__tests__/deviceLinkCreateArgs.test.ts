@@ -19,7 +19,10 @@ import {
   resolveDeviceLinkSubmission,
 } from '@/features/cc-agent/deviceLinkCreateArgs';
 
-function catalogModel(id: string): CatalogModel {
+function catalogModel(
+  id: string,
+  capabilities: Partial<CatalogModel> = {},
+): CatalogModel {
   return {
     id,
     name: id,
@@ -30,19 +33,26 @@ function catalogModel(id: string): CatalogModel {
     defaultEffort: null,
     supportsFastMode: false,
     status: 'active',
+    ...capabilities,
   } as CatalogModel;
 }
 
 /** 被控端供应商目录的最小形态(与 draftModelCalibration.test.ts 同款构造)。 */
-function deviceProvider(id: string, connected: boolean, modelIds: string[]): ProviderView {
+function deviceProvider(
+  id: string,
+  connected: boolean,
+  modelIds: string[],
+  agent: 'claude-code' | 'pi' = 'claude-code',
+  capabilities: Partial<CatalogModel> = {},
+): ProviderView {
   return {
     id,
     name: id,
     source: 'builtin',
-    agents: ['claude-code'],
-    models: { 'claude-code': modelIds.map(catalogModel) },
+    agents: [agent],
+    models: { [agent]: modelIds.map((modelId) => catalogModel(modelId, capabilities)) },
     routing: {
-      'claude-code': { upstream: 'https://provider.test', authStrategy: 'none' },
+      [agent]: { upstream: 'https://provider.test', authStrategy: 'none' },
     },
     auth: { method: 'oauth' },
     connected,
@@ -98,6 +108,18 @@ describe('buildDeviceLinkCreateArgs', () => {
       permissionMode: 'auto',
       fastMode: true,
     });
+  });
+
+  it('无 effort 模型用空串交给被控端准入层', () => {
+    const args = buildDeviceLinkCreateArgs({
+      agentKind: 'pi',
+      workingDir: '/host/repo',
+      model: 'qwen3:14b',
+      effort: null,
+      permissionMode: 'auto',
+      fastMode: false,
+    });
+    expect(args.effort).toBe('');
   });
 
   // [12] 远程 create 透传 extraDirs:被控端 bootstrapSession 再按 set-extra-dirs 同款校验,
@@ -459,6 +481,134 @@ describe('resolveDeviceLinkSubmission', () => {
     expect(args.providerId).toBe('anything');
   });
 
+  it('提交前按选中来源清掉已知无 effort 模型的旧档位', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'ollama' },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi', { effortsUnknown: false })],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.effort).toBe('');
+  });
+
+  it('提交前把选中来源已失效的 effort 校准到该来源默认档位', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'ollama' },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi', {
+        efforts: ['low', 'high'], defaultEffort: 'high',
+      })],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.effort).toBe('high');
+  });
+
+  it('提交前无默认档位时回落到选中来源当前档位列表首项', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'ollama' },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi', { efforts: ['low', 'high'] })],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.effort).toBe('low');
+  });
+
+  it('提交前失效的默认档位也回落到当前列表首项', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'ollama' },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi', {
+        efforts: ['low', 'high'], defaultEffort: 'medium',
+      })],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.effort).toBe('low');
+  });
+
+  it('提交前保留选中来源合法档位，不受同名无档位来源或默认值影响', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'reasoning' },
+      deviceProviders: [
+        deviceProvider('plain', true, ['qwen3:14b'], 'pi'),
+        deviceProvider('reasoning', true, ['qwen3:14b'], 'pi', {
+          efforts: ['medium', 'high'], defaultEffort: 'high',
+        }),
+      ],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.providerId).toBe('reasoning');
+    expect(args.effort).toBe('medium');
+  });
+
+  it('提交前只按选中来源的当前能力校准，不使用其他同名来源支持的旧档位', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'updated' },
+      deviceProviders: [
+        deviceProvider('other', true, ['qwen3:14b'], 'pi', { efforts: ['medium', 'high'] }),
+        deviceProvider('updated', true, ['qwen3:14b'], 'pi', {
+          efforts: ['low', 'high'], defaultEffort: 'high',
+        }),
+      ],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.providerId).toBe('updated');
+    expect(args.effort).toBe('high');
+  });
+
+  it('未指定来源时按解析出的默认来源校准失效档位', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: null },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi', {
+        efforts: ['low', 'high'], defaultEffort: 'high',
+      })],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.providerId).toBe('ollama');
+    expect(args.effort).toBe('high');
+  });
+
+  it.each<{ efforts: CatalogModel['efforts'] }>([
+    { efforts: [] },
+    { efforts: ['low', 'high'] },
+  ])('档位能力未知时保留候选档位 (%j)', ({ efforts }) => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId: 'ollama' },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi', {
+        efforts, defaultEffort: 'high', effortsUnknown: true,
+      })],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.effort).toBe('medium');
+  });
+
+  it.each(['medium', 'high'])('旧主机空档位表缺少能力标记时保留候选档位 (%s)', (effort) => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort, providerId: 'ollama' },
+      deviceProviders: [deviceProvider('ollama', true, ['qwen3:14b'], 'pi')],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.effort).toBe(effort);
+  });
+
+  it.each(['missing-provider', 'missing-model'])('缺少选中来源或模型时不使用其他来源校准 (%s)', (providerId) => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'pi',
+      candidate: { ...candidate, model: 'qwen3:14b', effort: 'medium', providerId },
+      deviceProviders: [
+        deviceProvider('missing-model', true, ['different-model'], 'pi'),
+        deviceProvider('other', true, ['qwen3:14b'], 'pi', { efforts: ['low', 'high'] }),
+      ],
+      capabilityAgentKind: 'pi',
+    });
+    expect(args.providerId).toBe(providerId);
+    expect(args.effort).toBe('medium');
+  });
+
   it('无项目目录 → dialogue,且不把 workingDir 塞进 payload(转调派生未被绕过)', () => {
     const args = resolveDeviceLinkSubmission({
       agentKind: 'codex',
@@ -497,5 +647,63 @@ describe('resolveDeviceLinkSubmission', () => {
     expect(fromGoal).toEqual(fromSend);
     // 且两者都已被校准(不是「一致地都错」)。
     expect(fromSend.providerId).toBe('stale-source');
+  });
+
+  // 生产入口与可观察结果：resolveDeviceLinkSubmission + buildProvisionalRemoteSession；在 A 电脑切到 B 电脑新建
+  // 插件引擎任务时，生成发往 B 电脑 maker:create-session 的 acp 参数与乐观临时任务行。
+  // 规则依据：acp-plugin-bridge 远程控制建任务协议(agentKind='acp', providerId='acp-plugin:...', fastMode=false，
+  // 不带内置 extraDirs / planMode / agentDeviceId)。
+  // 覆盖缺口：此前 Desktop 的 resolveDeviceLinkSubmission 只允许内置 cc/codex/pi，切到 B 电脑工作时无法创建插件引擎会话。
+  // 最小失败输入与 tier：unit；传 pluginEngine(含空模型回落 'default')时混入内置 provider 校准、漏掉 'acp' 或临时行丢失 'acp'。
+  it('被控电脑插件引擎新建任务：走唯一入口组装 acp 参数，且乐观临时行保持 agentKind=acp', () => {
+    const args = resolveDeviceLinkSubmission({
+      agentKind: 'cc',
+      id: 'remote-acp-1',
+      workingDir: '/peer/proj',
+      extraDirs: ['/local/ignored'],
+      writableDirs: ['/local/writable-ignored'],
+      agentDeviceId: 'device-c',
+      candidate: {
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'plan',
+        fastMode: true,
+        planModeEnabled: true,
+        providerId: 'anthropic',
+      },
+      deviceProviders: [deviceProvider('anthropic', true, ['claude-sonnet-4-6'])],
+      capabilityAgentKind: AGENT,
+      pluginEngine: {
+        providerId: 'acp-plugin:agy-plugin:agy',
+        model: '',
+        effort: 'high',
+        permissionMode: 'bypassPermissions',
+      },
+    });
+    expect(args).toEqual({
+      agentKind: 'acp',
+      id: 'remote-acp-1',
+      workingDir: '/peer/proj',
+      workspaceKind: 'project',
+      model: 'default',
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      fastMode: false,
+      providerId: 'acp-plugin:agy-plugin:agy',
+    });
+    const provisional = buildProvisionalRemoteSession({
+      sessionId: 'remote-acp-1',
+      workDir: '/peer/proj',
+      args,
+      nowIso: '2026-11-21T05:00:00.000Z',
+    });
+    expect(provisional.agentKind).toBe('acp');
+    expect(provisional.providerId).toBe('acp-plugin:agy-plugin:agy');
+    expect(provisional.model).toBe('default');
+    expect(provisional.effort).toBe('high');
+    expect(provisional.permissionMode).toBe('bypassPermissions');
+    expect(provisional.fastMode).toBe(false);
+    expect(provisional.planModeEnabled).toBe(false);
+    expect('agentDeviceId' in provisional).toBe(false);
   });
 });

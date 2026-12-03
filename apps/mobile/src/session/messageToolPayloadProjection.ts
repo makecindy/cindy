@@ -89,9 +89,9 @@ export function projectLargeSettledToolInputs(
       ...message,
       content: {
         input: /(?:^|:|__)ghost_call$/.test(tool.toolName) && tool.input && typeof tool.input === 'object'
-          ? Object.fromEntries(['ghost_id', 'tool', 'grant_only'].flatMap((key) => {
+          ? Object.fromEntries(['ghost_id', 'namespace', 'tool', 'grant_only'].flatMap((key) => {
             const value = (tool.input as Record<string, unknown>)[key];
-            return typeof value === 'boolean' || (typeof value === 'string' && value.length <= 256) ? [[key, value]] : [];
+            return (key === 'namespace' && value === null) || typeof value === 'boolean' || (typeof value === 'string' && value.length <= 256) ? [[key, value]] : [];
           })) : null,
         mobilePayloadProjected: true,
         toolName: tool.toolName,
@@ -247,7 +247,7 @@ function consumeUtf8(budget: JsonByteBudget, value: string, jsonQuoted: boolean)
   return jsonQuoted ? consumeAscii(budget, 1) : false;
 }
 
-function formatFullToolInput(input: unknown): string {
+export function formatFullToolInput(input: unknown): string {
   if (typeof input === 'string') return input;
   try {
     return JSON.stringify(input, null, 2) ?? '';

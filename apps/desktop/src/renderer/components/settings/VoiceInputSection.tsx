@@ -1,19 +1,25 @@
+import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
+import { voiceInputSettings } from './VoiceInputSection.settings-search';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
+import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
+import { VoiceOfflineAsrCard } from './VoiceOfflineAsrCard';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Check, ChevronDown, Copy, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Copy, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
-import { SUPPORTED_LOCALES } from '@/i18n';
 import { createLogger } from '@/lib/logger';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SETTINGS_HINT, SETTINGS_ROW_LABEL_CLASS, SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { dictionaryTermKey } from '@cindy/voice-input-core';
@@ -32,7 +38,7 @@ import {
   type VoiceInputLanguage,
 } from '@/hooks/useVoiceInputSettings';
 import { getComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
-import { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
+import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import { useVoiceInputUsageStats } from '@/hooks/useVoiceInputUsageStats';
 import { useVoiceInputHistory } from '@/hooks/useVoiceInputHistory';
 import { getAppShortcutCombos, getAppShortcutOverrides } from '@/lib/appShortcutStore';
@@ -66,6 +72,7 @@ import {
   voiceInputShortcutNeedsMacNativeListener,
   type VoiceInputShortcut,
 } from '@/voice-input/shortcut';
+import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecovery';
 import { requestRendererMicrophonePermission } from '@/voice-input/startGuards';
 import {
   canReuseVoiceInputCustomAsrCredential,
@@ -75,11 +82,15 @@ import {
   validateVoiceInputCustomAsrWebsocketUrl,
 } from '../../../shared/voiceInputCustomAsr';
 import type { VoiceInputConnectionTestFailureReason } from '../../../shared/voiceInputConnectionTest';
+import appI18n from 'i18next';
 
 const log = createLogger('VoiceInputSection');
-const LANGUAGE_OPTIONS: ReadonlyArray<VoiceInputLanguage> = ['auto', ...SUPPORTED_LOCALES];
+// Recognition-language availability is independent of UI localization.
+// Keep the established languages plus the dictation languages added upstream.
 const AUTO_MICROPHONE_VALUE = '__auto__';
-const DICTIONARY_FILTERS = ['all', 'automatic', 'manual'] as const;
+const DICTIONARY_FILTERS = ['all', 'automatic', 'manual', 'candidates'] as const;
+const HISTORY_PAGE_SIZE = 10;
+const HISTORY_PAGE_INCREMENT = 20;
 
 type DictionaryFilter = (typeof DICTIONARY_FILTERS)[number];
 type VoiceInputSystemPermissions = ReturnType<typeof window.electronAPI.voiceInput.getSystemPermissionsCached>;
@@ -112,11 +123,12 @@ interface VoiceInputSelectOption<T extends string> {
 }
 
 interface VoiceInputSelectProps<T extends string> {
+  'data-setting-id': string;
   value: T;
   options: ReadonlyArray<VoiceInputSelectOption<T>>;
   onChange: (value: T) => void;
   ariaLabel: string;
-  icon?: ReactNode;
+  width?: 'md' | 'full';
 }
 
 interface VoiceInputCardProps {
@@ -129,7 +141,6 @@ interface VoiceInputCardProps {
 interface VoiceInputInlineSettingRowProps {
   id?: string;
   label: ReactNode;
-  labelAction?: ReactNode;
   hint?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -186,150 +197,63 @@ function formatHistoryTime(createdAt: number, locale: string): string {
       minute: '2-digit',
     }).format(new Date(createdAt));
   } catch {
-    return new Date(createdAt).toLocaleString();
+    return new Date(createdAt).toLocaleString(appI18n.language);
   }
 }
 
+/**
+ * Voice-input single-value picker on the shared Select (DESIGN.md §4). Option
+ * descriptions move to the option tooltip; the selected one stays visible as a
+ * hint under the trigger. width: 'md' = 320px row control, 'full' = form column.
+ */
 function VoiceInputSelect<T extends string>({
+  'data-setting-id': settingId,
   value,
   options,
   onChange,
   ariaLabel,
-  icon,
+  width = 'full',
 }: VoiceInputSelectProps<T>) {
-  const [open, setOpen] = useState(false);
-  const selectedOption = options.find((option) => option.value === value) ?? options[0];
+  const selectedOption = options.find((option) => option.value === value);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={ariaLabel}
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          className={cn(
-            'group flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-[14px] px-3.5',
-            'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-            'text-left text-[var(--settings-input-text)] shadow-[var(--shadow-menu)]',
-            'outline-none transition-colors',
-            open
-              ? 'border-[var(--settings-section-title)]'
-              : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
-          )}
-        >
-          <span className="flex min-w-0 items-center gap-2.5">
-            {icon ? <span className="shrink-0 text-[var(--settings-section-sublabel)]">{icon}</span> : null}
-            <span className="flex min-w-0 flex-col gap-0.5 py-1.5">
-              <span className="truncate text-14 font-medium leading-[1.25]">
-                {selectedOption?.label}
-              </span>
-              {selectedOption?.description ? (
-                <span className="truncate text-12 leading-[1.25] text-[var(--settings-section-sublabel)] opacity-75">
-                  {selectedOption.description}
-                </span>
-              ) : null}
-            </span>
-          </span>
-          <ChevronDown
-            size={18}
-            className={cn(
-              'shrink-0 text-[var(--settings-section-title)] transition-transform',
-              open && 'rotate-180',
-            )}
-          />
-        </button>
-      </PopoverTrigger>
-
-      <PopoverContent
-        side="bottom"
-        align="start"
-        sideOffset={8}
-        collisionPadding={12}
-        className={cn(
-          'w-[var(--radix-popover-trigger-width)] min-w-[260px] rounded-[16px] p-2',
-          'border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
-          'shadow-[var(--shadow-menu)]',
-          'max-h-[360px] overflow-y-auto',
-        )}
-      >
-        <div className="flex flex-col gap-1" role="listbox" aria-label={ariaLabel}>
-          {options.map((option) => {
-            const selected = option.value === value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                disabled={option.disabled}
-                onClick={() => {
-                  if (option.disabled) return;
-                  onChange(option.value);
-                  setOpen(false);
-                }}
-                className={cn(
-                  'flex w-full items-center justify-between gap-3 rounded-[12px] px-3.5 py-2.5 text-left',
-                  'outline-none transition-colors',
-                  'hover:bg-[var(--settings-menu-bg-hover)] focus-visible:bg-[var(--settings-menu-bg-hover)]',
-                  selected && 'bg-[var(--settings-menu-bg-selected)]',
-                  option.disabled && 'cursor-not-allowed opacity-55',
-                )}
-              >
-                <span className="flex min-w-0 flex-col gap-1">
-                  <span className="truncate text-15 font-medium leading-[1.25] text-[var(--settings-section-title)]">
-                    {option.label}
-                  </span>
-                  {option.description ? (
-                    <span className="truncate text-13 leading-[1.25] text-[var(--settings-section-sublabel)]">
-                      {option.description}
-                    </span>
-                  ) : null}
-                </span>
-
-                {selected ? (
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--settings-section-title)] text-[var(--settings-theme-card-bg)]">
-                    <Check size={13} strokeWidth={3} />
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      </PopoverContent>
-    </Popover>
+    <div className={cn('flex min-w-0 flex-col gap-1', width === 'md' ? 'w-[320px] max-w-full shrink-0' : 'w-full')}>
+      <Select data-setting-id={settingId}
+        label={ariaLabel}
+        value={value}
+        options={options.map((option) => ({
+          value: option.value,
+          label: option.label,
+          disabled: option.disabled,
+          title: option.description,
+        }))}
+        onValueChange={(next) => onChange(next as T)}
+        truncateOptions
+        width="full"
+      />
+      {selectedOption?.description ? (
+        <p className={cn('px-3', SETTINGS_HINT)}>{selectedOption.description}</p>
+      ) : null}
+    </div>
   );
 }
 
+/** 语音输入页的一个分组：组名（h3）在卡片外，卡片里的行由 SettingsRow / SettingsBlock 画分割线。 */
 function VoiceInputCard({ id, title, action, children }: VoiceInputCardProps) {
   return (
-    <section
-      id={id}
-      className={cn(
-        'flex flex-col gap-4 rounded-xl p-4',
-        'bg-[var(--settings-theme-card-bg)]',
-        'border border-[var(--settings-theme-card-border)]',
-      )}
-    >
-      <div className="flex items-center justify-between gap-3">
-        <h3
-          className="text-13 font-medium text-[var(--settings-section-sublabel)]"
-          style={{ letterSpacing: '0.12px' }}
-        >
-          {title}
-        </h3>
-        {action}
-      </div>
-
-      {children}
-    </section>
+    <SettingsSection id={id} headingLevel={3} title={title} action={action}>
+      <SettingsCard>{children}</SettingsCard>
+    </SettingsSection>
   );
 }
 
+/**
+ * Label + field pair inside the custom-ASR form panel (fields only, no row divider).
+ * Card-level settings use SettingsRow.
+ */
 function VoiceInputInlineSettingRow({
   id,
   label,
-  labelAction,
   hint,
   children,
   className,
@@ -343,17 +267,11 @@ function VoiceInputInlineSettingRow({
       )}
     >
       <div className="flex flex-col gap-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <p
-            className="min-w-0 text-13 font-medium text-[var(--settings-section-title)]"
-            style={{ letterSpacing: '0.12px' }}
-          >
-            {label}
-          </p>
-          {labelAction ? <div className="shrink-0">{labelAction}</div> : null}
-        </div>
+        <p className={cn('min-w-0', SETTINGS_ROW_LABEL_CLASS)}>
+          {label}
+        </p>
         {hint ? (
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
+          <p className={SETTINGS_HINT}>
             {hint}
           </p>
         ) : null}
@@ -370,8 +288,13 @@ function VoiceInputInlineSettingRow({
  * credential-readiness notice; the reset action clears the user override so
  * the selection re-follows the product default (never a snapshot).
  */
-function VoiceInputServiceSourceCard() {
+interface VoiceInputSectionProps {
+  modelSelection: ReturnType<typeof useVoiceInputModelSelection>;
+}
+
+function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps) {
   const { t } = useTranslation();
+  const customAsrUrlErrorId = useId();
   const { mode: appMode } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
@@ -386,7 +309,7 @@ function VoiceInputServiceSourceCard() {
     saveCustomAsr,
     clearCustomAsrApiKey,
     resetToDefault,
-  } = useVoiceInputModelSelection();
+  } = modelSelection;
   const [customAsrProtocol, setCustomAsrProtocol] = useState<'openai-realtime' | 'qwen-realtime'>('openai-realtime');
   const [customAsrWebsocketUrl, setCustomAsrWebsocketUrl] = useState('');
   const [customAsrModel, setCustomAsrModel] = useState('');
@@ -453,24 +376,9 @@ function VoiceInputServiceSourceCard() {
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
 
-  const modeOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputServiceModeData>>>(() => {
-    const byokOption: VoiceInputSelectOption<VoiceInputServiceModeData> = {
-      value: 'byok',
-      label: t('settings.voiceInput.serviceSource.options.byok'),
-      description: t('settings.voiceInput.serviceSource.optionDescriptions.byok'),
-    };
-    if (localMode) return [byokOption];
-    return [
-      {
-        value: 'cindy',
-        label: t('settings.voiceInput.serviceSource.options.cindy'),
-        description: t('settings.voiceInput.serviceSource.optionDescriptions.cindy'),
-      },
-      byokOption,
-    ];
-  }, [localMode, t]);
+  const modeOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputServiceModeData>>>(() => voiceInputSettings.serviceSource.options.filter((option) => !localMode || option.value === 'byok').map(({ value, labelKey, descriptionKey }) => ({ value, label: t(labelKey), description: t(descriptionKey) })), [localMode, t]);
 
-  const credentialSourceLabel = useCallback((profile: { id: string; auth: 'api-key' | 'codex' }): string => {
+  const credentialSourceLabel = useCallback((profile: { id: string; auth: 'api-key' | 'codex' | 'local' }): string => {
     if (profile.auth === 'codex') return t('settings.voiceInput.serviceSource.credential.codexLogin');
     if (profile.id.startsWith('elevenlabs')) return t('settings.voiceInput.serviceSource.credential.elevenlabsKey');
     return t('settings.voiceInput.serviceSource.credential.gatewayKey');
@@ -533,7 +441,9 @@ function VoiceInputServiceSourceCard() {
     && Boolean(customAsrModel.trim())
     && (!customAsrEndpointRequiresNewKey || Boolean(customAsrApiKey.trim()));
   const credentialRecoveryInVoiceSettings = customAsrSelected
-    || readiness?.failureReason === 'codex-realtime-unsupported';
+    || readiness?.failureReason === 'codex-realtime-unsupported'
+    || Boolean(byok && readiness && !readiness.ok
+      && resolveVoiceInputReadinessRecovery(readiness, 'byok').settingsTab === 'voice-input');
 
   const handleSaveCustomAsr = useCallback(async () => {
     const saved = await saveCustomAsr({
@@ -579,7 +489,7 @@ function VoiceInputServiceSourceCard() {
       title={t('settings.voiceInput.sections.serviceSource')}
       action={
         customized ? (
-          <Button
+          <Button data-settings-search-action="Restore the voice service configuration"
             variant="secondary"
             size="sm"
             compact
@@ -587,279 +497,287 @@ function VoiceInputServiceSourceCard() {
             disabled={saving}
             onClick={() => void resetToDefault()}
           >
-            <RotateCcw size={12} />
+            <RotateCcw size={14} aria-hidden />
             {t('settings.voiceInput.serviceSource.reset')}
           </Button>
         ) : undefined
       }
     >
-      <VoiceInputInlineSettingRow
-        label={t('settings.voiceInput.serviceSource.label')}
+      <SettingsRow
+        id={voiceInputSettings.serviceSource.targetId}
+        wrap
+        title={t(voiceInputSettings.serviceSource.titleKey)}
         hint={t(localMode
           ? 'settings.voiceInput.serviceSource.localHint'
           : 'settings.voiceInput.serviceSource.hint')}
-      >
-        <VoiceInputSelect
-          value={serviceMode}
-          options={modeOptions}
-          onChange={(value) => void setServiceMode(value)}
-          ariaLabel={t('settings.voiceInput.serviceSource.ariaLabel')}
-        />
-      </VoiceInputInlineSettingRow>
+        trailing={
+          <VoiceInputSelect data-setting-id={voiceInputSettings.serviceSource.id}
+            value={serviceMode}
+            options={modeOptions}
+            onChange={(value) => void setServiceMode(value)}
+            ariaLabel={t('settings.voiceInput.serviceSource.ariaLabel')}
+            width="md"
+          />
+        }
+      />
 
       {ready && byok ? (
         <>
-          <VoiceInputInlineSettingRow
-            label={t('settings.voiceInput.serviceSource.asr.label')}
-            labelAction={
-              <Button
-                variant="secondary"
-                size="sm"
-                compact
-                loading={connectionTestBusy}
-                type="button"
-                disabled={connectionTestDisabled}
-                onClick={() => void handleTestConnection()}
-                title={
-                  customAsrHasUnsavedChanges
-                    ? t('settings.voiceInput.serviceSource.connectionTest.saveBeforeTest')
-                    : undefined
-                }
-              >
-                {t('settings.voiceInput.serviceSource.connectionTest.action')}
-              </Button>
-            }
-            hint={t('settings.voiceInput.serviceSource.asr.hint')}
-          >
-            <VoiceInputSelect
-              value={selection?.asrProvider ?? ''}
-              options={asrOptions}
-              onChange={(value) => void setAsrProvider(value)}
-              ariaLabel={t('settings.voiceInput.serviceSource.asr.ariaLabel')}
-            />
-          </VoiceInputInlineSettingRow>
-
-          {connectionTest.status !== 'idle' ? (
-            <div
-              role={connectionTest.status === 'error' ? 'alert' : 'status'}
-              aria-live="polite"
-              className={cn(
-                'flex items-center gap-2 rounded-[10px] border px-3 py-2 text-12 leading-[1.4]',
-                connectionTest.status === 'error'
-                  ? 'border-[var(--error-border)] bg-[var(--error-bg)] text-[var(--error-fg)]'
-                  : 'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-section-sublabel)]',
-              )}
-            >
-              {connectionTest.status === 'success' ? <Check size={13} aria-hidden /> : null}
-              {connectionTest.status === 'testing' ? (
-                <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden>
-                  <Loader2 size={13} />
-                </span>
-              ) : null}
-              <span>
-                {connectionTest.status === 'testing'
-                  ? t('settings.voiceInput.serviceSource.connectionTest.testingStatus')
-                  : connectionTest.status === 'success'
-                    ? t('settings.voiceInput.serviceSource.connectionTest.success')
-                    : t(VOICE_INPUT_CONNECTION_TEST_FAILURE_KEYS[connectionTest.reason])}
-              </span>
-            </div>
-          ) : null}
-
-          {customAsrSelected ? (
-            <div className="flex flex-col gap-3 rounded-[12px] border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3.5">
-              <p className="text-12 leading-[1.45] text-[var(--settings-section-sublabel)]">
-                {t('settings.voiceInput.serviceSource.customAsr.notice')}
-              </p>
-
-              <VoiceInputInlineSettingRow
-                label={t('settings.voiceInput.serviceSource.customAsr.protocol.label')}
-                hint={t('settings.voiceInput.serviceSource.customAsr.protocol.hint')}
-              >
-                <VoiceInputSelect
-                  value={customAsrProtocol}
-                  options={[
-                    {
-                      value: 'openai-realtime',
-                      label: t('settings.voiceInput.serviceSource.customAsr.protocol.openai'),
-                    },
-                    {
-                      value: 'qwen-realtime',
-                      label: t('settings.voiceInput.serviceSource.customAsr.protocol.qwen'),
-                    },
-                  ]}
-                  onChange={(value) => {
-                    customAsrFormDirtyRef.current = true;
-                    setCustomAsrProtocol(value);
-                  }}
-                  ariaLabel={t('settings.voiceInput.serviceSource.customAsr.protocol.ariaLabel')}
-                />
-              </VoiceInputInlineSettingRow>
-
-              <VoiceInputInlineSettingRow
-                label={t('settings.voiceInput.serviceSource.customAsr.websocketUrl.label')}
-                hint={t('settings.voiceInput.serviceSource.customAsr.websocketUrl.hint')}
-              >
-                <input
-                  type="url"
-                  value={customAsrWebsocketUrl}
-                  onChange={(event) => {
-                    customAsrFormDirtyRef.current = true;
-                    setCustomAsrWebsocketUrl(event.target.value);
-                  }}
-                  placeholder={t('settings.voiceInput.serviceSource.customAsr.websocketUrl.placeholder')}
-                  maxLength={MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS}
-                  spellCheck={false}
-                  autoComplete="off"
-                  className={cn(
-                    'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
-                    'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-                    'placeholder:text-[var(--settings-section-sublabel)] placeholder:opacity-55',
-                    'focus:border-[var(--settings-input-border-focus)]',
-                  )}
-                />
-              </VoiceInputInlineSettingRow>
-              {customAsrUrlInvalid ? (
-                <p
-                  role="alert"
-                  className="rounded-[10px] border border-[var(--error-border)] bg-[var(--error-bg)] px-3 py-2 text-12 leading-[1.4] text-[var(--error-fg)]"
+          <SettingsRow
+            id={voiceInputSettings.asr.targetId}
+            wrap
+            title={
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="min-w-0">{t(voiceInputSettings.asr.titleKey)}</span>
+                <Button data-settings-search-action="Test the configured voice service connection"
+                  variant="secondary"
+                  size="sm"
+                  compact
+                  loading={connectionTestBusy}
+                  type="button"
+                  disabled={connectionTestDisabled}
+                  onClick={() => void handleTestConnection()}
+                  title={
+                    customAsrHasUnsavedChanges
+                      ? t('settings.voiceInput.serviceSource.connectionTest.saveBeforeTest')
+                      : undefined
+                  }
+                  className="shrink-0"
                 >
-                  {t('settings.voiceInput.serviceSource.customAsr.websocketUrl.invalid')}
+                  {t('settings.voiceInput.serviceSource.connectionTest.action')}
+                </Button>
+              </span>
+            }
+            hint={t(voiceInputSettings.asr.descriptionKey)}
+            trailing={
+              <VoiceInputSelect data-setting-id={voiceInputSettings.asr.id}
+                value={selection?.asrProvider ?? ''}
+                options={asrOptions}
+                onChange={(value) => void setAsrProvider(value)}
+                ariaLabel={t('settings.voiceInput.serviceSource.asr.ariaLabel')}
+                width="md"
+              />
+            }
+          />
+
+          {connectionTest.status !== 'idle' || customAsrSelected ? (
+          <SettingsBlock className="flex flex-col gap-4">
+            {connectionTest.status === 'error' ? (
+              <ErrorNotice
+                role="alert"
+                aria-live="polite"
+                message={t(VOICE_INPUT_CONNECTION_TEST_FAILURE_KEYS[connectionTest.reason])}
+              />
+            ) : connectionTest.status !== 'idle' ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className={cn(
+                  'flex items-center gap-2 rounded-lg border px-3 py-2 text-12 leading-[1.4]',
+                  'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-section-sublabel)]',
+                )}
+              >
+                {connectionTest.status === 'success' ? <Check size={13} aria-hidden /> : null}
+                {connectionTest.status === 'testing' ? (
+                  <span className="inline-flex animate-spin motion-reduce:animate-none" aria-hidden>
+                    <Loader2 size={13} />
+                  </span>
+                ) : null}
+                <span>
+                  {connectionTest.status === 'testing'
+                    ? t('settings.voiceInput.serviceSource.connectionTest.testingStatus')
+                    : t('settings.voiceInput.serviceSource.connectionTest.success')}
+                </span>
+              </div>
+            ) : null}
+
+            {customAsrSelected ? (
+              <div className="flex flex-col gap-3 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3.5">
+                <p className="text-12 leading-[1.45] text-[var(--settings-section-sublabel)]">
+                  {t('settings.voiceInput.serviceSource.customAsr.notice')}
                 </p>
-              ) : null}
 
-              <VoiceInputInlineSettingRow
-                label={t('settings.voiceInput.serviceSource.customAsr.model.label')}
-                hint={t('settings.voiceInput.serviceSource.customAsr.model.hint')}
-              >
-                <input
-                  type="text"
-                  value={customAsrModel}
-                  onChange={(event) => {
-                    customAsrFormDirtyRef.current = true;
-                    setCustomAsrModel(event.target.value);
-                  }}
-                  placeholder={t('settings.voiceInput.serviceSource.customAsr.model.placeholder')}
-                  maxLength={MAX_CUSTOM_ASR_MODEL_CHARS}
-                  spellCheck={false}
-                  autoComplete="off"
-                  className={cn(
-                    'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
-                    'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-                    'placeholder:text-[var(--settings-section-sublabel)] placeholder:opacity-55',
-                    'focus:border-[var(--settings-input-border-focus)]',
-                  )}
-                />
-              </VoiceInputInlineSettingRow>
+                <VoiceInputInlineSettingRow
+                  id={voiceInputSettings.customAsrProtocol.targetId}
+                  label={t(voiceInputSettings.customAsrProtocol.titleKey)}
+                  hint={t(voiceInputSettings.customAsrProtocol.descriptionKey)}
+                >
+                  <VoiceInputSelect data-setting-id={voiceInputSettings.customAsrProtocol.id}
+                    value={customAsrProtocol}
+                    options={voiceInputSettings.customAsrProtocol.options.map(({ value, labelKey }) => ({value, label: t(labelKey)}))}
+                    onChange={(value) => {
+                      customAsrFormDirtyRef.current = true;
+                      setCustomAsrProtocol(value);
+                    }}
+                    ariaLabel={t('settings.voiceInput.serviceSource.customAsr.protocol.ariaLabel')}
+                  />
+                </VoiceInputInlineSettingRow>
 
-              <VoiceInputInlineSettingRow
-                label={t('settings.voiceInput.serviceSource.customAsr.apiKey.label')}
-                hint={t(customAsrEndpointRequiresNewKey
-                  ? 'settings.voiceInput.serviceSource.customAsr.apiKey.endpointChangedHint'
-                  : customAsrApiKeyConfigured
-                    ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedHint'
-                    : 'settings.voiceInput.serviceSource.customAsr.apiKey.hint')}
-              >
-                <input
-                  type="password"
-                  value={customAsrApiKey}
-                  onChange={(event) => {
-                    customAsrFormDirtyRef.current = true;
-                    setCustomAsrApiKey(event.target.value);
-                  }}
-                  placeholder={t(customAsrEndpointRequiresNewKey
-                    ? 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder'
+                <VoiceInputInlineSettingRow
+                  id={voiceInputSettings.customAsrWebsocketUrl.targetId}
+                  label={t(voiceInputSettings.customAsrWebsocketUrl.titleKey)}
+                  hint={t(voiceInputSettings.customAsrWebsocketUrl.descriptionKey)}
+                >
+                  <input data-setting-id={voiceInputSettings.customAsrWebsocketUrl.id}
+                    type="url"
+                    value={customAsrWebsocketUrl}
+                    aria-invalid={customAsrUrlInvalid || undefined}
+                    aria-describedby={customAsrUrlInvalid ? customAsrUrlErrorId : undefined}
+                    onChange={(event) => {
+                      customAsrFormDirtyRef.current = true;
+                      setCustomAsrWebsocketUrl(event.target.value);
+                    }}
+                    placeholder={t('settings.voiceInput.serviceSource.customAsr.websocketUrl.placeholder')}
+                    maxLength={MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className={cn(
+                      'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
+                      'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
+                      'placeholder:text-[var(--settings-input-placeholder)]',
+                      'focus:border-[var(--settings-input-border-focus)]',
+                    )}
+                  />
+                </VoiceInputInlineSettingRow>
+                {customAsrUrlInvalid ? (
+                  <p
+                    id={customAsrUrlErrorId}
+                    role="alert"
+                    className="text-12 text-[var(--error-fg)]"
+                  >
+                    {t('settings.voiceInput.serviceSource.customAsr.websocketUrl.invalid')}
+                  </p>
+                ) : null}
+
+                <VoiceInputInlineSettingRow
+                  id={voiceInputSettings.customAsrModel.targetId}
+                  label={t(voiceInputSettings.customAsrModel.titleKey)}
+                  hint={t(voiceInputSettings.customAsrModel.descriptionKey)}
+                >
+                  <input data-setting-id={voiceInputSettings.customAsrModel.id}
+                    type="text"
+                    value={customAsrModel}
+                    onChange={(event) => {
+                      customAsrFormDirtyRef.current = true;
+                      setCustomAsrModel(event.target.value);
+                    }}
+                    placeholder={t('settings.voiceInput.serviceSource.customAsr.model.placeholder')}
+                    maxLength={MAX_CUSTOM_ASR_MODEL_CHARS}
+                    spellCheck={false}
+                    autoComplete="off"
+                    className={cn(
+                      'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
+                      'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
+                      'placeholder:text-[var(--settings-input-placeholder)]',
+                      'focus:border-[var(--settings-input-border-focus)]',
+                    )}
+                  />
+                </VoiceInputInlineSettingRow>
+
+                <VoiceInputInlineSettingRow
+                  id={voiceInputSettings.customAsrApiKey.targetId}
+                  label={t(voiceInputSettings.customAsrApiKey.titleKey)}
+                  hint={t(customAsrEndpointRequiresNewKey
+                    ? 'settings.voiceInput.serviceSource.customAsr.apiKey.endpointChangedHint'
                     : customAsrApiKeyConfigured
-                      ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedPlaceholder'
-                      : 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder')}
-                  maxLength={MAX_CUSTOM_ASR_API_KEY_CHARS}
-                  spellCheck={false}
-                  autoComplete="new-password"
-                  className={cn(
-                    'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
-                    'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-                    'placeholder:text-[var(--settings-section-sublabel)] placeholder:opacity-55',
-                    'focus:border-[var(--settings-input-border-focus)]',
-                  )}
-                />
-              </VoiceInputInlineSettingRow>
+                      ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedHint'
+                      : 'settings.voiceInput.serviceSource.customAsr.apiKey.hint')}
+                >
+                  <input data-setting-id={voiceInputSettings.customAsrApiKey.id}
+                    type="password"
+                    value={customAsrApiKey}
+                    onChange={(event) => {
+                      customAsrFormDirtyRef.current = true;
+                      setCustomAsrApiKey(event.target.value);
+                    }}
+                    placeholder={t(customAsrEndpointRequiresNewKey
+                      ? 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder'
+                      : customAsrApiKeyConfigured
+                        ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedPlaceholder'
+                        : 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder')}
+                    maxLength={MAX_CUSTOM_ASR_API_KEY_CHARS}
+                    spellCheck={false}
+                    autoComplete="new-password"
+                    className={cn(
+                      'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
+                      'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
+                      'placeholder:text-[var(--settings-input-placeholder)]',
+                      'focus:border-[var(--settings-input-border-focus)]',
+                    )}
+                  />
+                </VoiceInputInlineSettingRow>
 
-              <div className="flex flex-wrap justify-end gap-2">
-                {customAsrApiKeyConfigured ? (
-                  <Button
-                    variant="secondary"
+                <div className="flex flex-wrap justify-end gap-2">
+                  {customAsrApiKeyConfigured ? (
+                    <Button data-setting-id={voiceInputSettings.voiceInput.id}
+                      variant="secondary"
+                      size="md"
+                      compact
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void clearCustomAsrApiKey()}
+                    >
+                      {t('settings.voiceInput.serviceSource.customAsr.apiKey.clear')}
+                    </Button>
+                  ) : null}
+                  <Button data-setting-id={voiceInputSettings.voiceInput.id}
+                    variant="cta"
                     size="md"
                     compact
+                    loading={saving}
                     type="button"
-                    disabled={saving}
-                    onClick={() => void clearCustomAsrApiKey()}
+                    disabled={saving || !customAsrCanSave}
+                    onClick={() => void handleSaveCustomAsr()}
                   >
-                    {t('settings.voiceInput.serviceSource.customAsr.apiKey.clear')}
+                    {t('settings.voiceInput.serviceSource.customAsr.save')}
                   </Button>
-                ) : null}
-                <Button
-                  variant="cta"
-                  size="md"
-                  compact
-                  loading={saving}
-                  type="button"
-                  disabled={saving || !customAsrCanSave}
-                  onClick={() => void handleSaveCustomAsr()}
-                >
-                  {t('settings.voiceInput.serviceSource.customAsr.save')}
-                </Button>
+                </div>
               </div>
-            </div>
+            ) : null}
+
+          </SettingsBlock>
           ) : null}
 
-          <VoiceInputInlineSettingRow
-            label={t('settings.voiceInput.serviceSource.refiner.label')}
+          <SettingsRow
+            wrap
+            title={t('settings.voiceInput.serviceSource.refiner.label')}
             hint={
               cannotRefineWithAuxiliary
                 ? t('settings.voiceInput.serviceSource.refiner.cannotRefine')
                 : t('settings.voiceInput.serviceSource.refiner.followHint')
             }
-          >
-            <div className="flex items-center justify-end gap-2">
-              <span className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
-                {t('settings.voiceInput.serviceSource.refiner.followAuxiliary')}
-              </span>
-              <Button
-                variant="secondary"
-                size="md"
-                compact
-                type="button"
-                onClick={openPersonalizationTab}
-                className="shrink-0"
-              >
-                {t('settings.voiceInput.serviceSource.refiner.openAuxiliary')}
-              </Button>
-            </div>
-          </VoiceInputInlineSettingRow>
-
-          {byokCredentialErrorText ? (
-            <div
-              className={cn(
-                'flex flex-wrap items-center justify-between gap-2 rounded-[12px] px-3.5 py-2.5',
-                'border border-[var(--error-border)] bg-[var(--error-bg)]',
-              )}
-            >
-              <p className="min-w-0 text-12 leading-[1.4] text-[var(--error-fg)]">
-                {byokCredentialErrorText}
-              </p>
-              {!credentialRecoveryInVoiceSettings ? (
-                <Button
+            trailing={
+              <div className="flex items-center justify-end gap-2">
+                <span className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
+                  {t('settings.voiceInput.serviceSource.refiner.followAuxiliary')}
+                </span>
+                <Button data-settings-search-action="Open auxiliary-model settings"
                   variant="secondary"
-                  size="sm"
+                  size="md"
                   compact
                   type="button"
-                  onClick={openProvidersTab}
+                  onClick={openPersonalizationTab}
                   className="shrink-0"
                 >
-                  {t('settings.voiceInput.serviceSource.manageProviders')}
+                  {t('settings.voiceInput.serviceSource.refiner.openAuxiliary')}
                 </Button>
-              ) : null}
-            </div>
+              </div>
+            }
+          />
+
+          {byokCredentialErrorText ? (
+            <SettingsBlock>
+              <ErrorNotice
+                message={byokCredentialErrorText}
+                actions={
+                  !credentialRecoveryInVoiceSettings && (
+                    <Button data-settings-search-action="Open provider connection settings" size="sm" compact onClick={openProvidersTab}>
+                      {t('settings.voiceInput.serviceSource.manageProviders')}
+                    </Button>
+                  )
+                }
+              />
+            </SettingsBlock>
           ) : null}
         </>
       ) : null}
@@ -893,7 +811,7 @@ function VoiceInputPermissionBadge({
   const children = granted ? (
     <>
       <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-section-title)]">
-        <Check size={10} strokeWidth={2.4} className="text-emerald-600 dark:text-emerald-300" />
+        <Check size={10} strokeWidth={2.4} className="text-[var(--status-success)]" />
       </span>
       {labelText}
     </>
@@ -901,7 +819,7 @@ function VoiceInputPermissionBadge({
     labelText
   );
   const content = granted ? (
-    <button
+    <button data-settings-search-action="Request the displayed system permission"
       type="button"
       onClick={onGrant}
       aria-label={`${label}: ${labelText}`}
@@ -910,7 +828,7 @@ function VoiceInputPermissionBadge({
       {children}
     </button>
   ) : (
-    <Button
+    <Button data-settings-search-action="Request the displayed system permission"
       variant="secondary"
       size="xs"
       compact
@@ -972,21 +890,12 @@ function VoiceInputCollapsibleTextarea({
   className,
 }: VoiceInputCollapsibleTextareaProps) {
   return (
-    <div className={className}>
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 flex-col gap-1">
-          <p
-            className="text-13 font-medium text-[var(--settings-section-title)]"
-            style={{ letterSpacing: '0.12px' }}
-          >
-            {label}
-          </p>
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-            {hint}
-          </p>
-        </div>
-
-        <button
+    <SettingsField
+      className={className}
+      title={label}
+      hint={hint}
+      action={(
+        <button data-settings-search-action="Expand or collapse the text editor"
           type="button"
           aria-expanded={expanded}
           aria-controls={id}
@@ -1004,10 +913,10 @@ function VoiceInputCollapsibleTextarea({
             className={cn('transition-transform', expanded && 'rotate-180')}
           />
         </button>
-      </div>
-
+      )}
+    >
       {expanded ? (
-        <textarea
+        <textarea data-setting-id={voiceInputSettings.refinementInstructionsLabel.id}
           id={id}
           value={value}
           onChange={(event) => onChange(event.currentTarget.value)}
@@ -1016,25 +925,27 @@ function VoiceInputCollapsibleTextarea({
           aria-label={ariaLabel}
           placeholder={placeholder}
           className={cn(
-            'mt-4 min-h-[128px] w-full resize-y rounded-[14px] px-4 py-3',
+            'min-h-[128px] w-full resize-y rounded-lg px-4 py-3',
             'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
             'text-13 leading-[1.45] text-[var(--settings-input-text)]',
-            'placeholder:text-[var(--settings-section-sublabel)] placeholder:opacity-45',
+            'placeholder:text-[var(--settings-input-placeholder)]',
             'outline-none transition-colors',
             'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
           )}
         />
       ) : null}
-    </div>
+    </SettingsField>
   );
 }
 
-export function VoiceInputSection() {
+export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const { entry: searchEntry, activation } = useSettingsSearchNavigation();
   const { t, i18n } = useTranslation();
   const supportsGlobalShortcutSetting = window.electronAPI.platform !== 'linux';
   const supportsSystemAudioMuteSetting =
-    window.electronAPI.platform === 'darwin' || window.electronAPI.platform === 'win32';
+    window.electronAPI.platform === 'darwin' ||
+    window.electronAPI.platform === 'win32' ||
+    window.electronAPI.platform === 'linux';
   const {
     settings,
     setLanguage,
@@ -1042,15 +953,20 @@ export function VoiceInputSection() {
     setMuteSystemAudio,
     setPlayInteractionSound,
     setFastActivationEnabled,
-    setComposerLongPressEnabled,
-    resetComposerLongPressEnabled,
     setRefinementEnabled,
     setRefinementInstructions,
     setAutoDictionaryEnabled,
     setDictionarySyncEnabled,
     resetDictionarySyncEnabled,
+    setSpeakerFilterEnabled,
+    setOfflineAsrEnabled,
+    setOfflineAsrAlwaysLocal,
+    setSpeakerFilterStrictness,
+    resetSpeakerFilterStrictness,
     addDictionaryEntry: addDictionarySettingEntry,
     importDictionaryEntries: importDictionarySettingEntries,
+    promoteDictionaryCandidate: promoteDictionarySettingCandidate,
+    deleteDictionaryCandidate: deleteDictionarySettingCandidate,
     editDictionaryEntry: editDictionarySettingEntry,
     deleteDictionaryEntry: deleteDictionarySettingEntry,
     setShortcut,
@@ -1064,6 +980,9 @@ export function VoiceInputSection() {
   // 但裸修饰键和普通组合键仍然正常。所以这不是错误，只在提示区说明，不弹 toast。
   const [fnRecordingBlocked, setFnRecordingBlocked] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyVisibleCount, setHistoryVisibleCount] = useState(HISTORY_PAGE_SIZE);
+  const [expandedHistoryDiffIds, setExpandedHistoryDiffIds] = useState<Record<string, boolean>>({});
   const [refinementRulesExpanded, setRefinementRulesExpanded] = useState(false);
   const [customDictionaryExpanded, setCustomDictionaryExpanded] = useState(false);
   useLayoutEffect(() => {
@@ -1138,20 +1057,19 @@ export function VoiceInputSection() {
 
   const requestPermission = useCallback(async (kind: VoiceInputPermissionKind) => {
     try {
-      if (kind === 'microphone') {
-        if (permissions.microphone.ok) {
-          await window.electronAPI.voiceInput.openMicrophoneSettings();
-        } else {
-          const result = await requestRendererMicrophonePermission();
-          if (!result.ok) {
-            await window.electronAPI.voiceInput.openMicrophoneSettings();
-          }
+      if (kind === 'microphone' && !permissions.microphone.ok) {
+        const result = await requestRendererMicrophonePermission();
+        if (result.ok) return;
+        if (result.status === 'device-unavailable') {
+          toast.error(t('settings.voiceInput.microphone.errors.deviceUnavailable'));
+          return;
         }
-      } else if (kind === 'inputMonitoring') {
-        await window.electronAPI.voiceInput.openInputMonitoringSettings();
-      } else {
-        await window.electronAPI.voiceInput.openAccessibilitySettings();
       }
+      const voice = window.electronAPI.voiceInput;
+      const opened = kind === 'microphone' ? await voice.openMicrophoneSettings()
+        : kind === 'inputMonitoring' ? await voice.openInputMonitoringSettings()
+        : await voice.openAccessibilitySettings();
+      if (!opened.ok) toast.error(t('settings.voiceInput.permissions.openFailed'));
     } catch {
       toast.error(t('settings.voiceInput.permissions.openFailed'));
     } finally {
@@ -1733,14 +1651,7 @@ export function VoiceInputSection() {
 
   const languageOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputLanguage>>>(
     () =>
-      LANGUAGE_OPTIONS.map((language) => ({
-        value: language,
-        label:
-          language === 'auto'
-            ? t('settings.voiceInput.language.options.auto')
-            : t(`settings.language.options.${language}`),
-        description: t(`settings.voiceInput.language.optionDescriptions.${language}`),
-      })),
+      voiceInputSettings.languageLabel.options.map(({ value, labelKey, descriptionKey }) => ({ value, label: t(labelKey), description: t(descriptionKey) })),
     [t],
   );
 
@@ -1778,22 +1689,52 @@ export function VoiceInputSection() {
       all: settings.dictionaryEntries.length,
       automatic,
       manual,
+      candidates: settings.dictionaryCandidates.length,
     };
-  }, [settings.dictionaryEntries]);
+  }, [settings.dictionaryCandidates.length, settings.dictionaryEntries]);
 
-  const filteredDictionaryEntries = useMemo(
-    () =>
-      settings.dictionaryEntries
-        .filter((entry) =>
-          voiceInputDictionaryEntryMatches(entry, dictionaryFilter, dictionarySearch),
-        )
-        .sort((a, b) => {
-          if (a.source !== b.source) return a.source === 'manual' ? -1 : 1;
-          if (a.source === 'automatic') return b.frequency - a.frequency || b.updatedAt - a.updatedAt;
-          return b.updatedAt - a.updatedAt;
-        }),
-    [dictionaryFilter, dictionarySearch, settings.dictionaryEntries],
+  const filteredDictionaryEntries = useMemo(() => {
+    if (dictionaryFilter === 'candidates') return [];
+    return settings.dictionaryEntries
+      .filter((entry) =>
+        voiceInputDictionaryEntryMatches(entry, dictionaryFilter, dictionarySearch),
+      )
+      .sort((a, b) => {
+        if (a.source !== b.source) return a.source === 'manual' ? -1 : 1;
+        if (a.source === 'automatic') return b.frequency - a.frequency || b.updatedAt - a.updatedAt;
+        return b.updatedAt - a.updatedAt;
+      });
+  }, [dictionaryFilter, dictionarySearch, settings.dictionaryEntries]);
+
+  const filteredDictionaryCandidates = useMemo(() => {
+    if (dictionaryFilter !== 'candidates') return [];
+    const query = dictionarySearch.trim().toLocaleLowerCase();
+    return settings.dictionaryCandidates
+      .filter((candidate) => {
+        if (!query) return true;
+        return candidate.text.toLocaleLowerCase().includes(query)
+          || candidate.aliases.some((alias) => alias.text.toLocaleLowerCase().includes(query));
+      })
+      .sort((a, b) => b.evidenceCount - a.evidenceCount || b.updatedAt - a.updatedAt);
+  }, [dictionaryFilter, dictionarySearch, settings.dictionaryCandidates]);
+
+  const filteredHistoryEntries = useMemo(() => {
+    const query = historySearch.trim().toLocaleLowerCase();
+    if (!query) return historyEntries;
+    return historyEntries.filter((entry) =>
+      entry.text.toLocaleLowerCase().includes(query)
+      || (entry.rawText?.toLocaleLowerCase().includes(query) ?? false),
+    );
+  }, [historyEntries, historySearch]);
+
+  const visibleHistoryEntries = useMemo(
+    () => filteredHistoryEntries.slice(0, historyVisibleCount),
+    [filteredHistoryEntries, historyVisibleCount],
   );
+
+  const toggleHistoryDiff = useCallback((entryId: string) => {
+    setExpandedHistoryDiffIds((prev) => ({ ...prev, [entryId]: !prev[entryId] }));
+  }, []);
 
   const addDictionaryEntry = useCallback(() => {
     const text = normalizeVoiceInputDictionaryEntryText(newDictionaryEntryText);
@@ -1893,6 +1834,16 @@ export function VoiceInputSection() {
     t,
   ]);
 
+  const promoteDictionaryCandidate = useCallback((term: string) => {
+    void promoteDictionarySettingCandidate(term).then((ok) => {
+      if (ok) toast.success(t('settings.voiceInput.refinement.dictionary.candidates.promotedToast', { term }));
+    });
+  }, [promoteDictionarySettingCandidate, t]);
+
+  const deleteDictionaryCandidate = useCallback((term: string) => {
+    void deleteDictionarySettingCandidate(term);
+  }, [deleteDictionarySettingCandidate]);
+
   const startEditingDictionaryEntry = useCallback((entry: VoiceInputDictionaryEntry) => {
     setEditingDictionaryEntryId(entry.id);
     setEditingDictionaryEntryText(entry.text);
@@ -1952,151 +1903,149 @@ export function VoiceInputSection() {
   const canResetUsageStats = stats.totalAudioMs > 0 || stats.sessionCount > 0;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.voiceInput.title')}
-        </h2>
-        <p className="text-13 leading-[1.5] text-[var(--settings-section-desc)]">
-          {t('settings.voiceInput.description')}
-        </p>
-      </div>
-
-      <VoiceInputServiceSourceCard />
+    <SettingsSection variant="page" title={t('settings.voiceInput.title')} description={t('settings.voiceInput.description')}>
+      <VoiceInputServiceSourceCard modelSelection={modelSelection} />
 
       <VoiceInputCard title={t('settings.voiceInput.sections.basics')}>
-        <VoiceInputInlineSettingRow
-          id="settings-search-settings-voiceInput-language-label"
-          label={t('settings.voiceInput.language.label')}
-          hint={t('settings.voiceInput.language.hint')}
-        >
-          <VoiceInputSelect
-            value={settings.language}
-            options={languageOptions}
-            onChange={setLanguage}
-            ariaLabel={t('settings.voiceInput.language.ariaLabel')}
-          />
-        </VoiceInputInlineSettingRow>
-
-        <VoiceInputInlineSettingRow
-          id="settings-search-settings-voiceInput-microphone-label"
-          label={t('settings.voiceInput.microphone.label')}
-          labelAction={
-            <VoiceInputPermissionBadge
-              label={t('settings.voiceInput.permissions.microphone.label')}
-              granted={permissions.microphone.ok}
-              onGrant={() => void requestPermission('microphone')}
+        <SettingsRow
+          id={voiceInputSettings.languageLabel.targetId}
+          wrap
+          title={t(voiceInputSettings.languageLabel.titleKey)}
+          hint={t(voiceInputSettings.languageLabel.descriptionKey)}
+          trailing={
+            <VoiceInputSelect data-setting-id={voiceInputSettings.languageLabel.id}
+              value={settings.language}
+              options={languageOptions}
+              onChange={setLanguage}
+              ariaLabel={t('settings.voiceInput.language.ariaLabel')}
+              width="md"
             />
           }
-          hint={t('settings.voiceInput.microphone.hint')}
-        >
-          <VoiceInputSelect
-            value={settings.microphoneDeviceId ?? AUTO_MICROPHONE_VALUE}
-            options={microphoneOptions}
-            onChange={(value) =>
-              setMicrophoneDeviceId(value === AUTO_MICROPHONE_VALUE ? null : value)
-            }
-            ariaLabel={t('settings.voiceInput.microphone.ariaLabel')}
-          />
-        </VoiceInputInlineSettingRow>
+        />
 
-        <VoiceInputInlineSettingRow
-          id="settings-search-settings-voiceInput-shortcut-label"
-          label={t('settings.voiceInput.shortcut.label')}
-          labelAction={
-            shouldShowInputMonitoringBadge({
-              supportsGlobalShortcut: supportsGlobalShortcutSetting,
-              shortcutNeedsPermission: shortcutNeedsKeyboardListenerPermission,
-              fnRecordingBlocked,
-              permissionStatus: permissions.inputMonitoring.status,
-            })
-              ? (
-                <VoiceInputPermissionBadge
-                  label={t('settings.voiceInput.permissions.inputMonitoring.label')}
-                  granted={permissions.inputMonitoring.ok}
-                  onGrant={() => void requestPermission('inputMonitoring')}
-                  tooltip={t('settings.voiceInput.permissions.inputMonitoring.tooltip')}
-                />
-              )
-              : null
+        <SettingsRow
+          id={voiceInputSettings.microphoneLabel.targetId}
+          wrap
+          title={
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0">{t(voiceInputSettings.microphoneLabel.titleKey)}</span>
+              <VoiceInputPermissionBadge
+                label={t('settings.voiceInput.permissions.microphone.label')}
+                granted={permissions.microphone.ok}
+                onGrant={() => void requestPermission('microphone')}
+              />
+            </span>
+          }
+          hint={t(voiceInputSettings.microphoneLabel.descriptionKey)}
+          trailing={
+            <VoiceInputSelect data-setting-id={voiceInputSettings.microphoneLabel.id}
+              value={settings.microphoneDeviceId ?? AUTO_MICROPHONE_VALUE}
+              options={microphoneOptions}
+              onChange={(value) =>
+                setMicrophoneDeviceId(value === AUTO_MICROPHONE_VALUE ? null : value)
+              }
+              ariaLabel={t('settings.voiceInput.microphone.ariaLabel')}
+              width="md"
+            />
+          }
+        />
+
+        <SettingsRow
+          id={voiceInputSettings.shortcutLabel.targetId}
+          wrap
+          title={
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="min-w-0">{t(voiceInputSettings.shortcutLabel.titleKey)}</span>
+              {shouldShowInputMonitoringBadge({
+                supportsGlobalShortcut: supportsGlobalShortcutSetting,
+                shortcutNeedsPermission: shortcutNeedsKeyboardListenerPermission,
+                fnRecordingBlocked,
+                permissionStatus: permissions.inputMonitoring.status,
+              })
+                ? (
+                  <VoiceInputPermissionBadge
+                    label={t('settings.voiceInput.permissions.inputMonitoring.label')}
+                    granted={permissions.inputMonitoring.ok}
+                    onGrant={() => void requestPermission('inputMonitoring')}
+                    tooltip={t('settings.voiceInput.permissions.inputMonitoring.tooltip')}
+                  />
+                )
+                : null}
+            </span>
           }
           hint={
-            supportsGlobalShortcutSetting
-              ? (
-                <>
-                  {t('settings.voiceInput.shortcut.hint')}
-                  {/* 录制中缺权限 → 解释 Fn 为什么按了没反应；已保存但待授权 → 解释快捷键
-                      为什么不生效。前者是用户当下正在做的事，优先显示。 */}
-                  {fnRecordingBlocked ? (
-                    <span className="mt-1 block">
-                      {t('settings.voiceInput.shortcut.fnNeedsInputMonitoring')}
+              supportsGlobalShortcutSetting
+                ? (
+                  <>
+                    {t(voiceInputSettings.shortcutLabel.descriptionKey)}
+                    {/* 录制中缺权限 → 解释 Fn 为什么按了没反应；已保存但待授权 → 解释快捷键
+                        为什么不生效。前者是用户当下正在做的事，优先显示。 */}
+                    {fnRecordingBlocked ? (
+                      <span className="mt-1 block">
+                        {t('settings.voiceInput.shortcut.fnNeedsInputMonitoring')}
+                      </span>
+                    ) : shortcutAwaitingInputMonitoring ? (
+                      <span className="mt-1 block">
+                        {t('settings.voiceInput.shortcut.awaitingInputMonitoring')}
+                      </span>
+                    ) : null}
+                  </>
+                )
+                : t('settings.voiceInput.shortcut.linuxUnsupported')
+            }
+          trailing={supportsGlobalShortcutSetting ? (
+              <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
+                <button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  ref={shortcutButtonRef}
+                  type="button"
+                  onClick={() => setRecordingShortcut(true)}
+                  onKeyDown={handleShortcutKeyDown}
+                  onKeyUp={handleShortcutKeyUp}
+                  className={cn(
+                    'flex h-9 min-w-[180px] flex-1 items-center justify-between gap-2.5 rounded-full px-3.5',
+                    'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
+                    'text-left text-[var(--settings-input-text)] outline-none transition-colors',
+                    recordingShortcut
+                      ? 'border-[var(--settings-section-title)]'
+                      : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
+                  )}
+                  aria-label={t('settings.voiceInput.shortcut.ariaLabel')}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Keyboard size={15} className="shrink-0 text-[var(--settings-section-sublabel)]" />
+                    <span className="truncate text-13 font-medium leading-[1.25]">
+                      {shortcutLabel}
                     </span>
-                  ) : shortcutAwaitingInputMonitoring ? (
-                    <span className="mt-1 block">
-                      {t('settings.voiceInput.shortcut.awaitingInputMonitoring')}
-                    </span>
-                  ) : null}
-                </>
-              )
-              : t('settings.voiceInput.shortcut.linuxUnsupported')
-          }
-        >
-          {supportsGlobalShortcutSetting ? (
-            <div className="flex w-full flex-wrap items-center gap-2 sm:justify-end">
-              <button
-                ref={shortcutButtonRef}
-                type="button"
-                onClick={() => setRecordingShortcut(true)}
-                onKeyDown={handleShortcutKeyDown}
-                onKeyUp={handleShortcutKeyUp}
-                className={cn(
-                  'flex min-h-[40px] min-w-[180px] flex-1 items-center justify-between gap-2.5 rounded-[14px] px-3.5 sm:flex-none',
-                  'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-                  'text-left text-[var(--settings-input-text)] outline-none transition-colors',
-                  recordingShortcut
-                    ? 'border-[var(--settings-section-title)]'
-                    : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
-                )}
-                aria-label={t('settings.voiceInput.shortcut.ariaLabel')}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Keyboard size={15} className="shrink-0 text-[var(--settings-section-sublabel)]" />
-                  <span className="truncate text-14 font-medium leading-[1.25]">
-                    {shortcutLabel}
                   </span>
-                </span>
-              </button>
+                </button>
 
-              <Button
-                variant="secondary"
-                size="md"
-                compact
-                type="button"
-                disabled={!settings.shortcut}
-                onClick={() => commitRecordedShortcut(null)}
-                className="shrink-0"
-              >
-                {t('settings.voiceInput.shortcut.clear')}
-              </Button>
-            </div>
-          ) : (
-            <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.shortcut.linuxUnsupported')}
-            </p>
-          )}
-        </VoiceInputInlineSettingRow>
+                <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  variant="secondary"
+                  size="md"
+                  compact
+                  type="button"
+                  disabled={!settings.shortcut}
+                  onClick={() => commitRecordedShortcut(null)}
+                  className="shrink-0"
+                >
+                  {t('settings.voiceInput.shortcut.clear')}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
+                {t('settings.voiceInput.shortcut.linuxUnsupported')}
+              </p>
+            )}
+        />
       </VoiceInputCard>
 
       <VoiceInputCard title={t('settings.voiceInput.sections.refinement')}>
-        <div className="flex items-center justify-between gap-5">
-          <div className="flex min-w-0 flex-col gap-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <p id="settings-search-settings-voiceInput-refinement-enabled-label"
-                className="min-w-0 text-13 font-medium text-[var(--settings-section-title)]"
-                style={{ letterSpacing: '0.12px' }}
-              >
-                {t('settings.voiceInput.refinement.enabled.label')}
-              </p>
+        <SettingsRow
+          title={
+            <span className="flex min-w-0 items-center gap-2">
+              <span id={voiceInputSettings.refinementEnabledLabel.targetId} className="min-w-0">
+                {t(voiceInputSettings.refinementEnabledLabel.titleKey)}
+              </span>
               {permissions.accessibility.status === 'not-required'
                 ? null
                 : (
@@ -2104,28 +2053,33 @@ export function VoiceInputSection() {
                     label={t('settings.voiceInput.permissions.accessibility.label')}
                     granted={permissions.accessibility.ok}
                     onGrant={() => void requestPermission('accessibility')}
-                    tooltip={t('settings.voiceInput.permissions.accessibility.tooltip')}
+                    tooltip={[
+                      t('settings.voiceInput.permissions.accessibility.tooltip'),
+                      !permissions.accessibility.ok && usesMacProtectionOverride(window.electronAPI.platform, window.electronAPI.osRelease)
+                        ? t('macControlPermission.selectApp', { app: window.electronAPI.macPermissionAppName ?? 'Cindy' })
+                        : '',
+                    ].filter(Boolean).join(' ')}
                   />
                 )}
-            </div>
-            <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.refinement.enabled.hint')}
-            </p>
-          </div>
-
-          <Switch
-            checked={settings.refinementEnabled}
-            onCheckedChange={setRefinementEnabled}
-            aria-label={t('settings.voiceInput.refinement.enabled.ariaLabel')}
-          />
-        </div>
+            </span>
+          }
+          hint={t(voiceInputSettings.refinementEnabledLabel.descriptionKey)}
+          trailing={
+            <Switch data-setting-id={voiceInputSettings.refinementEnabledLabel.id}
+              checked={settings.refinementEnabled}
+              onCheckedChange={setRefinementEnabled}
+              aria-label={t('settings.voiceInput.refinement.enabled.ariaLabel')}
+            />
+          }
+        />
 
         {settings.refinementEnabled ? (
-          <div id="settings-search-settings-voiceInput-refinement-instructions-label" className="flex flex-col gap-4 border-t border-[var(--settings-theme-card-border)] pt-4">
+          // 外层只承载搜索定位 id（覆盖规则与词典两块），两块各自带内边距和分割线
+          <SettingsBlock id={voiceInputSettings.refinementInstructionsLabel.targetId} className="p-0">
             <VoiceInputCollapsibleTextarea
               id="voice-input-refinement-instructions"
-              label={t('settings.voiceInput.refinement.instructions.label')}
-              hint={t('settings.voiceInput.refinement.instructions.hint')}
+              label={t(voiceInputSettings.refinementInstructionsLabel.titleKey)}
+              hint={t(voiceInputSettings.refinementInstructionsLabel.descriptionKey)}
               expanded={refinementRulesExpanded}
               onExpandedChange={setRefinementRulesExpanded}
               value={settings.refinementInstructions}
@@ -2138,21 +2092,11 @@ export function VoiceInputSection() {
               collapseLabel={t('settings.voiceInput.refinement.instructions.collapse')}
             />
 
-            <div className="border-t border-[var(--settings-theme-card-border)] pt-4">
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <p id="settings-search-settings-voiceInput-refinement-dictionary-label"
-                    className="text-13 font-medium text-[var(--settings-section-title)]"
-                    style={{ letterSpacing: '0.12px' }}
-                  >
-                    {t('settings.voiceInput.refinement.dictionary.label')}
-                  </p>
-                  <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-                    {t('settings.voiceInput.refinement.dictionary.hint')}
-                  </p>
-                </div>
-
-                <Button
+            <SettingsField
+              title={<span id={voiceInputSettings.refinementDictionaryLabel.targetId}>{t(voiceInputSettings.refinementDictionaryLabel.titleKey)}</span>}
+              hint={t(voiceInputSettings.refinementDictionaryLabel.descriptionKey)}
+              action={(
+                <Button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                   variant="secondary"
                   size="md"
                   compact
@@ -2179,16 +2123,16 @@ export function VoiceInputSection() {
                     className={cn('transition-transform', customDictionaryExpanded && 'rotate-180')}
                   />
                 </Button>
-              </div>
-
+              )}
+            >
               {customDictionaryExpanded ? (
-                <div id="voice-input-custom-dictionary" className="mt-4 flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-4 rounded-[12px] border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3 py-2.5">
+                <div id="voice-input-custom-dictionary" className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3 py-2.5">
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <p className="text-13 font-medium text-[var(--settings-section-title)]">
                         {t('settings.voiceInput.refinement.dictionary.autoLearning.label')}
                       </p>
-                      <p className="text-12 leading-[1.35] text-[var(--settings-section-sublabel)] opacity-70">
+                      <p className="text-12 leading-[1.35] text-[var(--text-secondary)]">
                         {t('settings.voiceInput.refinement.dictionary.autoLearning.hint')}
                         {!externalDictionaryLearningSupported ? (
                           <span className="mt-1 block">
@@ -2198,19 +2142,19 @@ export function VoiceInputSection() {
                       </p>
                     </div>
 
-                    <Switch
+                    <Switch data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                       checked={settings.autoDictionaryEnabled}
                       onCheckedChange={setAutoDictionaryEnabled}
                       aria-label={t('settings.voiceInput.refinement.dictionary.autoLearning.ariaLabel')}
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 rounded-[12px] border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3 py-2.5">
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <p className="text-13 font-medium text-[var(--settings-section-title)]">
                         {t('settings.voiceInput.refinement.dictionary.deviceSync.label')}
                       </p>
-                      <p className="text-12 leading-[1.35] text-[var(--settings-section-sublabel)] opacity-70">
+                      <p className="text-12 leading-[1.35] text-[var(--text-secondary)]">
                         {t('settings.voiceInput.refinement.dictionary.deviceSync.hint')}
                       </p>
                     </div>
@@ -2224,7 +2168,7 @@ export function VoiceInputSection() {
                           });
                         }}
                       />
-                      <Switch
+                      <Switch data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                         checked={settings.dictionarySyncEnabled}
                         onCheckedChange={setDictionarySyncEnabled}
                         aria-label={t('settings.voiceInput.refinement.dictionary.deviceSync.ariaLabel')}
@@ -2233,12 +2177,10 @@ export function VoiceInputSection() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <SegmentedControl
+                    <SegmentedControl data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                       aria-label={t('settings.voiceInput.refinement.dictionary.ariaLabel')}
                       value={dictionaryFilter}
                       onValueChange={setDictionaryFilter}
-                      height={40}
-                      optionHeight={32}
                       options={DICTIONARY_FILTERS.map((filter) => ({
                         value: filter,
                         label: (
@@ -2259,7 +2201,7 @@ export function VoiceInputSection() {
                         )}
                         side="top"
                       >
-                        <button
+                        <button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                           type="button"
                           aria-pressed={dictionarySearchExpanded}
                           aria-label={t(
@@ -2280,7 +2222,7 @@ export function VoiceInputSection() {
                         </button>
                       </Tip>
 
-                      <Button
+                      <Button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                         variant="cta"
                         size="md"
                         compact
@@ -2297,26 +2239,14 @@ export function VoiceInputSection() {
                   </div>
 
                   {dictionarySearchExpanded ? (
-                    <div className="relative">
-                      <Search
-                        size={14}
-                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--settings-section-sublabel)]"
-                      />
-                      <input
-                        ref={dictionarySearchInputRef}
-                        value={dictionarySearch}
-                        onChange={(event) => setDictionarySearch(event.currentTarget.value)}
-                        aria-label={t('settings.voiceInput.refinement.dictionary.searchAriaLabel')}
-                        placeholder={t('settings.voiceInput.refinement.dictionary.searchPlaceholder')}
-                        className={cn(
-                          'h-10 w-full rounded-full pl-9 pr-4',
-                          'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-                          'text-13 text-[var(--settings-input-text)] outline-none transition-colors',
-                          'placeholder:text-[var(--settings-section-sublabel)] placeholder:opacity-45',
-                          'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
-                        )}
-                      />
-                    </div>
+                    <SearchInput
+                      data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
+                      inputRef={dictionarySearchInputRef}
+                      value={dictionarySearch}
+                      onChange={setDictionarySearch}
+                      aria-label={t('settings.voiceInput.refinement.dictionary.searchAriaLabel')}
+                      placeholder={t('settings.voiceInput.refinement.dictionary.searchPlaceholder')}
+                    />
                   ) : null}
 
                   <Dialog.Root
@@ -2332,25 +2262,25 @@ export function VoiceInputSection() {
                     <Dialog.Portal>
                       <Dialog.Overlay
                         className={cn(
-                          'modal-scrim fixed inset-0 z-50',
+                          'modal-scrim fixed inset-0 z-modal',
                         )}
                         style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
                       />
                       <Dialog.Content
                         onPointerDownOutside={(event) => event.preventDefault()}
                         className={cn(
-                          'modal-panel fixed left-1/2 top-1/2 z-50 w-[min(520px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2',
+                          'modal-panel fixed left-1/2 top-1/2 z-modal-raised w-[min(520px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2',
                           'p-5 outline-none',
                         )}
                         style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
                       >
-                        <Dialog.Title className="text-18 font-semibold leading-[1.35] text-[var(--settings-section-title)]">
+                        <Dialog.Title className="text-18 font-medium leading-[1.35] text-[var(--settings-section-title)]">
                           {t('settings.voiceInput.refinement.dictionary.addDialog.title')}
                         </Dialog.Title>
                         <Dialog.Description className="sr-only">
                           {t('settings.voiceInput.refinement.dictionary.addDialog.description')}
                         </Dialog.Description>
-                        <input
+                        <input data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                           ref={newDictionaryEntryInputRef}
                           value={newDictionaryEntryText}
                           onChange={(event) => setNewDictionaryEntryText(event.currentTarget.value)}
@@ -2366,15 +2296,15 @@ export function VoiceInputSection() {
                           aria-label={t('settings.voiceInput.refinement.dictionary.newAriaLabel')}
                           placeholder={t('settings.voiceInput.refinement.dictionary.newPlaceholder')}
                           className={cn(
-                            'mt-5 h-12 w-full rounded-[12px] px-4',
+                            'mt-5 h-12 w-full rounded-xl px-4',
                             'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
                             'text-15 text-[var(--settings-input-text)] outline-none transition-colors',
-                            'placeholder:text-[var(--settings-section-sublabel)] placeholder:opacity-60',
+                            'placeholder:text-[var(--settings-input-placeholder)]',
                             'hover:border-[var(--settings-input-border-focus)]',
                             'focus-visible:border-[var(--settings-input-border-focus)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
                           )}
                         />
-                        <input
+                        <input data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                           ref={dictionaryCsvInputRef}
                           type="file"
                           accept=".csv,text/csv"
@@ -2388,7 +2318,7 @@ export function VoiceInputSection() {
                         />
                         <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
                           <Tip text={t('settings.voiceInput.refinement.dictionary.csvImport.tooltip')} side="top">
-                            <Button
+                            <Button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                               variant="secondary"
                               size="lg"
                               tone="quiet"
@@ -2401,11 +2331,11 @@ export function VoiceInputSection() {
                           </Tip>
                           <div className="flex items-center gap-2">
                             <Dialog.Close asChild>
-                              <Button variant="secondary" size="lg" type="button">
+                              <Button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id} variant="secondary" size="lg" type="button">
                                 {t('settings.voiceInput.refinement.dictionary.cancel')}
                               </Button>
                             </Dialog.Close>
-                            <Button
+                            <Button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                               variant="cta"
                               size="lg"
                               type="button"
@@ -2420,7 +2350,77 @@ export function VoiceInputSection() {
                     </Dialog.Portal>
                   </Dialog.Root>
 
-                  {filteredDictionaryEntries.length > 0 ? (
+                  {dictionaryFilter === 'candidates' ? (
+                    filteredDictionaryCandidates.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
+                          {t('settings.voiceInput.refinement.dictionary.candidates.hint')}
+                        </p>
+                        <div className="grid gap-2 md:grid-cols-2">
+                          {filteredDictionaryCandidates.map((candidate) => (
+                            <div
+                              key={candidate.text}
+                              className={cn(
+                                'group flex min-w-0 items-start gap-2 rounded-xl border border-[var(--settings-input-border)]',
+                                'bg-[var(--settings-input-bg)] px-3 py-2.5 transition-colors',
+                                'hover:bg-[var(--settings-menu-bg-hover)]',
+                              )}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate text-13 font-medium text-[var(--settings-section-title)]">
+                                    {candidate.text}
+                                  </p>
+                                  <span className="shrink-0 rounded-full border border-[var(--settings-input-border)] px-1.5 py-0.5 text-11 leading-none text-[var(--text-secondary)]">
+                                    {t('settings.voiceInput.refinement.dictionary.candidates.evidenceCount', {
+                                      count: candidate.evidenceCount,
+                                    })}
+                                  </span>
+                                </div>
+                                {candidate.aliases.length > 0 ? (
+                                  <p className="mt-0.5 line-clamp-2 text-11 leading-[1.35] text-[var(--text-secondary)]">
+                                    {t('settings.voiceInput.refinement.dictionary.aliases', {
+                                      aliases: candidate.aliases
+                                        .map((alias) => alias.text)
+                                        .join(t('settings.voiceInput.refinement.dictionary.aliasSeparator')),
+                                    })}
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Tip text={t('settings.voiceInput.refinement.dictionary.candidates.promoteTooltip')} side="top">
+                                  <Button data-settings-search-action="Promote dictionary candidate to formal entry"
+                                    variant="secondary"
+                                    size="sm"
+                                    compact
+                                    type="button"
+                                    onClick={() => promoteDictionaryCandidate(candidate.text)}
+                                  >
+                                    <ArrowUpRight size={13} />
+                                    {t('settings.voiceInput.refinement.dictionary.candidates.promote')}
+                                  </Button>
+                                </Tip>
+                                <Tip text={t('settings.voiceInput.refinement.dictionary.delete')} side="top">
+                                  <button data-settings-search-action="Delete this dictionary candidate"
+                                    type="button"
+                                    onClick={() => deleteDictionaryCandidate(candidate.text)}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--settings-section-sublabel)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)] hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+                                    aria-label={t('settings.voiceInput.refinement.dictionary.delete')}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </Tip>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                        {t('settings.voiceInput.refinement.dictionary.candidates.empty')}
+                      </p>
+                    )
+                  ) : filteredDictionaryEntries.length > 0 ? (
                     <div className="grid gap-2 md:grid-cols-2">
                       {filteredDictionaryEntries.map((entry) => {
                         const editing = editingDictionaryEntryId === entry.id;
@@ -2428,7 +2428,7 @@ export function VoiceInputSection() {
                           <div
                             key={entry.id}
                             className={cn(
-                              'group min-w-0 rounded-[12px] border border-[var(--settings-input-border)]',
+                              'group min-w-0 rounded-xl border border-[var(--settings-input-border)]',
                               'bg-[var(--settings-input-bg)] px-3 py-2.5 transition-colors',
                               'hover:bg-[var(--settings-menu-bg-hover)]',
                               editing && 'md:col-span-2',
@@ -2440,7 +2440,7 @@ export function VoiceInputSection() {
                                   <span className="text-11 font-medium text-[var(--settings-section-sublabel)]">
                                     {t('settings.voiceInput.refinement.dictionary.termLabel')}
                                   </span>
-                                  <input
+                                  <input data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                                     ref={editingDictionaryEntryInputRef}
                                     value={editingDictionaryEntryText}
                                     onChange={(event) =>
@@ -2474,7 +2474,7 @@ export function VoiceInputSection() {
                                       'settings.voiceInput.refinement.dictionary.aliasesEditLabel',
                                     )}
                                   </span>
-                                  <textarea
+                                  <textarea data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                                     value={editingDictionaryEntryAliases}
                                     onChange={(event) =>
                                       setEditingDictionaryEntryAliases(event.currentTarget.value)
@@ -2505,7 +2505,7 @@ export function VoiceInputSection() {
                                       'focus-visible:border-[var(--settings-input-border-focus)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
                                     )}
                                   />
-                                  <span className="text-11 leading-[1.35] text-[var(--settings-section-sublabel)] opacity-70">
+                                  <span className="text-11 leading-[1.35] text-[var(--text-secondary)]">
                                     {t('settings.voiceInput.refinement.dictionary.aliasesEditHint')}
                                   </span>
                                 </label>
@@ -2515,7 +2515,7 @@ export function VoiceInputSection() {
                                     text={t('settings.voiceInput.refinement.dictionary.cancel')}
                                     side="top"
                                   >
-                                    <button
+                                    <button data-settings-search-action="Cancel editing this dictionary entry"
                                       type="button"
                                       onClick={cancelEditingDictionaryEntry}
                                       className={cn(
@@ -2535,7 +2535,7 @@ export function VoiceInputSection() {
                                     text={t('settings.voiceInput.refinement.dictionary.save')}
                                     side="top"
                                   >
-                                    <button
+                                    <button data-settings-search-action="Save this dictionary entry"
                                       type="button"
                                       onClick={saveEditingDictionaryEntry}
                                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--settings-section-title)] text-[var(--settings-theme-card-bg)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
@@ -2555,8 +2555,8 @@ export function VoiceInputSection() {
                                   className={cn(
                                     'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full',
                                     entry.source === 'automatic'
-                                      ? 'text-[var(--settings-section-title)] opacity-70'
-                                      : 'text-[var(--settings-section-sublabel)] opacity-45',
+                                      ? 'text-[var(--text-secondary-mid)]'
+                                      : 'text-[var(--text-tertiary)]',
                                   )}
                                   aria-label={t(
                                     `settings.voiceInput.refinement.dictionary.sources.${entry.source}`,
@@ -2572,7 +2572,7 @@ export function VoiceInputSection() {
                                     {entry.text}
                                   </p>
                                   {entry.aliases.length > 0 ? (
-                                    <p className="mt-0.5 line-clamp-2 text-11 leading-[1.35] text-[var(--settings-section-sublabel)] opacity-75">
+                                    <p className="mt-0.5 line-clamp-2 text-11 leading-[1.35] text-[var(--text-secondary)]">
                                       {t('settings.voiceInput.refinement.dictionary.aliases', {
                                         aliases: entry.aliases
                                           .map((alias) => alias.text)
@@ -2595,7 +2595,7 @@ export function VoiceInputSection() {
                                     text={t('settings.voiceInput.refinement.dictionary.edit')}
                                     side="top"
                                   >
-                                    <button
+                                    <button data-settings-search-action="Edit this dictionary entry"
                                       type="button"
                                       onClick={() => startEditingDictionaryEntry(entry)}
                                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--settings-section-sublabel)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)] hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
@@ -2610,7 +2610,7 @@ export function VoiceInputSection() {
                                     text={t('settings.voiceInput.refinement.dictionary.delete')}
                                     side="top"
                                   >
-                                    <button
+                                    <button data-settings-search-action="Delete this dictionary entry"
                                       type="button"
                                       onClick={() => deleteDictionaryEntry(entry.id)}
                                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--settings-section-sublabel)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)] hover:text-[var(--settings-section-title)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
@@ -2629,7 +2629,7 @@ export function VoiceInputSection() {
                       })}
                     </div>
                   ) : (
-                    <p className="rounded-[12px] border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
+                    <p className="rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
                       {t(
                         dictionaryFilter === 'automatic'
                           ? 'settings.voiceInput.refinement.dictionary.emptyAutomatic'
@@ -2641,118 +2641,81 @@ export function VoiceInputSection() {
                   )}
                 </div>
               ) : null}
-            </div>
-          </div>
+            </SettingsField>
+          </SettingsBlock>
         ) : null}
       </VoiceInputCard>
 
       <VoiceInputCard title={t('settings.voiceInput.sections.preferences')}>
         {supportsSystemAudioMuteSetting ? (
-          <div className="flex items-center justify-between gap-5">
-            <div className="flex min-w-0 flex-col gap-1">
-              <p id="settings-search-settings-voiceInput-muteSystemAudio-label"
-                className="text-13 font-medium text-[var(--settings-section-title)]"
-                style={{ letterSpacing: '0.12px' }}
-              >
-                {t('settings.voiceInput.muteSystemAudio.label')}
-              </p>
-              <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-                {t('settings.voiceInput.muteSystemAudio.hint')}
-              </p>
-            </div>
-
-            <Switch
-              checked={settings.muteSystemAudio}
-              onCheckedChange={setMuteSystemAudio}
-              aria-label={t('settings.voiceInput.muteSystemAudio.ariaLabel')}
-            />
-          </div>
+          <SettingsRow
+            title={<span id={voiceInputSettings.muteSystemAudioLabel.targetId}>{t(voiceInputSettings.muteSystemAudioLabel.titleKey)}</span>}
+            hint={t(voiceInputSettings.muteSystemAudioLabel.descriptionKey)}
+            trailing={
+              <Switch data-setting-id={voiceInputSettings.muteSystemAudioLabel.id}
+                checked={settings.muteSystemAudio}
+                onCheckedChange={setMuteSystemAudio}
+                aria-label={t('settings.voiceInput.muteSystemAudio.ariaLabel')}
+              />
+            }
+          />
         ) : (
-          <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-            {t('settings.voiceInput.muteSystemAudio.linuxUnsupported')}
-          </p>
+          <SettingsBlock>
+            <p className={SETTINGS_HINT}>
+              {t('settings.voiceInput.muteSystemAudio.linuxUnsupported')}
+            </p>
+          </SettingsBlock>
         )}
 
-        <div className={cn(
-          'flex items-center justify-between gap-5 pt-4',
-          supportsSystemAudioMuteSetting && 'border-t border-[var(--settings-theme-card-border)]',
-        )}>
-          <div className="flex min-w-0 flex-col gap-1">
-            <p id="settings-search-settings-voiceInput-fastActivation-label"
-              className="text-13 font-medium text-[var(--settings-section-title)]"
-              style={{ letterSpacing: '0.12px' }}
-            >
-              {t('settings.voiceInput.fastActivation.label')}
-            </p>
-            <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.fastActivation.hint')}
-            </p>
-          </div>
-
-          <Switch
-            checked={settings.fastActivationEnabled}
-            onCheckedChange={setFastActivationEnabled}
-            aria-label={t('settings.voiceInput.fastActivation.ariaLabel')}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-5 border-t border-[var(--settings-theme-card-border)] pt-4">
-          <div className="flex min-w-0 flex-col gap-1">
-            <p id="settings-search-settings-voiceInput-composerLongPress-label"
-              className="text-13 font-medium text-[var(--settings-section-title)]"
-              style={{ letterSpacing: '0.12px' }}
-            >
-              {t('settings.voiceInput.composerLongPress.label')}
-            </p>
-            <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.composerLongPress.hint')}
-            </p>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <DefaultOverrideControls
-              isCustomized={settings.composerLongPressEnabledOverride != null}
-              onReset={() => {
-                void resetComposerLongPressEnabled().then((ok) => {
-                  if (ok) toast.success(t('settings.defaults.restored'));
-                });
-              }}
+        <SettingsRow
+          title={<span id={voiceInputSettings.fastActivationLabel.targetId}>{t(voiceInputSettings.fastActivationLabel.titleKey)}</span>}
+          hint={t(voiceInputSettings.fastActivationLabel.descriptionKey)}
+          trailing={
+            <Switch data-setting-id={voiceInputSettings.fastActivationLabel.id}
+              checked={settings.fastActivationEnabled}
+              onCheckedChange={setFastActivationEnabled}
+              aria-label={t('settings.voiceInput.fastActivation.ariaLabel')}
             />
-            <Switch
-              checked={settings.composerLongPressEnabled}
-              onCheckedChange={setComposerLongPressEnabled}
-              aria-label={t('settings.voiceInput.composerLongPress.ariaLabel')}
+          }
+        />
+
+        <SettingsRow
+          title={<span id={voiceInputSettings.interactionSoundLabel.targetId}>{t(voiceInputSettings.interactionSoundLabel.titleKey)}</span>}
+          hint={t(voiceInputSettings.interactionSoundLabel.descriptionKey)}
+          trailing={
+            <Switch data-setting-id={voiceInputSettings.interactionSoundLabel.id}
+              checked={settings.playInteractionSound}
+              onCheckedChange={setPlayInteractionSound}
+              aria-label={t('settings.voiceInput.interactionSound.ariaLabel')}
             />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-5 border-t border-[var(--settings-theme-card-border)] pt-4">
-          <div className="flex min-w-0 flex-col gap-1">
-            <p id="settings-search-settings-voiceInput-interactionSound-label"
-              className="text-13 font-medium text-[var(--settings-section-title)]"
-              style={{ letterSpacing: '0.12px' }}
-            >
-              {t('settings.voiceInput.interactionSound.label')}
-            </p>
-            <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.interactionSound.hint')}
-            </p>
-          </div>
-
-          <Switch
-            checked={settings.playInteractionSound}
-            onCheckedChange={setPlayInteractionSound}
-            aria-label={t('settings.voiceInput.interactionSound.ariaLabel')}
-          />
-        </div>
+          }
+        />
       </VoiceInputCard>
 
+      <VoiceSpeakerFilterCard
+        enabled={settings.speakerFilterEnabled}
+        strictness={settings.speakerFilterStrictness}
+        strictnessCustomized={settings.speakerFilterStrictnessOverride != null}
+        microphoneDeviceId={settings.microphoneDeviceId}
+        onEnabledChange={setSpeakerFilterEnabled}
+        onStrictnessChange={setSpeakerFilterStrictness}
+        onStrictnessReset={resetSpeakerFilterStrictness}
+      />
+
+      <VoiceOfflineAsrCard
+        enabled={settings.offlineAsrEnabled}
+        alwaysLocal={settings.offlineAsrAlwaysLocal}
+        onEnabledChange={setOfflineAsrEnabled}
+        onAlwaysLocalChange={setOfflineAsrAlwaysLocal}
+      />
+
       <VoiceInputCard
-        id="settings-search-voice-usage-data"
-        title={t('settings.voiceInput.sections.usageData')}
+        id={voiceInputSettings.sectionsUsageData.targetId}
+        title={t(voiceInputSettings.sectionsUsageData.titleKey)}
         action={
-          <Button
+          <Button data-settings-search-action="Reset voice-input usage statistics"
             variant="secondary"
+            tone="danger"
             size="md"
             compact
             type="button"
@@ -2764,47 +2727,49 @@ export function VoiceInputSection() {
           </Button>
         }
       >
-        <dl className="grid gap-3 sm:grid-cols-3">
-          <div className="min-w-0">
-            <dt className="text-12 leading-[1.3] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.usage.duration')}
-            </dt>
-            <dd className="mt-1 truncate text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-              {formatAudioDuration(stats.totalAudioMs)}
-            </dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="text-12 leading-[1.3] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.usage.estimatedCost')}
-            </dt>
-            <dd className="mt-1 truncate text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-              {formatUsd(cost.totalUsd)}
-            </dd>
-            <dd className="mt-1 truncate text-11 leading-[1.3] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.usage.costBreakdown', {
-                asr: formatUsd(cost.asrUsd),
-                refine: formatUsd(cost.refineUsd),
-              })}
-            </dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="text-12 leading-[1.3] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.usage.sessions')}
-            </dt>
-            <dd className="mt-1 truncate text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-              {stats.sessionCount}
-            </dd>
-            <dd className="mt-1 text-11 leading-[1.3] text-[var(--settings-section-sublabel)] opacity-70">
-              {t('settings.voiceInput.usage.outcomes', {
-                noSpeech: stats.noSpeechSessionCount,
-                failed: stats.failedSessionCount,
-              })}
-            </dd>
-          </div>
-        </dl>
+        <SettingsBlock>
+          <dl className="grid gap-3 sm:grid-cols-3">
+            <div className="min-w-0">
+              <dt className="text-12 leading-[1.3] text-[var(--text-secondary)]">
+                {t('settings.voiceInput.usage.duration')}
+              </dt>
+              <dd className="mt-1 truncate text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
+                {formatAudioDuration(stats.totalAudioMs)}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-12 leading-[1.3] text-[var(--text-secondary)]">
+                {t('settings.voiceInput.usage.estimatedCost')}
+              </dt>
+              <dd className="mt-1 truncate text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
+                {formatUsd(cost.totalUsd)}
+              </dd>
+              <dd className="mt-1 truncate text-11 leading-[1.3] text-[var(--text-secondary)]">
+                {t('settings.voiceInput.usage.costBreakdown', {
+                  asr: formatUsd(cost.asrUsd),
+                  refine: formatUsd(cost.refineUsd),
+                })}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-12 leading-[1.3] text-[var(--text-secondary)]">
+                {t('settings.voiceInput.usage.sessions')}
+              </dt>
+              <dd className="mt-1 truncate text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
+                {stats.sessionCount}
+              </dd>
+              <dd className="mt-1 text-11 leading-[1.3] text-[var(--text-secondary)]">
+                {t('settings.voiceInput.usage.outcomes', {
+                  noSpeech: stats.noSpeechSessionCount,
+                  failed: stats.failedSessionCount,
+                })}
+              </dd>
+            </div>
+          </dl>
+        </SettingsBlock>
 
-        <div className="border-t border-[var(--settings-theme-card-border)] pt-4">
-          <button
+        <SettingsBlock>
+          <button data-setting-id={voiceInputSettings.historyLabel.id}
             type="button"
             onClick={() => setHistoryExpanded((prev) => !prev)}
             aria-expanded={historyExpanded}
@@ -2815,16 +2780,13 @@ export function VoiceInputSection() {
                 : 'settings.voiceInput.historyToggle.show',
             )}
             className={cn(
-              'flex w-full items-center justify-between gap-3 rounded-[10px] py-1 text-left',
+              'flex w-full items-center justify-between gap-3 rounded-lg py-1 text-left',
               'transition-colors hover:opacity-90',
             )}
           >
-            <span id="settings-search-settings-voiceInput-history-label"
-              className="text-13 font-medium text-[var(--settings-section-title)]"
-              style={{ letterSpacing: '0.12px' }}
-            >
-              {t('settings.voiceInput.history.label')}
-              <span className="ml-2 text-12 font-normal text-[var(--settings-section-sublabel)] opacity-70">
+            <span id={voiceInputSettings.historyLabel.targetId} className={SETTINGS_ROW_LABEL_CLASS}>
+              {t(voiceInputSettings.historyLabel.titleKey)}
+              <span className="ml-2 text-12 font-normal text-[var(--text-secondary)]">
                 ({historyEntries.length})
               </span>
             </span>
@@ -2839,73 +2801,160 @@ export function VoiceInputSection() {
           </button>
 
           {historyExpanded ? (
-            <div id="voice-input-history-panel" className="mt-3">
+            <div id="voice-input-history-panel" className="mt-3 flex flex-col gap-3">
               {historyEntries.length > 0 ? (
-                <div className="flex flex-col gap-2">
-                  {historyEntries.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className={cn(
-                        'flex items-start gap-3 rounded-[12px] p-3',
-                        'border border-[var(--settings-theme-card-border)]',
-                        'bg-[var(--settings-input-bg)]',
-                      )}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="max-h-[92px] overflow-y-auto whitespace-pre-wrap break-words text-13 leading-[1.45] text-[var(--settings-section-title)]">
-                          {entry.text}
-                        </p>
-                        <p className="mt-1 text-11 leading-[1.3] text-[var(--settings-section-sublabel)] opacity-60">
-                          {formatHistoryTime(entry.createdAt, i18n.resolvedLanguage ?? i18n.language)}
-                        </p>
-                      </div>
+                <>
+                  <SearchInput
+                    data-setting-id={voiceInputSettings.historyLabel.id}
+                    value={historySearch}
+                    onChange={(next) => {
+                      setHistorySearch(next);
+                      setHistoryVisibleCount(HISTORY_PAGE_SIZE);
+                    }}
+                    aria-label={t('settings.voiceInput.history.searchAriaLabel')}
+                    placeholder={t('settings.voiceInput.history.searchPlaceholder')}
+                  />
+                  {visibleHistoryEntries.length > 0 ? (
+                    <div className="flex flex-col gap-2">
+                      {visibleHistoryEntries.map((entry) => {
+                        const hasRawDiff = Boolean(entry.rawText && entry.rawText !== entry.text);
+                        const diffExpanded = Boolean(expandedHistoryDiffIds[entry.id]);
+                        return (
+                          <div
+                            key={entry.id}
+                            className={cn(
+                              'flex flex-col gap-2 rounded-xl p-3',
+                              'border border-[var(--settings-theme-card-border)]',
+                              'bg-[var(--settings-input-bg)]',
+                            )}
+                          >
+                            <div className="flex items-start gap-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="max-h-[92px] overflow-y-auto whitespace-pre-wrap break-words text-13 leading-[1.45] text-[var(--settings-section-title)]">
+                                  {entry.text}
+                                </p>
+                                <div className="mt-1 flex flex-wrap items-center gap-2">
+                                  <p className="text-11 leading-[1.3] text-[var(--text-tertiary)]">
+                                    {formatHistoryTime(entry.createdAt, i18n.resolvedLanguage ?? i18n.language)}
+                                  </p>
+                                  {hasRawDiff ? (
+                                    <button data-settings-search-action="Toggle raw ASR vs refined comparison"
+                                      type="button"
+                                      onClick={() => toggleHistoryDiff(entry.id)}
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--settings-input-border)] px-2 py-0.5 text-11 leading-none text-[var(--settings-section-sublabel)] transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)] hover:text-[var(--settings-section-title)]"
+                                    >
+                                      <Sparkles size={11} aria-hidden />
+                                      {t(
+                                        diffExpanded
+                                          ? 'settings.voiceInput.history.hideRawComparison'
+                                          : 'settings.voiceInput.history.showRawComparison',
+                                      )}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Tip text={t('settings.voiceInput.history.copy')} side="top">
-                          <button
+                              <div className="flex shrink-0 items-center gap-1">
+                                <Tip text={t('settings.voiceInput.history.copy')} side="top">
+                                  <button data-settings-search-action="Copy this voice-input history entry"
+                                    type="button"
+                                    onClick={() => {
+                                      void handleCopyHistoryEntry(entry.text);
+                                    }}
+                                    className={cn(
+                                      'inline-flex h-8 w-8 items-center justify-center rounded-full',
+                                      'border border-[var(--settings-btn-secondary-border)]',
+                                      'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
+                                      'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
+                                    )}
+                                    aria-label={t('settings.voiceInput.history.copyAria')}
+                                  >
+                                    <Copy size={13} />
+                                  </button>
+                                </Tip>
+                                <Tip text={t('settings.voiceInput.history.delete')} side="top">
+                                  <button data-settings-search-action="Delete this voice-input history entry"
+                                    type="button"
+                                    onClick={() => deleteHistoryEntry(entry.id)}
+                                    className={cn(
+                                      'inline-flex h-8 w-8 items-center justify-center rounded-full',
+                                      'border border-[var(--settings-btn-secondary-border)]',
+                                      'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
+                                      'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
+                                    )}
+                                    aria-label={t('settings.voiceInput.history.deleteAria')}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </Tip>
+                              </div>
+                            </div>
+
+                            {hasRawDiff && diffExpanded ? (
+                              <div className="grid gap-2 rounded-lg border border-[var(--settings-input-border)] bg-[var(--settings-theme-card-bg)] p-2.5 sm:grid-cols-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-11 font-medium text-[var(--text-secondary)]">
+                                      {t('settings.voiceInput.history.rawLabel')}
+                                    </span>
+                                    <button data-settings-search-action="Copy raw ASR transcript"
+                                      type="button"
+                                      onClick={() => void handleCopyHistoryEntry(entry.rawText!)}
+                                      className="text-11 text-[var(--text-tertiary)] transition-colors hover:text-[var(--settings-section-title)]"
+                                    >
+                                      {t('settings.voiceInput.history.copy')}
+                                    </button>
+                                  </div>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-12 leading-[1.45] text-[var(--text-secondary)]">
+                                    {entry.rawText}
+                                  </p>
+                                </div>
+                                <div className="min-w-0 border-t border-[var(--settings-input-border)] pt-2 sm:border-l sm:border-t-0 sm:pl-2.5 sm:pt-0">
+                                  <span className="text-11 font-medium text-[var(--settings-section-title)]">
+                                    {t('settings.voiceInput.history.refinedLabel')}
+                                  </span>
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-12 leading-[1.45] text-[var(--settings-section-title)]">
+                                    {entry.text}
+                                  </p>
+                                </div>
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                      {filteredHistoryEntries.length > visibleHistoryEntries.length ? (
+                        <div className="flex justify-center pt-1">
+                          <Button data-settings-search-action="Load more voice-input history entries"
+                            variant="secondary"
+                            size="sm"
+                            compact
                             type="button"
-                            onClick={() => {
-                              void handleCopyHistoryEntry(entry.text);
-                            }}
-                            className={cn(
-                              'inline-flex h-8 w-8 items-center justify-center rounded-full',
-                              'border border-[var(--settings-btn-secondary-border)]',
-                              'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
-                            )}
-                            aria-label={t('settings.voiceInput.history.copyAria')}
+                            onClick={() =>
+                              setHistoryVisibleCount((count) => count + HISTORY_PAGE_INCREMENT)
+                            }
                           >
-                            <Copy size={13} />
-                          </button>
-                        </Tip>
-                        <Tip text={t('settings.voiceInput.history.delete')} side="top">
-                          <button
-                            type="button"
-                            onClick={() => deleteHistoryEntry(entry.id)}
-                            className={cn(
-                              'inline-flex h-8 w-8 items-center justify-center rounded-full',
-                              'border border-[var(--settings-btn-secondary-border)]',
-                              'bg-[var(--settings-btn-secondary-bg)] text-[var(--settings-btn-secondary-text)]',
-                              'transition-colors hover:bg-[var(--settings-btn-secondary-hover-bg)]',
-                            )}
-                            aria-label={t('settings.voiceInput.history.deleteAria')}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </Tip>
-                      </div>
+                            {t('settings.voiceInput.history.loadMore', {
+                              count: filteredHistoryEntries.length - visibleHistoryEntries.length,
+                            })}
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
-                  ))}
-                </div>
+                  ) : (
+                    <p className="rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
+                      {t('settings.voiceInput.history.noSearchResults')}
+                    </p>
+                  )}
+                </>
               ) : (
-                <p className="rounded-[12px] border border-[var(--settings-theme-card-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70">
+                <p className="rounded-xl border border-[var(--settings-theme-card-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
                   {t('settings.voiceInput.history.empty')}
                 </p>
               )}
             </div>
           ) : null}
-        </div>
+        </SettingsBlock>
       </VoiceInputCard>
-    </div>
+    </SettingsSection>
   );
 }

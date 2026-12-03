@@ -10,12 +10,18 @@
  * 之后,拦住就再也清不掉上一个账号的缓存。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 
 const h = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   trusted: true,
+  ownerGeneration: 1,
+  invalidations: new Set<() => void>(),
+  senderDestroyed: false,
+  selectFile: vi.fn(),
   canUseDeviceLink: true,
   diagnosticsInfo: vi.fn(),
+  loggers: {} as Record<string, { warn: ReturnType<typeof vi.fn> }>,
   quitHandlers: new Map<string, { fn: () => void; phase: string }>(),
   cache: {
     readMessages: vi.fn(async () => [] as Record<string, unknown>[]),
@@ -37,6 +43,8 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+  dialog: { showOpenDialog: h.selectFile },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       h.handlers.set(channel, handler);
@@ -44,7 +52,16 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../logger', () => ({
-  createLogger: (scope: string) => ({ warn: vi.fn(), error: vi.fn(), info: scope === 'device-link:ipc-diagnostics' ? h.diagnosticsInfo : vi.fn(), debug: vi.fn() }),
+  createLogger: (scope: string) => {
+    const logger = {
+      warn: vi.fn(),
+      error: vi.fn(),
+      info: scope === 'device-link:ipc-diagnostics' ? h.diagnosticsInfo : vi.fn(),
+      debug: vi.fn(),
+    };
+    h.loggers[scope] = logger;
+    return logger;
+  },
 }));
 vi.mock('../../lifecycle', () => ({
   onQuit: (name: string, fn: () => void, phase: string) => {
@@ -53,9 +70,13 @@ vi.mock('../../lifecycle', () => ({
 }));
 // 读路径要比对 owner 作用域路径(账号边界复核),这里给个稳定值即可。
 vi.mock('../../appSessionState', () => ({
+  onAppSessionInvalidated: (cancel: () => void) => { h.invalidations.add(cancel); return () => h.invalidations.delete(cancel); },
+  getActiveAppSession: () => ({ dataOwnerId: 'owner-x', generation: h.ownerGeneration, mode: 'cloud' }),
+  isAppSessionBoundaryPending: () => false,
   activeOwnerScopeKey: (): string => 'cloud:owner-x:1',
   ownerScopedUserDataPath: (...parts: string[]): string => ['/data/owners/x', ...parts].join('/'),
 }));
+vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 // 读路径还会查 purge 队列是否有待清记录;边界测试只关心授权,给"干净"。
 vi.mock('../mirrorCachePurgeQueue', () => ({
   enqueuePurge: vi.fn(async () => undefined),
@@ -77,7 +98,7 @@ vi.mock('../../appCapabilities', () => ({
 vi.mock('../mirrorCacheStore', () => ({
   getMirrorCache: () => h.cache,
 }));
-vi.mock('../../serverApiClient', () => ({
+vi.mock('../../serverApiClient.desktop', () => ({
   serverApiFetch: vi.fn(),
   ServerApiError: class ServerApiError extends Error {},
 }));
@@ -94,12 +115,23 @@ vi.mock('../../clientEndpointsService.js', () => ({
 }));
 vi.mock('../index', () => ({
   getDeviceLinkStatus: () => 'online',
+  getDeviceLinkPeerLinks: () => ({ links: [{ deviceId: 'dev-1', path: 'relay', rttMs: 12, open: true, sentAgoMs: null, receivedAgoMs: null }], relayRttMs: 40 }),
+  hasOfflineDirectPath: () => false,
+  isDeviceDataPathAvailable: () => false,
+  isPeerControlAvailable: () => true,
+  getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
+  isPresenceFreshAfterRequest: () => false,
+  forgetPeerControlState: () => {},
+  getDirectDataDeviceIds: () => [],
   getDeviceLinkConnectionIssue: () => null,
   isDeviceLinkStandby: () => false,
+  getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   clearDeviceResponsiveness: vi.fn(),
   setRemoteControlEnabled: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
+  rejoinThisDevice: vi.fn(),
   openRemoteLink: vi.fn(),
   closeRemoteLink: vi.fn(),
   remoteInvoke: vi.fn(),
@@ -123,7 +155,7 @@ vi.mock('../index', () => ({
     authoritativeName: null,
   }),
 }));
-vi.mock('../dispatch', () => ({ getActiveControllers: () => [] }));
+vi.mock('../dispatch.desktop', () => ({ getActiveControllers: () => [] }));
 vi.mock('../filePeer', () => ({ tryUploadPeerAttachment: vi.fn(async () => null) }));
 vi.mock('../outboundMedia', () => ({
   rewriteOutboundMedia: vi.fn(async (_c, a) => a),
@@ -133,7 +165,7 @@ vi.mock('../outboundSessionReferences', () => ({
   outboundSessionReferencesRequested: () => false,
   rewriteOutboundSessionReferences: vi.fn(async (_c, a) => a),
 }));
-vi.mock('../settings-store', () => ({
+vi.mock('../settings-store.desktop', () => ({
   forgetLastKnownDeviceName: vi.fn(),
   isPlaceholderDeviceName: () => false,
   normalizeCachedDeviceName: (name: string) => name.trim() || null,
@@ -158,8 +190,11 @@ vi.mock('../subscriptionRefcount', () => ({
 
 import { DEVICE_LINK_INVOKE } from '../../../shared/deviceLinkIpc';
 import { registerDeviceLinkIpc } from '../ipc';
+import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from '../sourceFileAccessRecovery';
+import { rewriteOutboundMedia } from '../outboundMedia';
 import { DeviceLinkError, REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
 import { DESKTOP_LOCAL } from '../../../shared/remoteDesktop';
+import { LOCAL_NETWORK_LOCAL } from '../../../shared/localNetwork';
 import {
   setRemoteControlEnabled,
   revokeController,
@@ -167,9 +202,23 @@ import {
   disconnectAllControllers,
   remoteInvoke,
 } from '../index';
-import { setDeviceControlEnabled } from '../settings-store';
+import { setDeviceControlEnabled } from '../settings-store.desktop';
 
-const EVENT = { sender: { id: 42 } } as Electron.IpcMainInvokeEvent;
+const senderEvents = new EventEmitter();
+// sender 销毁后再读这些属性,Electron 会直接抛「对象已失效」——作用域守卫必须在
+// isDestroyed() 处停住,不能再碰 frame / window(#10906 review)。
+const destroyedAccess = (): never => { throw new Error('Object has been destroyed'); };
+const FRAME = {
+  get detached(): boolean { return h.senderDestroyed ? destroyedAccess() : false; },
+};
+const sender = Object.assign(senderEvents, { id: 42, isDestroyed: () => h.senderDestroyed, mainFrame: FRAME });
+Object.defineProperty(sender, 'mainFrame', {
+  get: () => (h.senderDestroyed ? destroyedAccess() : FRAME),
+});
+const EVENT = {
+  sender,
+  senderFrame: FRAME,
+} as unknown as Electron.IpcMainInvokeEvent;
 
 /** 五个 channel 与一份能过运行期校验的最小 payload。 */
 const MIRROR_CACHE_CALLS: Array<[string, unknown]> = [
@@ -195,11 +244,215 @@ async function call(channel: string, payload: unknown): Promise<unknown> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(remoteInvoke).mockReset();
+  vi.mocked(rewriteOutboundMedia).mockReset().mockImplementation(async (_channel, args) => args);
+  h.selectFile.mockReset();
+  senderEvents.removeAllListeners();
+  h.invalidations.clear();
   h.handlers.clear();
   h.quitHandlers.clear();
   h.trusted = true;
+  h.ownerGeneration = 1;
+  h.senderDestroyed = false;
   h.canUseDeviceLink = true;
   registerDeviceLinkIpc();
+});
+
+// #6530 native recovery is installed only by the trusted foreground send adapter.
+// The real rewrite/read boundary is covered in outboundMedia.test.ts; here the
+// observable contract is exactly one final message, or none on cancellation/staleness.
+describe('attachment access confirmation IPC', () => {
+  const source = '/private/wechat/test.pdf';
+  const payload = { deviceId: 'receiver', channel: 'maker:send', args: ['session', { content: [] }] };
+  const denied = () => Object.assign(new Error('source denied'), { code: 'EPERM', syscall: 'open', path: source });
+  function installReadFailure() {
+    const read = vi.fn().mockRejectedValueOnce(denied()).mockResolvedValue('uploaded-ref');
+    vi.mocked(rewriteOutboundMedia).mockImplementationOnce(async (_channel, args) => {
+      const ref = await readWithSourceFileAccessRecovery(source, read);
+      return [args[0], { content: [{ type: 'file', path: ref }] }];
+    });
+    return read;
+  }
+
+  it('continues the original send exactly once after selecting its source', async () => {
+    const read = installReadFailure();
+    h.selectFile.mockResolvedValueOnce({ canceled: false, filePaths: [source] });
+    vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result: 'accepted' });
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, payload)).resolves.toBe('accepted');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(h.selectFile).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ defaultPath: source, properties: ['openFile'] }));
+    expect(remoteInvoke).toHaveBeenCalledOnce();
+    expect(vi.mocked(remoteInvoke).mock.calls[0][2]).toEqual(['session', { content: [{ type: 'file', path: 'uploaded-ref' }] }]);
+  });
+
+  it('keeps uploaded bytes when a dispatched message has an uncertain result', async () => {
+    const discard = vi.fn();
+    vi.mocked(rewriteOutboundMedia).mockImplementationOnce(async (_channel, args) => {
+      onSourceFileAccessDiscard(discard);
+      return args;
+    });
+    vi.mocked(remoteInvoke).mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'uncertain'));
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, payload)).rejects.toThrow();
+    expect(remoteInvoke).toHaveBeenCalledOnce();
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  // Regression: HashRouter task switches fired did-start-navigation while a send
+  // was pending. Existing tests only covered document replacement, so ordinary
+  // navigation cancelled uploads and masked transport errors as permission errors.
+  // Unit tier: invoke the registered IPC with a same-document event during media
+  // preparation / remote dispatch; observe delivery or the original timeout.
+  it.each(['preparing', 'dispatched'] as const)(
+    'preserves a remote send across a task switch while %s', async phase => {
+      const switchTask = () => senderEvents.emit(
+        'did-start-navigation', {}, 'file:///app/index.html#/cc-agent/another', true, true,
+      );
+      if (phase === 'preparing') {
+        vi.mocked(rewriteOutboundMedia).mockImplementationOnce(async (_channel, args) => {
+          switchTask();
+          sourceFileAccessTransferOptions().assertCurrent?.();
+          return args;
+        });
+        vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result: 'accepted' });
+        await expect(call(DEVICE_LINK_INVOKE.INVOKE, payload)).resolves.toBe('accepted');
+      } else {
+        vi.mocked(remoteInvoke).mockImplementationOnce(async () => {
+          switchTask();
+          throw new DeviceLinkError('INVOKE_TIMEOUT', 'uncertain');
+        });
+        await expect(call(DEVICE_LINK_INVOKE.INVOKE, payload)).rejects.toThrow('[DEVICE_LINK_TIMEOUT] uncertain');
+      }
+      expect(remoteInvoke).toHaveBeenCalledOnce();
+      expect(h.invalidations.size).toBe(0);
+      expect(senderEvents.listenerCount('did-start-navigation')).toBe(0);
+    },
+  );
+
+  it.each([false, true])('queue content edits recover only in the foreground (background=%s)', async background => {
+    const read = installReadFailure();
+    h.selectFile.mockResolvedValueOnce({ canceled: false, filePaths: [source] });
+    vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result: { sessionId: 'session', pendingQueue: [{ clientId: 'queued', files: [] }] } });
+    vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result: 'updated' });
+    const edited = { ...payload, channel: 'maker:input:update-content', args: ['session', 'queued', { files: [{ path: source }] }], scheduling: { background } };
+    if (background) {
+      await expect(call(DEVICE_LINK_INVOKE.INVOKE, edited)).rejects.toThrow();
+      expect(h.selectFile).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledOnce();
+      expect(remoteInvoke).toHaveBeenCalledOnce();
+    } else {
+      await expect(call(DEVICE_LINK_INVOKE.INVOKE, edited)).resolves.toBe('updated');
+      expect(h.selectFile).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(remoteInvoke).mock.calls[1][1]).toBe('maker:input:update-content');
+    }
+  });
+
+  it.each(['owner', 'window', 'navigation'])('cancels the confirmed upload immediately on %s invalidation', async invalidation => {
+    let attempts = 0;
+    const read = vi.fn(async () => {
+      if (++attempts === 1) throw denied();
+      const { signal } = sourceFileAccessTransferOptions();
+      expect(signal).toBeDefined();
+      const cancelled = new Promise<never>((_resolve, reject) => signal!.addEventListener('abort', () => reject(new Error('UPLOAD_CANCELLED')), { once: true }));
+      if (invalidation === 'owner') {
+        h.ownerGeneration++;
+        for (const cancel of h.invalidations) cancel();
+      } else if (invalidation === 'window') senderEvents.emit('destroyed');
+      else senderEvents.emit('did-start-navigation', {}, 'https://other.test', false, true);
+      expect(signal!.aborted).toBe(true);
+      return cancelled;
+    });
+    vi.mocked(rewriteOutboundMedia).mockImplementationOnce(async () => { await readWithSourceFileAccessRecovery(source, read); return []; });
+    h.selectFile.mockResolvedValueOnce({ canceled: false, filePaths: [source] });
+    // #10852: 作用域作废掐断在途传输时,根因是作用域失效 —— 守卫错误(带作废原因)
+    // 当主错误,中止类错误降级成 cause,便于事后分辨是谁作废的。
+    const failure = await call(DEVICE_LINK_INVOKE.INVOKE, payload).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain('PERMISSION_DENIED');
+    expect(((failure as Error).cause as Error | undefined)?.message).toContain('UPLOAD_CANCELLED');
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    expect(h.invalidations.size).toBe(0);
+    expect(senderEvents.listenerCount('destroyed')).toBe(0);
+    expect(senderEvents.listenerCount('did-start-navigation')).toBe(0);
+  });
+
+  // #10852: 传输超时是真实故障原因,不能再被兜底复查的权限错误顶替。
+  // 生产里账号边界推进会同时作废作用域并中止在途传输,而 invoke 不看中止信号,
+  // 仍会一路跑到 30 秒超时 —— 这时真实故障必须留在主错误上。
+  it('keeps the transport timeout primary when the scope expired during the transfer', async () => {
+    let aborted = false;
+    vi.mocked(remoteInvoke).mockImplementationOnce(async () => {
+      const { signal } = sourceFileAccessTransferOptions();
+      h.ownerGeneration++;                             // 传输期间账号边界推进 → 作用域复查也会失败
+      for (const cancel of h.invalidations) cancel();   // 作用域作废同时中止在途传输
+      aborted = signal?.aborted === true;
+      throw new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 30000ms');
+    });
+    const failure = await call(DEVICE_LINK_INVOKE.INVOKE, payload).catch((error: unknown) => error);
+    expect(aborted).toBe(true);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain('DEVICE_LINK_TIMEOUT');
+    expect((failure as Error).message).not.toContain('PERMISSION_DENIED');
+    expect(((failure as Error).cause as Error | undefined)?.message).toContain('PERMISSION_DENIED');
+    // 守卫命中哪一条要能从日志反推。
+    expect(h.loggers['device-link:ipc']?.warn).toHaveBeenCalledWith(
+      'device-link send scope is no longer current',
+      expect.objectContaining({ reason: 'aborted' }),
+    );
+  });
+
+  it.each(['cancel', 'wrong-file', 'owner-change', 'window-closed', 'page-changed'])('does not dispatch after %s', async outcome => {
+    const read = installReadFailure();
+    h.selectFile.mockImplementationOnce(async () => {
+      if (outcome === 'owner-change') h.ownerGeneration++;
+      if (outcome === 'window-closed') h.senderDestroyed = true;
+      if (outcome === 'page-changed') h.trusted = false;
+      return { canceled: outcome === 'cancel', filePaths: [outcome === 'wrong-file' ? '/private/other.pdf' : source] };
+    });
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, payload)).rejects.toThrow();
+    expect(read).toHaveBeenCalledOnce();
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  // #10906 review:sender 销毁后不能再读 frame / window 属性。最小失败输入:销毁后
+  // `detached` / `mainFrame` 一读就抛 —— 守卫若继续读,一次窗口关闭会变成 Electron 的
+  // 「对象已失效」,既不是用户看得懂的原因,也跳过了新增的原因日志。
+  it('reports the destroyed sender without reading frame properties after destruction', async () => {
+    installReadFailure();
+    h.selectFile.mockImplementationOnce(async () => { h.senderDestroyed = true; return { canceled: false, filePaths: [source] }; });
+    const failure = await call(DEVICE_LINK_INVOKE.INVOKE, payload).catch((error: unknown) => error);
+    expect((failure as Error).message).not.toContain('Object has been destroyed');
+    expect(h.loggers['device-link:ipc']?.warn).toHaveBeenCalledWith(
+      'device-link send scope is no longer current',
+      expect.objectContaining({ reason: 'sender-destroyed' }),
+    );
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it('rejects an untrusted sender before opening a picker or forwarding', async () => {
+    h.trusted = false;
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, payload)).rejects.toThrow('PERMISSION_DENIED');
+    expect(h.selectFile).not.toHaveBeenCalled();
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps background sends noninteractive', async () => {
+    const read = installReadFailure();
+    await expect(call(DEVICE_LINK_INVOKE.INVOKE, { ...payload, scheduling: { background: true } })).rejects.toThrow();
+    expect(read).toHaveBeenCalledOnce();
+    expect(h.selectFile).not.toHaveBeenCalled();
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+});
+
+it('rejects Renderer-supplied remote Skill approval before forwarding any request', async () => {
+  await expect(call(DEVICE_LINK_INVOKE.INVOKE, {
+    deviceId: 'private-peer', channel: 'maker:remote-resources:invoke',
+    args: [{ collectionId: 'skills', actionId: 'management:answer', input: { accepted: true } }],
+  })).rejects.toThrow('PERMISSION_DENIED');
+  expect(remoteInvoke).not.toHaveBeenCalled();
 });
 
 it.each([1_000, 30_000])('flushes completed calls on quit after %i ms without duplicate summaries', async (elapsed) => {
@@ -214,10 +467,10 @@ it.each([1_000, 30_000])('flushes completed calls on quit after %i ms without du
     const quit = h.quitHandlers.get('device-link-ipc-diagnostics');
     expect(quit?.phase).toBe('sync');
     quit!.fn();
-    const summaries = h.diagnosticsInfo.mock.calls.filter(([event]) => event === 'transport summary');
-    expect(summaries).toHaveLength(2);
-    expect(summaries.map(([, fields]) => [fields.code, fields.completed])).toEqual([
-      ['OK', 1], ['NOT_CONNECTED', 1],
+    const summaries = h.diagnosticsInfo.mock.calls.filter(([event]) => event.startsWith('transport summary'));
+    // Failing buckets stay per bucket; successes fold into one baseline line.
+    expect(summaries.map(([event, fields]) => [event, fields.code, fields.completed])).toEqual([
+      ['transport summary', 'NOT_CONNECTED', 1], ['transport summary ok', undefined, 1],
     ]);
     const count = h.diagnosticsInfo.mock.calls.length;
     quit!.fn();
@@ -345,8 +598,29 @@ describe('local control authorization IPC boundary', () => {
   });
 
   it('never exposes local grants, revocation or capture IPC to remote invokes', () => {
-    for (const channel of [...calls.map(([channel]) => channel), ...Object.values(DESKTOP_LOCAL)]) {
+    for (const channel of [...calls.map(([channel]) => channel), ...Object.values(DESKTOP_LOCAL), ...Object.values(LOCAL_NETWORK_LOCAL)]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel), channel).toBe(false);
     }
+  });
+});
+
+// 远程连接拓扑的只读 IPC 是新增的特权读(本账号设备的链路拓扑):沿 electron-security §5 两道门,
+// 不继承 GET_STATE / LIST_DEVICES 的免校验。
+describe('peer-links IPC 授权边界', () => {
+  it('sender 不可信 → 拒绝', async () => {
+    h.trusted = false;
+    await expect(call(DEVICE_LINK_INVOKE.GET_PEER_LINKS, undefined)).rejects.toThrow(/PERMISSION_DENIED/);
+  });
+
+  it('无 device-link capability → 拒绝', async () => {
+    h.canUseDeviceLink = false;
+    await expect(call(DEVICE_LINK_INVOKE.GET_PEER_LINKS, undefined)).rejects.toThrow(/PERMISSION_DENIED/);
+  });
+
+  it('sender 可信 + 有 capability → 原样返回主进程快照', async () => {
+    await expect(call(DEVICE_LINK_INVOKE.GET_PEER_LINKS, undefined)).resolves.toEqual({
+      links: [{ deviceId: 'dev-1', path: 'relay', rttMs: 12, open: true, sentAgoMs: null, receivedAgoMs: null }],
+      relayRttMs: 40,
+    });
   });
 });

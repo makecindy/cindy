@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { shell } from 'electron';
 import { prepareCodexGlobalSkillsLinks } from '../codex-global-skills.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCloudManagementExecution } from '../../host-settings/managementCalls.js';
 
 const state = vi.hoisted(() => ({
   root: '',
@@ -13,6 +14,7 @@ const state = vi.hoisted(() => ({
   raw: '',
   hold: false,
   child: null as any,
+  childEnv: undefined as NodeJS.ProcessEnv | undefined,
 }));
 vi.mock('electron', () => ({
   app: { getPath: () => state.root },
@@ -37,11 +39,17 @@ vi.mock('../codex-global-rules.js', () => ({ prepareCodexGlobalRulesCopy: vi.fn(
 vi.mock('../codex-global-plugins.js', () => ({
   prepareCodexGlobalPluginsBridge: async () => ({ routingFailures: [] }),
 }));
-vi.mock('../codex-auth-state.js', () => ({
+vi.mock('../../usageBroadcaster.js', () => ({
+  broadcastCodexAccountAuthStarted: vi.fn(),
+  broadcastCodexAccountAuthReady: vi.fn(),
+}));
+vi.mock('../codex-auth-state.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../codex-auth-state.js')>(),
   terminateCodexLoginProcess: (child: EventEmitter) => child.emit('exit', 1),
 }));
 vi.mock('node:child_process', () => ({
   spawn: (_binary: string, _args: string[], options: any) => {
+    state.childEnv = options.env;
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
@@ -69,7 +77,8 @@ import {
   parseCodexAccountIdentity,
   prepareCodexAccountHome,
   setCodexAccountRetirement,
-} from '../codex-account-auth';
+} from '../codex-account-auth.desktop';
+import { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } from '../../usageBroadcaster.js';
 
 function credential(subject: string, account = 'workspace') {
   const claims = Buffer.from(
@@ -85,18 +94,50 @@ function credential(subject: string, account = 'workspace') {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(broadcastCodexAccountAuthStarted).mockReset();
+  vi.mocked(broadcastCodexAccountAuthReady).mockReset();
   state.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-account-auth-'));
+  vi.spyOn(os, 'homedir').mockReturnValue(state.root);
   state.owner = { dataOwnerId: 'owner-a', generation: 1 };
   state.raw = credential('person-a');
   state.hold = false;
   state.child = null;
+  state.childEnv = undefined;
   setCodexAccountRetirement(async () => {});
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   fs.rmSync(state.root, { recursive: true, force: true });
 });
 
 describe('native Codex account credentials', () => {
+  it('keeps the original identity when its model cache cannot be removed', async () => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const files = ['auth.json', 'account.json', 'config.toml'];
+    const before = files.map(file => fs.readFileSync(path.join(home, file), 'utf8'));
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    state.raw = credential('person-b');
+    const rm = fs.rmSync.bind(fs);
+    vi.spyOn(fs, 'rmSync').mockImplementation((target, options) => {
+      if (target === cache) throw Object.assign(new Error('cache busy'), { code: 'EPERM' });
+      rm(target, options);
+    });
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow('cache busy');
+    expect(files.map(file => fs.readFileSync(path.join(home, file), 'utf8'))).toEqual(before);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.readFileSync(cache, 'utf8')).toBe('{"models":[]}');
+  });
+  it('signals explicit auth replacement before retirement and readiness immediately after commit', async () => {
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result.ok).toBe(true);
+    expect(broadcastCodexAccountAuthStarted).toHaveBeenCalledExactlyOnceWith('account-a');
+    expect(broadcastCodexAccountAuthReady).toHaveBeenCalledExactlyOnceWith('account-a');
+    expect(codexAccountState('account-a').authenticated).toBe(true);
+  });
+
   it('mounts private built-in and plugin skills in every independent account home', async () => {
     const real = await vi.importActual<typeof import('../codex-global-skills.js')>('../codex-global-skills.js');
     vi.mocked(prepareCodexGlobalSkillsLinks).mockImplementationOnce((home, options) =>
@@ -133,6 +174,33 @@ describe('native Codex account credentials', () => {
     expect(progress.mock.calls).toEqual([['https://auth.openai.com/authorize?test=1'], [null]]);
     expect(shell.openExternal).not.toHaveBeenCalled();
     expect(codexAccountState('account-a').authenticated).toBe(true);
+  });
+  it.each([false, true])('keeps local browser preferences while remote Linux login relays its page: %s', async (remote) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    vi.stubEnv('BROWSER', '/fixture/user-browser');
+    const prompt = vi.fn();
+    const progress = vi.fn();
+    const login = () => loginCodexAccount('account-a', () => true, progress);
+    try {
+      const result = remote
+        ? await runCloudManagementExecution({
+            signal: new AbortController().signal,
+            assertCurrent() {},
+            prompt,
+            onCancel() {},
+          }, login)
+        : await login();
+      expect(result.ok).toBe(true);
+      expect(state.childEnv?.BROWSER).toBe(remote ? '/bin/true' : '/fixture/user-browser');
+      expect(process.env.BROWSER).toBe('/fixture/user-browser');
+      expect(prompt).toHaveBeenCalledTimes(remote ? 1 : 0);
+      expect(progress).toHaveBeenLastCalledWith(null);
+      expect(codexAccountState('account-a').authenticated).toBe(true);
+      expect(shell.openExternal).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
   it('retains a chunked fallback URL while the CLI waits, rejects unrelated output and clears on cancel', async () => {
     state.hold = true;
@@ -207,6 +275,8 @@ describe('native Codex account credentials', () => {
     await loginCodexAccount('account-a', () => true);
     await loginCodexAccount('account-b', () => true);
     await logoutCodexAccount('account-a');
+    const cache = path.join(codexAccountHome('account-a'), 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[{"slug":"gpt-6.1-sol","additional_speed_tiers":["ultrafast"]}]}');
     const retire = vi.fn(async () => {
       expect(codexAccountState('account-a').authenticated).toBe(false);
     });
@@ -216,7 +286,9 @@ describe('native Codex account credentials', () => {
       ok: true,
       firstLogin: false,
       previousIdentity: 'person-a@example.test',
+      identityChanged: subject !== 'person-a' || workspace !== 'workspace',
     });
+    expect(fs.existsSync(cache)).toBe(subject === 'person-a' && workspace === 'workspace');
     expect(retire).toHaveBeenCalledExactlyOnceWith('account-a');
     expect(codexAccountState('account-a').identity).toBe(`${subject}@example.test`);
     expect(codexAccountState('account-b').identity).toBe('person-a@example.test');
@@ -234,12 +306,18 @@ describe('native Codex account credentials', () => {
     await logoutCodexAccount('account-a');
     const home = codexAccountHome('account-a');
     const identity = fs.readFileSync(path.join(home, 'account.json'), 'utf8');
+    const cache = path.join(home, 'models_cache.json');
+    const cachedModels = '{"models":[{"slug":"gpt-6.1-sol","additional_speed_tiers":["ultrafast"]}]}';
+    fs.writeFileSync(cache, cachedModels);
     state.raw = credential('person-b');
     const result = await loginCodexAccount('account-a', () => true);
     expect(result.ok).toBe(true);
+    expect(result.identityChanged).toBe(true);
+    expect(fs.existsSync(cache)).toBe(false);
     expect(result.rollbackCredentials?.()).toBe(true);
     expect(codexAccountState('account-a').authenticated).toBe(false);
     expect(fs.readFileSync(path.join(home, 'account.json'), 'utf8')).toBe(identity);
+    expect(fs.readFileSync(cache, 'utf8')).toBe(cachedModels);
     expect(fs.existsSync(path.join(home, 'auth.json'))).toBe(false);
   });
   it('does not commit a replacement cancelled while retiring the old runtime', async () => {
@@ -254,11 +332,32 @@ describe('native Codex account credentials', () => {
     });
     expect(codexAccountState('account-a').authenticated).toBe(false);
     expect(fs.existsSync(path.join(codexAccountHome('account-a'), 'auth.json'))).toBe(false);
+    expect(broadcastCodexAccountAuthStarted).toHaveBeenLastCalledWith('account-a');
+    expect(broadcastCodexAccountAuthReady).toHaveBeenLastCalledWith('account-a');
   });
   it('rolls back a committed login when its IPC owner cancels', async () => {
     const result = await loginCodexAccount('account-a', () => true);
     expect(result.rollbackCredentials?.()).toBe(true);
     expect(codexAccountState('account-a').authenticated).toBe(false);
+  });
+  it.each([false, true])('resynchronizes rollback quota reads only for the original owner (owner changed: %s)', async (ownerChanged) => {
+    await loginCodexAccount('account-a', () => true);
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    const events: string[] = [];
+    vi.mocked(broadcastCodexAccountAuthStarted).mockImplementationOnce(() => {
+      events.push(`start:${codexAccountState('account-a').identity}`);
+    });
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(() => {
+      events.push(`ready:${codexAccountState('account-a').identity}`);
+    });
+    if (ownerChanged) state.owner = { dataOwnerId: 'owner-b', generation: 2 };
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(events).toEqual(ownerChanged ? [] : [
+      'start:person-a@example.test', 'ready:person-a@example.test',
+    ]);
+    state.owner = { dataOwnerId: 'owner-a', generation: 1 };
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
   });
   it('cancels a pending login without installing its credentials', async () => {
     state.hold = true;

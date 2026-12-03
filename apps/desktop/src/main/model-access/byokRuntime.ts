@@ -1,5 +1,5 @@
 import type { ByokCache } from './byokCache.js';
-import { BYOK_PROVIDERS_PATH, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
+import { BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
 import {
   setByokCredentialReader,
   setByokEndpointReader,
@@ -8,11 +8,12 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import { setManagedProviders } from '../maker-host/active-catalog.js';
 import { beginProviderRouteMutation } from '../maker-host/provider-route.js';
-import { serverApiFetch } from '../serverApiClient.js';
+import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createByokSync, type ByokConnection } from './byokSync.js';
-import { buildByokProvider } from './byokProvider.js';
+import { buildByokProvider, byokProviderPresentation } from './byokProvider.js';
 import { buildByokPricing, setByokPricing } from './byokPricing.js';
+import { cindyAutoModelIdsChanged } from './modelsSyncRefresh.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('byokRuntime');
@@ -99,6 +100,8 @@ export function createByokRuntime(
   onPricingChanged?: () => void,
   cache?: ByokCache,
   onCodexRoutesChanged?: () => void,
+  /** 号池目录里的 Cindy Auto 有增减：Auto 可能换了来源，请调用方让 Cindy AI 列表也刷新。 */
+  onCindyAutoModelsChanged?: () => void,
 ) {
   let installed: readonly ByokConnection[] = [];
   let installedDirectory: readonly ByokProvider[] = [];
@@ -131,8 +134,7 @@ export function createByokRuntime(
       return connection
         ? buildByokProvider(connection)
         : {
-            id: provider.id,
-            name: provider.name,
+            ...byokProviderPresentation(provider),
             source: 'organization',
             auth: { method: 'managed' },
             access: { kind: 'managed' },
@@ -159,7 +161,7 @@ export function createByokRuntime(
   return createByokSync({
     cache,
     fetch: async (path, options) => {
-      const logLabel = path === BYOK_PROVIDERS_PATH
+      const logLabel = (BYOK_PROVIDERS_PATHS as readonly string[]).includes(path)
         ? '/api/model-access/byok/providers'
         : path === BYOK_CREDENTIALS_PATH
           ? '/api/model-access/byok/credentials'
@@ -183,6 +185,10 @@ export function createByokRuntime(
         isDeepStrictEqual(installedDirectory, directory)
       )
         return;
+      const cindyAutoChanged = cindyAutoModelIdsChanged(
+        installedDirectory.flatMap((provider) => provider.models),
+        directory.flatMap((provider) => provider.models),
+      );
       const previousDispatchState = dispatchState(installedDirectory, installed);
       const nextDispatchState = dispatchState(directory, connections);
       const previousCodexState = codexHostState(installedDirectory, installed);
@@ -248,6 +254,13 @@ export function createByokRuntime(
         onPricingChanged?.();
       } catch {
         log.warn('reference price notification failed');
+      }
+      if (cindyAutoChanged) {
+        try {
+          onCindyAutoModelsChanged?.();
+        } catch {
+          log.warn('Cindy Auto refresh notification failed');
+        }
       }
     },
   });

@@ -156,8 +156,11 @@ describe('installSwallowActivationClick (DOM adapter)', () => {
     click: true,
   };
 
-  it('is a no-op on non-win32 platforms — no listeners registered', () => {
-    for (const platform of ['darwin', 'linux', 'freebsd', '']) {
+  // Regression (Linux parity): Linux desktop WMs pass the activating left click
+  // through to client windows like Windows does, while macOS uses native
+  // `acceptFirstMouse: false`. Tier: unit (node).
+  it('is a no-op on platforms that do not use the DOM adapter — no listeners registered', () => {
+    for (const platform of ['darwin', 'freebsd', '']) {
       const win = makeWindow();
       const dispose = installSwallowActivationClick({
         window: win,
@@ -170,71 +173,77 @@ describe('installSwallowActivationClick (DOM adapter)', () => {
     }
   });
 
-  it('on win32 wires focus/blur (bubble) and the pointer/mouse family (capture) only', () => {
-    const win = makeWindow();
-    installSwallowActivationClick({
-      window: win,
-      platform: 'win32',
-      performanceNow: () => 0,
-    });
+  it.each(['win32', 'linux'] as const)(
+    'on %s wires focus/blur (bubble) and the pointer/mouse family (capture) only',
+    (platform) => {
+      const win = makeWindow();
+      installSwallowActivationClick({
+        window: win,
+        platform,
+        performanceNow: () => 0,
+      });
 
-    const expectedTypes = Object.keys(CAPTURE_BY_TYPE);
-    expect(win.addEventListener).toHaveBeenCalledTimes(expectedTypes.length);
-    for (const type of expectedTypes) {
-      expect(win.listeners.has(type)).toBe(true);
-      // pointer/mouse in capture phase, focus/blur in bubble phase.
-      expect(win.captureByType.get(type)).toBe(CAPTURE_BY_TYPE[type]);
-    }
-    // Right/middle-click specific events are intentionally NOT wired.
-    for (const type of ['auxclick', 'dblclick', 'contextmenu']) {
-      expect(win.listeners.has(type)).toBe(false);
-    }
-  });
+      const expectedTypes = Object.keys(CAPTURE_BY_TYPE);
+      expect(win.addEventListener).toHaveBeenCalledTimes(expectedTypes.length);
+      for (const type of expectedTypes) {
+        expect(win.listeners.has(type)).toBe(true);
+        // pointer/mouse in capture phase, focus/blur in bubble phase.
+        expect(win.captureByType.get(type)).toBe(CAPTURE_BY_TYPE[type]);
+      }
+      // Right/middle-click specific events are intentionally NOT wired.
+      for (const type of ['auxclick', 'dblclick', 'contextmenu']) {
+        expect(win.listeners.has(type)).toBe(false);
+      }
+    },
+  );
 
-  it('swallows a primary-button activation click, passes through non-primary buttons', () => {
-    const win = makeWindow();
-    let now = 0;
-    installSwallowActivationClick({
-      window: win,
-      platform: 'win32',
-      performanceNow: () => now,
-    });
+  it.each(['win32', 'linux'] as const)(
+    'on %s swallows a primary-button activation click, passes through non-primary buttons',
+    (platform) => {
+      const win = makeWindow();
+      let now = 0;
+      installSwallowActivationClick({
+        window: win,
+        platform,
+        performanceNow: () => now,
+      });
 
-    function fire(kind: SwallowEventKind, button = 0): {
-      stopImmediatePropagation: ReturnType<typeof vi.fn>;
-      preventDefault: ReturnType<typeof vi.fn>;
-    } {
-      const stopImmediatePropagation = vi.fn();
-      const preventDefault = vi.fn();
-      const event = { stopImmediatePropagation, preventDefault, button } as unknown as Event;
-      const listener = win.listeners.get(kind);
-      if (!listener) throw new Error(`no listener for ${kind}`);
-      listener(event);
-      return { stopImmediatePropagation, preventDefault };
-    }
+      function fire(kind: SwallowEventKind, button = 0): {
+        stopImmediatePropagation: ReturnType<typeof vi.fn>;
+        preventDefault: ReturnType<typeof vi.fn>;
+      } {
+        const stopImmediatePropagation = vi.fn();
+        const preventDefault = vi.fn();
+        const event = { stopImmediatePropagation, preventDefault, button } as unknown as Event;
+        const listener = win.listeners.get(kind);
+        if (!listener) throw new Error(`no listener for ${kind}`);
+        listener(event);
+        return { stopImmediatePropagation, preventDefault };
+      }
 
-    now = 0;
-    fire('blur');
-    now = 1_000;
-    fire('focus');
+      now = 0;
+      fire('blur');
+      now = 1_000;
+      fire('focus');
 
-    // Primary (left) button — swallowed.
-    now = 1_010;
-    const down = fire('pointerdown', 0);
-    expect(down.stopImmediatePropagation).toHaveBeenCalledTimes(1);
-    expect(down.preventDefault).toHaveBeenCalledTimes(1);
+      // Primary (left) button — swallowed.
+      now = 1_010;
+      const down = fire('pointerdown', 0);
+      expect(down.stopImmediatePropagation).toHaveBeenCalledTimes(1);
+      expect(down.preventDefault).toHaveBeenCalledTimes(1);
 
-    now = 1_050;
-    const click = fire('click', 0);
-    expect(click.stopImmediatePropagation).toHaveBeenCalledTimes(1);
-    expect(click.preventDefault).toHaveBeenCalledTimes(1);
+      now = 1_050;
+      const click = fire('click', 0);
+      expect(click.stopImmediatePropagation).toHaveBeenCalledTimes(1);
+      expect(click.preventDefault).toHaveBeenCalledTimes(1);
 
-    // A separate later click passes through untouched.
-    now = 3_000;
-    const passthrough = fire('click', 0);
-    expect(passthrough.stopImmediatePropagation).not.toHaveBeenCalled();
-    expect(passthrough.preventDefault).not.toHaveBeenCalled();
-  });
+      // A separate later click passes through untouched.
+      now = 3_000;
+      const passthrough = fire('click', 0);
+      expect(passthrough.stopImmediatePropagation).not.toHaveBeenCalled();
+      expect(passthrough.preventDefault).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not swallow right-click or middle-click activation (button !== 0)', () => {
     const win = makeWindow();

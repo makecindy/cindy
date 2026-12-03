@@ -5,6 +5,8 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
 import {
+  findRetryableDismissedErrorTailClientId,
+  isSessionTailContinuationSuppressed,
   isContinuationQueueItem,
   resolveSessionTailBanner,
   type ResolveSessionTailBannerInput,
@@ -57,6 +59,7 @@ describe('resolveSessionTailBanner — error-tail', () => {
       clientId: 'e1',
       text: i18n.t('session.tail.replyFailed'),
       rawError: 'process exited unexpectedly',
+      reason: null,
       summaryKey: 'session.tail.replyFailed',
       continueKind: 'error',
       retryable: true,
@@ -89,6 +92,17 @@ describe('resolveSessionTailBanner — error-tail', () => {
     }));
     expect(state).toMatchObject({ kind: 'error-tail', retryable: false });
     expect((state as { text: string }).text).toContain('设置 → 模型供应商');
+  });
+
+  it('shows reasoning exhaustion details from a restored error tail', () => {
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('limit', '2026-01-01T00:00:02.000Z', {
+        message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },
+      })],
+    }));
+    expect(state).toMatchObject({ kind: 'error-tail', retryable: true });
+    expect((state as { text: string }).text).toContain('131064');
+    expect((state as { text: string }).text).toContain(i18n.t('session.tail.outputLimitReasoning'));
   });
 
   it('localizes a persisted output limit and keeps manual continuation available', () => {
@@ -136,6 +150,37 @@ describe('resolveSessionTailBanner — error-tail', () => {
     expect(encrypted).toMatchObject({ kind: 'error-tail', retryable: false });
     expect((encrypted as { text: string }).text).toContain('加密');
   });
+
+  it('does not relabel a concrete compact overflow as unreadable encrypted history', () => {
+    const state = resolveSessionTailBanner(baseInput({
+      messages: [errorRow('overflow', '2026-01-01T00:00:02.000Z', {
+        message: 'Error running remote compact task: maximum context length exceeded',
+        reason: 'context-overflow',
+      })],
+    }));
+    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t('session.tail.replyFailed'), retryable: true });
+    expect((state as { text: string }).text).not.toContain(i18n.t('session.tail.remoteCompactEncryptedContent'));
+  });
+
+  // Compact-specific failures can be rebuilt by the host, unlike bare ciphertext errors.
+  it.each([
+    ['context-overflow', 'Error running remote compact task: invalid_encrypted_content'],
+    ['remote-compact-encrypted-content', 'Error running remote compact task: invalid_encrypted_content'],
+    ['context-overflow', 'Error running remote compact task'],
+  ])(
+    'keeps recovery available for a compact ciphertext failure (%s)',
+    (reason, message) => {
+      const state = resolveSessionTailBanner(baseInput({
+        messages: [errorRow('compact', '2026-01-01T00:00:02.000Z', {
+          message, reason,
+        })],
+      }));
+      expect(state).toMatchObject({
+        kind: 'error-tail', retryable: true,
+        text: i18n.t('session.tail.remoteCompactEncryptedContent'),
+      });
+    },
+  );
 
   it('does not fire when the error row is dismissed, superseded, or locally hidden', () => {
     const dismissed = resolveSessionTailBanner(baseInput({
@@ -187,6 +232,23 @@ describe('resolveSessionTailBanner — error-tail', () => {
         credentialSwitchWait: { blockedBySessionIds: ['other'] },
       },
     }))).toBeNull();
+    expect(resolveSessionTailBanner(baseInput({
+      messages,
+      projection: {
+        error: null,
+        credentialSwitchWait: null,
+        autoResumePending: { reason: 'codex_reconnect_stalled' },
+      },
+    }))).toBeNull();
+    expect(isSessionTailContinuationSuppressed({
+      projection: {
+        error: null,
+        credentialSwitchWait: null,
+        autoResumePending: { reason: 'codex_reconnect_stalled' },
+      },
+      isSessionStreaming: false,
+      continuationInFlight: false,
+    })).toBe(true);
     expect(resolveSessionTailBanner(baseInput({ messages, isSessionStreaming: true }))).toBeNull();
     // 在途续跑(pendingQueue + settling 并集由调用方计算)是单点抑制输入
     expect(resolveSessionTailBanner(baseInput({ messages, continuationInFlight: true }))).toBeNull();
@@ -197,6 +259,43 @@ describe('resolveSessionTailBanner — error-tail', () => {
     expect(isContinuationQueueItem({ text: '普通消息' })).toBe(false);
     // 其它 UI trigger(Mivo 等)不推进失败 turn,前缀匹配会误抑制——必须精确匹配
     expect(isContinuationQueueItem({ text: '[UI_ACTION_TRIGGER] regenerate image' })).toBe(false);
+  });
+});
+
+// Unit: after the tail notice is closed, the history card still needs a retry entry for transient
+// provider failures (user report 2026-11-29, aligned with Desktop ErrorMessageCard). Before the fix
+// a dismissed tail row had no retry anywhere; non-transient failures must stay without one.
+describe('findRetryableDismissedErrorTailClientId', () => {
+  const overload = { message: 'The plugin engine service is temporarily busy.', reason: 'acp-overloaded' };
+  it.each([
+    ['persisted dismissal', { ...overload, dismissed: true }, new Set<string>(), 'e1'],
+    ['local dismissal before it syncs', overload, new Set(['e1']), 'e1'],
+    ['upstream 5xx', { message: '550 status code (no body)', dismissed: true }, new Set<string>(), 'e1'],
+    ['network', { message: 'fetch failed: ECONNRESET', dismissed: true }, new Set<string>(), 'e1'],
+    ['still shown in the tail notice', overload, new Set<string>(), null],
+    ['unknown failure', { message: 'process exited unexpectedly', dismissed: true }, new Set<string>(), null],
+    ['app-exit marker', { message: 'interrupted', reason: APP_EXIT_INTERRUPTED_REASON, dismissed: true }, new Set<string>(), null],
+  ])('%s', (_case, content, locallyDismissed, expected) => {
+    const rows = [errorRow('e1', '2026-01-01T00:00:02.000Z', content)];
+    expect(findRetryableDismissedErrorTailClientId(rows, locallyDismissed)).toBe(expected);
+  });
+
+  // The tail notice always carries a Retry button for these failures, so its copy must point to it
+  // instead of "try again later"; network failures were shown as a bare "reply failed" before.
+  it.each([
+    ['overload', overload, 'session.tail.overloadBusyRetry'],
+    ['network', { message: 'fetch failed: ECONNRESET' }, 'session.tail.networkUnreachableRetry'],
+  ])('points the %s tail notice to its Retry button', (_case, content, key) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', content)] }));
+    expect(state).toMatchObject({ kind: 'error-tail', text: i18n.t(key), retryable: true });
+  });
+
+  it('drops the retry once a later message supersedes the failure', () => {
+    const rows = [
+      errorRow('e1', '2026-01-01T00:00:02.000Z', { ...overload, dismissed: true }),
+      message({ id: 'u2', role: 'user', content: { text: '换个方法' }, createdAt: '2026-01-01T00:00:03.000Z' }),
+    ];
+    expect(findRetryableDismissedErrorTailClientId(rows, new Set())).toBeNull();
   });
 });
 

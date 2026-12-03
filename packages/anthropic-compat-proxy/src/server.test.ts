@@ -19,18 +19,22 @@ import {
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
   createEmptyThinkingRecoveryRule,
+  createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
   createImageGenerationIdRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule,
   createToolUseProviderSpecificFieldsRecoveryRule,
+  createToolReferenceRecoveryRule,
+  createNativeMcpHistoryRecoveryRule,
   createVllmResponsesCompatibilityRule,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacency,
   stripEncryptedContentFromBody,
 } from './transform.js';
 import { createXaiModelInputRecoveryRule } from './xai-model-input.js';
+import { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 import { createAnthropicEffortCompatibilityRule } from './anthropic-effort-compatibility.js';
-import { listenOnAvailableLoopbackPort } from './test-loopback-server.js';
+import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { createThreadStripController } from './thread-strip-controller.js';
 import type { ProxyHandle, RequestTransform } from './types.js';
 
@@ -106,6 +110,7 @@ let upstreamClose: (() => Promise<void>) | null = null;
 
 afterEach(async () => {
   if (proxy) { await proxy.dispose(); proxy = null; }
+  await closeTestConnections();
   if (upstreamClose) { await upstreamClose(); upstreamClose = null; }
 });
 
@@ -117,6 +122,143 @@ async function post(url: string, body: unknown): Promise<{ status: number; text:
   });
   return { status: res.status, text: await res.text() };
 }
+
+// #9928 / integration: an upstream 404 names one unsaved reasoning item in a
+// stateless replay. Legacy 400/422 rule tests do not cover this status or its buffer limit.
+describe('stateless Responses reasoning recovery', () => {
+  const missingReasoningItemRecoveryRule = createMissingReasoningItemRecoveryRule(() => true);
+  const stale = { type: 'reasoning', id: 'rs_deepseek', encrypted_content: null };
+  const retained = [
+    { type: 'reasoning', id: 'rs_deepseek', encrypted_content: 'sealed' },
+    { type: 'reasoning', id: 'rs_healthy', encrypted_content: 'healthy' },
+    { type: 'item_reference', id: 'msg_prior' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'done' },
+    { type: 'compaction', encrypted_content: 'compacted-context' },
+    { role: 'user', content: 'continue' },
+  ];
+  const missing = JSON.stringify({
+    error: { message: "Item with id 'rs_deepseek' not found. Items are not persisted when `store` is set to false." },
+  });
+
+  it.each([
+    { name: 'full stateless history', link: {} },
+    { name: 'history linked to a response', link: { previous_response_id: 'resp_prior' } },
+    { name: 'history linked to a conversation', link: { conversation: 'conv_prior' } },
+  ])('recovers a gzip 404 with $name in one retry', async ({ link }) => {
+    const otherStale = { type: 'reasoning', id: 'rs_other', encrypted_content: null };
+    const linked = Object.keys(link).length > 0;
+    const upstream = await startFakeUpstream((_idx, body, res) => {
+      const { input } = JSON.parse(body) as { input: Array<{ id?: string; encrypted_content?: string }> };
+      const missingId = input.find((item) =>
+        (item.id === stale.id || (!linked && item.id === otherStale.id)) && !item.encrypted_content,
+      )?.id;
+      if (missingId) {
+        res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+        res.end(gzipSync(missing.replace(stale.id, missingId)));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"output":[]}');
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+
+    const reference = { type: 'item_reference', id: stale.id };
+    const otherReference = { type: 'item_reference', id: otherStale.id };
+    const request = {
+      model: 'gpt-6.2-sol', store: false, ...link, input: [stale, reference, otherStale, otherReference, ...retained],
+    };
+    const recovered = { ...request, input: linked ? [otherStale, otherReference, ...retained] : retained };
+    expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
+    expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, recovered]);
+  });
+
+  // Live #9928 repro: the gateway produced both a summary-only item and a
+  // sealed item from the foreign provider in the same history.
+  it('recovers the named encrypted reasoning rejection after the missing-item retry', async () => {
+    const foreignSealed = { type: 'reasoning', id: 'rs_foreign_sealed', encrypted_content: 'foreign' };
+    const invalid = JSON.stringify({ error: {
+      code: 'invalid_encrypted_content',
+      message: 'The encrypted content for item rs_foreign_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
+    } });
+    const upstream = await startFakeUpstream((idx, _body, res) => {
+      res.writeHead(idx === 0 ? 404 : idx === 1 ? 400 : 200, { 'content-type': 'application/json' });
+      res.end([missing, invalid, '{"output":[]}'][idx] ?? invalid);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [], recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+    const request = { store: false, input: [stale, foreignSealed, ...retained] };
+    expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
+    expect(upstream.bodies.map((body) => JSON.parse(body).input))
+      .toEqual([request.input, [foreignSealed, ...retained], retained]);
+  });
+
+  it('passes through a chunked 404 above the inspection cap without dropping bytes or retrying', async () => {
+    const tail = 'x'.repeat(128 * 1024);
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.write(missing);
+      res.end(tail);
+    });
+    upstreamClose = upstream.close;
+    const observed: Buffer[] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+      responseObserver: () => ({ onData: (chunk) => observed.push(chunk) }),
+    });
+
+    expect(await post(proxy.url, { store: false, input: [stale] }))
+      .toEqual({ status: 404, text: missing + tail });
+    expect(Buffer.concat(observed).toString()).toBe(missing + tail);
+    expect(upstream.bodies).toHaveLength(1);
+  });
+
+  it('passes through a gzip 404 whose decoded body exceeds the inspection cap', async () => {
+    const original = missing + ' '.repeat(128 * 1024);
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+      res.end(gzipSync(original));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+
+    expect(await post(proxy.url, { store: false, input: [stale] }))
+      .toEqual({ status: 404, text: original });
+    expect(upstream.bodies).toHaveLength(1);
+  });
+
+  it.each([
+    { store: true, firstError: missing, requestCount: 1 },
+    { store: false, firstError: '{"error":"route not found"}', requestCount: 1 },
+    { store: false, firstError: missing, requestCount: 2 },
+  ])('preserves $firstError with store=$store after the available retry budget', async ({ store, firstError, requestCount }) => {
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(firstError);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+
+    expect(await post(proxy.url, { store, input: [stale] })).toEqual({ status: 404, text: firstError });
+    expect(upstream.bodies).toHaveLength(requestCount);
+  });
+});
 
 describe('anthropic-compat-proxy loopback port guard', () => {
   it('tracks Fetch standard bad ports used by HTTP clients', () => {
@@ -171,6 +313,40 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(json.error.message).toMatch(new RegExp(`connect ECONNREFUSED 127\\.0\\.0\\.1:${port}`));
     expect(json.error.message).toMatch(/nothing is listening on that local port/);
     expect(json.error.message).toMatch(/local proxy or an SSH tunnel/);
+  });
+
+  // 测试价值(unit,真实回环 HTTP):生产入口 createAnthropicCompatProxy 转发 /responses;
+  // 上游在请求体还没传完时关掉连接,客户端收 502「upstream unreachable: write EPIPE」。
+  // 2026-11-19 Codex 远程压缩反复以此失败,日志只有错误文案,分不清是请求过大、复用了
+  // 失效连接还是超时;现有用例只覆盖回环 ECONNREFUSED。最小失败输入:4 MiB 请求体,
+  // 上游收到首块数据即断开 → 失败日志须带字节数、耗时、连接是否复用,且不含 base path / query。
+  it('logs size, timing and connection reuse when the upstream drops the connection mid-upload', async () => {
+    const server = createServer((req) => {
+      req.once('data', () => req.socket.destroy());
+    });
+    const port = await listenOnAvailableLoopbackPort(server);
+    upstreamClose = () => new Promise<void>((r) => server.close(() => r()));
+    const errors: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: `http://127.0.0.1:${port}/base?key=secret-in-query`,
+      transformRequest: [],
+      logger: { error: (msg, ctx) => errors.push({ msg, ctx }) },
+    });
+
+    const payload = { model: 'test-model', input: 'x'.repeat(4 * 1024 * 1024) };
+    const result = await post(proxy.url, payload);
+
+    expect(result.status).toBe(502);
+    expect(JSON.parse(result.text).error.message).toMatch(/^upstream unreachable: /);
+    const failure = errors.find((e) => e.msg === 'upstream request failed');
+    expect(failure?.ctx).toMatchObject({
+      upstreamOrigin: `http://127.0.0.1:${port}`,
+      bodyBytes: Buffer.byteLength(JSON.stringify(payload)),
+      reusedSocket: false,
+      elapsedMs: expect.any(Number),
+    });
+    expect(failure?.ctx?.errorCode).toMatch(/^(?:EPIPE|ECONNRESET)$/);
+    expect(JSON.stringify(failure?.ctx)).not.toContain('secret-in-query');
   });
 
   it('pipes successful response bodies through a request-scoped transform', async () => {
@@ -794,6 +970,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     }).catch(() => 'rejected' as const);
     const result = await Promise.race([
       resultPromise,
+      // real-wait: bound the proxy request while the upstream cancellation path is under test.
       new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 1_000)),
     ]);
     controller.abort();
@@ -972,6 +1149,163 @@ describe('anthropic-compat-proxy tool_use provider field compatibility', () => {
 
     expect(r.status).toBe(200);
     expect(upstream.bodies).toHaveLength(2);
+  });
+});
+
+describe('unsupported native tool references (#8593)', () => {
+  const request = {
+    model: 'opencode-go/glm-5.3-flash', max_tokens: 128,
+    tools: [{ name: 'lookup', input_schema: { type: 'object' } }],
+    messages: [
+      { role: 'user', content: 'Find the lookup tool' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'search-1', name: 'ToolSearch', input: { query: 'lookup' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'search-1',
+        content: [{ type: 'tool_reference', tool_name: 'lookup' }, { type: 'text', text: 'found' }] }] },
+    ],
+  };
+  it.each(['encrypted', 'empty-thinking'] as const)('preserves native tool references when %s recovery retries', async kind => {
+    const error = kind === 'encrypted' ? ENC_ERROR_BODY
+      : JSON.stringify({ error: { message: 'each thinking block must contain thinking' } });
+    const upstream = await startFakeUpstream((index, _raw, res) => {
+      res.writeHead(index === 0 ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(index === 0 ? error : JSON.stringify({ ok: true }));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({ upstream: upstream.url, transformRequest: [],
+      recoveryRules: [createEncryptedContentRecoveryRule({ enabled: () => true }), createEmptyThinkingRecoveryRule(),
+        createToolReferenceRecoveryRule()] });
+    const input = kind === 'encrypted' ? { ...request, encrypted_content: 'ciphertext' }
+      : { ...request, messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '' },
+        ...request.messages[1]!.content] }, request.messages[2]] };
+    const response = await post(proxy.url, input);
+    expect(response.status).toBe(200);
+    expect(upstream.bodies).toHaveLength(2);
+    const retried = JSON.parse(upstream.bodies[1]!);
+    expect(retried.encrypted_content).toBeUndefined();
+    expect(retried.messages).toEqual(kind === 'encrypted' ? request.messages
+      : [{ role: 'assistant', content: request.messages[1]!.content }, request.messages[2]]);
+    expect(retried.tools).toEqual(request.tools);
+  });
+  it.each(['unsupported', 'supported', 'unrelated-error'] as const)('%s upstream preserves the retry boundary', async mode => {
+    const upstream = await startFakeUpstream((_idx, raw, res) => {
+      const body = JSON.parse(raw);
+      const content = body.messages.at(-1).content[0].content;
+      const rejected = mode === 'unrelated-error' || mode === 'unsupported' && content[0].type === 'tool_reference';
+      res.writeHead(rejected ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(rejected ? { error: { message: mode === 'unrelated-error'
+        ? 'invalid API key' : 'messages[6].content[0].content[0].type: content type tool_reference requires a native Anthropic Messages target' } }
+        : { ok: true }));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({ upstream: upstream.url,
+      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
+      recoveryRules: [createToolReferenceRecoveryRule()] });
+    // Reuse the original persisted history on both turns; recovery must not require editing it.
+    for (let turn = 0; turn < 2; turn++) {
+      const response = await fetch(`${proxy.url}/v1/messages`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) });
+      expect(response.status).toBe(mode === 'unrelated-error' ? 400 : 200);
+      await response.text();
+    }
+    expect(upstream.bodies).toHaveLength(mode === 'unsupported' ? 4 : 2);
+    if (mode === 'unsupported') {
+      const retried = JSON.parse(upstream.bodies[1]!);
+      expect(retried.messages.at(-1).content[0]).toEqual({ type: 'tool_result', tool_use_id: 'search-1',
+        content: [{ type: 'text', text: 'Available tool: lookup' }, { type: 'text', text: 'found' }] });
+      expect(retried.tools).toEqual(request.tools);
+    } else expect(JSON.parse(upstream.bodies[0]!)).toEqual(request);
+  });
+});
+
+describe('native MCP history recovery', () => {
+  const nativeUse = {
+    type: 'mcp_tool_use', id: 'mcp-1', name: 'lookup', server_name: 'example', input: { query: 'color' },
+  };
+  const nativeResult = {
+    type: 'mcp_tool_result', tool_use_id: 'mcp-1', is_error: false,
+    content: [{ type: 'text', text: 'color: blue' }],
+  };
+  const ordinaryUse = { type: 'tool_use', id: 'tool-1', name: 'echo', input: {} };
+  const ordinaryResult = { type: 'tool_result', tool_use_id: 'tool-1', content: 'echoed' };
+  const request = {
+    model: 'MiniMax-test', max_tokens: 128,
+    tools: [{ name: 'echo', input_schema: { type: 'object' } }],
+    messages: [
+      { role: 'user', content: 'Look up the color' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Looking it up' }, nativeUse, nativeResult, ordinaryUse] },
+      { role: 'user', content: [ordinaryResult, { type: 'text', text: 'Continue' }] },
+    ],
+  };
+  const rejection = "invalid params, messages.1.content.1: unsupported content type 'mcp_tool_use' (2013)";
+
+  it.each([
+    ['recovered', 200, 2],
+    ['accepted', 200, 1],
+    ['unrelated rejection', 400, 1],
+    ['still rejected after retry', 400, 2],
+  ] as const)('%s keeps the original exchange and bounds the retry', async (scenario, expectedStatus, count) => {
+    const upstream = await startFakeUpstream((index, _raw, res) => {
+      const accepted = scenario === 'accepted' || (scenario === 'recovered' && index > 0);
+      res.writeHead(accepted ? 200 : 400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(accepted ? { content: [{ type: 'text', text: 'blue' }] } : {
+        error: { message: scenario === 'unrelated rejection' ? 'invalid API key' : rejection },
+      }));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
+      recoveryRules: [createToolReferenceRecoveryRule(), createNativeMcpHistoryRecoveryRule()],
+    });
+
+    const response = await post(proxy.url, request);
+
+    expect(response.status).toBe(expectedStatus);
+    expect(upstream.bodies).toHaveLength(count);
+    expect(JSON.parse(upstream.bodies[0]!)).toEqual(request);
+    if (count === 2) {
+      const retried = JSON.parse(upstream.bodies[1]!);
+      const content = retried.messages[1].content;
+      expect(content[0]).toEqual(request.messages[1]!.content[0]);
+      expect(content[1]).toEqual({ type: 'text', text: 'Historical MCP call: ' + JSON.stringify(nativeUse) });
+      expect(content[2]).toEqual({ type: 'text', text: 'Historical MCP result: ' + JSON.stringify(nativeResult) });
+      expect(content[3]).toEqual(ordinaryUse);
+      expect(retried.messages[2]).toEqual(request.messages[2]);
+      expect(retried.tools).toEqual(request.tools);
+    }
+  });
+});
+
+describe('Anthropic context management rejection (#7041)', () => {
+  const request = {
+    model: 'claude-opus-test', max_tokens: 128,
+    context_management: { edits: [{ type: 'clear_tool_uses_20250919' }] },
+    messages: [{ role: 'user', content: 'hello' }],
+  };
+  it.each([
+    [400, 'ValidationException: context_management: Extra inputs are not permitted', 200, 2],
+    [400, 'ValidationException: context_management: Extra inputs are not permitted', 400, 2],
+    [200, '{}', 200, 1],
+    [400, 'ValidationException: unrelated_field: Extra inputs are not permitted', 400, 1],
+  ] as const)('only retries an explicit context_management rejection (%s, %s)', async (status, error, expectedStatus, count) => {
+    const upstream = await startFakeUpstream((index, _body, res) => {
+      res.writeHead(index === 0 ? status : expectedStatus, { 'content-type': 'application/json' });
+      res.end(index === 0 ? JSON.stringify({ error: { message: error } }) : '{}');
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      recoveryRules: [createAnthropicContextManagementRecoveryRule()],
+    });
+    const response = await post(proxy.url, request);
+    expect(response.status).toBe(expectedStatus);
+    expect(upstream.bodies).toHaveLength(count);
+    expect(JSON.parse(upstream.bodies[0]!)).toEqual(request);
+    if (count === 2) {
+      expect(JSON.parse(upstream.bodies[1]!)).toEqual({
+        model: request.model, max_tokens: request.max_tokens, messages: request.messages,
+      });
+    }
   });
 });
 
@@ -1673,6 +2007,109 @@ async function postWithAuth(url: string, body: unknown, authorization: string): 
   });
   return { status: res.status, text: await res.text() };
 }
+
+async function postMessages(url: string): Promise<{ status: number; text: string }> {
+  const res = await fetch(`${url}/v1/messages?beta=true`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'thread-id': 'thread-a' },
+    body: JSON.stringify({ model: 'claude-test', messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  return { status: res.status, text: await res.text() };
+}
+
+// 测试价值(unit,真实回环 HTTP):生产入口 createAnthropicCompatProxy 的转发路径拼接。
+// #12233 抓包实证:自定义供应商的 Messages 地址常存成 …/v1(Pi/Codex 通道需要带 /v1),
+// Claude Code CLI 自己又补 /v1/messages,转发层把上游 basePath 与有效请求路径直接相加,
+// 拼出 /v1/v1/messages,上游空 404 被误报为「模型不存在」;连接探测
+// (joinAnthropicMessagesUrl)已去重,所以「测试连接」通过而会话失败。Bug 依据:#12233;
+// 现有覆盖缺口:转发用例的 upstream 一律不带路径前缀,从未覆盖 basePath 与入站 /v1 的
+// 重叠。最小失败输入:upstream base 以 /v1 结尾 + 入站 POST /v1/messages?beta=true →
+// 修复前上游实收 /v1/v1/messages?beta=true。tier:unit(真实回环服务器,不 mock 网络层)。
+describe('anthropic-compat-proxy upstream base /v1 overlap (#12233)', () => {
+  it('forwards /v1/messages to a /v1-suffixed base without duplicating the prefix, keeping ?beta=true', async () => {
+    // 模拟上游仅在 /v1/messages 返回有效回复,其它路径空 404(对齐 issue 抓包)。
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      seen.push(req.url ?? '');
+      if (req.url === '/v1/messages?beta=true') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    const port = await listenOnAvailableLoopbackPort(server);
+    upstreamClose = () => new Promise<void>((r) => server.close(() => r()));
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: `http://127.0.0.1:${port}/v1`,
+      transformRequest: [],
+    });
+
+    const result = await postMessages(proxy.url);
+    expect(result.status).toBe(200);
+    expect(seen).toEqual(['/v1/messages?beta=true']);
+  });
+
+  it('removes only the overlapping segment for a gateway-prefixed base (/proxy/v1 → /proxy/v1/messages)', async () => {
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = upstream.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: `${upstream.url}/proxy/v1`,
+      transformRequest: [],
+    });
+
+    const result = await postMessages(proxy.url);
+    expect(result.status).toBe(200);
+    expect(upstream.paths).toEqual(['/proxy/v1/messages?beta=true']);
+  });
+
+  it('honors an explicit requestPath override through the same single join rule', async () => {
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = upstream.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: `${upstream.url}/proxy/v1`,
+      transformRequest: [],
+      routingTransform: () => ({ pathOverride: '/v1/messages?beta=true' }),
+    });
+
+    // 入站路径刻意与 pathOverride 不同（否则转发层忽略 override 时本用例也会过，
+    // 「显式 requestPath 优先」这条规则就没有回归保护——greptile P2 指出）。
+    const res = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'thread-a' },
+      body: JSON.stringify({ model: 'claude-test', input: 'hi' }),
+    });
+    expect(res.status).toBe(200);
+    expect(upstream.paths).toEqual(['/proxy/v1/messages?beta=true']);
+  });
+
+  it('keeps bases without a trailing /v1 untouched (no over-stripping)', async () => {
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = upstream.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: `${upstream.url}/api`,
+      transformRequest: [],
+    });
+
+    const result = await postMessages(proxy.url);
+    expect(result.status).toBe(200);
+    expect(upstream.paths).toEqual(['/api/v1/messages?beta=true']);
+  });
+});
 
 describe('anthropic-compat-proxy routingTransform', () => {
   it('routes an explicit upstream override without resolving an unavailable default upstream', async () => {
@@ -3176,6 +3613,7 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
           await Promise.race([
             seenPromise,
             new Promise<never>((_resolve, reject) => {
+              // real-wait: bound the real PI process handshake if the proxy is never reached.
               reachTimeout = setTimeout(
                 () => reject(new Error(`real PI did not reach proxy: ${stderr}`)),
                 10_000,
@@ -3201,6 +3639,7 @@ describe('anthropic-compat-proxy localHandler(路由决策交本地 handler,不�
       } finally {
         if (child && child.exitCode === null && child.signalCode === null) {
           await new Promise<void>((resolve) => {
+            // real-wait: bound child shutdown after sending SIGTERM to the real PI process.
             const timer = setTimeout(() => {
               if (child?.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
               resolve();
@@ -3675,6 +4114,84 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(0);
   });
 
+  // 回归:Codex CLI 收到 response.completed 即断开,上游 body 往往尚未 end —— 日志里 ~97%
+  // 的 /responses 被误记成 client-aborted。终态事件后断开须按正常完成收口(仍释放上游),
+  // 只有终态前断开才是失败。
+  it.each([
+    {
+      name: 'terminal event forwarded → complete',
+      events: 'event: response.created\ndata: {"type":"response.created"}\n\n'
+        + 'event: response.completed\ndata: {"type":"response.completed","response":{}}\n\n',
+      waitFor: 'response.completed',
+      expected: { type: 'complete', status: 200 },
+      observerEnds: 1,
+      disconnectLogs: 0,
+    },
+    {
+      name: 'terminal event only half sent (no blank line yet) → client-aborted',
+      events: 'event: response.created\ndata: {"type":"response.created"}\n\n'
+        + 'event: response.completed\n',
+      waitFor: 'response.completed',
+      expected: { type: 'failure', failure: 'client-aborted' },
+      observerEnds: 0,
+      disconnectLogs: 1,
+    },
+    {
+      name: 'no terminal event yet → client-aborted',
+      events: 'event: response.created\ndata: {"type":"response.created"}\n\n',
+      waitFor: 'response.created',
+      expected: { type: 'failure', failure: 'client-aborted' },
+      observerEnds: 0,
+      disconnectLogs: 1,
+    },
+  ])('client close after SSE: $name', async ({ events: sse, waitFor, expected, observerEnds, disconnectLogs }) => {
+    let sawUpstreamClose!: () => void;
+    const upstreamClosed = new Promise<void>((r) => { sawUpstreamClose = r; });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(sse);
+      // 永不 end:上游在终态事件后仍保持 body 打开。
+      res.on('close', () => sawUpstreamClose());
+    });
+    upstreamClose = upstream.close;
+    const lifecycle: Array<Record<string, unknown>> = [];
+    const infoLogs: string[] = [];
+    let ends = 0;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      logger: { info: (msg) => { infoLogs.push(msg); } },
+      routingTransform: () => ({
+        forwardLifecycle: {
+          onComplete: (status) => lifecycle.push({ type: 'complete', status }),
+          onFailure: (failure) => lifecycle.push({ type: 'failure', failure }),
+        },
+      }),
+      responseObserver: () => ({ onEnd: () => { ends += 1; } }),
+    });
+
+    const controller = new AbortController();
+    const res = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'test-model', stream: true }),
+      signal: controller.signal,
+    });
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const decoder = new TextDecoder();
+    let received = '';
+    while (!received.includes(waitFor)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      received += decoder.decode(value, { stream: true });
+    }
+    controller.abort();
+    await upstreamClosed;
+    await vi.waitFor(() => expect(lifecycle).toEqual([expected]));
+    expect(ends).toBe(observerEnds);
+    expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(disconnectLogs);
+  });
+
   it('透明重试后的上游 2xx SSE 中断时,立即收口且旧 listener 不误报客户端断开', async () => {
     const errorLogs: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
     const infoLogs: string[] = [];
@@ -3730,6 +4247,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     const outcome = await Promise.race([
       operation.then(() => 'settled' as const),
       new Promise<'timeout'>((resolve) => {
+        // real-wait: watchdog the upstream abort path so a hung response cannot stall the test.
         timeoutHandle = setTimeout(() => resolve('timeout'), 1000);
       }),
     ]);
@@ -4066,10 +4584,12 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
 
   // per-thread 缓存需要**同一 proxy 实例**跨请求累积(每个请求独立建 proxy 会丢缓存),
   // 因此 postAs 复用同一个 upstream + proxy。
-  async function setupSingleProxy(): Promise<void> {
+  async function setupSingleProxy(compatibilityProfiles?: string[]): Promise<void> {
     const upstream = await mintingUpstream();
     upstreamClose = upstream.close;
-    proxy = await createAnthropicCompatProxy({ upstream: upstream.url, transformRequest: [] });
+    proxy = await createAnthropicCompatProxy({ upstream: upstream.url, transformRequest: [],
+      ...(compatibilityProfiles ? { routingTransform: () => ({ upstreamOverride: upstream.url, compatibilityProfiles }) } : {}),
+    });
   }
 
   async function postAs(sessionId: string, body: unknown): Promise<string> {
@@ -4102,19 +4622,18 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     expect(r2).toMatch(/Bash_210_dup\d+/);
   });
 
-  it('Kimi Code 的 k3 模型 id 同样判定为 kimi 会话(codex-connector P1)', async () => {
-    await setupSingleProxy();
-    // catalog 里 moonshot-kimi-code provider 的 claude-code runtime model id 是裸 `k3`
-    // (Kimi K3), 不带 kimi 前缀 —— 修复前 isKimiRequest 对 k3 返回 false → 不接管
+  it.each(['k3', 'k3-256k', 'k3.1-pro', 'k3.1-pro-highspeed', 'future-catalog-model'])('Kimi Code 的 %s 首次工具流在 rewind 后仍去重 (#7005)', async (model) => {
+    await setupSingleProxy(model === 'future-catalog-model' ? ['kimi-tool-ids-v1'] : undefined);
+    // Coding ID 不带 kimi 前缀；小数版本也必须记录首个 streamed id。
     const r1 = await postAs('sess-k3', {
-      model: 'k3',
+      model,
       messages: [{ role: 'user', content: '你好' }],
     });
     expect(r1).toContain('"id":"Bash_210"'); // fresh id 透传(无撞车)
 
     // 第二次请求(同 session, 模拟 rewind): 缓存里已有 Bash_210 → 拦截改名
     const r2 = await postAs('sess-k3', {
-      model: 'k3',
+      model,
       messages: [{ role: 'user', content: '继续' }],
     });
     expect(r2).not.toContain('"id":"Bash_210"');

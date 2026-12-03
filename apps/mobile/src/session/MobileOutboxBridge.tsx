@@ -1,3 +1,5 @@
+import { readChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
+import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Alert, AppState } from "react-native";
 import { useAuth } from "@/auth/AuthContext";
@@ -6,52 +8,76 @@ import {
   isMobileAuthOwnerCurrent,
   subscribeMobileAuthOwner,
 } from "@/auth/authOwnerGeneration";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
-import { parseSharedTaskPeer } from "@cindy/device-link";
+import { useDeviceLink, type DeviceLinkInvokeOptions } from "@/device-link/DeviceLinkContext";
+import { createMobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import {
-  createMobileMakerTransport,
-  type RemoteInvoke,
-} from "@/device-link/mobileMakerTransport";
-import {
+  describeOutboxEnqueueRefusal,
   formatRemoteError,
   isAutoRecoveringRemoteError,
 } from "@/device-link/remoteStatus";
 import { i18n } from "@/i18n";
 import {
+  bindOutboxProjection,
   createDurableOutboxDelivery,
   type DeliveryProjection,
 } from "./durableOutboxDelivery";
 import {
   mobileDurableOutbox,
+  getCurrentMobileOutboxRecords,
   isDurableOutboxCreationHeld,
   discardOutboxUploads,
   cleanupOutboxResources,
 } from "./mobileDurableOutbox";
 import {
-  durableOutboxUploadUri,
   initializeComposerAttachmentStage,
   initializeOutboxFiles,
 } from "./durableOutboxFiles";
+import { uploadRetainedAttachment } from "./newSessionAttachmentUploads";
 import {
-  uploadMobileAttachmentFromFile,
-  discardMobileUploadedAttachment,
-} from "./mobileAttachmentUpload";
-import { buildQueuedTextMessage } from "./inputProjection";
+  buildRemoteCreateSessionOptions,
+  normalizeCreateSessionResult,
+  resolveNewSessionSkillDraft,
+} from "./newSession";
+import { agentAuthGateHint, confirmNewSessionAgentAuth } from "./agentAuthGate";
+import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities } from "./agentCapabilitiesCache";
+import { revalidateNewSessionDraftAfterAuth } from "./newSessionRuntimeReconciliation";
+import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from "./inputProjection";
+import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import { settleMobileOutboxReplyDisposition } from "./inboxClearCelebration";
 import { outboxItemAttachments } from "./sessionOutbox";
-import { sessionFromCreateResult } from "./newSession";
-import { dismissRecoveredPrecreatedSession, getNewSessionCreationTask } from "./newSessionCreation";
+import {
+  dismissRecoveredPrecreatedSession,
+  getNewSessionCreationTask,
+  restoreNewSessionDurableEdit,
+  subscribeNewSessionCreationTasks,
+} from "./newSessionCreation";
+import {
+  canDeliverNewSessionInBackground,
+  endNewSessionBackgroundDelivery,
+} from "./newSessionBackgroundDelivery";
 import {
   MobileSessionReferenceError,
   prepareMobileQueuedSessionReferences,
 } from "./sessionReferences";
 import { remoteSessionStore } from "./remoteSessionStore";
-import { cacheOutboxHistory } from "./outboxHistoryCache";
+import { unarchiveSessionAfterSend, type SessionPatchInvoke } from "./unarchiveAfterSend";
+import { cacheOutboxHistory, hasObservedOutboxHistory } from "./outboxHistoryCache";
+import { readLegacyOutboxHistory } from "./outboxHistoryConfirmation";
+import { validateOutboxResourceBinding } from './outboxResourceBinding';
 import { findRemoteHistoryView } from "./remoteHistoryViews";
+import { endOutboxBackgroundSend, hasOutboxBackgroundSend, syncOutboxLeftInBackground } from './outboxBackgroundSend';
+import type { DurableOutboxRecord } from "./durableOutbox";
+import type { InputProjection, RemoteSession } from "./types";
 import {
-  isDurableOutboxHandedOff,
-  isDurableOutboxSettled,
-  type DurableOutboxRecord,
-} from "./durableOutbox";
+  canConnectOutboxPeer,
+  clearOutboxSessionHandoffs,
+  createOutboxMessageLeases,
+  createOutboxSessionAccess,
+  outboxNeedsReconciliation,
+  outboxSessionKey,
+  peekOutboxSessionClearBoundary,
+  takeOutboxSessionHandoff,
+} from "./mobileOutboxSessionAdapter";
 
 /** Runs only while the OS gives the app execution time; foreground/reconnect resume the same ledger. */
 export function MobileOutboxBridge() {
@@ -71,6 +97,7 @@ export function MobileOutboxBridge() {
   const runnerRef = useRef<ReturnType<
     typeof createDurableOutboxDelivery
   > | null>(null);
+  useChatOutboxDelivery(accountId);
   useEffect(() => {
     try {
       initializeComposerAttachmentStage();
@@ -86,117 +113,136 @@ export function MobileOutboxBridge() {
     const guard = () => {
       if (!isCurrent()) throw new Error("OUTBOX_OWNER_CHANGED");
     };
-    const invoke: RemoteInvoke = async (deviceId, channel, args) => {
+    const needsReconciliation = (record: DurableOutboxRecord) =>
+      outboxNeedsReconciliation(record,
+        findRemoteHistoryView(record.deviceId, record.item.sessionId)?.isActive() === true);
+    // A Host can support durable input for only some tasks. Reuse evidence from
+    // this task and connection when its clear boundary is also known.
+    const durableTasks = new Map<string, number>();
+    const knownClearBoundaries = new Map<string, { epoch: number; value: number | null }>();
+    // What a host answered belongs to the connection it answered on: a host that
+    // restarted or was replaced by an older build must be asked again.
+    const connectionEpochFor = (deviceId: string) =>
+      latest.current.link.getConnectionEpoch?.(deviceId)
+      ?? latest.current.link.getConnectionState?.(deviceId).connectionEpoch
+      ?? latest.current.link.connectionEpoch;
+    const learnProjection = (r: DurableOutboxRecord, projection: unknown, epoch: number) => {
+      if (!projection || typeof projection !== 'object') return;
+      const value = projection as { inputDeliveryVersion?: unknown; clearBoundaryMs?: unknown };
+      const key = outboxSessionKey(r);
+      if (value.inputDeliveryVersion === 1) durableTasks.set(key, epoch);
+      if (value.clearBoundaryMs === null
+        || (typeof value.clearBoundaryMs === 'number' && Number.isFinite(value.clearBoundaryMs))) {
+        knownClearBoundaries.set(key, { epoch, value: value.clearBoundaryMs });
+      }
+    };
+    const { hidden, invokeOwned, readSessionOnce, canRun, sessionPolicy } = createOutboxSessionAccess({
+      getSessions: () => remoteSessionStore.getSessions(),
+      getRecords: () => mobileDurableOutbox.getSnapshot(),
+      isCurrent,
+      guard,
+      invoke: (deviceId, channel, args, options) => latest.current.link.invoke(deviceId, channel, args, options),
+      readSession: (record) => maker(record).getSession(record.item.sessionId),
+      takeSeededSession: (record) => {
+        const epoch = connectionEpochFor(record.deviceId);
+        const session = takeOutboxSessionHandoff({
+          accountKey: owner.accountKey,
+          deviceId: record.deviceId,
+          sessionId: record.item.sessionId,
+          clientId: record.item.clientId,
+          connectionEpoch: epoch,
+        });
+        if (
+          session
+          && session.clearedAt == null
+          && knownClearBoundaries.get(outboxSessionKey(record))?.epoch !== epoch
+        ) {
+          knownClearBoundaries.set(outboxSessionKey(record), { epoch, value: null });
+        }
+        return session;
+      },
+      isForeground: () => AppState.currentState !== "background" && AppState.currentState !== "inactive",
+      canContinueInBackground: (record) => canDeliverNewSessionInBackground(record) || hasOutboxBackgroundSend(record),
+      canConnect: (deviceId) => canConnectOutboxPeer(latest.current.link, deviceId),
+      isCreationHeld: isDurableOutboxCreationHeld,
+      hasCreationTask: (sessionId) => getNewSessionCreationTask(sessionId) !== null,
+      needsReconciliation,
+    });
+    const ownerInvoke: SessionPatchInvoke = async (deviceId, channel, args, options) => {
       guard();
       const result = await latest.current.link.invoke(deviceId, channel, args, {
-        preSend: guard,
+        preSend: () => {
+          guard();
+          options?.preSend?.();
+        },
       });
       guard();
       return result as never;
     };
-    const invokeOwned =
-      (record: DurableOutboxRecord): RemoteInvoke =>
-      async (deviceId, channel, args) => {
-        const guardRecord = () => {
-          guard();
-          if (!mobileDurableOutbox.getSnapshot().includes(record))
-            throw new Error("OUTBOX_STALE_WRITE");
-        };
-        guardRecord();
-        const result = await latest.current.link.invoke(
-          deviceId,
-          channel,
-          args,
-          { preSend: guardRecord },
-        );
-        guardRecord();
-        return result as never;
-      };
-    const maker = (r: DurableOutboxRecord) =>
+    const maker = (r: DurableOutboxRecord, options?: DeviceLinkInvokeOptions) =>
       createMobileMakerTransport({
         deviceId: r.deviceId,
-        invoke: invokeOwned(r),
+        invoke: invokeOwned(r, options),
       });
-    const epochs = new Map<string, { authority: number; remote: number }>();
-    const leases = new Map<
-      string,
-      ReturnType<typeof remoteSessionStore.acquireSessionMessageWork>
-    >();
-    const leaseKey = (r: DurableOutboxRecord) =>
-      JSON.stringify([r.deviceId, r.item.sessionId]);
-    // Accepted sends remain durable in the outbox while hidden. Neither poll
-    // their history nor pin their raw message windows just for display handoff.
-    const needsReconciliation = (r: DurableOutboxRecord) =>
-      !isDurableOutboxHandedOff(r) || r.cancelRequested
-      || findRemoteHistoryView(r.deviceId, r.item.sessionId)?.isActive() === true;
-    const refreshLeases = () => {
-      if (!isCurrent()) return;
-      const keys = new Set<string>();
-      for (const record of mobileDurableOutbox.getSnapshot()) {
-        if (isDurableOutboxSettled(record)) continue;
-        if (record.creation?.cancelled) {
-          dismissRecoveredPrecreatedSession({ sessionId: record.item.sessionId, deviceId: record.deviceId });
-          continue;
-        }
-        if (
-          record.creation &&
-          !remoteSessionStore
-            .getSessions()
-            .some((s) => s.id === record.item.sessionId)
-        ) {
-          remoteSessionStore.upsertDeviceSession(
-            record.deviceId,
-            record.creation.deviceName,
-            sessionFromCreateResult(
-              { sessionId: record.item.sessionId },
-              {
-                ...record.creation.draft,
-                attachments: outboxItemAttachments(record.item),
-              },
-            ),
-          );
-        }
-        if (!needsReconciliation(record)) continue;
-        const key = leaseKey(record);
-        keys.add(key);
-        if (!leases.has(key))
-          leases.set(
-            key,
-            remoteSessionStore.acquireSessionMessageWork(
-              record.item.sessionId,
-              true,
-            ),
-          );
-      }
-      for (const [key, lease] of leases)
-        if (!keys.has(key)) {
-          lease.release();
-          leases.delete(key);
-        }
-    };
+    const messageLeases = createOutboxMessageLeases({
+      isCurrent,
+      getRecords: () => mobileDurableOutbox.getSnapshot(),
+      hidden,
+      isCreationHeld: isDurableOutboxCreationHeld,
+      needsReconciliation,
+      restoreEditable: restoreNewSessionDurableEdit,
+      dismissCancelled: dismissRecoveredPrecreatedSession,
+      store: remoteSessionStore,
+    });
     const delivery = createDurableOutboxDelivery({
       store: mobileDurableOutbox,
       isCurrent,
-      canRun: (r) =>
-        AppState.currentState !== "background" &&
-        AppState.currentState !== "inactive" &&
-        (isDurableOutboxSettled(r) ||
-          (!r.suspended && !r.creation?.cancelled &&
-            needsReconciliation(r) &&
-            !isDurableOutboxCreationHeld(r.item.sessionId) &&
-            latest.current.link.status === "online" &&
-            latest.current.link.getPresenceAvailability(r.deviceId) !== false &&
-            getNewSessionCreationTask(r.item.sessionId) === null)),
-      projection: async (r) => {
-        epochs.set(leaseKey(r), {
-          authority: remoteSessionStore.captureInputProjectionAuthorityEpoch(
-            r.item.sessionId,
-          ),
-          remote: remoteSessionStore.captureInputProjectionRemoteEpoch(
-            r.item.sessionId,
-          ),
+      canRun,
+      createMissingDialogue: async (record) => {
+        if (hidden(record)) return false;
+        const draft = record.creation!.draft;
+        const host = maker(record);
+        const auth = await confirmNewSessionAgentAuth(record.deviceId, draft.agentKind, () => host.listProviders());
+        if (auth.unauthenticated) throw new Error(agentAuthGateHint(draft.agentKind));
+        const route = auth.fresh && revalidateNewSessionDraftAfterAuth(draft, auth.fresh,
+          () => getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(record.deviceId, draft.agentKind))?.hasFastMode === true,
+          (key, values) => i18n.t(key, values));
+        if (!canRun(record) || hidden(record)) return false;
+        const result = normalizeCreateSessionResult(await host.createSession({
+          ...buildRemoteCreateSessionOptions({ ...draft, ...route }),
+          id: record.item.sessionId,
+        }));
+        if (result?.sessionId !== record.item.sessionId) throw new Error(i18n.t('session.new.sessionIdNotAdopted'));
+        const row = remoteSessionStore.getSessions()
+          .find((session) => session.id === record.item.sessionId && session.deviceLinkDeviceId === record.deviceId);
+        remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
+          pendingLocalCreation: false,
+          ...(row && row.source === undefined ? { source: null } : {}),
+          ...(result.workDir ? { workingDir: result.workDir } : {}),
         });
-        return invoke<DeliveryProjection>(
+        return true;
+      },
+      onHostSessionReady: (record, session) => {
+        if ('workingDir' in session) {
+          const full = session as RemoteSession;
+          remoteSessionStore.upsertDeviceSession(record.deviceId, record.creation?.deviceName ?? '', {
+            ...full,
+            ...(full.source === undefined ? { source: null } : {}),
+            pendingLocalCreation: false,
+          });
+        } else {
+          const row = remoteSessionStore.getSessions()
+            .find((item) => item.id === record.item.sessionId && item.deviceLinkDeviceId === record.deviceId);
+          remoteSessionStore.applySessionPatch(record.deviceId, record.item.sessionId, {
+            pendingLocalCreation: false,
+            ...(row && row.source === undefined ? { source: null } : {}),
+          });
+        }
+      },
+      sessionPolicy,
+      connectionEpoch: connectionEpochFor,
+      projection: async (r, fresh) => {
+        return invokeOwned(r, fresh ? { noResultCache: true } : undefined)<DeliveryProjection>(
           r.deviceId,
           "maker:input:get-projection",
           [
@@ -207,27 +253,60 @@ export function MobileOutboxBridge() {
           ],
         );
       },
-      session: (r) => maker(r).getSession(r.item.sessionId),
-      applyProjection: (r, projection) => {
-        guard();
-        const epoch = epochs.get(leaseKey(r));
-        if (epoch)
-          remoteSessionStore.setInputProjectionIfCurrent(
-            r.item.sessionId,
-            projection,
-            epoch.authority,
-            epoch.remote,
-          );
+      knownProjection: (r) => {
+        const epoch = connectionEpochFor(r.deviceId);
+        const key = outboxSessionKey(r);
+        if (durableTasks.get(key) !== epoch) return undefined;
+        let boundary = knownClearBoundaries.get(key);
+        if (boundary?.epoch !== epoch) {
+          const handedOffBoundary = peekOutboxSessionClearBoundary({
+            accountKey: owner.accountKey,
+            deviceId: r.deviceId,
+            sessionId: r.item.sessionId,
+            clientId: r.item.clientId,
+            connectionEpoch: epoch,
+          });
+          if (handedOffBoundary === undefined) return undefined;
+          boundary = { epoch, value: handedOffBoundary };
+          knownClearBoundaries.set(key, boundary);
+        }
+        return {
+          ...EMPTY_INPUT_PROJECTION,
+          sessionId: r.item.sessionId,
+          inputDeliveryVersion: 1,
+          clearBoundaryMs: boundary.value,
+        };
       },
-      prepare: async (r) => {
-        const session = await maker(r).getSession(r.item.sessionId);
+      staleClearBoundary: (error) =>
+        formatRemoteError(error).includes("REMOTE_OPTIMISTIC_INPUT_CLEARED"),
+      trace: (event, fields) => mobileDebugLog("debug", "device-link", event, {
+        ...fields, appState: AppState.currentState,
+      }),
+      session: (r) => maker(r).getSession(r.item.sessionId),
+      bindProjection: (r) => {
+        const apply = bindOutboxProjection(
+          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+        );
+        return (projection) => {
+          guard();
+          const epoch = apply(projection);
+          if (epoch !== undefined) learnProjection(r, projection, epoch);
+        };
+      },
+      readSessionForPreparation: readSessionOnce,
+      prepare: async (r, prefetchedSession) => {
+        const session = prefetchedSession ?? await readSessionOnce(r);
         guard();
         if (!session?.workingDir)
           throw new Error(i18n.t("session.screen.missingWorkingDir"));
         const item = r.item;
-        const rebuilt = buildQueuedTextMessage(
+        const firstMessage = r.creation?.draft.selectedSkill
+          ? (await resolveNewSessionSkillDraft({ ...r.creation.draft, firstMessage: item.text }, r.deviceId, maker(r))).firstMessage
+          : item.text;
+        guard();
+        const rebuilt = await buildQueuedMessageForEngine(maker(r),
           { ...session, permissionMode: item.permissionModeAtSend },
-          item.text,
+          firstMessage,
           new Date(r.createdAt),
           item.clientId,
           {
@@ -237,14 +316,19 @@ export function MobileOutboxBridge() {
             agentReferences: item.agentReferences,
             pastedTextRanges: item.pastedTextRanges,
             slashCommandRanges: item.slashCommandRanges,
+            replyQuote: readChatReplyQuote(item.replyQuote) ?? undefined,
           },
         );
+        guard();
         return prepareMobileQueuedSessionReferences(
           {
             ...rebuilt,
             ...(r.template
               ? {
                   ...r.template,
+                  ...(rebuilt.text !== item.text.trim() ? {
+                    text: rebuilt.text, agentReferences: rebuilt.agentReferences,
+                  } : {}),
                   files: rebuilt.files,
                   persistedContent: rebuilt.persistedContent,
                   chatMessage: rebuilt.chatMessage,
@@ -259,39 +343,22 @@ export function MobileOutboxBridge() {
           r.deviceId,
         );
       },
-      upload: async (r, upload) => {
-        const token = await latest.current.auth.getAccessToken();
+      upload: (r, upload) => uploadRetainedAttachment(r, upload, () => latest.current.auth.getAccessToken(),
+        () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
+      onHandedOff: endNewSessionBackgroundDelivery,
+      validateResource: async (r, ref) => {
+        await latest.current.link.openLink(r.deviceId);
         guard();
-        if (!mobileDurableOutbox.getSnapshot().includes(r))
-          throw new Error("OUTBOX_STALE_WRITE");
-        const attachment = await uploadMobileAttachmentFromFile(
-          upload,
-          durableOutboxUploadUri(r, upload),
-          {
-            token,
-            deviceId: r.deviceId,
-            sharedTaskId: parseSharedTaskPeer(r.deviceId)?.sharedTaskId,
-          },
-        );
-        if (!isCurrent() || !mobileDurableOutbox.getSnapshot().includes(r)) {
-          // Use the captured credential for this old owner's object, never a new account's token.
-          discardMobileUploadedAttachment(attachment, {
-            getToken: async () => token,
-          });
-          throw new Error("OUTBOX_OWNER_CHANGED");
-        }
-        return upload.annotated
-          ? {
-              ...attachment,
-              annotated: true,
-              ...(upload.annotationRegions?.length
-                ? { annotationRegions: upload.annotationRegions }
-                : {}),
-            }
-          : attachment;
+        await validateOutboxResourceBinding(invokeOwned(r), r.deviceId, r.item.sessionId, ref, i18n.language);
+        guard();
       },
-      enqueue: (r) =>
-        maker(r).input.enqueue(
+      // A later projection can confirm delivery even if the enqueue reply was lost.
+      accepted: async (record) => {
+        endOutboxBackgroundSend(record);
+        settleMobileOutboxReplyDisposition(record.item.clientId, true);
+      },
+      enqueue: async (r, preSend) => {
+        const projection = await maker(r, preSend ? { preSend } : undefined).input.enqueue(
           r.item.sessionId,
           r.prepared!,
           {
@@ -300,29 +367,50 @@ export function MobileOutboxBridge() {
               ? { expectedClearBoundaryMs: r.clearBoundaryMs }
               : {}),
           },
-        ),
-      cancel: async (r) => {
+        );
+        endOutboxBackgroundSend(r);
+        settleMobileOutboxReplyDisposition(r.item.clientId, true);
+        // 电脑已接收这条消息(离线时是重连后才送达):在已归档任务里发消息即取消归档。
+        // 绑账号归属而不绑这条待发记录:消息对账后记录会被清走,取消归档不能随之失效。
+        void unarchiveSessionAfterSend(
+          r.item.sessionId,
+          r.deviceId,
+          ownerInvoke,
+          () => createMobileMakerTransport({ deviceId: r.deviceId, invoke: ownerInvoke }).getSession(r.item.sessionId),
+        );
+        return projection;
+      },
+      retainedInView: (r) => remoteSessionStore.getSessionDeviceId(r.item.sessionId) === r.deviceId
+        && remoteSessionStore.getInputProjection(r.item.sessionId).unsentInputs?.some(
+          ({ item }) => item.clientId === r.item.clientId,
+        ) === true,
+      cancel: async (r, unsentGeneration) => {
+        const apply = unsentGeneration ? bindOutboxProjection(
+          remoteSessionStore, r.item.sessionId, () => connectionEpochFor(r.deviceId),
+        ) : undefined;
         const result = await invokeOwned(r)<{
           inputDeliveryCancelled?: boolean;
-        }>(r.deviceId, "maker:input:remove", [
+        } & InputProjection>(r.deviceId, "maker:input:remove", [
           r.item.sessionId,
-          r.item.clientId,
-          { durableDelivery: true },
+          unsentGeneration ? null : r.item.clientId,
+          unsentGeneration ? { unsentInput: { action: 'delete', clientId: r.item.clientId, generation: unsentGeneration } }
+            : { durableDelivery: true },
         ]);
+        if (apply && isCurrent()) apply(result);
         return result.inputDeliveryCancelled === true;
       },
-      history: async (r) => {
+      history: async (r, fresh) => {
         const authority = remoteSessionStore.captureSessionMessageAuthority(
           r.item.sessionId,
         );
-        const messages = await maker(r).aroundMessagesByClientId(
+        const messages = await maker(r, fresh ? { noResultCache: true } : undefined).aroundMessagesByClientId(
           r.item.sessionId,
           r.item.clientId,
           { radius: 1 },
         );
         guard();
         const found = messages.some(
-          (m) => m.clientId === r.item.clientId && m.role === "user",
+          (m) => m.sessionId === r.item.sessionId && m.clientId === r.item.clientId && m.role === "user",
         );
         if (found)
           remoteSessionStore.mergeMessages(r.item.sessionId, messages, {
@@ -330,15 +418,33 @@ export function MobileOutboxBridge() {
           });
         return found;
       },
+      observedHistory: (r) => hasObservedOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId),
+      legacyHistory: async (r) => {
+        const sessionId = r.item.sessionId;
+        const authority = remoteSessionStore.captureSessionMessageAuthority(sessionId);
+        const epoch = connectionEpochFor(r.deviceId);
+        const row = await readLegacyOutboxHistory(r, invokeOwned(r, {
+          legacyHistoryConfirmation: true,
+          noResultCache: true,
+          preSend: () => {
+            if (connectionEpochFor(r.deviceId) !== epoch) throw new Error("OUTBOX_STALE_HISTORY");
+          },
+        }));
+        if (!row) return false;
+        remoteSessionStore.mergeMessages(sessionId, [row], { authority });
+        return true;
+      },
       cacheHistory: (r) => cacheOutboxHistory(r.deviceId, r.item.sessionId, r.item.clientId,
         () => isCurrent() && mobileDurableOutbox.getSnapshot().includes(r)),
-      cleanup: (record, cancelled) =>
-        cleanupOutboxResources(
+      cleanup: (record, cancelled) => {
+        if (cancelled) settleMobileOutboxReplyDisposition(record.item.clientId, false);
+        return cleanupOutboxResources(
           record,
           owner,
           () => latest.current.auth.getAccessToken(),
           cancelled,
-        ),
+        );
+      },
       discardUploads: (record, attachments) =>
         discardOutboxUploads(
           record,
@@ -353,25 +459,45 @@ export function MobileOutboxBridge() {
         (error instanceof MobileSessionReferenceError &&
           error.code === "SESSION_REFERENCE_OFFLINE"),
       describe: formatRemoteError,
+      isEnqueueRefusal: (error) => describeOutboxEnqueueRefusal(error) !== undefined,
       confirmationMessage: i18n.t("session.outbox.confirmationRequired"),
       clearedMessage: i18n.t("session.outbox.taskCleared"),
     });
     runnerRef.current = delivery;
+    let scheduled = false;
     const run = () => {
-      refreshLeases();
-      // Scavenging failure blocks new copies, not already-owned messages' delivery.
-      void initializeOutboxFiles()
-        .catch(() => undefined)
-        .then(() => delivery.run())
-        .catch(() => undefined);
+      if (scheduled || !isCurrent()) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (!isCurrent()) return;
+        messageLeases.refresh();
+        // User cancellation or permanent failure can settle a record outside the delivery runner.
+        for (const record of mobileDurableOutbox.getSnapshot()) {
+          if (record.cleanupOutcome === "cancelled") {
+            endNewSessionBackgroundDelivery(record);
+            endOutboxBackgroundSend(record);
+            settleMobileOutboxReplyDisposition(record.item.clientId, false);
+          } else if (record.state === "failed") {
+            settleMobileOutboxReplyDisposition(record.item.clientId, false);
+          }
+        }
+        void delivery.run().catch(() => undefined);
+      });
     };
     void mobileDurableOutbox
       .activate(accountId)
-      .then(run)
+      .then(() => {
+        if (!isCurrent()) return;
+        // New file copies await this same sweep in retainOutboxFile.
+        void initializeOutboxFiles().catch(() => undefined);
+        run();
+      })
       .catch(() => {
         if (isCurrent()) Alert.alert(i18n.t("session.outbox.restoreFailed"));
       });
-    const off = mobileDurableOutbox.subscribe(run);
+    const off = subscribeNewSessionCreationTasks(run, "delivery");
+    const offSessions = remoteSessionStore.subscribe(run);
     const timer = setInterval(run, 2_000);
     const appState = AppState.addEventListener("change", (state) => {
       if (state === "active") {
@@ -384,14 +510,28 @@ export function MobileOutboxBridge() {
       delivery.stop();
       if (runnerRef.current === delivery) runnerRef.current = null;
       off();
+      offSessions();
+      clearOutboxSessionHandoffs();
       clearInterval(timer);
       appState.remove();
-      for (const lease of leases.values()) lease.release();
+      messageLeases.dispose();
+    };
+  }, [accountId, owner]);
+  // Remember texts still on the way when the user leaves, including one saved
+  // just after Home from the editor's hidden snapshot.
+  useEffect(() => {
+    const sync = () => syncOutboxLeftInBackground(getCurrentMobileOutboxRecords(), AppState.currentState === "background");
+    sync();
+    const off = mobileDurableOutbox.subscribe(sync);
+    const appState = AppState.addEventListener("change", sync);
+    return () => {
+      off();
+      appState.remove();
     };
   }, [accountId, owner]);
   useEffect(() => {
     runnerRef.current?.wake();
     void runnerRef.current?.run().catch(() => undefined);
-  }, [link.status, link.connectionEpoch]);
+  }, [link.status, link.connectionEpoch, link.getConnectionState]);
   return null;
 }

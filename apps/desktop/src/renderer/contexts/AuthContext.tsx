@@ -1,3 +1,4 @@
+import { closeFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { resetTaskTagCatalogCache } from '@/features/task-tags/taskTagEvents';
 import {
   createContext,
@@ -15,6 +16,7 @@ import { soleLoginMethod } from '@cindy/auth-client';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { clearWorkersCache } from '@/features/cc-agent/hooks/useWorkers';
 import { setSelectedMachineOwner } from '@/features/device-link/selectedMachineStore';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createLogger } from '@/lib/logger';
 import { getLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { toast } from '@/lib/toast';
@@ -27,6 +29,7 @@ import {
   type DesktopAccountSwitcherSnapshot,
   type User,
 } from '@/lib/authService';
+import type { HostStartFailureReason } from '../../shared/hostStartFailure';
 import {
   cancelRemoteOptimisticSendsForDataOwnerBoundary,
   reconcileSessionsAfterDataOwnerRollback,
@@ -42,9 +45,9 @@ import {
 import { sessionsStore } from '@/lib/sessionsStore';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
-import { isGhostPanelWindow } from '@/lib/ghostPanelWindow';
 import { setModelEnginePrefsOwner } from '@/state/modelEnginePrefs';
 import { setModelFavoritesOwner } from '@/state/modelFavorites';
+import { setRecentModelsOwner } from '@/state/recentModels';
 import { setProviderModelMemoryOwner } from '@/state/providerModelMemory';
 import { setAgentDeviceModelMemoryOwner } from '@/state/agentDeviceModelMemory';
 import { setFavoriteAnchorMemoryOwner } from '@/state/favoriteAnchorMemory';
@@ -57,6 +60,7 @@ import { rememberSsoOrgIdentifier } from '@/state/ssoOrgHistory';
 import { setDeferredUiAssignmentOwner } from '@/features/cc-agent/deferredUiAssignment';
 import { invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { preloadLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
+import { invalidateRemoteCatalogSnapshots } from '@/lib/remoteCatalogSnapshot';
 import { awaitDesktopLoginStateLoad, type DesktopLoginState } from '../../shared/authIpc';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from './dataOwnerGeneration';
 
@@ -99,6 +103,8 @@ export interface AuthContextValue {
   /** 当前账号是否加入 Canary 发布通道。 */
   isCanary: boolean;
   isInitializing: boolean;
+  /** A temporary Main-owned account boundary, distinct from the first startup decision. */
+  ownerBoundaryPending: boolean;
   /** SkillHub 跨设备识别：本机 deviceId（machineIdSync），登录前后都有值；初始化前为 null */
   deviceId: string | null;
   /** Renderer-safe login screen state; auth tickets remain in main. */
@@ -111,12 +117,15 @@ export interface AuthContextValue {
   switchAccount: (accountKey: string) => Promise<void>;
   beginAddAccount: () => Promise<DesktopLoginActionResult>;
   cancelAddAccount: () => Promise<void>;
-  enterLocalMode: () => Promise<void>;
+  /** null explicitly marks clients that cannot create a local identity. */
+  enterLocalMode: (() => Promise<void>) | null;
   exitLocalMode: () => Promise<void>;
   hasAccountDeletionReceipt: boolean;
   accountDeletionRestored: boolean;
   /** 持久凭证库(safeStorage)连续多个刷新周期不可用(#1687);全局警示条据此显隐。 */
   credentialStoreUnavailable: boolean;
+  /** Client mode only: why the Host serving this window did not start; null otherwise. */
+  hostUnavailableReason: HostStartFailureReason | null;
   getAccountDeletionAvailability: ReturnType<
     typeof createAuthService
   >['getAccountDeletionAvailability'];
@@ -143,7 +152,9 @@ function publishDataOwnerGeneration(
   const previousOwnerId = getDataOwnerGeneration().dataOwnerId;
   const ownerChanged = previousOwnerId !== dataOwnerId;
   if (ownerChanged) {
+    closeFirstRunGuide();
     resetTaskTagCatalogCache();
+    invalidateRemoteCatalogSnapshots();
   }
   // The pre-commit fence may already publish null. A committed owner change
   // must still close sessions even when that published owner stays null.
@@ -174,11 +185,16 @@ export function AuthProvider({
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isCanary, setIsCanary] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
+  const [ownerBoundaryPending, setOwnerBoundaryPending] = useState(false);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [hasAccountDeletionReceipt, setHasAccountDeletionReceipt] = useState(false);
   const [accountDeletionRestored, setAccountDeletionRestored] = useState(false);
   const [credentialStoreUnavailable, setCredentialStoreUnavailable] = useState(false);
+  const [hostUnavailableReason, setHostUnavailableReason] = useState<HostStartFailureReason | null>(null);
   const [loginState, setLoginState] = useState<DesktopLoginState | null>(null);
+  // Main rejects superseded credentials; this also prevents late IPC responses
+  // from repainting a login page the user has already left.
+  const loginOperationRef = useRef(0);
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
 
@@ -352,6 +368,8 @@ export function AuthProvider({
       // 无后缀的默认槽)。漏接 = 多账号串号(providerModelMemory 的旧教训)。
       setModelEnginePrefsOwner(state.dataOwnerId);
       setModelFavoritesOwner(state.dataOwnerId);
+      // 「最近使用」与收藏同分区:多账号不串流水。
+      setRecentModelsOwner(state.dataOwnerId);
       // 收藏**锚点**记忆(面板上哪一行打勾)与收藏本体同分区:漏接同样是多账号串号。
       setFavoriteAnchorMemoryOwner(state.dataOwnerId);
       setComposerDraftOwner(state.dataOwnerId);
@@ -378,9 +396,15 @@ export function AuthProvider({
       setIsAuthenticated(state.isAuthenticated);
       setIsCanary(state.isCanary);
       setDeviceId(state.deviceId);
+      setCurrentAuthDeviceId(state.deviceId);
       setHasAccountDeletionReceipt(state.hasAccountDeletionReceipt);
       setAccountDeletionRestored(state.accountDeletionRestored);
       setCredentialStoreUnavailable(state.credentialStoreUnavailable);
+      setHostUnavailableReason(state.hostUnavailable?.reason ?? null);
+      setOwnerBoundaryPending(state.ownerBoundaryPending === true);
+      // An IPC completion is not a stable auth decision while Main is changing owners.
+      // Once resolved, runtime boundaries keep their own flag without replaying startup.
+      if (!state.ownerBoundaryPending) setIsInitializing(false);
       if (state.user) {
         setLoginState(null);
         if (ownerChanged) {
@@ -402,6 +426,7 @@ export function AuthProvider({
   useEffect(() => {
     const service = authServiceRef.current!;
     const initializeVersion = authStateVersionRef.current;
+    let disposed = false;
 
     const unsubscribe = service.onAuthStateChange((state: AuthState) => {
       authStateVersionRef.current += 1;
@@ -414,7 +439,7 @@ export function AuthProvider({
       .initialize()
       .then(async (state) => {
         // A pushed auth event is newer than this initialize response.
-        if (authStateVersionRef.current !== initializeVersion) return;
+        if (disposed || authStateVersionRef.current !== initializeVersion) return;
         applyIncomingState(state);
         setHasAccountDeletionReceipt(state.hasAccountDeletionReceipt);
         setAccountDeletionRestored(state.accountDeletionRestored);
@@ -424,9 +449,9 @@ export function AuthProvider({
         // then/finally,真实 reject 会产生 unhandled rejection 且 auth 快照悬空。
         // 统一 logger 记录 + 清为 unauthenticated snapshot,不新增视觉分支
         // (handoff 走正常 unauthenticated 冷启动)。
-        log.error('auth initialize failed, fall back to unauthenticated', error);
         // 推送事件比本次 initialize 响应新时不覆盖(与 then 分支同守卫)。
-        if (authStateVersionRef.current !== initializeVersion) return;
+        if (disposed || authStateVersionRef.current !== initializeVersion) return;
+        log.error('auth initialize failed, fall back to unauthenticated', error);
         setIsAuthenticated(false);
         setIsCanary(false);
         setCanEnterApp(false);
@@ -439,19 +464,20 @@ export function AuthProvider({
         clearWorkersCache();
         setUser(null);
         setCredentialStoreUnavailable(false);
-      })
-      .finally(() => setIsInitializing(false));
+        setOwnerBoundaryPending(false);
+        setIsInitializing(false);
+      });
 
     return () => {
+      disposed = true;
       unsubscribe();
-      service.dispose();
     };
   }, [applyIncomingState]);
 
   useEffect(() => {
     if (!isAuthenticated || !accountDeletionRestored) return;
     setAccountDeletionRestored(false);
-    if (isSecondaryWindow() || isSidebarWindow() || isGhostPanelWindow()) return;
+    if (isSecondaryWindow() || isSidebarWindow()) return;
     let disposed = false;
     void authServiceRef
       .current!.consumeAccountDeletionRestoredNotice()
@@ -485,6 +511,8 @@ export function AuthProvider({
         description: payload.message || t(descriptionKey),
         confirmText: t('logic.confirm.sessionExpiredConfirm'),
         showCancel: false,
+        // 不处理就无法继续使用:盖过任何已打开的弹窗,也不排在普通确认后面。
+        blocking: true,
       }).then(() => {
         activeUserIdRef.current = null;
         sessionsStore.reset();
@@ -504,22 +532,30 @@ export function AuthProvider({
   }, [confirm, enableSessionExpiredPrompt, t]);
 
   const loadLoginState = useCallback(async (): Promise<DesktopLoginActionResult> => {
+    const operation = ++loginOperationRef.current;
     // preparing 只允许在 load 进行中出现。settle / throw / 30s 超时都必须落到
     // identifier 或既有 error 步,避免 AUTH_FLOW_SUPERSEDED + state=null 或 IPC
     // 挂起把「正在连接登录服务」变成永不结束。
     const result = await awaitDesktopLoginStateLoad(() => authServiceRef.current!.getLoginState());
+    if (operation !== loginOperationRef.current) {
+      return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    }
     setLoginState(presentLoginResult(result));
     return result;
   }, []);
 
   const dispatchLoginAction = useCallback(
     async (action: DesktopLoginAction): Promise<DesktopLoginActionResult> => {
+      const operation = ++loginOperationRef.current;
       // Main keeps the browser request open until its loopback callback arrives,
       // so project the waiting screen immediately to expose the cancel action.
       if (action.type === 'start-browser') {
         setLoginState({ step: 'browser-redirect', label: action.label });
       }
       const result = await authServiceRef.current!.dispatchLoginAction(action);
+      if (operation !== loginOperationRef.current) {
+        return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+      }
       // Org discovery can auto-start a sole SSO browser flow below. Persist at
       // the successful discovery boundary so a later browser cancel/timeout
       // does not erase a valid organization from local history.
@@ -544,6 +580,9 @@ export function AuthProvider({
           // global 开启 captcha 后不带 token 发码直接吃 400。
           const captchaGate = getLoginEmailCaptchaGate();
           const captchaToken = captchaGate ? await captchaGate() : undefined;
+          if (operation !== loginOperationRef.current) {
+            return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+          }
           if (captchaToken === null) {
             // 用户取消挑战：停在 method-choice，个人行可再次发起（会重新过闸）
             setLoginState(presentLoginResult(result));
@@ -580,22 +619,39 @@ export function AuthProvider({
   );
 
   const beginAddAccount = useCallback(async () => {
+    const operation = ++loginOperationRef.current;
     const result = await authServiceRef.current!.beginAddAccount();
+    if (operation !== loginOperationRef.current) {
+      return { success: false as const, code: 'AUTH_FLOW_SUPERSEDED', state: null };
+    }
     setLoginState(presentLoginResult(result));
     return result;
   }, []);
 
   const cancelAddAccount = useCallback(async () => {
+    const operation = ++loginOperationRef.current;
     await authServiceRef.current!.cancelAddAccount();
-    setLoginState(null);
+    if (operation === loginOperationRef.current) setLoginState(null);
   }, []);
 
   const enterLocalMode = useCallback(async () => {
+    const operation = ++loginOperationRef.current;
     // 本地模式也是一次 dataOwnerId 切换。必须走 applyIncomingState,不能自己拼半套
     // setter:漏接草稿 / prompt / 模型可见性 / 记忆分区会让跳过登录进主界面后仍读写
     // signed-out 槽(2026-08-21 #3201 Codex P1)。
-    const state = await runDataOwnerBoundary(() => authServiceRef.current!.enterLocalMode());
-    applyIncomingState(state);
+    try {
+      const state = await runDataOwnerBoundary(() => authServiceRef.current!.enterLocalMode());
+      applyIncomingState(state);
+    } catch (error) {
+      // The abandoned provider load can no longer settle preparing. Preserve any
+      // usable form or newer operation, otherwise expose the existing retry screen.
+      if (operation === loginOperationRef.current) {
+        setLoginState((current) => current ?? {
+          step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier',
+        });
+      }
+      throw error;
+    }
   }, [applyIncomingState, runDataOwnerBoundary]);
 
   const exitLocalMode = useCallback(async () => {
@@ -652,6 +708,7 @@ export function AuthProvider({
       isAuthenticated,
       isCanary,
       isInitializing,
+      ownerBoundaryPending,
       deviceId,
       loginState,
       loadLoginState,
@@ -662,11 +719,13 @@ export function AuthProvider({
       switchAccount,
       beginAddAccount,
       cancelAddAccount,
-      enterLocalMode,
+      // The web shim synthesizes methods, so method presence is not a capability.
+      enterLocalMode: window.electronAPI?.hostConnection?.client === 'browser' ? null : enterLocalMode,
       exitLocalMode,
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
+      hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
       confirmAccountDeletion,
@@ -684,6 +743,7 @@ export function AuthProvider({
       isAuthenticated,
       isCanary,
       isInitializing,
+      ownerBoundaryPending,
       deviceId,
       loginState,
       loadLoginState,
@@ -699,6 +759,7 @@ export function AuthProvider({
       hasAccountDeletionReceipt,
       accountDeletionRestored,
       credentialStoreUnavailable,
+      hostUnavailableReason,
       getAccountDeletionAvailability,
       requestAccountDeletionChallenge,
       confirmAccountDeletion,
@@ -718,6 +779,16 @@ export function AuthProvider({
  */
 export function useOptionalAuthDeviceId(): string | null {
   return useContext(AuthContext)?.deviceId ?? null;
+}
+
+/** Data owner generation; 0 outside AuthProvider. Lets account-scoped views reload on a switch. */
+export function useOptionalDataOwnerGeneration(): number {
+  return useContext(AuthContext)?.dataOwnerGeneration ?? 0;
+}
+
+/** 当前登录的账号(昵称、头像)；不在 AuthProvider 内或未登录时为 null。只读展示用途，不抛错。 */
+export function useOptionalAuthUser(): User | null {
+  return useContext(AuthContext)?.user ?? null;
 }
 
 export function useAuth(): AuthContextValue {

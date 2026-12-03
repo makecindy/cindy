@@ -11,6 +11,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// The shared-quota rail observes auth; this component fixture has no auth host.
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
@@ -88,7 +91,7 @@ const catalogs = vi.hoisted(() => {
     ] as unknown[],
     localGroups: {
       'a-local': {
-        strategy: 'least',
+        strategy: 'expiring',
         autoSwitch: true,
         members: [member('local', 'local', null, 'a-local'), member('device:device-d:d-open', 'device', 'device-d', 'd-open', 'Laptop')],
       },
@@ -99,7 +102,7 @@ const catalogs = vi.hoisted(() => {
         provider('c-open', 'C Open', [['c-model', 'C Model']], {
           remoteInvocationEnabled: true,
           group: {
-            strategy: 'least',
+            strategy: 'expiring',
             autoSwitch: true,
             members: [
               member('local', 'local', null, 'c-open'),
@@ -146,6 +149,8 @@ vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
   useLocalProviderGroups: () => catalogs.localGroups,
 }));
 vi.mock('@/features/provider-share/providerShareStore', () => ({
+  ensureProviderShareReceivedStarted: vi.fn(),
+  requestProviderShareFavoriteRegions: vi.fn(),
   useProviderShareReceived: () => ({
     received: [{ shareId: 's1', providerLabel: 'X', deviceName: "Magi's Mac Mini", owner: { displayName: 'Magi' } }],
     loaded: true,
@@ -178,7 +183,7 @@ const devices = [
 
 function renderLocalTaskPanel() {
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -237,11 +242,31 @@ describe('模型列表里供应商组的标题', () => {
 
   it('本机建的组：标题与左栏带台数，每行的来源名不带', async () => {
     renderLocalTaskPanel();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
     // 「全部」视图：当前模型收进推荐小节，行上的来源名是普通供应商名。
     expect(list().textContent).not.toContain('供应商组');
     await browse('A Local · 供应商组 · 2 台电脑');
     expect(within(list()).getByText('A Model')).toBeTruthy();
     expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑']);
     expect(screen.getByRole('button', { name: 'A Plain' })).toBeTruthy();
+  });
+
+  it('同一台电脑上的几个账号只算一台', async () => {
+    type Group = { members: unknown[] };
+    const second = { key: 'device:device-d:d-second', kind: 'device', agentDeviceId: 'device-d', providerId: 'd-second', label: 'Laptop', paused: false };
+    const remote = (catalogs.byDevice['device-c'][0] as { group: Group }).group;
+    const local = catalogs.localGroups['a-local'] as Group;
+    const [remoteMembers, localMembers] = [remote.members, local.members];
+    remote.members = [...remoteMembers, second];
+    local.members = [...localMembers, second];
+    try {
+      renderLocalTaskPanel();
+      expect(screen.getByRole('button', { name: 'A Local · 供应商组 · 2 台电脑' })).toBeTruthy();
+      await browse('C Open · Studio · 供应商组 · 3 台电脑');
+      expect(headings()).toEqual(['C Open · Studio · 供应商组 · 3 台电脑']);
+    } finally {
+      remote.members = remoteMembers;
+      local.members = localMembers;
+    }
   });
 });

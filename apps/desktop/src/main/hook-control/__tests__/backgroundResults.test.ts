@@ -45,7 +45,8 @@ describe('IM session background results', () => {
     }) }));
   });
 
-  it.each(['x:post:1', 'discord:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
+  // 官方 Discord 未协商 session-result-v1(服务端丢弃 background 帧), 与未知渠道一样不观察。
+  it.each(['x:post:1', 'discord:dm:100000000000000001:200000000000000002:g0', 'matrix:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
     'does not observe unsupported lane %s', (key) => {
       const f = fixture(key);
       f.output.start('session', '/work', 'other-task');
@@ -58,6 +59,8 @@ describe('IM session background results', () => {
     const f = fixture();
     f.owned.mockReturnValue(true);
     f.output.start('session', '/work', 'other-task');
+    // A harness wake-up while the hook turn still observes the session belongs to that turn.
+    f.output.start('session', '/work', 'provider-wake');
     expect(f.watchContinuation).not.toHaveBeenCalled();
     f.owned.mockReturnValue(false);
     f.sender.mockReturnValue(undefined as never);
@@ -98,7 +101,7 @@ describe('IM session background results', () => {
     expect(f.send).toHaveBeenCalledOnce();
   });
 
-  it('relays only scheduler and other-task turns, never desktop input', () => {
+  it('relays only scheduler, other-task and harness wake-up turns, never desktop input', () => {
     const f = fixture();
     f.output.start('session', '/work');
     f.watch().onSettling?.(undefined);
@@ -114,6 +117,12 @@ describe('IM session background results', () => {
     f.watch().onSettling?.(undefined);
     f.watch().onEnd(result);
     expect(f.send).toHaveBeenCalledTimes(2);
+
+    f.output.start('session', '/work', 'provider-wake');
+    f.watch().onSettling?.(undefined);
+    f.watch().onEnd(result);
+    expect(f.send).toHaveBeenCalledTimes(3);
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ background: true }) }));
   });
 
   it('keeps a silenced scheduler run quiet but still delivers its failure', () => {

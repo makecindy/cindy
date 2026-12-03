@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 
 import { app } from 'electron';
 
+import { authorDeclaredNamespaceReason } from '@cindy/plugin-protocol';
 import {
   ghostNetworkAuthorizationWithinCap,
   ghostNodeSecretAuthorizationWithinCap,
@@ -74,9 +75,12 @@ export interface PackedCustomMarketPlugin {
 }
 
 type CustomMarketCommitHooks = {
+  assertCurrent?: () => void;
+  sourceChanged?: boolean | (() => boolean);
   expectedInstalledApproval?: string;
   beforeCommit?: () => void | Promise<void>;
   beforePackagePlacement?: () => void;
+  beforeRuntimeStopInLock?: () => void;
   onPackagePlaced?: () => void;
   withCommitLock?: <T>(fn: () => Promise<T>) => Promise<T>;
   afterCommit?: (
@@ -138,6 +142,10 @@ export async function packCustomMarketPlugin(input: {
   // reason 会插值 ghost.json 里的未知字段值(不受长度约束的不可信内容),
   // packed.message 会带 fs 错误自附的宿主绝对路径——进 IPC 前一律脱敏+截断,
   // 完整原文只留 main 日志。
+  const reservedNamespace = authorDeclaredNamespaceReason(raw);
+  if (reservedNamespace) {
+    throwIpcError('GHOST_FILE_INVALID', sanitizeInstallDetail(reservedNamespace));
+  }
   const validated = validateGhostManifest(raw);
   if (!validated.ok) {
     throwIpcError('GHOST_FILE_INVALID', sanitizeInstallDetail(validated.reason));
@@ -242,6 +250,9 @@ export async function commitCustomMarketPlugin(
       ghostId: input.expectedGhostId,
       version: input.expectedVersion,
       consent: input.consent,
+      assertCurrent: input.assertCurrent,
+      ...((typeof input.sourceChanged === 'function' ? input.sourceChanged() : input.sourceChanged)
+        ? { sourceChanged: true } : {}),
       // 发现时读到的规范化 Manifest 是这次安装允许的能力上限。打包窗口
       // 中目录若发生能力扩张，Host 会按真实包不一致直接拒绝。
       manifestCap: packed.validatedManifest,
@@ -250,6 +261,9 @@ export async function commitCustomMarketPlugin(
         : {}),
       ...(input.beforePackagePlacement
         ? { beforeCommitInLock: input.beforePackagePlacement }
+        : {}),
+      ...(input.beforeRuntimeStopInLock
+        ? { beforeRuntimeStopInLock: input.beforeRuntimeStopInLock }
         : {}),
       ...(input.onPackagePlaced
         ? { onPackagePlacedInLock: input.onPackagePlaced }
@@ -267,6 +281,7 @@ export async function commitCustomMarketPlugin(
 }
 
 export async function installCustomMarketPlugin(input: {
+  sourceChanged?: boolean | (() => boolean);
   pluginDir: string;
   expected?: GhostManifest;
   /** 更新时把发起操作时读取的 Host receipt token 贯穿到最终安装出口。 */
@@ -290,6 +305,7 @@ export async function installCustomMarketPlugin(input: {
   beforeCommit?: () => void | Promise<void>;
   /** 真实包完成检查后、即将改动运行时前的同步事务钩。 */
   beforePackagePlacement?: () => void;
+  beforeRuntimeStopInLock?: () => void;
   /** 新包完成原子换位后的同步事务钩。 */
   onPackagePlaced?: () => void;
   /**
@@ -331,9 +347,11 @@ export async function installCustomMarketPlugin(input: {
       expectedGhostId: input.expectedGhostId,
       expectedVersion: input.expectedVersion,
       consent,
+      sourceChanged: input.sourceChanged,
       expectedInstalledApproval: input.expectedInstalledApproval,
       beforeCommit: input.beforeCommit,
       beforePackagePlacement: input.beforePackagePlacement,
+      beforeRuntimeStopInLock: input.beforeRuntimeStopInLock,
       onPackagePlaced: input.onPackagePlaced,
       withCommitLock: input.withCommitLock,
       afterCommit: input.afterCommit,

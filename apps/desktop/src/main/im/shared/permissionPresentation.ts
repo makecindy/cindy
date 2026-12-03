@@ -1,3 +1,4 @@
+import { imText } from './imText';
 import type { InteractionDecision } from '@cindy/maker-core';
 import type { InteractiveCardSpec } from '@cindy/im';
 import {
@@ -6,27 +7,35 @@ import {
 } from '../../maker-ipc/sharedPermission';
 import { hasSessionPermissionUpdates } from '@cindy/maker-core';
 import { forgetSharedPending, registerPendingExternal } from './pendingInteractions';
+import type { SessionPermissionRequest } from './interactionCardModel';
 
 /** Receipt only: the Host may hold the choice until the task resumes. */
-export const INTERACTION_CHOICE_RECEIVED_TEXT = '已收到你的选择。';
+export function interactionChoiceReceivedText(): string {
+  return imText('imBot.text.shared.permission.choiceReceived');
+}
+
+/** Expired confirmation status line, shared by rich cards and text channels. */
+export function permissionExpiredText(): string {
+  return imText('imBot.text.shared.permission.expired');
+}
 
 /** Text-only channels and Hook share the same final permission wording. */
 export function permissionOutcomeText(decision: InteractionDecision, toolName?: string): string {
   const status =
     decision.kind === 'permission' && decision.behavior === 'allow'
       ? hasSessionPermissionUpdates(decision)
-        ? '✅ 已允许（本任务）'
-        : '✅ 已允许（仅本次）'
+        ? imText('imBot.text.shared.permission.allowedSession')
+        : imText('imBot.text.shared.permission.allowedOnce')
       : isExpiredPermissionDecision(decision)
-        ? '⌛ 本次确认已失效'
-        : '❌ 已拒绝';
-  return toolName ? `${status}：${toolName}` : status;
+        ? permissionExpiredText()
+        : imText('imBot.text.shared.permission.denied');
+  return toolName ? imText('imBot.text.shared.permission.outcomeWithTool', { status, tool: toolName }) : status;
 }
 
 /** Register before network IO; a Desktop decision may arrive while send is in flight. */
 export function presentSharedPermissionCard(args: {
   requestId: string;
-  toolName: string;
+  permissionRequest: SessionPermissionRequest;
   owner: symbol;
   permission: SharedPermission;
   send(): Promise<{ messageId: string }>;
@@ -44,7 +53,7 @@ export function presentSharedPermissionCard(args: {
     () => {
       permission.settle({ kind: 'permission', behavior: 'deny', reason: 'session_disposed' });
     },
-    { owner: args.owner, toolName: args.toolName, sharedPermission: permission },
+    { owner: args.owner, permissionRequest: args.permissionRequest, sharedPermission: permission },
   );
   void permission.result.then(() => forgetSharedPending(requestId, permission));
   // Sending and updating are presentation only: neither delays execution nor

@@ -1,4 +1,5 @@
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, EngineKind } from '@cindy/maker-core';
+import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
@@ -9,10 +10,13 @@ import type {
 } from './collabSendOutcome.js';
 import { AcceptedCallbackDispatchCancelled } from './acceptedCallbackRunner.js';
 import { rebuildQueuedOrcaLeadMessage } from './orcaInterAgentDispatcher.js';
+import { isOrcaCollaborationMessage } from './orcaQueueNote.js';
 import {
   createSessionQueueControlService,
+  type UnsupportedQueueSnapshot,
   type QueuedSteerFallbackReason,
   type QueuedSteerOutcome,
+  type SessionQueueHoldGate,
 } from './sessionQueueControl.js';
 import type { OrcaSteerFallbackReason } from './orcaInterAgentDispatcher.js';
 
@@ -37,11 +41,11 @@ export interface OrcaWorkerRecordSnapshot {
   idleSince: string | null;
   session: {
     title: string;
-    agentKind: AgentKind;
+    agentKind: EngineKind;
     model: string;
     effort: string | null;
     permissionMode: string;
-    fastMode: boolean;
+    fastMode: boolean | 'ultrafast';
   };
 }
 
@@ -55,13 +59,13 @@ export interface OrcaWorkerLinkSnapshot {
 
 /** send_to_worker 对外允许暴露的错误码，内部 host-send code 必须在 service 边界归一。 */
 export type SendToWorkerFailureCode =
-  'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'INTERNAL';
+  'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'INTERNAL' | 'DELIVERY_UNKNOWN';
 
 /** provider / IPC 共享的 send_to_worker 结果；worker 派活不允许创建新 session。 */
 export type SendToWorkerResult =
   | {
       ok: true;
-      agentKind: AgentKind;
+      agentKind: EngineKind;
       wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
@@ -69,6 +73,10 @@ export type SendToWorkerResult =
       queuedMessageId?: string;
       /** 请求插话却进了队列时的原因。 */
       steerFallbackReason?: OrcaSteerFallbackReason;
+      /** 目标队列里有用户停点:消息只是入队,不会被自动执行。 */
+      queueHeld?: boolean;
+      /** 这次派发取代的、Lead 还没读到的该 Worker 异常终止回报；已从 Lead 队列撤下。 */
+      supersededFailureNotices?: WithdrawnFailureNotice[];
     }
   | {
       ok: false;
@@ -82,10 +90,12 @@ export type WorkerInterruptStopOutcome =
 export type InterruptWorkerResult =
   | {
       ok: true;
-      agentKind: AgentKind;
+      agentKind: EngineKind;
       queuedMessageId: string;
       stopOutcome: WorkerInterruptStopOutcome;
       queuePaused: boolean;
+      /** 同 SendToWorkerResult.supersededFailureNotices。 */
+      supersededFailureNotices?: WithdrawnFailureNotice[];
     }
   | { ok: false; errorCode: SendToWorkerFailureCode; message: string };
 
@@ -94,6 +104,8 @@ export type DispatchWorkerMessageResult =
   | {
       ok: true;
       mode: 'dispatched' | 'queued' | 'steered';
+      /** Accepting runtime locally; remote delivery reports the execution device's Agent at enqueue. */
+      agentKind?: EngineKind;
       /** 底层 dispatcher 为该消息生成的 clientId;queued 模式下即队列内寻址句柄。 */
       clientId: string;
       dispatchOutcome: CollabDispatchSuccessOutcome | CollabDispatchQueuedOutcome;
@@ -110,6 +122,8 @@ export type DispatchWorkerMessageResult =
 export interface DispatchWorkerTaskParams {
   targetSessionId: string;
   message: string;
+  /** 可选, 随首条任务发给 worker 的本机图片绝对路径; 仅本机 worker。 */
+  imagePaths?: string[];
   dispatchMeta: {
     source: string;
     context: string;
@@ -122,7 +136,7 @@ export type DispatchWorkerTaskResult =
       dispatched: true;
       queued?: false;
       dispatchOutcome: CollabDispatchSuccessOutcome;
-      agentKind: AgentKind;
+      agentKind: EngineKind;
       wakeKind: 'resumed' | 'already-active' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
@@ -131,13 +145,15 @@ export type DispatchWorkerTaskResult =
       dispatched: false;
       queued: true;
       dispatchOutcome: CollabDispatchQueuedOutcome;
-      agentKind: AgentKind;
+      agentKind: EngineKind;
       wakeKind: 'queued';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       /** 排队消息的可寻址句柄(coordinator 队列内的 clientId)。 */
       queuedMessageId: string;
       steerFallbackReason?: OrcaSteerFallbackReason;
+      /** 目标队列有用户停点:本条只是入队,不会被自动执行。 */
+      queueHeld?: boolean;
     }
   | {
       dispatched: false;
@@ -147,15 +163,85 @@ export type DispatchWorkerTaskResult =
 
 /** 简单生命周期操作的 domain result，供 IPC 与 MCP adapter 各自翻译。 */
 export type OrcaOkResult =
-  { ok: true; workerId?: string } | { ok: false; errorCode: string; message: string };
+  | { ok: true; workerId?: string; /** 归档时一并撤下的、Lead 还没读到的异常终止回报条数。 */ withdrawnFailureNotices?: number }
+  | { ok: false; errorCode: string; message: string };
+
+/** Worker 异常终止自动回报的固定开头；撤下过期回报时按它识别。 */
+export const ORCA_AUTO_BRIDGE_FAILURE_HEADER = '[Auto-bridged: worker 异常终止]';
+
+/** 回执里带回的异常终止回报正文上限；完整内容仍在 Worker 自己的任务里。 */
+const MAX_WITHDRAWN_FAILURE_NOTICE_TEXT = 1200;
+
+/** Lead 队列里一条因 Lead 已对该 Worker 采取行动而撤下的异常终止回报。 */
+export interface WithdrawnFailureNotice {
+  queuedMessageId: string;
+  text: string;
+}
+
+/**
+ * 附在异常终止回报末尾的宿主说明：Worker 出错后原样保留，可以原地继续或先换模型。
+ * 2026-11-10 现场：五个 Worker 撞上用量上限后被全部归档重建，丢了上下文，还撞上名字冲突。
+ */
+export function buildWorkerFailureRecoveryNote(workerSessionId: string): string {
+  return (
+    '(Host note: this Worker is kept as it is: its conversation, working directory and uncommitted changes ' +
+    `are intact, and its status is now error. To retry or continue, send_to_worker to the same worker (session_id: ${workerSessionId}). ` +
+    'If the cause is a usage limit or an unavailable model, first choose another route for it with set_worker_runtime ' +
+    '(models and sources from list_available_models; not available for a Worker running on another computer), ' +
+    'then send_to_worker: the new route starts with this conversation. ' +
+    'Archiving it and creating a replacement starts over without this context.)'
+  );
+}
+
+const SUBSCRIPTION_ROUTE_FAILURE = /\[(SUBSCRIPTION_ACCOUNT_(?:LIMITED|UNAVAILABLE|LOGIN_REQUIRED|SIGNING_IN))\]/;
+
+/**
+ * send_to_worker could not start the Worker on its current subscription route. The Lead
+ * cannot see account quotas the way the picker shows them, so say what failed and what
+ * continues the same Worker. Everything else keeps the host message as it was.
+ */
+export function workerRouteFailureHint(message: string): string | null {
+  const code = SUBSCRIPTION_ROUTE_FAILURE.exec(message)?.[1];
+  if (!code) return null;
+  const resetAtMs = Number(/resetAtMs=(\d+)/.exec(message)?.[1]);
+  const reason = code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+    ? `its subscription account is at its usage limit${Number.isFinite(resetAtMs) && resetAtMs > 0 ? ` until ${new Date(resetAtMs).toISOString()}` : ''}`
+    : code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' || code === 'SUBSCRIPTION_ACCOUNT_SIGNING_IN'
+      ? 'its subscription account needs the user to sign in again'
+      : 'its subscription account is unavailable';
+  return (
+    `The message was not delivered: the Worker's current route cannot start because ${reason}. ` +
+    'Its conversation, working directory and changes are kept. To continue now, choose another route with ' +
+    'set_worker_runtime (list_available_models lists models and sources; the same subscription source can move ' +
+    'it to another of its accounts that has quota), then send_to_worker again; or wait and send then.'
+  );
+}
+
+/** update_worker 的 domain result：worker 展示角色名与 team 内唯一 label。 */
+export type UpdateWorkerResult =
+  | { ok: true; workerId: string; role: string; label: string | null }
+  | {
+      ok: false;
+      errorCode:
+        | 'WORKER_NOT_FOUND'
+        | 'INVALID_PARAMS'
+        | 'DUPLICATE_LABEL'
+        | 'WORKER_STATE_CHANGED'
+        | 'INTERNAL';
+      message: string;
+    };
 
 /** worker 排队消息控制(list/update/cancel)对外暴露的失败码。 */
 export type WorkerQueuedMessageFailureCode =
+  | 'UNSUPPORTED_CAPABILITY'
   | 'WORKER_NOT_FOUND'
   | 'QUEUED_MESSAGE_NOT_FOUND'
   | 'NOT_LEAD_MESSAGE'
   | 'NOT_ORCA_MESSAGE'
   | 'MESSAGE_CONSUMING'
+  | 'MESSAGE_HELD'
+  | 'QUEUE_HELD_BOUNDARY'
+  | 'QUEUE_HAS_HELD'
   | 'QUEUE_CHANGED'
   | 'INVALID_ARGS'
   | 'INTERNAL';
@@ -174,6 +260,8 @@ export interface WorkerQueuedMessageSnapshot {
   content: string;
   /** true = 该条正在 steering 投递中,不可修改 / 撤回。 */
   consuming: boolean;
+  /** true = 用户把这一条设为队列停点:它及其之后的条目不会自动执行。 */
+  held: boolean;
 }
 
 /** 排队消息控制的 domain result。 */
@@ -198,7 +286,13 @@ export type MoveWorkerQueuedMessageResult =
   | { ok: true; workerId: string | null; queuedMessageId: string; position: number }
   | WorkerQueuedMessageFailure;
 
+/** 把队列停点挂到一条排队消息上;workerId=null 表示 Lead 自己的队列。 */
+export type HoldWorkerQueuedMessageResult =
+  | { ok: true; workerId: string | null; queuedMessageId: string }
+  | WorkerQueuedMessageFailure;
+
 export type ListWorkerQueuedMessagesResult =
+  | UnsupportedQueueSnapshot
   | {
       ok: true;
       /** null = Lead 自己的输入队列。 */
@@ -208,6 +302,8 @@ export type ListWorkerQueuedMessagesResult =
       isWorking: boolean;
       willQueue: boolean;
       queuePaused: boolean;
+      /** 队列里有用户设置的停点:排队条目不会自动执行,直到用户恢复。 */
+      queueHeld: boolean;
       messages: WorkerQueuedMessageSnapshot[];
     }
   | { ok: false; errorCode: 'WORKER_NOT_FOUND' | 'INTERNAL'; message: string };
@@ -226,6 +322,14 @@ export type MergeWorkerQueuedMessagesResult =
       messages?: WorkerQueuedMessageSnapshot[];
     };
 
+/** How the Lead took an accepted Worker report; queued reports can still be withdrawn. */
+export interface WorkerReportReceipt {
+  delivered: boolean;
+  queuedMessageId?: string;
+}
+
+export type WorkerReportWithdrawalStanding = 'covered' | 'last' | 'other-assignment' | 'untracked';
+
 /** worker turn 终止后由 register.ts 的事件 adapter 回调 service。 */
 export interface WorkerTerminalTurnParams {
   sessionId: string;
@@ -234,6 +338,7 @@ export interface WorkerTerminalTurnParams {
   /** Provider/session diagnostic used when an error turn has no assistant output. */
   diagnostic?: string;
   capture?: WorkerTerminalTurnCapture;
+  remoteReport?: { proxySessionId: string; inputClientIds: string[]; messageId?: string };
 }
 
 /** INPUT_STOP / ABORT_SESSION 记录的手动中断快照，用来让 terminal handler 静默收尾。 */
@@ -247,26 +352,141 @@ export interface WorkerTerminalTurnCapture {
   manualInterrupt: OrcaManualInterruptSnapshot | null;
   /** Opaque identity of the auto-bridge state that belongs to the ending turn. */
   autoBridgeIdentity: object | null;
+  runtime?: { getTurnGeneration?(): number } | null;
+  turnGeneration?: number;
+}
+
+/** The coordinator restored the exact failed input before vendor dispatch. Its
+ * replacement runtime (or absence) now fences the held assignment terminal. */
+export function rebaseRestoredWorkerTerminal(
+  capture: WorkerTerminalTurnCapture | undefined,
+  runtime: WorkerTerminalTurnCapture['runtime'],
+): WorkerTerminalTurnCapture | undefined {
+  return capture ? { ...capture, runtime: runtime ?? null, turnGeneration: runtime?.getTurnGeneration?.() } : undefined;
+}
+
+export interface OrcaDeliveryPermissionBaseline {
+  mode: string;
+  planEnabled: boolean;
+}
+
+export interface OrcaDeliverySessionRowSnapshot {
+  status: string;
+  sideChatClosePending?: boolean;
+  clearedAt: number | null;
+  permissionMode: string;
+  planModeEnabled: boolean;
+}
+
+export interface OrcaDeliveryLiveSnapshot {
+  stablePermissionModeState: { mode: string | null } | null;
+  stablePlanModeState: { enabled: boolean } | null;
+}
+
+export type OrcaDeliveryVerdict = 'ok' | 'task-gone' | 'permissions-changing' | 'permissions-changed';
+
+/**
+ * Baselines captured at admission, each tagged with the source it belongs to: a resumed runtime
+ * can run a permission mode the persisted row does not carry, so they must never be shared.
+ */
+export function captureOrcaDeliveryBaselines(input: {
+  row: OrcaDeliverySessionRowSnapshot | null;
+  live: OrcaDeliveryLiveSnapshot | null;
+}): {
+  clearedAtAtCapture: number | null;
+  persistedAtCapture: OrcaDeliveryPermissionBaseline | null;
+  liveAtCapture: OrcaDeliveryPermissionBaseline | null;
+} {
+  const livePermission = input.live?.stablePermissionModeState;
+  const livePlan = input.live?.stablePlanModeState;
+  return {
+    clearedAtAtCapture: input.row?.clearedAt ?? null,
+    persistedAtCapture: input.row
+      ? { mode: input.row.permissionMode, planEnabled: input.row.planModeEnabled }
+      : null,
+    liveAtCapture: livePermission?.mode && livePlan
+      ? { mode: livePermission.mode, planEnabled: livePlan.enabled }
+      : null,
+  };
+}
+
+/**
+ * Delivery-scope decision for a dispatch accepted after the caller's turn ended.
+ * Durable facts only, and each permission baseline is compared against its own source: a resumed
+ * runtime may run a mode the persisted row does not carry, so mixing baselines cancels valid work.
+ */
+export function evaluateOrcaDeliveryScope(input: {
+  /** Cleared boundary captured at admission (`null` when the row was already missing). */
+  clearedAtAtCapture: number | null;
+  persistedAtCapture: OrcaDeliveryPermissionBaseline | null;
+  liveAtCapture: OrcaDeliveryPermissionBaseline | null;
+  row: OrcaDeliverySessionRowSnapshot | null;
+  live: OrcaDeliveryLiveSnapshot | null;
+}): OrcaDeliveryVerdict {
+  const { row, live } = input;
+  // Ordinary archives keep the team. A linked follow-up's archive fences
+  // delivery as soon as the host commits it, including during Worker shutdown.
+  if (!row || row.status === 'deleted' || row.sideChatClosePending
+    || row.clearedAt !== input.clearedAtAtCapture) return 'task-gone';
+  if (live) {
+    const permission = live.stablePermissionModeState;
+    const plan = live.stablePlanModeState;
+    // A permission/Plan switch in flight is a live revocation: never start work on the old one.
+    if (!permission?.mode || !plan) return 'permissions-changing';
+    if (!input.liveAtCapture
+      || permission.mode !== input.liveAtCapture.mode
+      || plan.enabled !== input.liveAtCapture.planEnabled) return 'permissions-changed';
+    return 'ok';
+  }
+  // A released runtime is not a revocation by itself, but the row is then the only authority.
+  if (!input.persistedAtCapture
+    || row.permissionMode !== input.persistedAtCapture.mode
+    || row.planModeEnabled !== input.persistedAtCapture.planEnabled) return 'permissions-changed';
+  return 'ok';
 }
 
 /** service 的 I/O 边界。register.ts 只负责把 DB、Maker、IPC broadcast 作为依赖组合进来。 */
 export interface OrcaTeamServiceDeps {
   captureControlAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
+  /**
+   * Delivery-scope authority for callbacks that may settle after the caller's turn ended
+   * (queued acceptance, terminal-time retries). Round-scoped authority is already expired there.
+   */
+  captureDeliveryAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
   getWorkerLinkBySessionId(workerSessionId: string): Promise<OrcaWorkerLinkSnapshot | null>;
   getWorkerLinkByWorkerId(workerId: string): Promise<OrcaWorkerLinkSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecordSnapshot[]>;
-  getLiveSession(sessionId: string): { isTurnRunning(): boolean } | null;
+  getLiveSession(sessionId: string): {
+    isTurnRunning(): boolean;
+    getTurnGeneration?(): number;
+    hasLiveBackgroundWork?(): Promise<boolean>;
+  } | null;
   resumeWorkerSession(
     worker: OrcaWorkerRecordSnapshot,
     link: OrcaWorkerLinkSnapshot,
   ): Promise<void>;
+  /**
+   * 任务登记了尚未落地的 Agent／模型／来源选择(下一次发送时生效)。此时不按数据库里的旧路线
+   * 唤醒休眠的 Worker：派发会先应用这次选择，再在新路线上启动。
+   */
+  hasPendingAgentSwitch?(sessionId: string): boolean;
+  /** 修订 worker 的 role/label；label 唯一性由 store 的唯一索引把关。 */
+  updateWorkerIdentity: (input: {
+    workerId: string;
+    role: string;
+    label: string | null;
+    previousRole: string;
+    previousLabel: string | null;
+  }) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
+  /** 取消该 worker session 尚未落地的后台唤醒（focus 预热）；释放 runtime 前调用。 */
+  cancelWorkerResume?(sessionId: string): void;
   updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
   markWorkerIdle(workerId: string): Promise<void>;
   markWorkerIdleIfStatus(workerId: string, expectedStatus: 'done'): Promise<boolean>;
   restoreWorkerDoneIfIdle(workerId: string): Promise<boolean>;
-  closeWorkerSession(sessionId: string, beforeClose?: () => Promise<void>): Promise<void>;
+  closeWorkerSession(sessionId: string, beforeClose?: () => Promise<void>, intent?: 'archive'): Promise<void>;
   /** 与 Session.send reservation 原子互斥；false 表示 direct send/turn 已先取得会话。 */
-  closeWorkerSessionIfIdle(sessionId: string, sendLockHeld?: boolean): Promise<boolean>;
+  closeWorkerSessionIfIdle(sessionId: string, sendLockHeld?: boolean, options?: { intent: 'explicit-release' }): Promise<boolean>;
   /** pending / dispatch-boundary / recovery 输入任一存在时返回 true。 */
   hasPendingWorkerInput(sessionId: string): Promise<boolean>;
   /** send_to_session 的恢复/直发锁覆盖 bootstrap 到 Session.send reservation 的窗口。 */
@@ -286,6 +506,8 @@ export interface OrcaTeamServiceDeps {
     message: string;
     workerId: string;
     delivery?: 'queue' | 'steer';
+    initialTask?: boolean;
+    imagePaths?: string[];
     dispatchMeta: {
       source: string;
       context: string;
@@ -312,11 +534,19 @@ export interface OrcaTeamServiceDeps {
   }>;
   /** Synchronous coordinator projection used when the stop adapter cannot return a result. */
   getWorkerQueuePaused(sessionId: string): boolean;
+  /** 目标队列是否有用户停点(held):给排队回执说明「本条不会自动执行」。 */
+  getWorkerQueueHeld(sessionId: string): boolean;
+  /** 把队列停点挂到指定条目(宿主侧操作;异步实现时等持久化闸门收口)。 */
+  holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  /** 清掉目标队列上的停点(宿主侧操作;异步实现时等持久化闸门收口)。 */
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
   sendAutoBridgeToLead(
     leadSessionId: string,
     message: string,
     workerId: string,
-  ): Promise<{ accepted: boolean }>;
+    report?: WorkerTerminalTurnParams['remoteReport'],
+    reportClientId?: string,
+  ): Promise<{ accepted: boolean; reportRejected?: true; deliveryUnknown?: true }>;
   /**
    * 读取目标 session 输入队列的当前快照(pendingQueue + steering 中的 clientId)。
    * 实现方(register.ts)须先 ensureQueueRestored 再读,保证崩溃恢复条目可见。
@@ -330,9 +560,11 @@ export interface OrcaTeamServiceDeps {
     isWorking: boolean;
     willQueue: boolean;
     queuePaused: boolean;
-  }>;
+    /** 队列里是否存在用户停点(由 pendingQueue 的 held 字段投影)。 */
+    queueHeld?: boolean;
+  } | UnsupportedQueueSnapshot>;
   /** Strict restore gate for atomic merge; false means no mutation is allowed. */
-  ensureWorkerQueueRestored(sessionId: string): Promise<boolean>;
+  ensureWorkerQueueRestored(sessionId: string): Promise<boolean | UnsupportedQueueSnapshot>;
   /** 从队列移除一条排队消息;实现方必须走 coordinator.remove(带 discard settle)。返回是否真的移除。 */
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   /** 整条替换一条排队消息(同 clientId 原位替换);steering / 已派发返回 false。 */
@@ -362,6 +594,7 @@ export interface OrcaTeamService {
     targetSessionId: string;
     message: string;
     delivery?: 'queue' | 'steer';
+    imagePaths?: string[];
   }, assertCurrent?: () => Promise<void>): Promise<SendToWorkerResult>;
   /** Sole public entry for replacing the active worker turn. */
   interruptWorker(params: {
@@ -374,9 +607,21 @@ export interface OrcaTeamService {
     callerLeadSessionId: string;
     workerId: string;
     expectedStatus?: 'done';
-  }, opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void> }): Promise<OrcaOkResult>;
+  }, opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> }): Promise<OrcaOkResult>;
   /** 外部调用边界：按 caller lead 校验 worker 可见性。 */
   archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void> }): Promise<OrcaOkResult>;
+  /** 外部调用边界：修改 worker 的展示角色名(role)与 team 内唯一标识(label)，不改执行单元本身。 */
+  updateWorker(params: {
+    callerLeadSessionId: string;
+    workerId: string;
+    role?: string;
+    label?: string;
+  }): Promise<UpdateWorkerResult>;
+  /** 外部调用边界：只在 Lead 自己的 Worker 里按 worker_id / session_id 找到目标(换模型等任务级操作用)。 */
+  resolveWorkerSession(params: { callerLeadSessionId: string; workerId: string }): Promise<
+    | { ok: true; workerId: string; sessionId: string }
+    | { ok: false; errorCode: 'WORKER_NOT_FOUND' | 'INTERNAL'; message: string }
+  >;
   /** 外部调用边界：列出目标 worker 输入队列中的排队消息(lead 自己的条目含正文)。 */
   /** workerRef 省略时读取 Lead 自己的输入队列(Worker 回报在 Lead 忙时排在这里)。 */
   listWorkerQueuedMessages(params: {
@@ -414,22 +659,73 @@ export interface OrcaTeamService {
     queuedMessageId: string;
     position: number;
   }): Promise<MoveWorkerQueuedMessageResult>;
+  holdWorkerQueuedMessage(params: {
+    callerLeadSessionId: string;
+    workerRef?: string;
+    queuedMessageId: string;
+  }): Promise<HoldWorkerQueuedMessageResult>;
+  releaseOwnQueueHold(params: {
+    callerLeadSessionId: string;
+  }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
+  /**
+   * The receipt says how an accepted report was taken: delivered to the Lead now (direct send or
+   * same-turn steer) or waiting in the Lead's queue under `queuedMessageId`. It only feeds
+   * `workerReportWithdrawalStanding`.
+   */
+  captureLocalWorkerReport(
+    sessionId: string,
+  ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void>;
+  /**
+   * What withdrawing this queued report would do to the Worker's current assignment. Accepting a
+   * report (even into the queue) settles the duty to report, so nothing is auto-bridged later:
+   * - `covered`: the assignment has another accepted report, queued or already read;
+   * - `last`: it is the assignment's only report — withdrawing it leaves the Lead uninformed;
+   * - `other-assignment`: it belongs to an earlier assignment; the current one still reports;
+   * - `untracked`: no Lead assignment is running (direct user turn, or state lost on restart).
+   */
+  workerReportWithdrawalStanding(
+    sessionId: string,
+    queuedMessageId: string,
+  ): WorkerReportWithdrawalStanding;
+  /** A queued report left the Lead's queue undelivered (withdrawn, merged away, Stop, clear). */
+  forgetWorkerQueuedReports(sessionId: string, queuedMessageIds: readonly string[]): void;
+  /**
+   * A merge kept `queuedMessageId` in place of reports that belonged to the current assignment:
+   * it now carries that assignment's report. No-op without a running assignment.
+   */
+  adoptWorkerQueuedReport(sessionId: string, queuedMessageId: string): void;
+  /** Execution-device settlement retains its existing durable done semantics. */
+  settleReportedWorker(
+    capture: WorkerTerminalTurnCapture,
+    commit?: (markWorkerDone: boolean) => Promise<boolean>,
+  ): Promise<void>;
   /** True while an accepted worker task still owes this Lead its report. */
   hasPendingWorkerReports(leadSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
   captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture;
+  /** Synchronous product boundary; never call for a suppressed vendor terminal. */
+  noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void;
   handleWorkerTerminalTurn(params: WorkerTerminalTurnParams): Promise<void>;
 }
 
-/** ready/inFlight/version 共同保证极速 terminal 与重派活不会重复 bridge 或删错状态。 */
+/** ready/inFlight 与对象身份共同保证极速 terminal 与重派活不会重复 bridge 或删错状态。 */
 interface AutoBridgeState {
-  pending: true;
+  pending: boolean;
+  /** Reports of this assignment that reached the Lead directly or by same-turn steer. */
+  deliveredReports: number;
+  /**
+   * Reports of this assignment accepted into the Lead's queue. An id stays after the Lead
+   * drains it (that is a delivery) and is dropped only when the report is discarded undelivered.
+   */
+  queuedReportIds: Set<string>;
+  reportsInFlight: Set<Promise<void>>;
+  terminalObserved: boolean;
+  productTerminal?: Pick<WorkerTerminalTurnCapture, 'runtime' | 'turnGeneration'>;
   ready: boolean;
   inFlight: boolean;
-  version: number;
   workerId: string;
   leadSessionId: string;
   capturedText: string;
@@ -438,6 +734,7 @@ interface AutoBridgeState {
     status: 'done' | 'error';
     finalText: string;
     diagnostic?: string;
+    remoteReport?: WorkerTerminalTurnParams['remoteReport'];
   };
 }
 
@@ -462,20 +759,21 @@ export function findFocusTargetWorker<
 export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamService {
   const autoBridge = new Map<string, AutoBridgeState>();
   const queueControl = createSessionQueueControlService({
-    getSnapshot: async (sessionId) => {
-      const snapshot = await deps.getSessionQueueSnapshot(sessionId);
-      return {
-        pendingQueue: snapshot.pendingQueue,
-        consumingClientIds: snapshot.consumingClientIds,
-      };
-    },
+    getSnapshot: deps.getSessionQueueSnapshot,
     replaceQueuedMessage: deps.replaceQueuedMessage,
     removeQueuedMessage: deps.removeQueuedMessage,
     steerQueuedMessage: deps.steerStoredQueuedMessage,
     moveQueuedMessage: deps.moveQueuedMessage,
+    holdQueuedMessage: deps.holdQueuedMessage,
+    releaseQueueHold: deps.releaseQueueHold,
   });
   /** Per-worker transition tails serialize dispatch reservations against implicit done acknowledgement. */
   const workerTransitionTails = new Map<string, Promise<void>>();
+  /**
+   * Per-worker identity tails serialize rename read-modify-write；否则 UI 改 role 与 Lead 改 label
+   * 并发的两个请求会各自基于同一份旧快照回写完整 role+label，后者静默覆盖前者。
+   */
+  const workerIdentityTails = new Map<string, Promise<void>>();
   /** Active dispatch count stays positive from pre-resume reservation through host dispatch settlement. */
   const activeWorkerDispatches = new Map<string, number>();
   type ProvisionalDispatchSettlement =
@@ -500,12 +798,28 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
    * 下一次 done 广播仍会走 renderer 的可见性 ack 路径。done 的产品语义是
    * 「保持到用户看到为止」,所以只在 renderer 已尝试过确认时补收口,不做无条件自动 ack。
    */
-  const deferredDoneAcknowledgements = new Map<string, { assertCurrent?: () => Promise<void> }>();
-  const deferDoneAcknowledgement = (workerId: string, assertCurrent?: () => Promise<void>) => {
+  const deferredDoneAcknowledgements = new Map<string, { assertDeliveryCurrent?: () => Promise<void> }>();
+  const deferDoneAcknowledgement = (workerId: string, assertDeliveryCurrent?: () => Promise<void>) => {
     // An independent UI acknowledgement must not acquire a model caller's guard.
-    if (!deferredDoneAcknowledgements.has(workerId) || deferredDoneAcknowledgements.get(workerId)?.assertCurrent) {
-      deferredDoneAcknowledgements.set(workerId, { assertCurrent });
+    if (!deferredDoneAcknowledgements.has(workerId) || deferredDoneAcknowledgements.get(workerId)?.assertDeliveryCurrent) {
+      deferredDoneAcknowledgements.set(workerId, { assertDeliveryCurrent });
     }
+  };
+
+  /**
+   * Deferred retries run at a later terminal boundary, where the issuing turn's guard is gone.
+   * A failed snapshot capture keeps the existing guard rather than failing the call.
+   */
+  const captureDeferredAuthority = async (
+    leadSessionId: string,
+    opts?: { assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> },
+  ): Promise<(() => Promise<void>) | undefined> => {
+    // An independent UI acknowledgement carries no caller authority: it must keep the
+    // no-credential semantics, otherwise a later permission change strands the worker on done.
+    if (!opts?.assertCurrent && !opts?.assertDeliveryCurrent) return undefined;
+    return opts.assertDeliveryCurrent
+      ?? await deps.captureDeliveryAuthority?.(leadSessionId).catch(() => undefined)
+      ?? opts.assertCurrent;
   };
 
   async function withWorkerTransition<T>(
@@ -547,12 +861,14 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     sessionId: string,
     input: { workerId: string; leadSessionId: string },
   ): AutoBridgeState {
-    const previous = autoBridge.get(sessionId);
     const state: AutoBridgeState = {
       pending: true,
+      deliveredReports: 0,
+      queuedReportIds: new Set(),
+      reportsInFlight: new Set(),
+      terminalObserved: false,
       ready: false,
       inFlight: false,
-      version: (previous?.version ?? 0) + 1,
       workerId: input.workerId,
       leadSessionId: input.leadSessionId,
       capturedText: '',
@@ -564,25 +880,32 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   function hasPendingWorkerReports(leadSessionId: string): boolean {
     for (const state of autoBridge.values()) {
-      if (state.leadSessionId === leadSessionId) return true;
+      if (state.pending && state.leadSessionId === leadSessionId) return true;
     }
     return false;
   }
 
-  /** Every pending-report removal goes through here so the Lead's completion can settle. */
+  function settlePendingReport(state: AutoBridgeState): void {
+    if (!state.pending) return;
+    state.pending = false;
+    state.deferred = undefined;
+    state.retryAfterRejectedDelivery = false;
+    if (hasPendingWorkerReports(state.leadSessionId)) return;
+    try {
+      deps.onLeadWorkerReportsSettled?.(state.leadSessionId);
+    } catch (err) {
+      deps.log.warn('orca lead report settle listener failed', {
+        leadSessionId: state.leadSessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   function deletePendingReport(sessionId: string): void {
     const removed = autoBridge.get(sessionId);
     if (!removed) return;
     autoBridge.delete(sessionId);
-    if (hasPendingWorkerReports(removed.leadSessionId)) return;
-    try {
-      deps.onLeadWorkerReportsSettled?.(removed.leadSessionId);
-    } catch (err) {
-      deps.log.warn('orca lead report settle listener failed', {
-        leadSessionId: removed.leadSessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    }
+    settlePendingReport(removed);
   }
 
   function clearRuntimeState(sessionId: string): void {
@@ -603,6 +926,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (autoBridge.get(sessionId) !== current) return false;
     if (previous) {
       autoBridge.set(sessionId, previous);
+      settlePendingReport(current);
     } else {
       deletePendingReport(sessionId);
     }
@@ -614,63 +938,141 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     current.ready = true;
     const deferred = current.deferred;
     current.deferred = undefined;
-    if (deferred) {
-      await bridgeWorkerCompletion(sessionId, deferred);
-    }
+    if (deferred) await bridgeWorkerCompletion(sessionId, deferred, current);
   }
 
   async function bridgeWorkerCompletion(
     sessionId: string,
-    turn: { status: 'done' | 'error'; finalText: string; diagnostic?: string },
+    turn: { status: 'done' | 'error'; finalText: string; diagnostic?: string; remoteReport?: WorkerTerminalTurnParams['remoteReport'] },
+    state: AutoBridgeState | undefined,
   ): Promise<'accepted' | 'deferred' | 'rejected' | 'skipped'> {
-    const state = autoBridge.get(sessionId);
     if (!state) return 'skipped';
-    if (!state.ready) {
-      state.deferred = turn;
-      return 'deferred';
-    }
-    if (state.inFlight) return 'skipped';
-
-    state.inFlight = true;
-    state.retryAfterRejectedDelivery = false;
-    const version = state.version;
-    const finalText =
-      turn.finalText.trim() ||
-      state.capturedText.trim() ||
-      turn.diagnostic?.trim() ||
-      '(no output captured)';
-    const header =
-      turn.status === 'error'
-        ? '[Auto-bridged: worker 异常终止]'
-        : '[Auto-bridged: worker 完成但未调 send_to_lead]';
-    const bridgeText = `${header}\n\n${finalText}`;
-    try {
-      const result = await deps.sendAutoBridgeToLead(
-        state.leadSessionId,
-        bridgeText,
-        state.workerId,
-      );
-      const latest = autoBridge.get(sessionId);
-      if (latest !== state || latest.version !== version) return 'skipped';
-      if (result.accepted) {
-        deletePendingReport(sessionId);
-        return 'accepted';
-      }
-      latest.inFlight = false;
-      latest.retryAfterRejectedDelivery = true;
-      return 'rejected';
-    } catch (err) {
-      const latest = autoBridge.get(sessionId);
-      if (latest === state && latest.version === version) {
-        latest.inFlight = false;
-        latest.retryAfterRejectedDelivery = true;
-      }
-      deps.log.warn('orca auto-bridge failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
+    // A manual report may be awaiting host acceptance. Never hold the transition lock
+    // across delivery: Lead acceptance can immediately dispatch another Worker turn.
+    for (;;) {
+      while (state.reportsInFlight.size) await Promise.all([...state.reportsInFlight]);
+      const decision = await withWorkerTransition(state.workerId, async () => {
+        if (autoBridge.get(sessionId) !== state || !state.pending) return 'skipped' as const;
+        // A report can begin while this transition is queued behind another mutation.
+        if (state.reportsInFlight.size) return 'wait' as const;
+        if (!state.ready) {
+          state.deferred = turn;
+          return 'deferred' as const;
+        }
+        if (state.inFlight) return 'skipped' as const;
+        state.inFlight = true;
+        state.retryAfterRejectedDelivery = false;
+        return 'send' as const;
       });
-      return 'rejected';
+      if (decision === 'wait') continue;
+      if (decision !== 'send') return decision;
+      break;
     }
+    const finalText = turn.finalText.trim() || state.capturedText.trim()
+      || turn.diagnostic?.trim() || '(no output captured)';
+    const report = turn.status === 'error'
+      ? `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n${finalText}\n\n${buildWorkerFailureRecoveryNote(sessionId)}`
+      : `[Auto-bridged: worker 已完成，系统自动回传结果]\n\n${finalText}`;
+    let accepted = false;
+    let deliveryUnknown = false;
+    try {
+      const delivery = await deps.sendAutoBridgeToLead(
+        state.leadSessionId, report, state.workerId,
+        ...(turn.remoteReport ? [turn.remoteReport] as const : []),
+      );
+      accepted = delivery.accepted;
+      deliveryUnknown = delivery.deliveryUnknown === true;
+    } catch (err) {
+      deps.log.warn('orca auto-bridge failed', {
+        sessionId, err: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return withWorkerTransition(state.workerId, async () => {
+      if (autoBridge.get(sessionId) !== state) return 'skipped';
+      state.inFlight = false;
+      if (accepted || deliveryUnknown || !state.pending) {
+        deletePendingReport(sessionId);
+        return accepted ? 'accepted' : 'skipped';
+      }
+      state.retryAfterRejectedDelivery = true;
+      return 'rejected';
+    });
+  }
+
+  /**
+   * 该 Worker 排在 Lead 队列里、Lead 还没读到的异常终止自动回报。只认宿主生成的固定开头，
+   * Worker 自己写的回报（成果、提问）不在此列；正在投递的不动。
+   */
+  async function listQueuedFailureNotices(
+    leadSessionId: string,
+    workerSessionId: string,
+  ): Promise<AgentInputQueuedMessage[]> {
+    const snapshot = await deps.getSessionQueueSnapshot(leadSessionId);
+    if ('errorCode' in snapshot) throw new Error(snapshot.message);
+    const busy = new Set([...snapshot.consumingClientIds, ...snapshot.steeringClientIds]);
+    return snapshot.pendingQueue.filter((item) =>
+      !busy.has(item.clientId)
+      && isOrcaCollaborationMessage(item)
+      && item.origin.senderSessionId === workerSessionId
+      && (item.origin.displayText ?? '').startsWith(ORCA_AUTO_BRIDGE_FAILURE_HEADER));
+  }
+
+  /**
+   * Lead 已经对这个 Worker 采取了行动（归档，或重新派活），它此前那次异常终止的回报就过期了：
+   * 留在队列里只会在之后单独唤醒 Lead 一轮，让它再确认一次「这条已处理」。撤下走 coordinator
+   * 的 remove（与 Stop 清队列同一条结清路径），正文由调用方写进本次操作的回执，Lead 不丢信息。
+   * 读队列或撤下失败只记日志：这是清理，不能让已经成立的归档或派发变成失败。
+   */
+  async function withdrawQueuedFailureNotices(
+    leadSessionId: string,
+    workerSessionId: string,
+    only?: readonly AgentInputQueuedMessage[],
+  ): Promise<WithdrawnFailureNotice[]> {
+    try {
+      const candidates = only ?? await listQueuedFailureNotices(leadSessionId, workerSessionId);
+      const withdrawn: WithdrawnFailureNotice[] = [];
+      for (const item of candidates) {
+        if (!deps.removeQueuedMessage(leadSessionId, item.clientId, item)) continue;
+        withdrawn.push({
+          queuedMessageId: item.clientId,
+          text: ((item.origin?.kind === 'orca' ? item.origin.displayText : undefined) ?? item.text)
+            .slice(0, MAX_WITHDRAWN_FAILURE_NOTICE_TEXT),
+        });
+      }
+      if (withdrawn.length > 0) {
+        deps.log.info('orca withdrew superseded worker failure notices', {
+          leadSessionId, workerSessionId, count: withdrawn.length,
+        });
+      }
+      return withdrawn;
+    } catch (err) {
+      deps.log.warn('orca failed to withdraw superseded worker failure notices', {
+        leadSessionId, workerSessionId, err: err instanceof Error ? err.message : String(err),
+      });
+      return [];
+    }
+  }
+
+  function captureWorkerTerminalTurn(sessionId: string): WorkerTerminalTurnCapture {
+    const runtime = deps.getLiveSession(sessionId);
+    return {
+      sessionId,
+      manualInterrupt: deps.getManualInterrupt(sessionId),
+      autoBridgeIdentity: autoBridge.get(sessionId) ?? null,
+      ...(runtime?.getTurnGeneration ? { runtime, turnGeneration: runtime.getTurnGeneration() } : {}),
+    };
+  }
+
+  function noteWorkerProductTerminal(capture: WorkerTerminalTurnCapture | undefined): void {
+    if (!capture?.runtime) return;
+    const current = autoBridge.get(capture.sessionId);
+    const previous = provisionalDispatches.get(capture.sessionId)?.previousPendingIdentity;
+    const state = current === capture.autoBridgeIdentity ? current
+      : previous === capture.autoBridgeIdentity ? previous : undefined;
+    if (!state) return;
+    // Auto-resume can advance the vendor generation within one product turn. Only
+    // its unsuppressed terminal closes report ownership, before queued user B starts.
+    state.productTerminal ??= { runtime: capture.runtime, turnGeneration: capture.turnGeneration };
   }
 
   function uniqueWorkers(workers: OrcaWorkerRecordSnapshot[]): OrcaWorkerRecordSnapshot[] {
@@ -783,6 +1185,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (outcome.kind === 'host-send') {
       const errorCode: SendToWorkerFailureCode = (() => {
         switch (outcome.code) {
+          case 'DELIVERY_UNKNOWN':
+            return 'DELIVERY_UNKNOWN';
           case 'SESSION_NOT_FOUND':
             return 'NOT_FOUND';
           case 'SESSION_RUNNING':
@@ -794,13 +1198,16 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           case 'REHYDRATE_FAILED':
           case 'HOST_NOT_READY':
           case 'SEND_FAILED':
+          case 'PLUGIN_TURN_SKIPPED':
+          case 'PLUGIN_TURN_BLOCKED':
             return 'AGENT_NOT_READY';
         }
       })();
+      const hint = errorCode === 'AGENT_NOT_READY' ? workerRouteFailureHint(outcome.message) : null;
       return {
         ok: false,
         errorCode,
-        message: outcome.message,
+        message: hint ? `${hint}\n${outcome.message}` : outcome.message,
       };
     }
     return {
@@ -849,8 +1256,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       resolved: { worker: target, link },
       message: params.message,
       mode: 'normal',
+      ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
       dispatchMeta: params.dispatchMeta,
       assertCurrent,
+      initialTask: true,
+      // Creation can queue its first task too; acceptance then lands after this call.
+      assertDeliveryCurrent: await deps.captureDeliveryAuthority?.(link.leadSessionId),
     });
     return mapNormalDispatchResult(target, execution);
   }
@@ -888,12 +1299,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         targetLastUserSendAt: result.targetLastUserSendAt,
         queuedMessageId: result.clientId,
         ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
+        ...(deps.getWorkerQueueHeld(target.sessionId) ? { queueHeld: true } : {}),
       };
     }
     return {
       dispatched: true,
       dispatchOutcome: result.dispatchOutcome as CollabDispatchSuccessOutcome,
-      agentKind: target.session.agentKind,
+      agentKind: result.agentKind ?? target.session.agentKind,
       wakeKind:
         result.mode === 'steered'
           ? 'steered'
@@ -908,9 +1320,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     resolved: ResolvedWorker;
     message: string;
     mode: 'normal' | 'interrupt';
+    initialTask?: boolean;
     delivery?: 'queue' | 'steer';
+    imagePaths?: string[];
     dispatchMeta: DispatchWorkerTaskParams['dispatchMeta'];
     assertCurrent?: () => Promise<void>;
+    /** Rechecked when the target accepts, possibly after the caller's turn is over. */
+    assertDeliveryCurrent?: () => Promise<void>;
   }): Promise<ResolvedWorkerDispatchExecution> {
     const { worker: target, link } = params.resolved;
     await reserveWorkerDispatch(target.id);
@@ -980,13 +1396,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         settled?.resolveSettlement({ outcome: 'committed' });
       };
       const onAccepted = async (): Promise<void> => {
+        // Fail closed: without a delivery guard, keep the round check instead of skipping it.
+        const assertAcceptedCurrent = params.assertDeliveryCurrent ?? params.assertCurrent;
         try {
-          await params.assertCurrent?.();
+          // Acceptance can land after the caller's turn ended (queued item, cold resume).
+          await assertAcceptedCurrent?.();
           await withWorkerTransition(target.id, async () => {
             const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);
             const currentWorker = currentWorkers.find((worker) => worker.id === target.id);
+            // The store lists only active teams and worker sessions: absence is a real
+            // revocation (team ended / worker archived), not a stale turn.
+            if (!currentWorker) throw new Error('worker no longer belongs to an active team');
             acceptedSnapshot = {
-              previousStatus: currentWorker?.status ?? target.status,
+              previousStatus: currentWorker.status,
               previousPending: autoBridge.get(target.sessionId),
               previousManualInterrupt: deps.getManualInterrupt(target.sessionId),
             };
@@ -1009,9 +1431,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             provisionalDispatches.set(target.sessionId, currentProvisional);
             await deps.updateWorkerStatus(target.id, 'running');
             deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-            await markPendingReady(target.sessionId, currentPending);
           });
-          await params.assertCurrent?.();
+          if (currentPending) await markPendingReady(target.sessionId, currentPending);
+          await assertAcceptedCurrent?.();
         } catch (err) {
           try {
             await rollbackAccepted();
@@ -1035,13 +1457,20 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           // Runtime liveness is independent from the persisted worker status. After a restart a
           // running/error worker can be dormant too, and must rehydrate through the Worker-specific
           // path so its stored permission mode and Orca vendor options are preserved.
-          if (!wasLiveBeforeDispatch) await deps.resumeWorkerSession(target, link);
+          // A staged route choice is the exception: waking the old route first can fail on it
+          // (e.g. its subscription is at its usage limit) before the choice lands. Delivery
+          // applies the choice, then starts the Worker on the new route with the same identity.
+          if (!wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {
+            await deps.resumeWorkerSession(target, link);
+          }
           await params.assertCurrent?.();
           result = await deps.dispatchWorkerMessage({
             targetSessionId: target.sessionId,
             message: params.message,
             workerId: link.workerId,
+            ...(params.initialTask ? { initialTask: true } : {}),
             ...(params.delivery ? { delivery: params.delivery } : {}),
+            ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
             dispatchMeta: params.dispatchMeta,
             onAccepted,
             onAcceptedRollback: rollbackAccepted,
@@ -1084,7 +1513,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
 
       if (!result.ok) {
-        await rollbackAccepted();
+        if (!(result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN')) {
+          await rollbackAccepted();
+        }
         return { result, wasLiveBeforeDispatch };
       }
       if (result.mode === 'dispatched') {
@@ -1124,6 +1555,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     targetSessionId: string;
     message: string;
     delivery?: 'queue' | 'steer';
+    imagePaths?: string[];
   }, assertCurrent?: () => Promise<void>): Promise<SendToWorkerResult> {
     return dispatchToWorker({ ...params, mode: 'normal' }, assertCurrent) as Promise<SendToWorkerResult>;
   }
@@ -1143,8 +1575,20 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     message: string;
     mode: 'normal' | 'interrupt';
     delivery?: 'queue' | 'steer';
+    imagePaths?: string[];
   }, captured?: () => Promise<void>): Promise<SendToWorkerResult | InterruptWorkerResult> {
+    // interrupt 预留路径只支持纯文本; 内部误传图片宁拒勿静默丢。
+    if (params.mode === 'interrupt' && params.imagePaths?.length) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+        message: 'image attachments are not supported for interrupt_worker',
+      };
+    }
     const assertCurrent = captured ?? await deps.captureControlAuthority?.(params.callerLeadSessionId);
+    // A queued item is accepted only when the worker drains it, which can be long after this
+    // turn ended: that callback must use the delivery guard instead.
+    const assertDeliveryCurrent = await deps.captureDeliveryAuthority?.(params.callerLeadSessionId);
     const resolved = await resolveWorkerRef(params.callerLeadSessionId, params.targetSessionId);
     if (!resolved.ok) {
       return {
@@ -1156,12 +1600,25 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             : resolved.message,
       };
     }
+    // 派发前记下已有的异常终止回报：只撤这些。派发之后才进队列的属于新一轮，必须照常送达。
+    const staleFailureNotices = resolved.worker.status === 'error'
+      ? await listQueuedFailureNotices(params.callerLeadSessionId, resolved.worker.sessionId).catch(() => [])
+      : [];
+    const supersededNotices = async (): Promise<{ supersededFailureNotices?: WithdrawnFailureNotice[] }> => {
+      if (staleFailureNotices.length === 0) return {};
+      const withdrawn = await withdrawQueuedFailureNotices(
+        params.callerLeadSessionId, resolved.worker.sessionId, staleFailureNotices,
+      );
+      return withdrawn.length > 0 ? { supersededFailureNotices: withdrawn } : {};
+    };
     const execution = await dispatchResolvedWorker({
       resolved,
       message: params.message,
       mode: params.mode,
       ...(params.delivery ? { delivery: params.delivery } : {}),
+      ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
       assertCurrent,
+      assertDeliveryCurrent,
       dispatchMeta: {
         source: 'maker-ipc/collab',
         context:
@@ -1182,6 +1639,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         queuePaused:
           execution.stopResult?.queuePaused ??
           deps.getWorkerQueuePaused(resolved.worker.sessionId),
+        ...(await supersededNotices()),
       };
     }
     const dispatchResult = mapNormalDispatchResult(resolved.worker, execution);
@@ -1201,8 +1659,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             ...(dispatchResult.steerFallbackReason
               ? { steerFallbackReason: dispatchResult.steerFallbackReason }
               : {}),
+            ...(dispatchResult.queueHeld ? { queueHeld: true } : {}),
           }
         : {}),
+      ...(await supersededNotices()),
     };
   }
 
@@ -1214,7 +1674,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
      * 否则 fire-once 契约被打破,且该 terminal 边界之后未必还有下一个 terminal
      * 事件来消费,worker 会带着悬置登记卡回 done(正是本机制要修的状态)。
      */
-    opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void> },
+    opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> },
   ): Promise<OrcaOkResult> {
     const found = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
     if (!found.ok) return workerRefFailureForControl(params.workerId, found);
@@ -1242,7 +1702,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         // 回报 settle 先落库、worker 自己的 turn 还在收尾:登记后由 terminal 边界重试(#3153)。
         // terminal 重试自身被拒时不登记(见 idleWorker 的 opts 注释)。
         if (params.expectedStatus === 'done' && !opts?.deferredRetry) {
-          deferDoneAcknowledgement(worker.id, opts?.assertCurrent);
+          // The retry runs at a later terminal boundary: keep the delivery guard, not the turn's.
+          deferDoneAcknowledgement(worker.id, await captureDeferredAuthority(params.callerLeadSessionId, opts));
         }
         return {
           ok: false,
@@ -1252,7 +1713,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
       if (params.expectedStatus && deps.hasSendToSessionLock(worker.sessionId)) {
         if (params.expectedStatus === 'done' && !opts?.deferredRetry) {
-          deferDoneAcknowledgement(worker.id, opts?.assertCurrent);
+          deferDoneAcknowledgement(worker.id, await captureDeferredAuthority(params.callerLeadSessionId, opts));
         }
         return {
           ok: false,
@@ -1302,9 +1763,18 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
       if (params.expectedStatus) {
         await assertAfterIdle();
-        const didClose = await closeWorkerSessionIfIdleBestEffort(worker.sessionId, 'idleWorker');
+        const didClose = await closeWorkerSessionIfIdleBestEffort(worker.sessionId, 'idleWorker', false, assertAfterIdle);
         if (!didClose) {
+          // A normal refusal also crosses an asynchronous boundary (including
+          // remote lookup). Do not renew an expired request into a deferred retry.
+          await assertAfterIdle();
           await rollbackDoneAcknowledgement();
+          if (params.expectedStatus === 'done' && !opts?.deferredRetry) {
+            await opts?.assertCurrent?.();
+            const authority = await captureDeferredAuthority(params.callerLeadSessionId, opts);
+            await opts?.assertCurrent?.();
+            deferDoneAcknowledgement(worker.id, authority);
+          }
           return {
             ok: false,
             errorCode: 'WORKER_STATE_CHANGED',
@@ -1312,6 +1782,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           };
         }
       }
+      // 显式 idle 会释放 runtime；先取消未落地的后台预热，避免释放后被重新拉起。
+      deps.cancelWorkerResume?.(worker.sessionId);
       await assertAfterIdle();
       clearRuntimeState(worker.sessionId);
       if (!params.expectedStatus) {
@@ -1352,13 +1824,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     const archive = async (): Promise<OrcaOkResult> => {
     await params.beforeArchive?.();
     if (params.onlyIfIdle) {
-      if ((activeWorkerDispatches.get(worker.id) ?? 0)>0 || await deps.hasPendingWorkerInput(worker.sessionId) || !await closeWorkerSessionIfIdleBestEffort(worker.sessionId,'releaseWorker',true)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has active or queued input'};
+      if ((activeWorkerDispatches.get(worker.id) ?? 0)>0 || await deps.hasPendingWorkerInput(worker.sessionId) || !await closeWorkerSessionIfIdleBestEffort(worker.sessionId,'releaseWorker',true,params.beforeArchive,{ intent: 'explicit-release' })) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has active or queued input'};
       if (await deps.hasPendingWorkerInput(worker.sessionId)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has queued input'};
     }
     await params.beforeArchive?.();
     clearRuntimeState(worker.sessionId);
     deps.forgetWorkerSession?.(worker.sessionId);
     deferredDoneAcknowledgements.delete(worker.id);
+    // 归档会释放 runtime；先取消未落地的后台预热，避免归档后被重新拉起（review P1）。
+    deps.cancelWorkerResume?.(worker.sessionId);
     await params.beforeArchive?.();
     await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);
     await params.beforeArchive?.();
@@ -1366,7 +1840,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     await params.beforeArchive?.();
     await deps.updateWorkerStatus(worker.id, 'done');
     deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-    return { ok: true, workerId: worker.id };
+    const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, worker.sessionId);
+    return {
+      ok: true,
+      workerId: worker.id,
+      ...(withdrawn.length > 0 ? { withdrawnFailureNotices: withdrawn.length } : {}),
+    };
     };
     // Never wait for a send while holding the Worker transition: send acceptance
     // also needs this transition. Check and reserve synchronously (no await).
@@ -1374,6 +1853,103 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     return params.onlyIfIdle ? deps.withSessionSendLock(worker.sessionId, archive) : archive();
     };
     return params.onlyIfIdle ? withWorkerTransition(params.workerId,perform) : perform();
+  }
+
+  async function resolveWorkerSession(params: { callerLeadSessionId: string; workerId: string }) {
+    const found = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
+    if (found.ok) return { ok: true as const, workerId: found.worker.id, sessionId: found.worker.sessionId };
+    return found.errorCode === 'NOT_FOUND'
+      ? { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: `worker ${params.workerId} not found` }
+      : { ok: false as const, errorCode: 'INTERNAL' as const, message: found.message };
+  }
+
+  async function updateWorker(params: {
+    callerLeadSessionId: string;
+    workerId: string;
+    role?: string;
+    label?: string;
+  }): Promise<UpdateWorkerResult> {
+    const initial = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
+    if (!initial.ok) {
+      if (initial.errorCode === 'NOT_FOUND') {
+        return { ok: false, errorCode: 'WORKER_NOT_FOUND', message: `worker ${params.workerId} not found` };
+      }
+      return { ok: false, errorCode: 'INTERNAL', message: initial.message };
+    }
+    // 用解析出的 worker.id 串行化：worker_id / session_id 两种 ref 都落到同一把锁。
+    // 读-改-写整体在锁内，后到者重新读到前一次的结果，部分字段更新不会互相覆盖。
+    return withWorkerIdentityUpdate(initial.worker.id, async () => {
+      const found = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
+      if (!found.ok) {
+        if (found.errorCode === 'NOT_FOUND') {
+          return { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: `worker ${params.workerId} not found` };
+        }
+        return { ok: false as const, errorCode: 'INTERNAL' as const, message: found.message };
+      }
+      const { link, worker } = found;
+      if (params.role === undefined && params.label === undefined) {
+        return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: 'role or label required' };
+      }
+
+      let role = worker.role;
+      if (params.role !== undefined) {
+        const normalized = normalizeOrcaWorkerRole(params.role);
+        if (!normalized.ok) return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: normalized.message };
+        role = normalized.value;
+      }
+      let label = worker.label;
+      if (params.label !== undefined) {
+        const normalized = normalizeOrcaWorkerLabel(params.label);
+        if (!normalized.ok) return { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: normalized.message };
+        label = normalized.value;
+      }
+
+      // 幂等：值没变时不写库、不广播（MCP 重试与 UI 重复提交都落到这里）。
+      if (role === worker.role && label === worker.label) {
+        return { ok: true as const, workerId: worker.id, role, label };
+      }
+
+      const updated = await deps.updateWorkerIdentity({
+        workerId: worker.id,
+        role,
+        label,
+        previousRole: worker.role,
+        previousLabel: worker.label,
+      });
+      if (!updated.ok) {
+        if (updated.errorCode === 'DUPLICATE_LABEL') {
+          return {
+            ok: false as const,
+            errorCode: 'DUPLICATE_LABEL' as const,
+            message: `label "${label}" already used in this team`,
+          };
+        }
+        return { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: `worker ${params.workerId} not found` };
+      }
+      deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+      return { ok: true as const, workerId: worker.id, role, label };
+    });
+  }
+
+  async function withWorkerIdentityUpdate<T>(
+    workerId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const previous = workerIdentityTails.get(workerId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    workerIdentityTails.set(workerId, current);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (workerIdentityTails.get(workerId) === current) {
+        workerIdentityTails.delete(workerId);
+      }
+    }
   }
 
   /** 排队消息 source 判定:worker 队列里 orca 条目只可能来自其 lead(通信拓扑为 Lead↔Worker)。 */
@@ -1425,6 +2001,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     const target = await resolveQueueTarget(params.callerLeadSessionId, params.workerRef);
     if (!target.ok) return target;
     const snapshot = await deps.getSessionQueueSnapshot(target.sessionId);
+    if ('errorCode' in snapshot) return snapshot;
     const messages = (
       snapshot.inspectionMessages ??
       snapshot.pendingQueue.map((item, index): WorkerQueuedMessageSnapshot => {
@@ -1439,6 +2016,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           source,
           content,
           consuming: snapshot.consumingClientIds.includes(item.clientId),
+          held: item.held === true,
         };
       })
     ).map((entry) =>
@@ -1453,6 +2031,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       isWorking: snapshot.isWorking,
       willQueue: snapshot.willQueue,
       queuePaused: snapshot.queuePaused,
+      queueHeld: snapshot.queueHeld ?? snapshot.pendingQueue.some((item) => item.held === true),
       messages,
     };
   }
@@ -1512,6 +2091,47 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       queuedMessageId: params.queuedMessageId,
       position: controlled.position,
     };
+  }
+
+  async function holdWorkerQueuedMessage(params: {
+    callerLeadSessionId: string;
+    workerRef?: string;
+    queuedMessageId: string;
+  }): Promise<HoldWorkerQueuedMessageResult> {
+    const assertCurrent = await deps.captureControlAuthority?.(params.callerLeadSessionId);
+    const target = await resolveQueueTarget(params.callerLeadSessionId, params.workerRef);
+    if (!target.ok) return target;
+    const ownQueue = target.worker === null;
+    const controlled = await queueControl.hold({
+      beforeMutation: assertCurrent,
+      sessionId: target.sessionId,
+      queuedMessageId: params.queuedMessageId,
+      authorize: (entry) => authorizeOrcaQueueItem(entry, params.queuedMessageId, ownQueue),
+    });
+    if (!controlled.ok) return mapWorkerQueueControlFailure(controlled, ownQueue);
+    deps.log.info('orca queue stop point set', {
+      targetSessionId: target.sessionId,
+      ownQueue,
+      queuedMessageId: params.queuedMessageId,
+    });
+    return {
+      ok: true,
+      workerId: target.worker?.id ?? null,
+      queuedMessageId: params.queuedMessageId,
+    };
+  }
+
+  /** 只能解自己的队列:worker 队列上的停点是用户按下去的手,由用户自己抬。 */
+  async function releaseOwnQueueHold(params: {
+    callerLeadSessionId: string;
+  }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure> {
+    const assertCurrent = await deps.captureControlAuthority?.(params.callerLeadSessionId);
+    const controlled = await queueControl.releaseHold({
+      beforeMutation: assertCurrent,
+      sessionId: params.callerLeadSessionId,
+    });
+    if (!controlled.ok) return mapWorkerQueueControlFailure(controlled, true);
+    return { ok: true, released: true };
   }
 
   async function updateWorkerQueuedMessage(params: {
@@ -1625,11 +2245,32 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     // Ensure restoration completes before the synchronous coordinator-side
     // re-read. The builder performs ownership validation inside the same
     // no-await critical section as the one-shot queue replacement.
-    if (!(await deps.ensureWorkerQueueRestored(found.worker.sessionId))) {
+    const restored = await deps.ensureWorkerQueueRestored(found.worker.sessionId);
+    if (typeof restored !== 'boolean') return restored;
+    if (!restored) {
       return {
         ok: false,
         errorCode: 'INTERNAL',
         message: 'worker queue could not be restored; no messages were changed',
+      };
+    }
+    // 区间含停点时整次拒绝:合并后停点归属歧义,由 Lead 先处理停点。
+    const beforeMerge = await deps.getSessionQueueSnapshot(found.worker.sessionId);
+    if ('errorCode' in beforeMerge) return beforeMerge;
+    if (
+      beforeMerge.pendingQueue.some(
+        (item) => item.held === true && params.queuedMessageIds.includes(item.clientId),
+      )
+    ) {
+      const current = await listWorkerQueuedMessages({
+        callerLeadSessionId: params.callerLeadSessionId,
+        workerRef: params.workerRef,
+      });
+      return {
+        ok: false,
+        errorCode: 'QUEUE_HAS_HELD',
+        message: 'one of the messages to merge is the queue stop point; resume it before merging',
+        messages: current.ok ? current.messages : [],
       };
     }
     await assertCurrent?.();
@@ -1641,7 +2282,21 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           targets.some((item) => item.origin?.kind !== 'orca' || item.origin.senderLabel !== 'Lead')
         )
           return null;
-        return rebuildQueuedOrcaLeadMessage(targets[0]!, params.message, found.worker.id);
+        // 异步权限复核期间用户可能刚拍下停点:在同一个无 await 临界区里按最新
+        // 条目再查一次,否则合并会把拦住队列的停点删掉并当场发出去。
+        if (targets.some((item) => item.held === true)) return null;
+        // 合并后条目代表全部被合并消息: 其余条目的图片按队列顺序并入保留条目,
+        // 避免"只改文本"语义静默丢图。
+        const survivor = targets[0]!;
+        const mergedFiles = [
+          ...(survivor.files ?? []),
+          ...targets.slice(1).flatMap((item) => item.files ?? []),
+        ];
+        return rebuildQueuedOrcaLeadMessage(
+          mergedFiles.length > 0 ? { ...survivor, files: mergedFiles } : survivor,
+          params.message,
+          found.worker.id,
+        );
       },
     );
     const latest = await listWorkerQueuedMessages({
@@ -1697,7 +2352,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       catch (err) { authorityRejected = true; throw err; }
     } : undefined;
     try {
-      if (beforeClose) await deps.closeWorkerSession(sessionId, beforeClose);
+      if (owner === 'archiveWorker') await deps.closeWorkerSession(sessionId, beforeClose, 'archive');
+      else if (beforeClose) await deps.closeWorkerSession(sessionId, beforeClose);
       else await deps.closeWorkerSession(sessionId);
     } catch (err) {
       if (authorityRejected) throw err;
@@ -1712,10 +2368,39 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     sessionId: string,
     owner: string,
     sendLockHeld = false,
+    beforeClose?: () => Promise<void>,
+    options?: { intent: 'explicit-release' },
   ): Promise<boolean> {
+    let authorityRejected = false;
+    const assertCloseAuthority = async () => {
+      try { await beforeClose?.(); }
+      catch (err) { authorityRejected = true; throw err; }
+    };
     try {
-      return await (sendLockHeld ? deps.closeWorkerSessionIfIdle(sessionId, true) : deps.closeWorkerSessionIfIdle(sessionId));
+      const runtime = deps.getLiveSession(sessionId);
+      const generation = runtime?.getTurnGeneration?.();
+      // Native work may outlive the foreground turn without appearing in the
+      // task snapshot. A failed probe is caught below and leaves the runtime alive.
+      if (runtime?.hasLiveBackgroundWork) {
+        const busy = await runtime.hasLiveBackgroundWork();
+        const queued = !busy && await deps.hasPendingWorkerInput(sessionId);
+        await assertCloseAuthority();
+        if (busy || queued) return false;
+        if (deps.getLiveSession(sessionId) !== runtime
+          || runtime.getTurnGeneration?.() !== generation) return false;
+      }
+      const didClose = await (options
+        ? deps.closeWorkerSessionIfIdle(sessionId, sendLockHeld, options)
+        : sendLockHeld ? deps.closeWorkerSessionIfIdle(sessionId, true) : deps.closeWorkerSessionIfIdle(sessionId));
+      // A normal refusal can also outlive the caller's authority, even when
+      // the runtime has no native background probe (remote worker shims).
+      await assertCloseAuthority();
+      return didClose;
     } catch (err) {
+      if (authorityRejected) throw err;
+      // A failed provider probe/close is retryable only while the caller's
+      // authority still holds; otherwise it must not acquire a new retry guard.
+      await assertCloseAuthority();
       deps.log.warn(`${owner}: close idle worker session failed`, {
         sessionId,
         err: err instanceof Error ? err.message : String(err),
@@ -1730,15 +2415,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     interruptWorker,
     idleWorker,
     archiveWorker,
+    updateWorker,
+    resolveWorkerSession,
     listWorkerQueuedMessages,
     updateWorkerQueuedMessage,
     cancelWorkerQueuedMessage,
     mergeWorkerQueuedMessages,
     steerWorkerQueuedMessage,
     moveWorkerQueuedMessage,
+    holdWorkerQueuedMessage,
+    releaseOwnQueueHold,
     captureWorkerText(sessionId, text, opts) {
       const state = autoBridge.get(sessionId);
-      if (!state || text.length === 0) return;
+      if (!state?.pending || text.length === 0) return;
       state.capturedText =
         opts?.isFinal === true
           ? text.slice(-MAX_CAPTURED_TEXT)
@@ -1746,6 +2435,79 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     },
     clearAutoBridgeState(sessionId) {
       clearRuntimeState(sessionId);
+    },
+    captureLocalWorkerReport(sessionId) {
+      const state = autoBridge.get(sessionId);
+      // Direct user turns have no Lead obligation. In particular, a late callback must
+      // not look up and settle a new assignment that did not exist at capture time.
+      if (!state) return async () => {};
+      const runtime = deps.getLiveSession(sessionId);
+      const generation = runtime?.getTurnGeneration?.();
+      if (state.productTerminal && (
+        state.productTerminal.runtime !== runtime
+        || state.productTerminal.turnGeneration !== generation
+      )) return async () => {};
+      // Capture before delivery: an already-started final report may be accepted
+      // after terminal capture or B's start and still belongs to A.
+      let release!: () => void;
+      const settled = new Promise<void>(resolve => { release = resolve; });
+      state.reportsInFlight.add(settled);
+      let finished = false;
+      return async (accepted, receipt) => {
+        if (finished) return;
+        finished = true;
+        if (accepted && receipt?.delivered) state.deliveredReports += 1;
+        else if (accepted && receipt?.queuedMessageId) state.queuedReportIds.add(receipt.queuedMessageId);
+        try {
+          await withWorkerTransition(state.workerId, async () => {
+            const provisional = provisionalDispatches.get(sessionId);
+            if (accepted && (autoBridge.get(sessionId) === state
+              || provisional?.previousPendingIdentity === state)) settlePendingReport(state);
+          });
+        } finally {
+          state.reportsInFlight.delete(settled);
+          release();
+        }
+      };
+    },
+    workerReportWithdrawalStanding(sessionId, queuedMessageId) {
+      const state = autoBridge.get(sessionId);
+      if (!state) return 'untracked';
+      // Same boundary as captureLocalWorkerReport: once the assignment's product turn ended,
+      // a later direct user turn is not that assignment.
+      const runtime = deps.getLiveSession(sessionId);
+      if (state.productTerminal && (
+        state.productTerminal.runtime !== runtime
+        || state.productTerminal.turnGeneration !== runtime?.getTurnGeneration?.()
+      )) return 'untracked';
+      if (!state.queuedReportIds.has(queuedMessageId)) return 'other-assignment';
+      return state.deliveredReports > 0 || state.queuedReportIds.size > 1 ? 'covered' : 'last';
+    },
+    forgetWorkerQueuedReports(sessionId, queuedMessageIds) {
+      const state = autoBridge.get(sessionId);
+      if (!state) return;
+      for (const id of queuedMessageIds) state.queuedReportIds.delete(id);
+    },
+    adoptWorkerQueuedReport(sessionId, queuedMessageId) {
+      autoBridge.get(sessionId)?.queuedReportIds.add(queuedMessageId);
+    },
+    async settleReportedWorker(capture, commit) {
+      const link = await deps.getWorkerLinkBySessionId(capture.sessionId);
+      if (!link) return;
+      await withWorkerTransition(link.workerId, async () => {
+        const ownsReport = !!capture.autoBridgeIdentity
+          && autoBridge.get(capture.sessionId) === capture.autoBridgeIdentity;
+        if (commit) {
+          // The remote commit persists pending inputs and status in one SQL update.
+          // All fallible reads happen first; clear memory only after that commit succeeds.
+          if (!await commit(ownsReport) || !ownsReport) return;
+        } else {
+          if (!ownsReport) return;
+          await deps.updateWorkerStatus(link.workerId, 'done');
+        }
+        clearRuntimeState(capture.sessionId);
+        deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+      });
     },
     hasPendingWorkerReports,
     restoreWorkerPendingReport(sessionId, input) {
@@ -1755,13 +2517,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       // 重启前可能已经写入 done/error，但回报仍未被 Lead 接收。
       state.retryAfterRejectedDelivery = true;
     },
-    captureWorkerTerminalTurn(sessionId) {
-      return {
-        sessionId,
-        manualInterrupt: deps.getManualInterrupt(sessionId),
-        autoBridgeIdentity: autoBridge.get(sessionId) ?? null,
-      };
-    },
+    captureWorkerTerminalTurn,
+    noteWorkerProductTerminal,
     async handleWorkerTurnStarted(sessionId) {
       const link = await deps.getWorkerLinkBySessionId(sessionId);
       if (!link) return;
@@ -1789,13 +2546,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       const capture =
         params.capture?.sessionId === params.sessionId
           ? params.capture
-          : {
-              sessionId: params.sessionId,
-              manualInterrupt: deps.getManualInterrupt(params.sessionId),
-              autoBridgeIdentity: autoBridge.get(params.sessionId) ?? null,
-            };
+          : captureWorkerTerminalTurn(params.sessionId);
+      noteWorkerProductTerminal(capture);
       let manualInterruptOwnership = capture.manualInterrupt;
       const autoBridgeAtEntry = capture.autoBridgeIdentity;
+      const ownsRuntime = () => {
+        if (capture.runtime === undefined) return true;
+        const live = deps.getLiveSession(params.sessionId);
+        if (capture.runtime === null) return !live;
+        // A runtime that closed without being replaced (e.g. unexpected stream EOF) still
+        // owns this terminal; only a replacement runtime or newer generation supersedes it.
+        if (live && live !== capture.runtime) return false;
+        return capture.runtime.getTurnGeneration?.() === capture.turnGeneration;
+      };
       const link = await deps.getWorkerLinkBySessionId(params.sessionId);
       if (!link) return;
 
@@ -1806,6 +2569,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         const workers = await deps.listWorkersByLead(link.leadSessionId);
         const worker = workers.find((item) => item.id === link.workerId);
         let staleTerminal = false;
+        let completionState: AutoBridgeState | undefined;
         let provisionalWait:
           | {
               settlement: Promise<ProvisionalDispatchSettlement>;
@@ -1839,12 +2603,20 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             }
           }
 
-          // Every terminal branch is scoped to the identities captured before queue drain. A
-          // committed newer turn replaces either the auto-bridge object, the manual mark, or both.
-          if (
-            currentAutoBridge !== autoBridgeAtEntry ||
-            currentManualInterrupt !== manualInterruptOwnership
-          ) {
+          // A newer Lead assignment owns a different report identity; preserve that path.
+          if (currentAutoBridge !== autoBridgeAtEntry) {
+            staleTerminal = true;
+            return;
+          }
+          if (!ownsRuntime()) {
+            // Direct-user B can reuse A's report identity. Settle only A's obligation:
+            // its old terminal must not write B's status or clear B's Stop/provisional state.
+            const state = autoBridge.get(params.sessionId);
+            if (state?.pending && !manualInterruptOwnership) completionState = state;
+            else if (state) deletePendingReport(params.sessionId);
+            return;
+          }
+          if (currentManualInterrupt !== manualInterruptOwnership) {
             staleTerminal = true;
             return;
           }
@@ -1856,19 +2628,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
           const state = autoBridge.get(params.sessionId);
           if (worker.status === 'done' || worker.status === 'error' || worker.status === 'idle') {
-            if (state?.retryAfterRejectedDelivery === true) {
-              await bridgeWorkerCompletion(params.sessionId, {
-                status: params.status,
-                finalText: params.finalText,
-                diagnostic: params.diagnostic,
-              });
+            if (state?.pending && (state.terminalObserved || state.retryAfterRejectedDelivery)) {
+              completionState = state;
               return;
             }
             // (#3153) done 的回报 settle 会先于本 turn 终止落库,renderer「看到 done
             // 即 ack」在 active-turn 守卫处被拒后没有重试闭环,worker 会永久停在 done
             // (runtime/attention 悬置)。这里在该 turn 的 terminal 边界补一次收口;
             // 没登记过被拒确认的 done 保持原样(维持「done 保持到用户看到为止」语义)。
-            retryAuthority = deferredDoneAcknowledgements.get(link.workerId)?.assertCurrent;
+            retryAuthority = deferredDoneAcknowledgements.get(link.workerId)?.assertDeliveryCurrent;
             retryAcknowledgeDone =
               worker.status === 'done' && deferredDoneAcknowledgements.delete(link.workerId);
             clearRuntimeState(params.sessionId);
@@ -1884,12 +2652,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           }
 
           await deps.updateWorkerStatus(link.workerId, params.status);
+          if (state) state.terminalObserved = true;
           deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-          await bridgeWorkerCompletion(params.sessionId, {
-            status: params.status,
-            finalText: params.finalText,
-            diagnostic: params.diagnostic,
-          });
+          if (state && !state.pending) clearRuntimeState(params.sessionId);
+          else completionState = state;
         });
 
         if (provisionalWait) {
@@ -1912,6 +2678,17 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           return;
         }
         if (staleTerminal) return;
+        if (completionState) {
+          await bridgeWorkerCompletion(params.sessionId, params, completionState);
+          // Manual acceptance can win while terminal waits outside the lock.
+          await withWorkerTransition(link.workerId, async () => {
+            if (completionState && autoBridge.get(params.sessionId) === completionState && !completionState.pending) {
+              // A new direct-user turn may also start while delivery waits outside the lock.
+              if (ownsRuntime()) clearRuntimeState(params.sessionId);
+              else deletePendingReport(params.sessionId);
+            }
+          });
+        }
         break;
       }
 

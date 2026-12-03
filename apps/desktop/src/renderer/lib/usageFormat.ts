@@ -5,9 +5,10 @@
  */
 
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
-import { stripCodexGatewayWirePrefix } from '@cindy/model-providers';
 
 import type { RegionalMoney } from '../../shared/regionalMoney';
+
+export { formatModelShort } from '../../shared/usageModelLabel';
 
 // token 紧凑口径由 maker-shared 提供(mobile 消息动作行同源复用),这里只再导出,
 // 现有 import 路径不变。
@@ -47,11 +48,25 @@ function moneyPrefix(money: RegionalMoney): string {
   return money.currency === 'CNY' ? '¥' : '$';
 }
 
-/** 区域金额的紧凑展示；币种来自金额本身。 */
+/**
+ * 区域金额的紧凑展示；币种来自金额本身。
+ * 紧凑只压缩千位以上（1.6k），不到 1000 的金额保留到分——取整成整数会把 0.52 显示成 1、
+ * 0.4 显示成 0，和账单页/余额卡片的实际金额对不上（#13698）。整额不补 `.00`，保持 chip 紧凑。
+ */
 export function formatCompactMoney(money: RegionalMoney): string {
   const prefix = moneyPrefix(money);
   if (money.amount >= 1000) return `${prefix}${(money.amount / 1000).toFixed(1)}k`;
-  return `${prefix}${Math.round(money.amount)}`;
+  const fixed = formatCents(money.amount);
+  return `${prefix}${fixed.endsWith('.00') ? fixed.slice(0, -3) : fixed}`;
+}
+
+/**
+ * 四舍五入到分，与账单页按十进制字符串的舍入一致。
+ * 账本金额是 BigInt 转来的 number，带二进制误差（2.675 → 2.674999…）；偏置远小于账本
+ * 最小刻度（1e-9 货币单位 = 1e-7 分），只校正浮点误差，不会把更小的合法刻度抬到边界。
+ */
+function formatCents(amount: number): string {
+  return (Math.round(amount * 100 + 1e-9) / 100).toFixed(2);
 }
 
 /** 区域金额的常规展示。 */
@@ -72,24 +87,3 @@ export function formatTurnCostMoney(money: RegionalMoney): string {
   return `<${symbol}0.01`;
 }
 
-/**
- * 把 SDK / 网关 model id 收成简短可读标签, 供 tooltip「按模型成本明细」展示。
- * 依次剥掉 SDK 路由后缀 `[..]`、尾部日期 `-YYYYMMDD`、`openai-codex/` / `codex/` 预算前缀, 再美化家族名。
- * 认不出的安全回退原始 id (绝不返回空串)。
- *   'claude-opus-4-8[1m]'       → 'Opus 4.8'
- *   'claude-haiku-4-5-20251001' → 'Haiku 4.5'
- *   'gpt-5.5' / 'codex/gpt-5.5' / 'openai-codex/gpt-5.5' → 'GPT-5.5'
- */
-export function formatModelShort(id: string): string {
-  if (typeof id !== 'string' || !id.trim()) return id;
-  const s = stripCodexGatewayWirePrefix(id.trim()
-    .replace(/\[[^\]]*\]\s*$/, '') // 去 [1m] 等 SDK 路由后缀
-    .replace(/-\d{6,8}$/, ''));    // 去尾部日期 -YYYYMMDD / -YYMMDD
-  const claude = s.match(/^claude-(opus|sonnet|haiku)-(\d+)-(\d+)$/i);
-  if (claude) {
-    const family = claude[1][0].toUpperCase() + claude[1].slice(1).toLowerCase();
-    return `${family} ${claude[2]}.${claude[3]}`;
-  }
-  if (/^gpt-/i.test(s)) return s.toUpperCase();
-  return s || id;
-}

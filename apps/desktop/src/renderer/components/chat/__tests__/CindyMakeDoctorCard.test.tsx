@@ -22,6 +22,7 @@ import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { MAKE_DOCTOR_CHECK_IDS, type MakeDoctorReport } from '../../../../shared/cindyMakeDoctor';
+import { initialDownloadProgress } from '../../../../shared/downloadProgress';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 const opening = vi.hoisted(() => ({
   get: vi.fn(),
@@ -63,6 +64,13 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => n
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 
 const render = (ui: ReactElement) => renderUI(ui, { wrapper: MemoryRouter });
+it.each(['cindy-make', 'cindy-make-doctor'] as const)('hides %s cards in the message stream while Make is disabled', (cardType) => {
+  const view = render(<SystemCard cardType={cardType} sessionId="origin-task" data={{}} />);
+  expect(view.container.childElementCount).toBe(0);
+  expect(startMakeDoctorInStream).not.toHaveBeenCalled();
+  expect(chooseMakeUpstream).not.toHaveBeenCalled();
+});
+
 function Location() {
   return <span data-testid="location">{useLocation().pathname}</span>;
 }
@@ -862,6 +870,35 @@ describe('doctor card interactions', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
     expect(screen.getByText('cindyMake.prepare.stop')).toBeTruthy();
     expect(screen.queryByText('cindyMakeDoctor.scope')).toBeNull();
+    // Live reports carry the shared progress: a stalled bar explains the reconnect.
+    view.rerender(
+      <MakeDoctorReportCard
+        report={{
+          ...report,
+          mode: 'prepare',
+          status: 'running',
+          checks: [
+            {
+              id: 'node',
+              status: 'downloading',
+              progress: { loaded: 50, total: 100, percent: 50 },
+              download: {
+                ...initialDownloadProgress('retrying', 100),
+                loaded: 50,
+                percent: 50,
+                attempt: 2,
+                retryReason: 'slow',
+              },
+            },
+          ],
+        }}
+        onStop={vi.fn()}
+        onRecheck={retry}
+      />,
+    );
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+    expect(screen.getByText('downloadProgress.retry.slow')).toBeTruthy();
     view.rerender(
       <MakeDoctorReportCard
         report={{
@@ -937,10 +974,9 @@ describe('doctor card interactions', () => {
     expect(screen.getByText('cindyMakeDoctor.recheck')).toBeTruthy();
   });
 
-  it('renders through the message-stream SystemCard and routes actions to the originating run', async () => {
+  it('keeps the standalone doctor card routing actions to the originating run', async () => {
     const view = render(
-      <SystemCard
-        cardType="cindy-make-doctor"
+      <CindyMakeDoctorCard
         sessionId="origin-task"
         data={{ report: { ...report, status: 'running' } }}
       />,
@@ -951,8 +987,7 @@ describe('doctor card interactions', () => {
     expect(cancelMakeDoctor).toHaveBeenCalledWith('run', undefined);
 
     view.rerender(
-      <SystemCard
-        cardType="cindy-make-doctor"
+      <CindyMakeDoctorCard
         sessionId="origin-task"
         data={{ report: { ...report, status: 'cancelled' } }}
       />,
@@ -966,7 +1001,7 @@ describe('doctor card interactions', () => {
   it('renders Make requests as plain text and preserves them when collapsed and expanded', () => {
     const request = '修复滚动\n<b>literal HTML</b>';
     const view = render(
-      <SystemCard cardType="cindy-make" sessionId="origin-task" data={{ report, request }} />,
+      <CindyMakeDoctorCard sessionId="origin-task" data={{ report, request }} />,
     );
     const content = screen.getByText(/literal HTML/);
     expect(content.textContent).toBe(request);
@@ -979,7 +1014,7 @@ describe('doctor card interactions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'cindyMakeDoctor.title' }));
     expect(screen.getByText(/literal HTML/).textContent).toBe(request);
     view.rerender(
-      <SystemCard cardType="cindy-make" sessionId="origin-task" data={{ report, request: '' }} />,
+      <CindyMakeDoctorCard sessionId="origin-task" data={{ report, request: '' }} />,
     );
     expect(screen.queryByText('cindyMake.request')).toBeNull();
   });
@@ -989,8 +1024,7 @@ describe('doctor card interactions', () => {
     render(
       <>
         <Location />
-        <SystemCard
-          cardType="cindy-make"
+        <CindyMakeDoctorCard
           sessionId="origin-task"
           data={{
             report: { ...report, upstream: { status: 'notFound', items: [] } },
@@ -1011,8 +1045,7 @@ describe('doctor card interactions', () => {
     render(
       <>
         <Location />
-        <SystemCard
-          cardType="cindy-make"
+        <CindyMakeDoctorCard
           sessionId="origin-task"
           data={{
             report: { ...report, source: { status: 'ready', path: 'C:\\source' } },

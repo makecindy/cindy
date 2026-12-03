@@ -174,6 +174,31 @@ describe("WecomIM routing and ownership", () => {
     expect(received.map((event) => event.text)).toEqual(["hello"]);
   });
 
+  // 2026-11-24 主人裁决「群成员也能提问」: 个人 bot 只在宿主允许的群里放行其他成员, 带真实的
+  // 非主人标记(此前一律标成主人); 私聊仍只认主人。最小失败输入: 允许的群、不允许的群、陌生私聊各一条。
+  it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const client = new FakeClient();
+    const allowed = vi.fn((chatId: string) => chatId === "chat-open");
+    const im = new WecomIM(host, { clientFactory: () => client as never, admitMember: allowed });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+
+    await im.init();
+    client.emit("message.text", message({ id: "g1", sender: "member", text: "open", chatId: "chat-open" }));
+    client.emit("message.text", message({ id: "g2", sender: "member", text: "closed", chatId: "chat-closed" }));
+    client.emit("message.text", message({ id: "d1", sender: "member", text: "dm" }));
+    client.emit("message.text", message({ id: "g3", sender: "owner", text: "mine", chatId: "chat-closed" }));
+    await flush();
+
+    expect(received.map((event) => [event.text, event.speaker?.isOwner])).toEqual([
+      ["open", false],
+      ["mine", true],
+    ]);
+    await im.dispose();
+  });
+
   it("routes owner group messages through an encoded lane and active fallback uses chatid", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");
@@ -247,6 +272,23 @@ describe("WecomIM routing and ownership", () => {
       true,
     );
     expect(client.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('empty final does not send a placeholder (passive=%s)', async (passive) => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never, now: () => 1_000 });
+    await im.init();
+    const frame = message({ id: 'm-empty', sender: 'owner', text: 'task' });
+    client.emit('message.text', frame);
+    await flush();
+    if (passive) await im.beginReply('owner');
+    await im.commitFinal({ userId: 'owner', text: ' \n ', terminal: 'done' });
+    expect(client.sendMessage).not.toHaveBeenCalled();
+    if (passive) expect(client.replyStream).toHaveBeenLastCalledWith(frame, expect.any(String), ' ', true);
+    else expect(client.replyStream).not.toHaveBeenCalled();
+    await im.dispose();
   });
 
   it("keeps later inbound frames available while terminal attachments use active send", async () => {
@@ -600,6 +642,18 @@ describe("WecomIM routing and ownership", () => {
     client.emit("disconnected", "network unavailable");
 
     expect(im.getStatus()).toEqual({ kind: "connecting" });
+  });
+
+  it("clears an old authentication failure after recovery", async () => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    client.emit("error", new Error("Authentication failed: old failure"));
+    client.emit("authenticated");
+    client.emit("error", new Error("network unavailable"));
+    expect(im.getStatus()).toEqual({ kind: "error", reason: "network unavailable" });
+    await im.dispose();
   });
 
   it.each([
@@ -1429,5 +1483,31 @@ describe("WecomIM routing and ownership", () => {
         url: `cindy-media://blobs/${"a".repeat(64)}.mp4`,
       },
     ]);
+  });
+
+  it("keeps a prefixed, IPC-less instance on its own credential keys and off the settings channels", async () => {
+    const { host, secrets, broadcasts, ipcHandlers } = createHost();
+    secrets.clear();
+    secrets.set("bot-im-abc-wecom-bot-id", "bot-2");
+    secrets.set("bot-im-abc-wecom-bot-secret", "secret-2");
+    const client = new FakeClient();
+    const im = new WecomIM(host, {
+      clientFactory: () => client as never,
+      secretKeyPrefix: "bot-im-abc-",
+      ipc: false,
+    });
+    im.registerIpc();
+    expect(ipcHandlers.size).toBe(0);
+    await im.init();
+    expect(im.getStatus()).toEqual({ kind: "connected", appId: "bot-2" });
+    expect(broadcasts).toEqual([]);
+    const state = await im.setConfig({ botId: "bot-3", secret: "secret-3" });
+    expect(state.botId).toBe("bot-3");
+    expect(secrets.get("bot-im-abc-wecom-bot-id")).toBe("bot-3");
+    expect(secrets.has("wecom-bot-id")).toBe(false);
+    await im.clearCredentials();
+    expect([...secrets.keys()]).toEqual([]);
+    expect(im.getStatus()).toEqual({ kind: "idle" });
+    expect(broadcasts).toEqual([]);
   });
 });

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { Select } from '@/components/ui/select';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
@@ -28,16 +28,26 @@ import { CindyMakeBuildProgress } from './CindyMakeBuildProgress';
 import { CindyMakeBuildFailure } from './CindyMakeBuildFailure';
 import { cindyMakeBuildStatusKey } from './cindyMakeBuildStatus';
 import { useCindyMakeBuildStop } from './useCindyMakeBuildStop';
+import {
+  CindyMakeContributionDialog,
+  CindyMakeContributionStatus,
+  contributionActionKey,
+  useCindyMakeContributions,
+} from './CindyMakeContribution';
+import { Checkbox } from '@/components/ui/checkbox';
 
 type Filter = 'all' | 'pending' | 'integrated' | 'ended';
 /** Historical facts and allowed actions come from Main; an old button cannot authorize a write. */
 export function CindyMakeHistoryPanel({
   active = true,
   hasPersonalVersion = false,
+  canGenerate = hasPersonalVersion,
   onState,
 }: {
   active?: boolean;
   hasPersonalVersion?: boolean;
+  /** Generating is offered for a first personal version too once there is something to use. */
+  canGenerate?: boolean;
   onState?: (state: CindyMakeHistoryState) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -63,6 +73,8 @@ export function CindyMakeHistoryPanel({
   // A failed build is persisted so it can still be retried, but an old failure
   // should not reappear as a fresh red banner every time this panel is opened.
   const [showBuildFailure, setShowBuildFailure] = useState(false);
+  const [contributing, setContributing] = useState<string>();
+  const contributions = useCindyMakeContributions(active);
   const request = useRef(0);
   const acting = useRef(false);
   const actionGeneration = useRef(0);
@@ -179,7 +191,7 @@ export function CindyMakeHistoryPanel({
         ? filter === 'all' || item.lifecycle === 'ended'
         : filter === 'integrated'
           ? item.integration === 'integrated'
-          : ['unintegrated', 'changed', 'reverted'].includes(item.integration) &&
+          : ['unintegrated', 'changed'].includes(item.integration) &&
             item.lifecycle !== 'ended'),
   );
   const selected = visible.find((item) => item.runId === selectedId) ?? visible[0];
@@ -242,6 +254,20 @@ export function CindyMakeHistoryPanel({
       )
     : [];
   if (selected?.canHide && !selectedActions.includes('retry-cleanup')) selectedActions.push('hide');
+  // A finished change can go to the official repository; Main checks it again on draft.
+  const contributedRound = selected?.completions.findLast(
+    (completion) => completion.tree && completion.baseTree,
+  );
+  const selectedContribution = selected && contributions.views[selected.runId];
+  const contributionKey =
+    selected &&
+    contributedRound &&
+    contributedRound.tree !== contributedRound.baseTree &&
+    !selected.operation &&
+    !['preparing', 'running'].includes(selected.lifecycle) &&
+    !['reverted', 'unchanged'].includes(selected.integration)
+      ? contributionActionKey(selectedContribution)
+      : undefined;
   useEffect(() => {
     const nextId = selected?.runId ?? '';
     if (nextId !== selectedId) select(nextId);
@@ -408,7 +434,7 @@ export function CindyMakeHistoryPanel({
   const rebuildPersonal = async () => {
     if (
       acting.current ||
-      !hasPersonalVersion ||
+      !canGenerate ||
       !state?.canBuild ||
       building ||
       !isDataOwnerGenerationCurrent(owner)
@@ -536,14 +562,18 @@ export function CindyMakeHistoryPanel({
             {t('cindyMake.history.title')} ·{' '}
             {t('cindyMake.history.taskCount', { count: items.length })}
           </h3>
-          {hasPersonalVersion && (
+          {canGenerate && (
             <Button
               variant="secondary"
               disabled={!!pending || failed || !state?.canBuild || building}
               loading={pending === 'rebuild-personal'}
               onClick={() => void rebuildPersonal()}
             >
-              {t('cindyMake.history.regeneratePersonal')}
+              {t(
+                hasPersonalVersion
+                  ? 'cindyMake.history.regeneratePersonal'
+                  : 'cindyMake.history.generatePersonal',
+              )}
             </Button>
           )}
         </div>
@@ -554,7 +584,7 @@ export function CindyMakeHistoryPanel({
                 total: items.length,
                 pending: items.filter(
                   (item) =>
-                    ['unintegrated', 'changed', 'reverted'].includes(item.integration) &&
+                    ['unintegrated', 'changed'].includes(item.integration) &&
                     item.lifecycle !== 'ended',
                 ).length,
                 integrated: items.filter((item) => item.integration === 'integrated').length,
@@ -574,10 +604,10 @@ export function CindyMakeHistoryPanel({
                   setCheckedIds([]);
                 }}
                 disabled={!!pending}
-                className="h-8 w-[168px]"
+                size="compact"
+                width="sm"
               />
-              <Input
-                size="sm"
+              <SearchInput
                 value={query}
                 onChange={search}
                 aria-label={t('settings.cindyMake.tasks.search')}
@@ -623,16 +653,12 @@ export function CindyMakeHistoryPanel({
             {selecting && (
               <div className="flex flex-wrap items-center gap-3 text-12 text-[var(--text-secondary)]">
                 <label className="flex min-h-8 cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={allChecked}
                     disabled={!!pending || !selectable.length}
-                    ref={(node) => {
-                      if (node)
-                        node.indeterminate =
-                          !allChecked && selectable.some((item) => checkedIds.includes(item.runId));
-                    }}
-                    className="size-4 accent-[var(--confirm-btn-primary-bg)]"
+                    indeterminate={
+                      !allChecked && selectable.some((item) => checkedIds.includes(item.runId))
+                    }
                     onChange={() =>
                       setCheckedIds((previous) =>
                         allChecked
@@ -738,14 +764,12 @@ export function CindyMakeHistoryPanel({
             <li key={item.runId} className="flex items-center gap-1">
               {selecting && (
                 <label className="flex min-h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={checked.some((entry) => entry.runId === item.runId)}
                     disabled={!!pending || !item.canSelectForBuild}
                     aria-label={t('cindyMake.history.batch.selectItem', {
                       title: formatCindyMakeTitle(item.title, item.runId),
                     })}
-                    className="size-4 accent-[var(--confirm-btn-primary-bg)]"
                     onChange={(event) =>
                       setCheckedIds((previous) =>
                         event.target.checked
@@ -811,6 +835,7 @@ export function CindyMakeHistoryPanel({
                       : statusKey(selected)),
                 )}
               </p>
+              {selectedContribution && <CindyMakeContributionStatus view={selectedContribution} />}
               <CindyMakeTestStep test={selected.test} />
               {!selectedIsGlobalFailure && (
                 <>
@@ -874,10 +899,26 @@ export function CindyMakeHistoryPanel({
                   )}
                 </Button>
               ))}
+              {contributionKey && (
+                <Button
+                  variant="secondary"
+                  disabled={!!pending || failed}
+                  onClick={() => setContributing(selected.runId)}
+                >
+                  {t(contributionKey)}
+                </Button>
+              )}
             </div>
           </div>
         )}
       </div>
+      {contributing && (
+        <CindyMakeContributionDialog
+          runId={contributing}
+          onOpenChange={(open) => !open && setContributing(undefined)}
+          onSubmitted={contributions.record}
+        />
+      )}
     </section>
   );
 }

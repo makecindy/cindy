@@ -6,10 +6,13 @@ import { MermaidDiagramWebView, type MermaidDiagramWebViewHandle } from '@/sessi
 import { MathFormulaWebView } from '@/session/mathWebView';
 import { RichContentContext } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
+import { VideoSitePreview } from '@/session/VideoSitePreview';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
+import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
-  dark: false, inject: vi.fn(),
+  dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
@@ -19,6 +22,13 @@ vi.mock('react-native', async () => {
       state.height = props.style?.find((style: any) => typeof style?.height === 'number')?.height;
       return props.children;
     },
+    Text: (props: any) => props.children,
+    Pressable: (props: any) => {
+      if (props.accessibilityRole === 'button') state.play = props.onPress;
+      return props.children;
+    },
+    AppState: { addEventListener: () => ({ remove: () => undefined }) },
+    Linking: { openURL: state.openURL },
     Image: (props: any) => {
       state.image = props;
       useEffect(() => { state.imageLive++; return () => { state.imageLive--; }; }, []);
@@ -37,6 +47,12 @@ vi.mock('react-native-webview', async () => {
   }) };
 });
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: {} }));
+vi.mock('expo-router', () => ({ useIsFocused: () => true }));
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+vi.mock('@/theme/ThemeProvider', () => ({ useTheme: () => ({ colors: {} }) }));
 vi.mock('@/theme', () => ({
   useThemedStyles: () => ({}),
   useTheme: () => ({ mode: state.dark ? 'dark' : 'light', colors: {
@@ -48,11 +64,12 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let runtime: RichContentRuntime;
 const png = 'iVBORw0KGgo' + 'A'.repeat(30);
-function render(kind: 'mermaid' | 'math', source: string, active = true) {
+function render(kind: 'mermaid' | 'math', source: string, active = true, readingScale: ReadingScale = 'md') {
   act(() => root.render(createElement(RichContentContext.Provider, { value: runtime },
-    kind === 'mermaid'
-      ? createElement(MermaidDiagramWebView, { source, active, cachePreview: true })
-      : createElement(MathFormulaWebView, { source, active }))));
+    createElement(ReadingScaleContext.Provider, { value: readingScale },
+      kind === 'mermaid'
+        ? createElement(MermaidDiagramWebView, { source, active, cachePreview: true })
+        : createElement(MathFormulaWebView, { source, active })))));
   act(() => state.layout({ nativeEvent: { layout: { width: 360 } } }));
 }
 function tick(ms = 200) { act(() => vi.advanceTimersByTime(ms)); }
@@ -60,9 +77,30 @@ function message(props: any, payload: unknown) { act(() => props.onMessage({ nat
 beforeEach(() => {
   vi.useFakeTimers(); runtime = new RichContentRuntime();
   state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
+  state.openURL.mockClear(); state.play = null;
   root = createRoot(document.createElement('div'));
 });
 afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
+
+// Unit: login was blocked by the actual video component's navigation callback.
+// Existing diagram tests do not exercise site navigation or native cookie policy.
+it('keeps video login and return navigation inside the persistent native WebView', () => {
+  act(() => root.render(createElement(VideoSitePreview, { src: 'https://youtu.be/E5wWVwe7-6E', title: 'Sound Burger' })));
+  expect(state.live).toBe(0);
+  act(() => state.play());
+  expect(state.live).toBe(1);
+  const player = state.props;
+  expect(player.incognito).not.toBe(true);
+  expect(player.thirdPartyCookiesEnabled).not.toBe(false);
+  expect(player.setSupportMultipleWindows).toBe(false);
+  for (const url of ['https://accounts.google.com/ServiceLogin', player.source.uri, 'https://www.youtube.com/watch?v=E5wWVwe7-6E']) {
+    expect(player.onShouldStartLoadWithRequest({ url, isTopFrame: true })).toBe(true);
+  }
+  for (const url of ['file:///private', 'javascript:alert(1)', 'https://user@www.youtube.com/watch?v=E5wWVwe7-6E']) {
+    expect(player.onShouldStartLoadWithRequest({ url, isTopFrame: true })).toBe(false);
+  }
+  expect(state.openURL).not.toHaveBeenCalled();
+});
 
 it('cancels unseen work, keeps visible content during a drag and reuses a snapshot on revisit', () => {
   runtime.onScroll(); render('mermaid', 'graph TD; A-->B'); tick(100);
@@ -125,6 +163,34 @@ it.each([false, true])('isolates formula heights by width and ignores old docume
   act(() => root.render(null));
   render('math', source);
   expect(state.height).toBe(140);
+});
+
+it('reflows the same formula when reading size changes and restores its measured height when switching back', () => {
+  const source = 'E = mc^2';
+  const style = document.createElement('style');
+  const fallback = document.createElement('pre');
+  document.head.append(style);
+  document.body.append(fallback);
+  const fontSizes = (html: string) => {
+    style.textContent = new DOMParser().parseFromString(html, 'text/html').querySelector('style')!.textContent;
+    return [getComputedStyle(document.body).fontSize, getComputedStyle(fallback).fontSize];
+  };
+  try {
+    render('math', source); tick();
+    const standard = state.props;
+    expect(fontSizes(standard.source.html)).toEqual(['15px', '13px']);
+    message(standard, { kind: 'math-height', stage: 'katex', height: 80 });
+    render('math', source, true, 'xl'); tick();
+    expect(fontSizes(state.props.source.html)).toEqual(['18.75px', '16.25px']);
+    message(state.props, { kind: 'math-height', stage: 'katex', height: 100 });
+    message(standard, { kind: 'math-height', stage: 'katex', height: 120 });
+    expect(state.height).toBe(100);
+    render('math', source);
+    expect(state.height).toBe(80);
+  } finally {
+    style.remove();
+    fallback.remove();
+  }
 });
 
 it('ignores stale snapshots and invalidates content, theme and width independently', () => {

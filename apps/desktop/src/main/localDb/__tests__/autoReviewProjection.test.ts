@@ -110,7 +110,7 @@ describe('durable Auto authority projection', () => {
     { reviewIntent: null },
     { sessionAmbiguous: 'false' },
     { reviewUnverified: null },
-    { reviewIntent: 'x'.repeat(2001) },
+    { reviewIntent: 'x'.repeat(createAutoReviewIntentProjection().maxIntentChars + 1) },
     { lastEventAt: '1' },
   ])('rebuilds structurally corrupt summaries before append and direct read: %j', (damage) => {
     for (const append of [true, false]) {
@@ -223,7 +223,7 @@ describe('durable Auto authority projection', () => {
         i % 11 === 0
           ? ''
           : i % 17 === 0
-            ? 'long '.repeat(500)
+            ? 'long '.repeat(createAutoReviewIntentProjection().maxIntentChars / 5)
             : `instruction ${i} ${'detail '.repeat(8)}`;
       add(
         db,
@@ -294,7 +294,8 @@ describe('durable Auto authority projection', () => {
     for (let i = 0; i < 1200; i++)
       add(db, String(i), i % 2 ? 'worker' : 'lead', i + 1, `instruction ${i}`);
     const initial = read(db);
-    expect(JSON.stringify(initial).length).toBeLessThan(4300);
+    // Two bounded intents (session and review) plus the revision.
+    expect(JSON.stringify(initial).length).toBeLessThan(2 * createAutoReviewIntentProjection().maxIntentChars + 300);
     db.function('cindy_authority_projection_v1', (_raw, _target, _previous, _event) => {
       throw new Error('unexpected replay');
     });
@@ -431,5 +432,28 @@ describe('durable Auto authority projection', () => {
     db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
     add(db, 'restriction', 'worker', 2, 'never publish');
     expect(JSON.stringify(inline(db, { sessionId: 'worker', leadId: 'lead' }, factory).reviewIntent)).toContain('never publish');
+  });
+
+  // PR #14735 review / db: raw plain-text JSON replies ('{"ok":true}', '[1,2]') persisted verbatim by
+  // IM/hook must preserve prior restrictions in both incremental UDF and full-rebuild SQLite projections.
+  it.each(['{"ok":true}', '[1,2]'])('preserves prior restrictions across verbatim JSON reply %j in incremental and full projection', (reply) => {
+    const db = open();
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'm1', 'worker', 'm1', 'user', '帮我起草，不要发群里', 1,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: '帮我起草，不要发群里' }),
+    );
+    expect(read(db).sessionIntent).toBe('帮我起草，不要发群里');
+    // Incremental UDF path (projection is already materialized at revision 1).
+    db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+      'm2', 'worker', 'm2', 'user', reply, 2,
+      JSON.stringify({ delivery: 'turn', autoReviewUserText: reply }),
+    );
+    const expected = { earlierUserMessages: ['帮我起草，不要发群里'], currentUserMessage: reply };
+    expect(read(db).sessionIntent).toEqual(expected);
+    expect(read(db).reviewIntent).toEqual(expected);
+    // Force full rebuild path and verify identical result.
+    db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
+    expect(read(db).sessionIntent).toEqual(expected);
+    expect(read(db).reviewIntent).toEqual(expected);
   });
 });

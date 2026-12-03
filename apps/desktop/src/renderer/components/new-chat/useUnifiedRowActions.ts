@@ -1,4 +1,5 @@
 import type { FavoriteStore } from '@/state/useRemoteModelFavorites';
+import { getProviderModelMemoryOwner } from '@/state/providerModelMemory';
 /**
  * useUnifiedRowActions —— 统一模型选择器面板里**所有会改用户数据的动作**的单点集合
  * (model-selector-unified §1.4 / §1.5 / §1.6)。
@@ -13,18 +14,20 @@ import type { FavoriteStore } from '@/state/useRemoteModelFavorites';
  *     配置真的应用到正在跑的那一份**(live 状态不读记忆表,只清记忆等于只改了显示),
  *     跨引擎时复用与 applyEngine 同一条切换链路;
  *   - 收藏:☆ 是单向「存一份当前生效配置的副本」,收藏行的 ☆ 才是删除;
+ *   - 最近使用:选中**真的应用成功**才记(定时任务 / 设置等非对话入口不开,见
+ *     `recordRecentUsage`);
  *   - 选中:跨引擎的那一下**不走**普通 onSelect,交给调用方的切换事务。
  *
  * 本 hook 持有写入锁；点亮反馈的计时器留在组件里，经 `onFavoriteFlash` 回调触发。
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { clampEffortToSupported, type UnifiedModelEntry } from '@cindy/model-providers';
 
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
-import { clearModelEngineOverride, setModelEngineOverride } from '@/state/modelEnginePrefs';
+import { clearModelEngineOverride, setModelEngineOverride, editModelEngineOverrides, getModelEnginePrefsOwner, getModelEngineOverride } from '@/state/modelEnginePrefs';
 import {
   addModelFavorite,
   getModelFavorite,
@@ -33,14 +36,18 @@ import {
   type ModelFavoriteConfig,
   type ModelFavoriteItem,
 } from '@/state/modelFavorites';
+import { getRecentModelsOwner, recordRecentModel } from '@/state/recentModels';
 
 import type { ModelMemoryAccessors } from './ModelSelector';
+import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
 import type { UnifiedSelectedRow } from './UnifiedModelPanel';
 import {
   agentKindOfEngine,
   anchorKey,
   engineOfAgentKind,
+  enginePreferenceModelIds,
   wireModelIdOf,
+  entryWireIds, entryModelIds,
   type UnifiedAnchor,
   type UnifiedEngine,
   type UnifiedRowConfig,
@@ -49,7 +56,9 @@ import {
 type ActionResult = void | boolean | Promise<void | boolean>;
 
 export interface UnifiedRowActionsOptions {
+  engineStore?: ModelPickerPreferenceStore['engines'];
   favoriteStore?: FavoriteStore;
+  onFavoriteError?: () => void;
   interactionDisabled: boolean;
   /** 这一行是不是当前会话 / 草稿正在用的那一行(来源 + 模型 + 引擎都对上)。 */
   isLiveRow: (entry: UnifiedModelEntry, config: UnifiedRowConfig) => boolean;
@@ -67,7 +76,9 @@ export interface UnifiedRowActionsOptions {
    * 收藏 live 判定必须拿它和副本比:composer / 另一窗口只改了 Fast 时,uid 还在,
    * 但副本已经不是正在跑的配置。缺省按关(与行配置合成一致)。
    */
-  liveFast?: boolean | undefined;
+  liveFast?: boolean | 'ultrafast' | undefined;
+  liveThinking?: boolean;
+  onThinkingChangeLive?: (enabled: boolean) => ActionResult;
   modelMemory?: ModelMemoryAccessors | undefined;
   /**
    * live 选中行改深度。返回值 = **这次写入真的落下去了没有**(`false` / 抛错 = 没落;
@@ -77,7 +88,7 @@ export interface UnifiedRowActionsOptions {
   onEffortChangeLive?: ((effort: Effort) => void | boolean | Promise<void | boolean>) | undefined;
   /** live 选中行改 Fast。返回值语义同 `onEffortChangeLive`。 */
   onFastModeChangeLive?:
-    ((enabled: boolean) => void | boolean | Promise<void | boolean>) | undefined;
+    ((enabled: boolean | 'ultrafast') => void | boolean | Promise<void | boolean>) | undefined;
   onSelect: (
     providerId: string,
     modelId: string,
@@ -101,6 +112,19 @@ export interface UnifiedRowActionsOptions {
         config: UnifiedSelectedRow,
       ) => ActionResult)
     | undefined;
+  /**
+   * 选择真的应用成功后,把该模型记进「最近使用」(见 state/recentModels 的语义边界)。
+   * 默认关:统一面板被对话之外的入口共用,那些选择是配置动作;只有对话侧两个入口开启。
+   */
+  recordRecentUsage?: boolean;
+  /**
+   * 把面板内的虚拟供应商身份(如合并供应商路由 `sroute:`)映射回要落盘到收藏 / 最近的真实成员身份。
+   * 返回 null 或未提供时保持原身份。
+   */
+  resolveStoredIdentity?: (
+    providerId: string,
+    modelId: string,
+  ) => { providerId: string; modelId: string } | null;
   sessionEngineFilter?:
     | {
         currentAgent: AgentKind;
@@ -123,7 +147,7 @@ export interface UnifiedRowActionsOptions {
            * 时事务必须原样应用 —— 收藏副本的 Fast 与目标引擎记忆值不同、或恢复推荐要
            * 明确关 Fast 时,重解析会让界面配置与运行态分离。
            */
-          fast?: boolean;
+          fast?: boolean | 'ultrafast';
           /** 这次选中的收藏锚点(选普通模型行 / 非「选中一行」的动作为 null)。 */
           favoriteUid?: string | null;
         }) => void | boolean | Promise<void | boolean>;
@@ -167,7 +191,7 @@ export interface UnifiedRowActionsOptions {
 export interface UnifiedOptimisticConfig {
   anchorKey: string;
   effort?: Effort;
-  fast?: boolean;
+  fast?: boolean | 'ultrafast';
 }
 
 /**
@@ -193,7 +217,7 @@ export function withOptimisticConfig(
     fast,
     customized:
       config.customized ||
-      fast ||
+      !!fast ||
       (effort !== null && defaultEffort != null && effort !== defaultEffort),
   };
 }
@@ -220,7 +244,7 @@ export interface UnifiedRowActions {
     anchor: UnifiedAnchor,
     entry: UnifiedModelEntry,
     config: UnifiedRowConfig,
-    enabled: boolean,
+    enabled: boolean | 'ultrafast',
   ) => ActionResult;
   resetToRecommended: (
     anchor: UnifiedAnchor,
@@ -237,6 +261,8 @@ export interface UnifiedRowActions {
     anchor: UnifiedAnchor,
     config: UnifiedRowConfig,
     favorite?: ModelFavoriteItem,
+    /** 该锚点指向的模型行 —— 「最近使用」记的归一化行身份从这里取(见 selectRow 实现)。 */
+    entry?: UnifiedModelEntry,
   ) => ActionResult;
 }
 
@@ -266,17 +292,26 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
   // 深度 / Fast 写入在途(含排队)时,目标值先画在那一行上:滑杆松手即停在新档,
   // 不回弹到旧值再等回执。整条写入链空闲(或失败)即清除,之后以真实状态为准。
   const [optimistic, setOptimistic] = useState<UnifiedOptimisticConfig | null>(null);
-  const queue = useRef(new Map<string, { name: ActionName; args: unknown[] }>());
+  const queue = useRef(new Map<string, {
+    name: ActionName;
+    args: unknown[];
+    complete?: (result: ActionResult) => void;
+  }>());
   // 排队的只是参数:上一笔落定后等一次渲染再提交,走最新一次渲染的动作,拿到上一笔
   // 刚写入的实时值,而不是点击那一刻闭包里的旧值。
   const latestRuns = useRef<Partial<Record<ActionName, (args: unknown[]) => ActionResult>>>({});
   const [drainSignal, setDrainSignal] = useState(0);
+  const discardQueue = useCallback(() => {
+    for (const item of queue.current.values()) item.complete?.(false);
+    queue.current.clear();
+  }, []);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      discardQueue();
     };
-  }, []);
+  }, [discardQueue]);
   const mergeOptimistic = (adjustment: UnifiedOptimisticConfig) =>
     setOptimistic((current) =>
       current?.anchorKey === adjustment.anchorKey ? { ...current, ...adjustment } : adjustment,
@@ -294,7 +329,9 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       const next = queue.current.get(key)!;
       queue.current.delete(key);
       busy.current = false;
-      latestRuns.current[next.name]?.(next.args);
+      const result = latestRuns.current[next.name]?.(next.args);
+      next.complete?.(result);
+      if (result === false) discardQueue();
       if (busy.current) return;
     }
   };
@@ -310,7 +347,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
   ) => {
     const run = (...args: A): ActionResult => {
       if (options.interactionDisabled) {
-        queue.current.clear();
+        discardQueue();
         return false;
       }
       busy.current = true;
@@ -332,7 +369,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
           .then((outcome) => {
             if (pendingTimer !== null) clearTimeout(pendingTimer);
             // 这笔没写成时丢掉排队项:调用方已提示失败,不在失败后悄悄接着改。
-            if (outcome === false || !mounted.current) queue.current.clear();
+            if (outcome === false || !mounted.current) discardQueue();
             if (!mounted.current) {
               busy.current = false;
               return outcome;
@@ -357,10 +394,17 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
         ? `${target.effort !== undefined ? 'effort' : 'fast'}:${target.anchorKey}`
         : 'other';
       // 先删再插:被替换的项移到队尾,排队顺序始终等于最后一次点击的先后。
+      queue.current.get(key)?.complete?.(false);
       queue.current.delete(key);
-      queue.current.set(key, { name, args });
       if (target) mergeOptimistic(target);
-      return undefined;
+      if (name !== 'selectRow') {
+        queue.current.set(key, { name, args });
+        return;
+      }
+      // 选模需要等实际保存结果才收起面板。调档等其它操作保持既有的排队返回值。
+      return new Promise<void | boolean>((complete) => {
+        queue.current.set(key, { name, args, complete });
+      });
     };
   };
   const {
@@ -374,6 +418,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     onSelect,
     onConfigure,
     onSelectedFavoriteAnchorClear,
+    recordRecentUsage = false,
     sessionEngineFilter,
     sessionAgent,
     resolveEngineConfig,
@@ -384,11 +429,69 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     onBeforeRemoveFavorite,
   } = options;
 
-  const favorites: FavoriteStore = options.favoriteStore ?? {
+  const favoriteStore: FavoriteStore = options.favoriteStore ?? {
     get: getModelFavorite,
     add: config => { addModelFavorite(config); },
     update: updateModelFavorite,
     remove: removeModelFavorite,
+  };
+  const favoriteWrite = (write: () => void | Promise<void>): void | Promise<void> => {
+    try {
+      const result = write();
+      if (result) return result.catch((error: unknown) => {
+        options.onFavoriteError?.();
+        throw error;
+      });
+    } catch (error) {
+      options.onFavoriteError?.();
+      throw error;
+    }
+  };
+  const favorites: FavoriteStore = {
+    get: favoriteStore.get,
+    add: (config) => favoriteWrite(() => favoriteStore.add(config)),
+    update: (uid, patch) => favoriteWrite(() => favoriteStore.update(uid, patch)),
+    remove: (uid) => favoriteWrite(() => favoriteStore.remove(uid)),
+  };
+
+  /**
+   * 「最近使用」的唯一记录点:选择**真的应用成功**之后才记 —— 取消确认 / 写入失败 / 抛错都
+   * 不记(与收藏锚点「成功才落」同一条规则)。void 视为成功(调用方既有约定);同步 / 异步
+   * 结果都接住,并把原结果原样传回去(调用方还要靠 false 决定留不留面板)。
+   *
+   * 记的是**归一化行身份 + 那一刻生效的整份配置**(引擎 / 深度 / Fast):最近 = 配置副本,
+   * 与收藏同一套语义(见 recentModels 文件头),星标也按这份副本与收藏做完全匹配。
+   * 缺省字段不落快照(effort 无所谓「跟随推荐」/ fast 关闭)。
+   */
+  const rememberRecentModel = (
+    result: ActionResult,
+    entry: UnifiedModelEntry | undefined,
+    config: UnifiedRowConfig,
+  ): ActionResult => {
+    if (!recordRecentUsage || !entry) return result;
+    // 归属代次在**发起选择时**捕获:选择可能是异步的(跨引擎事务、远程写),回调落地时用户
+    // 可能已经登出 / 切到本地模式。那种情况下绝不能把 A 的一条模型记录写进 B 的分区
+    // (2026-09-16 review P1:跨账号串写)。归属变了就整条丢弃 —— 少一条快捷方式远好于串号。
+    const ownerAtSelect = getRecentModelsOwner();
+    const commit = (applied: void | boolean): void | boolean => {
+      if (applied !== false && getRecentModelsOwner() === ownerAtSelect) {
+        const rawModelId = entry.enginePreferenceId ?? entry.modelId;
+        const stored = options.resolveStoredIdentity?.(entry.providerId, rawModelId);
+        recordRecentModel({
+          providerId: stored?.providerId ?? entry.providerId,
+          modelId: stored?.modelId ?? rawModelId,
+          agent: config.engine,
+          ...(config.effort ? { effort: config.effort } : {}),
+          // 三态：`'ultrafast'` 必须原样存，写成 `true` 会让「最近」里再应用变成普通 Fast。
+          ...(config.fast ? { fast: config.fast } : {}),
+        });
+      }
+      return applied;
+    };
+    if (result && typeof result === 'object' && 'then' in result) {
+      return Promise.resolve(result).then(commit);
+    }
+    return commit(result);
   };
 
   // ── 「把一份配置真的应用到正在跑的那一份上」的三条链路 ─────────────────────
@@ -406,6 +509,10 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
    * 那是面板展示 / 意图目标。冷加载 runtime 未到时回落,会把意图目标当成真实引擎,
    * 点它就绕过确认(2026-08-20 review)。
    */
+  const aliasOwner = modelMemory?.editMany
+    ? { engine: getModelEnginePrefsOwner(), memory: getProviderModelMemoryOwner() } : undefined;
+  const aliasOwnerCurrent = () => aliasOwner !== undefined && aliasOwner.engine === getModelEnginePrefsOwner() &&
+    aliasOwner.memory === getProviderModelMemoryOwner();
   const runtimeAgent = sessionEngineFilter?.runtimeAgent;
   const pendingTarget = sessionEngineFilter?.pendingTarget;
   /** 挂着下一条才落地的切换意图。点回真实引擎也要走事务清掉它,不能当普通 SET_MODEL。 */
@@ -518,7 +625,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
      * 收藏 Fast 与记忆值不同、或恢复推荐要明确关 Fast 时,存储清了 / 收藏落了,任务却
      * 还带着记忆里的旧 Fast 在跑 —— 界面配置与运行态分离。
      */
-    fast: boolean;
+    fast: boolean | 'ultrafast';
     /**
      * 事务成功后会话该把哪条收藏记成「当前选中」。**必填、不给默认值**(2026-08-17 review
      * 第四轮 K3):三个调用点的语义正好相反 —— 编辑选中收藏的引擎要**保住**这条锚点
@@ -715,7 +822,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
               modelId: anchor.modelId,
               agent: engine,
               ...(config.effort ? { effort: config.effort } : {}),
-              ...(config.fast ? { fast: true as const } : {}),
+              ...(config.fast ? { fast: config.fast } : {}),
             })
           : undefined;
       // 改的不是当前选中的那条收藏(或引擎没变 / 没注入解析器)→ 它只描述「下次选它用什么」,
@@ -779,12 +886,14 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
           }),
         ).then((applied) => {
           if (!applied) return false;
-          setModelEngineOverride(anchor.providerId, anchor.modelId, engine);
+            if (entry.aliasEntries) return aliasOwnerCurrent() && editModelEngineOverrides(anchor.providerId, entryModelIds(entry).map((modelId) => ({ modelId, agent: engine })));
+          (options.engineStore?.set ?? setModelEngineOverride)(anchor.providerId, enginePreferenceModelIds(entry)[0]!, engine);
         });
       }
       return;
     }
-    setModelEngineOverride(anchor.providerId, anchor.modelId, engine);
+    if (entry.aliasEntries) return aliasOwnerCurrent() && editModelEngineOverrides(anchor.providerId, entryModelIds(entry).map((modelId) => ({ modelId, agent: engine })));
+    (options.engineStore?.set ?? setModelEngineOverride)(anchor.providerId, enginePreferenceModelIds(entry)[0]!, engine);
   };
 
   const applyEffort: UnifiedRowActions['applyEffort'] = (anchor, entry, config, effort) => {
@@ -812,6 +921,23 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
         commit,
       });
     }
+    if (entry.aliasEntries && !aliasOwnerCurrent()) return false;
+    if (entry.aliasEntries && isLiveRow(entry, config) && onEffortChangeLive) {
+      return runLive(() => onEffortChangeLive(effort)).then(async (applied) => {
+        if (!applied || !aliasOwnerCurrent()) return false;
+        const saved = modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
+          kind: 'set-effort' as const, agent: config.agent, providerId: anchor.providerId, model, effort,
+        }))) ?? false;
+        if (!saved) {
+          if (liveEffort) await runLive(() => onEffortChangeLive(liveEffort));
+          return false;
+        }
+        if (selectedFavoriteUid && onSelectedFavoriteAnchorClear) {
+          return clearFavoriteAnchorForLiveRow(anchor, { ...config, effort });
+        }
+        return true;
+      });
+    }
     if (isLiveRow(entry, config) && onEffortChangeLive) {
       // 当前选中的是一条收藏,而用户改的是**同模型的普通模型行** → 写成功后清锚点
       // (见 clearFavoriteAnchorForLiveRow 的头注)。顺序与本文件其它入口一致:先应用、后落状态。
@@ -827,9 +953,13 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     // ★ 记忆表(providerModelMemory)的既有消费方全部按 **wire id** 存取(会话恢复、
     // device-link 镜像、IM /model)。这里写归一化 id 会造出一份谁也读不到的影子记录,
     // 同时污染那张表。anchor.modelId 只是行身份,不是可以发出去的东西。
-    if (!modelMemory && onConfigure) {
-      return selectRow(anchor, { ...config, effort }, undefined, true);
+    if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
+      // 第 4 参(preferredEntry)不传 —— 「配置应用」不是一次模型选择,最近使用不在此记录。
+      return selectRow(anchor, { ...config, effort }, undefined, undefined, true);
     }
+    if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
+      kind: 'set-effort' as const, agent: config.agent, providerId: anchor.providerId, model, effort,
+    }))) ?? false;
     modelMemory?.setEffort(
       config.agent,
       anchor.providerId,
@@ -862,6 +992,23 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
         commit,
       });
     }
+    if (entry.aliasEntries && !aliasOwnerCurrent()) return false;
+    if (entry.aliasEntries && isLiveRow(entry, config) && onFastModeChangeLive) {
+      return runLive(() => onFastModeChangeLive(enabled)).then(async (applied) => {
+        if (!applied || !aliasOwnerCurrent()) return false;
+        const saved = modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
+          kind: 'set-fast' as const, agent: config.agent, providerId: anchor.providerId, model, enabled,
+        }))) ?? false;
+        if (!saved) {
+          await runLive(() => onFastModeChangeLive(liveFast ?? false));
+          return false;
+        }
+        if (selectedFavoriteUid && onSelectedFavoriteAnchorClear) {
+          return clearFavoriteAnchorForLiveRow(anchor, { ...config, fast: enabled });
+        }
+        return true;
+      });
+    }
     if (isLiveRow(entry, config) && onFastModeChangeLive) {
       // 同 applyEffort:改的是**普通模型行**的实时 Fast,而当前选中的是一条收藏 → 写成功后清锚点。
       if (selectedFavoriteUid && onSelectedFavoriteAnchorClear) {
@@ -875,9 +1022,12 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       return onFastModeChangeLive(enabled);
     }
     // 同上:Fast 槽也按 wire id 存取。
-    if (!modelMemory && onConfigure) {
-      return selectRow(anchor, { ...config, fast: enabled }, undefined, true);
+    if ((!modelMemory || modelMemory.supportsAgent?.(config.agent) === false) && onConfigure) {
+      return selectRow(anchor, { ...config, fast: enabled }, undefined, undefined, true);
     }
+    if (entry.aliasEntries) return modelMemory?.editMany?.(entryWireIds(entry, config.agent).map((model) => ({
+      kind: 'set-fast' as const, agent: config.agent, providerId: anchor.providerId, model, enabled,
+    }))) ?? false;
     modelMemory?.setFast(
       config.agent,
       anchor.providerId,
@@ -886,7 +1036,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     );
   };
 
-  const resetToRecommended: UnifiedRowActions['resetToRecommended'] = (anchor, entry, config) => {
+  const resetConfiguration: UnifiedRowActions['resetToRecommended'] = (anchor, entry, config) => {
     if (interactionDisabled || anchor.kind === 'fav') return;
     const recommendedAgent = entry.recommended;
     const recommendedEngine = engineOfAgentKind(recommendedAgent);
@@ -908,7 +1058,8 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
         wireModelId: recommendedWireId,
         defaultEffort,
       },
-    ].filter(
+    ].flatMap((slot) => entry.aliasEntries
+      ? entryWireIds(entry, slot.agent).map((wireModelId) => ({ ...slot, wireModelId })) : [slot]).filter(
       (slot, index, slots) =>
         slots.findIndex(
           (candidate) =>
@@ -918,7 +1069,21 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
 
     /** 「跟随推荐」的持久化部分:删 override + 删掉当前与推荐引擎两格的深度 / Fast 记忆。 */
     const resetStoredConfig = (): void => {
-      clearModelEngineOverride(anchor.providerId, anchor.modelId);
+      if (entry.aliasEntries) {
+        if (!aliasOwnerCurrent()) throw new Error('Alias preference owner changed');
+        const before = entryModelIds(entry).map((modelId) => ({ modelId, agent: getModelEngineOverride(anchor.providerId, modelId) }));
+        if (!editModelEngineOverrides(anchor.providerId, before.map(({ modelId }) => ({ modelId })))) throw new Error('Alias preference save failed');
+        const ok = modelMemory?.editMany?.(memorySlots.flatMap((slot) => [
+          { kind: 'clear-effort' as const, agent: slot.agent, providerId: anchor.providerId, model: slot.wireModelId },
+          { kind: 'clear-fast' as const, agent: slot.agent, providerId: anchor.providerId, model: slot.wireModelId },
+        ]));
+        if (!ok) {
+          editModelEngineOverrides(anchor.providerId, before);
+          throw new Error('Alias preference reset failed');
+        }
+        return;
+      }
+      for (const id of enginePreferenceModelIds(entry)) (options.engineStore?.clear ?? clearModelEngineOverride)(anchor.providerId, id);
       // ★ 删,不是写快照(2026-08-17 review H3)。记忆表是 override 表:表里没有该键
       // ⇒ 跟随当前版本的目录默认。此前这里把**这一版**的 defaultEffort 快照写回记忆槽,
       // 于是服务端之后改了推荐档,点过「恢复推荐」的用户被钉死在旧值上 —— 与
@@ -1016,14 +1181,45 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     }
   };
 
+  const resetToRecommended: UnifiedRowActions['resetToRecommended'] = async (anchor, entry, config) => {
+    if (interactionDisabled || anchor.kind !== 'model') return;
+    const owner = getProviderModelMemoryOwner();
+    const resetThinking = config.agent === 'pi' && config.capability?.thinkingToggle === true;
+    const restoreLiveThinking = resetThinking && isLiveRow(entry, config) && options.liveThinking === false;
+    // Keep the existing write lock and owner-aware callback. Never clear a saved
+    // preference before the runtime accepts the restored switch.
+    if (restoreLiveThinking && (!options.onThinkingChangeLive ||
+      !await runLive(() => options.onThinkingChangeLive!(true)))) return false;
+    if (owner !== getProviderModelMemoryOwner()) return false;
+    if (!await runLive(() => resetConfiguration(anchor, entry, config))) {
+      // A later configuration write failed: restore the old switch as well.
+      if (restoreLiveThinking && owner === getProviderModelMemoryOwner())
+        await runLive(() => options.onThinkingChangeLive!(false));
+      return false;
+    }
+    if (owner === getProviderModelMemoryOwner()) {
+      // Like effort/Fast, clear both engine slots: switching back to the
+      // recommendation must not revive its previously saved thinking override.
+      for (const agent of new Set([config.agent, entry.recommended])) {
+        if (entry.capabilities[agent]?.thinkingToggle !== true) continue;
+        for (const model of entryWireIds(entry, agent)) {
+          if (modelMemory?.clearThinking) modelMemory.clearThinking(agent, anchor.providerId, model);
+          else modelMemory?.setThinking?.(agent, anchor.providerId, model, true);
+        }
+      }
+    }
+  };
+
   const addFavorite: UnifiedRowActions['addFavorite'] = (anchor, config) => {
     if (interactionDisabled) return;
+    const rawModelId = config.storedModelId ?? anchor.modelId;
+    const stored = options.resolveStoredIdentity?.(anchor.providerId, rawModelId);
     const result = favorites.add({
-      providerId: anchor.providerId,
-      modelId: anchor.modelId,
+      providerId: stored?.providerId ?? anchor.providerId,
+      modelId: stored?.modelId ?? rawModelId,
       agent: config.engine,
       ...(config.effort ? { effort: config.effort } : {}),
-      ...(config.fast ? { fast: true as const } : {}),
+      ...(config.fast ? { fast: config.fast } : {}),
     });
     if (result) return result.then(() => { onFavoriteFlash(anchorKey(anchor)); });
     onFavoriteFlash(anchorKey(anchor));
@@ -1105,6 +1301,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     anchor: UnifiedAnchor,
     config: UnifiedRowConfig,
     favorite?: ModelFavoriteItem,
+    entry?: UnifiedModelEntry,
     configuring = false,
   ): ActionResult => {
     if (interactionDisabled) return;
@@ -1116,31 +1313,38 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     // 交出去的一律是**该引擎的 wire id**(建会话 / 切模型 / 写 draft 都用它);
     // 行的归一化身份另放在 config.rowModelId 里,调用方要记 override / 收藏时用那个。
     const wireModelId = config.wireModelId ?? anchor.modelId;
-    if (sessionEngineFilter && shouldCrossEngine(config.agent)) {
-      // 收藏锚点一并交出去:会话侧要在事务**真成功后**才把它记成「当前选中的收藏」
-      // (取消 / 失败时什么都没换,锚点当然不能动)。同引擎那一路由 onSelect 的 config 带走。
-      return (configuring && sessionEngineFilter.onCrossEngineConfigure
-        ? sessionEngineFilter.onCrossEngineConfigure
-        : sessionEngineFilter.onCrossEngineSelect)({
-        providerId: anchor.providerId,
-        modelId: wireModelId,
-        targetAgent: config.agent,
-        effort,
-        // 行上显示的 Fast 就是按目标引擎解析好的那个值(resolveUnifiedRowConfig /
-        // resolveFavoriteRowConfig 均已过能力门控):显式交给事务,收藏副本「Fast 关」
-        // 也要能压过目标记忆里残留的「开」(2026-08-17 review)。
-        fast: config.fast,
-        favoriteUid: favorite ? favorite.uid : null,
-      });
-    }
-    // 生效引擎 / Fast / 收藏锚点随选中一起交出去:调用方(M5 新会话)要按它派生
-    // newMakerDraft 的 vendor,再重推一遍必然与行上显示的三元组漂移。
-    return (configuring && onConfigure ? onConfigure : onSelect)(anchor.providerId, wireModelId, effort, {
-      engine: config.engine,
-      fast: config.fast,
-      favoriteUid: favorite ? favorite.uid : null,
-      rowModelId: anchor.modelId,
-    });
+    const result =
+      sessionEngineFilter && shouldCrossEngine(config.agent)
+        ? // 收藏锚点一并交出去:会话侧要在事务**真成功后**才把它记成「当前选中的收藏」
+          // (取消 / 失败时什么都没换,锚点当然不能动)。同引擎那一路由 onSelect 的 config 带走。
+          // configuring 时优先走配置入口（#4496 的 onCrossEngineConfigure），否则才是切换事务。
+          (configuring && sessionEngineFilter.onCrossEngineConfigure
+            ? sessionEngineFilter.onCrossEngineConfigure
+            : sessionEngineFilter.onCrossEngineSelect)({
+            providerId: anchor.providerId,
+            modelId: wireModelId,
+            targetAgent: config.agent,
+            effort,
+            // 行上显示的 Fast 就是按目标引擎解析好的那个值(resolveUnifiedRowConfig /
+            // resolveFavoriteRowConfig 均已过能力门控):显式交给事务,收藏副本「Fast 关」
+            // 也要能压过目标记忆里残留的「开」(2026-08-17 review)。
+            fast: config.fast,
+            favoriteUid: favorite ? favorite.uid : null,
+          })
+        : // 生效引擎 / Fast / 收藏锚点随选中一起交出去:调用方(M5 新会话)要按它派生
+          // newMakerDraft 的 vendor,再重推一遍必然与行上显示的三元组漂移。
+          (configuring && onConfigure ? onConfigure : onSelect)(
+            anchor.providerId,
+            wireModelId,
+            effort,
+            {
+              engine: config.engine,
+              fast: config.fast,
+              favoriteUid: favorite ? favorite.uid : null,
+              rowModelId: anchor.modelId,
+            },
+          );
+    return rememberRecentModel(result, entry, config);
   };
 
   return {

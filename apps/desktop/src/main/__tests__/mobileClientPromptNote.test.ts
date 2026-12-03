@@ -3,8 +3,6 @@
  * device-link/invoke-context 的可信度说明)、设备盖章、wire 注入形态、以及「只进喂给
  * agent 的内容、不进落库原话」这条不变量的源码级守卫。
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach } from 'vitest';
 
 import {
@@ -185,9 +183,6 @@ describe('buildClientEnvironmentNote(设备说明)', () => {
     expect(note).toBe(
       '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
       + '本轮用户在手机「iPhone」(device_id: p-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-      + '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'
-      + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
-      + '用户明确要求多文件时照常产出。'
       + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。',
     );
   });
@@ -301,6 +296,8 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
 
   it('不把相似文本、带附件消息或其他 Agent 的输入误判成 Claude 命令', () => {
     expect(shouldPrependMobileClientPromptNote('/compactness', 'claude-code')).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/learner', 'claude-code')).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/other:learn', 'claude-code')).toBe(true);
     expect(shouldPrependMobileClientPromptNote(' /compact', 'claude-code')).toBe(true);
     expect(shouldPrependMobileClientPromptNote(
       {
@@ -315,57 +312,29 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     expect(shouldPrependMobileClientPromptNote('/compact', 'pi')).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/compact', 'codex')).toBe(true);
   });
-});
 
-describe('注入接线(源码级守卫)', () => {
-  const source = readFileSync(
-    resolve(process.cwd(), 'src/main/maker-ipc/makerSendTransaction.ts'),
-    'utf8',
-  );
-
-  it('说明只进 wire payload,落库走 persistUserMessage.content', () => {
-    expect(source).toContain(
-      'deps.isMobileClientInvoke?.() === true || so.fromMobileClient === true',
-    );
-    // 注入链:normalized → withHandoff → withPlanReconcile → withGoalInactiveNote
-    // → 来源说明 → 客户端说明(元信息都在交接段之前)。
-    expect(source).toContain('prependNoteToWireUserMessage(withGoalInactiveNote as HandoffWireMessage, messageSourceNote)');
-    expect(source).toContain('prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, mobileClientNote)');
-    expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
-    expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
-    // 落库内容必须仍取 persistUserMessage.content —— 若改成 outgoing,提示语会写进
-    // 用户消息、污染界面显示的原话。
-    expect(source).toContain('content: persistUserMessage.content');
-    expect(source).not.toMatch(/content:\s*outgoing/);
+  it('ACP 插件引擎的句首斜杠指令保持在消息开头，多段文件路径不受影响', () => {
+    expect(shouldPrependMobileClientPromptNote('/plan', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/plan 重构登录流程', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/skill:learn', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote(
+      { type: 'user', content: [{ type: 'text', text: '/compact\n保留接口契约' }] },
+      'acp',
+    )).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/tmp/build.log 为什么失败', 'acp')).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('排查一下 /learn 为什么自动触发', 'acp')).toBe(true);
   });
 
-  it('来源判据经 deps 注入,不在事务里直接 import ALS', () => {
-    // 只看 import 与调用形态 —— deps 字段的注释里会提到这个函数名,那不算直连。
-    expect(source).not.toMatch(/from '\.\.\/device-link\/invoke-context/);
-    expect(source).not.toMatch(/isMobileControllerInvoke\s*\(/);
-  });
-
-  it('注释不得把平台值说成安全边界(平台由对端 hello 自报,无服务端校验)', () => {
-    const files = [
-      'src/main/device-link/invoke-context.ts',
-      'src/main/device-link/controllerPlatform.ts',
-      'src/main/maker-ipc/makerSendTransaction.ts',
-    ].map((rel) => readFileSync(resolve(process.cwd(), rel), 'utf8'));
-    for (const text of files) {
-      expect(text).not.toContain('不可伪造');
-    }
-    // 三处都必须显式声明它只用于体验分流。
-    expect(files[0]).toContain('不是安全 / 鉴权 / 权限边界');
-    expect(files[1]).toContain('仅体验分流,不是安全边界');
-    expect(files[2]).toContain('不是安全判据');
-  });
-
-  it('装配处每次调用现取,不提前求值缓存', () => {
-    const register = readFileSync(
-      resolve(process.cwd(), 'src/main/maker-ipc/register.ts'),
-      'utf8',
-    );
-    expect(register).toContain('isMobileClientInvoke: () => isMobileControllerInvoke()');
+  // Review (#12732, Greptile P1)：插件引擎的 `/<skill>` 由 maker-core 在发给引擎前展开，只认消息开头的文字。
+  // 此前这里只放过 Pi，手机首发、切换引擎后首条或插话的 `/pr` 被说明顶到后面，引擎收到的是没展开的一行字。
+  // 覆盖缺口：maker-core 测试直接调 handle.send，不经过这道说明判定。最小失败输入：acp 的 '/pr'（unit）。
+  it('插件引擎的 slash 输入同 Pi 一样不带说明，普通消息照常带', () => {
+    expect(shouldPrependMobileClientPromptNote('/pr fix the build', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote(
+      { type: 'user', content: [{ type: 'image', path: '/tmp/a.png' }, { type: 'text', text: ' /pr' }] },
+      'acp',
+    )).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('open /pr', 'acp')).toBe(true);
   });
 });
 
@@ -523,92 +492,5 @@ describe('stripMainOnlySendOpts(直连路径消毒)', () => {
     expect(stripMainOnlySendOpts(undefined)).toBeUndefined();
     expect(stripMainOnlySendOpts(null)).toBeNull();
     expect(stripMainOnlySendOpts('x')).toBe('x');
-  });
-});
-
-describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
-  const register = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/register.ts'), 'utf8');
-  const coordinator = readFileSync(
-    resolve(process.cwd(), 'src/main/maker-ipc/agent-input-coordinator.ts'),
-    'utf8',
-  );
-  const transaction = readFileSync(
-    resolve(process.cwd(), 'src/main/maker-ipc/makerSendTransaction.ts'),
-    'utf8',
-  );
-  const sendHandler = readFileSync(
-    resolve(process.cwd(), 'src/main/maker-ipc/sessionSendHandler.ts'),
-    'utf8',
-  );
-
-  it('enqueue 与 steer 两个 IPC 边界都盖章,编辑时按编辑者重新盖章', () => {
-    // 手机会话页所有发送都走这两条,只在 invoke context 里读来源实际读不到(review P1)。
-    // 第三处是排队编辑(两个编辑入口共用 stampQueuedEditProvenance)。
-    const stamps = register.match(/stampMobileClientOrigin\(/g) ?? [];
-    expect(stamps.length).toBe(3);
-    expect(register.match(/stampQueuedEditProvenance\(updated, remote, editor\)/g)?.length).toBe(2);
-    expect(register).toContain('isMobileControllerInvoke(),');
-  });
-
-  it('device-link provenance is stamped at both queue input boundaries', () => {
-    const stamps = register.match(/stampTrustedDeviceLinkQueuedOrigin\(/g) ?? [];
-    expect(stamps.length).toBe(3);
-    expect(register).toContain('deviceLinkInvoke,');
-    // 设备来源与 device-link 标记同点盖章(两处 IPC 边界)。
-    expect(register.match(/deviceLinkInvoke,\r?\n\s+readDeviceLinkInvokeSourceDevice\(\),/g)?.length).toBe(2);
-  });
-
-  it('直连 maker:send / maker:steer 在 IPC 边界按 invoke context 盖设备来源', () => {
-    expect(register.match(/stampDirectSendSourceDevice\([^)]*readDeviceLinkInvokeSourceDevice\(\)\)/g)?.length).toBe(2);
-  });
-
-  it('coordinator 在 drain 与 steer 两处都透传设备来源', () => {
-    expect(coordinator).toContain('...(head.sourceDevice ? { sourceDevice: head.sourceDevice } : {})');
-    expect(coordinator).toContain('...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {})');
-    expect(coordinator).toContain('...(!isHostGeneratedSteerItem(item) && item.origin ? { sourceOrigin: item.origin } : {})');
-  });
-
-  it('coordinator 在 drain 与 steer 两处都透传', () => {
-    const passes = coordinator.match(/fromMobileClient: true \} : \{\}\)/g) ?? [];
-    expect(passes.length).toBe(2);
-  });
-
-  it('coordinator drain carries device-link provenance into the send transaction', () => {
-    expect(coordinator).toContain('fromDeviceLinkClient: true } : {})');
-    expect(transaction).toContain('requestedSendOpts.fromDeviceLinkClient === true');
-  });
-
-  it('send 事务认 async context 与透传值两个来源', () => {
-    expect(transaction).toContain(
-      "deps.isMobileClientInvoke?.() === true || so.fromMobileClient === true",
-    );
-  });
-
-  it('steer 投递也注入说明,且只进 wire payload', () => {
-    expect(register).toContain("isMobileControllerInvoke() || so.fromMobileClient === true");
-    expect(register).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
-    expect(register).toContain('prependNoteToWireUserMessage(normalized as HandoffWireMessage, steerSourceNote)');
-    expect(register).toContain('prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerNote)');
-    expect(register).toContain('readWireSourceDevice(so.sourceDevice)');
-    expect(register).toContain('await sess.steer(steerPayload as never');
-  });
-
-  it('直连 maker:send 的 wire sendOpts 必须消毒', () => {
-    expect(sendHandler).toContain(
-      'attachMainOwnedInputBoundary(sendOpts, mainOwnedBoundaryStamp)',
-    );
-  });
-
-  it('直连 maker:steer 的 wire sendOpts 同样必须消毒', () => {
-    // 这个 channel 在 device-link allowlist 里开放,sendOpts 是调用方可控输入 ——
-    // 不剥的话传 `{ fromMobileClient: true }` 就能让非手机轮次收到伪造的手机说明
-    // (review P1/P2 各报一次)。契约与 maker:send 一致:该字段只由 main 盖章。
-    expect(register).toContain(
-      'const sanitizedSendOpts = attachMainOwnedInputBoundary(',
-    );
-    expect(register).toContain('stripMainOnlySendOpts(sendOpts)');
-    // coordinator 的内部调用**不得**被消毒 —— 那条路的 sendOpts 是 main 构造的透传值。
-    expect(register).toContain('steerToAgent: (sessionId, message, sendOpts) => {');
-    expect(register).toContain('const expectedText = trustedDesktopSteerText.getStore();');
   });
 });

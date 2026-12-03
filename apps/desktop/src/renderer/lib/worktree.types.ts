@@ -22,6 +22,8 @@ export interface WorktreeMeta {
   createdAt: string;
   /** 隔离回收期间的实际路径；正常 worktree 不设置。 */
   quarantinePath?: string;
+  /** Multibox 返回的引擎环境变量（如 `UNITY_PROJECT_PATH`）。 */
+  multiboxEnv?: Record<string, string>;
 }
 
 /**
@@ -66,9 +68,13 @@ export interface DetectCwdResp {
   repoRoot?: string;
   /** 被控端是否支持 recoveryKey 预创建回收；旧端省略该字段。 */
   supportsRecoveryKeyDiscard?: boolean;
+  /** Explicit opt-in for switching the main checkout; old hosts omit this. */
+  supportsCheckout?: boolean;
 }
 
 export interface ListBranchesResp {
+  /** Full ref, never a local branch named origin/main. */
+  remoteDefaultBranch?: string;
   branches: string[];
   /** 当前 HEAD 所在分支名（用于默认值）。 */
   current: string;

@@ -134,6 +134,10 @@ vi.mock("react-i18next", () => ({
       values?.mode ? `${key}:${values.mode}` : key,
   }),
 }));
+vi.mock("react-native-svg", () => ({
+  default: ({ children, ...props }: AnyProps) => createElement("svg", props, children),
+  Path: (props: AnyProps) => createElement("path", props),
+}));
 vi.mock("lucide-react-native", async () => {
   const { createElement: el } = await import("react");
   const icon =
@@ -198,6 +202,8 @@ vi.mock("@/theme", async () => {
     useThemedStyles: (factory: (c: unknown) => unknown) => factory(colors),
   };
 });
+vi.mock("@/components/QuietSyncIndicator", () => ({ QuietSyncIndicator: () => null }));
+vi.mock("@/hooks/useLoopingAnimation", () => ({ useLoopingAnimation: () => false }));
 vi.mock("@/platform/chrome", async () => {
   const { createElement: el } = await import("react");
   return {
@@ -282,19 +288,10 @@ vi.mock("@/session/permissionPresentation", async () => {
     permissionPresentation: (id: string, label?: string) => ({
       Icon,
       label: label ?? id,
-      accent:
-        id === "auto"
-          ? "auto"
-          : id === "bypassPermissions"
-            ? "bypass"
-            : "neutral",
+      accent: "neutral",
+      description: `Description for ${id}`,
     }),
-    permissionAccentColor: (accent: string, colors: AnyProps) =>
-      accent === "auto"
-        ? colors.permAutoAccent
-        : accent === "bypass"
-          ? colors.statusAccent
-          : colors.textSecondary,
+    permissionAccentColor: (_accent: string, colors: AnyProps) => colors.textSecondary,
   };
 });
 vi.mock("@/session/goalStatusLabel", () => ({
@@ -774,7 +771,7 @@ describe("Android permission picker selection matches iOS", () => {
     { id: "bypassPermissions", label: "Full access" },
   ];
 
-  it("tints only the selected icon; text and check stay neutral", () => {
+  it("keeps permission choices neutral and marks the selected mode", () => {
     render(
       createElement(MobilePermissionPickerList, {
         options,
@@ -791,7 +788,7 @@ describe("Android permission picker selection matches iOS", () => {
     ]);
     const icon = (row: Element) =>
       row.querySelector('[data-icon="permission"]')!.getAttribute("data-color");
-    expect(icon(rows[1])).toBe("c.permAutoAccent");
+    expect(icon(rows[1])).toBe("c.textSecondary");
     expect(icon(rows[2])).toBe("c.textSecondary");
     expect(rows[1].querySelector("span")!.getAttribute("data-color")).toBe(
       "c.textPrimary",

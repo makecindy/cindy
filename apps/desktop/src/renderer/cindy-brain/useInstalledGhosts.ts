@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
 import type { InstalledGhost } from '../../shared/ghost';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 
 /**
  * 已装意识清单—— renderer 窗口级单例缓存。
@@ -98,6 +99,21 @@ export function useInstalledGhosts(enabled = true): InstalledGhost[] {
  */
 export function readInstalledGhostsSnapshot(): InstalledGhost[] {
   return ensureLoaded();
+}
+
+let indexedRoster: InstalledGhost[] | undefined;
+let rosterByInstance = new Map<string, InstalledGhost>();
+
+export function useInstalledGhostByInstance(instanceId?: string): InstalledGhost | undefined {
+  return useSyncExternalStore(instanceId ? subscribeInstalledGhosts : noSubscription, () => {
+    if (!instanceId) return;
+    const roster = getInstalledGhostsSnapshot();
+    if (roster !== indexedRoster) {
+      indexedRoster = roster;
+      rosterByInstance = new Map(roster.map(ghost => [installedGhostStoragePart(ghost), ghost]));
+    }
+    return rosterByInstance.get(instanceId);
+  }, () => undefined);
 }
 
 if (import.meta.hot) {

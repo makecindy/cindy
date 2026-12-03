@@ -1,3 +1,5 @@
+import type { DownloadProgress } from './downloadProgress';
+
 /** Desktop-local environment checks and tool preparation. No source checkout or account required. */
 export type MakeDoctorCheckId =
   'platform' | 'git' | 'gitLfs' | 'node' | 'pnpm' | 'python' | 'native' | 'storage';
@@ -42,6 +44,8 @@ export interface MakeDoctorCheck {
   freeGiB?: number;
   source?: 'system' | 'managed';
   progress?: { loaded: number; total: number | null; percent: number | null };
+  /** Standard download progress; reports stored before 2026-11 only carry `progress`. */
+  download?: DownloadProgress;
 }
 
 export interface MakeDoctorReport {
@@ -99,7 +103,7 @@ export interface CindyMakeTaskOptions {
   effort?: string;
   providerId?: string | null;
   permissionMode?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
   planModeEnabled?: boolean;
 }
 
@@ -136,6 +140,10 @@ export interface CindyMakeTaskActionState {
 
 export interface CindyMakeGlobalState {
   upstreamMerge?: import('./cindyMakeMerge').CindyMakeMergeState;
+  /** Device-level GitHub binding of the personal version; absent until first read. */
+  personalRemote?: import('./cindyMakePersonalRemote').CindyMakePersonalRemoteState;
+  /** The single Sync of the personal version (GitHub steps only when shared there). */
+  personalSync?: import('./cindyMakeSync').CindyMakeSyncState;
   ownerStamp?: import('./dataOwnerPush').DataOwnerPushStamp;
   environmentCheck?: CindyMakeOperationSnapshot;
   environmentPrepare?: CindyMakeOperationSnapshot;

@@ -41,8 +41,10 @@ function loadSharp(): SharpModule | null {
   return sharpInstance;
 }
 
+export type ImageCompressionStep = { maxEdgePx: number; webpQuality: number };
+
 /** 质量/边长阶梯:从"几乎无感"压到"缩略图",第一个达标的胜出。 */
-const LADDER: ReadonlyArray<{ maxEdgePx: number; webpQuality: number }> = [
+const LADDER: ReadonlyArray<ImageCompressionStep> = [
   { maxEdgePx: 1280, webpQuality: 78 },
   { maxEdgePx: 1024, webpQuality: 65 },
   { maxEdgePx: 800, webpQuality: 55 },
@@ -51,6 +53,18 @@ const LADDER: ReadonlyArray<{ maxEdgePx: number; webpQuality: number }> = [
 
 const TIMEOUT_MS = 5_000;
 
+/** Decode untrusted plugin images even when their bytes already fit inline. */
+export async function isDecodableInlineImage(buffer: Buffer): Promise<boolean> {
+  const sharp = loadSharp();
+  if (!sharp) return false;
+  try {
+    await sharp(buffer, { failOn: 'warning' }).resize(1, 1).raw().toBuffer();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * CompressInlineImageFn 实现。返回压缩后的 { buffer, mime },或 null 表示
  * "按原样内联"(已达标 / 不可解码 / sharp 缺失 / 超时)。永不 throw。
@@ -58,7 +72,7 @@ const TIMEOUT_MS = 5_000;
 export async function compressInlineImage(
   buffer: Buffer,
   mime: string,
-  opts: { targetBytes: number },
+  opts: { targetBytes: number; ladder?: ReadonlyArray<ImageCompressionStep>; timeoutMs?: number },
 ): Promise<{ buffer: Buffer; mime: string } | null> {
   if (buffer.byteLength <= opts.targetBytes) return null;
 
@@ -67,7 +81,7 @@ export async function compressInlineImage(
 
   const work = (async (): Promise<{ buffer: Buffer; mime: string } | null> => {
     let smallest: Buffer | null = null;
-    for (const step of LADDER) {
+    for (const step of opts.ladder ?? LADDER) {
       const out = await sharp(buffer, { failOn: 'none' })
         .rotate()
         .resize({
@@ -96,7 +110,7 @@ export async function compressInlineImage(
   })();
 
   const timeout = new Promise<'timeout'>((resolve) => {
-    setTimeout(() => resolve('timeout'), TIMEOUT_MS).unref?.();
+    setTimeout(() => resolve('timeout'), opts.timeoutMs ?? TIMEOUT_MS).unref?.();
   });
 
   try {

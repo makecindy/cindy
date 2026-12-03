@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
   RTC_DIAGNOSTIC_REVISION,
 } from "../rtcDiagnostics";
@@ -56,4 +57,47 @@ it("keeps candidate types and native gathering failure codes without their URLs 
       remoteKind: "host",
     }),
   ).toMatchObject({ localKind: "relay", remoteKind: "host" });
+});
+
+it("collapses bursts of identical ice-error diagnostics per attempt while keeping distinct errors and post-window summaries", () => {
+  let now = 10_000;
+  const filter = createRtcDiagnosticThrottle({ now: () => now, windowMs: 5_000 });
+  const stunError = rtcDiagnosticSummary({
+    stage: "ice-error",
+    attemptId: "ATTEMPT1-AAAA",
+    errorCode: 701,
+    serverKind: "stun",
+    transportKind: "udp",
+  });
+  const turnError = rtcDiagnosticSummary({
+    stage: "ice-error",
+    attemptId: "ATTEMPT1-AAAA",
+    errorCode: 701,
+    serverKind: "turn",
+    transportKind: "tcp",
+  });
+  // First STUN error passes; 59 immediate duplicates are suppressed.
+  expect(filter(stunError)).toEqual(stunError);
+  for (let i = 0; i < 59; i += 1) {
+    now += 1;
+    expect(filter(stunError)).toBeNull();
+  }
+  // Distinct server/transport passes immediately.
+  expect(filter(turnError)).toEqual(turnError);
+  // After the cooldown window, one summary passes with the suppressed count.
+  now += 5_000;
+  expect(filter(stunError)).toEqual({ ...stunError, suppressed: 59 });
+  // A new attempt resets dedup state immediately.
+  const nextAttempt = rtcDiagnosticSummary({
+    stage: "ice-error",
+    attemptId: "ATTEMPT2-BBBB",
+    errorCode: 701,
+    serverKind: "stun",
+    transportKind: "udp",
+  });
+  expect(filter(nextAttempt)).toEqual(nextAttempt);
+  // Non-ice-error stages are never throttled.
+  const firstFrame = rtcDiagnosticSummary({ stage: "first-frame", attemptId: "ATTEMPT2-BBBB" });
+  expect(filter(firstFrame)).toEqual(firstFrame);
+  expect(filter(firstFrame)).toEqual(firstFrame);
 });

@@ -1,83 +1,32 @@
-/** Shared default model chain; individual teammates may override it. */
-import { useEffect, useRef, useState } from 'react';
+import { additionalSettings } from '@/components/settings/AdditionalSettings.settings-search';
+import { useSettingDefinition } from '@/components/settings/useSettingDefinition';
 import { useBotTranslation } from './botPronounContext';
-
-import { cn } from '@/lib/utils';
-import { useProviders } from '@/hooks/useProviders';
-import { useAvailableAgents } from '@/hooks/useAvailableAgents';
-import {
-  getEffectiveBotModelChain,
-  isBotGlobalModelChainCustomized,
-  resetBotGlobalModelChain,
-  setBotGlobalModelChain,
-  subscribeBotGlobalModel,
-} from './botStore';
-import { BotModelChainEditor } from './BotModelChainEditor';
-
-const CARD_CLASS = cn(
-  'rounded-xl p-5',
-  'bg-[var(--settings-theme-card-bg)]',
-  'border border-[var(--settings-theme-card-border)]',
-);
-
-const ROW_LABEL_CLASS = 'text-13 font-medium text-[var(--settings-section-sublabel)]';
-const ROW_HINT_CLASS =
-  'text-12 leading-[1.4] text-[var(--settings-section-sublabel)] opacity-70';
+import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Switch } from '@/components/ui/switch';
+import { useBotReplyTargetPreference } from './useBotReplyTargetPreference';
 
 export function BotsGlobalSettingsSection() {
   const { t } = useBotTranslation();
-  // Re-render derived defaults when the shared picker inputs change, including
-  // when the empty-chain editor has no ModelSelector mounted yet.
-  useProviders();
-  useAvailableAgents();
-  const [, bumpModelSettings] = useState(0);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => subscribeBotGlobalModel(() => bumpModelSettings((value) => value + 1)), []);
-  const modelChain = getEffectiveBotModelChain();
-  const customized = isBotGlobalModelChainCustomized();
-  const pendingRef = useRef(false);
-  const [pending, setPending] = useState(false);
-
-  const changeModelChain = (operation: () => Promise<void>, restoring = false) => {
-    if (pendingRef.current) return;
-    pendingRef.current = true;
-    setPending(true);
-    setNotice(null);
-    void operation().catch((error: unknown) => {
-      setNotice(restoring
-        ? t('bots.globalSettings.restoreFailed')
-        : error instanceof Error ? error.message : String(error));
-    }).finally(() => {
-      pendingRef.current = false;
-      setPending(false);
-    });
-  };
+  const replySetting = useSettingDefinition(additionalSettings.botReplyTarget, t);
+  const replyTarget = useBotReplyTargetPreference();
 
   return (
-    <div className="flex flex-col gap-[14px]">
-      <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-        {t('bots.globalSettings.title')}
-      </h2>
-
-      <div className={cn(CARD_CLASS, 'flex flex-col gap-4')}>
-        <p className={ROW_LABEL_CLASS}>{t('bots.modelLabel')}</p>
-        <fieldset disabled={pending} aria-busy={pending} className="min-w-0">
-          <BotModelChainEditor
-            disabled={pending}
-            value={modelChain}
-            onChange={(next) => changeModelChain(() => setBotGlobalModelChain(next))}
-            onRestoreDefault={customized !== false
-              ? () => changeModelChain(resetBotGlobalModelChain, true)
-              : undefined}
-          />
-        </fieldset>
-        {notice ? (
-          <p className={ROW_HINT_CLASS} role="status">
-            {notice}
-          </p>
-        ) : null}
-      </div>
-    </div>
+    <SettingsSection title={t('bots.globalSettings.title')}>
+      <SettingsCard>
+        <SettingsRow
+          {...replySetting.anchorProps}
+          title={replySetting.title}
+          hint={replySetting.description}
+          trailing={
+            <Switch {...replySetting.controlProps}
+              aria-label={replySetting.title}
+              className="shrink-0"
+              checked={replyTarget.enabled}
+              onCheckedChange={(value) => replyTarget.setEnabled(value === true)}
+            />
+          }
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }

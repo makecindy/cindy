@@ -1,9 +1,11 @@
+import { deviceDisplayName } from '@/device-link/deviceName';
 import {
   REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
+  parseRemoteResourceRef,
   resolveRemoteText,
   type RemoteActionInvokeResponse,
   type RemoteCollectionDescriptor,
@@ -21,10 +23,11 @@ import {
   type RemoteActionDescriptor,
   type RemoteResourceBlock,
 } from '@cindy/device-link';
-import { BOT_GROUP_CHAT_PRIMITIVE, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, type BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
+import { isTransientRemoteError } from './remoteRetry';
 
 export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
   'status',
@@ -39,15 +42,16 @@ export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
  */
 const RICH_REMOTE_RESOURCE_PRIMITIVES: readonly string[] = [
   'form',
-  'routine-list',
-  'routine-detail',
   BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
   'plugin-capabilities',
   'plugin-card-actions',
-  'teammate-todos',
+  'plugin-card-forms',
+  'mail-message',
 ];
 
-/** Routines remain a desktop feature; other portable collections stay available. */
+/** Teammate routines are gone; a stale `routines` link from an older desktop stays unsupported. */
 export function isMobileRemoteCollectionSupported(collectionId: string): boolean {
   return collectionId !== 'routines';
 }
@@ -85,15 +89,26 @@ export function remoteResourceDiscoveryTargets(
   const known = new Set(previous.flatMap((collection) => collection.targets.map((host) => host.deviceId)));
   return devices
     .filter((device) => device.canOpen || (device.state === 'offline' && known.has(device.deviceId)))
-    .map((device) => ({ deviceId: device.deviceId, deviceName: device.name,
+    .map((device) => ({ deviceId: device.deviceId, deviceName: deviceDisplayName(device.deviceId, device.name, devices),
       ...(!device.canOpen ? { offline: true } : {}),
     }));
 }
 
-function clientDescriptor(locale?: string): RemoteResourceClientDescriptor {
+/**
+ * What `remoteResourceDiscoveryTargets` reads from the device list, as one comparable value.
+ * Presence also reports each computer's busy state and last-seen time; a caller that reruns
+ * discovery for those asks every computer for its manifest again on each presence message.
+ */
+export function remoteResourceDiscoveryKey(
+  devices: readonly { canOpen: boolean; state: string; deviceId: string; name: string }[],
+): string {
+  return JSON.stringify(devices.map((device) => [device.deviceId, device.name, device.canOpen, device.state === 'offline']));
+}
+
+function clientDescriptor(locale?: string, group = false): RemoteResourceClientDescriptor {
   return {
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-    primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES],
+    primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, ...(group ? [BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE] : [])],
     ...(locale ? { locale } : {}),
   };
 }
@@ -135,11 +150,7 @@ function normalizeRemoteText(value: unknown, max = MAX_REMOTE_TEXT_CHARS): Remot
 }
 
 function normalizeRemoteRef(value: unknown): RemoteResourceRef | null {
-  const record = recordOf(value);
-  const collectionId = boundedString(record?.collectionId, MAX_REMOTE_ID_CHARS);
-  const kind = boundedString(record?.kind, MAX_REMOTE_ID_CHARS);
-  const id = boundedString(record?.id, MAX_REMOTE_ID_CHARS);
-  return collectionId && kind && id ? { collectionId, kind, id } : null;
+  return parseRemoteResourceRef(value);
 }
 
 function normalizeRemoteStatus(value: unknown): RemoteResourceStatus | null {
@@ -170,6 +181,19 @@ function normalizeRemoteTimestamp(value: unknown): number | undefined {
   return Number.isFinite(new Date(value).getTime()) ? value : undefined;
 }
 
+/** The conversation's inbox snooze (Session ISO fields). Malformed values drop the whole object. */
+function normalizeRemoteInboxSnooze(value: unknown): RemoteResourceDisplay['inboxSnooze'] | undefined {
+  const record = recordOf(value);
+  if (!record) return undefined;
+  const time = (raw: unknown): string | null | undefined => raw === null ? null
+    : typeof raw === 'string' && raw.length <= 64 && Number.isFinite(Date.parse(raw)) ? raw : undefined;
+  const snoozedUntil = time(record.snoozedUntil);
+  const snoozedAt = time(record.snoozedAt);
+  const userSendAt = time(record.userSendAt);
+  return snoozedUntil === undefined || snoozedAt === undefined || userSendAt === undefined
+    ? undefined : { snoozedUntil, snoozedAt, userSendAt };
+}
+
 function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const record = recordOf(value);
   const title = normalizeRemoteText(record?.title, 512);
@@ -182,13 +206,19 @@ function normalizeRemoteDisplay(value: unknown): RemoteResourceDisplay | null {
   const generation = recordOf(record.generation);
   const generationPhase = boundedString(generation?.phase, 80);
   const generationStartedAt = normalizeRemoteTimestamp(generation?.startedAt);
+  const inboxSnooze = normalizeRemoteInboxSnooze(record.inboxSnooze);
   return {
     title,
     ...(subtitle ? { subtitle } : {}),
     ...(preview ? { preview } : {}),
+    ...(boundedString(recordOf(record.teammateActivity)?.phase, 80)
+      ? { teammateActivity: { phase: boundedString(recordOf(record.teammateActivity)?.phase, 80)! } } : {}),
     ...(generationPhase ? { generation: { phase: generationPhase, startedAt: generationStartedAt ?? null } } : {}),
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(normalizeRemoteTimestamp(record.lastReplyAt) !== undefined ? { lastReplyAt: record.lastReplyAt as number } : {}),
+    ...(normalizeRemoteTimestamp(record.lastReadAt) !== undefined ? { lastReadAt: record.lastReadAt as number } : {}),
+    // Its presence also says the host accepts a snooze written to the conversation Session.
+    ...(inboxSnooze ? { inboxSnooze } : {}),
     ...(avatar ? { avatar } : {}),
     ...(status ? { status } : {}),
     ...(Array.isArray(record.badges) ? { badges: record.badges.slice(0, 8).flatMap(value => {
@@ -232,6 +262,7 @@ function validDescriptor(value: unknown): RemoteCollectionDescriptor | null {
     id,
     resourceKind,
     title,
+    ...(record.actions !== undefined ? { actions: normalizeRemoteActions(record.actions) } : {}),
     ...(placement ? { placement } : {}),
     ...(iconName && iconFallbackText !== null
       ? { icon: { name: iconName, fallbackText: iconFallbackText } }
@@ -273,7 +304,7 @@ export async function loadRemoteResourceManifest(
 ): Promise<RemoteResourceManifestResponse | null> {
   try {
     const raw = await invoke(target.deviceId, REMOTE_RESOURCE_MANIFEST_CHANNEL, [{
-      client: clientDescriptor(locale),
+      client: clientDescriptor(locale, true),
     }]);
     return normalizeManifest(raw);
   } catch (error) {
@@ -282,15 +313,47 @@ export async function loadRemoteResourceManifest(
   }
 }
 
+// Opt-in home discovery recovery: one request at a time per failed host, with
+// a finite budget. Cancellation releases the timer without touching shared links.
+async function loadHomeManifest(
+  invoke: RemoteInvoke,
+  target: RemoteResourceHostTarget,
+  locale?: string,
+  signal?: AbortSignal,
+): Promise<RemoteResourceManifestResponse | null> {
+  const delays = [5_000, 15_000, 60_000];
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw new Error('Remote discovery superseded');
+    try {
+      return await loadRemoteResourceManifest(invoke, target, locale);
+    } catch (error) {
+      if (!signal || signal.aborted || attempt >= delays.length || !isTransientRemoteError(error)) throw error;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, delays[attempt]);
+        signal.addEventListener('abort', finish, { once: true });
+      });
+    }
+  }
+}
+
 /**
  * Merge the same host-advertised collection across computers. The mobile shell
  * uses placement and portable display primitives after applying mobile availability.
+ * A retry signal opts into bounded per-host recovery; callers must abort it when
+ * their scope expires and use onProgress to receive healthy hosts without delay.
  */
 export async function discoverRemoteHomeCollections(
   invoke: RemoteInvoke,
   targets: readonly RemoteResourceDiscoveryTarget[],
   locale?: string,
   previous: readonly RemoteHomeCollection[] = [],
+  onProgress?: (collections: RemoteHomeCollection[]) => void,
+  retrySignal?: AbortSignal,
 ): Promise<RemoteHomeCollection[]> {
   const cachedManifest = (target: RemoteResourceHostTarget): RemoteResourceManifestResponse => ({
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
@@ -304,45 +367,45 @@ export async function discoverRemoteHomeCollections(
       ...(collection.iconName ? { icon: { name: collection.iconName, fallbackText: '' } } : {}),
     })),
   });
-  const settled = await Promise.allSettled(targets.map(async ({ offline, ...target }) => ({
-    target,
-    manifest: offline ? cachedManifest(target) : await loadRemoteResourceManifest(invoke, target, locale),
-  })));
-  const discovered = settled.flatMap((result, index) => {
-    if (result.status === 'fulfilled') {
-      return result.value.manifest ? [result.value] : [];
+  const merge = (discovered: { target: RemoteResourceHostTarget; manifest: RemoteResourceManifestResponse | null }[]) => {
+    const byId = new Map<string, RemoteHomeCollection>();
+    for (const { target, manifest } of discovered) {
+      for (const collection of manifest?.collections ?? []) {
+        if (collection.placement !== 'home-scope' || !isMobileRemoteCollectionSupported(collection.id)) continue;
+        const existing = byId.get(collection.id);
+        if (existing && existing.resourceKind === collection.resourceKind) {
+          existing.targets.push(target);
+          continue;
+        }
+        if (existing) continue;
+        byId.set(collection.id, {
+          id: collection.id,
+          title: resolveRemoteText(collection.title, locale),
+          resourceKind: collection.resourceKind,
+          placement: collection.placement,
+          iconName: collection.icon?.name,
+          targets: [target],
+        });
+      }
     }
-    const selected = targets[index];
-    if (!selected) return [];
-    const target = { deviceId: selected.deviceId, deviceName: selected.deviceName };
-    const manifest = cachedManifest(target);
-    return manifest.collections.length ? [{ target, manifest }] : [];
-  });
-  if (targets.length > 0 && discovered.length === 0) {
+    return [...byId.values()];
+  };
+  const discovered = targets.map(({ offline: _offline, ...target }) => ({ target, manifest: cachedManifest(target) as RemoteResourceManifestResponse | null }));
+  const settled = await Promise.allSettled(targets.map(async ({ offline, ...target }, index) => {
+    const manifest = offline ? cachedManifest(target) : await loadHomeManifest(invoke, target, locale, retrySignal);
+    if (retrySignal?.aborted) throw new Error('Remote discovery superseded');
+    discovered[index] = { target, manifest };
+    onProgress?.(merge(discovered));
+    return { target, manifest };
+  }));
+  if (retrySignal?.aborted) throw new Error('Remote discovery superseded');
+  const hasManifestReply = settled.some((result, index) => result.status === 'fulfilled'
+    && result.value.manifest !== null && !targets[index].offline);
+  if (targets.length > 0 && !hasManifestReply && !discovered.some(entry => entry.manifest?.collections.length)) {
     const failure = settled.find((result) => result.status === 'rejected');
     if (failure && failure.status === 'rejected') throw failure.reason;
   }
-  const byId = new Map<string, RemoteHomeCollection>();
-  for (const { target, manifest } of discovered) {
-    for (const collection of manifest?.collections ?? []) {
-      if (collection.placement !== 'home-scope' || !isMobileRemoteCollectionSupported(collection.id)) continue;
-      const existing = byId.get(collection.id);
-      if (existing && existing.resourceKind === collection.resourceKind) {
-        existing.targets.push(target);
-        continue;
-      }
-      if (existing) continue;
-      byId.set(collection.id, {
-        id: collection.id,
-        title: resolveRemoteText(collection.title, locale),
-        resourceKind: collection.resourceKind,
-        placement: collection.placement,
-        iconName: collection.icon?.name,
-        targets: [target],
-      });
-    }
-  }
-  return [...byId.values()];
+  return merge(discovered);
 }
 
 export async function invokeRemoteResourceAction(
@@ -359,7 +422,7 @@ export async function invokeRemoteResourceAction(
   assertMobileRemoteCollectionSupported(request.collectionId);
   if (request.resourceRef) assertMobileRemoteCollectionSupported(request.resourceRef.collectionId);
   return invoke<RemoteActionInvokeResponse>(target.deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, [{
-    client: clientDescriptor(locale),
+    client: clientDescriptor(locale, request.collectionId === BOT_GROUP_REMOTE_COLLECTION_ID),
     ...request,
   }]);
 }
@@ -437,8 +500,9 @@ function normalizeRemoteCollectionItem(
   const display = normalizeRemoteDisplay(item?.display);
   const revision = boundedString(item?.revision, 1_024);
   if (!item || !ref || ref.collectionId !== collectionId || !display || !revision) return null;
+  // A teammate row carries a link per open task it follows (the desktop sends at most 200).
   const links = Array.isArray(item.links)
-    ? item.links.slice(0, 64).flatMap((link) => {
+    ? item.links.slice(0, 256).flatMap((link) => {
         const normalized = normalizeRemoteLink(link);
         return normalized ? [normalized] : [];
       })
@@ -475,6 +539,7 @@ export interface HostedRemoteCollectionItem {
   item: RemoteCollectionItem;
   /** Local direct Chat Server projection; never changes the device-link wire display. */
   lastReplySequence?: string;
+  chatUnread?: { count: number; mentioned: boolean; threadCount: number; threadMentioned: boolean };
   /** Authorized server identities for direct group rows; display only, never cached as permissions. */
   groupMembers?: readonly Pick<BotGroupMemberView, 'botId' | 'name' | 'avatar' | 'avatarUrl' | 'avatarColor'>[];
 }
@@ -496,12 +561,14 @@ export async function listRemoteCollection(
   target: RemoteResourceHostTarget,
   collectionId: string,
   locale?: string,
+  query?: string,
 ): Promise<RemoteCollectionListResponse> {
   assertMobileRemoteCollectionSupported(collectionId);
   return invoke<RemoteCollectionListResponse>(target.deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [{
-    client: clientDescriptor(locale),
+    client: clientDescriptor(locale, collectionId === BOT_GROUP_REMOTE_COLLECTION_ID),
     collectionId,
     limit: 200,
+    ...(query ? { query } : {}),
   }]);
 }
 
@@ -535,7 +602,7 @@ export function parseRemoteResourceTargets(value: unknown): RemoteResourceHostTa
       ) {
         return [];
       }
-      return [{ deviceId, deviceName: deviceName || deviceId }];
+      return [{ deviceId, deviceName: deviceDisplayName(deviceId, deviceName) }];
     });
   } catch {
     return [];

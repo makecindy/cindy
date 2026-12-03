@@ -102,7 +102,7 @@ const DropdownMenuSubContent = React.forwardRef<
       ref={useMenuPanel(ref, { highlight: hoverHighlight })}
       {...{ [MENU_PANEL_ATTR]: '' }}
       className={cn(
-        'relative z-50 min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)] origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
+        'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)] origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
         className,
       )}
       {...props}
@@ -118,15 +118,18 @@ DropdownMenuSubContent.displayName = DropdownMenuPrimitive.SubContent.displayNam
 
 const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & PanelHighlightProps
->(({ className, sideOffset = 4, hoverHighlight = true, children, ...props }, ref) => (
-  <DropdownMenuPrimitive.Portal>
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & PanelHighlightProps & {
+    /** Optional top-layer host, e.g. a menu above native fullscreen media. */
+    portalContainer?: HTMLElement | null;
+  }
+>(({ className, sideOffset = 4, hoverHighlight = true, children, portalContainer, ...props }, ref) => (
+  <DropdownMenuPrimitive.Portal container={portalContainer}>
     <DropdownMenuPrimitive.Content
       ref={useMenuPanel(ref, { highlight: hoverHighlight })}
       {...{ [MENU_PANEL_ATTR]: '' }}
       sideOffset={sideOffset}
       className={cn(
-        'relative z-50 min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]',
+        'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]',
         'origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
         className,
       )}
@@ -174,17 +177,25 @@ DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName;
 
 const DropdownMenuCheckboxItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.CheckboxItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem>
->(({ className, children, checked, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem> & {
+    /**
+     * `start` (default): the shared leading check column. `none`: the row keeps the
+     * checkbox semantics (menuitemcheckbox + aria-checked) while the caller draws its
+     * own checked mark, e.g. an approved trailing slot (DESIGN.md §4 Select & Dropdown).
+     */
+    indicator?: 'start' | 'none';
+  }
+>(({ className, children, checked, indicator = 'start', ...props }, ref) => {
   const row = useRowHighlight(className);
   return (
     <DropdownMenuPrimitive.CheckboxItem
       ref={ref}
       {...row.attrs}
-      className={cn(ROW_BASE, row.weight, 'cursor-default pl-8 pr-2', row.fill, className)}
+      className={cn(ROW_BASE, row.weight, 'cursor-default pr-2', indicator === 'start' ? 'pl-8' : 'pl-2', row.fill, className)}
       checked={checked}
       {...props}
     >
+      {indicator === 'start' && (
       <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center">
         <DropdownMenuPrimitive.ItemIndicator>
           <svg
@@ -203,6 +214,7 @@ const DropdownMenuCheckboxItem = React.forwardRef<
           </svg>
         </DropdownMenuPrimitive.ItemIndicator>
       </span>
+      )}
       {withMenuLabels(children)}
     </DropdownMenuPrimitive.CheckboxItem>
   );

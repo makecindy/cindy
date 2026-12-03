@@ -1,8 +1,9 @@
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { SearchInput } from '@/components/ui/search-input';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { cindyMakeState } from '@/lib/cindyMakeState';
 import { formatCindyMakeTitle } from '@/lib/cindyMakeTitle';
@@ -180,8 +181,7 @@ export function CindyMakeTasksPanel({
         <h3 className="font-medium">
           {t('settings.cindyMake.tasks.title')} · {tasks.length}
         </h3>
-        <Input
-          size="sm"
+        <SearchInput
           value={query}
           onChange={setQuery}
           aria-label={t('settings.cindyMake.tasks.search')}
@@ -246,9 +246,7 @@ export function CindyMakeTasksPanel({
             </div>
             <div className="shrink-0 space-y-3 border-t border-[var(--border-default)] p-4">
               {failureCode && (
-                <p role="alert" className="text-12 text-[var(--error-fg)]">
-                  {t('settings.cindyMake.tasks.errors.' + failureCode)}
-                </p>
+                <ErrorNotice role="alert" message={t('settings.cindyMake.tasks.errors.' + failureCode)} />
               )}
               <div className="flex flex-wrap gap-2">
                 {selected.task.sessionStatus !== 'deleted' && (

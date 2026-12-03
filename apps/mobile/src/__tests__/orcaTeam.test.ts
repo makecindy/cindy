@@ -287,6 +287,22 @@ describe('mobile Orca collaboration mutations', () => {
     expect(convergeOrcaWorkerModel(null, capabilities)).toBeNull();
   });
 
+  it('sends only the selected group id for the first and subsequent Workers on compatible hosts', async () => {
+    const selected = { ...form, modelGroup: { id: 'coding', name: 'Coding' } };
+    const enabled = fakeMaker({ capabilities: {
+      supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerModelGroup: true,
+    } });
+    await enableOrcaTeam(enabled, 'lead-1', buildOrcaEnableOptions(selected));
+    await createOrcaWorker(enabled, 'lead-1', selected, []);
+    expect(enabled.orca.enable).toHaveBeenCalledWith('lead-1', expect.objectContaining({ modelGroup: 'coding' }));
+    expect(enabled.orca.createWorker).toHaveBeenCalledWith(expect.objectContaining({ modelGroup: 'coding' }));
+    const old = fakeMaker({});
+    await expect(enableOrcaTeam(old, 'lead-1', buildOrcaEnableOptions(selected))).rejects.toThrow('CHANNEL_NOT_ALLOWED');
+    await expect(createOrcaWorker(old, 'lead-1', selected, [])).rejects.toThrow('CHANNEL_NOT_ALLOWED');
+    expect(old.orca.enable).not.toHaveBeenCalled();
+    expect(old.orca.createWorker).not.toHaveBeenCalled();
+  });
+
   it('re-checks capabilities before enabling and refuses on downgraded hosts', async () => {
     const maker = fakeMaker({ capabilities: { supportsOrcaWorkerPermissionMode: false } });
     await expect(enableOrcaTeam(maker, 'lead-1', buildOrcaEnableOptions(form))).rejects.toThrow('CHANNEL_NOT_ALLOWED');
@@ -429,6 +445,10 @@ describe('mobile Orca collaboration mutations', () => {
     // 来源 A 仍可路由 → 原样;A 断开、B 仍提供同名模型 → 清掉来源交给被控端默认路由。
     expect(narrowOrcaWorkerProvider(chosen, [provider('a'), provider('b')])).toBe(chosen);
     expect(narrowOrcaWorkerProvider(chosen, [provider('a', false), provider('b')]).model?.providerId).toBeNull();
+    // 完整手动路线恢复后不可因旧来源断开而换凭证；原用例只覆盖旧版无位置的偏好。
+    // unit：同模型另有可用来源时，创建边界仍收到用户原选来源并明确拒绝。
+    const explicit = { ...chosen, modelSelectionExplicit: true };
+    expect(narrowOrcaWorkerProvider(explicit, [provider('a', false), provider('b')])).toBe(explicit);
     // 目录未就绪时不猜。
     expect(narrowOrcaWorkerProvider(chosen, null)).toBe(chosen);
   });
@@ -490,6 +510,40 @@ describe('mobile Orca collaboration mutations', () => {
     const narrowed = narrowOrcaWorkerProvider(chosen, [provider]);
     expect(narrowed.model?.effort).toBeNull();
     expect(buildOrcaEnableOptions(narrowed)).not.toHaveProperty('effort');
+  });
+
+  it('supports acp Leads and local acp Workers while explaining legacy PLUGIN_ENGINE_CANNOT_LEAD', async () => {
+    const maker = fakeMaker({});
+    await expect(readOrcaCollabEntryStatus(maker, project, 'acp')).resolves.toBe('ready');
+    expect(maker.getCapabilities).toHaveBeenCalledWith('codex');
+
+    const acpWorker = {
+      ...form,
+      agent: 'acp' as const,
+      model: { id: 'deepseek-v4', providerId: 'acp-plugin:dsh:dsh', effort: 'high', fast: false },
+    };
+    expect(narrowOrcaWorkerProvider(acpWorker, [])).toBe(acpWorker);
+    expect(buildOrcaEnableOptions(acpWorker)).toMatchObject({
+      workerAgent: 'acp',
+      providerId: 'acp-plugin:dsh:dsh',
+      model: 'deepseek-v4',
+      effort: 'high',
+      fast: false,
+    });
+    await enableOrcaTeam(maker, 'lead-acp', buildOrcaEnableOptions(acpWorker));
+    expect(maker.orca.enable).toHaveBeenCalledWith('lead-acp', expect.objectContaining({
+      workerAgent: 'acp',
+      providerId: 'acp-plugin:dsh:dsh',
+      model: 'deepseek-v4',
+    }));
+    await createOrcaWorker(maker, 'lead-acp', acpWorker, []);
+    expect(maker.orca.createWorker).toHaveBeenCalledWith(expect.objectContaining({
+      agent: 'acp',
+      providerId: 'acp-plugin:dsh:dsh',
+      model: 'deepseek-v4',
+    }));
+    expect(describeOrcaError(new Error('[PLUGIN_ENGINE_CANNOT_LEAD] old host'), 'session.collab.errors.startFailed'))
+      .toBe(i18n.t('session.collab.errors.PLUGIN_ENGINE_CANNOT_LEAD'));
   });
 });
 
