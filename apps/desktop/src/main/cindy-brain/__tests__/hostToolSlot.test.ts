@@ -1230,6 +1230,39 @@ describe('plugin model price quotes', () => {
     expect(none.quotes).toEqual([]);
   });
 
+  it('reports an unwired pricing directory instead of an empty success', async () => {
+    const f = fixture();
+    const answer = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', null));
+    // 承载进程没接上公开目录时，空成功会被当成“目录没有这个模型”，必须报不支持。
+    expect(answer.ok).toBe(false);
+    expect(answer.message).toBe('pricing_directory_unavailable');
+  });
+
+  it('carries tier and priority price structures into the projection', async () => {
+    const f = fixture();
+    const tiered = {
+      schemaVersion: 5,
+      models: [{
+        routes: [{
+          providerId: 'z-ai',
+          modelId: 'glm-5.4',
+          agents: ['pi'],
+          referencePrices: [
+            price(0.6),
+            { ...price(1.2), minInputTokens: 200_000 },
+            { ...price(1.5), variant: 'fast' as const },
+          ],
+        }],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['glm-5.4'], 'quote', tiered));
+    const quote = answer.quotes[0].quotes[0];
+    // 长上下文分档与快档价目变了算法结果，不能只保留基线价。
+    expect(quote.inputTokenPriceBands.map((band: { minInputTokens: number; inputPerMtok: number }) => [band.minInputTokens, band.inputPerMtok]))
+      .toEqual([[0, 0.6], [200_000, 1.2]]);
+    expect(quote.priority).toMatchObject({ inputPerMtok: 1.5 });
+  });
+
   it('still requires an approved, enabled plugin', async () => {
     const f = fixture();
     f.ghost.enabled = false;

@@ -42,6 +42,29 @@ export interface PluginModelPriceQuote {
   cacheReadPerMtok: number | null;
   cacheCreatePerMtok: number | null;
   cacheCreate1hPerMtok: number | null;
+  /**
+   * Context-length bands declared by the route. `minInputTokens` is inclusive and
+   * `maxInputTokens` exclusive; omitted prices inherit the baseline fields above.
+   * A caller pricing a long-context run must apply these instead of the baseline.
+   */
+  inputTokenPriceBands: Array<{
+    minInputTokens: number;
+    maxInputTokens: number | null;
+    inputPerMtok: number | null;
+    outputPerMtok: number | null;
+    cacheReadPerMtok: number | null;
+    cacheCreatePerMtok: number | null;
+    cacheCreate1hPerMtok: number | null;
+  }> | null;
+  /** Declared fast/priority tariff; missing fields make that variant unpriceable. */
+  priority: {
+    inputPerMtok: number | null;
+    outputPerMtok: number | null;
+    cacheReadPerMtok: number | null;
+    cacheCreatePerMtok: number | null;
+    cacheCreate1hPerMtok: number | null;
+    inputTokenPriceBands: PluginModelPriceQuote['inputTokenPriceBands'];
+  } | null;
 }
 
 export interface PluginModelPriceEntry {
@@ -58,8 +81,16 @@ export interface PluginModelPricesSnapshot {
   quotes: PluginModelPriceEntry[];
 }
 
-/** 价目身份：同一份价目在不同引擎下命中时合并成一条。 */
-function priceSignature(quote: ModelPriceQuote): string {
+/**
+ * 价目身份：同一份价目在不同引擎下命中时合并成一条。分档价与快/优先档也计入
+ * 身份——只带基线而丢掉分档的报价不是同一份价目。
+ */
+/**
+ * 价目身份。只按投影后的形态计算：投影会把 `undefined` 归一成显式 `null`、补齐
+ * 分档字段，若另用一份基于原始报价的签名，同一个价目会因为两边的归一化差异被判
+ * 成两份（合并失效、跨 route 重复）。
+ */
+function priceSignatureOfProjection(quote: PluginModelPriceQuote): string {
   return [
     quote.currency,
     quote.inputPerMtok ?? '',
@@ -67,7 +98,9 @@ function priceSignature(quote: ModelPriceQuote): string {
     quote.cacheReadPerMtok ?? '',
     quote.cacheCreatePerMtok ?? '',
     quote.cacheCreate1hPerMtok ?? '',
-    quote.approximate === false ? 'exact' : 'approx',
+    quote.approximate ? 'approx' : 'exact',
+    JSON.stringify(quote.inputTokenPriceBands),
+    JSON.stringify(quote.priority),
   ].join('|');
 }
 
@@ -79,6 +112,30 @@ function projectQuote(
 ): PluginModelPriceQuote {
   const numberOrNull = (value: number | undefined | null) =>
     typeof value === 'number' ? value : null;
+  const bandsOrNull = (
+    bands: ModelPriceQuote['inputTokenPriceBands'],
+  ): PluginModelPriceQuote['inputTokenPriceBands'] => {
+    if (!Array.isArray(bands) || bands.length === 0) return null;
+    return bands.map((band) => ({
+      minInputTokens: band.minInputTokens,
+      maxInputTokens: numberOrNull(band.maxInputTokens),
+      inputPerMtok: numberOrNull(band.inputPerMtok),
+      outputPerMtok: numberOrNull(band.outputPerMtok),
+      cacheReadPerMtok: numberOrNull(band.cacheReadPerMtok),
+      cacheCreatePerMtok: numberOrNull(band.cacheCreatePerMtok),
+      cacheCreate1hPerMtok: numberOrNull(band.cacheCreate1hPerMtok),
+    }));
+  };
+  const priority = quote.priority
+    ? {
+        inputPerMtok: numberOrNull(quote.priority.inputPerMtok),
+        outputPerMtok: numberOrNull(quote.priority.outputPerMtok),
+        cacheReadPerMtok: numberOrNull(quote.priority.cacheReadPerMtok),
+        cacheCreatePerMtok: numberOrNull(quote.priority.cacheCreatePerMtok),
+        cacheCreate1hPerMtok: numberOrNull(quote.priority.cacheCreate1hPerMtok),
+        inputTokenPriceBands: bandsOrNull(quote.priority.inputTokenPriceBands),
+      }
+    : null;
   return {
     providerId,
     modelId,
@@ -91,6 +148,8 @@ function projectQuote(
     cacheReadPerMtok: numberOrNull(quote.cacheReadPerMtok),
     cacheCreatePerMtok: numberOrNull(quote.cacheCreatePerMtok),
     cacheCreate1hPerMtok: numberOrNull(quote.cacheCreate1hPerMtok),
+    inputTokenPriceBands: bandsOrNull(quote.inputTokenPriceBands),
+    priority,
   };
 }
 
@@ -122,50 +181,40 @@ function collectQuotes(
         ...engineAgents.map((agent) => ({ agent, label: agent as string })),
         { agent: undefined, label: PI_AGENT },
       ];
-      const grouped = new Map<string, { quote: ModelPriceQuote; agents: Set<string> }>();
+      const grouped = new Map<string, { quote: PluginModelPriceQuote; agents: Set<string> }>();
       for (const resolution of resolutions) {
         const quote = providerReferencePriceQuote(providerId, modelId, registry, {
           at,
           ...(resolution.agent ? { agent: resolution.agent } : {}),
         });
         if (!quote) continue;
-        const key = priceSignature(quote);
+        const projected = projectQuote(providerId, modelId, [], quote);
+        const key = priceSignatureOfProjection(projected);
         const hit = grouped.get(key);
         if (hit) hit.agents.add(resolution.label);
-        else grouped.set(key, { quote, agents: new Set([resolution.label]) });
+        else grouped.set(key, { quote: projected, agents: new Set([resolution.label]) });
       }
       const bucketKey = modelId.toLowerCase();
       const bucket = index.get(bucketKey) ?? [];
       for (const { quote, agents } of grouped.values()) {
-        const projected = projectQuote(
-          providerId,
-          modelId,
-          [...agents].sort(),
-          quote,
-        );
+        // 同一 provider/模型可能分在多个 route 条目上（各自服务不同引擎），价目
+        // 相同时必须合并 agents，否则查某个引擎的订阅方会看不到匹配的价目。
         const existing = bucket.find(
           (candidate) =>
             candidate.providerId === providerId &&
-            priceSignatureOfProjection(candidate) === priceSignature(quote),
+            priceSignatureOfProjection(candidate) === priceSignatureOfProjection(quote),
         );
-        if (!existing) bucket.push(projected);
+        if (existing) {
+          const merged = new Set([...existing.agents, ...agents]);
+          existing.agents = [...merged].sort();
+        } else {
+          bucket.push({ ...quote, agents: [...agents].sort() });
+        }
       }
       index.set(bucketKey, bucket);
     }
   }
   return index;
-}
-
-function priceSignatureOfProjection(quote: PluginModelPriceQuote): string {
-  return [
-    quote.currency,
-    quote.inputPerMtok ?? '',
-    quote.outputPerMtok ?? '',
-    quote.cacheReadPerMtok ?? '',
-    quote.cacheCreatePerMtok ?? '',
-    quote.cacheCreate1hPerMtok ?? '',
-    quote.approximate ? 'approx' : 'exact',
-  ].join('|');
 }
 
 function sortQuotes(quotes: PluginModelPriceQuote[]): PluginModelPriceQuote[] {
@@ -181,6 +230,9 @@ export function resolvePluginModelPrices(
 ): { ok: true; snapshot: PluginModelPricesSnapshot } | { ok: false; error: string } {
   if (models === undefined || models === null) models = [];
   if (!Array.isArray(models)) return { ok: false, error: 'models_must_be_array' };
+  // 没接上公开目录（Node Host 等未接线的宿主）时必须报不支持：回空成功会让
+  // 调用方把“已收录的模型”当成“目录未收录”，比失败更糟。
+  if (!registry) return { ok: false, error: 'pricing_directory_unavailable' };
   const names = models
     .slice(0, MAX_MODEL_LOOKUPS)
     .map((model) => (typeof model === 'string' ? model.trim().toLowerCase() : ''))

@@ -126,7 +126,16 @@ const page = await cindy.host.call('model-prices', 'quote', {
 （`vendor/glm-5.4` → `glm-5.4`；`a/b/c` → `b/c`，不会削成尾段 `c`）。provider 前缀命中时优先
 返回该 provider 的报价。单次最多 64 个名字，非字符串与空名字被跳过。每条报价的未定价字段
 （`cacheReadPerMtok`、`cacheCreatePerMtok` 等）返回显式 `null`；报价自身的 `source` 固定为
-`provider-reference`，快照级 `at` 是这次投影的时间。
+`provider-reference`，快照级 `at` 是这次投影的时间。承载进程没有接上公开目录时返回 `ok: false`
+与 `pricing_directory_unavailable`，不会用空 `quotes` 冒充「目录未收录」——后者会被算成零价。
+
+报价完整保留目录的计价结构：`inputTokenPriceBands` 是上下文长度分档价（`minInputTokens`
+含、`maxInputTokens` 不含，未列的字段沿用基线价），`priority` 是目录声明的快/优先档价目
+（同样可带分档）。估算长上下文或快档运行的费用时必须用这两项，只用基线价会算错。分档与
+快档也计入价目身份：分档不同的报价不会跟基线报价合并成一条。
+
+执行环境没有接上公开目录时（例如尚未接线的承载进程），调用返回 `INVALID_PARAMS`，
+`message` 为 `pricing_directory_unavailable`，而不是“全部未收录”的空成功。
 
 ## 项目、任务和应用默认模型
 
