@@ -1,5 +1,5 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
-import { CONTEXT_OVERFLOW_REASON, isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
+import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import {
   isAcpAccountLicenseRequiredError,
   isAcpAccountVerificationRequiredError,
@@ -30,7 +30,7 @@ function unavailableModelGroupGuidance(message: string): string | null {
 }
 
 function isRequestContextOverflow(message: string, reason: unknown): boolean {
-  return (reason === CONTEXT_OVERFLOW_REASON || (!reason && isContextOverflowErrorMessage(message)))
+  return (isContextOverflowReason(reason) || (!reason && isContextOverflowErrorMessage(message)))
     && !isRemoteCompactEncryptedContentError(message, reason);
 }
 

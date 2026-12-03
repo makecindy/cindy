@@ -45,7 +45,7 @@ afterEach(cleanup);
 
 // #14904 / unit: the same provider rejection can follow a short message in a full task.
 // Reopening an old error without a reason must preserve the guidance and avoid blind continuation.
-it.each(['context-overflow', undefined])('guides a request overflow to a new task (%s)', async reason => {
+it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
   const message = 'API Error: 400 maximum context length exceeded (493214 input + 65536 output > 524288)';
