@@ -1265,7 +1265,18 @@ import {
   requestWindowsTrayQuit,
   type WindowsTrayMenuAnchor,
 } from './windowsTrayLifecycle.js';
-import { createLinuxTrayController } from './linuxTrayLifecycle.js';
+import {
+  createLinuxQuotaPanelLifecycle,
+  createLinuxTrayHostRecovery,
+  createLinuxTrayController,
+} from './linuxTrayLifecycle.js';
+import {
+  isLinuxStatusNotifierAvailable,
+  isLinuxStatusNotifierTrayAllowed,
+  linuxSessionHasXEmbedTrayFallback,
+  probeLinuxStatusNotifierState,
+  probeLinuxStatusNotifierWatcher,
+} from './linuxStatusNotifier.js';
 import {
   applyCloseOnce,
   applyLinuxMainWindowCloseBehavior,
@@ -3206,7 +3217,19 @@ registerAppShortcutIpc();
 registerAppearanceSettingsIpc();
 registerAccessibilitySupportIpc();
 registerLoginItemIpc();
-registerMenubarIpc(() => windowsQuotaPanel);
+registerMenubarIpc(async () => {
+  if (process.platform === 'linux') {
+    if (
+      !linuxQuotaPanelLifecycle.get() &&
+      !isQuitting &&
+      (await probeLinuxStatusNotifierWatcher())
+    ) {
+      if (linuxTray.ensure()) ensureLinuxQuotaPanel();
+    }
+    return linuxQuotaPanelLifecycle.get();
+  }
+  return windowsQuotaPanel;
+});
 registerAwayGuardIpc({
   read: () => {
     const settings = readWindowBehaviorSettings();
@@ -4148,10 +4171,22 @@ const CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS = 2_000;
 const MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS = 5_000;
 
 function buildDesktopTrayMenu(): Menu {
+  const linuxPanel = linuxQuotaPanelLifecycle.get();
   return Menu.buildFromTemplate([
+    ...(process.platform === 'linux' && linuxPanel?.state.enabled
+      ? [
+          {
+            label: t('settings.windowBehavior.trayMenu.quota'),
+            click: () => linuxQuotaPanelLifecycle.get()?.toggle(),
+          },
+        ]
+      : []),
     {
       label: t('settings.windowBehavior.trayMenu.show'),
-      click: () => focusMainWindow(),
+      click: () => {
+        linuxQuotaPanelLifecycle.get()?.dismiss();
+        focusMainWindow();
+      },
     },
     createOpenLogsMenuItem(),
     { type: 'separator' },
@@ -4288,6 +4323,44 @@ function destroyWindowsTray(): void {
   windowsTrayMenu = null;
 }
 
+const linuxQuotaPanelLifecycle = createLinuxQuotaPanelLifecycle<WindowsQuotaPanel>({
+  isSupported: () => process.platform === 'linux',
+  isQuitting: () => isQuitting,
+  isTrayActive: () => linuxTray.isActive(),
+  // The quota card and its settings switch exist only with a confirmed StatusNotifierWatcher host.
+  hasStatusNotifierHost: () => isLinuxStatusNotifierAvailable(),
+  hasLiveMainWindow: () => Boolean(mainWindowRef && !mainWindowRef.isDestroyed()),
+  createPanel: () =>
+    new WindowsQuotaPanel(
+      () => mainWindowRef,
+      () => {
+        const win = mainWindowRef;
+        if (win && !win.isDestroyed())
+          dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
+      },
+      () => linuxTray.refreshMenu(),
+    ),
+  onPanelCreated: () => linuxTray.refreshMenu(),
+});
+
+function disposeLinuxQuotaPanel(): void {
+  linuxQuotaPanelLifecycle.dispose();
+}
+
+function ensureLinuxQuotaPanel(): void {
+  linuxQuotaPanelLifecycle.ensure();
+}
+
+const linuxTrayHostRecovery = createLinuxTrayHostRecovery({
+  isSupported: () => process.platform === 'linux',
+  isQuitting: () => isQuitting,
+  isTrayActive: () => linuxTray.isActive(),
+  hasQuotaPanel: () => Boolean(linuxQuotaPanelLifecycle.get()),
+  probe: () => probeLinuxStatusNotifierState(),
+  ensureTray: () => linuxTray.ensure(),
+  ensureQuotaPanel: () => ensureLinuxQuotaPanel(),
+});
+
 const linuxTrayLog = createLogger('linux-tray');
 const linuxTray = createLinuxTrayController<Menu>({
   createTray: () => {
@@ -4302,6 +4375,12 @@ const linuxTray = createLinuxTrayController<Menu>({
   buildMenu: buildDesktopTrayMenu,
   tooltip: BRAND_NAME,
   showWindow: () => focusMainWindow(),
+  hasTrayHost: () => linuxSessionHasXEmbedTrayFallback() || isLinuxStatusNotifierTrayAllowed(),
+  onClick: () => {
+    const linuxPanel = linuxQuotaPanelLifecycle.get();
+    if (linuxPanel?.state.enabled) linuxPanel.toggle();
+    else focusMainWindow();
+  },
   onError: (error) => {
     linuxTrayLog.error('Linux tray operation failed', {
       error: error instanceof Error ? error.message : String(error),
@@ -4410,7 +4489,17 @@ function minimizeWindow(window: BrowserWindow): void {
     platform: process.platform,
     env: process.env,
     isMainWindow: window === mainWindowRef,
-    ensureTray: () => linuxTray.ensure(),
+    ensureTray: () => {
+      const ready = linuxTray.ensure();
+      if (ready) ensureLinuxQuotaPanel();
+      else {
+        void probeLinuxStatusNotifierState({ forceRefresh: true }).then((state) => {
+          if (state === 'absent' || isQuitting) return;
+          if (linuxTray.ensure()) ensureLinuxQuotaPanel();
+        });
+      }
+      return ready;
+    },
     onTrayError: () => {
       dialog.showMessageBoxSync(window, {
         type: 'error',
@@ -4512,6 +4601,7 @@ app.on('before-quit', () => {
   windowsClosePromptFallback.dispose();
   linuxClosePromptFallback.dispose();
   destroyWindowsTray();
+  disposeLinuxQuotaPanel();
   linuxTray.dispose();
   disposeUpdatePresentationRecovery();
   authCredentialRecovery.dispose();
@@ -5089,6 +5179,7 @@ const createWindow = () => {
     clearSecondaryWindowPrewarmTimer();
     resourceUsageWindowController.destroyWindow();
     windowsQuotaPanel?.destroyWindow();
+    linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
     cloudLoginWindowLifecycle.destroy();
     rsbWindowController.destroyWindow();
@@ -5158,7 +5249,14 @@ const createWindow = () => {
   // Keep diagnostics reachable from the tray even before login or if the renderer fails.
   if (process.platform === 'win32') ensureWindowsTray();
   // Register before the first hide; activation and second-instance both reveal the main window.
-  if (process.platform === 'linux') linuxTray.ensure();
+  // X11 keeps the tray synchronously (Electron falls back to the XEmbed tray without a
+  // StatusNotifierWatcher); Wayland needs a watcher host, so it waits for the probe.
+  if (process.platform === 'linux') {
+    if (linuxSessionHasXEmbedTrayFallback()) linuxTray.ensure();
+    void linuxTrayHostRecovery.refresh();
+    // A tray host that starts after Cindy is picked up the next time the window is focused.
+    mainWindow.on('focus', () => void linuxTrayHostRecovery.refresh());
+  }
 
   installApplicationMenu(
     mainWindow,
@@ -5289,6 +5387,7 @@ const createWindow = () => {
       );
       resourceUsageWindowController.prewarm();
       windowsQuotaPanel?.prewarm();
+      linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
