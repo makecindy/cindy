@@ -89,6 +89,8 @@
   "timeline": {
     "newMessages_one": "{{count}} pesan baru",
     "newMessages_other": "{{count}} pesan baru",
+    "today": "Hari ini",
+    "yesterday": "Kemarin",
     "emptyTitle": "Belum ada pesan di grup ini",
     "emptyDescription": "Katakan sesuatu untuk memulai, Rekan akan ikut menanggapi. @ satu Rekan agar hanya dia yang membalas.",
     "roundEnded": "Rekan sudah selesai membalas",
@@ -574,6 +576,7 @@
   "groupSettings": {
     "assistantComputer": "Komputer pelaksana",
     "chooseComputer": "Pilih komputer",
+    "thisComputer": "Komputer ini",
     "tabSettings": "Pengaturan grup",
     "youAreOwner": "Kamu pemilik grup",
     "youAreAdmin": "Kamu admin",

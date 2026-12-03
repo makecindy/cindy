@@ -6141,6 +6141,9 @@ export class PiAgent extends BaseAgent {
         if (proxy) {
           spawnEnv.HTTPS_PROXY = proxy;
           spawnEnv.https_proxy = proxy;
+          // 与 @cindy/anthropic-compat-proxy 的 CINDY_CLI_PROXY_BRIDGE_ENV_KEY 同名；
+          // maker-core 不反向依赖该包，保持常量口径一致，避免临时桥泄漏给新 Cindy 实例。
+          spawnEnv.CINDY_CLI_PROXY_BRIDGE_URL = proxy;
         }
       }
       mergeLoopbackNoProxy(spawnEnv, remote ? nativeProviders : []);
@@ -6387,7 +6390,21 @@ export class PiAgent extends BaseAgent {
                 const live = this.subagentRunners.has(runId);
                 if (action === 'status') {
                   const message = this.subagentRunnerExitErrors.get(runId);
-                  if (message) throw new PiSubagentRunnerHostExitedError(message);
+                  if (message) {
+                    // A runner exits as soon as its terminal status is on disk. A caller that read
+                    // status.json just before that publication must re-read the real result, not be
+                    // told the run died: the exit notice only stands while no terminal record exists.
+                    const exited = (await listPiSubagentRuns(subagentRunRoot))
+                      .find((candidate) => candidate.runId === runId);
+                    if (
+                      exited
+                      && exited.runtimeOwnerId === subagentRuntimeOwnerId
+                      && isPiSubagentTerminal(exited.state)
+                    ) {
+                      return true;
+                    }
+                    throw new PiSubagentRunnerHostExitedError(message);
+                  }
                   if (live) return true;
                 }
                 if (action === 'terminate' && live) {
@@ -6535,7 +6552,7 @@ export class PiAgent extends BaseAgent {
             });
           });
         },
-        onExit: ({ code, signal }) => {
+        onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
           piProcessExited = true;
@@ -6558,7 +6575,8 @@ export class PiAgent extends BaseAgent {
             } : {
               type: 'error',
               data: {
-                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`,
+                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`
+                  + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,
               },
@@ -9700,15 +9718,17 @@ export class PiAgent extends BaseAgent {
       if (!fileOps) throw new Error('Pi remote Skill discovery requires remote file operations');
       return scanRemotePiSkills({ fileOps, workingDir: opts.workingDir });
     }
-    const [{ items, errors }, managedPackages] = await Promise.all([
-      scanPiCustomizations({
-        workingDirs: opts.workingDir ? [opts.workingDir] : [],
-      }),
+    const [{ items, errors }, managedPackages, managedSkills] = await Promise.all([
+      scanPiCustomizations(
+        { workingDirs: opts.workingDir ? [opts.workingDir] : [] },
+        { includeFiles: false },
+      ),
       opts.includeManagedPiPackages ? this.deps.resolvePiManagedPackageResources?.().catch(() => undefined) : undefined,
+      this.deps.getManagedSkills?.(),
     ]);
     const out: ListAgentSkillsResult = {
       skills: [
-        ...(await this.deps.getManagedSkills?.() ?? []).map(({ claudeCommandName: _command, ...skill }) =>
+        ...(managedSkills ?? []).map(({ claudeCommandName: _command, ...skill }) =>
           ({ ...skill, runtimeCommandName: `skill:${skill.name}` })),
         ...items
           .filter((it) => it.kind === 'skill' && it.enabled !== false)

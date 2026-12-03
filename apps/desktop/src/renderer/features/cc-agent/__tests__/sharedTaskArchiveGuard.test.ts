@@ -4,7 +4,6 @@ import ts from 'typescript';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
-import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
   deleteWorktreeWarningKey,
@@ -409,9 +408,6 @@ describe('archive preserves the current task until preflight and confirmation fi
       session, sessionId: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: undefined,
       confirmDialog,
       taskListMode: 'inbox',
-      sessionRowKey,
-      markInboxDisposition: vi.fn(() => ({ at: 0, originAt: 0, status: 'pending', origin: null })),
-      settleInboxDisposition: vi.fn(),
     };
     return {
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,
@@ -427,11 +423,19 @@ describe('archive preserves the current task until preflight and confirmation fi
         ));
         const handleArchive = vi.fn(callback(entry.handler, bindings, entrySource));
         const listener = callback('unsubFallback', {
-          sharedGuest: false, isArchived: false, isEmpty: false, taskListMode: 'inbox', handleArchive,
+          sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: false, taskListMode: 'inbox', handleArchive,
         }, entrySource);
         expect(listener({ type: 'archive-or-complete-task' })).toBe(true);
         expect(handleArchive).toHaveBeenCalledWith('complete');
         await handleArchive.mock.results[0]?.value;
+      },
+      completeInHeaderWhileWorking: () => {
+        const handleArchive = vi.fn();
+        const listener = callback('unsubFallback', {
+          sharedGuest: false, isArchived: false, isEmpty: false, isInboxWorking: true, taskListMode: 'inbox', handleArchive,
+        }, entrySource);
+        expect(listener({ type: 'archive-or-complete-task' })).toBe(false);
+        expect(handleArchive).not.toHaveBeenCalled();
       },
       finish: async (confirmed: boolean) => { decision.resolve(confirmed); },
     };
@@ -456,6 +460,13 @@ describe('archive preserves the current task until preflight and confirmation fi
     await completing;
     expect(h.markSessionsRead).not.toHaveBeenCalled();
     expect(h.runSessionAction).not.toHaveBeenCalled();
+  });
+
+  // Unit regression (docs/product-rules/task-inbox.md, 2026-12-03):
+  // In Inbox mode, pressing Cmd+E on an open Working task must not trigger complete/archive.
+  it('ignores archive-or-complete-task in the window header while the task is in Inbox Working', () => {
+    const h = archiveHarness(entrypoints[1]!);
+    h.completeInHeaderWhileWorking();
   });
 
   // Unit: replaces the stale sidebar source-order assertions (CI #6863).

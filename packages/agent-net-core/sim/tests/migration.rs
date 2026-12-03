@@ -22,8 +22,12 @@
 //!   2026-11-07 加上 306 个场景各跑有号／无号两遍的矩阵，整个 integration 文件 16.56 秒；
 //!   该矩阵用于协议／时序和性能对照，保留在 Rust 专用 integration tier，不进入 JS 默认 unit。
 //! - 测试本身的有效性由 `sim/mutants.py` 验证：注入已知 bug，这里必须变红。
+//! - 空闲跟随的最小输入是一个从中转来的纯 ACK（本身不要求回包）。原有换网矩阵主要有数据在途，
+//!   不能发现健康直连在一个中转 RTT 后误切，也不能发现对端换网恰好遇到本端正在测速时一直不切。
+//!   下面用两个真实加密状态机的生产收发和定时器验证选路、双端收敛、数据交付与虚拟时限。
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 
 use agent_net_core::{Config, Incoming, PacketError, SecureConnection, destination_id, is_initiation};
 use agent_net_sim::LinkProfile;
@@ -420,6 +424,201 @@ fn idle_connections_only_keep_alive() {
     assert!((4..=12).contains(&idle.len()), "{} packets while idle: {shape:?}", idle.len());
     assert!(duo.client.is_established() && duo.server.is_established());
     assert_eq!(duo.spurious_wakes, 0);
+}
+
+const DIRECT: u64 = 0;
+const RELAY: u64 = 1;
+const IDLE_AT: u64 = 700_000;
+
+fn path_packets(connection: &mut SecureConnection<TestCrypto>, now: u64) -> Vec<(u64, Vec<u8>)> {
+    let mut buffer = [0; 1400];
+    let mut packets = Vec::new();
+    while let Some((size, path)) = connection.poll_transmit_via(now, &mut buffer) {
+        packets.push((path, buffer[..size].to_vec()));
+    }
+    packets
+}
+
+fn idle_peers() -> [SecureConnection<TestCrypto>; 2] {
+    let Duo { mut server, mut client, .. } = Duo::new();
+    for (path, packet) in path_packets(&mut server, 60_000) {
+        client.on_packet_via(62_500, path, &packet).unwrap();
+    }
+    server.set_path_cost(RELAY, 1);
+    [server, client]
+}
+
+fn follow_after_idle(relay_rtt: u64, direct_rtt: Option<u64>, measure: bool, batched_drain_delay: Option<u64>) -> (Option<u64>, Option<u64>) {
+    let [mut follower, mut peer] = idle_peers();
+    assert!(peer.probe_path(100_000, RELAY));
+    for (path, packet) in path_packets(&mut peer, 100_000) {
+        follower.on_packet_via(110_000, path, &packet).unwrap();
+    }
+    for (path, packet) in path_packets(&mut follower, 110_000) {
+        peer.on_packet_via(120_000, path, &packet).unwrap();
+    }
+    assert_eq!((follower.path(), peer.path()), (DIRECT, RELAY));
+    peer.set_path_cost(RELAY, 1);
+
+    follower.ping();
+    for (_, packet) in path_packets(&mut follower, IDLE_AT - 5_000) {
+        peer.on_packet_via(IDLE_AT - 2_500, RELAY, &packet).unwrap();
+    }
+    let ack = path_packets(&mut peer, IDLE_AT);
+    assert_eq!(ack.len(), 1);
+    assert_eq!(ack[0].0, RELAY);
+    let newest_ack = batched_drain_delay.map(|_| {
+        follower.ping();
+        for (_, packet) in path_packets(&mut follower, IDLE_AT) {
+            peer.on_packet_via(IDLE_AT + 2_500, RELAY, &packet).unwrap();
+        }
+        let newer = path_packets(&mut peer, IDLE_AT + 5_000);
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer[0].0, RELAY);
+        newer.into_iter().next().unwrap().1
+    });
+    let arrival = if newest_ack.is_some() { IDLE_AT + 5_000 } else { IDLE_AT };
+    if measure {
+        assert!(follower.measure_path(arrival, RELAY));
+    }
+    if let Some(newest_ack) = newest_ack {
+        follower.on_packet_via(arrival, RELAY, &newest_ack).unwrap();
+    }
+    follower.on_packet_via(arrival, RELAY, &ack[0].1).unwrap();
+
+    let mut peers = [follower, peer];
+    let mut packets = BinaryHeap::new();
+    let mut changed = [None; 2];
+    let mut delivered = Vec::new();
+    let mut now = arrival + batched_drain_delay.unwrap_or(0);
+    let end = now + 900_000;
+    while now < end {
+        for (side, connection) in peers.iter_mut().enumerate() {
+            if connection.next_wake().is_some_and(|at| at <= now) {
+                connection.tick(now);
+            }
+            if connection.path() != [DIRECT, RELAY][side] && changed[side].is_none() {
+                changed[side] = Some(now - arrival);
+                assert_eq!(connection.send(now, b"after migration"), 15);
+            }
+            let mut data = [0; 15];
+            let size = connection.recv(now, &mut data);
+            if size > 0 {
+                delivered.extend_from_slice(&data[..size]);
+            }
+            for (path, packet) in path_packets(connection, now) {
+                if let Some(rtt) = if path == DIRECT { direct_rtt } else { Some(relay_rtt) } {
+                    packets.push(Reverse((now + rtt / 2, 1 - side, path, packet)));
+                }
+            }
+        }
+        let arrival = packets.peek().map(|Reverse((at, ..))| *at);
+        now = peers.iter().filter_map(SecureConnection::next_wake).chain(arrival).min().unwrap_or(end).clamp(now + 1, end);
+        while packets.peek().is_some_and(|Reverse((at, ..))| *at <= now) {
+            let Reverse((_, side, path, packet)) = packets.pop().unwrap();
+            peers[side].on_packet_via(now, path, &packet).unwrap();
+        }
+    }
+    assert_eq!(delivered, b"after migration");
+    assert_eq!(peers[0].security_stats().migrations, u64::from(direct_rtt.is_none()));
+    (changed[0], changed[1])
+}
+
+#[test]
+fn idle_relay_ack_keeps_working_direct_and_brings_peer_back() {
+    for (direct, relay, measure) in [(5_000, 360_000, false), (120_000, 20_000, false), (5_000, 360_000, true)] {
+        let (fallback, returned) = follow_after_idle(relay, Some(direct), measure, None);
+        assert_eq!(fallback, None, "healthy direct ({direct}us) briefly switched to relay ({relay}us)");
+        let delay = returned.expect("peer remained on relay");
+        eprintln!("healthy direct {direct}us, relay {relay}us: peer returned after {delay}us");
+        assert!(delay <= 2 * direct + 3_000, "slow return: {delay}us");
+    }
+}
+
+#[test]
+fn batched_relay_acks_do_not_cancel_the_probe_or_shorten_its_reply_window() {
+    for drain_delay in [0, 180_000] {
+        let (fallback, returned) = follow_after_idle(20_000, Some(120_000), true, Some(drain_delay));
+        assert_eq!(fallback, None);
+        assert!(returned.is_some_and(|delay| delay <= drain_delay + 243_000));
+    }
+    let (fallback, returned) = follow_after_idle(20_000, None, true, Some(180_000));
+    assert_eq!((fallback, returned), (Some(380_000), None));
+}
+
+#[test]
+fn idle_relay_ack_moves_data_after_direct_really_disappears() {
+    for (relay, measure) in [(360_000, false), (20_000, false), (360_000, true)] {
+        let (fallback, returned) = follow_after_idle(relay, None, measure, None);
+        let delay = fallback.expect("validated relay not used");
+        eprintln!("unreachable direct, relay RTT {relay}us, measuring={measure}: switched after {delay}us");
+        assert!((relay..=relay.max(300_000)).contains(&delay), "fallback took {delay}us");
+        assert_eq!(returned, None);
+    }
+}
+
+#[test]
+fn a_costlier_probe_without_a_peer_move_only_keeps_an_alternate() {
+    let [mut follower, mut peer] = idle_peers();
+    assert!(follower.probe_path(IDLE_AT, RELAY));
+    for (path, packet) in path_packets(&mut follower, IDLE_AT) {
+        peer.on_packet_via(IDLE_AT + 10_000, path, &packet).unwrap();
+    }
+    for (path, packet) in path_packets(&mut peer, IDLE_AT + 10_000) {
+        follower.on_packet_via(IDLE_AT + 20_000, path, &packet).unwrap();
+    }
+    assert_eq!(follower.path(), DIRECT);
+    assert!(follower.alternates().any(|path| path == RELAY));
+}
+
+#[test]
+fn idle_equal_cost_port_rebinding_does_not_wait_for_the_old_port() {
+    let [mut follower, mut peer] = idle_peers();
+    let new_port = 2;
+    peer.ping();
+    for (_, packet) in path_packets(&mut peer, IDLE_AT) {
+        follower.on_packet_via_route(IDLE_AT, new_port, true, &packet).unwrap();
+    }
+    for (path, packet) in path_packets(&mut follower, IDLE_AT) {
+        if path == new_port {
+            peer.on_packet_via(IDLE_AT + 2_500, DIRECT, &packet).unwrap();
+        }
+    }
+    for (_, packet) in path_packets(&mut peer, IDLE_AT + 2_500) {
+        follower.on_packet_via_route(IDLE_AT + 5_000, new_port, true, &packet).unwrap();
+    }
+    assert_eq!((follower.path(), follower.security_stats().port_migrations), (new_port, 1));
+}
+
+#[test]
+fn relay_packet_during_acknowledged_direct_transfer_does_not_start_a_fallback() {
+    let [mut follower, mut peer] = idle_peers();
+    let mut relay_packets = Vec::new();
+    for now in [IDLE_AT, IDLE_AT + 10_000] {
+        assert_eq!(follower.send(now, b"data"), 4);
+        for (path, packet) in path_packets(&mut follower, now) {
+            assert_eq!(path, DIRECT);
+            peer.on_packet_via(now + 2_500, DIRECT, &packet).unwrap();
+        }
+        if now == IDLE_AT {
+            let acks = path_packets(&mut peer, now + 5_000);
+            assert!(!acks.is_empty());
+            for (_, packet) in acks {
+                follower.on_packet_via(now + 7_500, DIRECT, &packet).unwrap();
+            }
+            peer.ping();
+            relay_packets = path_packets(&mut peer, now + 9_000);
+        }
+    }
+    assert_eq!(relay_packets.len(), 1);
+    for (_, packet) in relay_packets {
+        follower.on_packet_via(IDLE_AT + 17_500, RELAY, &packet).unwrap();
+    }
+    assert!(path_packets(&mut follower, IDLE_AT + 20_000).iter().all(|(path, _)| *path == DIRECT));
+    assert_eq!((follower.path(), follower.validating().count()), (DIRECT, 0));
+    let mut received = [0; 8];
+    assert_eq!(peer.recv(IDLE_AT + 20_000, &mut received), 8);
+    assert_eq!(&received, b"datadata");
 }
 
 /// 测试价值：公开 SecureConnection 收发与计时入口上，两端都没事做时对端没了（被强行结束、休眠、断网）。

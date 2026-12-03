@@ -510,6 +510,12 @@
     "createRejectedResend": "Dein Inhalt ist wieder da. Passe ihn bei Bedarf an und sende ihn erneut."
   },
   "menu": {
+    "fork": "Aufgabe verzweigen",
+    "forkDescription": "Eine neue Aufgabe mit dem Gespräch bis zur letzten abgeschlossenen Antwort beginnen.",
+    "forkFailed": "Aufgabe konnte nicht verzweigt werden",
+    "forkNoReply": "Im jüngsten Verlauf wurde keine abgeschlossene Antwort gefunden. Öffne die Aufgabe, um eine Antwort auszuwählen.",
+    "forkPending": "Der Computer hat die Erstellung noch nicht bestätigt. Du kannst den Status erneut prüfen.",
+    "forkCheckList": "Prüfe die Aufgabenliste, bevor du eine weitere Verzweigung erstellst. Möglicherweise hat der Computer die Aufgabe bereits erstellt.",
     "moveToProject": "Aufgabe verschieben",
     "moveFailed": "Aufgabe konnte nicht verschoben werden",
     "moveRunning": "Diese Aufgabe läuft. Verschiebe sie, sobald sie beendet ist.",
@@ -673,6 +679,7 @@
     "toolUseLoopDetectedPingPongWithCount": "Das Modell hat wiederholt zwischen Tool-Aufrufen gewechselt. Cindy hat diese Runde nach {{count}} erkannten Aufrufen in der Schleife gestoppt. Sende eine neue Nachricht, um fortzufahren.",
     "toolUseLoopDetectedRotationWithCount": "Das Modell hat Tool-Aufrufe wiederholt im Kreis ausgeführt. Cindy hat diese Runde nach {{count}} erkannten Aufrufen in der Schleife gestoppt. Sende eine neue Nachricht, um fortzufahren.",
     "codexThreadLost": "Der Codex-Authentifizierungsmodus hat sich geändert. Diese Sitzung kann daher nicht fortgesetzt werden. Starte eine neue Sitzung.",
+    "contextOverflow": "Diese Anfrage überschreitet das Kontextlimit des Modells. Starte eine neue Aufgabe mit deinem Ziel und den Angaben, die du zum Fortfahren brauchst. Große Eingaben oder Anhänge kannst du aufteilen.",
     "remoteCompactEncryptedContent": "Die Kontextkomprimierung ist fehlgeschlagen, weil das Modell den verschlüsselten Verlauf nicht lesen konnte. Die automatische Fortsetzung wurde nicht abgeschlossen. Wiederhole den Vorgang, um eine Wiederherstellung zu versuchen.",
     "encryptedContentInvalid": "Durch den Anbieterwechsel ist die Verschlüsselung nicht mehr verfügbar. Diese Sitzung funktioniert daher nur mit dem ursprünglichen Anbieter. Bearbeite sie am Computer (nutze „Neue Sitzung ab hier starten“, um die verschlüsselten Protokollinhalte zu verwerfen und in einer neuen Sitzung fortzufahren).",
     "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an und sende sie erneut.",
