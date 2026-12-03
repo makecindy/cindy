@@ -491,6 +491,8 @@ export function mergeBotGroupServerThreadHeadPage(
   options?: {
     /** Lowercased or raw rootIds newly followed in `mine` scope since the previous page was loaded. */
     newlyFollowedRootIds?: ReadonlySet<string>;
+    /** Force pagination reset (e.g. active server search where edits can add/remove matches below head). */
+    resetPagination?: boolean;
   },
 ): {
   items: BotGroupThreadSummary[];
@@ -499,13 +501,13 @@ export function mergeBotGroupServerThreadHeadPage(
   nextBefore: string | null;
   paginationReset: boolean;
 } {
-  if (!fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
+  if (options?.resetPagination || !fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
     return {
       items: [...fresh.threads],
       olderItems: [],
       hasMore: fresh.hasMore,
       nextBefore: fresh.nextBefore,
-      paginationReset: !fresh.hasMore,
+      paginationReset: options?.resetPagination === true || !fresh.hasMore,
     };
   }
   const freshIds = new Set(fresh.threads.map(item => item.rootId));

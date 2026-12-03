@@ -5324,6 +5324,90 @@ it('reconciles cross-device read clears and unfollows on mobile page-2 threads v
   }
 });
 
+// Unit, PR #15099 Codex P2 (reset active search pagination on live updates so newly matching historical rows appear):
+// Existing mobile search/live tests did not paginate a search to hasMore=false before a live edit made an older thread match.
+// Minimal failing input: paginated search query='release' reaching hasMore=false + live head edit + page-2 edit match.
+it('resets active mobile search pagination on live updates so newly matching historical threads load', async () => {
+  const now = Date.now();
+  const makeRow = (rootId: string, rootText: string, lastReplySeq: string, lastText = 'reply') => ({
+    rootId,
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText,
+    rootCreatedAt: now - 10_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    mentionedMe: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq,
+    lastReply: { authorName: 'Alice', text: lastText, createdAt: now - 1_000 },
+  });
+  const headRow = makeRow('root-ms-head', 'Mobile release head', '100', 'v1');
+  const oldRow = makeRow('root-ms-old', 'Mobile release old', '50', 'old');
+  const editedRow = makeRow('root-ms-edited', 'Mobile release edited', '70', 'edited match');
+
+  let includeEdited = false;
+  const listThreads = vi.fn().mockImplementation((options?: { before?: string; query?: string }) => {
+    if (options?.query === 'release') {
+      if (options.before === '100') {
+        return Promise.resolve({
+          threads: includeEdited ? [editedRow, oldRow] : [oldRow],
+          hasMore: false,
+          nextBefore: null,
+        });
+      }
+      return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
+    }
+    return Promise.resolve({ threads: [headRow], hasMore: false, nextBefore: null });
+  });
+  h.chat.server = true;
+  h.chat.listThreads = listThreads;
+  await render(group({
+    serverBacked: true,
+    supportsGroupThreadIndex: true,
+    threads: [headRow],
+  }), 'ready', undefined, '');
+
+  await click('botGroup.threadsButton');
+  expect(byId('botGroup.threadIndex.row.root-ms-head')).not.toBeNull();
+
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      h.inputs['botGroup.threadIndex.search'].onChangeText('release');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    await click('botGroup.threadIndex.loadMore');
+    expect(byId('botGroup.threadIndex.row.root-ms-old')).not.toBeNull();
+    expect(byId('botGroup.threadIndex.loadMore')).toBeNull();
+
+    includeEdited = true;
+    h.chat.state = {
+      kind: 'ready',
+      group: group({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeRow('root-ms-head', 'Mobile release head', '100', 'v2')],
+      }),
+    };
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode },
+        el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: 'g1' })));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(byId('botGroup.threadIndex.loadMore')).not.toBeNull();
+    await click('botGroup.threadIndex.loadMore');
+    expect(byId('botGroup.threadIndex.row.root-ms-edited')).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('prioritizes inline @mention and http(s) link long-press over the whole-message context menu', async () => {
   h.actionSheet.mockReset();
   h.linkingOpenURL.mockReset();

@@ -384,6 +384,7 @@ export function ChatThreadListPanel({
   const loadMoreTokenRef = useRef(0);
   const headInFlightRef = useRef(false);
   const pendingLiveRefreshRef = useRef(false);
+  const pendingQueryRef = useRef(false);
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rateLimitUntilRef = useRef(0);
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -459,6 +460,9 @@ export function ChatThreadListPanel({
         scheduleAfterRateLimit();
         return;
       }
+    } else if (!windowShownRef.current) {
+      pendingQueryRef.current = true;
+      return;
     }
     const seq = mode === 'query' ? ++requestSeqRef.current : requestSeqRef.current;
     headInFlightRef.current = true;
@@ -469,6 +473,7 @@ export function ChatThreadListPanel({
     const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
     const keyForCache = serverThreadPageCacheKey(groupId, historyRevision, filter);
     if (mode === 'query') {
+      pendingQueryRef.current = false;
       pendingNewlyFollowedIdsRef.current.clear();
       prevFollowedIdsRef.current = threadReadSignatureRef.current !== undefined
         ? botGroupFollowedRootIds(threadReadSignatureRef.current)
@@ -525,7 +530,11 @@ export function ChatThreadListPanel({
               const merged = mergeBotGroupServerThreadHeadPage(
                 previous,
                 result,
-                newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : undefined,
+                debouncedQuery
+                  ? { resetPagination: true }
+                  : newlyFollowedSnapshot
+                    ? { newlyFollowedRootIds: newlyFollowedSnapshot }
+                    : undefined,
               );
               if (merged.paginationReset) loadMoreTokenRef.current += 1;
               return {
@@ -580,6 +589,10 @@ export function ChatThreadListPanel({
         clearTimeout(rateLimitTimerRef.current);
         rateLimitTimerRef.current = null;
       }
+      return;
+    }
+    if (pendingQueryRef.current) {
+      runHeadFetchRef.current('query');
       return;
     }
     if (pendingLiveRefreshRef.current && !headInFlightRef.current) {
@@ -638,6 +651,7 @@ export function ChatThreadListPanel({
       loadMoreTokenRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
+      pendingQueryRef.current = false;
     };
   }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
 

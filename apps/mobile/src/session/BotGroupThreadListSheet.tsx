@@ -351,7 +351,11 @@ export function BotGroupThreadListSheet({
             const merged = mergeBotGroupServerThreadHeadPage(
               previous,
               result,
-              newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : undefined,
+              debouncedQuery
+                ? { resetPagination: true }
+                : newlyFollowedSnapshot
+                  ? { newlyFollowedRootIds: newlyFollowedSnapshot }
+                  : undefined,
             );
             if (merged.paginationReset) {
               loadMoreTokenRef.current += 1;

@@ -8449,6 +8449,153 @@ describe('sidebar topic reply navigation', () => {
     }
   });
 
+  // Unit, PR #15099 Codex P2 (reset pagination during active server search on live refresh + defer hidden-window queries):
+  // Existing thread-index tests only checked non-search pagination preservation and live-refresh hidden gating.
+  // Minimal failing input: paginated search reaching hasMore=false + historical edit matching query + hidden window during debounce/historyRevision.
+  it('resets active search pagination on live updates and defers desktop queries while the window is hidden', async () => {
+    const idHead = '80000000-0000-4000-8000-0000000000d1';
+    const idOld = '80000000-0000-4000-8000-0000000000d2';
+    const idEdited = '80000000-0000-4000-8000-0000000000d3';
+    const idHotfix = '80000000-0000-4000-8000-0000000000d4';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string, lastText = 'reply') => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: title,
+      rootCreatedAt: now - 10_000,
+      replyCount: 1,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: lastText, createdAt: now - 1_000 },
+    });
+
+    const headRow = makeRow(idHead, 'Release head match', '100', 'release note v1');
+    const oldRow = makeRow(idOld, 'Release old match', '50', 'old release');
+    const editedRow = makeRow(idEdited, 'Release newly edited match', '70', 'edited to match release');
+
+    const hiddenListeners = new Set<(hidden: boolean) => void>();
+    const prevOnWindowHiddenChange = (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange;
+    (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = (cb: (hidden: boolean) => void) => {
+      hiddenListeners.add(cb);
+      return () => { hiddenListeners.delete(cb); };
+    };
+
+    try {
+      let includeEdited = false;
+      const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+        if (input.query === 'release') {
+          if (input.before === '100') {
+            return Promise.resolve({
+              ok: true,
+              threads: includeEdited ? [editedRow, oldRow] : [oldRow],
+              hasMore: false,
+              nextBefore: null,
+            });
+          }
+          return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+        }
+        if (input.query === 'hotfix') {
+          return Promise.resolve({ ok: true, threads: [makeRow(idHotfix, 'Hotfix match', '101')], hasMore: false, nextBefore: null });
+        }
+        return Promise.resolve({ ok: true, threads: [headRow], hasMore: false, nextBefore: null });
+      });
+      Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+      let currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        historyRevision: 'rev-1',
+        threads: [headRow],
+      });
+      mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+      renderView();
+      fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+      const panel = await screen.findByTestId('bot-group-thread-list-panel');
+      await within(panel).findByText('Release head match');
+
+      vi.useFakeTimers();
+      try {
+        // 1) Active search reaches hasMore: false on page 2.
+        const searchInput = within(panel).getByTestId('bot-group-thread-search');
+        await act(async () => {
+          fireEvent.change(searchInput, { target: { value: 'release' } });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        const loadMore1 = within(panel).getByTestId('bot-group-thread-load-more');
+        await act(async () => {
+          fireEvent.click(loadMore1);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(panel).getByText('Release old match')).toBeTruthy();
+        expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
+
+        // 2) Live edit arrives while searching -> pagination resets so Load more reappears and fetches newly matching historical thread.
+        includeEdited = true;
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-1',
+          threads: [makeRow(idHead, 'Release head match', '100', 'release note v2')],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        const loadMore2 = within(panel).getByTestId('bot-group-thread-load-more');
+        await act(async () => {
+          fireEvent.click(loadMore2);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(within(panel).getByText('Release newly edited match')).toBeTruthy();
+
+        // 3) Hide window before search debounce fires + bump historyRevision while hidden -> zero queries while hidden.
+        const callsBeforeHidden = listThreads.mock.calls.length;
+        await act(async () => {
+          fireEvent.change(searchInput, { target: { value: 'hotfix' } });
+          for (const cb of hiddenListeners) cb(true);
+        });
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          historyRevision: 'rev-2',
+          threads: [headRow],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500);
+        });
+        expect(listThreads.mock.calls.length).toBe(callsBeforeHidden);
+
+        // Restoring window fires exactly one coalesced query with the latest search term.
+        await act(async () => {
+          for (const cb of hiddenListeners) cb(false);
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(listThreads.mock.calls.length).toBe(callsBeforeHidden + 1);
+        expect(listThreads).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'hotfix' }));
+        expect(within(panel).getByText('Hotfix match')).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      (window.electronAPI as unknown as Record<string, unknown>).onWindowHiddenChange = prevOnWindowHiddenChange;
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {
