@@ -336,7 +336,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   return store;
 }
 
-function isLoadableOutboxRecord(
+export function isLoadableOutboxRecord(
   record: unknown,
   owner: string,
   key: string,

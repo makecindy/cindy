@@ -4,6 +4,8 @@ import type {
   DurableUpload,
 } from "../session/durableOutbox";
 import { buildMobileRemoteFileAttachment, buildMobileUploadedAttachment } from '../session/attachments';
+import { createDurableOutbox } from '../session/durableOutbox';
+import { enqueueChatMessage } from '../chat/chatOutbox';
 const fs = vi.hoisted(() => ({
   ledger: new Map<string, string>(),
   directories: new Map<string, string[]>(),
@@ -24,6 +26,8 @@ const fs = vi.hoisted(() => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: vi.fn(async () => [...fs.ledger.keys()]),
   getItem: vi.fn(async (key: string) => fs.ledger.get(key) ?? null),
+  setItem: async (key: string, value: string) => { fs.ledger.set(key, value); },
+  removeItem: async (key: string) => { fs.ledger.delete(key); },
 } }));
 vi.mock("expo-file-system/legacy", () => fs);
 vi.mock('expo-file-system', () => ({ Directory: class {
@@ -102,6 +106,13 @@ describe("outbox-owned attachment bytes", () => {
     expect(retained.fileName).not.toBe(upload.fileName);
   });
   it('reclaims pre-commit and replaced files while preserving every account ledger', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const chatStore = createDurableOutbox(storage);
+    await chatStore.activate('chat-owner');
+    await enqueueChatMessage(chatStore, 'chat-owner', 'room', {
+      clientId: 'pending', text: 'offline', mentions: { all: false, botIds: [] },
+    }, 0);
+    const pendingChat = [...fs.ledger.entries()];
     const root = fs.documentDirectory + 'message-outbox/';
     fs.directories.set(root, ['alice', 'bob']);
     for (const accountId of ['alice', 'bob']) {
@@ -115,7 +126,10 @@ describe("outbox-owned attachment bytes", () => {
       fs.directories.set(dir.replace('/id/', '/uncommitted/'), ['slot-0.jpg']);
     }
     fs.getInfoAsync.mockImplementation(async (uri) => ({ exists: true, isDirectory: fs.directories.has(uri), size: 123 }));
-    await initializeOutboxFiles();
+    const png = { ...source, name: 'image.png', uri: 'file:///cache/image.png', mimeType: 'image/png' };
+    const retained = await retainOutboxFile(record, 0, png);
+    expect(fs.copyAsync).toHaveBeenCalledWith({ from: png.uri, to: durableOutboxUploadUri(record, retained) });
+    expect([...fs.ledger.entries()]).toEqual(expect.arrayContaining(pendingChat));
     expect(fs.deleteAsync).toHaveBeenCalledTimes(4);
     expect(fs.deleteAsync.mock.calls.flat()).not.toContain(durableOutboxDirectory({ ...record, accountId: 'alice', item: { ...record.item, sessionId: 'session.name' } }) + 'slot-0.jpg');
     expect(fs.deleteAsync.mock.calls.flat()).not.toContain(durableOutboxDirectory({ ...record, accountId: 'bob', item: { ...record.item, sessionId: 'session.name' } }) + 'slot-0.jpg');
