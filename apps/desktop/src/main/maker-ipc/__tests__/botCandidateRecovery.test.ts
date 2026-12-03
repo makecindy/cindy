@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  modelGroupFailureScope,
+  modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -1187,5 +1187,67 @@ describe('model group failure handling', () => {
     guard.noteAttemptEvent(sid, 2);
     guard.noteAttemptSettled(sid, 2);
     expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: AGY_404_MSG }, resumedItem)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isBotCandidateUnavailable、modelGroupFailureScope、modelGroupSwitchCause 与
+  //   createInterruptedTurnAutoResumeHooks；验证仅在正文包含 `model_not_found`（无 sdkError）且同时带有
+  //   `NOT_FOUND (code 404): Requested entity was not found` 时，禁止同源重试，但仍保留 Bot 备用候选切源与
+  //   model-group 立即切源（scope = 'model', cause = 'unavailable'），且无可切候选时不回落重试同一模型。
+  // - Bug／规则依据：PR #15022 Codex P2 review 指出 `isAcpTransientEntityNotFoundError` 排除正文 `model_not_found`
+  //   后，无 sdkError 的 404 文本会因 `isBotCandidateUnavailable` 不认 `404` 和下划线 token `model_not_found` 而被彻底拒绝切源。
+  // - 现有覆盖缺口：既有测试仅覆盖带空格的 `model does not exist` 或显式 `sdkError: 'model_not_found'`。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', errorStatus: 404, message: 'NOT_FOUND (code 404): Requested entity was not found (model_not_found)' }`。
+  // - tier：unit（内存 harness + vi.fn，无外部依赖）。
+  it('preserves Bot and model-group fallback for text-only model_not_found alongside 404 entity-not-found', async () => {
+    const signals = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found (model_not_found)',
+    };
+    const textOnlySignals = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'HTTP 404: model_not_found',
+    };
+
+    expect(isInterruptedTurnError(signals)).toBe(false);
+    expect(isInterruptedTurnError(textOnlySignals)).toBe(false);
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    expect(isBotCandidateUnavailable(textOnlySignals)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('model');
+    expect(modelGroupFailureScope(textOnlySignals)).toBe('model');
+    expect(modelGroupSwitchCause(signals, 'model')).toBe('unavailable');
+    expect(modelGroupSwitchCause(textOnlySignals, 'model')).toBe('unavailable');
+
+    const switched = harness(true);
+    expect(switched.isResumableTurnErrorCandidate(signals, switched.item)).toBe(true);
+    expect(switched.onResumableTurnError('s-bot-model-not-found', signals, switched.item)).not.toBeNull();
+    await switched.run();
+    expect(switched.fallback).toHaveBeenCalledWith(
+      's-bot-model-not-found',
+      1,
+      1,
+      true,
+      expect.any(Function),
+      undefined,
+      'acp-request-failed',
+    );
+    expect(switched.resume).toHaveBeenCalledTimes(1);
+
+    const unchanged = harness(true);
+    unchanged.fallback.mockResolvedValueOnce({ session: null, outcome: 'unchanged' });
+    expect(unchanged.onResumableTurnError('s-bot-unchanged', signals, unchanged.item)).not.toBeNull();
+    await unchanged.run();
+    expect(unchanged.fallback).toHaveBeenCalledWith(
+      's-bot-unchanged',
+      1,
+      1,
+      true,
+      expect.any(Function),
+      undefined,
+      'acp-request-failed',
+    );
+    expect(unchanged.resume).not.toHaveBeenCalled();
   });
 });
