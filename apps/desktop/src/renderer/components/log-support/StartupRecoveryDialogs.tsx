@@ -45,6 +45,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   }, []);
 
   useEffect(() => {
+    if (localDbGateStatus !== 'ready') return;
     let active = true;
     const reader = window.electronAPI.localDb?.sessions?.startupAutoResumeSummary;
     if (!reader) {
@@ -81,7 +82,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     return () => {
       active = false;
     };
-  }, [dataOwnerId]);
+  }, [dataOwnerId, localDbGateStatus]);
 
   useEffect(() => {
     if (hidden || !pendingAutoResumeToast || _notifiedStartupAutoResumeOwners.has(dataOwnerId)) {

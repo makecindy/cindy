@@ -473,7 +473,8 @@
     "learnFailed": "スキル学習を開始できませんでした",
     "learnBusyBody": "学習タスクが既に進行中です。完了してから再度お試しください。",
     "learnFailedBody": "開始に失敗:{{detail}}",
-    "unknownError": "不明なエラー"
+    "unknownError": "不明なエラー",
+    "goalNetworkResumed": "ネットワークが復旧しました。目標を再開します"
   },
   "queuePresentation": {
     "panel": {

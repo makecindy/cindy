@@ -474,7 +474,8 @@
     "learnFailed": "Não foi possível iniciar a aprendizagem de Skill",
     "learnBusyBody": "Já está em curso uma tarefa de aprendizagem. Tente novamente quando terminar.",
     "learnFailedBody": "Falha ao iniciar: {{detail}}",
-    "unknownError": "Erro desconhecido"
+    "unknownError": "Erro desconhecido",
+    "goalNetworkResumed": "Rede restabelecida — a retomar o objetivo"
   },
   "queuePresentation": {
     "panel": {

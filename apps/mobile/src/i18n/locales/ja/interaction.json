@@ -222,7 +222,8 @@
       "complete": "完了",
       "budgetLimited": "上限に到達",
       "usageLimited": "使用量制限中",
-      "capacityLimited": "モデルサービスが混雑"
+      "capacityLimited": "モデルサービスが混雑",
+      "networkWaiting": "ネットワーク復旧待ち"
     },
     "goalLabel": "ゴール",
     "goalObjectiveAccessibility": "ゴールの内容",
@@ -247,7 +248,8 @@
     "enablePhotoPermission": "写真アクセスをオンにする",
     "enable": "オンにする",
     "icloudTimeout": "写真がまだ iCloud からダウンロード中で、タイムアウトしました。ネットワークを確認して再試行してください。",
-    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。"
+    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。",
+    "goalNetworkHint": "ネットワークまたはプロキシが一時的に利用できません。復旧後に目標を自動で再開します"
   },
   "pluginSetup": {
     "remoteDesktop": "デスクトップを開く",

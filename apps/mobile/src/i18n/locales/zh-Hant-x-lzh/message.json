@@ -473,7 +473,8 @@
         "failed": "{{plugin}} 未及回應，此差事用 {{model}}",
         "unavailable-route": "{{plugin}} 所擇之模型今不可用，此差事用 {{model}}"
       }
-    }
+    },
+    "goalNetworkResumed": "網路已復，續推目標"
   },
   "queuePresentation": {
     "panel": {

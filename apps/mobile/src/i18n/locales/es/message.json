@@ -474,7 +474,8 @@
     "learnFailed": "El aprendizaje de habilidades no pudo comenzar",
     "learnBusyBody": "Ya se está ejecutando una tarea de aprendizaje. Inténtalo de nuevo después de que termine.",
     "learnFailedBody": "No se pudo iniciar: {{detail}}",
-    "unknownError": "Error desconocido"
+    "unknownError": "Error desconocido",
+    "goalNetworkResumed": "Red restablecida — reanudando el objetivo"
   },
   "queuePresentation": {
     "panel": {

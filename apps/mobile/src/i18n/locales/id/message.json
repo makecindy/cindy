@@ -473,7 +473,8 @@
     "learnFailed": "Pembelajaran Skill gagal dimulai",
     "learnBusyBody": "Sudah ada satu tugas pembelajaran yang sedang berjalan. Coba lagi setelah selesai.",
     "learnFailedBody": "Gagal memulai: {{detail}}",
-    "unknownError": "Error tidak dikenal"
+    "unknownError": "Error tidak dikenal",
+    "goalNetworkResumed": "Jaringan pulih — melanjutkan target"
   },
   "queuePresentation": {
     "panel": {

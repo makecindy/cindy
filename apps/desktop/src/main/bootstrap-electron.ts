@@ -2004,7 +2004,6 @@ async function attemptStartSchedulerOnce(): Promise<void> {
   if (getGoalTeardownGeneration() !== goalGenBefore) return;
   // Unattended restart recovery: auto-continue tasks interrupted by app exit/crash
   // (staggered when online, or parked in durable network-recovery waits when offline).
-  setStartupAutoResumeSummaryReader(getStartupInterruptedAutoResumeSummary);
   void runStartupInterruptedAutoResumeForActiveOwner().catch((err) => {
     console.warn('[bootstrap-electron] startup interrupted auto-resume failed (non-fatal):', err);
   });
@@ -11162,6 +11161,11 @@ app.on('ready', async () => {
   registerLegacyMigrationIpc();
   setToolProcessMediaRemoteReader(materializeSshRemoteMedia);
   setHistoryToolNameReader(getHistoryToolName);
+  setStartupAutoResumeSummaryReader(
+    hostClientMode
+      ? async () => ({ mode: 'none', count: 0 })
+      : getStartupInterruptedAutoResumeSummary,
+  );
   registerLocalDbIpc({
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
@@ -11989,6 +11993,7 @@ app.on('ready', async () => {
       notifyGoalConnectivityRecovered();
     } else if (signal.kind === 'peer-online') {
       notifyNetworkRecoveryRemoteDeviceOnline(signal.deviceId);
+      notifyGoalConnectivityRecovered();
     }
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');

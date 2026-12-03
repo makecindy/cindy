@@ -2152,6 +2152,14 @@ export async function findSchedulerUsageLimitWait(scheduleId: string): Promise<s
     if (valid && savedUsageLimitWaits.get(sessionId) === pending &&
       agentInputCoordinatorHolder?.leaseUsageLimitRecovery(sessionId, pending.token)) return sessionId;
   }
+  for (const [sessionId, pending] of savedNetworkRecoveryWaits) {
+    const origin = pending.record.item.origin;
+    if (origin?.kind !== 'scheduler' || isIndependentSchedulerOrigin(origin) || origin.scheduleId !== scheduleId) continue;
+    const valid = await isSavedNetworkRecoveryWaitValid(pending.record);
+    if (networkRecoverySuspended || scope !== activeOwnerScopeKey()) return null;
+    if (valid && savedNetworkRecoveryWaits.get(sessionId) === pending &&
+      agentInputCoordinatorHolder?.hasNetworkRecoveryCandidate(sessionId, pending.token)) return sessionId;
+  }
   return null;
 }
 
@@ -2341,6 +2349,7 @@ const networkRecoveryStore = createNetworkRecoveryStore({
   log,
 });
 const savedNetworkRecoveryWaits = new Map<string, { token: number; record: SavedNetworkRecoveryWait }>();
+const pendingNetworkRecoveryQuitSnapshots = new Set<Promise<unknown>>();
 let networkRecoverySuspended = false;
 
 async function isNetworkRecoveryAutoResumeEligible(sessionId: string): Promise<boolean> {
@@ -2403,6 +2412,9 @@ export function suspendNetworkRecoveryWaits(): void {
 }
 
 export async function flushNetworkRecoveryWaits(): Promise<void> {
+  if (pendingNetworkRecoveryQuitSnapshots.size > 0) {
+    await Promise.allSettled([...pendingNetworkRecoveryQuitSnapshots]);
+  }
   await networkRecoveryStore.flush();
 }
 
@@ -2507,7 +2519,7 @@ export function snapshotPendingAutoResumesForQuit(): void {
       isOffline: true,
     });
     if (!reason) continue;
-    void getSessionRowSnapshot(entry.sessionId)
+    const snapshotWrite = getSessionRowSnapshot(entry.sessionId)
       .then((row) => {
         if (!row || row.status !== 'active' || scope !== activeOwnerScopeKey()) return;
         const record: SavedNetworkRecoveryWait = {
@@ -2529,14 +2541,17 @@ export function snapshotPendingAutoResumesForQuit(): void {
           sessionId: entry.sessionId,
           error: String(error),
         });
+      })
+      .finally(() => {
+        pendingNetworkRecoveryQuitSnapshots.delete(snapshotWrite);
       });
+    pendingNetworkRecoveryQuitSnapshots.add(snapshotWrite);
   }
 }
 
 export function notifyNetworkRecoveryConnectivityChange(
   source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change',
 ): void {
-  if (source === 'device-link-connected') lastOutboundOnlineAt = Date.now();
   networkRecoveryAutoResume.notifyNetworkChanged(source);
 }
 
@@ -2573,6 +2588,28 @@ let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
 } | null = null;
+let startupAutoResumeReadyScope: string | null = null;
+let startupAutoResumeReadyDeferred: {
+  promise: Promise<StartupInterruptedAutoResumeSummary>;
+  resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
+} | null = null;
+
+function ensureStartupAutoResumeDeferred(scope: string): {
+  promise: Promise<StartupInterruptedAutoResumeSummary>;
+  resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
+} {
+  if (startupAutoResumeReadyDeferred && startupAutoResumeReadyScope === scope) {
+    return startupAutoResumeReadyDeferred;
+  }
+  startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
+  let resolve!: (summary: StartupInterruptedAutoResumeSummary) => void;
+  const promise = new Promise<StartupInterruptedAutoResumeSummary>((res) => {
+    resolve = res;
+  });
+  startupAutoResumeReadyScope = scope;
+  startupAutoResumeReadyDeferred = { promise, resolve };
+  return startupAutoResumeReadyDeferred;
+}
 
 function buildStartupContinueQueuedItem(
   row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>,
@@ -2729,14 +2766,25 @@ export function cancelStartupInterruptedAutoResume(): void {
   activeStartupAutoResumeRunner?.cancel();
   activeStartupAutoResumeRunner = null;
   startupAutoResumeState = null;
+  startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
+  startupAutoResumeReadyDeferred = null;
+  startupAutoResumeReadyScope = null;
 }
 
 export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<StartupInterruptedAutoResumeSummary> {
   const scope = activeOwnerScopeKey();
   if (startupAutoResumeState?.scope === scope) return startupAutoResumeState.promise;
   activeStartupAutoResumeRunner?.cancel();
+  const settleDeferred = (summary: StartupInterruptedAutoResumeSummary): StartupInterruptedAutoResumeSummary => {
+    if (startupAutoResumeReadyScope === scope && startupAutoResumeReadyDeferred) {
+      startupAutoResumeReadyDeferred.resolve(summary);
+      startupAutoResumeReadyDeferred = null;
+      startupAutoResumeReadyScope = null;
+    }
+    return summary;
+  };
   if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
-    const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 });
+    const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
   }
@@ -2768,27 +2816,45 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     log: (message, fields) => log.info(message, fields),
   });
   activeStartupAutoResumeRunner = runner;
-  const promise = runner.run().catch((error): StartupInterruptedAutoResumeSummary => {
-    log.warn('startup interrupted auto-resume failed', { error: String(error) });
-    return { mode: 'none', count: 0 };
-  });
+  const promise = runner
+    .run()
+    .catch((error): StartupInterruptedAutoResumeSummary => {
+      log.warn('startup interrupted auto-resume failed', { error: String(error) });
+      return { mode: 'none', count: 0 };
+    })
+    .then(settleDeferred);
   startupAutoResumeState = { scope, promise };
   return promise;
 }
+
+const STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS = 30_000;
 
 export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupInterruptedAutoResumeSummary> {
   const scope = activeOwnerScopeKey();
   if (!readInterruptedTurnAutoResumeSettings().enabled) {
     return { mode: 'disabled', count: 0 };
   }
+  if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') {
+    return { mode: 'none', count: 0 };
+  }
   if (startupAutoResumeState?.scope === scope) {
     return startupAutoResumeState.promise;
   }
-  // If renderer queries before bootstrap finishes starting Goal/Scheduler, start/join idempotently.
-  if (agentInputCoordinatorHolder) {
-    return runStartupInterruptedAutoResumeForActiveOwner();
+  // Wait for bootstrap's attemptStartSchedulerOnce() to restore DB/waits/Scheduler/GoalController
+  // and invoke runStartupInterruptedAutoResumeForActiveOwner() instead of racing ahead of it.
+  const deferred = ensureStartupAutoResumeDeferred(scope);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      deferred.promise,
+      new Promise<StartupInterruptedAutoResumeSummary>((resolve) => {
+        timer = setTimeout(() => resolve({ mode: 'none', count: 0 }), STARTUP_AUTO_RESUME_WAIT_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  return { mode: 'none', count: 0 };
 }
 
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
@@ -3262,6 +3328,24 @@ const {
     const pending = pendingSchedulerAutoResumeRunBySession.get(sessionId);
     if (pending?.usageLimitToken !== undefined && pending.retryClientId === retryClientId) {
       finishSchedulerUsageLimitWait(sessionId, pending.usageLimitToken);
+      return;
+    }
+    if (pending?.networkRecoveryToken !== undefined && pending.retryClientId === retryClientId) {
+      const oldToken = pending.networkRecoveryToken;
+      pending.retryClientId = undefined;
+      // Coordinator may synchronously re-arm network recovery right after discard when the
+      // pre-dispatch failure is itself network-recoverable; otherwise settle on emit or next tick.
+      queueMicrotask(() => {
+        const current = pendingSchedulerAutoResumeRunBySession.get(sessionId);
+        if (
+          current === pending &&
+          current.networkRecoveryToken === oldToken &&
+          !current.retryClientId &&
+          !agentInputCoordinatorHolder?.hasNetworkRecoveryCandidate(sessionId, oldToken)
+        ) {
+          finishSchedulerNetworkRecoveryWait(sessionId, oldToken);
+        }
+      });
     }
   },
   settleProviderGroupContinuation,
@@ -23385,10 +23469,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const waitForReset = (token: number, recovery?: Parameters<UsageLimitAutoResume['onTurnError']>[3]) =>
         waitForUsageLimitAfterGroup(sessionId, signals, token, recovery, schedulerPending);
-      // Restored provenance is not a live runner. Re-arm quota waiting without
+      // Restored provenance is not a live runner. Re-arm quota or network waiting without
       // rebinding its expired run or entering immediate provider-group recovery.
       if (item.origin?.kind !== 'scheduler' && inputCoordinator.scheduledQuotaOrigin(sessionId)) {
-        void usageLimitAutoResume.onTurnError(sessionId, signals, candidateToken);
+        void waitForUsageLimitAfterGroup(sessionId, signals, candidateToken);
         return;
       }
       // 供应商组分配的任务先试自动换电脑，不换时由它交回额度重置后自动继续。
@@ -23666,7 +23750,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       welcomeDispatchReceipts.settle(sessionId, item.clientId, true);
       const attemptToken = autoResumeAttemptToken(item);
       const quotaClaim = pendingSchedulerAutoResumeRunBySession.get(sessionId);
-      if (quotaClaim?.usageLimitToken !== undefined && quotaClaim.retryClientId === item.clientId) {
+      if (
+        (quotaClaim?.usageLimitToken !== undefined || quotaClaim?.networkRecoveryToken !== undefined) &&
+        quotaClaim.retryClientId === item.clientId
+      ) {
         clearSchedulerAutoResumePending(sessionId, quotaClaim.runId, quotaClaim.attemptToken);
       }
       if (
@@ -23948,6 +24035,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       (await getSessionRowSnapshotStrict(sessionId))?.clearedAt,
     loadQueueSnapshot: async (sessionId) => {
       await restoreSavedUsageLimitWait(sessionId);
+      await restoreSavedNetworkRecoveryWait(sessionId);
       const snapshot = await loadAgentInputQueueSnapshotState(sessionId);
       return {
         ...snapshot,

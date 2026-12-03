@@ -473,7 +473,8 @@
     "learnFailed": "Skill-Lernen konnte nicht gestartet werden",
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
   },
   "queuePresentation": {
     "panel": {

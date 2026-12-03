@@ -149,11 +149,75 @@ describe('GoalController network outage auto-recovery', () => {
     expect(session.sendCount).toBe(1);
     expect((await storage.get(session.id))?.status).toBe('usageLimited');
 
-    // Connectivity returns -> event wakes Goal immediately, persists network-resumed notice, resumes turn!
+    // Connectivity returns -> event wakes Goal after settle debounce, persists network-resumed notice, resumes turn!
     online = true;
     await controller.notifyConnectivityRecovered();
-    await vi.advanceTimersByTimeAsync(10);
+    now += 500;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(session.sendCount).toBe(1);
+    now += 1_100;
+    await vi.advanceTimersByTimeAsync(1_100);
 
+    expect(notices).toEqual([{ sessionId: session.id, kind: 'network-resumed' }]);
+    expect((await storage.get(session.id))?.status).toBe('active');
+    expect(session.sendCount).toBe(2);
+
+    await controller.dispose();
+  });
+
+  it('reschedules network-waiting Goal instead of stranding it when ensureSession returns null (e.g. remote device offline)', async () => {
+    vi.useFakeTimers();
+    let now = 3_000_000;
+    let remoteAvailable = true;
+    const storage = createMemoryStorage();
+    const session = createFakeSession('goal-remote-net');
+    const notices: Array<{ sessionId: string; kind: string }> = [];
+
+    const controller = new GoalController({
+      storage,
+      getSession: (id) => (id === session.id ? session : undefined),
+      ensureSession: async (id) => (id === session.id && remoteAvailable ? session : undefined),
+      isSessionInTurn: () => session.isTurnRunning(),
+      stopActiveGoalTurn: () => {},
+      emitStatus: () => {},
+      getDefaults: () => ({ maxTurns: 5, budgetTokens: null, noProgressLimit: null }),
+      logger: { info() {}, warn() {}, error() {} },
+      now: () => now,
+      continuationDebounceMs: 0,
+      probeConnectivity: async () => true,
+      persistGoalNotice: async (sessionId, kind) => {
+        notices.push({ sessionId, kind });
+      },
+    });
+
+    await controller.setGoal({ sessionId: session.id, objective: 'remote job' });
+    expect(session.sendCount).toBe(1);
+    remoteAvailable = false;
+
+    session.emit({
+      type: 'error',
+      source: 'codex',
+      turnOrigin: { kind: 'goal' },
+      data: {
+        message: 'connect ECONNREFUSED 127.0.0.1:54620',
+        isTerminal: true,
+      },
+    } as AgentEvent);
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await storage.get(session.id))?.status).toBe('usageLimited');
+
+    // First timer fires: local probe is online, but remote session cannot hydrate yet -> must reschedule, not strand!
+    now += GOAL_NETWORK_RECOVERY_BACKOFF_MS[0];
+    await vi.advanceTimersByTimeAsync(GOAL_NETWORK_RECOVERY_BACKOFF_MS[0]);
+    expect(notices).toHaveLength(0);
+    expect((await storage.get(session.id))?.status).toBe('usageLimited');
+    expect((await storage.get(session.id))?.usageResetAt).toBe(now + GOAL_NETWORK_RECOVERY_BACKOFF_MS[1]);
+
+    // Remote peer comes online -> notifyConnectivityRecovered wakes the rescheduled timer and resumes!
+    remoteAvailable = true;
+    await controller.notifyConnectivityRecovered();
+    now += 1_600;
+    await vi.advanceTimersByTimeAsync(1_600);
     expect(notices).toEqual([{ sessionId: session.id, kind: 'network-resumed' }]);
     expect((await storage.get(session.id))?.status).toBe('active');
     expect(session.sendCount).toBe(2);

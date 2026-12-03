@@ -37,6 +37,7 @@ beforeEach(() => {
   mocks.startupSummary.mockResolvedValue({ mode: 'disabled', count: 0 });
   mocks.send.mockResolvedValue(undefined);
   mocks.db.coverHeld = false;
+  mocks.db.localDbGateStatus = 'ready';
   mocks.get.mockResolvedValue({ count: 1, details: 'exit summary' });
   mocks.prepare.mockResolvedValue({ count: 1, details: 'exit summary', logs: 'redacted evidence', logsUnavailable: false });
   mocks.dismiss.mockResolvedValue(undefined);
@@ -122,4 +123,18 @@ it.each([
   await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast));
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(mocks.candidates).not.toHaveBeenCalled();
+});
+
+it('waits until localDbGateStatus is ready before querying startupAutoResumeSummary', async () => {
+  mocks.get.mockResolvedValue(null);
+  mocks.db.localDbGateStatus = 'opening';
+  mocks.startupSummary.mockResolvedValue({ mode: 'resumed', count: 2 });
+  const view = render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await Promise.resolve();
+  expect(mocks.startupSummary).not.toHaveBeenCalled();
+
+  mocks.db.localDbGateStatus = 'ready';
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.startupSummary).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务'));
 });

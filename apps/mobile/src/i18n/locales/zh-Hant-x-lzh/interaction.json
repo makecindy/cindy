@@ -222,7 +222,8 @@
       "complete": "已畢",
       "budgetLimited": "已至上限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候網路復通"
     },
     "goalLabel": "鵠",
     "goalObjectiveAccessibility": "鵠之所在",
@@ -247,7 +248,8 @@
     "enablePhotoPermission": "啟照片權柄",
     "enable": "往啟",
     "icloudTimeout": "圖猶自 iCloud 取下，候之逾時。請察網路，稍後再試。",
-    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。"
+    "photoNotReadable": "此圖暫不可讀（或未自 iCloud 取下完畢），請稍後再試。",
+    "goalNetworkHint": "絡道暫阻，待其復通自續其志"
   },
   "pluginSetup": {
     "remoteDesktop": "啟桌面",

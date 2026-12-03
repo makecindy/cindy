@@ -473,7 +473,8 @@
     "learnFailed": "技能学习未能启动",
     "learnBusyBody": "已有一个学习任务在运行中，等它完成后再试。",
     "learnFailedBody": "启动失败：{{detail}}",
-    "unknownError": "未知错误"
+    "unknownError": "未知错误",
+    "goalNetworkResumed": "网络已恢复，继续推进目标"
   },
   "queuePresentation": {
     "panel": {

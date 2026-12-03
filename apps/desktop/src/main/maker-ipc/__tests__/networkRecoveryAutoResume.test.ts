@@ -598,4 +598,127 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       },
     });
   });
+
+  it('still arms pre-accept network recovery after a prior non-network error left a stale usageLimitWait', async () => {
+    let sendCalls = 0;
+    const onNetworkRecoverableError = vi.fn();
+    const coordinator = new AgentInputCoordinator(
+      createCoordinatorDeps({
+        onUsageLimitedTurnError: () => {},
+        onNetworkRecoverableError,
+        sendToAgent: async (_sid, _wireMsg, _createOpts, sendOpts) => {
+          sendCalls += 1;
+          if (sendCalls === 1) {
+            await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+            return { kind: 'session-dispatch', source: 'test', dispatched: true };
+          }
+          throw new Error('Configured outbound proxy http://127.0.0.1:54620 is unreachable (ECONNREFUSED).');
+        },
+      }),
+    );
+
+    // Turn 1 hits a non-quota error -> creates an unarmed state.usageLimitWait candidate.
+    await coordinator.enqueue('s-stale-wait', makeQueuedItem('c1', 'first message'));
+    await vi.waitFor(() => expect(sendCalls).toBe(1));
+    await Promise.resolve();
+    await Promise.resolve();
+    coordinator.onTurnEvent('s-stale-wait', 'error', 'Invalid API key');
+
+    // Turn 2 supersedes Turn 1 and hits a pre-accept proxy outage -> stale usageLimitWait must NOT block network recovery.
+    await coordinator.enqueue('s-stale-wait', makeQueuedItem('c2', 'second message'));
+    await vi.waitFor(() => expect(onNetworkRecoverableError).toHaveBeenCalledTimes(1));
+    expect(onNetworkRecoverableError.mock.calls[0][1].message).toContain('ECONNREFUSED');
+  });
+
+  it('preserves scheduledQuotaOrigin while a restored networkRecoveryWait is active', () => {
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
+    const scheduledItem = {
+      ...makeQueuedItem('c-sched', 'nightly run'),
+      origin: { kind: 'scheduler' as const, scheduleId: 'sched-1', scheduleName: 'Nightly Check', runId: 'run-1' },
+    };
+
+    const token = coordinator.restoreNetworkRecovery(
+      's-sched-net',
+      { kind: 'active-turn', item: scheduledItem, error: 'connect ECONNREFUSED 127.0.0.1:54620' },
+      coordinator.getGeneration('s-sched-net'),
+    );
+    expect(token).not.toBeNull();
+    expect(coordinator.scheduledQuotaOrigin('s-sched-net')).toEqual({
+      kind: 'scheduler',
+      scheduleId: 'sched-1',
+      scheduleName: 'Nightly Check',
+      runId: 'run-1',
+    });
+  });
+
+  it('keeps probing outbound connectivity on device-link-connected and prevents stale fire() from clearing a newer wait', async () => {
+    vi.useFakeTimers();
+    let now = 5_000_000;
+    const probeConnectivity = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+    let resolveFireEligible!: (value: boolean) => void;
+    let eligibleCalls = 0;
+    const isEligible = vi.fn(() => {
+      eligibleCalls += 1;
+      // Call 1 = onRecoverableError(token=1); Call 2 = fire(token=1); Call 3 = onRecoverableError(token=2).
+      if (eligibleCalls === 2) {
+        return new Promise<boolean>((resolve) => {
+          resolveFireEligible = resolve;
+        });
+      }
+      return Promise.resolve(true);
+    });
+    const activeTokens = new Map<string, number>();
+    const arm = vi.fn((sid: string, token: number) => {
+      activeTokens.set(sid, token);
+      return true;
+    });
+    const cancel = vi.fn();
+    const continueSession = vi.fn().mockResolvedValue('resumed' as const);
+
+    const mgr = new NetworkRecoveryAutoResume({
+      now: () => now,
+      random: () => 0,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      isEligible,
+      isCurrent: (sid, token) => activeTokens.get(sid) === token,
+      probeConnectivity,
+      arm,
+      cancel,
+      continueSession,
+      log: () => {},
+    });
+
+    expect(
+      await mgr.onRecoverableError('s-race', { message: 'connect ECONNREFUSED 127.0.0.1:54620' }, 1),
+    ).toBe(true);
+
+    // device-link-connected must still probe outboundFetch (not skip probe because local proxy may still be down).
+    mgr.notifyNetworkChanged('device-link-connected');
+    now += 1_500;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(probeConnectivity).toHaveBeenCalledTimes(1);
+    expect(continueSession).not.toHaveBeenCalled();
+
+    // Now probe succeeds and fire(token=1) pauses inside isEligible (call #2).
+    probeConnectivity.mockResolvedValue(true);
+    mgr.notifyNetworkChanged('network-change');
+    now += 1_500;
+    await vi.advanceTimersByTimeAsync(1_501);
+    expect(isEligible).toHaveBeenCalledTimes(2);
+
+    // While fire(token=1) is awaiting isEligible, a newer wait (token=2) replaces it.
+    expect(
+      await mgr.onRecoverableError('s-race', { message: 'connect ECONNREFUSED 127.0.0.1:54620' }, 2),
+    ).toBe(true);
+    expect(mgr.hasWaitingSession('s-race')).toBe(true);
+
+    // Stale fire(token=1) resolves -> must NOT wipe token=2 from this.waits!
+    resolveFireEligible(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mgr.hasWaitingSession('s-race')).toBe(true);
+
+    mgr.dispose();
+  });
 });

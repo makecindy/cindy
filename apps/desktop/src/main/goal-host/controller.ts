@@ -2451,20 +2451,27 @@ export class GoalController {
   /** Event-driven connectivity wake: reset backoff and stagger-wake network-waiting Goals. */
   async notifyConnectivityRecovered(): Promise<void> {
     if (this.disposed || this.disposing || this.usageResumeTimers.size === 0) return;
+    const pendingSessionIds = [...this.usageResumeTimers.keys()];
     const targets: string[] = [];
-    for (const [sessionId] of this.usageResumeTimers) {
+    for (const sessionId of pendingSessionIds) {
       const state = await this.deps.storage.get(sessionId).catch(() => null);
       if (this.disposed || this.disposing) return;
-      if (state?.status === 'usageLimited' && state.lastReason === NETWORK_OUTAGE_LAST_REASON) {
+      if (
+        this.usageResumeTimers.has(sessionId) &&
+        state?.status === 'usageLimited' &&
+        state.lastReason === NETWORK_OUTAGE_LAST_REASON
+      ) {
         targets.push(sessionId);
       }
     }
     targets.forEach((sessionId, index) => {
+      if (!this.usageResumeTimers.has(sessionId)) return;
       const existing = this.networkOutageState.get(sessionId);
       if (existing) {
         this.networkOutageState.set(sessionId, { ...existing, step: 0 });
       }
-      const staggerMs = Math.min(index * 1_500, 30_000);
+      // 1.5s settle debounce before the first wake so DHCP/local proxy finishes stabilizing.
+      const staggerMs = 1_500 + Math.min(index * 1_500, 30_000);
       this.scheduleUsageResume(sessionId, this.now() + staggerMs);
     });
   }
@@ -2531,14 +2538,35 @@ export class GoalController {
         return;
       }
       // 断网等待：先检查 24h 上限，再用共享探针确认连通后再恢复，避免离线期间反复拉起或落假卡片。
+      let networkOutageTrack: { firstFailedAt: number; step: number; onlineAttempts: number } | null = null;
+      const rescheduleNetworkOutage = async (
+        track: { firstFailedAt: number; step: number; onlineAttempts: number },
+      ): Promise<void> => {
+        const delay =
+          GOAL_NETWORK_RECOVERY_BACKOFF_MS[
+            Math.min(track.step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
+          ];
+        this.networkOutageState.set(sessionId, {
+          ...track,
+          step: Math.min(track.step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
+        });
+        const nextResetAt = this.now() + delay;
+        const rescheduled = await this.deps.storage
+          .update(sessionId, { usageResetAt: nextResetAt })
+          .catch(() => null);
+        if (isCurrent()) {
+          if (rescheduled) this.emit(rescheduled, 'usageLimited');
+          this.scheduleUsageResume(sessionId, nextResetAt);
+        }
+      };
       if (state.lastReason === NETWORK_OUTAGE_LAST_REASON) {
         const now = this.now();
-        const track = this.networkOutageState.get(sessionId) ?? {
+        networkOutageTrack = this.networkOutageState.get(sessionId) ?? {
           firstFailedAt: Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now,
           step: 0,
           onlineAttempts: 0,
         };
-        if (now - track.firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS) {
+        if (now - networkOutageTrack.firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS) {
           this.networkOutageState.delete(sessionId);
           const blocked = await this.deps.storage.update(sessionId, {
             status: 'blocked',
@@ -2553,30 +2581,10 @@ export class GoalController {
           const online = await this.deps.probeConnectivity().catch(() => false);
           if (!isCurrent()) return;
           if (!online) {
-            const delay =
-              GOAL_NETWORK_RECOVERY_BACKOFF_MS[
-                Math.min(track.step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
-              ];
-            this.networkOutageState.set(sessionId, {
-              ...track,
-              step: Math.min(track.step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
-            });
-            const nextResetAt = this.now() + delay;
-            const rescheduled = await this.deps.storage
-              .update(sessionId, { usageResetAt: nextResetAt })
-              .catch(() => null);
-            if (isCurrent()) {
-              if (rescheduled) this.emit(rescheduled, 'usageLimited');
-              this.scheduleUsageResume(sessionId, nextResetAt);
-            }
+            await rescheduleNetworkOutage(networkOutageTrack);
             return;
           }
         }
-        this.networkOutageState.set(sessionId, {
-          ...track,
-          step: 0,
-          onlineAttempts: track.onlineAttempts + 1,
-        });
       }
       // 预算已经用尽时一条都不该说：下面的 resumeGoal → fireTurn 有 preflight 预算守卫，
       // 会立刻把目标转成 budgetLimited、一轮都不发，而这张卡片已经落库，会在会话里永久
@@ -2593,6 +2601,8 @@ export class GoalController {
       // 用户手动 resume 或下次启动的 usageLimited 重排(见 start() 里按 listUsageLimited 补排
       // timer)都会再试一次;既不落假卡片,也不把目标推进一个停滞的 active。
       // 刻意不在这里重排 timer:hydrate 不出来通常不是几十秒能自愈的,循环重排只会空转。
+      // 断网/远端设备离线等待是例外:本地探针通过时远端执行机可能仍未上线,必须继续按退避重排
+      // (受 24h 上限约束),并保留在 usageResumeTimers 里以便 peer-online 信号唤醒。
       // ensureSession 是幂等的 ensure 语义,下面 resumeGoal 再调一次拿到的是同一个 session。
       // **预算已耗尽的目标不需要 live session 就能收口**: fireTurn 的预算 preflight 跑在
       // ensureSession 之前, 会把状态转成 budgetLimited(终态)并 stopSession。把下面的
@@ -2607,7 +2617,17 @@ export class GoalController {
           sessionId,
           lastReason: state.lastReason ?? null,
         });
+        if (networkOutageTrack) {
+          await rescheduleNetworkOutage(networkOutageTrack);
+        }
         return;
+      }
+      if (networkOutageTrack) {
+        this.networkOutageState.set(sessionId, {
+          ...networkOutageTrack,
+          step: 0,
+          onlineAttempts: networkOutageTrack.onlineAttempts + 1,
+        });
       }
       if (this.deps.persistGoalNotice && !budgetAlreadyExhausted) {
         // 过载与账号限流共用 usageLimited 状态和这同一个 timer，但说法必须分开：

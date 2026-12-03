@@ -476,9 +476,6 @@ export class NetworkRecoveryAutoResume {
   notifyNetworkChanged(source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change'): void {
     if (this.disposed || this.waits.size === 0) return;
     this.probeStep = 0;
-    if (source === 'device-link-connected') {
-      this.lastConfirmedOnlineAt = this.deps.now();
-    }
     this.deps.log('network-recovery wake signal received', { source, waitingCount: this.waits.size });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
   }
@@ -544,7 +541,7 @@ export class NetworkRecoveryAutoResume {
       // 1. Prune expired or superseded waits first.
       for (const [sessionId, wait] of [...this.waits]) {
         if (!this.deps.isCurrent(sessionId, wait.token)) {
-          this.clearSessionWait(sessionId);
+          this.clearSessionWait(sessionId, wait);
           continue;
         }
         if (now >= wait.expiresAt) {
@@ -553,7 +550,7 @@ export class NetworkRecoveryAutoResume {
             firstFailedAt: wait.firstFailedAt,
             expiresAt: wait.expiresAt,
           });
-          this.clearSessionWait(sessionId);
+          this.clearSessionWait(sessionId, wait);
           this.tracks.delete(sessionId);
           this.deps.cancel(sessionId, wait.token);
         }
@@ -634,12 +631,12 @@ export class NetworkRecoveryAutoResume {
     const wait = this.waits.get(sessionId);
     if (!wait || wait.token !== token || wait.firing) return;
     if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
-      this.clearSessionWait(sessionId);
+      this.clearSessionWait(sessionId, wait);
       return;
     }
     const now = this.deps.now();
     if (now >= wait.expiresAt) {
-      this.clearSessionWait(sessionId);
+      this.clearSessionWait(sessionId, wait);
       this.tracks.delete(sessionId);
       this.deps.cancel(sessionId, token);
       return;
@@ -649,12 +646,12 @@ export class NetworkRecoveryAutoResume {
     wait.firing = true;
     try {
       if (!(await this.deps.isEligible(sessionId))) {
-        this.clearSessionWait(sessionId);
+        this.clearSessionWait(sessionId, wait);
         this.deps.cancel(sessionId, token);
         return;
       }
       if (this.disposed || this.generations.get(sessionId) !== generation || !this.deps.isCurrent(sessionId, token)) {
-        this.clearSessionWait(sessionId);
+        this.clearSessionWait(sessionId, wait);
         return;
       }
 
@@ -679,7 +676,7 @@ export class NetworkRecoveryAutoResume {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
         });
-        this.clearSessionWait(sessionId);
+        this.clearSessionWait(sessionId, wait);
         this.deps.cancel(sessionId, token);
         return;
       }
@@ -687,7 +684,7 @@ export class NetworkRecoveryAutoResume {
       if (outcome === 'capacity-wait') {
         // Scheduler concurrency is temporarily full: retain wait without burning an attempt.
         if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
-          this.clearSessionWait(sessionId);
+          this.clearSessionWait(sessionId, wait);
           return;
         }
         this.tracks.set(sessionId, {
@@ -700,7 +697,7 @@ export class NetworkRecoveryAutoResume {
         return;
       }
 
-      this.clearSessionWait(sessionId);
+      this.clearSessionWait(sessionId, wait);
       if (outcome !== 'resumed') {
         this.deps.cancel(sessionId, token);
       }
@@ -744,9 +741,10 @@ export class NetworkRecoveryAutoResume {
     this.clearSessionWait(sessionId);
   }
 
-  private clearSessionWait(sessionId: string): void {
+  private clearSessionWait(sessionId: string, expectedWait?: PendingNetworkWait): void {
     const existing = this.waits.get(sessionId);
     if (!existing) return;
+    if (expectedWait !== undefined && existing !== expectedWait) return;
     if (existing.wakingTimer !== null) {
       this.deps.clearTimer(existing.wakingTimer);
       existing.wakingTimer = null;

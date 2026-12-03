@@ -1837,7 +1837,7 @@ export class AgentInputCoordinator {
         ? this.quotaScheduleOrigins.get(state.activeTurn.item) : undefined;
       if (pending.stateRef !== state || pending.recoveryOwner === 'interrupted') return undefined;
       recovery = pending.recovery;
-    } else if (!isUsageLimitCandidateCurrent(state)) return undefined;
+    } else if (!isUsageLimitCandidateCurrent(state) && !isNetworkRecoveryCandidateCurrent(state)) return undefined;
     const item = recovery?.kind === 'active-turn' ? recovery.item
       : recovery?.kind === 'queue-head' ? state.pendingQueue.find(item => item.clientId === recovery.clientId) : undefined;
     if (!item || item.sharedTaskAuthor) return undefined;
@@ -7297,12 +7297,12 @@ export class AgentInputCoordinator {
           }
           latest.activeTurn = null;
           this.discardAutoResumeBeforeDispatch(sessionId, head);
-          this.emit(sessionId);
           this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(
             sessionId,
             errorMessage(err),
             parseAgentErrorCode(errorMessage(err))?.code,
           );
+          this.emit(sessionId);
           this.deps.onQueueEmptied?.(sessionId);
           return;
         }
@@ -7375,7 +7375,12 @@ export class AgentInputCoordinator {
         }
         this.recoverOrcaReportPreparation(sessionId, latest, head, err);
         this.emit(sessionId);
-        if (!latest.queueAbortPending && !latest.autoResumePending && !latest.usageLimitWait) {
+        if (
+          !latest.queueAbortPending &&
+          !latest.autoResumePending &&
+          !isUsageLimitCandidateCurrent(latest) &&
+          !isNetworkRecoveryCandidateCurrent(latest)
+        ) {
           const parsedCode = parseAgentErrorCode(latest.error ?? '')?.code;
           this.notifyNetworkRecoverableError(
             sessionId,
@@ -7419,7 +7424,8 @@ export class AgentInputCoordinator {
         !recovering &&
         !latest.queueAbortPending &&
         !latest.autoResumePending &&
-        !latest.usageLimitWait &&
+        !isUsageLimitCandidateCurrent(latest) &&
+        !isNetworkRecoveryCandidateCurrent(latest) &&
         latest.recovery?.kind === 'active-turn'
       ) {
         const parsedCode = parseAgentErrorCode(latest.error ?? '')?.code;
@@ -7562,7 +7568,6 @@ export class AgentInputCoordinator {
         }
         latest.activeTurn = null;
         this.discardAutoResumeBeforeDispatch(sessionId, item);
-        this.emit(sessionId);
         const failureCode =
           parseAgentErrorCode(result.message)?.code ??
           (result.kind === 'host-send' ? result.code : undefined);
@@ -7573,6 +7578,7 @@ export class AgentInputCoordinator {
           failureCode,
           failureReason,
         );
+        this.emit(sessionId);
         this.deps.onQueueEmptied?.(sessionId);
         return;
       }
@@ -7664,7 +7670,8 @@ export class AgentInputCoordinator {
         !cancelledByUserBoundary &&
         !latest.queueAbortPending &&
         !latest.autoResumePending &&
-        !latest.usageLimitWait &&
+        !isUsageLimitCandidateCurrent(latest) &&
+        !isNetworkRecoveryCandidateCurrent(latest) &&
         !scheduledQuotaAdmission
       ) {
         const failureCode =
@@ -7738,7 +7745,8 @@ export class AgentInputCoordinator {
       !recovering &&
       !latest.queueAbortPending &&
       !latest.autoResumePending &&
-      !latest.usageLimitWait &&
+      !isUsageLimitCandidateCurrent(latest) &&
+      !isNetworkRecoveryCandidateCurrent(latest) &&
       latest.recovery?.kind === 'active-turn'
     ) {
       const failureCode =
@@ -8268,7 +8276,6 @@ export class AgentInputCoordinator {
       return;
     }
     this.discardAutoResumeBeforeDispatch(sessionId, item);
-    this.emit(sessionId);
     const parsedCode = parseAgentErrorCode(message)?.code;
     this.maybeNotifyNetworkRecoverableAfterAutoResumeDiscard(
       sessionId,
@@ -8276,6 +8283,7 @@ export class AgentInputCoordinator {
       parsedCode,
       parsedCode,
     );
+    this.emit(sessionId);
     this.deps.onQueueEmptied?.(sessionId);
   }
 
@@ -9395,8 +9403,8 @@ export class AgentInputCoordinator {
       (kind !== 'active-turn' && kind !== 'queue-head') ||
       recoveryClientId !== item.clientId ||
       state.activeTurn ||
-      state.usageLimitWait ||
-      state.networkRecoveryWait ||
+      isUsageLimitCandidateCurrent(state) ||
+      isNetworkRecoveryCandidateCurrent(state) ||
       this.isExecutionPaused(sessionId)
     ) {
       return;
@@ -9413,8 +9421,9 @@ export class AgentInputCoordinator {
       this.deps.onNetworkRecoverableError &&
         !item.sharedTaskAuthor &&
         !state.autoResumePending &&
-        !state.usageLimitWait &&
-        !state.providerGroupSwitchHold &&
+        !isUsageLimitCandidateCurrent(state) &&
+        !isNetworkRecoveryCandidateCurrent(state) &&
+        !isProviderGroupSwitchHoldLive(state) &&
         (!isSchedulerManagedInput(item) || Boolean(item.origin?.kind === 'scheduler' && item.origin.runId)) &&
         (state.recovery?.kind === 'active-turn' || (beforeDispatch && state.recovery?.kind === 'queue-head')) &&
         state.error !== null,
@@ -9460,8 +9469,9 @@ export class AgentInputCoordinator {
       state.queueAbortPending ||
       state.activeTurn !== null ||
       state.autoResumePending !== null ||
-      state.usageLimitWait !== null ||
-      state.networkRecoveryWait !== null ||
+      isUsageLimitCandidateCurrent(state) ||
+      isNetworkRecoveryCandidateCurrent(state) ||
+      isProviderGroupSwitchHoldLive(state) ||
       state.error === null ||
       state.recovery?.kind !== 'active-turn'
     ) {
@@ -10007,7 +10017,7 @@ export class AgentInputCoordinator {
       const inShortBackoff = state.autoResumePending !== null;
       const inGroupHold = isProviderGroupSwitchHoldLive(state);
       if (!inShortBackoff && !inGroupHold) continue;
-      if (state.usageLimitWait !== null || state.networkRecoveryWait !== null) continue;
+      if (isUsageLimitWaitLive(state) || isNetworkRecoveryWaitLive(state)) continue;
       const item = state.recovery.kind === 'active-turn'
         ? state.recovery.item
         : state.pendingQueue.find(

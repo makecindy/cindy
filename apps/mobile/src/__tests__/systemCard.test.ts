@@ -98,6 +98,21 @@ describe('systemCard', () => {
     ]);
   });
 
+  it('formats goal-resumed cards separately for usage, capacity, and network recovery', () => {
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'usage-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalResumed'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'capacity-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalCapacityRetry'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'network-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalNetworkResumed'),
+      rows: [],
+    });
+  });
+
   it('formats desktop compact and command result cards without adding local commands', () => {
     expect(parseMobileLocalSystemCommand('/cmd')).toBeNull();
     expect(parseMobileLocalSystemCommand('/compact')).toBeNull();
