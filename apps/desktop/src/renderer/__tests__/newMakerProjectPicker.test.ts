@@ -262,13 +262,14 @@ describe('Shared create project picker', () => {
     );
   });
 
-  it('keeps the worktree checkbox owned by direct checkbox interaction alone', () => {
+  it('keeps the worktree checkbox owned by explicit user interaction alone', () => {
     // 勾选状态只属于用户——
     //  1) 组件内不存在任何 useEffect 自动改写 enabled 的路径(资格变化不改状态;
     //     OFF 时禁止开启，旧 ON 仍保留显式关闭入口;旧 handleAutoDisable 不得复活);
-    //  2) 用户点击 checkbox → 写穿工作端记忆(本地专用单字段 setter /
+    //  2) 用户切换开关、点「用 worktree 开始」或在主目录受阻时直接点选其它分支 →
+    //     均经同一 onEnabledChange 写穿工作端记忆(本地专用单字段 setter /
     //     device-link 远程 apply-new-maker-worktree-pref);
-    //  3) 分支选择只修改源分支,永远不调用 onEnabledChange;
+    //  3) 主目录可切时分支选择只切换主目录，不调用 onEnabledChange;
     //  4) checkbox 原样直出记忆(播种无 baseRepo 点亮门槛),资格未就绪时
     //     发送侧保留输入并阻塞创建,绝不静默降级到普通 session。
     expect(worktreeChipsSource).not.toContain('handleAutoDisable');

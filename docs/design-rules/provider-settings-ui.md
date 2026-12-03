@@ -15,6 +15,10 @@ Use existing Button, menu and themed settings styles; radii and hit targets foll
 controls follow §14.6, and both Light/Dark follow §10. Account usage sits below the header identity
 row with the existing layer separation, not a nested card. Provider-specific authentication and
 recovery content may fill the explanation slot without replacing the header layout.
+Every detail header (local, own-remote and plugin-engine connections) uses `PROVIDER_PANE_HEADER_CLASS`:
+a 72px minimum height with the identity row centered, so the divider below it does not move between
+providers. The left column's Smart routing entry is a fixed top bar of the same height whose full-width
+bottom border continues that divider across both columns (2026-12-01). Wrapped narrow layouts may grow.
 Identity, state, action semantics and pending implementation are defined in
 [供应商设置](../product-rules/provider-settings.md). This contract does not declare existing headers migrated.
 

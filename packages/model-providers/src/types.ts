@@ -370,6 +370,13 @@ export interface CatalogModel {
   id: string;
   /** Server entitlement state. Paid-locked models remain present for UI but are never routable. */
   availability?: "available" | "requires_payment";
+  /**
+   * Organization supplier lock (BYOK directory v3 `upstreamAccess`): the member must apply with
+   * the supplier's upstream first. Always paired with `availability: 'requires_payment'`, so every
+   * existing lock path (route guard, defaults, device-link projection) applies unchanged; only the
+   * copy and the click action differ — apply upstream instead of paying.
+   */
+  upstreamAccess?: import("./byok.js").ByokUpstreamAccess;
   /** Explicit Pi serializer; missing fields may use the matching native transport fallback. */
   /** Upstream execution API, shared by Claude Code, Codex and Pi. */
   api?: PiModelApi;

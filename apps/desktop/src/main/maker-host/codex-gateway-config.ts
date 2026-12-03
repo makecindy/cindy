@@ -99,6 +99,10 @@ export function buildCodexProxySpawnArgs(
   const args = [
     // 统一使用 CodeModeOnly，解决 Codex namespace tools 发现不及时的问题。
     '-c', 'features.code_mode_only=true',
+    // update_plan 默认关闭(网关 / 自定义供应商模型都拿不到),计划面板因此收不到
+    // 结构化步骤。由宿主统一开启,与 Claude Code 的 CLAUDE_CODE_ENABLE_TODO_TOOLS
+    // 对齐(#11024、#9871)。纯配置开关,去掉即回滚。
+    '-c', 'tools.update_plan.enabled=true',
     '-c', `model_provider="${p}"`,
     '-c', `model_providers.${p}.name="Cindy Gateway"`,
     '-c', `model_providers.${p}.base_url="${baseUrl}"`,

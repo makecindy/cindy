@@ -1,3 +1,6 @@
+/** Coalescing a move may involve both its former and current teammate. */
+export const SCHEDULE_CHANGE_MAX_TEAMMATES = 4;
+
 export type SchedulerEvent =
   | { type: 'fired'; scheduleId: string; runId: string }
   | { type: 'completed'; scheduleId: string; runId: string; sessionId: string }
@@ -19,7 +22,7 @@ export type SchedulerEvent =
    * skippedRunId 标识宿主为兼容旧客户端(只认 changed 刷新下次时间)在 skipped 之后有界合并补发的事件;
    * 旧端忽略未知字段照常重拉,已原位应用同次 skipped 补丁的现代端可据此去重。
    */
-  | { type: 'changed'; scheduleId: string; skippedRunId?: string }
+  | { type: 'changed'; scheduleId: string; skippedRunId?: string; projectTeammateIds?: string[] | null }
   | { type: 'read'; scheduleId: string }
   | { type: 'all-read' }
   | { type: 'ready' }
@@ -124,7 +127,13 @@ export function normalizeSchedulerEvent(value: unknown): NormalizedSchedulerEven
       const scheduleId = readString(value.scheduleId);
       if (!scheduleId) return unknownEvent(type);
       const skippedRunId = readString(value.skippedRunId);
-      return skippedRunId ? { type, scheduleId, skippedRunId } : { type, scheduleId };
+      const ids = value.projectTeammateIds;
+      const projectTeammateIds = ids === null ? null
+        : Array.isArray(ids) && ids.length > 0 && ids.length <= SCHEDULE_CHANGE_MAX_TEAMMATES
+          && ids.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200)
+          ? [...new Set(ids as string[])] : undefined;
+      return { type, scheduleId, ...(skippedRunId ? { skippedRunId } : {}),
+        ...(projectTeammateIds !== undefined ? { projectTeammateIds } : {}) };
     }
     case 'read': {
       const scheduleId = readString(value.scheduleId);

@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "此任务所属的插件已停用。",
+  "sessionUninstalled": "此任务所属的插件已卸载。",
+  "sessionPluginDetails": "管理插件",
+  "sessionSource": "任务来源",
+  "sessionSource_all": "全部任务",
+  "sessionSource_ordinary": "普通任务",
+  "sessionSource_plugins": "插件任务",
+  "sessionOffline": "提供此页面的电脑当前离线。",
   "sharedTaskReadOnly": "此卡片仅任务主人可操作。",
   "retry": "重新加载",
   "viewLimit": "同时打开的页面太多。滚动或收起其他页面后，这里会自动打开。",

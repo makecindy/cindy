@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "Le plugin de cette tâche est désactivé.",
+  "sessionUninstalled": "Le plugin de cette tâche est désinstallé.",
+  "sessionPluginDetails": "Gérer le plugin",
+  "sessionSource": "Origine de la tâche",
+  "sessionSource_all": "Toutes les tâches",
+  "sessionSource_ordinary": "Tâches ordinaires",
+  "sessionSource_plugins": "Tâches de plugins",
+  "sessionOffline": "L’ordinateur qui fournit cette page est hors ligne.",
   "sharedTaskReadOnly": "Seul le propriétaire de la session peut interagir avec cette carte.",
   "retry": "Recharger",
   "viewLimit": "Trop de pages sont ouvertes. Faites défiler ou repliez une autre page pour que celle-ci s’ouvre automatiquement.",

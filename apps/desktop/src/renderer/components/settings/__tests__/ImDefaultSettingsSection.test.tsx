@@ -88,8 +88,9 @@ vi.mock('../useSettingsPluginEngines', () => ({
 }));
 
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ onUnifiedSelect, fastModeConfigurable, remoteAgent, deviceId, agentDevice, pluginEngines }: {
+  ModelSelector: ({ onUnifiedSelect, fastModeConfigurable, remoteAgent, deviceId, agentDevice, pluginEngines, fallbackOption }: {
     onUnifiedSelect: (selection: object) => void; fastModeConfigurable: boolean;
+    fallbackOption?: { active: boolean; label: string; onSelect: () => unknown };
     remoteAgent?: { devices: readonly { deviceId: string }[] };
     deviceId?: string;
     agentDevice?: { deviceId: string; name: string | null } | null;
@@ -97,6 +98,9 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       onSelect: (selection: { providerId: string; modelId: string; effort?: string; deviceId?: string | null }) => void;
     };
   }) => <>
+    {/* 列表首行「自动选择」(model-selector-unified §1.2)。 */}
+    <button data-testid="follow-automatic" data-active={String(fallbackOption?.active)}
+      onClick={() => void fallbackOption?.onSelect()}>{fallbackOption?.label}</button>
     <span data-testid="route-devices">{remoteAgent?.devices.map(device => device.deviceId).join(',')}</span>
     <span data-testid="trigger-catalog">{`${deviceId ?? 'local'}|${agentDevice?.name ?? ''}`}</span>
     <button data-testid="select-codex" data-fast-configurable={String(fastModeConfigurable)}
@@ -182,7 +186,7 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     await waitFor(() => expect(summary).toHaveBeenLastCalledWith({ agentKind: 'codex', model: 'gpt-5.5' }));
     await act(async () => { finishRead(displayed); });
     expect(summary).toHaveBeenLastCalledWith({ agentKind: 'codex', model: 'gpt-5.5' });
-    expect(screen.queryByText('settings.imBot.defaults.automatic')).toBeNull();
+    expect(screen.getByTestId('follow-automatic').getAttribute('data-active')).toBe('false');
   });
   it('restores automatic selection without saving the displayed model or resetting permissions', async () => {
     const automatic = { ...defaults('codex'), automaticModel: true };
@@ -192,10 +196,9 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
     });
     window.electronAPI.maker.imDefaultSettingsSet = save;
     render(<ImDefaultSettingsSection channel="feishu" />);
-    fireEvent.click(await screen.findByText('settings.imBot.defaults.useAutomatic'));
-    await screen.findByText('settings.imBot.defaults.automatic');
+    fireEvent.click(await screen.findByTestId('follow-automatic'));
+    await waitFor(() => expect(screen.getByTestId('follow-automatic').getAttribute('data-active')).toBe('true'));
     expect(save).toHaveBeenCalledWith({ agentKind: IM_DEFAULT_SETTINGS.agentKind, agents: IM_DEFAULT_SETTINGS.agents }, 'feishu');
-    expect(screen.queryByText('settings.imBot.defaults.useAutomatic')).toBeNull();
     fireEvent.click(screen.getByTestId('select-codex'));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
     expect(save.mock.calls[1]?.[0]).toMatchObject({ agentKind: 'codex', agents: { codex: { model: 'gpt-5.5' } } });
@@ -455,7 +458,7 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
         ),
       );
 
-      fireEvent.click(await screen.findByText('settings.imBot.defaults.useAutomatic'));
+      fireEvent.click(await screen.findByTestId('follow-automatic'));
       await waitFor(() =>
         expect(save).toHaveBeenLastCalledWith(
           {

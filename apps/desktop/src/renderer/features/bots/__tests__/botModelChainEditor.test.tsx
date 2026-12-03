@@ -176,7 +176,7 @@ describe('BotModelChainEditor', () => {
       vendorKey: 'pi',
       unifiedPanel: true,
       unifiedAgents: ['pi', 'claude-code'],
-      triggerVariant: 'settings',
+      triggerVariant: 'field',
     });
   });
 

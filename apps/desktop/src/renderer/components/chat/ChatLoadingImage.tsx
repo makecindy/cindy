@@ -7,15 +7,23 @@ import {
   SHARE_PENDING_IMAGE_ATTR,
 } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
-import { REMOTE_MEDIA_SCHEME } from '@/../shared/remoteMediaUrl';
 
 /**
- * How far outside the scroll viewport an image from another computer starts
- * loading, in viewport heights above and below. Generous on purpose, so
- * switching back to a task or scrolling normally finds images already there;
- * only images far away wait instead of all competing for the device link.
+ * How far outside the scroll viewport a chat image starts loading, in viewport
+ * heights above and below. Generous on purpose, so switching back to a task or
+ * scrolling normally finds images already there; only images far away wait
+ * instead of saturating the device link (remote) or main I/O and Chromium's
+ * image decode cache (local image-heavy sessions).
  */
-const REMOTE_PRELOAD_VIEWPORTS = 3;
+const PRELOAD_VIEWPORTS = 3;
+
+/**
+ * Inline data/blob URLs are already in memory; external, local-protocol, and
+ * remote images wait until near the scroll viewport.
+ */
+function shouldDeferImageLoad(src: string | undefined): boolean {
+  return typeof src === 'string' && src.length > 0 && !src.startsWith('data:') && !src.startsWith('blob:');
+}
 
 /** Keep a visible frame until the browser has received and decoded the image. */
 export function ChatLoadingImage(props: ComponentProps<'img'>) {
@@ -34,9 +42,9 @@ function scrollRootOf(element: HTMLElement): HTMLElement | null {
 }
 
 /**
- * Remote images are fetched from the other computer on request. The hidden
- * `<img>` cannot use native lazy loading (it never becomes visible), so the
- * visible placeholder is observed instead. Once near, it stays near.
+ * Off-screen chat images wait until near the scroll viewport before fetching.
+ * The hidden `<img>` cannot use native lazy loading (it never becomes visible),
+ * so the visible placeholder is observed instead. Once near, it stays near.
  */
 function useNearScrollViewport(defer: boolean) {
   const placeholderRef = useRef<HTMLSpanElement>(null);
@@ -52,7 +60,7 @@ function useNearScrollViewport(defer: boolean) {
     const observeNearScroll = () => {
       const root = scrollRootOf(placeholder);
       // rootMargin percentages resolve against the root's width, so use pixels.
-      const preload = Math.round(REMOTE_PRELOAD_VIEWPORTS * (root?.clientHeight ?? window.innerHeight));
+      const preload = Math.round(PRELOAD_VIEWPORTS * (root?.clientHeight ?? window.innerHeight));
       const intersection = new IntersectionObserver(
         (entries) => {
           if (!entries.some((entry) => entry.isIntersecting)) return;
@@ -87,8 +95,7 @@ function useNearScrollViewport(defer: boolean) {
 function ImageLoad({ onLoad, style, className, src, ...props }: ComponentProps<'img'>) {
   const { t } = useTranslation();
   const [loaded, setLoaded] = useState(false);
-  const remote = typeof src === 'string' && src.startsWith(`${REMOTE_MEDIA_SCHEME}:`);
-  const { placeholderRef, near } = useNearScrollViewport(remote);
+  const { placeholderRef, near } = useNearScrollViewport(shouldDeferImageLoad(src));
   return (
     <>
       {!loaded && (
@@ -106,7 +113,7 @@ function ImageLoad({ onLoad, style, className, src, ...props }: ComponentProps<'
         {...props}
         src={near ? src : undefined}
         // 分享图自己读图片字节,不必等这里加载完:克隆时去掉占位、显示这张图;
-        // 还没开始取的远程图把地址交给分享管线。
+        // 还没滚到附近、暂缓加载的图把地址交给分享管线。
         {...(loaded ? {} : { [SHARE_PENDING_IMAGE_ATTR]: '' })}
         {...(near ? {} : { [SHARE_DEFERRED_IMAGE_SRC_ATTR]: src })}
         className={cn(
@@ -126,7 +133,14 @@ function ImageLoad({ onLoad, style, className, src, ...props }: ComponentProps<'
                 // report a late decode failure against the new source.
                 if (!image.isConnected) return;
                 setLoaded(true);
-                image.dispatchEvent(new Event('error'));
+                // Chromium rejects img.decode() with EncodingError once its
+                // image decode cache fills up (e.g. long image-heavy sessions),
+                // even when the image loaded cleanly with valid dimensions and
+                // paints normally on demand. Only treat zero-dimension failures
+                // as broken.
+                if (image.naturalWidth === 0 || image.naturalHeight === 0) {
+                  image.dispatchEvent(new Event('error'));
+                }
               },
             );
           } else {

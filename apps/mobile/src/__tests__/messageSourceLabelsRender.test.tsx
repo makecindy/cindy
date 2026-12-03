@@ -5,6 +5,7 @@
  */
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { Platform } from "react-native";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 // This suite renders zh-CN only. Keep the real i18n initializer, Chinese catalog
 // and English fallback without collecting the ten unused locale catalogs.
@@ -78,13 +79,16 @@ const viewportHarness = vi.hoisted(() => ({
 vi.mock("react-native", async () => {
   const React = await import("react");
   // onLongPress 映射到 contextmenu,便于测试长按显示来源 ID。
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
       "div",
       {
         ref: nativeRef,
         "data-testid": testID,
+        "data-native-text": nativeText,
+        "data-font-size": layoutStyle.fontSize,
+        "data-line-height": layoutStyle.lineHeight,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -122,7 +126,7 @@ vi.mock("react-native", async () => {
   }
   return {
     View: view,
-    Text: view,
+    Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
     ScrollView: view,
     Modal: () => null,
@@ -199,6 +203,9 @@ vi.mock("@legendapp/list/react-native", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   ArrowDown: () => createElement("span", { "data-testid": "audio-fetch-icon" }),
+  CornerDownLeft: () => null,
+  CornerDownRight: () => null,
+  Terminal: () => null,
   Stethoscope: () => null,
   Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null,
@@ -380,14 +387,15 @@ vi.mock("@/session/messageActions", async (original) => ({
 }));
 
 import { i18n } from "@/i18n";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
+import { companionProcessItems } from "@/session/companionConversationPresentation";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
-import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
 
@@ -438,31 +446,63 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
+// P1-6: the native renderer and its Markdown marks each have their own style.
+// A table-WebView or provider-only test cannot catch a missed heading/code span.
+it('rescales native Markdown text in place across body, heading, quote, list and code', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const lines = ['# HeadingOne', '## HeadingTwo', 'BodySample', '> QuoteSample',
+    '- ListSample', 'Before `inlineSample` after', '```txt\nBlockSample\n```'];
+  const layout = buildMessageContentLayout({ screenWidth: 390 });
+  const metrics = (text: string) => {
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (!walker.currentNode.textContent?.includes(text)) continue;
+      const el = walker.currentNode.parentElement?.closest('[data-font-size]');
+      return [Number(el?.getAttribute('data-font-size')), Number(el?.getAttribute('data-line-height'))];
+    }
+    throw new Error('Missing message text: ' + text);
+  };
+  try {
+    for (const [step, multiplier] of [['md', 1], ['xl', 1.25], ['xs', 0.88]] as const) {
+      act(() => root.render(<ReadingScaleContext.Provider value={step}>
+        <MarkdownBody layout={layout} text={lines.join('\n\n')} selectable />
+      </ReadingScaleContext.Provider>));
+      for (const [sample, size, height] of [
+        ['HeadingOne', 20, 28], ['HeadingTwo', 18, 28], ['BodySample', 17, 26],
+        ['QuoteSample', 17, 26], ['ListSample', 17, 26], ['inlineSample', 15, 20], ['BlockSample', 15, 20],
+      ] as const) expect(metrics(sample), sample).toEqual([size * multiplier, height * multiplier]);
+    }
+  } finally { act(() => root.unmount()); }
+});
+
 // Production MessageRenderer entrance, not a copied card predicate. A saved Pi
 // tool call must offer remote controls to the owner, while scoped guest peers
 // cannot use that same entrance. Minimal failure: one Pi tool-use row; UI tier.
-it('opens Pi subagent controls only for a same-account remote task', () => {
-  const tool = { ...msg('pi-tool', { toolUseId: 'pi-tool', toolName: 'subagent', input: { task: 'Check' } }, null),
-    role: 'tool_use' as const, toolUseId: 'pi-tool' };
-  const updates = new Map<string, AgentTaskUpdate>([['pi-tool', {
-    provider: 'pi', taskId: 'pi-run', parentToolUseId: 'pi-tool', status: 'running',
-  }]]);
-  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true }, updates);
+it.each([
+  ['pi', 'subagent'],
+  ['codex', 'collab:spawnAgent'],
+] as const)('offers %s detail only for a same-account remote task', (provider, toolName) => {
+  const tool = { ...msg(provider + '-spawn', { toolUseId: provider + '-spawn', toolName, input: { task: 'Check' } }, null),
+    role: 'tool_use' as const };
+  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
   try {
     act(() => root.render(<MessageRenderer items={items} sessionId="s" remoteDeviceId="owner-device" parentIsPi />));
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeTruthy();
     const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
     expect(toggle).toBeTruthy();
     act(() => toggle?.click());
-    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeTruthy();
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={sharedTaskGuestPeer('shared-task', 'guest', 'owner-device')} parentIsPi />));
-    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeNull();
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={providerShareHostPeer('provider-share', 'owner-device')} parentIsPi />));
-    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeNull();
+    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
   } finally {
     act(() => root.unmount());
   }
@@ -1580,5 +1620,187 @@ it('hides non-mismatch dispatchRoute and shows readable plugin names only on fal
     expect(fallback.host.textContent).not.toContain('acp-plugin:');
   } finally {
     fallback.unmount();
+  }
+});
+
+// Scope regression: render the same link and incoming task message through both real chat modes.
+it('keeps the ordinary session task link and message bubble when the companion chip is available', () => {
+  const reply = { ...msg('answer', '见[排查任务](cindy://session/example)', null), role: 'assistant' as const };
+  const incoming = msg('incoming', '结果已就绪', {
+    origin: { kind: 'session', senderSessionId: 'example', senderSessionTitle: '排查任务' },
+  });
+  const mounted = mount([reply, incoming], { onOpenSessionLink: vi.fn() });
+  try {
+    expect(mounted.host.textContent).toContain('↳\u00a0排查任务');
+    expect(mounted.host.querySelector('[data-testid="message.userBubble"]')).not.toBeNull();
+    mounted.rerender({ companion: true });
+    expect(mounted.host.textContent).not.toContain('↳\u00a0排查任务');
+    expect(mounted.host.querySelector('[data-testid="companion.taskLetterPill"]')).not.toBeNull();
+    mounted.rerender({ companion: false });
+    expect(mounted.host.textContent).toContain('↳\u00a0排查任务');
+    expect(mounted.host.querySelector('[data-testid="companion.taskLetterPill"]')).toBeNull();
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('keeps the Android companion task title in the selectable paragraph and opens the link', () => {
+  const previous = Platform.OS;
+  Platform.OS = 'android';
+  const onOpenSessionLink = vi.fn();
+  const url = 'cindy://session/example';
+  const mounted = mount([{ ...msg('answer', `查看[排查任务](${url})后继续`, null), role: 'assistant' }], {
+    companion: true, onOpenSessionLink,
+  });
+  try {
+    const link = [...mounted.host.querySelectorAll<HTMLElement>('[data-native-text]')].find(span =>
+      !span.childElementCount && span.textContent?.includes('排查任务'));
+    // Android embeds a child View as an object placeholder in the parent TextView's selection.
+    expect(link?.parentElement?.hasAttribute('data-native-text')).toBe(true);
+    act(() => link!.click());
+    expect(onOpenSessionLink).toHaveBeenCalledWith(url);
+  } finally {
+    mounted.unmount();
+    Platform.OS = previous;
+  }
+});
+
+it('renders companion task letters as a collapsible left-aligned pill instead of a user bubble', () => {
+  const onOpenOriginSession = vi.fn();
+  const bodyText = '群聊表情头像已恢复并推回原分支。\n第二行补充细节。'.padEnd(1799, '文') + '🦊' + '**原文**'.repeat(400);
+  const letter = msg(
+    'letter-1',
+    bodyText,
+    { origin: { kind: 'session', senderSessionId: 'dev-1::task-emoji', senderSessionTitle: '优化群聊emoji交互体验' } },
+  );
+  const mounted = mount([letter], {
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+  });
+  try {
+    expect(mounted.host.querySelector('[data-testid="message.userBubble"]')).toBeNull();
+    expect(mounted.host.querySelector('[data-testid="message.sessionOrigin"]')).toBeNull();
+    const row = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterRow"]');
+    const pill = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+    expect(row?.getAttribute('data-padding-left')).toBe('38');
+    expect(pill?.textContent).toContain('优化群聊emoji交互体验');
+    expect(pill?.textContent).toContain('回信');
+    expect(pill?.textContent).toContain('群聊表情头像已恢复并推回原分支。');
+    expect(mounted.host.querySelector('[data-testid="companion.taskLetterBody"]')).toBeNull();
+
+    act(() => pill!.click());
+    const body = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterBody"]');
+    const runs = [...body!.querySelectorAll('[data-native-text-view] [data-selectable="true"]')].map(node => node.textContent!);
+    expect(runs.join('')).toBe(bodyText);
+    expect(runs.every(run => run.length <= 1800 && !/[\uD800-\uDBFF]$/.test(run))).toBe(true);
+    const openBtn = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterOpen"]');
+    expect(openBtn?.textContent).toContain('打开任务');
+    act(() => openBtn!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-1::task-emoji');
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('renders companion started tasks in the reply footer and standalone card with live status', () => {
+  const onOpenOriginSession = vi.fn();
+  const onOpenSessionLink = vi.fn();
+  const sharedLink = 'cindy://session/shared-target?device=shared-task-peer';
+  remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+    {
+      id: 'task-live',
+      userId: 'u',
+      title: '盘点模型配置入口的智能路由接入与切换方式',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude',
+      effort: 'medium',
+      permissionMode: 'default',
+      fastMode: false,
+      status: 'active',
+      agentKind: 'cc',
+      userSendAt: null,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      deviceLinkDeviceId: 'dev-1',
+    },
+    {
+      id: 'task-archived',
+      userId: 'u',
+      title: '历史已归档任务',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      model: 'claude',
+      effort: 'medium',
+      permissionMode: 'default',
+      fastMode: false,
+      status: 'archived',
+      agentKind: 'cc',
+      userSendAt: null,
+      createdAt: '2026-11-30T00:00:00Z',
+      updatedAt: '2026-11-30T00:00:00Z',
+      deviceLinkDeviceId: 'dev-1',
+    },
+  ]);
+
+  const rawRows: RemoteMessage[] = [
+    msg('u1', '整理模型入口', null),
+    { ...msg('t1', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 's1', input: { name: 'send_to_session' } }, null), role: 'tool_use' },
+    { ...msg('r1', JSON.stringify({ ok: true, target_session_id: 'task-live', target_title: '旧标题', wake_kind: 'created' }), null), role: 'tool_result', toolUseId: 's1' },
+    { ...msg('a1', '已在 Cindy 项目启动任务。', { turnCompleted: true }), role: 'assistant' },
+    msg('u2', '再开一个未回复的', null),
+    { ...msg('t2', { toolName: 'send_to_session', toolUseId: 's2', input: {} }, null), role: 'tool_use' },
+    { ...msg('r2', JSON.stringify({ ok: true, target_session_id: 'task-archived', target_title: '历史已归档任务', wake_kind: 'woken' }), null), role: 'tool_result', toolUseId: 's2' },
+    { ...msg('t3', { toolName: 'send_to_session', toolUseId: 's3', input: {} }, null), role: 'tool_use' },
+    { ...msg('r3', JSON.stringify({ ok: true, target_session_id: sharedLink, target_title: '共享任务', wake_kind: 'queued' }), null), role: 'tool_result', toolUseId: 's3' },
+  ];
+  const items = companionProcessItems(buildMobileMessageRenderItems(rawRows, { isSessionStreaming: true }), true);
+  const mounted = mount([], {
+    items,
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+    onOpenSessionLink,
+  });
+  try {
+    const footer = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksFooter"]');
+    expect(footer?.textContent).toContain('开了任务');
+    expect(footer?.textContent).toContain('盘点模型配置入口的智能路由接入与切换方式');
+    expect(footer?.textContent).toContain('空闲');
+    act(() => remoteSessionStore.setDeviceIdentity([{ deviceId: 'relinked-mac', name: 'Mac' }]));
+    mounted.rerender({ remoteDeviceId: 'unrelated-mac' });
+    expect(footer?.textContent).toContain('旧标题');
+    expect(footer?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+    mounted.rerender({ remoteDeviceId: 'relinked-mac' });
+    expect(footer?.textContent).toContain('盘点模型配置入口的智能路由接入与切换方式');
+    expect(footer?.textContent).toContain('空闲');
+    act(() => remoteSessionStore.batch(() =>
+      remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'task-live', phase: 'running', attention: false })));
+    expect(footer?.textContent).toContain('运行中');
+    act(() => remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'task-live', phase: 'error', attention: false }));
+    expect(footer?.textContent).toContain('出错');
+
+    const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
+    act(() => footerRow!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledWith('task-live');
+    act(() => remoteSessionStore.applySessionPatch('dev-1', 'task-live', { status: 'archived' }));
+    expect(footerRow?.textContent).toContain('旧标题');
+    expect(footer?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+
+    const card = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTasksCard"]');
+    expect(card?.textContent).toContain('交出的任务');
+    expect(card?.textContent).toContain('历史已归档任务');
+    // Archived task keeps only the link, no status suffix (Desktop parity).
+    expect(card?.querySelector('[data-testid="companion.startedTaskStatus"]')).toBeNull();
+    act(() => card!.querySelector<HTMLElement>('[aria-label="打开任务「共享任务」"]')!.click());
+    expect(onOpenSessionLink).toHaveBeenCalledExactlyOnceWith(sharedLink);
+    expect(onOpenOriginSession).toHaveBeenCalledTimes(1);
+  } finally {
+    mounted.unmount();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);
+    remoteSessionStore.setDeviceIdentity([]);
   }
 });

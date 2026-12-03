@@ -25,7 +25,8 @@ import { open as openFile, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
-import { getLog, scopeSlot } from './moduleScope.js';
+import { getLog, getScope, scopeSlot } from './moduleScope.js';
+import { createFeishuTenantRest, createRedactedFeishuRestHttp } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -411,11 +412,21 @@ export function bindClient(c: BotCredentials): void {
   if (!sameBoundAccount(c)) clearAccountScopedOutboundState();
   S().lastBoundCreds = c;
   S().creds = c;
-  S().client = new Lark.Client({
+  const redact = getScope().redactRestErrors;
+  const createHttp = () => redact ? createRedactedFeishuRestHttp(Lark.defaultHttpInstance) : Lark.defaultHttpInstance;
+  const rest = createFeishuTenantRest(createHttp, async () => {
+    if (S().client !== client) return undefined;
+    const token = await client.tokenManager.getTenantAccessToken({});
+    return S().client === client ? token : undefined;
+  });
+  const client = new Lark.Client({
+    ...rest,
     appId: c.appId,
     appSecret: c.appSecret,
     domain: c.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    ...(redact && { logger: getLog() }),
   });
+  S().client = client;
 }
 
 export function unbindClient(): void {

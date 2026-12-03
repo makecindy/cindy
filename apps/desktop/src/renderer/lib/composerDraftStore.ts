@@ -39,6 +39,7 @@
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
+import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
 import type { BotGroupQuoteView } from '../../shared/botGroupChat';
 import {
   appendQuoteToComposerDocument,
@@ -88,6 +89,7 @@ export interface ComposerDraft {
   quotes?: ChatQuote[];
   /** Unsent group reply reference, scoped to the same owner/group as this draft. */
   botGroupQuote?: BotGroupQuoteView;
+  botGroupMentions?: BotGroupTrackedMention[];
   /**
    * 内置浏览器页面评论(browser-comment-chip):待随下一条消息发送的评论列表,
    * composer 渲染为「N 条注释」胶囊,发送时序列化为 `# Browser comments:` 段

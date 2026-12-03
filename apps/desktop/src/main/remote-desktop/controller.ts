@@ -1024,7 +1024,7 @@ export class RemoteDesktopController {
         ...caps,
         displays: publicDisplays,
         automaticReconnect: true,
-        idleLock: Boolean(this.deps.lockScreen),
+        idleLock: Boolean(this.deps.lockScreen && caps.lockOnExit !== false),
         ...(this.deps.lockScreen && this.deps.hostIdle?.() ? { hostIdle: true } : {}),
         // Only hosts that offer a privacy screen say how they protect, so viewers can
         // suggest turning it on; others keep the plain lock wording.

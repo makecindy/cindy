@@ -1,3 +1,4 @@
+import { assertModelChoiceCurrent, landedModelChoice, sessionChoicePredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
@@ -56,6 +57,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   sessionId: string,
   patch: AgentSwitchRowPatch,
   { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }: AgentSwitchRowPorts<OwnerScope>,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
   const db = getDbClient().drizzle;
@@ -88,13 +90,16 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   }
   // RETURNING keeps the projection tied to this committed write, including axes
   // omitted by the caller. A later SELECT could observe a newer selection.
-  const [committed] = await db.update(sessions).set(setObj).where(eq(sessions.id, sessionId))
+  if (modelChoiceCommit) setObj.pendingModelChoice = landedModelChoice(modelChoiceCommit);
+  const [committed] = await db.update(sessions).set(setObj)
+    .where(modelChoiceCommit ? sessionChoicePredicate(sessionId, modelChoiceCommit.expected) : eq(sessions.id, sessionId))
     .returning({
       id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
       agentDeviceId: sessions.agentDeviceId,
       providerId: sessions.providerId, effort: sessions.effort, fastMode: sessions.fastMode,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
     });
+  if (modelChoiceCommit) assertModelChoiceCurrent(!!committed);
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
   broadcastSessionPatched(
     sessionId,

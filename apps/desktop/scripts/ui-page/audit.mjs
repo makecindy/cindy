@@ -36,6 +36,20 @@ export function pageAudit() {
       if (!el.closest('[title]')) truncatedWithoutTitle.push(item);
     } else if (overflowX || overflowY) clipped.push({ ...item, axis: overflowX ? 'x' : 'y' });
   }
+  // Model fields (ModelSelector triggerVariant="field") are at least 200px unless the whole row they sit
+  // in is narrower (MODEL_FIELD_MIN_WIDTH_PX): a squeezed field means its row should have wrapped.
+  const narrowModelFields = [];
+  for (const field of document.body.querySelectorAll('[data-model-field]')) {
+    const box = field.getBoundingClientRect();
+    if (!box.width) continue;
+    let row = field.parentElement;
+    while (row && row.getBoundingClientRect().width <= box.width + 1) row = row.parentElement;
+    if (!row) continue;
+    const style = getComputedStyle(row);
+    const room = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (box.width + 0.5 < Math.min(200, room))
+      narrowModelFields.push(`${field.getAttribute('aria-label') || describe(field)} is ${Math.round(box.width)}px (row ${Math.round(room)}px)`);
+  }
   const runtime = window.__uiPage;
   // Three or more segments read as a key on their own; two-segment text (`bots.send`, but also
   // `example.com`) counts only when it is an actual translation key.
@@ -52,6 +66,7 @@ export function pageAudit() {
   }
   return {
     horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
+    narrowModelFields,
     rawKeys,
     clipped,
     truncatedWithoutTitle,
@@ -64,6 +79,8 @@ export function pageAudit() {
 export function auditOutcome(audit) {
   const errors = [];
   if (audit.horizontalOverflow) errors.push('page overflows horizontally');
+  if (audit.narrowModelFields?.length)
+    errors.push(`model field narrower than 200px: ${audit.narrowModelFields.join('; ')}`);
   if (audit.rawKeys.length) errors.push(`untranslated keys rendered: ${audit.rawKeys.join(', ')}`);
   if (audit.mutations.length)
     errors.push(`host mutations attempted: ${audit.mutations.join(', ')}`);

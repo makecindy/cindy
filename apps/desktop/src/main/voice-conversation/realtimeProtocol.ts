@@ -1,4 +1,48 @@
-import type { RealtimeProtocol } from '../../shared/realtimeVoice.js';
+import {
+  realtimeSpeedRange,
+  type RealtimeProtocol,
+} from '../../shared/realtimeVoice.js';
+
+const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
+
+/**
+ * Guard against Whisper / 4o-transcribe echoing a comma-separated prompt list
+ * verbatim when captured audio is silence or low-energy noise.
+ */
+export function isPromptEchoTranscript(transcript: string, prompt?: string): boolean {
+  const rawPrompt = prompt?.trim();
+  const rawTranscript = transcript.trim();
+  if (!rawPrompt || !rawTranscript) return false;
+  const normPrompt = rawPrompt.toLowerCase().replace(PROMPT_ECHO_PUNCTUATION, '');
+  const normTranscript = rawTranscript.toLowerCase().replace(PROMPT_ECHO_PUNCTUATION, '');
+  if (!normPrompt || !normTranscript) return false;
+  if (normTranscript === normPrompt) return true;
+  if (normTranscript.length >= 16 && normPrompt.includes(normTranscript)) return true;
+  if (normPrompt.length >= 16 && normTranscript.includes(normPrompt)) return true;
+  const terms = Array.from(
+    new Set(
+      rawPrompt
+        .split(/[,，、;\n]+/)
+        .map((term) => term.trim().toLowerCase().replace(PROMPT_ECHO_PUNCTUATION, ''))
+        .filter((term) => term.length >= 2),
+    ),
+  );
+  if (terms.length < 4) return false;
+  // Detect partial prompt-list echoes: >= 4 distinct terms appearing in exact
+  // prompt order while accounting for >= 80% of the normalized transcript.
+  let cursor = 0;
+  let orderedMatches = 0;
+  let matchedChars = 0;
+  for (const term of terms) {
+    const idx = normTranscript.indexOf(term, cursor);
+    if (idx >= 0) {
+      orderedMatches += 1;
+      matchedChars += term.length;
+      cursor = idx + term.length;
+    }
+  }
+  return orderedMatches >= 4 && matchedChars / normTranscript.length >= 0.8;
+}
 
 export function realtimeSocketUrl(base: URL, model: string, official?: RealtimeProtocol): string {
   const url = new URL(base);
@@ -24,16 +68,22 @@ export function realtimeHeaders(key: string, overrides?: Record<string, string>,
 const handoff = {
   name: 'handoff_task',
   description:
-    'Ask the existing companion task to perform work requiring tools or continue in the background. The host attaches the actual user utterance; do not supply or rewrite it.',
+    'Ask the companion\'s main task on this computer to run work requiring tools, deeper inspection (devices, tasks, logs, files, installed plugins, web lookup), or sending instructions/messages to another Cindy task. Put the user\'s faithful request in `request` (preserving exact entity names, projects, task names, PR numbers, and time ranges), and optional extra clues in `supplement`. Do not call again for an identical in-flight request that was already accepted.',
   parameters: {
     type: 'object',
     properties: {
+      request: {
+        type: 'string',
+        description:
+          'Faithful, concise statement of what the user just asked for, preserving exact names/entities (e.g. Anthropic, Tesla, project/task names), time ranges, and desired action.',
+      },
       supplement: {
         type: 'string',
-        description: 'Optional context for the task, never a replacement for the user request.',
+        description:
+          'Optional concrete background clues for the main task (e.g. matched task title/id, project name, what to inspect or send).',
       },
     },
-    required: ['supplement'],
+    required: ['request'],
     additionalProperties: false,
   },
 };
@@ -61,34 +111,71 @@ export class RealtimePcmResampler {
   }
 }
 
-const OPENAI_DEFAULT_TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
-
-type SessionOptions = { model: string; voice: string } & (
-  | { kind: 'call'; instructions: string; transcriptionModel?: string }
+type SessionOptions = { model: string; voice: string; speed?: number } & (
+  | {
+      kind: 'call';
+      instructions: string;
+      transcriptionModel?: string;
+      transcriptionPrompt?: string;
+      transcriptionLanguage?: string;
+    }
   | { kind: 'preview' }
 );
+
+function normalizeTranscriptionLanguage(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed || trimmed === 'auto') return undefined;
+  const match = /^([a-z]{2})(?:[-_]|$)/.exec(trimmed);
+  return match?.[1];
+}
 
 function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
   const { model, voice } = options;
   const call = options.kind === 'call';
   const instructions = call ? { instructions: options.instructions } : {};
-  const vad = { type: 'server_vad', silence_duration_ms: 500 };
+  const vad = { type: 'server_vad', silence_duration_ms: 850 };
   let session;
   switch (protocol) {
-    case 'openai-realtime':
+    case 'openai-realtime': {
+      const transcriptionModel = call ? options.transcriptionModel?.trim() : undefined;
+      const prompt = call ? options.transcriptionPrompt?.trim() : undefined;
+      const language = call ? normalizeTranscriptionLanguage(options.transcriptionLanguage) : undefined;
+      const range = realtimeSpeedRange(protocol);
+      const speed =
+        range &&
+        typeof options.speed === 'number' &&
+        Number.isFinite(options.speed) &&
+        options.speed >= range.min &&
+        options.speed <= range.max
+          ? Math.round(options.speed * 100) / 100
+          : undefined;
       session = {
         type: 'realtime', ...instructions, output_modalities: ['audio'],
         ...(call && { tools: [{ type: 'function', ...handoff }] }),
         audio: {
           input: call ? {
             format: { type: 'audio/pcm', rate: 24000 },
-            transcription: { model: options.transcriptionModel ?? OPENAI_DEFAULT_TRANSCRIPTION_MODEL },
+            noise_reduction: { type: 'near_field' },
+            ...(transcriptionModel
+              ? {
+                  transcription: {
+                    model: transcriptionModel,
+                    ...(language ? { language } : {}),
+                    ...(prompt ? { prompt } : {}),
+                  },
+                }
+              : {}),
             turn_detection: { ...vad, create_response: true, interrupt_response: true },
           } : { turn_detection: null },
-          output: { format: { type: 'audio/pcm', rate: 24000 }, voice },
+          output: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            voice,
+            ...(speed !== undefined ? { speed } : {}),
+          },
         },
       };
       break;
+    }
     case 'qwen-audio-realtime':
       session = {
         ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
@@ -221,5 +308,18 @@ export class RealtimeProtocolAdapter {
       ...(wireId !== undefined && { call_id: wireId }),
       output: JSON.stringify({ status: accepted ? 'accepted' : 'not_accepted' }),
     } };
+  }
+
+  /**
+   * Build a `response.create` event. For host-initiated continuations on
+   * OpenAI Realtime (function_call_output confirmations, taskResult or
+   * taskProgress narration), disable tools at the protocol layer so the model
+   * cannot re-invoke `handoff_task` during its own confirmation/narration turn.
+   */
+  createResponse(options?: { disableTools?: boolean }): Record<string, unknown> {
+    if (this.protocol === 'openai-realtime' && options?.disableTools) {
+      return { type: 'response.create', response: { tool_choice: 'none' } };
+    }
+    return { type: 'response.create' };
   }
 }

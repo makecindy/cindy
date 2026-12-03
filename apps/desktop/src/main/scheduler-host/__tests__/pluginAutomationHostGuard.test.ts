@@ -26,10 +26,32 @@ it('runs an explicitly local model on the authorized host despite a legacy remot
   const fire = vi.fn(async () => ({ sessionId: 'local-task' }));
   const account = vi.fn().mockResolvedValueOnce({ granted: true, validForMs: 120_000 })
     .mockResolvedValueOnce({ released: true });
-  const guard = withPluginAutomationHost({ fire }, () => ({ run: account }));
-  expect(await guard.fire(task, context())).toEqual({ sessionId: 'local-task' });
+  const guard = withPluginAutomationHost({ fire }, () => ({ run: account, deviceId: 'test-computer' }));
+  const onPreRunHookCompleted = vi.fn();
+  expect(await guard.fire(task, { ...context(), onPreRunHookCompleted })).toEqual({ sessionId: 'local-task' });
+  expect(onPreRunHookCompleted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    automationHost: { reason: 'HOST_VERIFIED', attemptedDeviceId: 'test-computer', hostOnly: true },
+  }));
   expect(fire).toHaveBeenCalledOnce();
   expect(account.mock.calls.map(call => call[0])).toEqual(['acquire', 'release']);
+});
+
+it('records distinguishable host skips without dispatching work', async () => {
+  const fire = vi.fn(async () => ({ sessionId: 'synthetic' }));
+  const read = vi.fn()
+    .mockResolvedValueOnce({ selected: false, isPrimary: false, deviceName: null })
+    .mockResolvedValueOnce({ selected: true, isPrimary: false, deviceName: 'Studio' });
+  const onPreRunHookCompleted = vi.fn(async () => ({}));
+  const guard = withPluginAutomationHost({ fire }, () => ({
+    deviceId: 'test-computer', read, run: async () => ({ granted: false }),
+  }));
+  for (const reason of ['HOST_NOT_SELECTED', 'HOST_MISMATCH']) {
+    expect(await guard.fire(schedule, { ...context(), onPreRunHookCompleted })).toMatchObject({ skipped: true });
+    expect(onPreRunHookCompleted).toHaveBeenLastCalledWith(expect.objectContaining({
+      automationHost: expect.objectContaining({ reason, attemptedDeviceId: 'test-computer' }),
+    }));
+  }
+  expect(fire).not.toHaveBeenCalled();
 });
 
 it('keeps an interrupted continuation reclaimable when its host is offline or has changed', async () => {

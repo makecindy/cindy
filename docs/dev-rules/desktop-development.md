@@ -595,6 +595,12 @@ node apps/desktop/scripts/check-windows-remote-desktop-runtime.mjs
 （macOS 顶栏右端、Windows 内容区入口）。侧栏自己的顶栏末端显示 × 关闭按钮；
 关闭仅收起侧栏，不关闭页签。分离和最大化入口仍属于侧栏，沿用现有主题与多语言文案。
 
+侧栏最大化默认是临时聚焦，换任务或重启后回到普通宽度；插件页签（任务页与全局页）例外：
+用户亲手最大化过的插件，其页签再成为侧栏当前页签时自动最大化，亲手还原（含 Esc）即忘掉。
+折叠侧栏、离开聊天页、弹出到独立窗口等自动退出不改这份记忆。记忆按插件实例存在全局页签的
+放置记忆里，「恢复默认位置」和卸载一并清掉；内置页签不参与。实现见
+`apps/desktop/src/renderer/components/layout/useRememberedPluginMaximize.ts`。
+
 新增 IPC 只允许 Cindy 自有顶层应用窗口操作自身，不进入 device-link 白名单；SSH 或
 远程任务仍调整当前查看端窗口，手机没有对应的原生窗口行为。
 

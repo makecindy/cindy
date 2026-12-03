@@ -121,6 +121,17 @@ export default {
     await shown('gpt-5-mini').click();
     await waitSwitch('gpt-5-mini', 'true');
     assert.equal(await saved('gpt-5-mini'), true);
+    // Hiding the route collapses its controls; reopening restores the model preferences just saved above.
+    const visibility = detail.getByRole('switch', { name: await ui.t('modelGroups.auto.show'), exact: true });
+    await visibility.click();
+    await detail.getByText(await ui.t('modelGroups.auto.hiddenHint')).waitFor();
+    assert.equal(await detail.getByRole('switch').count(), 1);
+    assert.equal(await detail.locator('[data-source-route-member]').count(), 0);
+    assert.equal(await detail.getByRole('combobox').count(), 0);
+    await ui.capture('route-hidden');
+    await visibility.click();
+    await waitSwitch('gpt-5-mini', 'true');
+    assert.equal(await shown('gpt-6-luna').getAttribute('aria-checked'), 'false');
     // Back to what the members show: nothing is left on the route for it.
     await shown('gpt-5-mini').click();
     await waitSwitch('gpt-5-mini', 'false');

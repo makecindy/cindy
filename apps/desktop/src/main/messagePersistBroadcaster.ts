@@ -35,7 +35,12 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  * 事件循环。调用方需保证"先 broadcastToAllWindows 再让本模块入队落库"。
  */
 
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  normalizeAskQuestionResponder,
+  normalizeAskSkippedKeys,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
 import type {
@@ -70,6 +75,10 @@ import { createLogger } from './logger.js';
 import type * as broadcastTap from './device-link/broadcast-tap.js';
 import type { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 import { takeMediaToolResult } from './mcp-integrations/mediaToolResultFallback.js';
+import {
+  clearHostMcpPresentationReceipts,
+  recoverHostMcpPresentationResult,
+} from './mcp-integrations/hostMcpPresentationStore.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
@@ -1045,22 +1054,27 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const MAX_TOOL_USE_INFO_PER_SESSION = 2000;
   const toolUseInfoBySession = new Map<
     string,
-    Map<string, { toolName: string; input?: unknown; isSnapshot?: boolean }>
+    Map<string, { toolName: string; mcpToolName?: string; input?: unknown; isSnapshot?: boolean }>
   >();
 
-  function retainToolUseInputForTurn(toolName: string, input: unknown): unknown {
+  function retainToolUseInputForTurn(
+    toolName: string,
+    input: unknown,
+    mcpToolName?: string,
+  ): unknown {
     if (toolName === 'update_plan') return input;
-    if (
-      !toolName.startsWith('mcp__lizi_art__') &&
-      !toolName.startsWith('mcp__lizi_mivo__')
-    ) {
+    const isMcpTool =
+      Boolean(mcpToolName) ||
+      toolName.startsWith('mcp__') ||
+      toolName.startsWith('mcp:');
+    if (!isMcpTool) {
       return undefined;
     }
     try {
       const serialized = JSON.stringify(input);
       if (serialized && serialized.length <= MAX_RETAINED_TOOL_USE_INPUT_CHARS) return input;
     } catch {
-      // Unserializable input cannot match mediaToolResultFallback anyway.
+      // Unserializable input cannot match fallback receipt pools anyway.
     }
     return undefined;
   }
@@ -1071,11 +1085,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolName: string,
     input: unknown,
     isSnapshot = false,
+    mcpToolName?: string,
   ): void {
     const map = getOrCreateSessionMap(toolUseInfoBySession, sessionId);
     map.set(toolUseId, {
       toolName,
-      input: retainToolUseInputForTurn(toolName, input),
+      ...(mcpToolName ? { mcpToolName } : {}),
+      input: retainToolUseInputForTurn(toolName, input, mcpToolName),
       ...(isSnapshot ? { isSnapshot: true } : {}),
     });
     if (map.size > MAX_TOOL_USE_INFO_PER_SESSION) {
@@ -1299,6 +1315,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     knownToolUseIds: Set<string>;
     pendingToolUseIds: Set<string>;
     toolUseCreatedAt: Map<string, number>;
+    toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown }>;
     toolResultIdByToolUseId: Map<string, string>;
     pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number }>;
     toolResultContentByClientId: Map<string, string>;
@@ -1380,6 +1397,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         [...(toolUseCreatedAtBySession.get(sessionId) ?? [])].filter(([toolUseId]) =>
           collabToolUseIds.has(toolUseId),
         ),
+      ),
+      toolUseInfo: new Map(
+        [...(toolUseInfo ?? [])].filter(([toolUseId]) => collabToolUseIds.has(toolUseId)),
       ),
       toolResultIdByToolUseId: collabResultIds,
       pendingFullTextByToolUseId: new Map(
@@ -1568,7 +1588,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (tools?.has(toolUseId)) {
         tools.set(toolUseId, {
           toolName,
-          input: retainToolUseInputForTurn(toolName, persistedInput),
+          ...(mcpToolName ? { mcpToolName } : {}),
+          input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
         });
       }
       enqueueWrite(`tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
@@ -1613,6 +1634,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           knownToolUseIds: new Set([toolUseId]),
           pendingToolUseIds: new Set([toolUseId]),
           toolUseCreatedAt: new Map([[toolUseId, createdAt]]),
+          toolUseInfo: new Map([
+            [
+              toolUseId,
+              {
+                toolName,
+                ...(mcpToolName ? { mcpToolName } : {}),
+                input: retainToolUseInputForTurn(toolName, persistedInput, mcpToolName),
+              },
+            ],
+          ]),
           toolResultIdByToolUseId: new Map(),
           pendingFullTextByToolUseId: new Map(),
           toolResultContentByClientId: new Map(),
@@ -1636,7 +1667,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (toolUseId) {
       rememberToolUseId(sessionId, toolUseId, createdAt);
-      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot);
+      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
     }
     const existingPersistId =
       !acpTool && isUpdatableToolUse(toolName) && toolUseId
@@ -2183,7 +2214,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     const persistId = createId();
     for (const id of ids) idMap.set(id, persistId);
-    releaseToolUseInputOnResult(sessionId, ids);
+    if (usedBufferedContent) releaseToolUseInputOnResult(sessionId, ids);
     const capped = persistableToolResultContent(sessionId, content);
     storeToolResultContent(contentMap, persistId, content, capped);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
@@ -2276,9 +2307,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): { persistId: string; content: string } | null {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const rawText = typeof data.fullText === 'string' ? data.fullText : null;
-    const fullText =
-      rawText === null ? null : markFailedToolResultText(rawText, data.isError === true);
-    if (!toolUseId || fullText === null) return null; // guard,对齐老 renderer
+    const isError = data.isError === true;
+    if (!toolUseId || rawText === null) return null; // guard,对齐老 renderer
 
     const backgroundState =
       scope === 'background' ? backgroundStateForToolUse(sessionId, [toolUseId]) : null;
@@ -2290,6 +2320,20 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       releaseBackgroundStateForToolUses(sessionId, backgroundState, [toolUseId]);
       return null;
     }
+    const toolInfo =
+      backgroundState?.toolUseInfo?.get(toolUseId) ??
+      toolUseInfoBySession.get(sessionId)?.get(toolUseId);
+    const recoveredText =
+      recoverHostMcpPresentationResult({
+        sessionId,
+        toolUseId,
+        toolName: toolInfo?.toolName,
+        mcpToolName: toolInfo?.mcpToolName,
+        input: toolInfo?.input,
+        content: rawText,
+        isError,
+      }) ?? rawText;
+    const fullText = markFailedToolResultText(recoveredText, isError);
     const idMap =
       backgroundState?.toolResultIdByToolUseId ??
       getOrCreateSessionMap(toolResultIdByToolUseId, sessionId);
@@ -2468,7 +2512,39 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
-      const cancelled = decision.dismissed === true;
+      const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
+      const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
+      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
+      const cancelled =
+        decision.dismissed === true ||
+        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
+      const images = cancelled
+        ? []
+        : rawImages.flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const item = entry as Record<string, unknown>;
+            const url = typeof item.url === 'string' && item.url ? item.url : '';
+            const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+            if (!url || !mimeType) return [];
+            const originalName = typeof item.originalName === 'string' && item.originalName
+              ? item.originalName
+              : typeof item.name === 'string' && item.name
+                ? item.name
+                : undefined;
+            const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+              ? item.annotationSourceUrl
+              : undefined;
+            const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+              ? item.annotationStrokes
+              : undefined;
+            return [{
+              url,
+              mimeType,
+              ...(originalName ? { originalName } : {}),
+              ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+            }];
+          });
       // Match the harness clarification projection, including an empty answer.
       const lines = Object.entries(answers)
         .filter(([, answer]) => typeof answer === 'string' && answer.trim())
@@ -2483,8 +2559,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
-        ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
+            ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
+            ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
+            ...(!cancelled && answeredBy ? { answeredBy } : {}),
+            ...(images.length ? { images } : {}),
           },
           {
             acceptedAt,
@@ -3582,6 +3661,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolUseInfoBySession.delete(sessionId);
     updatableToolUsePersistIdBySession.delete(sessionId);
     clearAgentTaskPersistState(sessionId);
+    clearHostMcpPresentationReceipts(sessionId);
     toolResultIdByToolUseId.delete(sessionId);
     pendingFullTextByToolUseId.delete(sessionId);
     toolResultContentByClientId.delete(sessionId);

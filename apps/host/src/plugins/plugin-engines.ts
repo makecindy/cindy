@@ -7,6 +7,7 @@
  * so Host's local API and Device Link controllers read and manage the exact same
  * owner-scoped plugin engine views as Desktop.
  */
+import { PLUGIN_ENGINES_CHANGED_CHANNEL } from '@cindy/device-link';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -65,6 +66,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
     // Host service routes authenticate the loopback token or Device Link context before calling in.
     assertTrusted: () => {},
     broadcast: (channel, payload) => deps.publish(channel, payload),
+    notifyRemoteChanged: () => deps.publish(PLUGIN_ENGINES_CHANGED_CHANNEL, {}),
     isDeviceLinkInvoke: deps.isDeviceLinkInvoke ?? isDeviceLinkInvoke,
     remoteUse: {
       read: remoteUse.pluginEngineRemoteUse,

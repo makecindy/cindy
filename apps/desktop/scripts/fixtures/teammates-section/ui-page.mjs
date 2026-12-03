@@ -261,6 +261,37 @@ export default {
         route: '/bots/mate-1',
       },
     },
+    'group-pin-unpin': {
+      about: 'Pin and unpin a group from the sidebar context menu; pinned group moves above earlier-pinned bots and renders the pin icon',
+      data: {
+        profiles: [
+          { ...profiles[0], name: '写作伙伴', avatar: 'cindy://avatar/preset/dash', lastMessageAt: 500, lastMessagePreview: '今天的草稿已整理好' },
+          { ...profiles[1], name: '研究伙伴', avatar: 'cindy://avatar/preset/lizi', pinnedAt: 100, lastMessageAt: 10, lastMessagePreview: '资料已归档' },
+        ],
+        remoteBots: [],
+        groups: [
+          {
+            id: 'group-trip', name: '周末出游', replyMode: 'all', speakingMode: 'auto',
+            members: ['cindy', 'dash'].map((preset, index) => ({
+              botId: `member-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'violet', status: 'active',
+            })),
+            speakingBotIds: [], organizerBotId: 'member-0', projectDir: null,
+            lastMessage: { authorKind: 'user', isSelf: false, authorName: 'Alex', preview: '周六早上九点集合', createdAt: 20 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 20,
+          },
+          {
+            id: 'group-design', name: '设计评审', replyMode: 'all', speakingMode: 'auto',
+            members: ['dash', 'lizi'].map((preset, index) => ({
+              botId: `member-d-${index}`, name: preset, avatar: `cindy://avatar/preset/${preset}`, avatarColor: 'blue', status: 'active',
+            })),
+            speakingBotIds: [], organizerBotId: 'member-d-0', projectDir: null,
+            lastMessage: { authorKind: 'bot', isSelf: false, authorName: 'Dash', preview: '新版本草图已上传', createdAt: 300 },
+            planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 300,
+          },
+        ],
+        route: '/bots/mate-1',
+      },
+    },
   },
   async check(page, ui) {
     if (ui.case === 'startup-read-pending') {
@@ -393,9 +424,15 @@ export default {
       await showIcons();
       assert.equal(await header.getAttribute('aria-expanded'), 'false');
       await ui.capture('collapsed-icons');
+      await openDisplayMenu();
+      assert.equal(await avatarsOption.count(), 0);
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
+      await showIcons();
       await ui.capture('expanded-icons');
-      // Leave the published final capture on the new option and its avatar strip.
+      // Leave the published final capture on the list-mode collapsed-avatars option and strip.
+      await openDisplayMenu();
+      await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.viewStyleListWide') }).click();
       await header.click();
       await openDisplayMenu();
       await avatarsOption.click();
@@ -750,6 +787,35 @@ export default {
       await unhideButton.click();
       await page.getByText('CI 流水线已就绪').waitFor();
       assert.equal(await page.getByRole('button', { name: await ui.t('bots.list.hidden', { count: 1 }), exact: true }).count(), 1);
+      return;
+    }
+    if (ui.case === 'group-pin-unpin') {
+      const tripRow = page.locator('[data-bot-group-id="group-trip"]');
+      const tripButton = tripRow.getByRole('button', { name: '周末出游', exact: true });
+      const rowOrder = () => page.locator('[data-sidebar-section="teammates"] span[title]')
+        .evaluateAll(nodes => nodes.map(node => node.title)
+          .filter(title => ['研究伙伴', '写作伙伴', '设计评审', '周末出游'].includes(title)));
+      const storedPins = () => page.evaluate(() =>
+        JSON.parse(localStorage.getItem('sidebar.pinnedBotGroups.v1.owner.ui-fixture') ?? '{}'));
+      assert.deepEqual(await rowOrder(), ['研究伙伴', '写作伙伴', '设计评审', '周末出游']);
+      await tripButton.click({ button: 'right' });
+      const pinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.pin'), exact: true });
+      await pinItem.waitFor();
+      await ui.capture('group-context-menu');
+      await pinItem.click();
+      assert.deepEqual(await rowOrder(), ['周末出游', '研究伙伴', '写作伙伴', '设计评审']);
+      const pinBadge = tripRow.locator(`[aria-label="${await ui.t('bots.list.pinned')}"]`);
+      assert.equal(await pinBadge.count(), 1);
+      assert.ok((await storedPins())['group-trip'] > 0);
+      await ui.capture('group-pinned');
+      await tripButton.click({ button: 'right' });
+      const unpinItem = page.getByRole('menuitem', { name: await ui.t('bots.list.unpin'), exact: true });
+      await unpinItem.waitFor();
+      await ui.capture('group-unpin-menu');
+      await unpinItem.click();
+      assert.deepEqual(await rowOrder(), ['研究伙伴', '写作伙伴', '设计评审', '周末出游']);
+      assert.equal(await pinBadge.count(), 0);
+      assert.deepEqual(await storedPins(), {});
       return;
     }
     const rows = page.getByText('Ready', { exact: true });

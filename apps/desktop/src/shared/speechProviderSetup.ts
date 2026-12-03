@@ -260,11 +260,68 @@ export function appendSpeechModels(
   return next;
 }
 
+const realtimeReferences: Record<'openai', string[]> = {
+  openai: ['gpt-realtime-2', 'gpt-realtime-mini'],
+};
+
+function bailianRealtimeReferences(hostname: string): string[] {
+  if (['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'].includes(hostname)) {
+    return ['qwen-audio-3.1-realtime-flash', 'qwen-audio-3.1-realtime-plus'];
+  }
+  if (hostname === 'token-plan.cn-beijing.maas.aliyuncs.com') {
+    return ['qwen-audio-3.0-realtime-plus'];
+  }
+  const region = bailianWorkspaceHost.exec(hostname)?.[1];
+  if (region === 'cn-beijing' || region === 'ap-southeast-1') {
+    return ['qwen-audio-3.1-realtime-flash', 'qwen-audio-3.1-realtime-plus'];
+  }
+  return [];
+}
+
+/** Onboarding realtime voice references only: no account entitlement or WS probe is implied. */
+export function realtimeReferenceModels(baseUrl: string): ProviderRuntimeModelConfig[] {
+  const service = speechServiceForUrl(baseUrl);
+  if (!service) return [];
+  const ids =
+    service === 'openai'
+      ? realtimeReferences.openai
+      : service === 'bailian'
+        ? bailianRealtimeReferences(new URL(baseUrl).hostname)
+        : [];
+  return ids.flatMap((id, index) => {
+    const base = findBaseModel(BUNDLED_CATALOG.modelRegistry, id);
+    return base?.defaults.mode === 'realtime'
+      ? [{ id, name: base.defaults.name ?? id, defaultEnabled: index === 0 }]
+      : [];
+  });
+}
+
+const NON_CONVERSATIONAL_REALTIME_RE =
+  /^(?:openai\/)?gpt-realtime-(?:whisper|translate)$|^(?:qwen\/)?qwen3-(?:asr|tts)-flash-realtime$|^fun-asr-realtime-|^volc\.seedasr\.sauc\.|^(?:google\/)?lyria-realtime-/i;
+
 export function isRealtimeModel(
-  model: { id: string; mode?: string; discoveredMetadata?: ModelMetadata },
+  model: {
+    id: string;
+    mode?: string;
+    modalities?: { input?: readonly string[]; output?: readonly string[] };
+    discoveredMetadata?: ModelMetadata;
+  },
   registry = BUNDLED_CATALOG.modelRegistry,
 ): boolean {
-  return (model.mode ?? model.discoveredMetadata?.mode ?? findBaseModel(registry, model.id)?.defaults.mode) === 'realtime';
+  if (NON_CONVERSATIONAL_REALTIME_RE.test(model.id.trim())) return false;
+  const base = findBaseModel(registry, model.id)?.defaults;
+  const mode = model.mode ?? model.discoveredMetadata?.mode ?? base?.mode;
+  if (mode !== 'realtime') return false;
+  // Prefer authoritative registry modalities over supplemental chat-catalog rows
+  // (provider-models.json only records chat modalities like text/image).
+  const modalities = base?.modalities ?? model.discoveredMetadata?.modalities ?? model.modalities;
+  if (
+    modalities &&
+    (!modalities.input?.includes('audio') || !modalities.output?.includes('audio'))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function providerRealtimeSetup(provider: ProviderView): { agent: AgentKind } | undefined {

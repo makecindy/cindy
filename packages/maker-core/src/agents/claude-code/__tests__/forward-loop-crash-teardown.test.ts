@@ -408,4 +408,77 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
     expect(doneEvents[0]?.data).toMatchObject({ reason: 'remote_daemon_closed' });
     await expect(handle.send({ type: 'user', content: 'follow-up' })).rejects.toThrow(/input queue is closed/i);
   });
+
+  it.each(['sdk_stream_crashed', 'remote_daemon_closed'] as const)(
+    'flushes unsettled usageSegments on mid-turn %s synthetic done without dropping tokens',
+    async (mode) => {
+      const { handle, stream, events, collected } = await startCrashableSession();
+
+      await handle.send({ type: 'user', content: 'hello' });
+      stream.emit({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: {
+          type: 'message_start',
+          message: {
+            id: 'msg_in_flight',
+            model: 'claude-opus-4-6',
+            usage: { input_tokens: 500, cache_read_input_tokens: 4_000, cache_creation_input_tokens: 100 },
+          },
+        },
+      });
+      stream.emit({
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: {
+          type: 'message_delta',
+          usage: { input_tokens: 500, output_tokens: 75, cache_read_input_tokens: 4_000, cache_creation_input_tokens: 100 },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.type === 'status' && (e.data as { tokenUsage?: number }).tokenUsage === 575)).toBe(true);
+      });
+
+      if (mode === 'sdk_stream_crashed') {
+        stream.fail(new Error('Claude Code process exited with code 1'));
+      } else {
+        stream.end();
+      }
+      await withTimeout(collected, `event stream should end after ${mode}`);
+
+      const doneEvents = events.filter((e) => e.type === 'done');
+      expect(doneEvents).toHaveLength(1);
+      expect(doneEvents[0]?.data).toMatchObject({
+        reason: mode,
+        usage: {
+          input_tokens: 500,
+          output_tokens: 75,
+          cache_read_input_tokens: 4_000,
+          cache_creation_input_tokens: 100,
+        },
+        usageSegmentsComplete: true,
+        usageSegments: [
+          expect.objectContaining({
+            model: 'claude-opus-4-6',
+            inputTokens: 500,
+            outputTokens: 75,
+            cacheReadTokens: 4_000,
+            cacheCreateTokens: 100,
+            complete: true,
+          }),
+        ],
+        requestUsage: {
+          models: [
+            expect.objectContaining({
+              model: 'claude-opus-4-6',
+              inputTokens: 500,
+              outputTokens: 75,
+              cacheReadTokens: 4_000,
+              cacheCreateTokens: 100,
+            }),
+          ],
+        },
+      });
+    },
+  );
 });

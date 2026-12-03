@@ -29,6 +29,7 @@ import { createHostService } from '../service.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createHostPluginRuntime } from './runtime.ts';
+import { createHostRemotePluginManagement } from './remote-management.ts';
 import { runLegacyPluginMigrationPreflight } from './legacy-approvals.ts';
 import { createHostPluginIdentity } from './identity.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
@@ -113,13 +114,14 @@ async function installAll(manager, profile, owner, plugins = PLUGINS) {
   return parts;
 }
 
-async function hostRuntime(t, { profile, owner, manager, credentials }, user = null, log) {
+async function hostRuntime(t, { profile, owner, manager, credentials }, user = null, log, chromium) {
   const secrets = new Map();
   const runtime = await createHostPluginRuntime({ profileDir: profile, ownerId: owner, manager,
     credentials: credentials ?? { read: key => secrets.get(key) ?? null, write: (key, value) => { secrets.set(key, value); }, remove: key => { secrets.delete(key); } },
     getLoginEmail: () => user?.email ?? null, getUser: () => user,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     log,
+    chromium,
     appContext: () => ({ ok: false, error: 'unavailable' }), getSession: () => undefined,
     requestFileConfirmation: async () => false, publish() {},
     // No plugin process is started here; the worker assets are never read.
@@ -128,6 +130,36 @@ async function hostRuntime(t, { profile, owner, manager, credentials }, user = n
   t.after(() => runtime.close());
   return runtime;
 }
+
+// Host integration: a failed browser probe must not remove an approved
+// installation from the real management snapshot or change its receipt.
+test('unavailable Chromium hides file installation and preserves the installed approval', async t => {
+  t = lifoCleanup(t);
+  const env = await profileFor(t, 'cloud', 'chromium-unavailable-fixture');
+  const part = await install(env.manager, env.profile, { id: 'chromium-fixture', namespace: 'local' });
+  const before = env.manager.findInstalledInstance(part);
+  assert.ok(before?.enabled);
+  const diagnostic = {
+    available: false, code: 'CHROMIUM_APPARMOR_USERNS_RESTRICTED',
+    message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces. Restart the Host after fixing it.',
+  };
+  const runtime = await hostRuntime(t, env, null, undefined, diagnostic);
+  await runtime.reconcile();
+  const { provider } = createHostRemotePluginManagement({
+    runtime, capture: () => () => true, captureLink: () => () => true, captureReceipt: () => () => true,
+  });
+  const snapshot = await provider.invoke({ controllerDeviceId: 'fixture-controller' }, {
+    collectionId: 'plugins', actionId: 'management:snapshot', input: {},
+    client: { protocolVersion: 1, primitives: [] },
+  });
+  assert.equal(snapshot.result.installFile, false);
+  assert.equal(snapshot.result.ghosts.length, 1);
+  assert.deepEqual(snapshot.result.ghosts[0].approval, before.approval);
+  assert.equal(snapshot.result.ghosts[0].enabled, true);
+  await assert.rejects(runtime.openPage(part, 'index.html'), /Chromium sandbox is unavailable: AppArmor/);
+  assert.deepEqual(env.manager.findInstalledInstance(part).approval, before.approval);
+  assert.equal(env.manager.findInstalledInstance(part).enabled, true);
+});
 
 // §3.2 integration: exercise the manager and the startup runtime's actual
 // uninstall callback. A vault failure must leave the isolated transaction
@@ -456,6 +488,17 @@ test('with account services available, plugin identity reads are the same as bef
   // current organization's own market install may use the token broker.
   assert.deepEqual(verified, { thirdParty: false, marketOfficial: true, accountOfficial: true, organization: false });
   assert.deepEqual(broker, { thirdParty: false, marketOfficial: false, accountOfficial: false, organization: true });
+  // Regression (GLOBAL-96ZM-N6GP): namespaced/root identity reads must hit
+  // findInstalledInstance directly instead of falling back to full list() scans.
+  let listCalls = 0;
+  const origList = fixture.manager.list.bind(fixture.manager);
+  fixture.manager.list = () => { listCalls++; return origList(); };
+  try {
+    for (const part of Object.values(parts)) identity.loadFirstPartyFacts(part, 'runtime');
+    assert.equal(listCalls, 0);
+  } finally {
+    fixture.manager.list = origList;
+  }
 });
 
 test('with account services unavailable, a plugin that needs an account is left out of the Skill list; its identity facts read as on the desktop', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -149,6 +149,16 @@ it('saves realtime choices on selection, retries failed choices and rejects stal
   expect(api.setPreference).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'bots.save' })).toBeNull();
 
+  const slider = await screen.findByRole('slider', { name: 'bots.voiceMode.speed' });
+  vi.mocked(api.setRealtimePreference).mockRejectedValueOnce(new Error('speed write failed'));
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(api.setRealtimePreference).toHaveBeenLastCalledWith(
+    'bot',
+    expect.objectContaining({ speed: 1.15 }),
+  );
+  await screen.findByRole('alert');
+  expect(slider.getAttribute('aria-valuenow')).toBe('1.1');
+
   vi.mocked(api.setRealtimePreference).mockRejectedValueOnce(new Error('write failed'));
   fireEvent.click((await openVoices(callVoiceLabel)).getByRole('button', { name: 'cedar' }));
   await screen.findByRole('alert');
@@ -180,6 +190,14 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
   };
+  const proAlias = {
+    id: 'cindy/realtime-pro',
+    name: 'Cindy Realtime Pro',
+    providerId: 'xd',
+    providerName: 'XD',
+    protocol: 'openai-realtime' as const,
+    protocolLocked: true,
+  };
   const gatewayModel = {
     id: 'gpt-realtime-mini',
     name: 'GPT Realtime Mini',
@@ -188,7 +206,7 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
   };
-  api.realtimeModels = vi.fn(async () => [dedicatedAlias, gatewayModel]);
+  api.realtimeModels = vi.fn(async () => [dedicatedAlias, proAlias, gatewayModel]);
   api.setRealtimePreference = vi.fn(async (_bot, selection) => ({
     selection: null,
     customized: false,
@@ -198,16 +216,30 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
   const select = await screen.findByRole('combobox', { name: 'bots.voiceMode.realtime.callMode' });
   await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
   expect(screen.getByRole('option', { name: 'bots.voiceMode.realtime.title · Cindy AI' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'bots.voiceMode.realtime.proTitle · Cindy AI' })).toBeTruthy();
   expect(screen.getByRole('option', { name: 'GPT Realtime Mini · Cindy AI' })).toBeTruthy();
-  fireEvent.change(select, { target: { value: voiceModelKey(dedicatedAlias) } });
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.realtime.manageByok' }));
+  expect(openProviders).toHaveBeenCalledOnce();
+  fireEvent.change(select, { target: { value: voiceModelKey(proAlias) } });
   await waitFor(() => expect(api.setRealtimePreference).toHaveBeenCalledOnce());
-  expect(api.setRealtimePreference).toHaveBeenCalledWith('bot', {
+  expect(api.setRealtimePreference).toHaveBeenLastCalledWith('bot', {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime-pro',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+  });
+  expect(screen.getByText('bots.voiceMode.realtime.proCostHint')).toBeTruthy();
+  fireEvent.change(select, { target: { value: voiceModelKey(dedicatedAlias) } });
+  await waitFor(() => expect(api.setRealtimePreference).toHaveBeenCalledTimes(2));
+  expect(api.setRealtimePreference).toHaveBeenLastCalledWith('bot', {
     mode: 'realtime',
     providerId: 'xd',
     modelId: 'cindy/realtime',
     protocol: 'openai-realtime',
     voice: 'marin',
   });
+  expect(screen.queryByText('bots.voiceMode.realtime.proCostHint')).toBeNull();
   expect(screen.queryByRole('combobox', { name: 'bots.voiceMode.protocol' })).toBeNull();
   const menu = await openVoices(callVoiceLabel);
   fireEvent.click(menu.getByRole('button', { name: 'bots.voiceMode.previewVoice: cedar' }));

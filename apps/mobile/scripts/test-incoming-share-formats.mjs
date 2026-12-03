@@ -317,9 +317,25 @@ final class Adapter {
     }
     // Unreadable loadItem(public.file-url) must fall back to loadFileRepresentation(public.file-url)
     // and classify the recovered file accurately (.image vs .file).
+    // 测试价值
+    // - 生产入口与可观察结果：parseProvider -> loadFileRepresentation(public.file-url)
+    //   -> fileShareType(恢复副本)；分享最终按 .image 走图片转换，或按 .file 原样保存。
+    // - Bug／规则依据：#10997 的评审意见「恢复的图片跳过转换」；#13935 吸收修复后，
+    //   fileShareType 仍必须按恢复副本自身分类，不能用不可读源 URL 的类型。
+    // - 现有覆盖缺口：#13935 的矩阵只有一个 PNG；HEIC/TIFF/BMP 与无扩展名原图都没覆盖，
+    //   而它们的类型只能由恢复副本的文件名／图片头得出。
+    // - 最小失败输入：恢复副本 photo.heic；若 fileShareType 只认 PNG（漏掉 HEIC/TIFF/BMP
+    //   与无扩展名原图），该行 fatalError；已用该变异做过先红后绿验证。
+    // - tier：integration（真实 NSItemProvider + swiftc 编译生产 Swift）；复用现有表驱动
+    //   矩阵，不新增文件。
+    // - 实测耗时：node scripts/test-incoming-share-formats.mjs 约 4.8s（含两次 swiftc 编译）。
     do {
       for (name, bytes, expectedKind) in [("wechat.pdf", Data("%PDF-wechat".utf8), ShareType.file),
-                                          ("wechat.png", png, ShareType.image)] {
+                                          ("wechat.png", png, ShareType.image),
+                                          ("photo.heic", png, ShareType.image),
+                                          ("scan.tiff", png, ShareType.image),
+                                          ("bitmap.bmp", png, ShareType.image),
+                                          ("extensionless-image", png, ShareType.image)] {
         let fallback = root.appendingPathComponent("fallback-" + name)
         try! bytes.write(to: fallback)
         let provider = UnreadableFileURLProvider()

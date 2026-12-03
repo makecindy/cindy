@@ -340,6 +340,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
       protocol: 'openai-realtime',
       protocolLocked: true,
     }),
+    expect.objectContaining({
+      id: 'cindy/realtime-pro',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
   ]);
   const aliasSelection = {
     mode: 'realtime',
@@ -352,6 +358,18 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
   expect(await call('preference', 'buddy')).toMatchObject({
     selection: null,
     realtimeSelection: aliasSelection,
+  });
+  const proSelection = {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime-pro',
+    protocol: 'openai-realtime',
+    voice: 'cedar',
+  };
+  await call('set-realtime-preference', 'buddy', proSelection);
+  expect(await call('preference', 'buddy')).toMatchObject({
+    selection: null,
+    realtimeSelection: proSelection,
   });
 
   h.catalog = {
@@ -371,6 +389,12 @@ it('lists, validates and persists Cindy AI Gateway realtime selections over IPC 
   expect(listed).toEqual([
     expect.objectContaining({
       id: 'cindy/realtime',
+      providerId: 'xd',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+    }),
+    expect.objectContaining({
+      id: 'cindy/realtime-pro',
       providerId: 'xd',
       protocol: 'openai-realtime',
       protocolLocked: true,

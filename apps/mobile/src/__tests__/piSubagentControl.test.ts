@@ -8,11 +8,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
 import {
-  controlPiSubagent, piSubagentAvailableActions, readPiSubagentDetail,
+  controlPiSubagent, piSubagentAvailableActions, readSubagentDetail,
   type PiSubagentInvoke,
 } from '@/device-link/piSubagentControl';
 
-const target = { deviceId: 'desktop-device', sessionId: 'pi-parent', runIdOrAlias: 'spawn-tool' };
+const target = { provider: 'pi' as const, deviceId: 'desktop-device', sessionId: 'pi-parent', runIdOrAlias: 'spawn-tool' };
 const detail = {
   id: 'durable-run', provider: 'pi', parentSessionId: 'pi-parent', logicalAgentId: 'runner',
   parentToolUseId: 'spawn-tool', status: 'running', children: [
@@ -25,7 +25,7 @@ const detail = {
 describe('mobile Pi Subagent production Device Link adapter', () => {
   it('reads the authoritative Pi run under the chosen task and device', async () => {
     const invoke = vi.fn(async () => ({ supported: true, run: detail })) as unknown as PiSubagentInvoke;
-    expect(await readPiSubagentDetail(invoke, target, () => undefined)).toBe(detail);
+    expect(await readSubagentDetail(invoke, target, () => undefined)).toBe(detail);
     expect(invoke).toHaveBeenCalledWith('desktop-device', 'local-db:subagent-runs:detail',
       [{ sessionId: 'pi-parent', provider: 'pi', runIdOrAlias: 'spawn-tool' }],
       { preSend: expect.any(Function), noResultCache: true });
@@ -33,7 +33,7 @@ describe('mobile Pi Subagent production Device Link adapter', () => {
 
   it('does not attach an unrelated detail to the current task', async () => {
     const invoke = vi.fn(async () => ({ supported: true, run: { ...detail, parentSessionId: 'other-task' } })) as unknown as PiSubagentInvoke;
-    expect(await readPiSubagentDetail(invoke, target, () => undefined)).toBeNull();
+    expect(await readSubagentDetail(invoke, target, () => undefined)).toBeNull();
   });
 
   it.each(['steer', 'follow_up', 'resume', 'stop'] as const)(

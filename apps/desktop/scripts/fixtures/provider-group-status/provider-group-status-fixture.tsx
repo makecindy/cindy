@@ -48,6 +48,13 @@ void mountPage({
       command: async (command: { action: string; config?: NonNullable<ProviderGroupView['config']> }) => {
         if (command.action === 'list') return { openai: view.config };
         if (command.action === 'get' || command.action === 'remote-view') return view;
+        if (command.action === 'candidates') {
+          return Array.from({ length: 30 }, (_, index) => ({
+            key: `device:available-${index + 1}:openai`, kind: 'device',
+            agentDeviceId: `available-${index + 1}`, providerId: 'openai',
+            label: `Computer ${index + 1}`, providerName: 'OpenAI',
+          }));
+        }
         // Reordering the computers saves the whole group with its members in the new order.
         if (command.action === 'save-if-current' && command.config) {
           saved.push(command.config.members.map((member) => member.key));

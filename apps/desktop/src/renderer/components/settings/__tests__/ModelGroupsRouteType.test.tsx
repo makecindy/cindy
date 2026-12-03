@@ -37,7 +37,6 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
   ProviderMark: () => null,
   ModelSelector: () => null,
   // Route-type tests exercise the surrounding form with the candidate picker closed.
-  ModelSelectorPopover: ({ trigger }: { trigger: React.ReactElement }) => trigger,
 }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({ devices: [] }) }));
 vi.mock('@/hooks/useDevicesProviders', () => ({ useDevicesProviders: () => new Map() }));

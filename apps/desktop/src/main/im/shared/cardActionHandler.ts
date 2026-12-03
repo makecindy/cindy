@@ -54,7 +54,7 @@ import {
   type ControlSession,
 } from './controlProjects';
 import { projectToken } from './projectToken';
-import { exitControl } from './controlState';
+import { exitControl, getDirectPicker } from './controlState';
 import { startThreadControlFlow } from './controlFlow';
 import { bindingStore, executeDetach, type BindingAttachResult } from '../binding';
 import { generateTakeoverSummary } from './sessionSummary';
@@ -139,8 +139,8 @@ export function createCardActionHandler(
    * 都是绑定那个项目」)。绑定错身份比不绑定糟得多 —— fail-closed, 让用户在目标
    * 话题里重发 /ctr 拿一张新卡。
    *
-   * 判据: 群卡(chatId 为 `oc_` 前缀)+ senderId 不是 lane。DM 卡(chatId 是对方
-   * open_id)与改投 owner 私聊的卡本就该按 open_id 记账, 不受影响。
+   * 群聊和私聊的 chatId 都可能以 oc_ 开头。调用方先匹配本次私聊发卡回执；
+   * 剩余 oc_ 回调只有能还原话题身份时才接受。
    */
   function isGroupCardWithLostLane(event: IMCardActionEvent): boolean {
     if (channel !== 'feishu') return false;
@@ -807,11 +807,6 @@ export function createCardActionHandler(
       log.warn('control:session-pick missing sessionId/botAppId — ignoring');
       return;
     }
-    // 群卡认不出自己属于哪条话题时绝不建绑定(否则接管会挂到私聊身份上)。
-    if (isGroupCardWithLostLane(event)) {
-      await rejectStaleGroupCard(im, event, 'control:session-pick');
-      return;
-    }
     log.info(`control:session-pick sessionId=...${sessionId.slice(-8)} displayName=${displayName}`);
 
     // ── threadScoped(thread = session)接管分支 ─────────────────────────────
@@ -1035,11 +1030,6 @@ export function createCardActionHandler(
       log.warn('control:new missing botAppId/workingDir — ignoring');
       return;
     }
-    // 同 session-pick: 认不出话题的群卡不许建绑定, 免得接管落到私聊身份上。
-    if (isGroupCardWithLostLane(event)) {
-      await rejectStaleGroupCard(im, event, 'control:new');
-      return;
-    }
     log.info(
       `control:new workingDir=${workingDir} displayName=${displayName} sender=...${event.senderId.slice(-8)}`,
     );
@@ -1053,19 +1043,14 @@ export function createCardActionHandler(
     // 飞书群/话题里的 /ctr 新建: 权限档用渠道设置「群聊新建任务权限档」
     // (默认 auto 自动审批, 与群里 @bot 开话题建会话同一个设置项 —— 见
     // feishu adapter 的 sessions.permissionModeFor); 私聊保持 desktop 偏好不变。
-    // 正常路径走 senderId 的 lane 归一(群卡回调恒是话题 lane)。chatId 前缀
-    // (群 oc_ / p2p 是对方 open_id)保留作兜底判据: 上面的 fail-closed 已经把
-    // 「群卡 + 非 lane senderId」拦在建绑定之前, 这条兜底如今够不着, 留着是为了
-    // 万一那道门被放宽时权限档不会静默退回私聊那档(宁可按群算)。
     // 这个群在设置页「群聊」里单独设置过权限档时以它为准(同 permissionModeFor)。
     const feishuControlLane = channel === 'feishu' ? decodeFeishuLaneUserId(event.senderId) : null;
-    const isFeishuGroupControl =
-      channel === 'feishu' && (feishuControlLane !== null || event.chatId.startsWith('oc_'));
+    const isFeishuGroupControl = feishuControlLane !== null;
     const controlNewPermissionMode = isFeishuGroupControl
       ? imChatPermissionMode(
           'feishu',
           botContextId,
-          feishuControlLane?.chatId ?? (event.chatId.startsWith('oc_') ? event.chatId : null),
+          feishuControlLane.chatId,
         ) ?? desktopPrefs.permissionMode
       : desktopPrefs.permissionMode;
     log.info(
@@ -1622,6 +1607,14 @@ export function createCardActionHandler(
     }
   }
 
+  const pickerActions = new Map([
+    ['control:pick', handleControlPick],
+    ['control:back', handleControlBack],
+    ['control:session-pick', handleControlSessionPick],
+    ['control:new', handleControlNewSession],
+    ['control:exit', handleControlExit],
+  ]);
+
   return function attachCardActionHandler(im: ChannelIM): () => void {
     return im.onCardAction(async (event: IMCardActionEvent) => {
       const accountGeneration = captureImAccountGeneration();
@@ -1684,24 +1677,27 @@ export function createCardActionHandler(
           //   session-pick    → attach binding + 接力 brief
           //   new             → 新建 session + attach
           //   exit            → patch 为 resolved 卡片, 不动 session
-          if (event.buttonId === 'control:pick') {
-            await handleControlPick(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:back') {
-            await handleControlBack(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:session-pick') {
-            await handleControlSessionPick(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:new') {
-            await handleControlNewSession(im, event);
-            return;
-          }
-          if (event.buttonId === 'control:exit') {
-            await handleControlExit(im, event);
+          const pickerAction = pickerActions.get(event.buttonId);
+          if (pickerAction) {
+            const botId = String(event.payload.botAppId ?? '');
+            const picker = channel === 'feishu' ? getDirectPicker(botId, event.senderId) : undefined;
+            const stale = picker
+              ? picker.messageId !== event.messageId || picker.chatId !== event.chatId
+              : isGroupCardWithLostLane(event);
+            if (stale) {
+              await rejectStaleGroupCard(im, event, event.buttonId);
+              return;
+            }
+            if (picker?.finishing) return;
+            const terminal = event.buttonId !== 'control:pick' && event.buttonId !== 'control:back';
+            if (picker && terminal) picker.finishing = true;
+            try {
+              await pickerAction(im, event);
+            } finally {
+              if (picker && terminal && getDirectPicker(botId, event.senderId) === picker) {
+                exitControl(botId, event.senderId);
+              }
+            }
             return;
           }
           if (event.buttonId === 'control:thread-exit') {

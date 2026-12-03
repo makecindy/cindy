@@ -82,4 +82,41 @@ describe("remote desktop receive statistics", () => {
       "1.5 MB/s",
     ]);
   });
+  it("extracts privacy-safe route enums without leaking addresses or unknown values", () => {
+    const relay = report(1000, 1000, "relay");
+    relay.set("local", {
+      candidateType: "relay",
+      networkType: "ethernet",
+      protocol: "udp",
+      relayProtocol: "tls",
+      address: "101.132.33.83",
+      relatedAddress: "169.254.49.51",
+    });
+    relay.set("remote", {
+      candidateType: "srflx",
+      address: "161.29.200.234",
+    });
+    expect(measure(relay).route).toEqual({
+      localType: "relay",
+      remoteType: "srflx",
+      localNetwork: "ethernet",
+      protocol: "udp",
+      relayProtocol: "tls",
+    });
+    const unexpected = report(1000, 1000, "unknown");
+    unexpected.set("local", {
+      candidateType: "custom",
+      networkType: "169.254.49.51",
+      protocol: "sctp",
+      relayProtocol: "http",
+    });
+    expect(measure(unexpected).route).toEqual({
+      localType: null,
+      remoteType: "srflx",
+      localNetwork: null,
+      protocol: null,
+      relayProtocol: null,
+    });
+    expect(measure(new Map()).route).toBeNull();
+  });
 });

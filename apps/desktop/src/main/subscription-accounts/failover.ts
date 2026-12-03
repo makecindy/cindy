@@ -31,6 +31,7 @@ import {
   type RemoteSubscriptionInvoke,
 } from './runtime.js';
 import { readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { readSessionSubscriptionAccountBinding } from './session.js';
 import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 
@@ -100,6 +101,32 @@ function hasMultiAccountPool(): boolean {
     }
     return false;
   });
+}
+
+/**
+ * Synchronous hint for a live local pure-subscription multi-account turn (mixed pools use
+ * `isLocalAccountPoolTurn`). `readSubscriptionAccountSwitch` still verifies eligibility,
+ * Smart Routing ownership, and an available sibling account before switching.
+ */
+export function isLocalSubscriptionMultiAccountTurn(sessionId: string): boolean {
+  let binding;
+  try {
+    binding = readSessionSubscriptionAccountBinding(sessionId);
+  } catch {
+    return false;
+  }
+  if (!binding || binding.deviceHosted || binding.mixedOpenAiPool) return false;
+  const provider = binding.account.id.endsWith(`:openai:${binding.poolAccountId}`)
+    ? 'openai'
+    : binding.account.id.endsWith(`:anthropic:${binding.poolAccountId}`)
+      ? 'anthropic'
+      : null;
+  if (!provider) return false;
+  const pool = readPool(provider);
+  if (!pool) return false;
+  const owner = accountProviderId(provider, binding.poolAccountId);
+  if (pool.disconnected && owner === provider) return false;
+  return providerAccounts(provider, pool.accounts, owner).length >= 2;
 }
 
 /**

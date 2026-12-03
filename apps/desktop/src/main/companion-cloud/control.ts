@@ -35,7 +35,11 @@ export function registerCompanionCloudControl(registry: Registry, ports: {
 }) {
   const inactiveFailure = ports.inactiveFailure ?? { ok: false, code: 'NOT_ENABLED' };
   registry.handle(COMPANION_CLOUD_CAPS_CHANNEL, () => ports.caps());
-  registry.handle(COMPANION_CLOUD_TARGETS_CHANNEL, () => ports.control()?.transferTargets() ?? []);
+  registry.handle(COMPANION_CLOUD_TARGETS_CHANNEL, (_event, botId) => {
+    if (botId !== undefined && (typeof botId !== 'string' || !botId.trim() || botId.length > 200))
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy id');
+    return ports.control()?.transferTargets(botId as string | undefined) ?? [];
+  });
   registry.handle(COMPANION_CLOUD_MERGE_CHANNEL, (_event, keepBotId, fromBotIds) => {
     const keep = companionMergeIds(keepBotId, fromBotIds);
     if (ports.mergeSupported === false) return { ok: false, code: 'HOME_OUTDATED' };

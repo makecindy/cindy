@@ -20,11 +20,15 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import type { TelegramHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
+import { createHostOfficialFeishuControl } from './official-feishu-control.js';
+import { createHostOfficialDiscordControl } from './official-discord-control.js';
 
 interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   'agents' | 'deviceInfo' | 'getAuthToken' | 'getTelegramUrl' |
   'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
+  getFeishuUrl?(): string;
+  getDiscordUrl?(): string;
   accountFingerprint: string;
   isCurrent(): boolean;
   assertWritable(): void;
@@ -37,6 +41,8 @@ const CONTROL_DEADLINE_MS = 30_000;
 
 export function createHostOfficialTelegramConnection(ports: OfficialTelegramConnectionPorts) {
   const logger = createLogger('host:official-telegram');
+  const feishuLogger = createLogger('host:official-feishu');
+  const discordLogger = createLogger('host:official-discord');
   // Server diagnostics may contain provider responses or authorization material.
   const log = {
     info() {},
@@ -61,23 +67,32 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const notifyObservers = () => {
     for (const notify of observers) notify();
   };
+  let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
+  let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
   const manager = createHookControlManager({
     ...ports,
     ...ports.assemble?.(store),
     store,
     log,
     getXUrl: unavailable,
-    getFeishuUrl: unavailable,
-    getDiscordUrl: unavailable,
+    getFeishuUrl: ports.getFeishuUrl ?? unavailable,
+    explicitFeishuBinding: true,
+    getDiscordUrl: ports.getDiscordUrl ?? unavailable,
+    explicitDiscordBinding: true,
     accountInitiallyActive: false,
     isAvailable: () => listening && ports.isCurrent(),
-    createTransport: options => createHookTransport({
-      ...options,
-      onIdentityRejected(failure) {
+    createTransport: options => createHookTransport(options, { resolveOutboundAgent: createHostWebSocketAgent }),
+    onProviderIdentityRejected(provider, failure) {
+      if (provider === 'discord') {
+        discord?.rejectIdentity(failure);
+      } else if (provider === 'feishu') {
+        feishu?.rejectIdentity(failure);
+        feishuLogger.warn('Official Feishu device identity rejected', failure);
+      } else if (provider === telegram) {
         identityRejection = failure;
         logger.warn('Official Telegram device identity rejected', failure);
-      },
-    }, { resolveOutboundAgent: createHostWebSocketAgent }),
+      }
+    },
     onHookReadyForPrefsMirror(provider) {
       if (provider === telegram) queueMicrotask(() => { void mirrorPrefs(telegram); });
     },
@@ -91,7 +106,9 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         settlePrefs({ before, server: view.prefs });
       } catch { log.warn(); }
     },
-    notifyStatus({ telegram: view }) {
+    notifyStatus({ telegram: view, discord: discordView }) {
+      feishu?.notify();
+      discord?.notify(discordView);
       if (view.status === 'connected') identityRejection = null;
       const current = attempt;
       // The shared manager creates an optimistic pending row with no attempt
@@ -123,6 +140,14 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       }
       notifyObservers();
     },
+  });
+  feishu = createHostOfficialFeishuControl({
+    manager, assertCurrent, isListening: () => listening, getUrl: ports.getFeishuUrl ?? unavailable,
+    report: failure => feishuLogger.warn('Official Feishu admission failed', failure),
+  });
+  discord = createHostOfficialDiscordControl({
+    manager, assertCurrent, isListening: () => listening, getUrl: ports.getDiscordUrl ?? unavailable,
+    report: failure => discordLogger.warn('Official Discord admission failed', failure),
   });
   const snapshot = () => manager.snapshot().telegram;
 
@@ -306,6 +331,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           throwIpcError('INVALID_PARAMS', 'Unknown official Telegram operation');
       }
     },
+    feishuControl: (action: string, value: unknown) => feishu!.control(action, value),
+    discordControl: (action: string, value: unknown) => discord!.control(action, value),
     status: () => projectOfficialTelegramStatus(snapshot()),
     projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
       assertCurrent();
@@ -337,6 +364,9 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       try { ports.assertWritable(); } catch { return; }
       listening = true;
       try {
+        const config = store.get();
+        feishu?.prepareStart(Boolean(config.feishuBindingsCache?.length || config.feishuBindingCache));
+        discord?.prepareStart(Boolean(config.discordBindingCache));
         manager.activateAccount();
       } catch {
         listening = false;
@@ -346,6 +376,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     },
     async pause() {
       listening = false;
+      try { feishu?.stop(); } catch { log.warn(); }
+      try { discord?.stop(); } catch { log.warn(); }
       mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();
@@ -353,6 +385,8 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     },
     close() {
       listening = false;
+      try { feishu?.stop(); } catch { log.warn(); }
+      try { discord?.stop(); } catch { log.warn(); }
       mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();

@@ -1250,6 +1250,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         // must not relax permissions on the channel-owned fallback session.
         inheritCompanionOwnerPermissions: true,
         turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
+          isOwner: requesterIsOwner,
           onInteractionStateChange: (state) => {
             void this.#requireStore().setWaitingDesktop(
               task.bindingEpoch,

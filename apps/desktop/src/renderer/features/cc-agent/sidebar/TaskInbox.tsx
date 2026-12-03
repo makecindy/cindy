@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -18,11 +18,16 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import {
+  getInflightSilencedSessionIdsSnapshot,
+  subscribeInflightSilencedSessionIds,
+} from '@/lib/silencedSessionDoneStore';
 import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
 import { forgetInboxDisposition, markInboxDisposition, recordInboxKeyboard, recordInboxPointer, settleInboxDisposition, subscribeInboxDispositions, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
 import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
+import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
@@ -36,7 +41,9 @@ import {
 } from '../lib/mainListModel';
 import { sidebarPriorityContext } from '../lib/sidebarPriorityContext';
 
-export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries'> & {
+export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
+  localUrgentSessionIds?: ReadonlySet<string>;
+  onAction: (id: string, action: InboxRowAction, session: Session) => ReturnType<SessionEntryRowsProps['onAction']>;
   sessions: readonly Session[];
   now?: number;
   contentFiltered?: boolean;
@@ -59,14 +66,15 @@ const sessionArchivedActivityMs = (session: Session) => {
 const sessionOfflineIntent = (session: Session) =>
   getOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
 
-type InboxRowAction = Parameters<TaskInboxProps['onAction']>[1];
+type InboxRowAction = Parameters<SessionEntryRowsProps['onAction']>[1];
 
-const InboxSessionRow = memo(function InboxSessionRow({ session, onSessionAction, ...rows }: Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
+const InboxSessionRow = memo(function InboxSessionRow({ session, remoteRank, onSessionAction, ...rows }: Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
   session: Session;
+  remoteRank?: number;
   onSessionAction: (session: Session, action: InboxRowAction) => ReturnType<TaskInboxProps['onAction']>;
 }) {
   const dispatch = useCallback((_id: string, action: InboxRowAction) => onSessionAction(session, action), [session, onSessionAction]);
-  return <SessionEntryRows {...rows} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
+  return <SessionEntryRows {...rows} inboxRemoteRank={remoteRank} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
 });
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
@@ -75,6 +83,7 @@ export function TaskInbox({
   sessions,
   now = Date.now(),
   contentFiltered,
+  localUrgentSessionIds = EMPTY_KEYS,
   priorityContext,
   isTeammateTask,
   healthAlerts,
@@ -85,6 +94,10 @@ export function TaskInbox({
 }: TaskInboxProps) {
   const { t, i18n } = useTranslation();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const inflightSilencedSessions = useSyncExternalStore(
+    subscribeInflightSilencedSessionIds,
+    getInflightSilencedSessionIdsSnapshot,
+  );
   // The inbox spans more tasks than the regular list (e.g. outside its status filter), so remote
   // running / unread / waiting phases are read for every inbox task, not only the list's scope.
   const remoteActivityRevision = useRemoteSessionActivityRevision();
@@ -92,7 +105,8 @@ export function TaskInbox({
   void offlineInboxRevision;
   const inboxContext = useMemo(
     () => sidebarPriorityContext(priorityContext, sessions,
-      (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase),
+      (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
+      { projectRemotePhasesById: false }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
     [priorityContext, sessions, remoteActivityRevision],
   );
@@ -119,7 +133,7 @@ export function TaskInbox({
     if (action === 'complete') setCompleting(previous => new Set(previous).add(key));
     let succeeded = false;
     try {
-      const result = await input.onAction(id, action);
+      const result = await input.onAction(id, action, session);
       succeeded = result === 'handled' || result === 'marked-read';
       if (result === 'marked-read') {
         if (actionInputs.current.viewedId === input.viewedId) {
@@ -162,7 +176,8 @@ export function TaskInbox({
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
           ),
-          following: followingSessions.has(session),
+          following: followingSessions.has(session)
+            || (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
           teammate: isTeammateTask?.(session) === true,
         },
         now,
@@ -177,7 +192,7 @@ export function TaskInbox({
     // The open task moves like any other (a reply sends it to Working at once); its row does not
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return result;
-  }, [sortedSessions, inboxContext, now, followingSessions, isTeammateTask, settledWhileOpen]);
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen]);
   // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
   // cancelled at the archive confirmation or blocked remotely must not celebrate.
   const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
@@ -273,7 +288,7 @@ export function TaskInbox({
     observer.observe(root, { subtree: true, childList: true });
     return () => observer.disconnect();
   }, [frozen]);
-  return (
+  const content = (
     <div
       ref={rootRef}
       className="flex flex-col gap-2 pt-1 pl-3"
@@ -339,7 +354,9 @@ export function TaskInbox({
               {visible.map((session) => (
                 <div key={sessionRowKey(session)} className="w-full">
                   <div className="min-w-0 flex-1">
-                    <InboxSessionRow {...rows} session={session} onSessionAction={handleAction} />
+                    <InboxSessionRow {...rows} session={session}
+                      remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
+                      onSessionAction={handleAction} />
                     {section === 'snoozed' && (
                       <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
                         {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
@@ -376,4 +393,5 @@ export function TaskInbox({
       )}
     </div>
   );
+  return <SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider>;
 }

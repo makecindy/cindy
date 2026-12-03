@@ -13,10 +13,10 @@ import { snapshotHandleState } from '../host/runHost';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 
 function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error) {
-  let controller!: RemoteAgentHandleController;
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
-  const invoke = vi.fn(async (args: unknown[]) => {
+  const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+    options?.beforeDispatch?.();
     const request = args[0] as { op: string; callId: string };
     if (request.op === 'call') deliver({ t: 'result', callId: request.callId, ok: true });
     if (request.op === 'close') deliver({ t: 'closed', reason: 'closed' });
@@ -37,8 +37,8 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Er
     live: async () => client, begin: () => () => {}, ensure: async () => { throw startupError; },
     close: (mode, reason) => client.close(mode, reason),
   } : undefined;
-  controller = createRemoteAgentHandle({ client, link,
-    started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: [], state: {} },
+  const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
+    started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
     recordApproval() {}, newId: randomUUID, dispose,
   });
@@ -608,6 +608,46 @@ describe('remote stream close settles the product turn', () => {
       ]);
     } finally { await f.session.close(); }
   });
+});
+
+// #14187 unit: an invoke timeout can leave a write running after rollback.
+it('resends extraDirs after an unconfirmed write finishes behind its rollback', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const f = fixture();
+  try {
+    const setExtraDirs = f.controller.handle.setExtraDirs!;
+    const previousRoot = os.tmpdir();
+    let remoteRoot: string | null = previousRoot;
+    const timeout = Object.assign(new Error('[INVOKE_TIMEOUT] directory result unknown'), { code: 'INVOKE_TIMEOUT' });
+    const invoke = f.invoke.getMockImplementation()!;
+    f.invoke.mockImplementation(async (args, options) => {
+      const request = args[0] as { method?: string; payload: { json: [string[], string | null] } };
+      if (request.method === 'setExtraDirs') remoteRoot = request.payload.json[1];
+      return invoke(args, options);
+    });
+    const lateWrite = Promise.withResolvers<() => Promise<unknown>>();
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      lateWrite.resolve(() => f.invoke(args));
+      throw timeout;
+    });
+
+    const outcome = expect(setExtraDirs([], null)).rejects.toBe(timeout);
+    const finishOldWrite = await lateWrite.promise;
+    await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+    await outcome;
+
+    await setExtraDirs([], previousRoot, undefined, { rollback: true });
+    expect(remoteRoot).toBe(previousRoot);
+    await finishOldWrite();
+    expect(remoteRoot).toBeNull();
+
+    await setExtraDirs([], previousRoot);
+    expect(remoteRoot).toBe(previousRoot);
+  } finally {
+    vi.useRealTimers();
+    await f.session.close();
+  }
 });
 
 // Remote ACP plugin engines implement getPlanMode() without getExecutionPlanMode().

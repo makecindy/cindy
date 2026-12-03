@@ -18,6 +18,9 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -43,6 +46,9 @@ import {
 import { getEffectiveAppShortcuts, type AppShortcutId } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
+import * as appShortcuts from '../app-shortcuts/index';
+import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
+import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
 import { resolveGhostMediaHandoverTarget } from '../cindy-brain/ghostMediaHandoverTargetTracker';
 import {
   BLANK_POPUP_WINDOW_WEB_PREFERENCES,
@@ -52,6 +58,7 @@ import {
   setRsbPopupHostResolver,
   setRsbPopupOpenerReportSubscriber,
   RSB_BROWSER_POPUP_CHANNEL,
+  RSB_BROWSER_COMMAND_CHANNEL,
   applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
   applyWebviewHardening,
@@ -267,6 +274,77 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     contents.getOpenHandler = () => openHandler;
     return contents;
   }
+
+  it.each([
+    ['darwin', true],
+    ['win32', false],
+  ] as const)('forwards the existing terminal override instead of the palette default on %s', (platform, meta) => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const filePath = join(directory, 'app-shortcuts.v1.json');
+    const store = new AppShortcutStore({ platform, getFilePath: () => filePath });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    try {
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        overrides: {
+          'open-terminal': { code: 'KeyK', meta, ctrl: !meta, alt: false, shift: false },
+        },
+      }));
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+
+      guest.emit('before-input-event', event, {
+        type: 'keyDown', code: 'KeyK', meta, control: !meta, alt: false, shift: false,
+      });
+
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'open-terminal',
+      });
+    } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a dictation key with voice input and restores the palette after clearing it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const store = new AppShortcutStore({
+      platform: 'darwin',
+      getFilePath: () => join(directory, 'app-shortcuts.v1.json'),
+    });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const voiceSpy = vi.spyOn(voiceInputDataStore, 'getLoadedShortcut').mockReturnValue({
+      code: 'KeyK', key: 'k',
+      modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+    });
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+      const input = {
+        type: 'keyDown', code: 'KeyK', meta: true, control: false, alt: false, shift: false,
+      };
+
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(host.send).not.toHaveBeenCalled();
+
+      voiceSpy.mockReturnValue(null);
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'command-palette',
+      });
+    } finally {
+      voiceSpy.mockRestore();
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['direct URL', 'https://accounts.example.com/oauth'],
@@ -1428,6 +1506,31 @@ describe('resolveGuestShortcutAction', () => {
         (id) => effective.get(id) ?? [],
       ),
     ).toEqual({ kind: 'command', command: 'close-tab' });
+  });
+
+  it('forwards high-frequency app shortcuts from guest webview while keeping browser/close-tab priority', () => {
+    const macCombos = combosFor('darwin');
+    expect(resolveGuestShortcutAction(key('KeyK', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'command-palette',
+    });
+    expect(resolveGuestShortcutAction(key('KeyE', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'archive-or-complete-task',
+    });
+    expect(resolveGuestShortcutAction(key('Slash', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'shortcut-cheatsheet',
+    });
+    expect(resolveGuestShortcutAction(key('KeyB', { meta: true, shift: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'toggle-right-sidebar',
+    });
+    // close-tab-or-window stays higher priority than forwarded app shortcuts.
+    expect(resolveGuestShortcutAction(key('KeyW', { meta: true }), macCombos)).toEqual({
+      kind: 'command',
+      command: 'close-tab',
+    });
   });
 
   it('returns null for unrelated keys or wrong modifier state', () => {

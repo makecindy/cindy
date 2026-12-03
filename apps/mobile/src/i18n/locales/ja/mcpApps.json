@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "このタスクのプラグインは無効です。",
+  "sessionUninstalled": "このタスクのプラグインはアンインストールされています。",
+  "sessionPluginDetails": "プラグインを管理",
+  "sessionSource": "タスクの種別",
+  "sessionSource_all": "すべてのタスク",
+  "sessionSource_ordinary": "通常のタスク",
+  "sessionSource_plugins": "プラグインのタスク",
+  "sessionOffline": "このページを提供するコンピューターはオフラインです。",
   "sharedTaskReadOnly": "このカードを操作できるのはセッションのオーナーだけです。",
   "retry": "再読み込み",
   "viewLimit": "開いているページが多すぎます。他のページをスクロールして画面外に移すか折りたたむと、このページが自動で開きます。",

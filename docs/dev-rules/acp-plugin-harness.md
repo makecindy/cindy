@@ -90,8 +90,11 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 同账号远程任务传固定参数 `--cindy-remote-workspace`，跨账号分享同时传 `--cindy-guest-workspace`；受邀者任务必须同时满足 `remoteWorkspace && guestWorkspace`，且在 `open` / `send` / `steer` / `setModel` 时实时复核授权与 `remoteModelAccess`。
    - 远程工作区依赖 HTTP MCP（`cindy_exec`），握手未声明 `mcpCapabilities.http` 时明确拒绝启动。
 3. **MCP 工具结果回填与工具目录预算**：
-   - 部分 ACP 外部 Agent 会在 `tool_call_update` 里省略或返回空 MCP 工具结果，导致插件卡片无法渲染；本机与远程路径通过 `packages/maker-core/src/agents/acp/mcp-tool-result.ts` 从本机 MCP 桥回填真实结果（#12891）。
+   - 部分 ACP 外部 Agent 会在 `tool_call_update` 里省略、返回空结果，或对超长 MCP 结果做纯文本截断／包装（丢掉 JSON 内的 `xdt_card_id` / `xdt_anchor_card_id` / `xdt_media_produced` 等宿主呈现 token），导致插件卡片与媒体无法渲染；本机、远程与子代理转录路径通过 `packages/maker-core/src/agents/acp/mcp-tool-result.ts` 从本机 MCP 桥回填权威结果（原 #12891，现覆盖非空截断/包装场景，且 >200KB 裁剪保活 JSON 呈现结构；非 ACP 引擎亦通过 `hostMcpPresentationStore.ts` + `messagePersistBroadcaster.ts` 统一保活）。
    - 外部 CLI 存在共享工具总数上限时（如 Antigravity 的工具预算），经 `antigravityToolCatalog.ts` 控制暴露目录体积，确保 Orca 与插件发现入口不被挤出（#12663）。
+   - 非空结果只允许按精确调用 ID 或完整入参关联，不按插件和工具名猜测；ACP 仅在成功但无输出时保留旧的宽松关联。引擎失败保留原诊断，只有未给出错误文本且宿主也报告失败时才补充错误；中断不回填。媒体操作对象在裁剪预算内整体保留，不拆散按钮及其任务 ID。
+   - 裁剪回执、数据库落库和手机投影共用结果展开规则：内层声明内联的单图／单视频 URL 不升为自动卡片；显式顶层引用、媒体账本和其他呈现令牌不受影响。
+   - 每次 MCP 调用只由实际执行入口记录一份呈现回执：本机 Claude SDK 由插件网关记录；HTTP 调用只由桥记录（ACP 仍走专用桶）。远端 Claude 也会附带工具调用 ID，该 ID 不能作为进程内执行的依据。成功匹配即消费，不把旧卡片留给后续同入参调用。
    - 插件卡片交接等本机 ghost agent 回调必须显式接纳本机插件引擎会话（#13011）。
 
 ## 5. Briefing、斜杠指令与协议扩展不变量
@@ -105,6 +108,7 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 同账号另一台电脑上运行的插件引擎普通任务暂不附协同发现说明；内置引擎在同场景仍会附（`apps/desktop/src/main/maker-host/index.ts` 的启动钩子，原 2693–2702 行）。待远程路径单独评审后再对齐。
    - 宿主拼入的非用户文本必须清洗独立 `/命令` 的前导 `/`（不动路径、URL 与用户原话），防止 `agy acp` 等对端自动激活非预期工作流。只有原样交给 CLI 的斜杠命令才把首轮说明顺延到下一条普通消息；由 Cindy 展开为文本的 `/Skill` 按普通消息处理，首轮说明随该条发出。
    - 桌面 `/` 菜单读取插件引擎 Skill 清单必须按 `agentKind: 'acp'` 走 `AcpAgent.listAgentSkills`，不得借用内置 Pi 的清单。
+   - **长会话压缩后持久 Briefing 自动恢复与跨恢复水位持久化**：ACP 对端上下文压缩会裁剪早期轨迹中的首轮持久说明（Maker Memory、已装插件花名册、Skill 清单、伙伴说明、远程工作区说明、授权目录清单与仍活跃的 Orca 角色说明）。`AcpSession` 监听三类压缩信号：① 显式 `sessionUpdate: 'context_compacted'`；② `usage_update._meta.cindy.compacted === true`；③ 首轮说明送达且窗口选型稳定后的断崖下跌（`used > 0`、`peak >= min(40_000, floor(window * 0.25))`、`used <= peak * 0.55` 且 `peak - used >= 25_000`）。命中后按懒加载重新拉取最新持久内容，在下一条普通用户消息前一次性补注（原样斜杠命令顺延不消费，一次性切换交接稿不重注，只读 `reviewMode` 永不补注），避免未压缩轮次破坏提示缓存。宿主通过 `apps/desktop/src/main/maker-host/pluginEngineBriefingState.ts` 在 `owners/<账号>/plugin-engine-briefing-watermarks.json` 按 `nativeSessionId` 仅持久化非敏感数值水位（峰值 token、窗口大小与 `briefingRefreshPending`，达里程碑或状态翻转才落盘，不存任何用户消息或路径，跨账号分享访客会话跳过），确保进程重启或冷恢复也能识别已压缩会话而不干扰未压缩会话。
 2. **协议扩展与运行期能力同步**：
    - **插话（`_session/steering`）**：支持 `injected`、`queued`（不提前截断当前回复段）、`promptRequired`（改下一轮发送）、`startedNewTurn`（按回合外工作显示）四类结局；超时／断连按 `delivery uncertain` 暂停队首不重发；若声明后实际返回 `method not found`，立即撤回 `sameTurnSteer` 能力并通过 `AgentSessionHandle.onCapabilitiesChange` 同步到 remote-agent、输入协调器与手机端（#13231）。
    - **每轮权限闸（`_meta.permissionGate`）**：支持引擎每轮带 `turnId`，受限轮次带 `scope: 'all-tool-calls'`，宿主只受理当前轮（或空闲时最近正常结束轮）的请求并按 ACP `kind` 与 `rawInput.command` 执行频道安全策略；未声明该能力的引擎在策略轮受理前以 `TurnPermissionPolicyUnsupportedError('acp', mode)` fail-closed。
@@ -116,6 +120,11 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 本机从已有 ACP `usage_update.size` 记下目标供应商和实际模型最近一次有效的窗口。只留在宿主内存，不随会话退出清除；宿主重启或切换登录状态后不复用旧值。只接受正整数，最多 4,000,000 token（内置模型目录最大为 3,500,000，向上取整留余量）。无效更新不覆盖已有的有效值。
    - 用同一套交接长度算法：窗口的 30%，最多 100,000 估算 token 和 250,000 字符；已知下一条输入长度时额外留出空间。没有可匹配的窗口（包括未报告实际模型或选择默认模型但尚不知实际路由）则保持 16,000 字符。
    - 另一台电脑执行和分享执行的目录不提供这个运行期窗口，继续使用 16,000 字符。不新增远程请求，也不把本机同名模型的窗口当作远端窗口。
+
+5. **手动压缩（2026-11-30）**：
+   - `manualCompact` 只在对端最近一次 `available_commands_update` 含 `compact` 时为支持，随上报变化；同名的 Cindy Skill 不算。
+   - 支持时 `AcpSession.compactSession` 在同一原生会话里发裸 `/compact` 作为宿主回合，不关会话、不写交接；这一轮的回复、思考与工具输出不展示也不保存，事件只有 `turnScope: 'background'` 的压缩状态、`trigger: 'manual'` 的 `compact_boundary` 与收尾状态（与 Pi 空闲手动压缩同形），不发 `done`。聚焦指令一律拒绝（`UNSUPPORTED_CAPABILITY`），不拼到命令后面。
+   - 对端未上报时保持 Desktop 原有交接重建；远程、SSH 与正在运行的任务保持原有拒绝。行为与实测依据见 [ACP 插件桥接「插件引擎原生压缩」](../plans/acp-plugin-bridge.md#插件引擎原生压缩2026-11-30)。
 
 ## 6. Review 清单与最小回归入口
 

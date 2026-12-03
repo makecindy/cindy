@@ -36,6 +36,11 @@ export interface WorktreeStorePorts {
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
 }
 
+export interface WorktreeStoreSetOptions {
+  /** Skip the denormalized session row update until the owning transaction commits. */
+  syncDb?: boolean;
+}
+
 let ports: WorktreeStorePorts | null = null;
 let setWorktreePathInDb: (sessionId: string, worktreePath: string | null) => Promise<void> = async () => {
   throw new Error('Worktree DB synchronization is not configured');
@@ -147,9 +152,11 @@ export async function set(
   sessionId: string,
   meta: WorktreeMeta,
   beforeMutation?: () => Promise<void>,
+  options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
   await mutateRegistry((map) => { map[sessionId] = meta; }, beforeMutation);
+  if (options?.syncDb === false) return;
   try {
     await setWorktreePathInDb(sessionId, meta.path);
   } catch (err) {

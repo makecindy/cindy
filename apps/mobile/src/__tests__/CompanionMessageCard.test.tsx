@@ -364,7 +364,8 @@ it.each(['activity', 'interaction'])('filters another host\'s off-list %s even a
   await render();
   expect(node.textContent).toContain('devices.companions.status.unknown');
   await act(async () => push('home'));
-  expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`);
+  // A running step reaches subscribers within the store's 200ms coalescing window.
+  await vi.waitFor(() => expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`));
 });
 
 it('does not borrow another computer\'s task identity or activity for the same id', async () => {

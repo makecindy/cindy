@@ -26,7 +26,12 @@ import {
   resetControlledModelLocationsForTests,
   useControlledModelLocations,
 } from '@/hooks/useControlledModelLocations';
-import { useRemotePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
+  retainActivePluginEnginePicker,
+  useRemotePluginEngines,
+} from '@/hooks/usePluginEngines';
+import { CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL } from '@cindy/device-link';
 import type { ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare';
 
 // This mounted fixture uses empty model lists and does not exercise the full
@@ -38,12 +43,13 @@ vi.mock('@cindy/model-providers', () => ({ defaultEffortForCapabilities: () => n
 // index's unused client/transport assembly. The root export wiring is covered by
 // SDK build/typechecks; this file still uses the actual helpers below.
 vi.mock('@cindy/device-link', async () => {
-  const [metadata, protocol, favorites] = await Promise.all([
+  const [metadata, protocol, favorites, topics] = await Promise.all([
     import('../../../../../packages/device-link/src/metadataContinuity'),
     import('../../../../../packages/device-link/src/protocol'),
     import('../../../../../packages/device-link/src/modelFavorites'),
+    import('../../../../../packages/device-link/src/topics'),
   ]);
-  return { ...metadata, ...protocol, ...favorites, isSharedTaskPeer: () => false };
+  return { ...metadata, ...protocol, ...favorites, ...topics, isSharedTaskPeer: () => false };
 });
 
 const provider = (id: string): ProviderView => ({
@@ -1680,6 +1686,144 @@ describe('received-share model catalog freshness', () => {
     await act(async () => { f.push([receivedShare()]); });
     await flushMounted();
     expect(hook.result.current.capabilities?.availableModels[0]?.id).toBe('new-capability-model');
+  });
+
+  // PR #14271 (Copilot P2, unit): when locations start empty and an open picker only captures
+  // `useRemotePluginEngines.refresh()`, unscoped `{}` controlled-plugin-engines invalidation
+  // (backpressure > 8 keys) must still schedule the 250ms coalesced locations revalidation so
+  // newly available sources appear while the picker is open.
+  it('revalidates locations on unscoped controlled plugin invalidation when picker only captures task host refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      let onRemotePush: ((event: { deviceId: string; channel: string; payload?: unknown }) => void) | undefined;
+      let locations: Array<{ agentDeviceId: string; name: string }> = [];
+      const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+          return { status: 'ok', locations };
+        }
+        return [];
+      });
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: {
+          deviceLink: {
+            invoke,
+            onRemotePush: (cb: typeof onRemotePush) => {
+              onRemotePush = cb;
+              return () => { onRemotePush = undefined; };
+            },
+          },
+        },
+      });
+
+      const hook = await renderHookFixture(() => ({
+        locations: useControlledModelLocations('task-host'),
+        remoteEngines: useRemotePluginEngines('task-host', false, true),
+      }));
+      await act(async () => { await Promise.resolve(); });
+      expect(hook.result.current.locations).toEqual([]);
+      const initialLocationReads = invoke.mock.calls.filter(
+        ([, ch, args]) => ch === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations',
+      ).length;
+      expect(initialLocationReads).toBe(1);
+
+      // Unscoped `{}` push while picker is closed retains pending revalidation without polling.
+      locations = [{ agentDeviceId: 'studio-new', name: 'Studio New' }];
+      act(() => {
+        onRemotePush?.({
+          deviceId: 'task-host',
+          channel: CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+          payload: {},
+        });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 50); });
+      expect(hook.result.current.locations).toEqual([]);
+
+      // Opening the picker captures `remoteEngines.refresh()` for `task-host` even with empty locations,
+      // triggering the coalesced locations revalidation to discover `studio-new`.
+      const releasePicker = retainActivePluginEnginePicker(() => {
+        hook.result.current.remoteEngines.refresh();
+      });
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 50); });
+        expect(hook.result.current.locations).toEqual([{ agentDeviceId: 'studio-new', name: 'Studio New' }]);
+
+        // An invalidation arriving while a locations read is already in flight must not be cleared
+        // when the older read settles; one coalesced follow-up read discovers the newer source.
+        let releaseInFlight!: () => void;
+        const holdNext = new Promise<void>((resolve) => { releaseInFlight = resolve; });
+        let blockedOnce = false;
+        invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+            if (!blockedOnce) {
+              blockedOnce = true;
+              const snapshot = [...locations];
+              await holdNext;
+              return { status: 'ok', locations: snapshot };
+            }
+            return { status: 'ok', locations };
+          }
+          return [];
+        });
+        // Trigger an in-flight read with only `studio-new`, then push `studio-later` mid-flight.
+        act(() => {
+          onRemotePush?.({
+            deviceId: 'task-host',
+            channel: CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+            payload: { sourceDeviceId: 'studio-mid' },
+          });
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10); });
+        locations = [
+          { agentDeviceId: 'studio-new', name: 'Studio New' },
+          { agentDeviceId: 'studio-later', name: 'Studio Later' },
+        ];
+        act(() => {
+          onRemotePush?.({
+            deviceId: 'task-host',
+            channel: CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+            payload: { sourceDeviceId: 'studio-later' },
+          });
+        });
+        releaseInFlight();
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 50); });
+        expect(hook.result.current.locations).toEqual([
+          { agentDeviceId: 'studio-new', name: 'Studio New' },
+          { agentDeviceId: 'studio-later', name: 'Studio Later' },
+        ]);
+
+        // A failing locations revalidation must keep pending state without entering an unbounded
+        // 250ms retry loop while the picker stays open.
+        let failingReads = 0;
+        invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+            failingReads += 1;
+            throw new Error('temporary network outage');
+          }
+          return [];
+        });
+        act(() => {
+          onRemotePush?.({
+            deviceId: 'task-host',
+            channel: CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+            payload: { sourceDeviceId: 'studio-offline' },
+          });
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 5_000); });
+        const readsAfterFailure = failingReads;
+        expect(readsAfterFailure).toBeGreaterThanOrEqual(1);
+        expect(readsAfterFailure).toBeLessThanOrEqual(3);
+        // Advancing further with no new event must not issue any more requests.
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(failingReads).toBe(readsAfterFailure);
+      } finally {
+        releasePicker();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
 });

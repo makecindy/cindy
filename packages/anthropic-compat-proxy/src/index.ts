@@ -23,6 +23,7 @@ export {
   countInlineRequestImages,
   hasRequestMediaMarkers,
   mergeRequestSizeBudgets,
+  readInlineImageBase64Hint,
   requestSizeBudgetAfterRejection,
   requestSizeModelFamily,
   hashImageBytes,
@@ -38,6 +39,7 @@ export {
 } from './request-size-control.js';
 export type {
   ImageRouteInfo,
+  InlineImagePrepareInput,
   InlineImagePreprocessor,
   PreparedImage,
   RequestSizePolicy,

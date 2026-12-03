@@ -61,6 +61,7 @@ import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
+import type { HostChromiumReadiness } from './chromium-readiness.js';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginIdentity } from './identity.js';
@@ -72,11 +73,11 @@ import { hostOutbound } from '../outbound.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
 import type { GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 
-import { createRuntimePluginHost, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
+import { createRuntimePluginHost, setRuntimePluginDefaultsFrom, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { summarizeLegacyPluginApprovals, type LegacyPluginApprovals } from './legacy-approvals.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import { verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
+import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import { classifyGhostLocalUpdateSource } from '../../../desktop/src/main/cindy-brain/ghostLocalUpdateSource.js';
 import { throwHostPluginInstallError, throwHostPluginMutationError } from './remote-mutation-errors.js';
 import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
@@ -103,8 +104,10 @@ interface PluginRuntimeOptions {
   publish(channel: string, payload: unknown): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
-  onTaskRevealed?(id: string, time: string): void;
+  onTaskRevealed?(id: string, time: string, status: string): void;
   log?: Logger;
+  chromium?: HostChromiumReadiness;
+  chromiumExecutable?: string;
   /** Built/release paths only, never plugin-provided. */
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
 }
@@ -385,7 +388,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     node: (id, payload, check) => download.withNodeDownloads(id, payload as Record<string, unknown>, request => node.handleRequest(id, request), check),
     warn: (message, details) => log.warn(message, details),
   });
-  const sandbox = createHeadlessPluginSandbox({ ...assets, executablePath: assets.executablePath ?? undefined, ownerKey: () => owner,
+  const chromiumFailure = options.chromium?.available === false ? options.chromium : undefined;
+  const sandbox = createHeadlessPluginSandbox({ ...assets, executablePath: options.chromiumExecutable ?? assets.executablePath ?? undefined, ownerKey: () => owner,
     isCurrent: ghost => isCurrent(ghost), profileHoldMessage,
     send(ghost, payload) {
       const refusal = pluginPauseFailure();
@@ -461,13 +465,20 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }, log,
     }),
   });
-  const runtime = new GhostRuntime({ adapter: sandbox.adapter, log, startBlockedReason: profileHoldMessage,
+  const runtime = new GhostRuntime({ adapter: sandbox.adapter, log,
+    startBlockedReason: () => profileHoldMessage() ?? chromiumFailure?.message ?? null,
     onStateChanged: (id, state) => {
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
       dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
     } });
   const withSuspension = (ghost: InstalledGhost) =>
     suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
+  /** 花名册变化后刷新默认生效快照(宿主进程没有 Desktop 的花名册广播)。 */
+  const refreshRuntimePluginDefaults = () => {
+    try {
+      setRuntimePluginDefaultsFrom((current() ? identityLookup.availableGhosts() : []).map(withSuspension));
+    } catch { /* 花名册暂不可用时不阻塞安装状态通知 */ }
+  };
   const stampCurrent: RuntimePluginHostPorts['isGhostOwnerStampCurrent'] = stamp => {
     if (!current() || !stamp) return false;
     const active = getActiveDataOwnerPushStamp();
@@ -497,9 +508,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     broadcastGhostWindowPush: (channel, payload, stamp) => {
       if (current() && (!stamp || stampCurrent(stamp))) publish(channel, payload);
     },
+    warmNodeWorker: ghost => node.warmOnDemand(ghost),
     modelRouteSources: options.modelRouteSources,
     log,
   });
+  refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
     override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       const refusal = pluginPauseFailure();
@@ -691,6 +704,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           if (known.get(installedGhostStoragePart(ghost)) === revision(ghost)) startResident(ghost);
         }
         publish('ghosts:changed', { ghosts });
+        refreshRuntimePluginDefaults();
         publish('ghosts:runtime-changed', { states: runtime.listStates() });
         return true;
       } catch (error) {
@@ -702,8 +716,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       pause.resuming = false;
     }
   }
-  const setSessionHidden = createSetSessionHidden((sessionId, hidden, time) => {
-    if (!hidden) options.onTaskRevealed?.(sessionId, time);
+  const setSessionHidden = createSetSessionHidden((sessionId, hidden, time, status) => {
+    if (!hidden) options.onTaskRevealed?.(sessionId, time, status);
   });
   function captureManagementMutation() {
     assertPluginAvailable();
@@ -853,6 +867,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const previous = requireInstallation(id, token);
       assertLocalPackageUpdate(previous, inspected);
       const approval = verifyGhostPackageApproval(consent, previous, inspected.manifest, inspected.packageSha256);
+      assertGhostEngineInterruptionConsent(consent, previous);
       const release = mutation.acquire();
       let committed = false;
       let safeToResume = true;
@@ -956,6 +971,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     async openPage(id: string, file: string) {
       assertPluginAvailable();
+      if (chromiumFailure) throwIpcError('UNSUPPORTED_CAPABILITY', chromiumFailure.message);
       const ghost = getGhost(id);
       if (!ghost?.enabled) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
       return sandbox.openPage(ghost, file);

@@ -105,12 +105,66 @@ export async function assertManagedResourceLocation(meta: WorktreeMeta, register
   if (realParent !== expectedParent) throw new Error('redirected worktree parent');
 }
 
+/** Worktree contains initialized submodule data or files that parent-only snapshots cannot preserve. */
+export class WorktreeSubmoduleError extends Error {
+  readonly code = 'WORKTREE_SUBMODULE_UNSUPPORTED';
+  constructor(message = 'submodule recovery is not supported; preserving worktree') {
+    super(message);
+    this.name = 'WorktreeSubmoduleError';
+  }
+}
+
 async function assertAbsent(file: string): Promise<void> {
   try { await fs.lstat(file); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
   throw new Error('worktree is locked or explicitly kept');
+}
+
+async function assertNoSubmoduleMetadata(gitDir: string): Promise<void> {
+  try { await fs.lstat(path.join(gitDir, 'modules')); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  throw new WorktreeSubmoduleError();
+}
+
+/**
+ * Uninitialized submodules leave either no directory (for example under sparse-checkout or after
+ * partial removal) or an empty regular placeholder directory, so parent-only snapshots lose no
+ * submodule objects, index, or files. Any symlink, non-directory, nested file, or `.git` entry
+ * stops recycling immediately.
+ */
+async function assertUninitializedSubmodulePath(worktreePath: string, relativePosixPath: string): Promise<void> {
+  const segments = relativePosixPath.split('/');
+  if (!relativePosixPath || segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.includes('\\'))) {
+    throw new WorktreeSubmoduleError();
+  }
+  let current = worktreePath;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    let stat;
+    try {
+      stat = await fs.lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new WorktreeSubmoduleError();
+    }
+  }
+  let entries: string[];
+  try {
+    entries = await fs.readdir(current);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (entries.length > 0) {
+    throw new WorktreeSubmoduleError();
+  }
 }
 
 /** A `.git` file whose metadata directory was already deleted cannot answer Git queries. */
@@ -151,11 +205,18 @@ export async function assertWorktreeGitIdentity(meta: WorktreeMeta): Promise<voi
   const metadataRoot = path.join(await physicalWorktreeKey(common.trim()), 'worktrees');
   if (path.dirname(await physicalWorktreeKey(gitDir.trim())) !== metadataRoot) throw new Error('Git worktree metadata mismatch');
   for (const name of ['locked', 'index.lock', 'HEAD.lock']) await assertAbsent(path.join(gitDir.trim(), name));
-  // A parent snapshot preserves gitlink OIDs, not the submodule's objects/index.
+  // A parent snapshot preserves gitlink OIDs, not an initialized submodule's objects, index, or files.
   // worktree remove --force deletes modules/ too, including child-only commits.
-  await assertAbsent(path.join(gitDir.trim(), 'modules'));
+  await assertNoSubmoduleMetadata(gitDir.trim());
   const { stdout: entries } = await gitExec(['ls-files', '--stage', '-z'], meta.path, { maxBuffer: GIT_LISTING_MAX_BUFFER });
-  if (entries.split('\0').some((entry) => entry.startsWith('160000 '))) {
-    throw new Error('submodule recovery is not supported; preserving worktree');
+  const submodulePaths = new Set<string>();
+  for (const entry of entries.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const tab = entry.indexOf('\t');
+    if (tab === -1) throw new WorktreeSubmoduleError();
+    submodulePaths.add(entry.slice(tab + 1));
+  }
+  for (const submodulePath of submodulePaths) {
+    await assertUninitializedSubmodulePath(meta.path, submodulePath);
   }
 }

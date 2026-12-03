@@ -31,6 +31,7 @@ import type {
   VoiceCallStatusUpdate,
 } from '../../shared/voiceConversation.js';
 import { VoiceConversationService } from './service.js';
+import { RemoteVoiceCallBridge } from './remoteBridge.js';
 import { SpeechError } from './speechError.js';
 import { resolveSpeechConnection, resolveSpeechConnectionForRequest, speechModels, type SpeechCatalogDeps } from './models.js';
 import {
@@ -40,6 +41,7 @@ import {
 } from './preferences.js';
 import { hasEnabledGhostAssistantHook } from '../cindy-brain/index.js';
 import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
+import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { classifyVoiceExit } from './semanticExit.js';
 
@@ -66,6 +68,11 @@ function selfVoicePreference(settings: VoiceInputSettings, botId: string) {
 let settingsApi: VoiceSettingsHostApi | null = null;
 export function getVoiceSettingsHostApi(): VoiceSettingsHostApi | null {
   return settingsApi;
+}
+
+let remoteVoiceBridge: RemoteVoiceCallBridge | null = null;
+export function getRemoteVoiceCallBridge(): RemoteVoiceCallBridge | null {
+  return remoteVoiceBridge;
 }
 
 /** Status comes from the trusted main window; bound only what Main itself reads. */
@@ -117,6 +124,12 @@ function boundedString(value: unknown, name: string, limit: number): string {
   return text;
 }
 
+export type VoiceConversationDictationCoordinator = {
+  canSuspendForDictation(): boolean;
+  suspendForDictation(): Promise<boolean>;
+  resumeFromDictation(): Promise<void>;
+};
+
 /**
  * Local top-level renderer only; the IPC channels are deliberately absent from device-link and plugin
  * allowlists. Model catalog and per-teammate preference are also served to the teammate settings host.
@@ -128,7 +141,7 @@ export function registerVoiceConversationIpc(deps: {
   hasDictation(): boolean;
   getSettings(): VoiceInputSettings;
   updateSettings(patch: Partial<VoiceInputSettings>): VoiceInputSettings;
-}): void {
+}): VoiceConversationDictationCoordinator {
   const catalogDeps = (): SpeechCatalogDeps => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     return {
@@ -145,17 +158,39 @@ export function registerVoiceConversationIpc(deps: {
       }),
     };
   };
+  const assertCompanion = async (botId: string, sessionId: string) => {
+    const bot = await getBotRemoteResourceSource(botId);
+    if (bot.hiddenAt !== null || bot.canonicalSessionId !== sessionId)
+      throw new Error('invalid_companion');
+  };
+  const preferenceBot = async <T>(
+    raw: unknown,
+    action: (botId: string) => T,
+  ): Promise<T> => {
+    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
+    const owner = activeOwnerScopeKey();
+    const botId = boundedString(raw, 'botId', 256);
+    const bot = await getBotRemoteResourceSource(botId);
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || bot.hiddenAt !== null)
+      throw new Error('invalid_companion');
+    return action(botId);
+  };
+  let remoteBridge: RemoteVoiceCallBridge | null = null;
   const service = new VoiceConversationService({
-    createDialogue: (selection, emit, nativeResult) => new CompanionCallDialogue({ ...selection, emit, nativeResult }),
+    createDialogue: (selection, emit, nativeResult, nativeProgress, locale) =>
+      new CompanionCallDialogue({
+        ...selection,
+        emit,
+        nativeResult,
+        nativeProgress,
+        getLocale: () => locale || getResolvedMainLocale(),
+        getVoiceInputSettings: () => deps.getSettings(),
+      }),
     realtimeConnection: selection => resolveRealtimeConnection(catalogDeps(), selection),
     ...deps,
     log,
     owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
-    assertCompanion: async (botId, sessionId) => {
-      const bot = await getBotRemoteResourceSource(botId);
-      if (bot.hiddenAt !== null || bot.canonicalSessionId !== sessionId)
-        throw new Error('invalid_companion');
-    },
+    assertCompanion,
     models: () => speechModels(catalogDeps()),
     connection: (selection) => resolveSpeechConnection(catalogDeps(), selection),
     prepareConnection: (selection) => resolveSpeechConnectionForRequest(catalogDeps(), selection),
@@ -163,10 +198,38 @@ export function registerVoiceConversationIpc(deps: {
     hasReplyHook: hasEnabledGhostAssistantHook,
     classifyExit: classifyVoiceExit,
     emit: (sender, event) => {
+      if (typeof sender === 'string') {
+        remoteBridge?.handleServiceEvent(sender, event);
+        return;
+      }
       const target = webContents.fromId(sender);
       if (target && !target.isDestroyed()) target.send('voice-conversation:event', event);
     },
   });
+  remoteBridge = new RemoteVoiceCallBridge({
+    service,
+    assertCompanion,
+    assertCompanionBot: async (botId) => {
+      const bot = await getBotRemoteResourceSource(botId);
+      if (bot.hiddenAt !== null) throw new Error('invalid_companion');
+    },
+    isChangingAccount: () => isAppSessionBoundaryPending(),
+    readPreference: (botId) => companionVoicePreference(deps.getSettings(), botId),
+    writeRealtimePreference: (botId, selection) =>
+      preferenceBot(botId, (verifiedBotId) => {
+        if (selection) resolveRealtimeConnection(catalogDeps(), selection);
+        return companionVoicePreference(
+          deps.updateSettings(
+            updateRealtimeVoicePreference(deps.getSettings(), verifiedBotId, selection),
+          ),
+          verifiedBotId,
+        );
+      }),
+    waitForCatalogReady: () => waitForModelVisibilityMirror(),
+    realtimeModels: () => realtimeModels(catalogDeps()),
+    log,
+  });
+  remoteVoiceBridge = remoteBridge;
   const catalogRequests = new Map<number, { id: string; controller: AbortController }>();
   const observed = new Set<number>();
   const observe = (event: IpcMainInvokeEvent): void => {
@@ -270,18 +333,6 @@ export function registerVoiceConversationIpc(deps: {
   handle('stop-preview', (event, id) =>
     service.stopPreview(event.sender.id, boundedString(id, 'previewId', 64)),
   );
-  const preferenceBot = async <T>(
-    raw: unknown,
-    action: (botId: string) => T,
-  ): Promise<T> => {
-    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
-    const owner = activeOwnerScopeKey();
-    const botId = boundedString(raw, 'botId', 256);
-    const bot = await getBotRemoteResourceSource(botId);
-    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || bot.hiddenAt !== null)
-      throw new Error('invalid_companion');
-    return action(botId);
-  };
   const readPreference = (raw: unknown) =>
     preferenceBot(raw, (botId) => companionVoicePreference(deps.getSettings(), botId));
   const writePreference = (raw: unknown, value: unknown, sentencePlayback: unknown, expectedRevision?: string) =>
@@ -463,4 +514,9 @@ export function registerVoiceConversationIpc(deps: {
       boundedString(requestId, 'requestId', 128),
     ),
   );
+  return {
+    canSuspendForDictation: () => service.canSuspendForDictation(),
+    suspendForDictation: () => service.suspendForDictation(),
+    resumeFromDictation: () => service.resumeFromDictation(),
+  };
 }

@@ -474,3 +474,121 @@ it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted 
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
+
+it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and recovers unsupported_persisted_item_context via HTTP fallback', async () => {
+  const rustponsesError = {
+    type: 'error',
+    status: 400,
+    error: {
+      message: 'Persisted response contains hosted-tool, compaction, or unverifiable hidden reasoning state that Rustponses cannot replay. Start a new response or use the Python Responses service for this continuation.',
+      type: 'invalid_request_error',
+      param: 'previous_response_id',
+      code: 'unsupported_persisted_item_context',
+    },
+  };
+  const foreignNullReasoning = { type: 'reasoning', id: 'item_glm_1', summary: [{ type: 'summary_text', text: 'GLM thought' }], content: null, encrypted_content: null };
+  const foreignOmittedReasoning = { type: 'reasoning', id: 'item_glm_2', summary: [{ type: 'summary_text', text: 'GLM thought 2' }] };
+  const nativeReasoning = { type: 'reasoning', id: 'rs_openai_1', summary: [{ type: 'summary_text', text: 'OpenAI thought' }], encrypted_content: 'gAAA-openai' };
+  const userMessage = { type: 'message', role: 'user', content: [{ type: 'input_text', text: '继续' }] };
+  const compaction = { type: 'compaction', encrypted_content: 'compaction-blob' };
+  const fullReplay = {
+    type: 'response.create',
+    model: 'gpt-6.1-sol',
+    input: [foreignNullReasoning, foreignOmittedReasoning, nativeReasoning, compaction, userMessage],
+  };
+  const incrementalContinuation = {
+    type: 'response.create',
+    model: 'gpt-6.1-sol',
+    previous_response_id: 'resp_persisted_1',
+    input: [
+      foreignOmittedReasoning,
+      { type: 'custom_tool_call_output', call_id: 'call_1', output: 'ok' },
+    ],
+  };
+
+  const wsReceived: unknown[] = [];
+  const httpReceived: unknown[] = [];
+  const upstream = createServer(async (req, res) => {
+    httpReceived.push(JSON.parse(await readBody(req)));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ output: [] }));
+  });
+  const wsUpstream = new WebSocketServer({ noServer: true });
+  upstream.on('upgrade', (req, socket, head) => wsUpstream.handleUpgrade(req, socket, head, (ws) => {
+    ws.on('message', (data) => {
+      const parsed = JSON.parse(data.toString());
+      wsReceived.push(parsed);
+      if (parsed.previous_response_id) {
+        ws.send(JSON.stringify(rustponsesError));
+      } else {
+        ws.send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_persisted_1' } }));
+      }
+    });
+  }));
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const clients: WebSocket[] = [];
+  try {
+    setCodexProxyAuthInjection('oauth-bearer');
+    await ensureCodexProxyReady();
+    registerComposed('session-rustponses', 'thread-rustponses', 'PRODUCT_PROMPT');
+    registerComposed('session-sibling', 'thread-sibling', 'PRODUCT_PROMPT');
+    const connect = (threadId: string) => {
+      const url = getCodexProxyEndpoint()!.replace(/^http/, 'ws') + '/v1/responses';
+      const client = new WebSocket(url, { headers: { 'thread-id': threadId } });
+      clients.push(client);
+      return client;
+    };
+
+    const socket = connect('thread-rustponses');
+    const sibling = connect('thread-sibling');
+    await Promise.all([once(socket, 'open'), once(sibling, 'open')]);
+
+    // Full replay drops reasoning items without encrypted_content while preserving native reasoning and compaction.
+    const firstReply = once(socket, 'message');
+    socket.send(JSON.stringify(fullReplay));
+    await firstReply;
+    expect(wsReceived[0]).toEqual({
+      ...fullReplay,
+      input: [nativeReasoning, compaction, userMessage],
+    });
+
+    // Incremental frames (with previous_response_id) are left untouched; if Rustponses still rejects them
+    // (e.g. due to hosted-tool, compaction, or foreign ciphertext), armCodexHttpRecovery falls back to HTTP.
+    const rejection = once(socket, 'message');
+    socket.send(JSON.stringify(incrementalContinuation));
+    const [frame] = await rejection;
+    expect(wsReceived[1]).toEqual(incrementalContinuation);
+    expect(JSON.parse(frame.toString())).toEqual(rustponsesError);
+
+    const closed = once(socket, 'close');
+    expect(armCodexHttpRecovery({
+      sessionId: 'session-rustponses',
+      threadId: 'thread-rustponses',
+      message: frame.toString(),
+    })).toBe('unsupported_persisted_item_context');
+    await closed;
+
+    // Next WS upgrade for this thread gets 426 so Codex switches to stateless HTTP; sibling WS stays open.
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const retry = connect('thread-rustponses');
+      retry.once('open', () => reject(new Error('expected HTTP fallback')));
+      retry.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode); });
+      retry.once('error', reject);
+    });
+    expect(status).toBe(426);
+    expect(sibling.readyState).toBe(WebSocket.OPEN);
+
+    const httpResult = await postReplay(fullReplay, 'thread-rustponses');
+    expect(httpResult).toEqual({ status: 200, body: JSON.stringify({ output: [] }) });
+    expect(httpReceived).toHaveLength(1);
+  } finally {
+    for (const client of clients) client.terminate();
+    unregister('session-rustponses');
+    unregister('session-sibling');
+    await disposeCodexProxy();
+    wsUpstream.close();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});

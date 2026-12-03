@@ -170,14 +170,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         <span aria-hidden className="composer-send-face" />
       )}
       <span aria-hidden className="composer-send-beam" data-active={isStreaming ? 'true' : undefined}>
-        <span className="composer-send-beam-glow">
-          <span className="composer-send-beam-counter" />
-        </span>
-        <span className="composer-send-beam-rim">
-          <span className="composer-send-beam-counter" />
-          <span className="composer-send-beam-highlight" />
-        </span>
-        <span className="composer-send-beam-bloom" />
+        <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
       <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
