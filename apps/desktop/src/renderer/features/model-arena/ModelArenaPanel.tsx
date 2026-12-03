@@ -98,7 +98,7 @@ export function ModelArenaPanel() {
               <input
                 value={order}
                 onChange={(event) => setOrder(event.target.value)}
-                className="mt-1 w-full rounded-md border border-[var(--border-default)] bg-transparent px-2 py-1 text-12 text-text-primary outline-none focus:border-[var(--accent-cta-bg)]"
+                className="mt-1 w-full rounded-lg border border-[var(--border-default)] bg-transparent px-2 py-1 text-12 text-text-primary outline-none focus:border-[var(--accent-cta-bg)]"
                 placeholder={t('modelArena.trialPlaceholder')}
               />
             </label>
@@ -110,7 +110,7 @@ export function ModelArenaPanel() {
                 step={1}
                 value={budgetInput}
                 onChange={(event) => setBudgetInput(event.target.value)}
-                className="mt-1 w-full rounded-md border border-[var(--border-default)] bg-transparent px-2 py-1 text-12 tabular-nums text-text-primary outline-none focus:border-[var(--accent-cta-bg)]"
+                className="mt-1 w-full rounded-lg border border-[var(--border-default)] bg-transparent px-2 py-1 text-12 tabular-nums text-text-primary outline-none focus:border-[var(--accent-cta-bg)]"
               />
             </label>
             <Button
@@ -147,7 +147,7 @@ export function ModelArenaPanel() {
           )}
 
           {decision && (
-            <div className="mt-2 rounded-md border border-[var(--border-default)] p-2.5 text-11">
+            <div className="mt-2 rounded-xl border border-[var(--border-default)] p-2.5 text-11">
               <div className="flex flex-wrap items-center gap-2 text-12 text-text-primary">
                 <span className="font-medium">{t(`modelArena.action.${decision.action}`)}</span>
                 {decision.route && (
