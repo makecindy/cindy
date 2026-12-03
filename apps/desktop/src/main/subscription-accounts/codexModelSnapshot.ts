@@ -1,5 +1,5 @@
-// Only the last verified membership for this Cindy owner, account slot and ChatGPT workspace
-// may be restored. The native models_cache.json has no account identity.
+// Restore a catalog only for this Cindy owner, account slot and ChatGPT workspace.
+// Retained display entries have no effect on the restored routing membership.
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -8,14 +8,16 @@ import { replaceFile } from '../utils/replaceFile.js';
 import { mapCodexModelsToCatalog } from '../maker-host/codexModelMapping.js';
 import type { CatalogModel } from '@cindy/model-providers';
 
+export interface SavedCodexModelCatalog {
+  models: CatalogModel[];
+  confirmedAt: number;
+}
+
 function snapshotPath(slot: string): string {
   return ownerScopedUserDataPath('model-discovery', `codex-pool-${slot}.json`);
 }
 
-export async function saveCodexModelSnapshot(
-  slot: string, accountKey: string, models: CatalogModel[], confirmedAt: number, isCurrent: () => boolean,
-): Promise<boolean> {
-  const file = snapshotPath(slot);
+function serializeCatalog({ models, confirmedAt }: SavedCodexModelCatalog) {
   // Persist only normalized display/selection fields, never the opaque CLI response.
   const entries = models.map(model => ({
     slug: model.id, display_name: model.discoveredMetadata?.name, description: model.description,
@@ -31,10 +33,21 @@ export async function saveCodexModelSnapshot(
       ...(model.supportsUltrafastMode ? ['ultrafast'] : []),
     ],
   }));
+  return { confirmedAt, entries };
+}
+
+export async function saveCodexModelSnapshot(
+  slot: string, accountKey: string, catalog: SavedCodexModelCatalog & { retainedDisplay?: SavedCodexModelCatalog },
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  const file = snapshotPath(slot);
+  const retainedDisplay = catalog.retainedDisplay && serializeCatalog(catalog.retainedDisplay);
   await mkdir(path.dirname(file), { recursive: true });
   const staging = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(staging, JSON.stringify({ accountKey, confirmedAt, entries }), { mode: 0o600, flag: 'wx' });
+    await writeFile(staging, JSON.stringify({ accountKey, ...serializeCatalog(catalog), retainedDisplay }), {
+      mode: 0o600, flag: 'wx',
+    });
     if (!isCurrent()) return false;
     await replaceFile(staging, file);
     return true;
@@ -49,7 +62,7 @@ export async function clearCodexModelSnapshot(slot: string): Promise<void> {
 
 export async function restoreCodexModelSnapshot(
   slot: string, accountKey: string,
-): Promise<{ models: CatalogModel[]; confirmedAt: number } | undefined> {
+): Promise<(SavedCodexModelCatalog & { retainedDisplay?: SavedCodexModelCatalog }) | undefined> {
   let raw: string;
   try { raw = await readFile(snapshotPath(slot), 'utf8'); }
   catch (error) {
@@ -59,7 +72,12 @@ export async function restoreCodexModelSnapshot(
   const saved = JSON.parse(raw);
   if (saved?.accountKey !== accountKey || !Number.isSafeInteger(saved.confirmedAt) || saved.confirmedAt <= 0
     || !Array.isArray(saved.entries) || saved.entries.length > 1000) return;
-  return { models: mapCodexModelsToCatalog({ models: saved.entries }), confirmedAt: saved.confirmedAt };
+  const display = saved.retainedDisplay;
+  const retainedDisplay = Number.isSafeInteger(display?.confirmedAt) && display.confirmedAt > 0
+    && Array.isArray(display.entries) && display.entries.length <= 1000
+    ? { models: mapCodexModelsToCatalog({ models: display.entries }), confirmedAt: display.confirmedAt }
+    : undefined;
+  return { models: mapCodexModelsToCatalog({ models: saved.entries }), confirmedAt: saved.confirmedAt, retainedDisplay };
 }
 
 /**

@@ -26,7 +26,8 @@ import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
-import { readDeviceProviderCatalog, readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
   listPluginEnginePoolSources,
   onPluginEngineAccountsChanged,

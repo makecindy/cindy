@@ -17,7 +17,7 @@ export type CloudComputerEntry = NonNullable<ReturnType<typeof cloudComputerEntr
 export type CloudComputerAction = CloudComputerEntry['action'] | 'addCloud';
 
 /** 本账号的云主机入口;不是组织成员、未开通或读取失败时为 null。 */
-export function useCloudComputerEntry(): CloudComputerEntry | null {
+export function useCloudComputerEntry(enabled = true): CloudComputerEntry | null {
   const user = useOptionalAuthUser();
   const generation = useOptionalDataOwnerGeneration();
   const member = user?.membershipKind === 'org' ? user.id : undefined;
@@ -26,7 +26,7 @@ export function useCloudComputerEntry(): CloudComputerEntry | null {
   const owner = JSON.stringify([member, org, generation]);
   const [result, setResult] = useState<{ owner: string; entry: CloudComputerEntry | null } | null>(null);
   useEffect(() => {
-    if (!member || !org) return;
+    if (!enabled || !member || !org) return;
     let current = true;
     const read = window.electronAPI?.deviceLink?.cloudComputerEntry;
     if (read)
@@ -40,8 +40,8 @@ export function useCloudComputerEntry(): CloudComputerEntry | null {
     return () => {
       current = false;
     };
-  }, [member, org, owner]);
-  return result?.owner === owner ? result.entry : null;
+  }, [enabled, member, org, owner]);
+  return enabled && result?.owner === owner ? result.entry : null;
 }
 
 /** 入口提供的动作,按展示顺序:入口自己的动作在前,能再开一台时随后是「添加云主机」。 */
