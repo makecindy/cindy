@@ -32,7 +32,7 @@ import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
 import { runDiscordCommand } from './discord-cli.mjs';
 import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
-import { createDiscordIM } from '../../../packages/lizi-im/src/discord/index.ts';
+import { createDiscordIM, DiscordIM } from '../../../packages/lizi-im/src/discord/index.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -936,13 +936,36 @@ test('local Telegram management validates, receives, resumes and removes the enc
     // resume host without any local DNS lookup for either (PR #14000).
     const proxy = await platform.useProxiedGateway(t);
     secretsCanary.push(...proxy.canaries);
-    const linked = await discord(['connect', platform.ownerUserId], platform.token);
+    // Discord SDK login settles on the wire READY. Delay the initial guild
+    // packet so the CLI receives a saved binding that is still connecting.
+    const releaseGuild = platform.holdNextGuildCreate();
+    const ready = Promise.withResolvers();
+    let unsubscribeReady;
+    const setConfig = DiscordIM.prototype.setConfig;
+    const observeReady = t.mock.method(DiscordIM.prototype, 'setConfig', function (payload) {
+      unsubscribeReady = this.onStatusChange(status => {
+        if (status.kind === 'connected') ready.resolve();
+      });
+      return setConfig.call(this, payload);
+    });
+    try {
+      const saved = await discord(['connect', platform.ownerUserId], platform.token);
+      assert.equal(saved.configured, true);
+      assert.equal(saved.status.kind, 'connecting');
+      assert.match(notice, /^Enable the same Discord bot on only one computer\..*disable it on the other computer first, then enable it here\.\n$/);
+      releaseGuild();
+      await ready.promise;
+    } finally {
+      releaseGuild();
+      unsubscribeReady?.();
+      observeReady.mock.restore();
+    }
+    const linked = await discord(['list']);
     assert.equal(linked.status.kind, 'connected');
     assert.equal(linked.appId, platform.appId);
     assert.equal(platform.connected, 1);
     assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
       { connects: [proxy.initial], directLookups: [] });
-    assert.match(notice, /^Enable the same Discord bot on only one computer\..*disable it on the other computer first, then enable it here\.\n$/);
     assert.ok(hasNoCanary({ linked, notice }));
     const files = await fs.readdir(path.join(profile, 'safe-storage'));
     const encryptedToken = files.find(name => name.endsWith('discord-bot-token.enc'));

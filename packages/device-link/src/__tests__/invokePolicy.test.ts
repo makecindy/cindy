@@ -123,6 +123,11 @@ describe('remote invoke policy boundaries', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:schedule:list', [], 'mobile')).toBe(40_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'heartbeat' }], 'mobile')).toBe(5_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'heartbeat' }], 'desktop')).toBe(59_000);
+    // The media retirement ACK must fit in the viewer's config window.
+    for (const platform of ['desktop', 'mobile'] as const) {
+      expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice', retire: true }], platform)).toBe(8_000);
+      expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice' }], platform)).toBe(59_000);
+    }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {

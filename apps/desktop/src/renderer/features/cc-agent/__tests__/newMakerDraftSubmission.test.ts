@@ -48,13 +48,14 @@ import { buildTaskCreationPreview, createRemoteSessionForPreview, previewRemoteC
 import {
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
+  resolveActivePluginEngine,
   type ActivePluginEngine,
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
 import { applyAlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
-import { implicitSourceRouteSelection } from '../../model-groups/sourceRouteProviders';
+import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
 
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: vi.fn() }));
 const remoteProjectsStore = vi.hoisted(() => ({
@@ -76,6 +77,9 @@ const worktreeDeclarations: string[] = [];
 const pluginEngineDeclarations: string[] = [];
 let sourceRoutesImplicitDecl = '';
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.initializer && node.name.getText(source) === 'sourcePinnedForRouting') {
+    callbacks.sourcePinnedForRouting = node.initializer;
+  }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
     && ['wtEffectiveSourceBranch', 'wtSourceReady'].includes(node.name.text)) {
     worktreeDeclarations.push(`const ${node.getText(source)};`);
@@ -291,6 +295,7 @@ async function submit(options: {
   /** 被控端 create-session 回包里没有会话 id。 */
   remoteCreateEmpty?: boolean;
   localModelIssueText?: string;
+  activeModelGroup?: { type: 'route'; id: string; deviceId?: string } | null;
   activePluginEngine?: ActivePluginEngine | null;
   dlPluginEngine?: PluginEngineSelection | null;
   workingDir?: string;
@@ -432,26 +437,32 @@ async function submit(options: {
     deviceDisplayName, dbToMakerAgentKind, chatEligibleSourcesForModel, askPluginModelRoute, writePluginModelRouteNote, modelCatalogKey,
     controlledModelRoute: { catalogHostDeviceId: options.catalogHostDeviceId },
     // 没选模型组的用例：发送路径不解析、不写说明、不记绑定。
-    activeModelGroup: options.modelGroupRoute && !options.sourceRoutes ? { type: 'route', id: 'r1' } : null,
-    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit + isDraftSourcePinned 判据(本机与被控端一致)。
+    activeModelGroup: options.activeModelGroup !== undefined
+      ? options.activeModelGroup
+      : (options.modelGroupRoute && !options.sourceRoutes ? { type: 'route', id: 'r1' } : null),
+    // 草稿直接选着供应商路由成员的模型、没记路由：沿用生产 sourceRoutesImplicit + sourcePinnedForRouting 判据(本机与被控端一致)。
     sourceRoutesImplicit: runInNewContext(sourceRoutesImplicitCode, {
       modelGroupsAllowed: !!options.sourceRoutes,
       effectiveRemoteHostId: options.remoteHostId ?? null,
       activePluginModel: options.pluginRoute ? { pluginId: 'router' } : null,
-      dlPluginEngine: options.dlPluginEngine ?? null,
-      isDraftSourcePinned: draftStore.isDraftSourcePinned,
-      draft: options.sourcePinnedDraft ?? {
-        deviceLinkDeviceId: options.deviceId ?? null,
-        remoteHostId: options.remoteHostId ?? null,
-        sourcePinned: options.sourcePinned ?? false,
-        remoteTargetSourcePinned: options.deviceId || options.remoteHostId ? (options.sourcePinned ?? false) : false,
-        remoteModelChoice: undefined,
-        pluginEngine: null,
-        pluginEngineSourcePinned: false,
-      },
+      sourcePinnedForRouting: runInNewContext(executable('sourcePinnedForRouting'), {
+        dlPluginEngine: options.dlPluginEngine ?? null,
+        isDraftSourcePinned: draftStore.isDraftSourcePinned,
+        draft: options.sourcePinnedDraft ?? {
+          deviceLinkDeviceId: options.deviceId ?? null,
+          remoteHostId: options.remoteHostId ?? null,
+          sourcePinned: options.sourcePinned ?? false,
+          remoteTargetSourcePinned: options.deviceId || options.remoteHostId ? (options.sourcePinned ?? false) : false,
+          remoteModelChoice: undefined,
+          pluginEngine: null,
+          pluginEngineSourcePinned: false,
+          modelGroup: options.activeModelGroup ?? null,
+        },
+      }),
     }),
     modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
     implicitSourceRouteSelection,
+    resolveDraftPluginSourceRoute,
     // 底栏给这个任务单独调过的推理强度(按路由记)；用例不传时为没调过。
     routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
     setRouteTaskEffort: vi.fn(),
@@ -2848,6 +2859,7 @@ describe('controlled-computer plugin engine submission', () => {
       setAlternateModel: vi.fn(),
       forgetRemoteAlternateDraftModel: vi.fn(),
       getDraft: () => localDraft,
+      rebaseDraftFromStorage: () => localDraft,
       patchDraft: localPatchDraft,
       updatePluginEngineEffortIfCurrent: (selection: PluginEngineSelection) => {
         const previous = localDraft.pluginEngine;
@@ -2929,7 +2941,7 @@ describe('controlled-computer plugin engine submission', () => {
       readPluginEngineCatalogues: vi.fn(),
       setAlternateModel: vi.fn(),
       forgetRemoteAlternateDraftModel: vi.fn(),
-      getDraft: () => remoteDraft,
+      rebaseDraftFromStorage: () => remoteDraft,
       patchDraft: remotePatchDraft,
       getDraftPermissionPreference: () => 'default',
       isPluginEnginePermissionModeId: () => true,
@@ -2954,7 +2966,7 @@ describe('controlled-computer plugin engine submission', () => {
     expect(remotePatchDraft).not.toHaveBeenCalled();
 
     // 3. 远控选择具体插件模型不污染本机持久草稿的 sourcePinned；切回本机后仍保留未钉选态，
-    // 远控期间则由 modelGroupsProps.memberPinned = draft.sourcePinned || !!dlPluginEngine 推导钉选。
+    // 远控期间按插件引擎与路由附挂状态推导钉选。
     controlledProps.onSelect({
       providerId: 'acp-plugin:agy-plugin:agy',
       modelId: 'gemini-3-pro',
@@ -2989,9 +3001,14 @@ describe('controlled-computer plugin engine submission', () => {
         setRouteTaskEffort: vi.fn(),
         getDraft: () => remoteDraft,
         patchDraft: remotePatchDraft,
-        isDraftSourcePinned: draftStore.isDraftSourcePinned,
-        draft: remoteDraft,
-        dlPluginEngine,
+        pluginEngineChoices: [],
+        rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+        sourcePinnedForRouting: runInNewContext(executable('sourcePinnedForRouting'), {
+          draft: remoteDraft,
+          dlPluginEngine,
+          isDraftSourcePinned: draftStore.isDraftSourcePinned,
+        }),
+        unresolvedDraftPluginEngine: false,
       })();
     expect(buildModelGroupsProps(remoteSel?.selection ?? null)?.memberPinned).toBe(true);
     expect(buildModelGroupsProps(null)?.memberPinned).toBe(false);
@@ -3319,6 +3336,7 @@ describe('controlled-computer plugin engine submission', () => {
           setAlternateModel: vi.fn(),
           forgetRemoteAlternateDraftModel: vi.fn(),
           getDraft: store.getDraft,
+          rebaseDraftFromStorage: store.rebaseDraftFromStorage,
           patchDraft: store.patchDraft,
           updatePluginEngineEffortIfCurrent: store.updatePluginEngineEffortIfCurrent,
           getDraftPermissionPreference: store.getDraftPermissionPreference,
@@ -3332,13 +3350,28 @@ describe('controlled-computer plugin engine submission', () => {
           remoteDraftPermissionForDevice: null,
           remoteDraftPermissionRef: { current: null },
         })();
+        const current = store.getDraft();
         const modelGroups = runInNewContext(executable('modelGroupsProps'), {
           modelGroupsAllowed: true,
-          modelGroupsConfig: { routes: [], sourceRoutes: [] },
-          effectiveDisplayModelGroup: store.getDraft().modelGroup,
+          modelGroupsConfig: {
+            routes: [{
+              id: routeId,
+              name: 'Antigravity',
+              strategy: 'expiring' as const,
+              parent: { id: 'p-agy', name: 'Antigravity' },
+              candidates: [
+                { agentKind: 'acp' as const, providerId: acpProviderId, agentDeviceId: 'computer-a', model: acpModelId },
+                { agentKind: 'acp' as const, providerId: acpProviderId, agentDeviceId: 'computer-b', model: acpModelId },
+              ],
+            }],
+          },
+          effectiveDisplayModelGroup: current.modelGroup,
           navigate: vi.fn(),
           isDeviceLinkDraft: false,
           effectiveRemoteHostId: null,
+          pluginEngineChoices: [activePluginEngine.engine],
+          resolveActivePluginEngine,
+          attachedSourceRouteForPluginEngine,
           modelGroupDevices: [],
           setAlternateModel: vi.fn(),
           forgetRemoteAlternateDraftModel: vi.fn(),
@@ -3348,10 +3381,14 @@ describe('controlled-computer plugin engine submission', () => {
           routeTaskEffortValue: null,
           setRouteTaskEffort: vi.fn(),
           getDraft: store.getDraft,
+          rebaseDraftFromStorage: store.rebaseDraftFromStorage,
           patchDraft: store.patchDraft,
-          isDraftSourcePinned: store.isDraftSourcePinned,
-          draft: store.getDraft(),
-          dlPluginEngine: null,
+          sourcePinnedForRouting: runInNewContext(executable('sourcePinnedForRouting'), {
+            draft: current,
+            dlPluginEngine: null,
+            isDraftSourcePinned: store.isDraftSourcePinned,
+          }),
+          unresolvedDraftPluginEngine: false,
         })();
         return { pluginEngines, modelGroups };
       };
@@ -3413,5 +3450,95 @@ describe('controlled-computer plugin engine submission', () => {
       draftStore.__resetForTest();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：NewMakerDraftRoute 真实 handleSend 在草稿选着插件引擎但 activeModelGroup 残留了
+//   休眠内置模型的合并路由时，发送必须丢弃错配内置路由——插件引擎有自身合并路由时走自身路由，无合并路由时直走插件引擎。
+// - 规则/Bug 依据：2026-12-03 线上问题——草稿选着 Antigravity 发送时被残留的 Anthropic Fable 5.2 路由劫持。
+// - 现有覆盖缺口：此前 handleSend 插件引擎测试未覆盖 activeModelGroup 错挂内置合并路由的防御路径。
+// - 最小失败输入：activePluginEngine=Antigravity + activeModelGroup={type:'route',id:'src:anthropic-fable'}。
+// - tier：unit（真实 handleSend + vm 沙箱）。
+describe('local plugin engine merged source route submission', () => {
+  it('ignores a poisoned built-in source route on handleSend when sending with an active plugin engine', async () => {
+    const poisoned = { type: 'route' as const, id: 'src:anthropic-fable' };
+    const anthropicOnlyConfig = {
+      sourceRoutes: [{
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        strategy: 'expiring' as const,
+        auto: true as const,
+        sources: [{ providerId: 'anthropic' }],
+      }],
+      routes: [{
+        id: poisoned.id,
+        name: 'Claude Fable 5.2',
+        strategy: 'expiring' as const,
+        parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-fable-5-2' }],
+      }],
+    };
+    const directResult = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      activeModelGroup: poisoned,
+      sourceRoutes: anthropicOnlyConfig,
+    });
+    expect(directResult.errors).toEqual([]);
+    expect(directResult.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+    expect(directResult.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      providerId: syntheticPluginEngine.engine.providerId,
+      model: syntheticPluginEngine.modelId,
+    }));
+
+    const bothConfig = {
+      sourceRoutes: [
+        ...anthropicOnlyConfig.sourceRoutes,
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: syntheticPluginEngine.engine.providerId }],
+        },
+      ],
+      routes: [
+        ...anthropicOnlyConfig.routes,
+        {
+          id: 'src:agy-pro',
+          name: 'Gemini 3 Pro',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId }],
+        },
+      ],
+    };
+    const mergedResult = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      activeModelGroup: poisoned,
+      sourceRoutes: bothConfig,
+      modelGroupRoute: {
+        outcome: 'routed',
+        groupName: 'Antigravity',
+        modelName: 'Gemini 3 Pro',
+        sourceName: 'Antigravity',
+        route: {
+          agentKind: 'acp',
+          providerId: syntheticPluginEngine.engine.providerId,
+          model: syntheticPluginEngine.modelId,
+          effort: 'high',
+        },
+        why: 'expiring',
+        quota: null,
+        trace: [],
+      },
+    });
+    expect(mergedResult.errors).toEqual([]);
+    expect(mergedResult.environment.resolveDraftModelGroup).toHaveBeenCalledWith(
+      { type: 'route', id: 'src:agy-pro' },
+      expect.anything(),
+    );
+    expect(mergedResult.environment.resolveDraftModelGroup).not.toHaveBeenCalledWith(poisoned, expect.anything());
   });
 });

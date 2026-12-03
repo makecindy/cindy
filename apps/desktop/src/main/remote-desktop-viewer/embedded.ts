@@ -2,7 +2,7 @@ import { BrowserWindow, type WebContents } from 'electron';
 import {
   LIVE_SCREEN_ID,
   LIVE_SCREEN_PLUGIN_ID,
-  type DesktopIceServer,
+  type DesktopVideoIceConfig,
   type RemoteDesktopRequest,
 } from '@cindy/device-link';
 import {
@@ -46,7 +46,7 @@ export class EmbeddedLiveScreens {
       available(): boolean;
       selfDeviceId(): string | null | undefined;
       request(deviceId: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown>;
-      ice(): Promise<DesktopIceServer[]>;
+      ice(peerDeviceId: string): Promise<DesktopVideoIceConfig>;
     },
   ) {}
   private owned(sender: WebContents, embedId: unknown): Entry | undefined {
@@ -204,14 +204,15 @@ export class EmbeddedLiveScreens {
     embedId: unknown,
     generation: number,
     attempt: unknown,
-  ): Promise<DesktopIceServer[]> {
+  ): Promise<DesktopVideoIceConfig> {
     const { connection } = this.entry(sender, embedId);
+    let peerDeviceId: string;
     try {
-      connection.beginMedia(generation, attempt);
+      peerDeviceId = connection.beginMedia(generation, attempt);
     } catch {
       throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
     }
-    const result = await this.deps.ice();
+    const result = await this.deps.ice(peerDeviceId);
     try {
       connection.checkMedia(generation, attempt);
     } catch {

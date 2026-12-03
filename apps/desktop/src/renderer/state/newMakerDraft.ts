@@ -348,10 +348,13 @@ function syncPluginEnginePermission(
   permissionMode: PermissionMode | null,
 ): PluginEngineSelection | null {
   if (!pluginEngine) return null;
-  const { permissionMode: _ignored, ...rest } = pluginEngine;
-  return permissionMode && isPluginEnginePermissionModeId(permissionMode)
-    ? { ...rest, permissionMode }
-    : rest;
+  return {
+    providerId: pluginEngine.providerId,
+    ...(pluginEngine.deviceId ? { deviceId: pluginEngine.deviceId } : {}),
+    modelId: pluginEngine.modelId,
+    ...(permissionMode && isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
+    ...(pluginEngine.effort ? { effort: pluginEngine.effort } : {}),
+  };
 }
 
 /** 当前新建草稿跨引擎生效的权限偏好：显式选过的权限 > 设置里的新任务默认权限 > auto。 */
@@ -938,6 +941,12 @@ function rebaseStoredDefaultTuplePreference(): void {
     // 等价于 storage event 已到达：即使后续显式操作因同值短路，订阅者也必须看到这次收敛。
     emit();
   }
+}
+
+/** 在读草稿做跨窗口互斥判断（如 onAttach / onSelect）前先对齐共享存储真相。 */
+export function rebaseDraftFromStorage(): NewMakerDraft {
+  rebaseStoredDefaultTuplePreference();
+  return currentDraft;
 }
 
 /**

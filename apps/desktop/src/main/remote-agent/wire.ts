@@ -13,6 +13,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
+  ASYNC_QUESTION_ANSWER,
   LOCAL_AGENT_CLIENT,
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
@@ -745,6 +746,8 @@ export interface RemoteAgentWireSendOptions {
     autoReviewUserIntent?: unknown;
     delegatedContinuation?: true;
     inheritedCapabilitySelection?: string;
+    /** Optional additive marker forwarding `ASYNC_QUESTION_ANSWER`; older hosts ignore it. */
+    asyncQuestionAnswer?: true;
   };
 }
 
@@ -813,6 +816,7 @@ export async function encodeSendOptions(
   if (sanitizedIntent !== undefined) cindy.autoReviewUserIntent = jsonSafe(sanitizedIntent);
   if (opts[AUTO_REVIEW_DELEGATED_CONTINUATION]) cindy.delegatedContinuation = true;
   if (typeof opts[INHERITED_CAPABILITY_SELECTION] === 'string') cindy.inheritedCapabilitySelection = opts[INHERITED_CAPABILITY_SELECTION];
+  if (opts[ASYNC_QUESTION_ANSWER]) cindy.asyncQuestionAnswer = true;
   if (Object.keys(cindy).length) wire.cindy = cindy;
   return {
     wire,
@@ -934,6 +938,7 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     if (cindy.delegatedContinuation === true) opts[AUTO_REVIEW_DELEGATED_CONTINUATION] = true;
     const inherited = optString(cindy.inheritedCapabilitySelection);
     if (inherited !== undefined) opts[INHERITED_CAPABILITY_SELECTION] = inherited;
+    if (cindy.asyncQuestionAnswer === true) opts[ASYNC_QUESTION_ANSWER] = true;
   }
   return opts as SendOptions;
 }
