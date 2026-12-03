@@ -26,6 +26,7 @@ afterEach(async () => {
 async function fixture(
   protocol: RealtimeProtocol,
   selectionOverride?: Partial<RealtimeVoiceSelection>,
+  conversationOnly = false,
 ) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -64,7 +65,7 @@ async function fixture(
     assertCurrent: () => {
       if (!current) throw new Error('owner_changed');
     },
-    reference: 'Buddy reference',
+    reference: 'Buddy reference', conversationOnly,
     emit: (e) => events.push(e),
     beginTurn: (id) => context.beginNativeTurn(id),
     turn: (...args) => {
@@ -1268,4 +1269,24 @@ it('skips taskProgress while speaker playback is active and supersedes progress 
       received.some((e) => e.item?.content?.[0]?.text?.includes('已定位原因并完成修复')),
     ).toBe(true),
   );
+});
+
+it('uses GLM server responses and binds untagged VAD to the committed transcript in conversation-only mode', async () => {
+  const f = await fixture('glm-realtime', undefined, true);
+  expect(f.received[0].session.turn_detection.create_response).toBe(true);
+  f.send({ type: 'input_audio_buffer.speech_started', audio_start_ms: 100 });
+  f.send({ type: 'input_audio_buffer.speech_stopped', audio_end_ms: 900 });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'input' });
+  f.send({ type: 'response.created', response: { id: 'reply' } });
+  f.send({ type: 'response.audio_transcript.done', item_id: 'input', response_id: 'reply', transcript: 'Three.' });
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'input', transcript: 'Count.' });
+  f.send({ type: 'input_audio_buffer.speech_started', audio_start_ms: 1250 });
+  await f.drainEvents();
+  expect(f.record.turns.map(t => t.text)).toEqual(['Count.', 'Three.']);
+  expect(f.events).toContainEqual({ type: 'realtime-input-start', itemId: 'input' });
+  expect(f.events).toContainEqual({ type: 'realtime-interrupt', throughResponse: 1 });
+  f.session.interrupt(undefined, 1);
+  await f.drainEvents();
+  expect(f.received.map(e => e.type)).not.toContain('response.create');
+  expect(f.received.map(e => e.type)).not.toContain('response.cancel');
 });

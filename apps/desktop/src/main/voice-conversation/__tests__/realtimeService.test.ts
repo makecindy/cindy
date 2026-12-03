@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
 import { hasVoiceConversationLease } from '../lease.js';
+import type { RemoteCallDialogue } from '../remoteDialogue.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
@@ -42,7 +43,8 @@ async function fixture(protocol: 'qwen-audio-realtime' | 'openai-realtime' | 'gl
     hasDictation: () => false,
     assertCompanion: vi.fn(async () => {}),
     models: () => [],
-    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    createDialogue: vi.fn(() => dialogue as unknown as CompanionCallDialogue),
+    createRemoteDialogue: vi.fn(() => dialogue as unknown as RemoteCallDialogue),
     // The resolved route must override a forged/stale renderer protocol.
     realtimeConnection: () => ({
       protocol,
@@ -916,3 +918,20 @@ it('suspends and resumes local realtime calls for dictation while preserving pri
   );
   await f.service.end('remote:phone-1');
 });
+
+it.each(['glm-realtime', 'qwen-audio-realtime', 'openai-realtime'] as const)(
+  'uses local %s audio without exposing task tools for a remote companion', async protocol => {
+    const f = await fixture(protocol);
+    await f.service.start(1, { ...f.selection, deviceId: 'home' });
+    expect(f.deps.createRemoteDialogue).toHaveBeenCalledOnce();
+    expect(f.deps.createDialogue).not.toHaveBeenCalled();
+    expect(f.deps.assertCompanion).not.toHaveBeenCalled();
+    expect(f.received[0].session.tools).toBeUndefined();
+    expect(f.received[0].session.instructions).toContain('cannot perform background work');
+    f.service.audio(1, f.selection.callId, new ArrayBuffer(640));
+    await vi.waitFor(() => expect(f.received.some(e => e.type === 'input_audio_buffer.append')).toBe(true));
+    await f.service.end(1, f.selection.callId);
+    expect(f.dialogue.end).toHaveBeenCalledOnce();
+    expect(hasVoiceConversationLease()).toBe(false);
+  },
+);

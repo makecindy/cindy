@@ -1,3 +1,4 @@
+import type { RemoteCallDialogue } from './remoteDialogue.js';
 import type { CompanionCallDialogue } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
 import { RealtimeVoiceSession, type RealtimeDisconnectInfo } from './realtimeSession.js';
@@ -82,7 +83,8 @@ type Call = {
   selection: VoiceConversationStart;
   exitUtterance: { id: string; text: string } | null;
   exitJudgment: AbortController | null;
-  dialogue?: CompanionCallDialogue;
+  dialogue?: (CompanionCallDialogue | RemoteCallDialogue) & Partial<Pick<CompanionCallDialogue,
+    'nativeTranscriptionPrompt' | 'nativeTranscriptionLanguage'>>;
 };
 type Preview = {
   id: string;
@@ -103,6 +105,7 @@ export class VoiceConversationService {
       hasDictation(): boolean;
       assertCompanion(botId: string, sessionId: string): Promise<void>;
       models(): VoiceConversationModel[];
+      createRemoteDialogue?(selection: VoiceConversationStart & { deviceId: string }, emit: (record: import('@cindy/maker-core').VoiceCallRecord) => void, lost: () => void): RemoteCallDialogue;
       createDialogue?(
         selection: VoiceConversationStart,
         emit: (record: import('@cindy/maker-core').VoiceCallRecord) => void,
@@ -297,34 +300,39 @@ export class VoiceConversationService {
       if (this.call !== call || this.deps.owner() !== owner) throw new Error('call_ended');
     };
     try {
-      await this.deps.assertCompanion(selection.botId, selection.sessionId);
+      if (!selection.deviceId) await this.deps.assertCompanion(selection.botId, selection.sessionId);
       assertCurrent();
-      call.dialogue = this.deps.createDialogue?.(
-        selection,
-        (record) => {
-          if (this.call === call && this.deps.owner() === owner)
-            this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });
-        },
-        (taskId, text) => {
-          if (call.realtime && !call.realtimeReconnecting && !call.realtimeStandby) {
-            if (call.realtime.deliverResult(taskId, text)) return;
-          }
-          if (this.call === call && this.deps.owner() === owner) {
-            const pending = (call.pendingRealtimeResults ??= []);
-            if (!pending.some((item) => item.taskId === taskId)) {
-              pending.push({ taskId, text });
-            }
-            if (call.realtimeStandby && !call.realtimeReconnecting && !call.suspendedForDictation) {
-              void this.wakeRealtimeFromStandby(call, selection, assertCurrent);
-            }
-          }
-        },
-        (taskId, progress) =>
-          !call.realtimeReconnecting && !call.realtimeStandby && !call.suspendedForDictation
-            ? (call.realtime?.deliverProgress(taskId, progress) ?? false)
-            : false,
-        options?.locale,
-      );
+      const emitRecord = (record: import('@cindy/maker-core').VoiceCallRecord) => {
+        if (this.call === call && this.deps.owner() === owner)
+          this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });
+      };
+      call.dialogue = selection.deviceId
+        ? this.deps.createRemoteDialogue?.({ ...selection, deviceId: selection.deviceId }, emitRecord, () => {
+            if (this.call === call) void this.end(sender, id);
+          })
+        : this.deps.createDialogue?.(
+            selection,
+            emitRecord,
+            (taskId, text) => {
+              if (call.realtime && !call.realtimeReconnecting && !call.realtimeStandby) {
+                if (call.realtime.deliverResult(taskId, text)) return;
+              }
+              if (this.call === call && this.deps.owner() === owner) {
+                const pending = (call.pendingRealtimeResults ??= []);
+                if (!pending.some((item) => item.taskId === taskId)) {
+                  pending.push({ taskId, text });
+                }
+                if (call.realtimeStandby && !call.realtimeReconnecting && !call.suspendedForDictation) {
+                  void this.wakeRealtimeFromStandby(call, selection, assertCurrent);
+                }
+              }
+            },
+            (taskId, progress) =>
+              !call.realtimeReconnecting && !call.realtimeStandby && !call.suspendedForDictation
+                ? (call.realtime?.deliverProgress(taskId, progress) ?? false)
+                : false,
+            options?.locale,
+          );
       if (!call.dialogue) throw new Error('call_context_unavailable');
       const dialogueStartedAt = Date.now();
       await call.dialogue.start();
@@ -374,6 +382,7 @@ export class VoiceConversationService {
       connection: () => this.deps.realtimeConnection!(selection),
       assertCurrent,
       reference,
+      conversationOnly: !!selection.deviceId,
       transcriptionPrompt: call.dialogue!.nativeTranscriptionPrompt?.() || undefined,
       transcriptionLanguage: call.dialogue!.nativeTranscriptionLanguage?.() || undefined,
       log: this.deps.log,

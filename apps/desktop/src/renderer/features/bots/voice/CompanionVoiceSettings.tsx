@@ -33,6 +33,8 @@ import { VoicePreviewController } from './VoicePreviewController';
 import { SpeechVoicePicker } from './SpeechVoicePicker';
 import { resolveVoiceConfiguration } from './voiceConfiguration';
 import { useBotSettingsTarget } from '../useBotSettingsTarget';
+import { useRemoteVoiceCapability } from './useRemoteVoiceCapability';
+import { remoteVoicePreferenceKey } from '../../../../shared/remoteCompanionVoice';
 import { RealtimeVoiceSettings } from './RealtimeVoiceSettings';
 
 /** Stands in for the preview service when samples cannot be played from this window. */
@@ -54,6 +56,7 @@ type Props = {
 export function CompanionVoiceSettings(props: Props) {
   const { t } = useTranslation();
   const target = useBotSettingsTarget();
+  const remoteRealtime = useRemoteVoiceCapability(target.online ? target.deviceId : undefined);
   const session = useSyncExternalStore(
     useCallback(
       (notify) =>
@@ -91,8 +94,8 @@ export function CompanionVoiceSettings(props: Props) {
   );
   return (
     <div className="space-y-4 pt-3">
-      {target.kind === 'local' ? (
-        <RealtimeVoiceSettings key={props.botId} botId={props.botId} disabled={blocked} beforeLeaveRef={realtimeLeaveRef}
+      {target.kind === 'local' || remoteRealtime ? (
+        <RealtimeVoiceSettings key={target.deviceId ?? props.botId} remoteRealtime={remoteRealtime} botId={remoteRealtime && target.deviceId ? remoteVoicePreferenceKey(target.deviceId, props.botId) : props.botId} disabled={blocked} beforeLeaveRef={realtimeLeaveRef}
           onOpenProviders={props.onOpenProviders}
           preview={preview} previewDisabled={previewBlocked || !props.sessionId || !target.voice.previewApi}>
           {speechControls}

@@ -11,6 +11,7 @@ import { resolveSystemLocale } from '../../../shared/locale.js';
 import type { botRemoteManagement } from './botRemoteManagement.js';
 import { editorCopy } from './botRemoteEditors.js';
 import { createTeammatesCollection } from './botRemoteManagementCore.js';
+import { REMOTE_VOICE_ACTION } from '../../../shared/remoteCompanionVoice.js';
 import { BOT_SETTINGS_ACTION_ID } from '../../../shared/botRemoteSettings.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../device-link/broadcast-tap.js';
 import {
@@ -79,8 +80,10 @@ let registered = false;
 /** Register the Bot module through the same API future host modules use. */
 export function registerBotRemoteResourceProvider(management?: typeof botRemoteManagement): void {
   if (registered) return;
+  const collection = createTeammatesCollection(management ? { settings: true, create: true } : {});
+  if (management) collection.actions = [...(collection.actions ?? []), { id: REMOTE_VOICE_ACTION, label: { fallback: 'Start voice conversation', translations: {"ja": "音声会話を開始", "zh-CN": "开始语音对话", "pt-PT": "Iniciar conversa de voz", "zh-Hant-x-lzh": "始語音言談", "zh-TW": "開始語音對話", "pt-BR": "Iniciar conversa por voz", "de": "Sprachgespräch starten", "ko": "음성 대화 시작", "fr": "Démarrer une conversation vocale", "es": "Iniciar conversación de voz", "zh-Hans-x-lzh": "始语音言谈"} } }];
   remoteResourceRegistry.register({
-    collection: createTeammatesCollection(management ? { settings: true, create: true } : {}),
+    collection,
     async list(_context, request) {
       const scope = captureDataOwnerBroadcastScope();
       const rawQuery = request.query?.trim().toLocaleLowerCase() ?? '';
@@ -195,6 +198,10 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
         const latest = Math.max(source.lastMessageAt ?? 0, source.lastReplyAt ?? 0);
         if (latest > 0) markBotReadPositions({ [botId]: Math.min(Math.floor(at), latest) });
         return { effects: [], lastReadAt: readBotReadPosition(botId) ?? 0 };
+      }
+      if (management && request.actionId === REMOTE_VOICE_ACTION) {
+        const { remoteVoiceAction } = await import('../../voice-conversation/remoteHost.js');
+        return remoteVoiceAction(context.controllerDeviceId, request);
       }
       if (management && request.actionId === BOT_SETTINGS_ACTION_ID) return management.settingsHost.invoke(context, request);
       if (management && request.actionId === 'open-agent-import' && request.resourceRef?.id === 'create') return {

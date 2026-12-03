@@ -123,6 +123,7 @@ export class VoiceConversationController {
     private readonly deps: {
       api: VoiceConversationApi;
       botId: string;
+      deviceId?: string;
       sessionId: string;
       /** Read the latest task/queue/background activity, including at expiry. */
       isTaskBusy(): boolean;
@@ -398,7 +399,10 @@ export class VoiceConversationController {
           // Preserve a retryable error now: cleanup invalidates current(), so
           // the later rejection must not be responsible for showing it.
           if (this.state.phase === 'connecting') this.fail('connection');
-          else this.end('remote_end');
+          else {
+            this.end('remote_end');
+            if (this.deps.deviceId) this.deps.onAutoEnd();
+          }
           return;
         }
         if (event.type === 'realtime-audio') {
@@ -589,6 +593,7 @@ export class VoiceConversationController {
         ...selection,
         callId: this.callId,
         botId: this.deps.botId,
+        ...(this.deps.deviceId && { deviceId: this.deps.deviceId }),
         sessionId: this.deps.sessionId,
       });
       this.pendingStart = opening

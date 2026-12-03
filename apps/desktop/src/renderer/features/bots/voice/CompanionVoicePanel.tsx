@@ -86,7 +86,7 @@ export function CompanionVoicePanel(props: Props) {
     () =>
       new VoiceConversationController({
         api: window.electronAPI.voiceConversation,
-        botId: props.bot.id,
+        botId: props.bot.id, deviceId: props.bot.deviceId,
         sessionId: props.sessionId,
         isTaskBusy: () =>
           window.electronAPI.voiceConversation.submitTurn
@@ -122,7 +122,7 @@ export function CompanionVoicePanel(props: Props) {
           else void playVoiceInputStartCue();
         },
       }),
-    [props.bot.id, props.sessionId],
+    [props.bot.id, props.bot.deviceId, props.sessionId],
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   recordRef.current = state.callRecord;
@@ -132,7 +132,9 @@ export function CompanionVoicePanel(props: Props) {
     setLoading(true);
     setConfigurationError(false);
     try {
-      const { selection, sentencePlayback } = await readVoiceCallConfiguration(window.electronAPI.voiceConversation, props.bot.id);
+      const { selection, sentencePlayback } = await readVoiceCallConfiguration(
+        window.electronAPI.voiceConversation, props.bot.id, props.bot.deviceId,
+      );
       if (version !== launchVersion.current || !latest.current.open || latest.current.blocked)
         return;
       if (!selection) {
@@ -148,7 +150,7 @@ export function CompanionVoicePanel(props: Props) {
     } finally {
       if (version === launchVersion.current) setLoading(false);
     }
-  }, [controller, props.bot.id]);
+  }, [controller, props.bot.id, props.bot.deviceId]);
 
   useEffect(() => {
     if (!props.open) return;

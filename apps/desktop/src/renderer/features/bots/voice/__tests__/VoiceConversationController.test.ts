@@ -19,7 +19,7 @@ const user = (id = 'user-1'): ChatMessage =>
   ({ clientId: id, role: 'user', content: 'hello' }) as ChatMessage;
 const reply = (id = 'reply-1'): ChatMessage =>
   ({ clientId: id, role: 'assistant', content: 'Hello back', turnCompleted: true }) as ChatMessage;
-function fixture() {
+function fixture(deviceId?: string) {
   let listener: (event: VoiceConversationEvent) => void = () => {};
   let inputs = 0;
   let calls = 0;
@@ -96,6 +96,7 @@ function fixture() {
   const playCue = vi.fn();
   const controller = new VoiceConversationController({
     api,
+    deviceId,
     botId: 'bot',
     sessionId: 'task',
     microphone: createMicrophone,
@@ -172,6 +173,14 @@ describe('native realtime calls', () => {
     expect(f.send).not.toHaveBeenCalled();
     expect(f.api.speak).not.toHaveBeenCalled();
     f.controller.end();
+  });
+
+  it('releases the remote call toolbar together with capture after a link loss', async () => {
+    const f = fixture('home');
+    await f.controller.start(realtime);
+    f.emit({ type: 'ended' });
+    expect(f.microphone.stop).toHaveBeenCalledOnce();
+    expect(f.onAutoEnd).toHaveBeenCalledOnce();
   });
 
   it('keeps a late realtime answer bound to its original visible question', async () => {

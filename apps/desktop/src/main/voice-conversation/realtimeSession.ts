@@ -124,6 +124,8 @@ export class RealtimeVoiceSession {
   private inputAudioMs = 0;
   private acceptAudioAfterMs = 0;
   private question = false;
+  private serverInterruptedThrough = 0;
+  private untaggedOnsetSuppressed?: boolean;
   private speakingInput: string | null = null;
   // More than one unserved commit can share the next model response. The audio
   // can still play, but a task cannot be attributed to either user's utterance.
@@ -175,6 +177,7 @@ export class RealtimeVoiceSession {
       reference: string | NativeVoiceCallReference;
       transcriptionPrompt?: string;
       transcriptionLanguage?: string;
+      conversationOnly?: boolean;
       emit(event: Event): void;
       beginTurn(id: string, role?: 'user' | 'assistant'): void;
       turn(id: string, role: 'user' | 'assistant', text: string, complete?: boolean): boolean;
@@ -215,7 +218,7 @@ export class RealtimeVoiceSession {
     const connectStartedAt = this.now();
     this.startedAt = connectStartedAt;
     const binding = this.deps.connection();
-    this.adapter = new RealtimeProtocolAdapter(binding.protocol);
+    this.adapter = new RealtimeProtocolAdapter(binding.protocol, this.deps.conversationOnly);
     const identity = JSON.stringify(binding);
     const assertCurrent = this.deps.assertCurrent;
     this.deps.assertCurrent = () => {
@@ -249,7 +252,10 @@ export class RealtimeVoiceSession {
           model: this.deps.selection.modelId,
           voice: this.deps.selection.voice,
           ...(speed !== undefined ? { speed } : {}),
-          instructions: nativeVoiceCallInstructions(this.deps.reference),
+          conversationOnly: this.deps.conversationOnly,
+          instructions: this.deps.conversationOnly
+            ? 'Speak as this companion in a live conversation. You can talk and answer questions. You cannot perform background work, access files or use tools. Companion identity: ' + this.deps.reference
+            : nativeVoiceCallInstructions(this.deps.reference),
           ...(this.deps.transcriptionPrompt?.trim()
             ? { transcriptionPrompt: this.deps.transcriptionPrompt.trim() }
             : {}),
@@ -396,6 +402,7 @@ export class RealtimeVoiceSession {
     this.muted = muted;
     this.gate?.abort();
     if (muted) {
+      if (this.untaggedOnsetSuppressed !== undefined) this.untaggedOnsetSuppressed = true;
       this.acceptAudioAfterMs = this.inputAudioMs;
       if (this.speakingInput) {
         const input = this.inputs.get(this.speakingInput);
@@ -409,6 +416,7 @@ export class RealtimeVoiceSession {
   }
   setQuestion(pending: boolean): void {
     this.question = pending;
+    if (pending && this.untaggedOnsetSuppressed !== undefined) this.untaggedOnsetSuppressed = true;
     if (pending && this.speakingInput) {
       const input = this.inputs.get(this.speakingInput);
       if (input) input.suppressed = true;
@@ -436,7 +444,14 @@ export class RealtimeVoiceSession {
         errorType: safeDiagToken(e.error?.type),
       });
     }
-    if (type === 'input_audio_buffer.speech_started' && id) {
+    // GLM Flash can omit the item ID on VAD edges. Stop playback at the edge;
+    // bind the transcript only when GLM issues the actual committed item ID.
+    if (type === 'input_audio_buffer.speech_started' && !id && this.adapter.serverManagedVoiceTurns) {
+      this.untaggedOnsetSuppressed = this.muted || this.question ||
+        (typeof e.audio_start_ms === 'number' && e.audio_start_ms < this.acceptAudioAfterMs);
+      this.serverInterruptedThrough = this.responseSequence;
+      this.deps.emit({ type: 'realtime-interrupt', throughResponse: this.responseSequence });
+    } else if (type === 'input_audio_buffer.speech_started' && id) {
       if (this.inputs.has(id)) return;
       if (this.inputs.size >= 2_000) throw new Error('call_limit');
       this.clearServerUserResponseWait();
@@ -447,7 +462,7 @@ export class RealtimeVoiceSession {
         suppressed,
         question: this.question && !stale,
       });
-      if (!suppressed) this.deps.beginTurn(id, 'user');
+      if (!suppressed) this.deps.beginTurn(this.adapter.recordItemId('user', id), 'user');
       if (this.adapter.untaggedToolResults && this.latestInput !== id) this.latestInput = null;
       this.speakingInput = id;
       this.deps.emit({ type: 'realtime-interrupt', throughResponse: this.responseSequence });
@@ -470,9 +485,11 @@ export class RealtimeVoiceSession {
     } else if (type === 'input_audio_buffer.committed' && id) {
       if (!this.inputs.has(id)) {
         if (this.inputs.size >= 2_000) throw new Error('call_limit');
-        const suppressed = this.question || this.muted;
+        const suppressed = this.question || this.muted || this.untaggedOnsetSuppressed === true;
+        this.untaggedOnsetSuppressed = undefined;
         this.inputs.set(id, { suppressed, question: this.question });
-        if (!suppressed) this.deps.beginTurn(id, 'user');
+        if (!suppressed) this.deps.beginTurn(this.adapter.recordItemId('user', id), 'user');
+        if (this.adapter.serverManagedVoiceTurns) this.deps.emit({ type: 'realtime-input-start', itemId: id });
       }
       const input = this.inputs.get(id)!;
       if (input.committed) return;
@@ -512,7 +529,7 @@ export class RealtimeVoiceSession {
       }
       input.text = e.transcript;
       if (input.suppressed) this.send({ type: 'conversation.item.delete', item_id: id });
-      if (!input.suppressed && input.text!.trim()) this.deps.turn(id, 'user', input.text!);
+      if (!input.suppressed && input.text!.trim()) this.deps.turn(this.adapter.recordItemId('user', id), 'user', input.text!);
       if (!this.muted && (!input.suppressed || input.question))
         this.deps.emit({
           type: 'realtime-utterance',
@@ -616,7 +633,7 @@ export class RealtimeVoiceSession {
       if (typeof e.response_id === 'string' && e.response_id && output.text.trim()) {
         this.spokenResponses.add(e.response_id);
       }
-      this.deps.turn(id, 'assistant', output.text, complete);
+      this.deps.turn(this.adapter.recordItemId('assistant', id), 'assistant', output.text, complete);
     } else if (type === 'response.function_call_arguments.done') {
       if (!this.adapter.untaggedToolResults || (this.response && e.response_id === this.response)) {
         const tool = this.adapter.readTool(e);
@@ -648,6 +665,7 @@ export class RealtimeVoiceSession {
   }
 
   private receiveTool(request: RealtimeToolRequest): void {
+    if (this.deps.conversationOnly) throw Error('unexpected_realtime_tool');
     const key = request.requestKey;
     if (this.tools.has(key)) return;
     if (this.tools.size >= 2_000) throw new Error('call_limit');
@@ -697,7 +715,7 @@ export class RealtimeVoiceSession {
         discarded: this.question || this.rejectedResponses.has(response),
       };
       this.outputs.set(id, output);
-      if (!output.discarded) this.deps.beginTurn(id, 'assistant');
+      if (!output.discarded) this.deps.beginTurn(this.adapter.recordItemId('assistant', id), 'assistant');
     }
     return output;
   }
@@ -726,9 +744,12 @@ export class RealtimeVoiceSession {
     }
     if (this.response && (this.responseSequences.get(this.response) ?? 0) <= throughResponse) {
       this.rejectedResponses.add(this.response);
-      const event_id = `cancel_${crypto.randomUUID()}`;
-      this.cancellationEvents.add(event_id);
-      this.send({ type: 'response.cancel', event_id });
+      // The provider already cancels this response on the untagged VAD edge.
+      if ((this.responseSequences.get(this.response) ?? 0) > this.serverInterruptedThrough) {
+        const event_id = `cancel_${crypto.randomUUID()}`;
+        this.cancellationEvents.add(event_id);
+        this.send({ type: 'response.cancel', event_id });
+      }
     }
     for (const [id, output] of this.outputs) {
       if (output.sequence > throughResponse) continue;
@@ -738,7 +759,7 @@ export class RealtimeVoiceSession {
       output.bytes = 0;
       output.chunks = [];
       output.wake?.();
-      this.deps.interrupted(id);
+      this.deps.interrupted(this.adapter.recordItemId('assistant', id));
       const event = this.adapter.interruptItem(id, output, id === position?.itemId ? position.playedMs : 0);
       if (event) this.send(event);
     }

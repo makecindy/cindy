@@ -1,3 +1,4 @@
+import { isRemoteVoicePreferenceKey } from './remoteCompanionVoice.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { GLM_REALTIME_FLASH } from './glmRealtimeDiscovery.js';
 import { alibabaSystemVoices } from './alibabaSpeechVoices.js';
@@ -107,7 +108,7 @@ export function normalizeRealtimeVoicePreferences(
   return Object.fromEntries(
     Object.entries(value).flatMap(([id, raw]) => {
       const selection = normalizeRealtimeVoiceSelection(raw);
-      return id.trim() && id.length <= 256 && selection ? [[id, selection]] : [];
+      return id.trim() && (id.length <= 256 || isRemoteVoicePreferenceKey(id)) && selection ? [[id, selection]] : [];
     }),
   );
 }

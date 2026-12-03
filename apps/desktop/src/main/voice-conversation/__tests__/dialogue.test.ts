@@ -59,6 +59,8 @@ vi.mock('../../cindy-media/ledger.js', () => ({
 }));
 vi.mock('../../device-link/invoke-context.js', () => ({
   isDeviceLinkInvoke: vi.fn(() => false),
+  readDeviceLinkModelSelectionOrigin: () => remote.origin,
+
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
@@ -91,6 +93,21 @@ vi.mock('../taskBridge.js', () => ({
 import { CompanionCallDialogue } from '../dialogue.js';
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
+
+const remote = vi.hoisted(() => ({
+  origin: 'owner', live: true, enabled: true, invoke: vi.fn(), shadowed: false,
+}));
+vi.mock('../../companion-cloud/homes.js', () => ({ isCompanionShadowed: () => remote.shadowed }));
+vi.mock('../../device-link/settings-store.desktop.js', () => ({
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: remote.enabled, revokedControllers: [] }),
+}));
+vi.mock('../../device-link/index.js', () => ({
+  remoteInvoke: remote.invoke, captureRemoteVoiceLink: () => () => remote.live,
+  getRemoteLinkCloseEpoch: () => 0, onRemoteLinkClosed: () => () => {},
+}));
+import { parseRemoteActionInvokeRequest, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
+import { RemoteCallDialogue } from '../remoteDialogue.js';
+import { remoteVoiceAction } from '../remoteHost.js';
 
 const originalCreateMessage = messageStore.createMessage;
 const createMessage = vi.spyOn(messageStore, 'createMessage');
@@ -850,4 +867,109 @@ it('splices local ASR sidecar subtitles into chronological native slots and keep
   expect(call.sidecarUserTurn('asr-2', '那 Anthropic 股票现在多少钱')).toBe(false);
   const finalTurns = h.emit.mock.calls.at(-1)?.[0].turns;
   expect(finalTurns.filter((t: { role: string }) => t.role === 'user')).toHaveLength(2);
+});
+
+function setupRemoteVoiceHost() {
+  h.sqlite!.exec(`
+    ALTER TABLE sessions ADD COLUMN source TEXT DEFAULT 'bot';
+    ALTER TABLE sessions ADD COLUMN remote_host_id TEXT;
+    ALTER TABLE sessions ADD COLUMN hidden_at INTEGER;
+    ALTER TABLE bot_profiles ADD COLUMN hidden_at INTEGER;
+    ALTER TABLE bot_profiles ADD COLUMN status TEXT DEFAULT 'active';
+    CREATE TABLE bot_session_links (bot_id TEXT, session_id TEXT, role TEXT, archived_at INTEGER);
+    INSERT INTO bot_session_links VALUES ('bot','main','canonical',NULL);
+    INSERT INTO sessions(id) VALUES ('caller-local');
+  `);
+  remote.live = true;
+  remote.origin = 'owner';
+  remote.enabled = true;
+  remote.shadowed = false;
+  const lost = vi.fn();
+  remote.invoke.mockImplementation(async (host, channel, [wire], guards) => {
+    expect(host).toBe('home');
+    expect(channel).toBe(REMOTE_RESOURCE_INVOKE_CHANNEL);
+    guards.preSend();
+    const req = parseRemoteActionInvokeRequest(JSON.parse(JSON.stringify(wire)));
+    if (!req) throw Error('invalid request');
+    return { ok: true, result: await remoteVoiceAction('caller', req) };
+  });
+  return lost;
+}
+
+it('binds remote transcripts to a home-issued call and writes precisely one canonical card', async () => {
+  const lost = setupRemoteVoiceHost();
+  const caller = new RemoteCallDialogue({ deviceId: 'home', botId: 'bot', sessionId: 'main', callId: 'caller-owned' }, h.emit, lost);
+  await caller.start();
+  try {
+    expect(JSON.parse(caller.nativeContext())).toEqual({ name: 'Cindy', identity: 'Be kind' });
+    caller.beginNativeTurn('input');
+    caller.nativeTurn('reply', 'assistant', 'Counting', false);
+    caller.nativeTurn('input', 'user', 'Count');
+    caller.nativeInterrupt('reply');
+    // A separate ASR final can arrive after OpenAI's spoken reply.
+    caller.beginNativeTurn('second-input', 'user');
+    caller.nativeTurn('second-reply', 'assistant', 'Apple');
+    caller.sidecarUserTurn('subtitle-id', 'Translate apple');
+    const resumed = JSON.parse(caller.nativeReconnectContext());
+    expect(resumed.companion).toEqual({ name: 'Cindy', identity: 'Be kind' });
+    expect(resumed.callResumeTurns.at(-1)).toEqual({ role: 'assistant', content: 'Apple' });
+    await vi.advanceTimersByTimeAsync(1500);
+    const wire = remote.invoke.mock.calls.at(-1)![2][0];
+    const request = parseRemoteActionInvokeRequest(wire)!;
+    const next = { ...request, input: { ...request.input, seq: 2 } };
+    await expect(remoteVoiceAction('caller', request)).rejects.toThrow('expired');
+    await expect(remoteVoiceAction('another-device', next)).rejects.toThrow('expired');
+    await expect(remoteVoiceAction('caller', { ...next, input: { ...next.input, sessionId: 'caller-local' } })).rejects.toThrow('unavailable');
+    remote.origin = 'scoped';
+    await expect(remoteVoiceAction('caller', next)).rejects.toThrow('unavailable');
+    remote.origin = 'owner';
+    remote.shadowed = true;
+    await expect(remoteVoiceAction('caller', next)).rejects.toThrow('unavailable');
+    remote.shadowed = false;
+    remote.enabled = false;
+    await expect(remoteVoiceAction('caller', next)).rejects.toThrow('unavailable');
+    remote.enabled = true;
+    expect(h.generate).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(lost).not.toHaveBeenCalled();
+  } finally { await caller.end(); }
+  const rows = h.sqlite!.prepare('SELECT session_id,agent_meta FROM messages').all() as {session_id:string;agent_meta:string}[];
+  expect(rows).toHaveLength(1);
+  expect(rows[0].session_id).toBe('main');
+  const record = JSON.parse(rows[0].agent_meta).voiceCall;
+  expect(record.callId).not.toBe('caller-owned');
+  expect(record.endedAt).toEqual(expect.any(Number));
+  expect(record.turns.map((t: {role:string;text:string;complete:boolean}) => [t.role,t.text,t.complete])).toEqual([
+    ['user','Count',true], ['assistant','Counting',true],
+    ['user','Translate apple',true], ['assistant','Apple',true],
+  ]);
+});
+
+it('sends a full-sized first transcript event before ending the remote call', async () => {
+  const lost = setupRemoteVoiceHost();
+  const caller = new RemoteCallDialogue({ deviceId: 'home', botId: 'bot', sessionId: 'main', callId: 'boundary' }, h.emit, lost);
+  await caller.start();
+  const event = { kind: 'turn', id: 'input', role: 'user', text: '', complete: true };
+  const available = 54_000 - Buffer.byteLength(JSON.stringify(event));
+  const text = '字'.repeat(Math.floor(available / 3)) + 'x'.repeat(available % 3);
+  caller.nativeTurn(event.id, 'user', text);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(remote.invoke.mock.calls.at(-1)![2][0].input.events).toEqual([{ ...event, text }]);
+  await caller.end();
+  expect(lost).not.toHaveBeenCalled();
+  expect(remote.invoke.mock.calls.at(-1)![2][0].input.op).toBe('close');
+});
+
+it('expires the home card and releases the caller when their authenticated link disappears', async () => {
+  const lost = setupRemoteVoiceHost();
+  const target = { deviceId: 'home', botId: 'bot', sessionId: 'main', callId: 'caller-lease' };
+  const call = new RemoteCallDialogue(target, h.emit, lost);
+  await call.start();
+  remote.live = false;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(lost).toHaveBeenCalledOnce();
+  await call.end();
+  expect(remote.invoke.mock.calls).toHaveLength(1);
+  const row = h.sqlite!.prepare("SELECT agent_meta FROM messages WHERE session_id='main'").get() as { agent_meta:string };
+  expect(JSON.parse(row.agent_meta).voiceCall.endedAt).toEqual(expect.any(Number));
 });

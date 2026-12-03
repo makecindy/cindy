@@ -23,8 +23,9 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 
 /** Independent from TTS: changing call transport must not change message read-aloud. */
-export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
+export function RealtimeVoiceSettings({ botId, remoteRealtime, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
   botId: string;
+  remoteRealtime?: boolean;
   disabled: boolean;
   preview: VoicePreviewController;
   previewDisabled: boolean;
@@ -185,14 +186,14 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
         aria-label={t('bots.voiceMode.realtime.title')}
         aria-busy={loading || saving}
       >
-        <FormField label={t('bots.voiceMode.realtime.callMode')}>
+        <FormField label={t(remoteRealtime ? 'bots.voiceMode.realtime.localCallModel' : 'bots.voiceMode.realtime.callMode')}>
           {(control) => (
             <Select
               {...control}
-              label={t('bots.voiceMode.realtime.callMode')}
+              label={t(remoteRealtime ? 'bots.voiceMode.realtime.localCallModel' : 'bots.voiceMode.realtime.callMode')}
               value={selection ? voiceModelKey(selection) : 'speech'}
               options={[
-                { value: 'speech', label: t('bots.voiceMode.realtime.off') },
+                { value: 'speech', label: t(remoteRealtime ? 'bots.voiceMode.realtime.chooseLocalModel' : 'bots.voiceMode.realtime.off') },
                 ...Array.from(visible.values(), (m) => ({
                   value: voiceModelKey(m),
                   label:
@@ -341,7 +342,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
           </p>
         )}
       </section>
-      <div className={selection ? 'space-y-3 border-t border-[var(--border-default)] pt-3' : undefined}>
+      {remoteRealtime ? children(false, false) : <div className={selection ? 'space-y-3 border-t border-[var(--border-default)] pt-3' : undefined}>
         {selection && (
           <button
             type="button"
@@ -357,7 +358,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
         <div id={readAloudId} hidden={hideSpeech}>
           {children(!!selection, hideSpeech)}
         </div>
-      </div>
+      </div>}
     </>
   );
 }
