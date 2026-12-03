@@ -176,6 +176,22 @@ describe('authFailureHint names the identity set and keeps the real reason (#420
     expect(isAuthFailure(neutral)).toBe(true);
   });
 
+  // 计数是对所有 key / 算法的聚合:同一次尝试里既有成功签名又有签名失败时,
+  // 无法知道是本地签名失败还是已签名后的远端认证决定了结果 → 必须中性。
+  // 缺口:旧用例只覆盖单边结果;最小失败输入 signed=1 / signFailure=1(上一版
+  // 会判成 agent-sign-failed)。Tier: unit,纯函数。
+  it.each([
+    { offeredCount: 2, signedCount: 1, signFailureCount: 1 },
+    { offeredCount: 1, signedCount: 2, signFailureCount: 1 },
+  ])('mixed signing results %o stay neutral: neither "could not sign" nor "signed but not accepted"', (agentOutcome) => {
+    expect(authFailureDetail(pinnedCfg, { agentOutcome }).kind).toBe('agent-pinned');
+    const hint = authFailureHint(pinnedCfg, { homeDir: '/home/u', agentOutcome });
+    expect(hint).toContain('with the configured identity set (IdentityFile: ~/.ssh/id_ed25519_github)');
+    expect(hint).not.toContain('could not sign');
+    expect(hint).not.toContain('signed with it');
+    expect(isAuthFailure(hint)).toBe(true);
+  });
+
   it('names only the identities the attempt was actually limited to (explicit pin beats unrelated ssh_config entries)', () => {
     // marker auth=agent + explicit Cindy pin, IdentitiesOnly unset: resolveAuth pins
     // only cfg.identityFile; the other IdentityFile entries never reach the agent.
@@ -269,6 +285,7 @@ describe('authFailureDetail is the structured source of authFailureHint (#4201 i
     ['agent-sign-failed', pinned, { agentOutcome: { offeredCount: 1, signedCount: 0, signFailureCount: 1 } }],
     ['agent-signed-not-accepted', pinned, { agentOutcome: { offeredCount: 2, signedCount: 1, signFailureCount: 0 } }],
     ['agent-pinned', pinned, { agentOutcome: { offeredCount: null, signedCount: 0, signFailureCount: 0 } }],
+    ['agent-pinned', pinned, { agentOutcome: { offeredCount: 2, signedCount: 1, signFailureCount: 1 } }],
     ['agent-pinned', pinned, {}],
     ['agent-unpinned', cfg({ authMethod: 'agent', port: 2222 }), {}],
     ['key-rejected', cfg({ authMethod: 'key', port: 2222, identityFile: '/home/u/.ssh/deploy' }), {}],

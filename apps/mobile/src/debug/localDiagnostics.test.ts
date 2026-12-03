@@ -143,7 +143,8 @@ describe("local journal persistence", () => {
         files.append.mock.calls.map(([batch]) => batch).join(""),
       ).not.toContain("after opt-out");
       expect(await log.diagnosticSnapshot()).toEqual(before);
-      expect(vi.getTimerCount()).toBe(fails ? 1 : 0);
+      // Stall tick and JS loop-lag sampler.
+      expect(vi.getTimerCount()).toBe(fails ? 2 : 0);
       stop();
     },
   );
@@ -197,7 +198,8 @@ describe("local journal persistence", () => {
     await log.hydrateDiagnostics();
     expect(vi.getTimerCount()).toBe(0);
     await log.setDiagnosticsEnabled(true);
-    expect(vi.getTimerCount()).toBe(1);
+    // Stall tick and JS loop-lag sampler.
+    expect(vi.getTimerCount()).toBe(2);
     await vi.advanceTimersByTimeAsync(2000);
     expect(
       files.append.mock.calls.some(([batch]) =>
@@ -248,7 +250,7 @@ describe("local journal persistence", () => {
           release = resolve;
         }),
     );
-    mobileDebugLog("debug", "recovery", "start");
+    mobileDebugLog("info", "lifecycle", "app active");
     const first = log.flushDiagnostics();
     await Promise.resolve();
     for (let i = 0; i < 180; i++)
@@ -260,6 +262,21 @@ describe("local journal persistence", () => {
     expect(files.append).toHaveBeenCalledTimes(2);
     expect(files.append.mock.calls[1][0].length).toBeLessThan(513 * 1024);
     expect(files.append.mock.calls[1][0]).toContain("debug records lost");
+  });
+  it("skips rewriting AsyncStorage on debug-file-only flushes when events and override are unchanged", async () => {
+    const log = await import("./localDiagnostics");
+    const { mobileDebugLog } = await import("./mobileDebugLog");
+    await log.hydrateDiagnostics();
+    storage.setItem.mockClear();
+    files.append.mockClear();
+    mobileDebugLog("debug", "performance", "render metrics", { count: 1 });
+    await log.flushDiagnostics();
+    expect(files.append).toHaveBeenCalledTimes(1);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    // Diagnostic events (device-link / lifecycle) still persist to AsyncStorage.
+    mobileDebugLog("info", "lifecycle", "app active");
+    await log.flushDiagnostics();
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
   });
   it("recovers after file failure and reports a gap without blocking the opt-out", async () => {
     const log = await import("./localDiagnostics");

@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import i18n, { SUPPORTED_LOCALES } from '../../../i18n';
-import { formatRemoteAuthFailure } from '../remoteAuthFailureCopy';
+import { formatRemoteAuthFailure, formatRemoteAuthFailureCause } from '../remoteAuthFailureCopy';
 
 type Detail = NonNullable<RemoteHostSnapshot['authFailure']>;
 
@@ -22,7 +22,20 @@ const IDENTITY_SEPARATOR: Record<string, string> = {
   'zh-TW': '、',
   ja: '、',
   ko: ', ',
+  es: ', ',
+  fr: ', ',
+  de: ', ',
+  'pt-PT': ', ',
+  'pt-BR': ', ',
+  id: ', ',
+  'zh-Hant-x-lzh': '、',
+  'zh-Hans-x-lzh': '、',
 };
+
+// 非英文语言包按需加载；getFixedT(locale) 只读已加载的语言。
+beforeAll(async () => {
+  await i18n.loadLanguages([...SUPPORTED_LOCALES]);
+});
 
 function detail(kind: Detail['kind'], extra: Partial<Detail> = {}): Detail {
   return {
@@ -39,7 +52,7 @@ function detail(kind: Detail['kind'], extra: Partial<Detail> = {}): Detail {
 
 describe('formatRemoteAuthFailure (#4201)', () => {
   it.each(SUPPORTED_LOCALES.flatMap((locale) => KINDS.map((kind) => [locale, kind] as const)))(
-    '%s / %s: localized text keeps the target, identities, command and cause verbatim',
+    '%s / %s: localized text keeps the target, identities and command verbatim, without the raw ssh2 cause',
     (locale, kind) => {
       const t = i18n.getFixedT(locale);
       const d = detail(kind);
@@ -47,7 +60,9 @@ describe('formatRemoteAuthFailure (#4201)', () => {
       expect(text).not.toMatch(/\{\{|\}\}/);
       expect(text).not.toContain('settings.remote.authFailure');
       expect(text).toContain('deploy@10.0.0.5');
-      expect(text).toContain('All configured authentication methods failed');
+      // 技术原文默认折叠(DESIGN.md §4):不进主文案,只经 formatRemoteAuthFailureCause 提供。
+      expect(text).not.toContain('All configured authentication methods failed');
+      expect(formatRemoteAuthFailureCause(t, d)).toContain('All configured authentication methods failed');
       if (d.command) expect(text).toContain(`\`${d.command}\``);
       if (kind !== 'agent-unpinned' && kind !== 'generic') {
         expect(text).toContain(`~/.ssh/id_ed25519_github${IDENTITY_SEPARATOR[locale]}b/id_rsa`);
@@ -72,14 +87,15 @@ describe('formatRemoteAuthFailure (#4201)', () => {
     expect(text).not.toContain(',');
   });
 
-  it('omits the identity fragment and the cause suffix when they are absent', () => {
+  it('omits the identity fragment when absent, and offers no cause detail without a cause', () => {
     const t = i18n.getFixedT('en');
     const text = formatRemoteAuthFailure(t, detail('agent-pinned', { identities: [], cause: undefined }));
     expect(text).toBe(
       'Authentication failed for deploy@10.0.0.5 with the configured identity set. Verify that identity’s public key is installed on the remote, re-add this host with the right identity, or load the matching key with `ssh-add` if it is not in the agent.',
     );
     expect(text).not.toContain('IdentityFile');
-    expect(text).not.toContain('(ssh:');
+    expect(formatRemoteAuthFailureCause(t, detail('agent-pinned', { cause: undefined }))).toBeUndefined();
+    expect(formatRemoteAuthFailureCause(t, detail('agent-pinned', { cause: '  ' }))).toBeUndefined();
   });
 
   it('localized signed-but-not-accepted copy never claims every key was rejected', () => {

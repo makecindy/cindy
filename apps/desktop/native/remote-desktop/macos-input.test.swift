@@ -73,6 +73,30 @@ do {
   precondition(confined(["kind": "wheel"], absent) == nil)
   keys = []
 }
+// #8640 native/guard: real production AX/CG association, no OS reads or input.
+// Existing confinement cases did not cover concurrent auxiliary windows or equal frames.
+do {
+  let main: [Double] = [0, 0, 800, 600]
+  let bubble: [Double] = [10, 10, 250, 100]
+  func info(_ id: Int, _ frame: [Double], _ pid: Int32 = 20, alpha: Double? = nil, onscreen: Bool? = nil) -> [String: Any] {
+    var entry: [String: Any] = [kCGWindowOwnerPID as String: pid, kCGWindowNumber as String: id,
+     kCGWindowBounds as String: CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]).dictionaryRepresentation]
+    if let alpha = alpha { entry[kCGWindowAlpha as String] = alpha }
+    if let onscreen = onscreen { entry[kCGWindowIsOnscreen as String] = onscreen }
+    return entry
+  }
+  let original = info(71, main)
+  let auxiliary = info(72, bubble)
+  precondition(handoffWindowIdentities(20, [main, bubble], [auxiliary, original]) == [71, 72], "New auxiliary windows cannot replace the main window's identity")
+  precondition(handoffWindowIdentities(20, [main], [info(99, main)]) == [99], "A same-frame replacement has a different identity")
+  precondition(handoffWindowIdentities(20, [main, main], [original]) == [nil, nil], "Two AX windows at the same frame are ambiguous")
+  precondition(handoffWindowIdentities(20, [main], [original, info(99, main)]) == [nil], "Two server windows at the same frame are ambiguous")
+  precondition(handoffWindowIdentities(20, [main], [info(71, main, alpha: 1, onscreen: true), info(99, main, alpha: 0, onscreen: true)]) == [71], "Invisible overlays cannot make a visible window ambiguous")
+  precondition(handoffWindowIdentities(20, [main], [info(71, main, onscreen: true), info(98, main, onscreen: false), info(99, main)]) == [nil], "An offscreen AX target cannot be distinguished by the visibility of same-frame CG windows")
+  precondition(handoffWindowIdentities(20, [main], [info(71, main, onscreen: true), info(99, main, onscreen: true)]) == [nil], "Two onscreen server windows at the same frame remain ambiguous")
+  precondition(handoffWindowIdentities(20, [main], [info(71, main, 21)]) == [nil], "Another process is never the target")
+  precondition(handoffWindowIdentities(20, [[], [0, 0, 0, 0]], [original]) == [nil, nil], "Invalid frames provide no identity")
+}
 print("native window confinement passed")
 
 // 代输入 scan-to-sign-in: a code drawn into a larger picture is found, with its content and place.
@@ -91,3 +115,21 @@ do {
   precondition(handoffDetectQr(Data([1, 2, 3])).isEmpty, "Not a picture, no codes")
 }
 print("native qr detection passed")
+
+// Away guard: device noise must not lock a covered Mac; a deliberate press must.
+do {
+  var gate = AwayInputGate()
+  for type in [CGEventType.keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp, .mouseMoved, .leftMouseDragged] {
+    precondition(!gate.isPresence(type, flags: [], scroll: 0, now: 0), "Releases and drift are noise")
+  }
+  precondition(!gate.isPresence(.flagsChanged, flags: [], scroll: 0, now: 0), "A modifier release is noise")
+  precondition(!gate.isPresence(.flagsChanged, flags: .maskAlphaShift, scroll: 0, now: 0), "Caps Lock alone is noise")
+  precondition(gate.isPresence(.flagsChanged, flags: .maskCommand, scroll: 0, now: 0), "Pressing a modifier is presence")
+  precondition(gate.isPresence(.keyDown, flags: [], scroll: 0, now: 0))
+  precondition(gate.isPresence(.leftMouseDown, flags: [], scroll: 0, now: 0))
+  precondition(!gate.isPresence(.scrollWheel, flags: [], scroll: 10, now: 1), "One wheel tick is noise")
+  precondition(!gate.isPresence(.scrollWheel, flags: [], scroll: 10, now: 3), "Ticks seconds apart do not add up")
+  precondition(!gate.isPresence(.scrollWheel, flags: [], scroll: 10, now: 3.2))
+  precondition(gate.isPresence(.scrollWheel, flags: [], scroll: 10, now: 3.4), "A real scroll is presence")
+}
+print("native away input gate passed")

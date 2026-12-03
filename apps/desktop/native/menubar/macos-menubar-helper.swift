@@ -24,6 +24,7 @@ struct MBSettings: Codable, Equatable {
   var lowAlert: Bool
   var privacy: Bool
   var scope: String
+  var currency: String?
 }
 
 struct MBCell: Decodable, Identifiable, Equatable {
@@ -66,7 +67,37 @@ struct MBLegend: Decodable, Equatable, Hashable {
   let color: String
 }
 
-struct MBDetail: Decodable, Equatable {
+protocol MBDetailContent {
+  var rings: [MBRing] { get }
+  var bigValue: String { get }
+  var bigUnit: String? { get }
+  var bigColor: String? { get }
+  var bigCompact: Bool { get }
+  var bigCaption: String { get }
+  var legend: [MBLegend] { get }
+  var sayPrimary: String { get }
+  var saySecondary: String? { get }
+  var facts: [MBFact] { get }
+}
+
+struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
+  let id: String
+  let label: String
+  let value: String
+  let level: String
+  let rings: [MBRing]
+  let bigValue: String
+  let bigUnit: String?
+  let bigColor: String?
+  let bigCompact: Bool
+  let bigCaption: String
+  let legend: [MBLegend]
+  let sayPrimary: String
+  let saySecondary: String?
+  let facts: [MBFact]
+}
+
+struct MBDetail: Decodable, Equatable, MBDetailContent {
   let id: String
   let logoSvg: String
   let title: String
@@ -81,6 +112,9 @@ struct MBDetail: Decodable, Equatable {
   let sayPrimary: String
   let saySecondary: String?
   let facts: [MBFact]
+  let groups: [MBDetailGroup]?
+  let defaultGroupId: String?
+  let footnote: String?
   let actionLabel: String
   let action: MBAction
 }
@@ -106,6 +140,31 @@ struct MBModelUsage: Decodable, Equatable {
   let tokens: Double
 }
 
+extension MBModelUsage {
+  /// The usage page's model list: valued models first, then models with tokens only. Plugin
+  /// engines record tokens without a value (and another currency's value is not converted), so a
+  /// value-only filter hid models the user did use; they show "—" in the value column instead.
+  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
+    Array(models.filter { $0.money > 0 || $0.tokens > 0 }
+      .sorted { $0.money != $1.money ? $0.money > $1.money : $0.tokens > $1.tokens }
+      .prefix(limit))
+  }
+}
+
+struct MBActivity: Decodable, Identifiable, Equatable {
+  var id: String { sessionId }
+  let sessionId: String
+  let title: String
+  let logoSvg: String
+  let companion: Bool
+  let attention: Bool
+  let phase: String
+  let preview: String
+  let status: String
+  let startedAtMs: Double?
+  let lastActivityAtMs: Double
+}
+
 struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
@@ -113,6 +172,7 @@ struct MBDaily: Decodable, Equatable {
 }
 
 struct MBScopeData: Decodable, Equatable {
+  let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
   let note: String
@@ -132,11 +192,30 @@ struct MBManageRow: Decodable, Identifiable, Equatable {
   let hidden: Bool
 }
 
+struct MBPanelDesign: Decodable, Equatable {
+  let metrics: [String: Double]
+  let colors: [String: [String]]
+}
+
+/// Defaults keep older preview fixtures readable; production values arrive from shared/quotaPanelDesign.ts.
+enum PanelDesign {
+  static var current: MBPanelDesign?
+  static func metric(_ name: String, _ fallback: CGFloat) -> CGFloat {
+    current?.metrics[name].map { CGFloat($0) } ?? fallback
+  }
+}
+
 struct MBView: Decodable, Equatable {
+  let presentation: MBPanelDesign?
   let locale: String
+  let taskMoneySymbol: String?
   let moneySymbol: String
   let strings: [String: String]
   let statusTextByMode: [String: String?]
+  let attentionCount: Int?
+  let activities: [MBActivity]?
+  let remotelyControlled: Bool?
+  let remoteControllerNames: [String]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
@@ -151,6 +230,14 @@ struct MBView: Decodable, Equatable {
   let settings: MBSettings
   /// "sign-in" until the user signs in or skips sign-in; nothing was read.
   let gate: String?
+
+  /// The real item and its settings preview always use the same text.
+  var statusTitle: String {
+    guard gate == nil else { return "" }
+    let usage = (statusTextByMode[settings.statusText] ?? nil) ?? ""
+    guard let count = attentionCount, count > 0 else { return usage }
+    return usage.isEmpty ? String(count) : "\(count) · \(usage)"
+  }
 }
 
 struct MBIncoming: Decodable {
@@ -189,6 +276,20 @@ enum Palette {
     )
   }
 
+  private static func shared(_ name: String, _ fallback: Color) -> Color {
+    guard let pair = PanelDesign.current?.colors[name], pair.count == 2 else { return fallback }
+    func parse(_ text: String) -> NSColor? {
+      let raw = String(text.dropFirst())
+      guard (raw.count == 6 || raw.count == 8), let value = UInt32(raw, radix: 16) else { return nil }
+      let rgb = raw.count == 8 ? value >> 8 : value
+      let alpha = raw.count == 8 ? CGFloat(value & 255) / 255 : 1
+      return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255,
+        green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: alpha)
+    }
+    guard let light = parse(pair[0]), let dark = parse(pair[1]) else { return fallback }
+    return dynamic(light, dark)
+  }
+
   private static func dynamic(_ light: NSColor, _ dark: NSColor) -> Color {
     Color(nsColor: NSColor(name: nil) { appearance in
       appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -205,58 +306,70 @@ enum Palette {
     dynamic(hex(warmBlack, light), hex(warmWhite, dark))
   }
   /// Titles and values: nearly opaque so they stay crisp.
-  static let ink = neutral(0.92, 0.94)
-  static let ink2 = neutral(0.60, 0.62)
+  static var ink: Color { shared("ink", neutral(0.92, 0.94)) }
+  static var ink2: Color { shared("ink2", neutral(0.60, 0.62)) }
   /// Times, units and captions.
-  static let ink3 = neutral(0.42, 0.42)
+  static var ink3: Color { shared("ink3", neutral(0.42, 0.42)) }
   /// Outlines and tube borders.
-  static let ink4 = neutral(0.14, 0.13)
+  static var ink4: Color { shared("ink4", neutral(0.14, 0.13)) }
   /// Faint fills: hover, ring tracks.
-  static let ink5 = neutral(0.05, 0.05)
-  static let line = neutral(0.08, 0.07)
-  static let tile = dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.05))
-  static let edge = dynamic(NSColor(white: 1, alpha: 0.8), hex(warmWhite, 0.09))
+  static var ink5: Color { shared("ink5", neutral(0.05, 0.05)) }
+  static var line: Color { shared("line", neutral(0.08, 0.07)) }
+  static var tile: Color { shared("tile", dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.05))) }
+  static var segmentThumb: Color { shared("segmentThumb", dynamic(NSColor(white: 1, alpha: 0.90), hex(warmWhite, 0.16))) }
+  static var edge: Color { shared("edge", dynamic(NSColor(white: 1, alpha: 0.8), hex(warmWhite, 0.09))) }
   /// Solid fill for the primary pill: it is the one control that must read at full contrast.
-  static let cta = dynamic(hex(0x1F1E1C), hex(warmWhite))
+  static var cta: Color { shared("cta", dynamic(hex(0x1F1E1C), hex(warmWhite))) }
   // The liquid is the ink color at partial opacity, not a flat gray: the glass well shows
   // through, so it reads as water instead of paint, and it stays softer than text so seven
   // full tubes do not read as hard black or white bars.
   /// One flat tone, no gradient: warm black (Light) or warm white (Dark) at an opacity.
-  static let liquid = neutral(0.46, 0.72)
-  /// Neutral ring arcs (Grok, a balance) share the liquid's color.
-  static let fill = neutral(0.42, 0.80)
+  static var liquid: Color { shared("liquid", neutral(0.46, 0.72)) }
+  /// Neutral ring arcs (Grok, a balance) share the liquid's color; nested neutral rings step down.
+  static var fill: Color { shared("fill", neutral(0.42, 0.80)) }
+  static var fill2: Color { shared("fill2", neutral(0.24, 0.36)) }
+  static var fill3: Color { shared("fill3", neutral(0.14, 0.21)) }
   /// Text on an `ink` pill.
-  static let onInk = dynamic(hex(0xFFFFFF), hex(0x0E0E0D))
+  static var onInk: Color { shared("onInk", dynamic(hex(0xFFFFFF), hex(0x0E0E0D))) }
   /// Warm tint and glows laid over the popover material.
-  static let panelTint = dynamic(hex(0xF8F7F3, 0.5), hex(0x1A1918, 0.54))
-  static let panelGlow = dynamic(hex(0xEA6B17, 0.09), hex(0xEA6B17, 0.12))
-  static let panelGlow2 = dynamic(NSColor(white: 1, alpha: 0.55), hex(0xFFF4E4, 0.04))
+  static var panelTint: Color { shared("panelTint", dynamic(hex(0xF8F7F3, 0.5), hex(0x1A1918, 0.54))) }
+  static var panelGlow: Color { shared("panelGlow", dynamic(hex(0xEA6B17, 0.09), hex(0xEA6B17, 0.12))) }
+  static var panelGlow2: Color { shared("panelGlow2", dynamic(NSColor(white: 1, alpha: 0.55), hex(0xFFF4E4, 0.04))) }
   /// Glass well behind the liquid.
-  static let wellTop = dynamic(NSColor(white: 1, alpha: 0.7), hex(warmWhite, 0.07))
-  static let wellBottom = dynamic(NSColor(white: 1, alpha: 0.5), hex(warmWhite, 0.025))
-  static let wellShade = dynamic(NSColor(white: 0, alpha: 0.08), NSColor(white: 0, alpha: 0.5))
+  static var wellTop: Color { shared("wellTop", dynamic(NSColor(white: 1, alpha: 0.7), hex(warmWhite, 0.07))) }
+  static var wellBottom: Color { shared("wellBottom", dynamic(NSColor(white: 1, alpha: 0.5), hex(warmWhite, 0.025))) }
+  static var wellShade: Color { shared("wellShade", dynamic(NSColor(white: 0, alpha: 0.08), NSColor(white: 0, alpha: 0.5))) }
   /// Red of the Cindy logo's ">" mark (the logo red, not a state color).
-  static let brand = Color(nsColor: hex(0xF70121))
-  static let warn = Color(nsColor: hex(0xEA6B17))
-  static let error = Color(nsColor: hex(0xD91F37))
+  static var brand: Color { shared("brand", Color(nsColor: hex(0xF70121))) }
+  /// Quota yellow (30% or less left, `@cindy/maker-shared/quota-level`); `error` is 10% or less.
+  static var warn: Color { shared("warn", Color(nsColor: hex(0xF3A115))) }
+  /// Shared by the menu-bar dot and its explanation inside the panel.
+  private static let remoteControlValue: UInt32 = 0xFF9F0A
+  static let remoteControlHex = String(format: "#%06X", remoteControlValue)
+  static let remoteControl = Color(nsColor: hex(remoteControlValue))
+  static var error: Color { shared("error", Color(nsColor: hex(0xEF4444))) }
   static let focus = Color(nsColor: hex(0x417CDD))
-  static let claude = Color(nsColor: hex(0xD97757))
-  static let claude2 = Color(nsColor: hex(0xE8A184))
-  static let claude3 = Color(nsColor: hex(0xF2C9B6))
-  static let codex = Color(nsColor: hex(0x7A9DFF))
-  static let pi = dynamic(hex(0x14B8A6), hex(0x2DD4BF))
+  static var claude: Color { shared("claude", Color(nsColor: hex(0xD97757))) }
+  static var claude2: Color { shared("claude2", Color(nsColor: hex(0xE8A184))) }
+  static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
+  static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
+  static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
+  static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
 
   static func named(_ name: String?) -> Color {
     switch name {
     case "ink2": return ink2
     case "ink3": return ink3
     case "fill": return fill
+    case "fill2": return fill2
+    case "fill3": return fill3
     case "warn": return warn
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
     case "claude3": return claude3
     case "codex": return codex
+    case "codex2": return codex2
     case "pi": return pi
     default: return ink
     }
@@ -294,7 +407,10 @@ enum Fmt {
   /// Currency symbol of the usage ledger ($ on Global, ¥ in mainland China); set by main.
   @MainActor static var symbol = "$"
 
-  @MainActor static func money(_ value: Double) -> String {
+  @MainActor static var taskSymbol = "$"
+
+  @MainActor static func money(_ value: Double, symbol override: String? = nil) -> String {
+    let symbol = override ?? Self.symbol
     if value >= 10_000 { return symbol + String(format: "%.1fk", value / 1000) }
     if value >= 100 { return symbol + grouped(value.rounded()) }
     return symbol + String(format: "%.2f", value)
@@ -389,14 +505,17 @@ enum Logos {
 
   /// Opaque silhouette with tonal, tapered strands and a larger, left-shifted earring.
   /// Fit the mark to the 18pt status canvas; other brand surfaces keep their original mark.
-  static func statusIcon(dark: Bool) -> NSImage? {
-    dark ? darkStatusIcon : lightStatusIcon
+  static func statusIcon(dark: Bool, controlled: Bool = false) -> NSImage? {
+    if controlled { return dark ? darkControlledStatusIcon : lightControlledStatusIcon }
+    return dark ? darkStatusIcon : lightStatusIcon
   }
 
   private static let lightStatusIcon = makeStatusIcon(dark: false)
   private static let darkStatusIcon = makeStatusIcon(dark: true)
+  private static let lightControlledStatusIcon = makeStatusIcon(dark: false, controlled: true)
+  private static let darkControlledStatusIcon = makeStatusIcon(dark: true, controlled: true)
 
-  private static func makeStatusIcon(dark: Bool) -> NSImage? {
+  private static func makeStatusIcon(dark: Bool, controlled: Bool = false) -> NSImage? {
     let silhouette = dark ? "#ffffff" : "#000000"
     let strand = dark ? "#686868" : "#bdbdbd"
     let earring = "M 10.22879,11.96118 L 13.40721,13.91787 L 13.40721,14.65125 L 10.22879,16.60782 L 10.22879,15.50708 L 12.30648,14.28390 L 10.22879,13.06192 L 10.22879,11.96118 Z"
@@ -459,12 +578,20 @@ enum Logos {
     L 17.346,7.646 L 17.475,7.644 L 17.604,7.649 L 17.735,7.660 L 17.866,7.678 L 18.000,7.700 Z
     "/>
     """
+    // Brighter orange for this small menu-bar indicator. The clear rim lets
+    // wallpaper show through and keeps the 5pt dot distinct from the silhouette.
     let svg = """
     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
+      <defs><mask id="control-dot-cutout"><rect width="18" height="18" fill="white"/>
+        \(controlled ? "<circle cx=\"4.5\" cy=\"4.5\" r=\"3.25\" fill=\"black\"/>" : "")
+      </mask></defs>
+      <g mask="url(#control-dot-cutout)">
       <g transform="translate(-0.765 -0.445) scale(0.8157)">
         <path fill="\(silhouette)" fill-rule="evenodd" d="\(cindySilhouettePath) \(earring)"/>
         \(hairStrands)
       </g>
+      </g>
+      \(controlled ? "<circle cx=\"4.5\" cy=\"4.5\" r=\"2.5\" fill=\"\(Palette.remoteControlHex)\"/>" : "")
     </svg>
     """
     guard let data = svg.data(using: .utf8), let image = NSImage(data: data) else { return nil }
@@ -509,6 +636,10 @@ enum UsageList: String {
   case tasks
 }
 
+enum TaskTab: String, CaseIterable {
+  case unread, ongoing, usage
+}
+
 @MainActor
 final class MenubarStore: ObservableObject {
   @Published var view: MBView?
@@ -518,6 +649,10 @@ final class MenubarStore: ObservableObject {
   @Published var refreshing = false
   @Published var usageRange = 30
   @Published var usageList: UsageList = .models
+  @Published var taskTab: TaskTab = .ongoing
+  @Published var tasksExpanded = false
+  /// Manual non-unread choice survives panel closes; automatic unread selection never overwrites it.
+  private var preferredTaskTab: TaskTab?
   /// Manage list order while the user drags, before main echoes the saved settings back.
   @Published var draftOrder: [String]?
   @Published var mainContentHeight: CGFloat = 0
@@ -555,8 +690,23 @@ final class MenubarStore: ObservableObject {
 
   var locale: String { view?.locale ?? "en" }
 
+  func openTaskTab() {
+    tasksExpanded = false
+    if (view?.attentionCount ?? 0) > 0 { taskTab = .unread }
+    else if let preferredTaskTab { taskTab = preferredTaskTab }
+    else { taskTab = (view?.activities ?? []).contains { $0.phase == "running" || $0.phase == "needs-interaction" } ? .ongoing : .usage }
+  }
+
+  func selectTaskTab(_ tab: TaskTab) {
+    taskTab = tab
+    tasksExpanded = false
+    if tab != .unread { preferredTaskTab = tab }
+  }
+
   func apply(_ next: MBView) {
     Fmt.symbol = next.moneySymbol
+    Fmt.taskSymbol = next.taskMoneySymbol ?? next.moneySymbol
+    PanelDesign.current = next.presentation
     view = next
     if refreshing { refreshing = false }
     if let draft = draftOrder, draft == next.settings.order || draftMatches(next) {
@@ -572,9 +722,9 @@ final class MenubarStore: ObservableObject {
   /// fits the captions, task rows and the month card in every language.
   static func narrowWidth(tubes: Int) -> CGFloat {
     switch tubes {
-    case ...2: return 320
-    case 3: return 332
-    case 4: return 350
+    case ...2: return PanelDesign.metric("widthTwo", 320)
+    case 3: return PanelDesign.metric("widthThree", 332)
+    case 4: return PanelDesign.metric("widthFour", 350)
     default: return StatusController.narrowWidth
     }
   }
@@ -650,6 +800,41 @@ final class MenubarStore: ObservableObject {
   }
 }
 
+// MARK: - Status button
+
+/// A panel update can change task previews without changing anything in the status item.
+/// Avoid even assigning equal AppKit properties: setters can invalidate the button's bitmap.
+@MainActor
+enum StatusButtonPresentation {
+  static func update(_ button: NSButton, view: MBView?) {
+    updateIcon(button, controlled: view?.remotelyControlled == true)
+    let text = view?.statusTitle ?? ""
+    let title = text.isEmpty ? "" : "\u{2009}" + text
+    if button.attributedTitle.string != title {
+      button.attributedTitle = NSAttributedString(
+        string: title,
+        attributes: text.isEmpty ? [:] : [
+          .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+          .baselineOffset: 0,
+        ]
+      )
+    }
+    let position: NSControl.ImagePosition = text.isEmpty ? .imageOnly : .imageLeading
+    if button.imagePosition != position { button.imagePosition = position }
+    let label = text.isEmpty ? "Cindy" : "Cindy, \(text)"
+    if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
+    let tooltip = view?.headlinePrimary
+    if button.toolTip != tooltip { button.toolTip = tooltip }
+  }
+
+  static func updateIcon(_ button: NSButton, controlled: Bool) {
+    let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    let image = Logos.statusIcon(dark: dark, controlled: controlled)
+    // Logos owns one image per appearance/control state; identity avoids new allocations.
+    if button.image !== image { button.image = image }
+  }
+}
+
 // MARK: - Panel window
 
 final class MenubarPanel: NSPanel {
@@ -660,7 +845,7 @@ final class MenubarPanel: NSPanel {
 /// Rounded, frosted backing for the panel. Uses the system popover material so the panel
 /// reads like other menu bar extras in both appearances.
 final class PanelBackgroundView: NSVisualEffectView {
-  static let radius: CGFloat = 20
+  static var radius: CGFloat { PanelDesign.metric("panelRadius", 20) }
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -687,14 +872,14 @@ final class PanelBackgroundView: NSVisualEffectView {
 
 @MainActor
 final class StatusController: NSObject, NSWindowDelegate {
-  static let narrowWidth: CGFloat = 368
+  static var narrowWidth: CGFloat { PanelDesign.metric("widthMany", 368) }
   private static let screenGap: CGFloat = 6
   private static let sideMargin: CGFloat = 12
   /// Screens with less visible height than this get the short layout.
-  private static let shortScreenHeight: CGFloat = 1000
+  private static var shortScreenHeight: CGFloat { PanelDesign.metric("shortScreenHeight", 1000) }
   /// The panel never takes more than this share of the visible height, so it reads as a
   /// menu and not a window; anything longer scrolls between the fixed header and footer.
-  private static let heightShare: CGFloat = 0.86
+  private static var heightShare: CGFloat { PanelDesign.metric("heightShare", 0.86) }
   /// Preview mode only: forces the short layout regardless of the screen.
   var forceShort = false
   /// Preview mode only: focus moving to another app must not close the panel mid-snapshot.
@@ -720,12 +905,14 @@ final class StatusController: NSObject, NSWindowDelegate {
     self.store = store
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     super.init()
+    // Give macOS a stable identity so menu-bar managers can persist the user's
+    // placement across helper restarts and menu-bar reordering.
+    statusItem.autosaveName = "cindy.menubar.primary"
     if let button = statusItem.button {
       // Wallpaper can give the menu bar a different appearance from the app.
-      statusAppearanceObservation = button.observe(\.effectiveAppearance, options: [.initial, .new]) { button, _ in
+      statusAppearanceObservation = button.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] _, _ in
         MainActor.assumeIsolated {
-          let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-          button.image = Logos.statusIcon(dark: dark)
+          self?.updateStatusIcon()
         }
       }
       button.imagePosition = .imageLeading
@@ -788,25 +975,12 @@ final class StatusController: NSObject, NSWindowDelegate {
 
   private func updateStatusTitle() {
     guard let button = statusItem.button else { return }
-    let mode = store.view?.settings.statusText ?? "icon"
-    let text = (store.view?.statusTextByMode[mode] ?? nil) ?? ""
-    if text.isEmpty {
-      button.attributedTitle = NSAttributedString(string: "")
-      button.imagePosition = .imageOnly
-    } else {
-      button.imagePosition = .imageLeading
-      button.attributedTitle = NSAttributedString(
-        string: " " + text,
-        attributes: [
-          .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold),
-          .baselineOffset: 0,
-        ]
-      )
-    }
-    if let view = store.view {
-      button.setAccessibilityLabel(text.isEmpty ? "Cindy" : "Cindy, \(text)")
-      button.toolTip = view.headlinePrimary
-    }
+    StatusButtonPresentation.update(button, view: store.view)
+  }
+
+  private func updateStatusIcon() {
+    guard let button = statusItem.button else { return }
+    StatusButtonPresentation.updateIcon(button, controlled: store.view?.remotelyControlled == true)
   }
 
   @objc func toggle() {
@@ -835,6 +1009,7 @@ final class StatusController: NSObject, NSWindowDelegate {
     let short = forceShort || (screen.map { $0.visibleFrame.height < Self.shortScreenHeight } ?? false)
     if store.short != short { store.short = short }
     store.page = .main
+    store.openTaskTab()
     store.fillToken += 1
     layoutPanel(for: .main, animated: false)
     let target = panel.frame
@@ -1293,7 +1468,7 @@ struct PressScaleStyle: ButtonStyle {
 }
 
 struct Tile<Content: View>: View {
-  var radius: CGFloat = 14
+  var radius: CGFloat = PanelDesign.metric("tileRadius", 14)
   @ViewBuilder let content: Content
 
   var body: some View {
@@ -1655,13 +1830,19 @@ struct LiquidSurface: Shape {
       let mode2 = Double(second) * cos(2 * Double.pi * u)
       return rect.minY + amp * CGFloat(1 + wave) - CGFloat(lean + mode2)
     }
+    // The surface meets the walls in a soft corner rather than a hard angle (owner request,
+    // 2026-11-01), the same 4pt as the iPhone widgets; a very low level gets a smaller one.
+    let corner = min(4, rect.height / 2, rect.width / 4)
     path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-    path.addLine(to: CGPoint(x: rect.minX, y: y(0)))
+    path.addLine(to: CGPoint(x: rect.minX, y: y(0) + corner))
+    path.addQuadCurve(to: CGPoint(x: rect.minX + corner, y: y(corner)), control: CGPoint(x: rect.minX, y: y(0)))
     let steps = 16
-    for step in 1...steps {
-      let x = rect.width * CGFloat(step) / CGFloat(steps)
+    for step in 1..<steps {
+      let x = corner + (rect.width - 2 * corner) * CGFloat(step) / CGFloat(steps)
       path.addLine(to: CGPoint(x: rect.minX + x, y: y(x)))
     }
+    path.addLine(to: CGPoint(x: rect.maxX - corner, y: y(rect.width - corner)))
+    path.addQuadCurve(to: CGPoint(x: rect.maxX, y: y(rect.width) + corner), control: CGPoint(x: rect.maxX, y: y(rect.width)))
     path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
     path.closeSubpath()
     return path
@@ -1683,6 +1864,60 @@ struct HatchPattern: Shape {
 }
 
 // MARK: - Main page
+
+/// A quiet status strip, tied to the same state and color as the menu-bar dot.
+struct RemoteControlStatus: View {
+  let title: String
+  let detail: String
+  let names: [String]
+  let actionLabel: String
+  let action: () -> Void
+  @State private var hovering = false
+
+  private var description: String { names.isEmpty ? detail : names.joined(separator: " · ") }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(alignment: .center, spacing: 10) {
+        Image(systemName: "desktopcomputer")
+          .font(.system(size: 16, weight: .regular))
+          .foregroundStyle(Palette.ink2)
+          .frame(width: 32, height: 32)
+          .background(Circle().fill(Palette.ink5))
+          .overlay(alignment: .topTrailing) {
+            Circle().fill(Palette.remoteControl)
+              .frame(width: 6, height: 6)
+              .offset(x: -1, y: 1)
+          }
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Palette.ink)
+          Text(description)
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink2)
+            .lineSpacing(2)
+            .lineLimit(2)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10, weight: .medium))
+          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
+          .accessibilityHidden(true)
+      }
+      .padding(10)
+      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PressScaleStyle())
+    .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+    .help(description + "\n" + actionLabel)
+    .accessibilityLabel(title + ", " + description)
+    .accessibilityHint(actionLabel)
+  }
+}
 
 struct MainPage: View {
   @ObservedObject var store: MenubarStore
@@ -1719,19 +1954,29 @@ struct MainPage: View {
   }
 
   private var topBar: some View {
-    HStack(spacing: 0) {
-      Wordmark().frame(height: 13)
-      TimelineView(.periodic(from: .now, by: 15)) { context in
-        Text(updatedText(now: context.date))
-          .font(.system(size: 11))
-          .foregroundStyle(Palette.ink3)
-          .lineLimit(1)
-          .padding(.leading, 8)
+    VStack(spacing: 0) {
+      HStack(spacing: 0) {
+        Wordmark().frame(height: 13)
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+          Text(updatedText(now: context.date))
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .padding(.leading, 8)
+        }
+        Spacer(minLength: 0)
+        RefreshButton(store: store)
       }
-      Spacer(minLength: 0)
-      RefreshButton(store: store)
+      .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 12))
+      if view.remotelyControlled == true {
+        RemoteControlStatus(
+          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
+          names: view.remoteControllerNames ?? [], actionLabel: store.s("settings")
+        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
+          .padding(EdgeInsets(top: 0, leading: 8, bottom: 4, trailing: 8))
+        Hairline().padding(.horizontal, 18)
+      }
     }
-    .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 12))
   }
 
   private func updatedText(now: Date) -> String {
@@ -1768,13 +2013,8 @@ struct MainPage: View {
           .padding(.top, measured.isEmpty ? 12 : 4)
       }
 
-      Caption(title: store.s("tasks"), detail: view.taskSummary) {
-        TaskTotal(tasks: view.tasks, tokenUnit: store.s("tokenUnit"), showsTokens: store.narrowWidth >= 350, replayToken: store.fillToken)
-      }
-      .padding(EdgeInsets(top: store.short ? 14 : 18, leading: 20, bottom: 6, trailing: 20))
-
-      TaskList(store: store, tasks: view.tasks, controller: controller)
-        .padding(.horizontal, 10)
+      TaskOverview(store: store, view: view, controller: controller)
+        .padding(.top, store.short ? 12 : 16)
 
       MonthCard(store: store, view: view)
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
@@ -1804,6 +2044,15 @@ struct GatePage: View {
     VStack(alignment: .leading, spacing: 0) {
       Wordmark().frame(height: 13)
         .padding(EdgeInsets(top: 18, leading: 18, bottom: 0, trailing: 18))
+
+      if store.view?.remotelyControlled == true {
+        RemoteControlStatus(
+          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
+          names: store.view?.remoteControllerNames ?? [], actionLabel: store.s("settings")
+        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
+          .padding(EdgeInsets(top: 8, leading: 8, bottom: 4, trailing: 8))
+        Hairline().padding(.horizontal, 18)
+      }
 
       Image(systemName: "person.crop.circle")
         .font(.system(size: 26, weight: .regular))
@@ -2003,7 +2252,7 @@ struct Cells: View {
   var body: some View {
     HStack(alignment: .top, spacing: cells.count > 6 ? 4 : 8) {
       ForEach(Array(cells.enumerated()), id: \.element.id) { index, cell in
-        CellView(cell: cell, index: index, fillToken: store.fillToken, tubeHeight: store.short ? 82 : 104) {
+        CellView(cell: cell, index: index, fillToken: store.fillToken, tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104)) {
           store.go(.detail(cell.id))
         }
       }
@@ -2119,7 +2368,19 @@ struct CellView: View {
 
   @ViewBuilder
   private var valueLabel: some View {
-    if let value = cell.value {
+    if cell.reserve, let value = cell.value {
+      // Credits have no percentage denominator. Stack their unit inside the existing
+      // 22pt header so five narrow columns keep their widths and tube alignment.
+      VStack(spacing: 0) {
+        NumFont.adaptive(value, size: 15, weight: .semibold, textSize: 12)
+          .foregroundStyle(Palette.ink)
+        if let unit = cell.valueUnit {
+          Text(unit).font(.system(size: 8)).foregroundStyle(Palette.ink3)
+        }
+      }
+      .lineLimit(1)
+      .minimumScaleFactor(0.75)
+    } else if let value = cell.value {
       // The % sign uses the number font at about 60% of the value, on the same baseline.
       HStack(alignment: .firstTextBaseline, spacing: 1) {
         CountUpText(text: value, font: NumFont.font(cell.kind == "balance" ? 16 : 18), replayToken: fillToken, delay: Double(index) * 0.06)
@@ -2130,7 +2391,8 @@ struct CellView: View {
         }
       }
       .monospacedDigit()
-      .foregroundStyle(Palette.level(cell.level) ?? Palette.ink)
+      // The number keeps its ink; the liquid and its glow carry the quota color.
+      .foregroundStyle(Palette.ink)
       .animation(Motion.quick, value: value)
     } else if let label = cell.valueLabel {
       Text(label)
@@ -2252,6 +2514,150 @@ struct CellPressStyle: ButtonStyle {
 
 // MARK: - Tasks
 
+struct TaskOverview: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+  let controller: StatusController
+
+  private var activities: [MBActivity] { view.activities ?? [] }
+  private var ongoing: [MBActivity] { activities.filter { $0.phase == "running" || $0.phase == "needs-interaction" } }
+  private var unread: [MBActivity] { activities.filter(\.attention) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 16) {
+        taskTab(.unread, title: store.s("tabUnread"), count: unread.count)
+        taskTab(.ongoing, title: store.s("tabOngoing"), count: ongoing.count)
+        taskTab(.usage, title: store.s("tabUsage"))
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 20)
+
+      if store.taskTab == .usage {
+        Caption(title: store.s("tasks"), detail: view.taskSummary) {
+          TaskTotal(tasks: view.tasks, tokenUnit: store.s("tokenUnit"), showsTokens: store.narrowWidth >= 350, replayToken: store.fillToken)
+        }
+        .padding(.horizontal, 20)
+        TaskList(store: store, tasks: view.tasks, controller: controller)
+          .padding(.horizontal, 10)
+      } else {
+        let rows = store.taskTab == .unread ? unread : ongoing
+        let limit = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
+        let shown = store.tasksExpanded ? rows : Array(rows.prefix(limit))
+        VStack(spacing: 0) {
+          if rows.isEmpty {
+            Text(store.s(store.taskTab == .unread ? "noUnread" : "noOngoing"))
+              .font(.system(size: 12))
+              .foregroundStyle(Palette.ink3)
+              .padding(.vertical, 16)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, 10)
+          }
+          ForEach(shown) { row in
+            ActivityRow(store: store, activity: row) {
+              controller.emitAndClose(["type": "open-session", "sessionId": row.sessionId])
+            }
+          }
+          if rows.count > limit {
+            MoreRow(label: store.s(store.tasksExpanded ? "collapseTasks" : "allTasks"), value: String(rows.count)) {
+              store.tasksExpanded.toggle()
+            }
+            .padding(.horizontal, 10)
+          }
+        }
+        .padding(.horizontal, 10)
+      }
+    }
+  }
+
+  private func taskTab(_ tab: TaskTab, title: String, count: Int = 0) -> some View {
+    let selected = store.taskTab == tab
+    return Button { store.selectTaskTab(tab) } label: {
+      HStack(spacing: 4) {
+        Text(title)
+          .foregroundStyle(selected ? Palette.ink : Palette.ink3)
+        if count > 0 {
+          Text(String(count))
+            .foregroundStyle(Palette.ink3)
+            .monospacedDigit()
+        }
+      }
+      .font(.system(size: 12, weight: .medium))
+      .lineLimit(1)
+      .fixedSize()
+      .frame(minHeight: 28)
+      .overlay(alignment: .bottomLeading) {
+        Capsule().fill(selected ? Palette.ink2 : .clear).frame(width: 12, height: 1.5)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+struct ActivityRow: View {
+  @ObservedObject var store: MenubarStore
+  let activity: MBActivity
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        if activity.companion {
+          Image(systemName: "bubble.left.and.bubble.right")
+            .font(.system(size: 15))
+            .foregroundStyle(Palette.ink2)
+            .frame(width: 28, height: 28)
+        } else {
+          TaskIcon(svg: activity.logoSvg, running: activity.phase == "running")
+        }
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(activity.title)
+              .font(.system(size: 12.5, weight: .semibold))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            TimelineView(.periodic(from: .now, by: activity.phase == "running" ? 1 : 60)) { context in
+              Text(timeLabel(now: context.date))
+                .font(.system(size: 10.5))
+                .foregroundStyle(Palette.ink3)
+                .monospacedDigit()
+            }
+            .fixedSize()
+          }
+          Text(activity.phase == "needs-interaction" || activity.phase == "error"
+               ? (activity.preview == activity.status ? activity.status : activity.status + " · " + activity.preview)
+               : activity.preview)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 8)
+      .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovering ? Palette.ink5 : .clear))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering = $0 }
+  }
+
+  private func timeLabel(now: Date) -> String {
+    if activity.phase == "running", let started = activity.startedAtMs {
+      return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
+    }
+    let minutes = max(0, Int((now.timeIntervalSince1970 - activity.lastActivityAtMs / 1000) / 60))
+    if minutes < 1 { return store.s("activityNow") }
+    if minutes < 60 { return store.s("activityMinutes", ["n": String(minutes)]) }
+    if minutes < 1440 { return store.s("activityHours", ["n": String(minutes / 60)]) }
+    return store.s("activityDays", ["n": String(minutes / 1440)])
+  }
+}
+
 struct TaskTotal: View {
   let tasks: [MBTask]
   let tokenUnit: String
@@ -2272,7 +2678,7 @@ struct TaskTotal: View {
           .foregroundStyle(Palette.ink3)
           .monospacedDigit()
       }
-      CountUpText(text: Fmt.money(money), font: NumFont.font(19), replayToken: replayToken)
+      CountUpText(text: Fmt.money(money, symbol: Fmt.taskSymbol), font: NumFont.font(19), replayToken: replayToken)
         .foregroundStyle(Palette.ink)
     }
     .lineLimit(1)
@@ -2288,7 +2694,7 @@ struct TaskList: View {
     let sorted = tasks.sorted { $0.value > $1.value }
     let total = max(0.0001, sorted.reduce(0) { $0 + $1.value })
     // A short screen keeps two rows; the rest are one click away on the usage page.
-    let shown = store.short ? 2 : 3
+    let shown = Int(store.short ? PanelDesign.metric("rowsShort", 2) : PanelDesign.metric("rowsTall", 3))
     let top = Array(sorted.prefix(shown))
     let rest = Array(sorted.dropFirst(shown))
     VStack(spacing: 0) {
@@ -2308,7 +2714,7 @@ struct TaskList: View {
       if !rest.isEmpty {
         MoreRow(
           label: store.s("moreTasks", ["n": String(rest.count)]),
-          value: Fmt.money(rest.reduce(0) { $0 + $1.value })
+          value: Fmt.money(rest.reduce(0) { $0 + $1.value }, symbol: Fmt.taskSymbol)
         ) {
           store.usageList = .tasks
           store.go(.usage)
@@ -2340,7 +2746,7 @@ struct TaskRow: View {
               .tracking(-0.1)
               .lineLimit(1)
               .frame(maxWidth: .infinity, alignment: .leading)
-            CountUpText(text: Fmt.money(task.value), font: NumFont.font(14), replayToken: store.fillToken, delay: 0.12)
+            CountUpText(text: Fmt.money(task.value, symbol: Fmt.taskSymbol), font: NumFont.font(14), replayToken: store.fillToken, delay: 0.12)
               .fixedSize()
           }
           HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2362,7 +2768,7 @@ struct TaskRow: View {
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .help(task.title)
-    .accessibilityLabel("\(task.title), \(Fmt.money(task.value))")
+    .accessibilityLabel("\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
   }
 
   private var shareBar: some View {
@@ -2509,7 +2915,6 @@ struct MonthCard: View {
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
     let last = Array((data?.daily ?? []).suffix(30))
     let days = Array(view.usage.days.suffix(30))
-    let total = last.reduce(0) { $0 + $1.money.reduce(0, +) }
     Button {
       store.usageList = .models
       store.go(.usage)
@@ -2519,12 +2924,14 @@ struct MonthCard: View {
           Text(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
             .font(.system(size: 10.5))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-          CountUpText(text: Fmt.money(total), font: NumFont.font(22), replayToken: store.fillToken, delay: 0.2)
-            .lineLimit(1)
+          ForEach(data?.monthSummary ?? [], id: \.self) { line in
+            Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+          }
         }
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
         UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
+          .frame(minWidth: 40)
           .frame(height: 28)
         HStack(spacing: 4) {
           Text(store.s("expand")).lineLimit(1)
@@ -2535,9 +2942,9 @@ struct MonthCard: View {
         .fixedSize()
       }
       .padding(EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12))
-      .background(RoundedRectangle(cornerRadius: 14, style: .circular).fill(Palette.tile))
-      .overlay(RoundedRectangle(cornerRadius: 14, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
-      .contentShape(RoundedRectangle(cornerRadius: 14, style: .circular))
+      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(Palette.tile))
+      .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+      .contentShape(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular))
       .offset(y: hovering ? -1 : 0)
     }
     .buttonStyle(.plain)
@@ -2748,6 +3155,62 @@ struct RingsView: View {
   }
 }
 
+struct DetailGroupPicker: View {
+  let groups: [MBDetailGroup]
+  let selectedId: String
+  let onSelect: (String) -> Void
+  @Namespace private var pillSpace
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(groups) { group in
+        let active = group.id == selectedId
+        Button {
+          guard !active else { return }
+          if reduceMotion {
+            onSelect(group.id)
+          } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+              onSelect(group.id)
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(group.label)
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(active ? Palette.ink : Palette.ink2)
+              .lineLimit(1)
+            Text(group.value)
+              .font(.system(size: 11.5, weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(Palette.level(group.level) ?? (active ? Palette.ink2 : Palette.ink3))
+              .lineLimit(1)
+              .fixedSize()
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 6)
+          .padding(.horizontal, 6)
+          .background {
+            if active {
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.segmentThumb)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+                .matchedGeometryEffect(id: "detail-group-thumb", in: pillSpace)
+            }
+          }
+          .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+      }
+    }
+    .padding(3)
+    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.ink5))
+  }
+}
+
 struct DetailPage: View {
   @ObservedObject var store: MenubarStore
   let detail: MBDetail
@@ -2756,9 +3219,33 @@ struct DetailPage: View {
   @State private var contentHeight: CGFloat = 0
   @State private var headerHeight: CGFloat = 0
   @State private var footerHeight: CGFloat = 0
+  @State private var selectedGroupId: String?
+  @State private var groupFillToken: Int = 0
+
+  private var poolGroups: [MBDetailGroup] {
+    guard let groups = detail.groups, groups.count >= 2 else { return [] }
+    return groups
+  }
+
+  private var activeGroup: MBDetailGroup? {
+    let groups = poolGroups
+    guard !groups.isEmpty else { return nil }
+    if let selected = selectedGroupId, let match = groups.first(where: { $0.id == selected }) {
+      return match
+    }
+    if let fallback = detail.defaultGroupId, let match = groups.first(where: { $0.id == fallback }) {
+      return match
+    }
+    return groups.first
+  }
 
   /// Back and the action stay put; only the body between them scrolls when the screen is short.
   var body: some View {
+    let group = activeGroup
+    let content: any MBDetailContent = group ?? detail
+    let grouped = group != nil
+    let fillToken = store.fillToken + groupFillToken
+
     VStack(spacing: 0) {
     HStack(spacing: 6) {
       IconButton(systemName: "chevron.left", label: store.s("back")) { store.go(.main) }
@@ -2777,45 +3264,45 @@ struct DetailPage: View {
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
 
-        let ring: CGFloat = store.short ? 160 : 188
+        if let active = group {
+          DetailGroupPicker(groups: poolGroups, selectedId: active.id) { nextId in
+            selectedGroupId = nextId
+            groupFillToken += 1
+          }
+          .padding(EdgeInsets(top: 2, leading: 14, bottom: 10, trailing: 14))
+        }
+
+        let baseRing: CGFloat = store.short ? PanelDesign.metric("ringShort", 160) : PanelDesign.metric("ringTall", 188)
+        let ring: CGFloat = grouped ? (store.short ? min(baseRing, 152) : min(baseRing, 176)) : baseRing
+        let ringLineWidth: CGFloat = (ring * (content.rings.count > 1 ? 0.06 : 0.068)).rounded()
+        let innerDiameter = max(56, ring - 2 * (3 + CGFloat(content.rings.count) * (ringLineWidth + 3)) - 8)
         ZStack {
-          RingsView(rings: detail.rings, fillToken: store.fillToken, size: ring)
+          RingsView(rings: content.rings, fillToken: fillToken, size: ring)
           VStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-              CountUpText(text: detail.bigValue, font: NumFont.font((detail.bigCompact ? 48 : 68) * ring / 188, .medium), replayToken: store.fillToken)
+              CountUpText(text: content.bigValue, font: NumFont.font((content.bigCompact ? 48 : 68) * ring / 188, .medium), replayToken: fillToken)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-              if let unit = detail.bigUnit {
+                .minimumScaleFactor(0.6)
+              if let unit = content.bigUnit {
                 Text(unit).font(NumFont.font(24 * ring / 188, .medium)).foregroundStyle(Palette.ink3)
               }
             }
             .monospacedDigit()
-            .foregroundStyle(detail.bigColor.map(Palette.named) ?? Palette.ink)
-            Text(detail.bigCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+            .foregroundStyle(content.bigColor.map(Palette.named) ?? Palette.ink)
+            Text(content.bigCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.85)
           }
-          .frame(maxWidth: ring - 44)
+          .frame(maxWidth: innerDiameter)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
 
-        if !detail.legend.isEmpty {
-          HStack(spacing: 12) {
-            ForEach(detail.legend, id: \.self) { item in
-              HStack(spacing: 5) {
-                Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
-                Text(item.label).lineLimit(1)
-              }
-            }
-          }
-          .font(.system(size: 11))
-          .foregroundStyle(Palette.ink2)
-          .monospacedDigit()
-          .frame(maxWidth: .infinity)
-          .padding(.horizontal, 16)
-          .padding(.top, 10)
+        if !content.legend.isEmpty {
+          legendView(content.legend)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
         }
 
-        sayText
+        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
           .font(.system(size: 15.5, weight: .semibold))
           .tracking(-0.3)
           .lineSpacing(2)
@@ -2823,11 +3310,21 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(detail.facts, id: \.self) { fact in
+          ForEach(content.facts, id: \.self) { fact in
             FactCard(fact: fact)
           }
         }
-        .padding(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
+        .padding(EdgeInsets(top: 14, leading: 14, bottom: detail.footnote == nil ? 14 : 10, trailing: 14))
+
+        if let footnote = detail.footnote, !footnote.isEmpty {
+          Text(footnote)
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity)
+            .padding(EdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16))
+        }
 
         }
         .frame(width: store.narrowWidth, alignment: .leading)
@@ -2846,6 +3343,7 @@ struct DetailPage: View {
         })
     }
     .frame(maxHeight: .infinity, alignment: .top)
+    .onChange(of: detail.id) { selectedGroupId = detail.defaultGroupId }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: footerHeight) { report() }
@@ -2857,10 +3355,35 @@ struct DetailPage: View {
     if abs(store.detailContentHeight - natural) > 0.5 { store.detailContentHeight = natural }
   }
 
+  @ViewBuilder
+  private func legendView(_ items: [MBLegend]) -> some View {
+    if items.count <= 3 {
+      HStack(spacing: 12) {
+        ForEach(items, id: \.self) { item in legendItem(item) }
+      }
+      .frame(maxWidth: .infinity)
+    } else {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 6) {
+        ForEach(items, id: \.self) { item in legendItem(item) }
+      }
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func legendItem(_ item: MBLegend) -> some View {
+    HStack(spacing: 5) {
+      Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
+      Text(item.label).lineLimit(1)
+    }
+    .font(.system(size: 11))
+    .foregroundStyle(Palette.ink2)
+    .monospacedDigit()
+  }
+
   /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private var sayText: Text {
-    var text = Text(detail.sayPrimary)
-    if let secondary = detail.saySecondary {
+  private func sayText(primary: String, secondary: String?) -> Text {
+    var text = Text(primary)
+    if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)
     }
@@ -3098,7 +3621,7 @@ struct UsagePage: View {
 
   @ViewBuilder
   private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = models.filter { $0.money > 0 }.sorted { $0.money > $1.money }.prefix(5)
+    let rows = MBModelUsage.listed(models)
     VStack(spacing: 0) {
       if rows.isEmpty {
         emptyRow(store.s("noUsage"))
@@ -3107,7 +3630,7 @@ struct UsagePage: View {
         HStack(spacing: 8) {
           Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
           Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-          Text(Fmt.money(model.money)).fontWeight(.semibold)
+          Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
         }
         .font(.system(size: 12))
         .monospacedDigit()
@@ -3164,7 +3687,7 @@ struct UsageTaskRow: View {
           Circle().fill(Palette.harness(task.harness)).frame(width: 6, height: 6)
         }
         Text(task.title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-        Text(Fmt.money(task.value)).fontWeight(.semibold)
+        Text(Fmt.money(task.value, symbol: Fmt.taskSymbol)).fontWeight(.semibold)
       }
       .font(.system(size: 12))
       .monospacedDigit()
@@ -3177,8 +3700,8 @@ struct UsageTaskRow: View {
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
     .help(task.title)
     .accessibilityLabel(task.running
-      ? "\(task.title), \(runningLabel), \(Fmt.money(task.value))"
-      : "\(task.title), \(Fmt.money(task.value))")
+      ? "\(task.title), \(runningLabel), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))"
+      : "\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
   }
 }
 
@@ -3288,6 +3811,15 @@ struct ManagePage: View {
           settingRow(store.s("privacy"), nil) {
             Toggle("", isOn: Binding(get: { view.settings.privacy }, set: { Bridge.emitSettings(["privacy": $0]) }))
               .toggleStyle(.switch).controlSize(.small).labelsHidden()
+          }
+          Hairline()
+          settingRow(store.s("usageCurrency"), nil) {
+            Picker("", selection: Binding(get: { view.settings.currency ?? "auto" },
+                                         set: { Bridge.emitSettings(["currency": $0]) })) {
+              Text(store.s("automaticCurrency")).tag("auto")
+              Text("USD").tag("USD")
+              Text("CNY").tag("CNY")
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
           }
           Hairline()
           // The picker moves under its title when the two labels don't fit beside it.
@@ -3535,7 +4067,7 @@ struct StatusPreview: View {
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
-    let text = (view.statusTextByMode[view.settings.statusText] ?? nil) ?? ""
+    let text = view.statusTitle
     let dark = colorScheme == .dark
     ZStack(alignment: .topLeading) {
       wallpaper(dark: dark)
@@ -3543,11 +4075,11 @@ struct StatusPreview: View {
         Spacer()
         Image(systemName: "wifi").font(.system(size: 12, weight: .semibold)).opacity(0.5).padding(.horizontal, 6)
         HStack(spacing: 5) {
-          if let icon = Logos.statusIcon(dark: dark) {
-            Image(nsImage: icon).renderingMode(.original).resizable().frame(width: 16, height: 16)
+          if let icon = Logos.statusIcon(dark: dark, controlled: view.remotelyControlled == true) {
+            Image(nsImage: icon).renderingMode(.original).resizable().frame(width: 18, height: 18)
           }
           if !text.isEmpty {
-            Text(text).font(.system(size: 12, weight: .semibold)).monospacedDigit().lineLimit(1).fixedSize()
+            Text(text).font(.system(size: 13, weight: .regular)).monospacedDigit().lineLimit(1).fixedSize()
           }
         }
         .padding(.horizontal, 7)
@@ -3571,8 +4103,8 @@ struct StatusPreview: View {
     }
     .frame(height: 68)
     .frame(maxWidth: .infinity)
-    .clipShape(RoundedRectangle(cornerRadius: 14, style: .circular))
-    .overlay(RoundedRectangle(cornerRadius: 14, style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+    .clipShape(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular))
+    .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
     .animation(Motion.quick, value: text)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(text.isEmpty ? "Cindy" : "Cindy \(text)")
@@ -3715,6 +4247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+#if !MENUBAR_TEST
 @main
 enum MenubarHelperMain {
   static func main() {
@@ -3725,6 +4258,7 @@ enum MenubarHelperMain {
     withExtendedLifetime(delegate) { app.run() }
   }
 }
+#endif
 
 // The Cindy "A" mark from the brand kit (24pt viewBox, 20pt ink, even-odd `>` cut-out).
 let cindySilhouettePath = "M 18.163,3.549 C 18.561,3.879 18.876,4.238 19.198,4.64 C 19.268,4.71 19.339,4.78 19.411,4.852 C 19.492,4.934 19.574,5.015 19.658,5.099 C 19.707,5.148 19.756,5.196 19.807,5.246 C 20.975,6.474 21.548,8.384 21.521,10.044 C 21.495,10.615 21.368,11.261 20.977,11.697 C 20.936,11.732 20.894,11.768 20.852,11.805 C 20.852,11.562 20.852,11.32 20.852,11.07 C 20.633,11.931 20.637,12.526 20.946,13.369 C 21.317,14.501 21.213,15.792 20.72,16.867 C 20.364,17.549 20.364,17.549 20.025,17.775 C 20.039,17.703 20.054,17.631 20.068,17.557 C 20.077,17.511 20.077,17.511 20.123,17.275 C 20.141,17.183 20.159,17.09 20.178,16.994 C 20.188,16.919 20.198,16.843 20.209,16.764 C 20.178,16.734 20.148,16.704 20.117,16.673 C 20.107,16.753 20.098,16.833 20.088,16.915 C 19.896,17.855 19.189,18.653 18.463,19.244 C 17.965,19.568 17.495,19.757 16.902,19.796 C 17.054,19.644 17.205,19.492 17.361,19.336 C 17.086,19.336 17.086,19.336 16.81,19.428 C 16.621,19.435 16.431,19.436 16.242,19.434 C 16.142,19.433 16.042,19.432 15.939,19.431 C 15.863,19.43 15.787,19.429 15.708,19.428 C 15.799,19.368 15.89,19.307 15.983,19.244 C 15.898,19.247 15.813,19.249 15.725,19.251 C 15.611,19.253 15.498,19.254 15.381,19.256 C 15.269,19.258 15.157,19.26 15.042,19.262 C 14.677,19.243 14.4,19.174 14.055,19.061 C 14.149,18.786 14.248,18.513 14.347,18.24 C 14.374,18.162 14.401,18.084 14.429,18.003 C 14.638,17.438 14.638,17.438 14.908,17.298 C 15.231,17.321 15.513,17.399 15.823,17.494 C 16.353,17.646 16.809,17.746 17.361,17.683 C 17.713,17.485 17.801,17.281 17.918,16.902 C 18.096,16.333 18.096,16.333 18.372,16.122 C 18.432,16.122 18.493,16.122 18.555,16.122 C 18.55,16.051 18.544,15.981 18.538,15.909 C 18.555,15.662 18.555,15.662 18.693,15.533 C 18.87,15.345 18.853,15.256 18.848,15.002 C 18.875,14.596 19.004,14.442 19.302,14.17 C 19.37,14.114 19.439,14.059 19.509,14.002 C 19.658,13.825 19.658,13.825 19.651,13.601 C 19.559,13.348 19.446,13.159 19.29,12.941 C 18.966,12.484 18.91,12.168 18.897,11.606 C 18.895,11.541 18.894,11.477 18.892,11.41 C 18.886,11.203 18.882,10.996 18.877,10.788 C 18.858,9.96 18.837,9.138 18.739,8.314 C 18.678,8.314 18.618,8.314 18.555,8.314 C 18.538,8.426 18.521,8.538 18.504,8.653 C 18.133,10.262 16.849,11.349 15.68,12.413 C 14.855,13.168 14.222,13.835 14.115,14.994 C 14.099,15.675 14.158,16.228 14.422,16.856 C 14.109,16.759 13.87,16.672 13.595,16.489 C 13.563,16.603 13.531,16.716 13.498,16.833 C 13.279,17.493 12.925,18.134 12.467,18.657 C 12.309,18.877 12.309,18.877 12.315,19.07 C 12.413,19.269 12.522,19.396 12.677,19.554 C 12.985,19.893 13.235,20.25 13.481,20.634 C 13.515,20.688 13.55,20.741 13.585,20.797 C 14.146,21.686 14.146,21.686 14.146,22 C 13.75,21.874 13.374,21.722 12.993,21.558 C 11.378,20.9 9.722,20.714 7.992,20.622 C 8.028,20.575 8.064,20.528 8.101,20.479 C 8.37,20.121 8.637,19.761 8.894,19.394 C 8.947,19.317 9.001,19.241 9.056,19.162 C 9.187,18.969 9.187,18.969 9.278,18.785 C 9.245,18.78 9.245,18.78 9.077,18.756 C 8.797,18.688 8.6,18.576 8.36,18.418 C 8.36,18.478 8.36,18.539 8.36,18.602 C 7.479,18.463 6.695,17.922 6.155,17.224 C 5.981,16.926 5.832,16.623 5.696,16.305 C 5.74,16.453 5.784,16.6 5.828,16.747 C 5.853,16.829 5.877,16.911 5.903,16.996 C 5.954,17.164 6.008,17.332 6.064,17.499 C 5.299,17.281 4.772,16.857 4.318,16.213 C 3.714,15.033 3.82,13.901 4.043,12.631 C 3.577,13.432 3.387,14.102 3.308,15.019 C 2.824,14.591 2.572,13.903 2.481,13.274 C 2.397,11.547 3.913,10.126 4.944,8.882 C 5.479,8.227 5.879,7.592 6.224,6.822 C 6.567,6.064 6.997,5.455 7.533,4.824 C 7.593,4.75 7.652,4.675 7.713,4.599 C 10.235,1.556 15.063,1.158 18.163,3.549 Z"

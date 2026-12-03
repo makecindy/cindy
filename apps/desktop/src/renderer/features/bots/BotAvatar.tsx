@@ -1,3 +1,4 @@
+import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 /**
  * BotAvatar — the single Bot identity mark used by every Bot surface.
  *
@@ -70,6 +71,8 @@ const SIZE_CLASSES = {
   xs: 'h-5 w-5 text-11',
   sm: 'h-7 w-7 text-14',
   md: 'h-10 w-10 text-20',
+  row: 'h-11 w-11 text-20',
+  strip: 'h-9 w-9 text-18',
   lg: 'h-14 w-14 text-28',
   /** 64px — the roster card portrait. `text-28` is the top of the numeric scale. */
   xl: 'h-16 w-16 text-28',
@@ -125,7 +128,8 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
   // Anything that is not one grapheme (an unresolved sentinel, an address whose image failed)
   // falls through to the initial rather than painting the raw string.
   const glyph = !visibleArtwork && isSingleBotAvatarGrapheme(emoji) ? emoji : '';
-  const initial = waiting ? '' : botAvatarInitial(bot.name);
+  const fallbackInitial = botAvatarInitial(bot.name);
+  const initial = waiting ? '' : fallbackInitial;
   return (
     <span
       aria-hidden
@@ -136,7 +140,8 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
       )}
       // Kept even for artwork: the hue is what shows through while the bundled
       // image decodes, so the avatar never flashes white.
-      style={{ backgroundColor: botAvatarHueToken(bot.avatarColor) }}
+      style={{ backgroundColor: botAvatarHueToken(bot.avatarColor),
+        ...((size === 'row' || size === 'strip') ? { width: TEAMMATE_AVATAR[size], height: TEAMMATE_AVATAR[size] } : {}) }}
     >
       {visibleArtwork ? (
         <img
@@ -144,6 +149,7 @@ export function BotAvatar({ bot, size = 'md', className }: BotAvatarProps) {
           src={visibleArtwork}
           alt=""
           draggable={false}
+          data-share-avatar-fallback={fallbackInitial || undefined}
           onError={() => setFailed((previous) => [...previous, visibleArtwork])}
           className="pointer-events-none h-full w-full select-none rounded-full object-cover"
         />

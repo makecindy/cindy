@@ -23,6 +23,7 @@
  */
 
 import path from 'node:path';
+import { installNativeTrackpad } from './nativeTrackpad';
 
 import { app, session, type BrowserWindow, type Session, type WebContents } from 'electron';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
@@ -38,15 +39,18 @@ import { installedGhostStoragePart } from '../shared/pluginIdentity';
 import { getActiveAppSession, type AppSessionMode } from './appSessionState.js';
 import {
   matchesElectronInput,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
 } from '../shared/appShortcuts';
 import { getAppShortcutStore } from './app-shortcuts/index.js';
+import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
   handleGhostExternalLinkNavigation,
   handleGhostPreviewNavigation,
   noteGhostUserGesture,
   resolveGhostWebviewAttach,
+  attachGhostPageModelPicker,
 } from './cindy-brain/index.js';
 import { classifyGhostPanelNavigation } from './cindy-brain/previewGate.js';
 import { ghostMediaHandoverDragScript, ghostMediaHandoverTargetTracker } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
@@ -207,6 +211,8 @@ export function authorizeGhostWebviewAttach(
   params.partition = resolved.partition;
   webPreferences.partition = resolved.partition;
   applyGhostWebviewHardening(webPreferences, params);
+  // A single page-scoped picker method; never reuse the logic page or main-window bridge.
+  webPreferences.preload = path.join(__dirname, 'ghostPagePreload.js');
   return {
     id: resolved.ghost.manifest.id,
     instanceId,
@@ -362,12 +368,14 @@ export type RsbBrowserCommand =
   | 'reload'
   | 'close-tab'
   | 'right-tab-prev'
-  | 'right-tab-next';
+  | 'right-tab-next'
+  | 'app-shortcut';
 
 /** guest before-input-event 命中后的动作。 */
 export type RsbGuestShortcutAction =
   | { kind: 'focus-url-bar' }
-  | { kind: 'command'; command: RsbBrowserCommand };
+  | { kind: 'command'; command: Exclude<RsbBrowserCommand, 'app-shortcut'> }
+  | { kind: 'app-shortcut'; shortcutId: AppShortcutId };
 
 interface GuestKeyInput {
   code?: string;
@@ -384,13 +392,32 @@ const GUEST_KEY_ALIASES_BY_CODE: Partial<Record<string, readonly string[]>> = {
   PageUp: ['PageUp'],
   PageDown: ['PageDown'],
   Tab: ['Tab'],
+  Slash: ['/', '?'],
+  Backquote: ['`', '~'],
+  ArrowUp: ['ArrowUp'],
+  ArrowDown: ['ArrowDown'],
 };
+
+/** guest 内需转发给主窗口处理的高频应用级快捷键（零系统权限，避免焦点落在网页内失灵）。 */
+const GUEST_FORWARDED_APP_SHORTCUTS: ReadonlyArray<AppShortcutId> = [
+  'command-palette',
+  'command-palette-commands',
+  'toggle-sidebar',
+  'toggle-right-sidebar',
+  'open-terminal',
+  'archive-or-complete-task',
+  'focus-composer',
+  'shortcut-cheatsheet',
+  'session-prev',
+  'session-next',
+];
 
 /** 按键 → 动作的顺序表。数组顺序即匹配优先级: close-tab-or-window 必须排在
  *  浏览器动作之前 —— 它不可改绑, 而 browser-* 系列可改绑, 存量用户可能在本
  *  版本之前就把某个浏览器动作 override 到 Ctrl+W (load 归一化不清洗历史冲突,
  *  冲突只在新写入时校验)。撞键时保留键 (mod+W) 的关 tab 语义必须胜出, 否则
- *  guest 内 Ctrl+W 会变成 reload / 导航而不是关 tab。 */
+ *  guest 内 Ctrl+W 会变成 reload / 导航而不是关 tab。浏览器自身键排在应用级
+ *  转发键之前，保证网页内操作优先。 */
 const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   id: AppShortcutId;
   action: RsbGuestShortcutAction;
@@ -402,6 +429,10 @@ const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   { id: 'browser-back', action: { kind: 'command', command: 'go-back' } },
   { id: 'browser-forward', action: { kind: 'command', command: 'go-forward' } },
   { id: 'browser-reload', action: { kind: 'command', command: 'reload' } },
+  ...GUEST_FORWARDED_APP_SHORTCUTS.map((id) => ({
+    id,
+    action: { kind: 'app-shortcut' as const, shortcutId: id },
+  })),
 ];
 
 /**
@@ -762,6 +793,8 @@ export function installDeferredPopupRouter(
  *   - http(s) 与 about:blank popup 都让 Chromium 创建真实 child WebContents;
  *   - `createWindow` 接管 Electron 预创建的 `options.webContents`,把**同一个**
  *     browsing context 放进 main-owned WebContentsView,再路由成 RSB tab;
+ *   - 点击链接触发的新窗口可能没有 child WebContents;这时直接将 HTTP(S) 地址路由为
+ *     RSB tab,避免把缺省 guest 当成致命错误;
  *   - 不能另建 `<webview>`:那会让 opener 手里的 WindowProxy 指向已关闭的旧
  *     context,破坏 OAuth/SSO 对 closed/location/close 的依赖。
  *   - 推消息走 channel `rsb:browser-popup`,renderer 端通过 preload 的 fanOut 订阅。
@@ -775,6 +808,7 @@ export function installBrowserGuestHandlers(
   hostContents: WebContents,
   guestContents: WebContents,
 ): void {
+  installNativeTrackpad(hostContents, guestContents);
   guestContents.setWindowOpenHandler((details) => {
     if (!isRoutablePopupUrl(details.url) && !isInitialBlankPopupUrl(details.url)) {
       return { action: 'deny' };
@@ -795,7 +829,17 @@ export function installBrowserGuestHandlers(
           options as typeof options & { webContents?: WebContents }
         ).webContents;
         if (!popupContents) {
-          throw new Error('Electron did not provide popup WebContents to createWindow');
+          if (isRoutablePopupUrl(details.url)) {
+            routeBrowserPopup(hostContents, guestContents.id, {
+              url: details.url,
+              disposition: details.disposition,
+            });
+          }
+          // Electron invokes this callback for link-triggered new windows even
+          // when Chromium did not create a child WebContents. In that path it
+          // ignores the returned WebContents, so return the opener after routing
+          // the URL instead of crashing the main process.
+          return guestContents;
         }
         const surfaceId = createRsbNativePopupSurface(hostContents, popupContents);
         if (!surfaceId) {
@@ -819,10 +863,10 @@ export function installBrowserGuestHandlers(
   // ordinary webviews and adopted popup WebContents.
   guestContents.on('before-input-event', (event, input) => {
     if (!isGuestShortcutKeyDownType(input.type)) return;
-    const store = getAppShortcutStore();
-    const action = resolveGuestShortcutAction(input, (id) =>
-      store.getEffectiveCombos(id),
-    );
+    const voiceShortcut = voiceInputDataStore.getLoadedShortcut();
+    const voiceCombo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
+    const bindings = getAppShortcutStore().getEffectiveMap(voiceCombo ? [voiceCombo] : []);
+    const action = resolveGuestShortcutAction(input, (id) => bindings.get(id) ?? []);
     if (!action) return;
     event.preventDefault();
     let target: WebContents | null = null;
@@ -835,6 +879,8 @@ export function installBrowserGuestHandlers(
     if (target.isDestroyed()) return;
     if (action.kind === 'focus-url-bar') {
       target.send(RSB_BROWSER_FOCUS_URL_BAR_CHANNEL, null);
+    } else if (action.kind === 'app-shortcut') {
+      target.send(RSB_BROWSER_COMMAND_CHANNEL, { command: 'app-shortcut', shortcutId: action.shortcutId });
     } else {
       target.send(RSB_BROWSER_COMMAND_CHANNEL, { command: action.command });
     }
@@ -1060,6 +1106,12 @@ export function installWebviewHardener(): void {
         // 崩溃豁免登记(lifecycle 的全局 render-process-gone 守卫据此放行,
         // 面板错误接管态负责用户侧收尾)。
         registerGhostWebContents(guestContents.id);
+        attachGhostPageModelPicker(contents, guestContents, authorized.instanceId,
+          () => authorized.isCurrent());
+        installNativeTrackpad(contents, guestContents, () => {
+          if (!isGhostGuestOwnerActive(authorized.owner)) return false;
+          return authorized.isCurrent();
+        });
         // 意识面板零弹窗、零跳转:window.open 全拒,导航锁死在自己协议同源内。
         // 两个声明式例外(都是拦下导航、主机代办,面板侧依旧零桥):
         //   - /preview/ 预览链接 → 主窗口弹 lightbox(cindy-brain/previewGate.ts);

@@ -25,6 +25,12 @@ import {
   sessionUsageAmounts,
 } from "./sessionUsagePresentation";
 import { formatModelShortLabel } from "./messageActions";
+import { UsageCostDetails } from './UsageCostDetails';
+import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
+import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
+import type { MobileMixedBalance } from './mobileMixedBalance';
+import { QuotaLeftPie } from './QuotaLeftPie';
+import { formatQuotaResetCountdown } from './sessionUsagePresentation';
 
 /**
  * 用量卡上的模型名:优先调用方从模型目录解析出的展示名;目录里找不到时把原始 id
@@ -51,6 +57,7 @@ export function SessionUsageSummary({
   translucent = false,
   providerName,
   modelLabel,
+  mixed = null,
 }: {
   session: RemoteSession;
   usage: ReturnType<typeof useSessionMenuUsage>;
@@ -61,17 +68,22 @@ export function SessionUsageSummary({
   providerName?: string;
   /** 模型目录里的用户可读展示名;缺席时按 sessionUsageModelLabel 兜底。 */
   modelLabel?: string | null;
+  /**
+   * 任务选的是一条路由或一个有几个账号的供应商时它的混合余额(useSessionMixedBalance)：外面只写它一共剩多少，
+   * 不再写任务此刻落在的那一个账号；详情里再列出正在用的账号、快过期的额度和全部来源。
+   */
+  mixed?: MobileMixedBalance | null;
 }) {
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const amounts = sessionUsageAmounts(session, usage.estimate);
+  const amounts = sessionUsageAmounts(session, usage.estimate, usage.estimateAmounts);
   const account = usage.account;
   const source = account?.source;
   const sourceLabel = providerName?.trim() || (
     !account?.accountOnly &&
     source &&
-    source !== "api" &&
+    source !== "api" && source !== "plugin" &&
     source !== "unavailable"
       ? t(`session.menu.usage.source.${source}`)
       : null);
@@ -120,6 +132,35 @@ export function SessionUsageSummary({
           (!amounts.total && isSubscriptionUsageSource(source))
         ? t("session.menu.usage.taskValue")
         : t("session.menu.usage.taskCost");
+  const mixedLeft = mixed?.left ?? null;
+  const mixedLevel = mixedLeft === null ? "normal" : quotaLevelFromRemaining(mixedLeft);
+  const expiring = mixed ? sortExpiring(mixed.expiring) : [];
+  const expiringPie = expiringLeft(expiring);
+  const expiringMore = expiring.length - Math.min(expiring.length, EXPIRING_ROWS);
+  const nowMs = Date.now();
+  const mixedRow = mixed && mixedLeft !== null ? (
+    <View style={styles.row} testID="session.usage.mixed">
+      <Text style={styles.label}>{mixed.name}</Text>
+      <View style={styles.inline}>
+        <Text style={[styles.value, mixedLevel === "warn" && styles.quotaWarn, mixedLevel === "crit" && styles.quotaCrit]}>
+          {t("session.menu.usage.remaining", { percent: mixedLeft })}
+        </Text>
+        {expiringPie !== null ? (
+          <>
+            <QuotaLeftPie percent={expiringPie} testID="session.usage.mixed.expiring" />
+            <Text style={styles.label}>{t("models.unified.mixed.expiringShort")}</Text>
+          </>
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+  const usedMembers = mixed?.members.filter((member) => !member.off && member.left !== null) ?? [];
+  const memberNotes = (mixed?.members ?? [])
+    .filter((member) => member.off || member.left === null)
+    .map((member) => t("models.unified.mixed.memberNote", {
+      name: member.name,
+      note: t(member.off ? "models.unified.mixed.off" : "models.unified.mixed.unreadable"),
+    }));
   const stale =
     usage.accountFailed ||
     (account?.updatedAt != null && Date.now() - account.updatedAt > 5 * 60_000);
@@ -131,18 +172,56 @@ export function SessionUsageSummary({
           {account?.plan && !account.accountOnly ? ` · ${account.plan}` : ""}
         </Text>
       </View>
-      {rows.map((row, index) => (
+      {mixedRow}
+      {mixedRow && detail && expiring.length > 0 ? (
+        <View style={styles.quotaRow} testID="session.usage.mixed.expiringBlock">
+          <Text style={styles.value}>{t("models.unified.mixed.expiringTitle", { count: expiring.length })}</Text>
+          {expiring.slice(0, EXPIRING_ROWS).map((item) => (
+            <View key={item.key} style={styles.row}>
+              <Text style={styles.label} numberOfLines={1}>{item.name}</Text>
+              <View style={styles.inline}>
+                <QuotaLeftPie percent={item.remaining} />
+                <Text style={styles.value}>{item.remaining}%</Text>
+                <Text style={[styles.value, item.level === "crit" ? styles.quotaCrit : styles.quotaWarn]}>
+                  {t("models.unified.quotaResetIn", { duration: formatQuotaResetCountdown(item.resetsAt, nowMs, t) ?? t("models.unified.quotaResetSoon") })}
+                </Text>
+              </View>
+            </View>
+          ))}
+          <Text style={styles.note}>
+            {[expiringMore > 0 ? t("models.unified.mixed.expiringMore", { count: expiringMore }) : null, t("models.unified.mixed.expiringHint")]
+              .filter(Boolean).join(" · ")}
+          </Text>
+        </View>
+      ) : null}
+      {mixedRow && detail && rows.length > 0 ? <Text style={styles.label}>{t("models.unified.mixed.current")}</Text> : null}
+      {(mixedRow && !detail ? [] : rows).map((row, index) => (
         <View key={index} style={styles.quotaRow}>
           <View style={styles.row}>
             <Text style={styles.label}>{row.label}</Text>
-            <Text style={[styles.value, row.warning && styles.warning]}>
+            <Text style={[styles.value, row.level === "warn" && styles.quotaWarn, row.level === "crit" && styles.quotaCrit]}>
               {row.value}
             </Text>
           </View>
           {row.detail ? <Text style={styles.note}>{row.detail}</Text> : null}
         </View>
       ))}
-      {rows.length === 0 && source !== "api" ? (
+      {mixedRow && detail && (usedMembers.length >= 2 || memberNotes.length > 0) ? (
+        <View style={styles.quotaRow} testID="session.usage.mixed.sources">
+          <Text style={styles.label}>{t("models.unified.mixed.sources")}</Text>
+          {usedMembers.map((member) => {
+            const level = quotaLevelFromRemaining(member.left!);
+            return (
+              <View key={member.key} style={styles.row}>
+                <Text style={styles.label} numberOfLines={1}>{member.name}</Text>
+                <Text style={[styles.value, level === "warn" && styles.quotaWarn, level === "crit" && styles.quotaCrit]}>{member.left}%</Text>
+              </View>
+            );
+          })}
+          {memberNotes.length > 0 ? <Text style={styles.note}>{memberNotes.join(" · ")}</Text> : null}
+        </View>
+      ) : null}
+      {!mixedRow && rows.length === 0 && source !== "api" ? (
         <Text style={styles.note}>
           {usage.loading && !usage.accountFailed
             ? t("session.menu.reading")
@@ -180,13 +259,14 @@ export function SessionUsageSummary({
       ) : null}
       {detail ? (
         <>
+          <UsageCostDetails rows={usage.costBreakdown} />
           {amounts.actual && amounts.actual.amount > 0 ? (
             <View style={styles.row}>
               <Text style={styles.label}>
                 {t("session.menu.usage.actualCost")}
               </Text>
               <Text style={styles.value}>
-                {formatSessionUsageMoney(amounts.actual)}
+                {amounts.actualAmounts.map(formatSessionUsageMoney).join(" · ")}
               </Text>
             </View>
           ) : null}
@@ -196,7 +276,7 @@ export function SessionUsageSummary({
                 {t("session.menu.usage.estimatedValue")}
               </Text>
               <Text style={styles.value}>
-                {formatSessionUsageMoney(amounts.estimate)}
+                {amounts.estimates.map(formatSessionUsageMoney).join(" · ")}
               </Text>
             </View>
           ) : null}
@@ -269,6 +349,7 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.caption,
     },
     quotaRow: { gap: spacing.xs },
+    inline: { flexDirection: "row", alignItems: "center", gap: spacing.xs, flexShrink: 1 },
     row: {
       flexDirection: "row",
       flexWrap: "wrap",
@@ -304,6 +385,7 @@ const makeStyles = (colors: ThemeColors) =>
       gap: spacing.md,
     },
     metric: { flexGrow: 1, flexBasis: 0, minWidth: 100, gap: spacing.xs },
-    warning: { color: colors.errorText },
+    quotaWarn: { color: colors.quotaBarWarn },
+    quotaCrit: { color: colors.quotaBarCrit },
     pressed: { opacity: 0.72 },
   });

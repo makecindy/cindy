@@ -2,17 +2,25 @@ import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
   resolveDesktopIceServers,
+  resolveDesktopVideoIceConfig,
+  remoteDesktopVideoIcePath,
 } from '@cindy/device-link';
-import { getClientEndpoint } from '../clientEndpointsService.js';
-import { serverApiFetch } from '../serverApiClient.js';
+import { deviceLinkApiFetch } from '../device-link/deviceLinkApi.desktop.js';
+
+function fetchIceConfig(path: string) {
+  return deviceLinkApiFetch(path, {
+    timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+    cache: 'no-store',
+    redactErrorDetails: true,
+  });
+}
 
 export function loadDesktopIceServers() {
-  return resolveDesktopIceServers(() =>
-    serverApiFetch(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
-      baseUrl: () => getClientEndpoint('deviceLinkApiBaseUrl'),
-      timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
-      cache: 'no-store',
-      redactErrorDetails: true,
-    }),
+  return resolveDesktopIceServers(() => fetchIceConfig(REMOTE_DESKTOP_ICE_CONFIG_PATH));
+}
+
+export function loadDesktopVideoIceConfig(peerDeviceId?: string) {
+  return resolveDesktopVideoIceConfig(() =>
+    fetchIceConfig(peerDeviceId ? remoteDesktopVideoIcePath(peerDeviceId) : REMOTE_DESKTOP_ICE_CONFIG_PATH),
   );
 }

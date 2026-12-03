@@ -154,6 +154,10 @@ describe('Cindy PI Subagent foreground durable path', () => {
     'waits for the runner and forwards Ask approval through the parent UI',
     async () => {
     const f = await fixture();
+    // #9705: execute the generated launch path; only shell settings may survive.
+    const shellSettings = { shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PREFIX=ok\n' };
+    await writeFile(path.join(f.configHome, 'settings.json'), JSON.stringify({ ...shellSettings,
+      extensions: ['must-not-load'], apiKey: 'not-a-real-secret', compaction: { enabled: false } }));
     const cacheRules = [{ provider: 'fixture', id: 'fixture-model', baseUrl: 'https://fixture.invalid/v1' }];
     await writeFile(path.join(f.configHome, 'pi-cache-compatibility.json'), JSON.stringify(cacheRules));
     const previous = { ...process.env };
@@ -198,11 +202,12 @@ describe('Cindy PI Subagent foreground durable path', () => {
       await extension({ registerTool: (tool) => Object.assign(registered, tool), appendEntry: vi.fn() });
       expect(registered.execute).toBeTypeOf('function');
       const input = hostInput(f);
+      const progressFrames: Array<{ details?: { model?: unknown } }> = [];
       const result = await registered.execute!(
         'tool-foreground',
         { agent: 'worker', task: 'write the fixture', model: 'claude-fable-5' },
         new AbortController().signal,
-        () => undefined,
+        (frame) => { progressFrames.push(frame as { details?: { model?: unknown } }); },
         { ui: { input }, sessionManager: { getBranch: () => [] } },
       );
       expect(input).toHaveBeenCalledWith('cindy:permission', expect.stringContaining('write'));
@@ -210,6 +215,7 @@ describe('Cindy PI Subagent foreground durable path', () => {
         `foreground approved result:${expectedRouteToken}`,
       );
       const [runId] = await readdir(f.runRoot);
+      expect(JSON.parse(await readFile(path.join(f.runRoot, runId, 'pi-home', 'settings.json'), 'utf8'))).toEqual(shellSettings);
       expect(JSON.parse(await readFile(path.join(f.runRoot, runId, 'pi-home', 'pi-cache-compatibility.json'), 'utf8'))).toEqual(cacheRules);
       const configText = await readFile(path.join(f.runRoot, runId, 'config.json'), 'utf8');
       const config = JSON.parse(configText);
@@ -224,6 +230,14 @@ describe('Cindy PI Subagent foreground durable path', () => {
       expect(configText).not.toContain('parent-session-token-1234567890abcdef');
       expect(configText).not.toContain(expectedRouteToken);
       expect(await readFile(f.runtimeFile, 'utf8')).not.toContain('Token');
+      // 前台卡片的模型 chip 只由这些进度帧提供:报父会话模型会让委派给别的模型的子代理
+      // 在卡片上显示成父模型(panel 读状态文件,两边同屏矛盾)。
+      const progressModels = progressFrames
+        .map((frame) => frame.details?.model)
+        .filter((model): model is string => typeof model === 'string');
+      expect(progressModels.length).toBeGreaterThan(0);
+      expect(progressModels).toContain('claude-fable-5');
+      expect(progressModels).not.toContain('fixture-model');
     } finally {
       for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
       Object.assign(process.env, previous);

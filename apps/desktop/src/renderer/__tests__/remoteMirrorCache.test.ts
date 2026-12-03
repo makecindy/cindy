@@ -36,6 +36,7 @@ import { makerChatStore, getRemoteHistoryView } from '@/lib/makerChatStore';
 import { projectHistoryView, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { decodeRemoteHistory, encodeRemoteHistory, fitsRemoteHistoryCache } from '../../shared/remoteHistoryCache';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
 import { listMessagesFor } from '@/lib/makerTransport';
 import { collectSessionListSnapshot } from '@/features/device-link/refreshRemoteSessions';
 import {
@@ -265,6 +266,7 @@ beforeEach(() => {
 afterEach(() => {
   makerChatStore.__teardownGlobalListeners();
   remoteProjectsStore.clear();
+  remoteProjectAliases.clear();
   // 清掉 per-session owner root / 作废计数残留,保持测试隔离。
   clearMirrorCacheAccountState();
   dataOwnerGenTesting.reset();
@@ -381,7 +383,8 @@ describe('冷缓存 hydrate', () => {
     }
   });
 
-  it.each(['prefix', 'collapsed', 'latest'] as const)('never clears the mirror when read ahead exceeds its budget (%s)', async (kind) => {
+  // Oversized gaps must fall back to the original page, not retain the entire gap.
+  it.each(['prefix', 'collapsed', 'latest', 'gap'] as const)('never clears the mirror when read ahead exceeds its budget (%s)', async (kind) => {
     const s = sid();
     const old = dbMessage(s, 'old', 'x'.repeat(400_000), '2026-10-11T00:00:01.000Z');
     const anchor = dbMessage(s, 'anchor', 'anchor', '2026-10-11T00:00:02.000Z');
@@ -406,7 +409,12 @@ describe('冷缓存 hydrate', () => {
     ] as never);
     const reply = dbMessage(s, 'new', 'y'.repeat(kind === 'latest' ? 600_000 : 180_000), '2026-10-11T00:00:09.000Z');
     invoke.mockImplementationOnce((async () => ({ version: 1,
-      items: projectHistoryView([anchor, reply], false), hasMore: true, nextCursor: anchor.id,
+      items: projectHistoryView(kind === 'gap' ? [reply] : [anchor, reply], false), hasMore: true,
+      nextCursor: kind === 'gap' ? reply.id : anchor.id,
+    })) as unknown as Parameters<typeof invoke.mockImplementationOnce>[0]);
+    if (kind === 'gap') invoke.mockImplementationOnce((async () => ({ version: 1,
+      items: projectHistoryView([anchor, dbMessage(s, 'gap', 'z'.repeat(600_000), '2026-10-11T00:00:05.000Z')], false),
+      hasMore: true, nextCursor: anchor.id,
     })) as unknown as Parameters<typeof invoke.mockImplementationOnce>[0]);
     try {
       await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
@@ -427,8 +435,13 @@ describe('冷缓存 hydrate', () => {
         const saved = decodeRemoteHistory(text)!;
         expect(saved.items.at(-1)?.key).toBe(reply.clientId);
         expect(saved.details.size).toBe(0);
-        expect(saved).toMatchObject(kind === 'prefix'
+        expect(saved).toMatchObject(kind === 'gap' ? { hasMore: true, nextCursor: reply.id } : kind === 'prefix'
           ? { hasMore: true, nextCursor: anchor.id } : { hasMore: false, nextCursor: null });
+        if (kind === 'gap') {
+          expect(saved.items.map(item => item.key)).toEqual([reply.clientId]);
+          await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+          expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:view')).toHaveLength(2);
+        }
       }
     } finally {
       getMessages.mockReset();
@@ -437,6 +450,38 @@ describe('冷缓存 hydrate', () => {
         invalidation: cachedInvalidation, ownerToken: cachedOwnerToken, accountCounter: cachedAccountCounter,
       }));
     }
+  });
+
+  it('fills the missed-page gap before writing a refreshed mirror', async () => {
+    const s = sid();
+    const rows = Array.from({ length: 8 }, (_, i) => ({
+      ...dbMessage(s, String(i + 1), String(i + 1), `2026-10-11T00:00:0${i + 1}.000Z`), role: 'user' as const,
+    }));
+    const historyView = encodeRemoteHistory({ items: projectHistoryView(rows.slice(0, 3), false),
+      details: new Map(), expanded: new Set(), ready: true, loading: false, error: null, nextCursor: null, hasMore: false });
+    getMessages.mockResolvedValueOnce({ messages: [], invalidation: 0, ownerToken: cachedOwnerToken, accountCounter: 0, historyView } as CachedRead);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [
+      { id: s, status: 'active', updatedAt: rows[7].createdAt },
+    ] as never);
+    let finish!: () => void;
+    invoke.mockImplementationOnce((async () => ({ version: 1,
+      items: projectHistoryView(rows.slice(6), false), hasMore: true, nextCursor: '7',
+    })) as unknown as Parameters<typeof invoke.mockImplementationOnce>[0]);
+    invoke.mockImplementationOnce((async (_device: string, channel: string, args: unknown[]) => {
+      expect(channel).toBe('local-db:messages:view');
+      expect(args).toEqual([s, { lazyDetails: true, before: '7' }]);
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { version: 1, items: projectHistoryView(rows.slice(2, 6), false), hasMore: true, nextCursor: '3' };
+    }) as unknown as Parameters<typeof invoke.mockImplementationOnce>[0]);
+    const pending = makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'), { interval: 1 });
+    expect(putMessages).not.toHaveBeenCalled();
+    finish();
+    await pending;
+    await vi.waitFor(() => expect(putMessages).toHaveBeenCalled());
+    const saved = decodeRemoteHistory(putMessages.mock.calls.at(-1)![6]!)!;
+    expect(saved.items.map(item => item.key)).toEqual(rows.map(row => row.clientId));
+    expect(saved.hasMore).toBe(false);
   });
 
   it('reads changed tasks ahead into the mirror after a refresh that may follow missed pushes', async () => {
@@ -1080,15 +1125,38 @@ describe('缓存写点纪律', () => {
 });
 
 describe('remoteProjectsStore.hydrateFromCache', () => {
-  it('种入的设备一律标 disconnected(缓存不是 live 设备)', () => {
+  it('种入的设备一律标 connecting(缓存不是 live 设备,但也不是确认离线)', () => {
     remoteProjectsStore.hydrateFromCache([
       { deviceId: 'dev-cold', deviceName: 'Cold Mac', sessions: [{ id: 's-cold' }] as never },
     ]);
     const sessions = remoteProjectsStore.getDeviceSessions('dev-cold');
     expect(sessions).toHaveLength(1);
-    expect(sessions[0].deviceLinkConnectionStatus).toBe('disconnected');
+    expect(sessions[0].deviceLinkConnectionStatus).toBe('connecting');
     expect(sessions[0].deviceLinkDeviceName).toBe('Cold Mac');
     expect(remoteProjectsStore.getDeviceList()[0]?.connected).toBe(false);
+  });
+
+  // 「失联」只能往更不确定的方向走:connected → connecting → disconnected。
+  // relay 重连把 connected 降为 connecting;已确认离线的不会被重连升回检测中;
+  // 宽限到期把 connecting 降为 disconnected。写路径对两者一视同仁(见 remoteSessionWriteGuard)。
+  it('markAllConnecting 只降 connected,不升 disconnected;markAllDisconnected 把 connecting 收口', () => {
+    remoteProjectsStore.setDeviceSessions('dev-live', 'Live Mac', [{ id: 's-live' }] as never);
+    remoteProjectsStore.hydrateFromCache([
+      { deviceId: 'dev-cold', deviceName: 'Cold Mac', sessions: [{ id: 's-cold' }] as never },
+    ]);
+    remoteProjectsStore.markDeviceDisconnected('dev-cold');
+    const statusOf = (deviceId: string) => remoteProjectsStore.getDeviceSessions(deviceId)[0]?.deviceLinkConnectionStatus;
+    expect([statusOf('dev-live'), statusOf('dev-cold')]).toEqual(['connected', 'disconnected']);
+
+    remoteProjectsStore.markAllConnecting();
+    expect([statusOf('dev-live'), statusOf('dev-cold')]).toEqual(['connecting', 'disconnected']);
+    expect(remoteProjectsStore.getDeviceList().every((d) => d.connected === false)).toBe(true);
+
+    remoteProjectsStore.markAllDisconnected();
+    expect([statusOf('dev-live'), statusOf('dev-cold')]).toEqual(['disconnected', 'disconnected']);
+
+    remoteProjectsStore.setDeviceSessions('dev-live', 'Live Mac', [{ id: 's-live' }] as never);
+    expect(statusOf('dev-live')).toBe('connected');
   });
 
   it('已有权威分片的设备不被覆盖', () => {
@@ -1729,5 +1797,76 @@ describe('列表快照的采集口径', () => {
 
     expect(remoteProjectsStore.getDeviceIds()).toEqual(['dev-online']);
     expect(remoteProjectsStore.getAllDeviceIds().sort()).toEqual(['dev-offline', 'dev-online']);
+  });
+
+  // Regression (fingerprint 072f4ca10574bfad): renderer previously sent up to 1,200 full sessions
+  // per device plus aliases for discarded sessions across IPC on every debounced write.
+  it('跨 IPC 前按活跃度预收敛到缓存上限，剔除大字段并仅携带留存会话的项目别名', () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const active = Array.from({ length: 150 }, (_, i) => ({
+      id: `act-${i}`,
+      status: 'active',
+      title: `Active ${i}`,
+      workingDir: i >= 100 ? '/repo/kept-active' : '/repo/old-active',
+      projectDir: i >= 100 ? '/repo/kept-active' : '/repo/old-active',
+      summary: 'x'.repeat(20_000),
+      updatedAt: new Date(Date.UTC(2026, 4, 1, 0, 0, i)).toISOString(),
+    }));
+    const archived = [
+      ...Array.from({ length: 400 }, (_, i) => ({
+        id: `arch-old-${i}`,
+        status: 'archived',
+        title: `Old Archived ${i}`,
+        workingDir: '/repo/dropped-archived',
+        projectDir: '/repo/dropped-archived',
+        updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      })),
+      ...Array.from({ length: 50 }, (_, i) => ({
+        id: `arch-recent-${i}`,
+        status: 'archived',
+        title: `Recent Archived ${i}`,
+        workingDir: '/repo/kept-archived',
+        projectDir: '/repo/kept-archived',
+        updatedAt: new Date(Date.UTC(2026, 5, 1, 0, 0, i)).toISOString(),
+      })),
+    ];
+    remoteProjectsStore.setDeviceSessions('dev-busy', 'Busy Mac', active as never, 'active');
+    remoteProjectsStore.setDeviceSessions('dev-busy', 'Busy Mac', archived as never, 'archived');
+    remoteProjectAliases.hydrate('dev-busy', {
+      platform: 'darwin',
+      aliases: [
+        { projectKey: 'local:/repo/kept-active', alias: 'Kept Active' },
+        { projectKey: 'local:/repo/kept-archived', alias: 'Kept Archived' },
+        { projectKey: 'local:/repo/old-active', alias: 'Old Active' },
+        { projectKey: 'local:/repo/dropped-archived', alias: 'Dropped Archived' },
+      ],
+    });
+    for (let i = 0; i < 9; i += 1) {
+      remoteProjectsStore.setDeviceSessions(
+        `dev-extra-${i}`,
+        `Extra ${i}`,
+        [{ id: `e-${i}`, updatedAt: new Date(Date.UTC(2026, 2, 1, 0, 0, i)).toISOString() }] as never,
+      );
+    }
+
+    const snapshot = collectSessionListSnapshot();
+
+    expect(snapshot).toHaveLength(8);
+    expect(snapshot[0].deviceId).toBe('dev-busy');
+    expect(snapshot.some((d) => d.deviceId === 'dev-extra-0')).toBe(false);
+    expect(snapshot[0].sessions).toHaveLength(100);
+    expect(snapshot[0].sessions[0].id).toBe('arch-recent-49');
+    expect(snapshot[0].sessions[49].id).toBe('arch-recent-0');
+    expect(snapshot[0].sessions[50].id).toBe('act-149');
+    expect(snapshot[0].sessions[99].id).toBe('act-100');
+    expect(snapshot[0].sessions[50]).not.toHaveProperty('summary');
+    expect(snapshot[0].sessions[50]).not.toHaveProperty('deviceLinkConnectionStatus');
+    expect(snapshot[0].projectAliases).toEqual({
+      platform: 'darwin',
+      aliases: [
+        { projectKey: 'local:/repo/kept-archived', alias: 'Kept Archived' },
+        { projectKey: 'local:/repo/kept-active', alias: 'Kept Active' },
+      ],
+    });
   });
 });

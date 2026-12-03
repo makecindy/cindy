@@ -4,8 +4,10 @@
  * Main keeps the canonical English hint in `lastError` (logs, failure
  * classification, cindy_ssh MCP hint) and also projects the structured
  * `authFailure`; the host row subtitle and the connect-failure toast render
- * this localized form instead. Shell commands, identity labels and the ssh2
- * cause are interpolated verbatim — commands stay English by design.
+ * this localized form instead. Shell commands and identity labels are
+ * interpolated verbatim — commands stay English by design. The raw ssh2 cause
+ * is technical detail (DESIGN.md §4: folded by default), so it stays out of
+ * the primary copy and is only offered through `formatRemoteAuthFailureCause`.
  */
 type AuthFailureDetail = NonNullable<RemoteHostSnapshot['authFailure']>;
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -27,11 +29,15 @@ export function formatRemoteAuthFailure(t: Translate, detail: AuthFailureDetail)
   const identitySet = identities
     ? t('settings.remote.authFailure.identitySet', { identities })
     : '';
-  const message = t(MESSAGE_KEYS[detail.kind] ?? MESSAGE_KEYS.generic, {
+  return t(MESSAGE_KEYS[detail.kind] ?? MESSAGE_KEYS.generic, {
     target: `${detail.user}@${detail.hostname}`,
     identitySet,
     command: detail.command ?? '',
   });
+}
+
+/** The underlying ssh2 text as a labelled detail line, or undefined when absent. */
+export function formatRemoteAuthFailureCause(t: Translate, detail: AuthFailureDetail): string | undefined {
   const cause = detail.cause?.trim();
-  return cause ? `${message}${t('settings.remote.authFailure.cause', { cause })}` : message;
+  return cause ? t('settings.remote.authFailure.cause', { cause }) : undefined;
 }

@@ -11,6 +11,11 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ScriptTarget, transpileModule } from 'typescript';
 import type { AgentEvent } from '@cindy/maker-core';
+import {
+  rehydrateCloseSuppression,
+  withRehydrateCloseSuppressed,
+} from '../maker-host/rehydrateCloseSuppression.js';
+import { redactEventForRenderer } from '../maker-ipc/rendererEventRedaction.js';
 
 const sourcePath = resolve(__dirname, '..', 'maker-ipc', 'register.ts');
 const source = readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
@@ -30,6 +35,11 @@ describe('maker:event hot path ordering', () => {
     const code = source.slice(start, source.indexOf('\n// Keep holder reads', start));
     const js = transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
     const cleared = vi.fn();
+    const dropRetained = vi.fn();
+    // 任务级窗口预算的应用去重表也在这一段的 `delete` 里（见 register.ts 的
+    // cleanupClosedSessionRuntime）：沙箱必须把它当依赖注入，否则抽样执行会 ReferenceError。
+    const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
+    const pendingSessionContextWindowBudgetReconciles = new Set<string>(['departing-task']);
     const deps = {
       pendingCredentialSwitchHolder: null, deferredCodexRestartHolder: null,
       gatewayCodexRestartHolder: { onSessionSettled: vi.fn() },
@@ -37,18 +47,26 @@ describe('maker:event hot path ordering', () => {
       refreshRemoteCodexMcpOnTurnSettledHolder: () => { throw new Error('App session is switching'); },
       gitSnapshotCoordinator: { onSessionClosed: vi.fn() },
       clearOrcaMcpHydrated: vi.fn(), knownNonOrcaSessionIds: new Set(),
+      appliedContextWindowBudgets,
+      pendingSessionContextWindowBudgetReconciles,
       lastReportedCostUsdBySession: new Map(), lastReportedModelUsageBySession: new Map(),
       turnModelPromiseBySession: new Map(), turnUsageContextBySession: new Map(),
       productTurnWallClockTracker: { clear: cleared }, productTurnUsageTargetTracker: { clear: vi.fn() },
       claudeOutputLagTimingGuard: { clear: vi.fn() }, clearClaudeSessionBackgroundActivity: vi.fn(),
       clearSessionPersistState: vi.fn(), clearSubagentObservationRewindState: () => true,
       handleAgentIslandSessionClosedAfterCleanup: vi.fn(), log: { warn: vi.fn() },
+      getToolResultRetention: () => ({ dropSession: dropRetained }),
     };
     const cleanup = new Function(...Object.keys(deps), `${js}; return cleanupClosedSessionRuntime;`)(...Object.values(deps));
     expect(() => cleanup({ id: 'departing-task' })).not.toThrow();
     expect(deps.gatewayCodexRestartHolder.onSessionSettled).toHaveBeenCalledOnce();
     expect(cleared).toHaveBeenCalledWith('departing-task');
+    // 关闭任务时必须把窗口预算的去重记账一起清掉，否则同 id 的替换实例会沿用旧值。
+    expect(appliedContextWindowBudgets.has('departing-task')).toBe(false);
+    expect(pendingSessionContextWindowBudgetReconciles.has('departing-task')).toBe(false);
     expect(deps.clearSessionPersistState).toHaveBeenCalledWith('departing-task');
+    // 原文托管也要随强制清理一起丢，否则关掉的任务会把大结果留在磁盘上。
+    expect(dropRetained).toHaveBeenCalledWith('departing-task');
     expect(deps.handleAgentIslandSessionClosedAfterCleanup).toHaveBeenCalledWith('departing-task', 'process-closed');
   });
 
@@ -66,14 +84,10 @@ describe('maker:event hot path ordering', () => {
   it.each([undefined, null, { text: 'Restart Cindy before using Pi again.', isFinal: true }])(
     'strips Host recovery metadata from the boundary copy with data %j',
     (data) => {
-      // Execute the actual boundary function without booting Desktop/register side effects.
-      const start = source.indexOf('function redactEventForRenderer');
-      const code = source.slice(start, source.indexOf('\nfunction ', start + 1));
-      const js = transpileModule(code, {
-        compilerOptions: { target: ScriptTarget.ES2022 },
-      }).outputText;
-      const redact = new Function(`${js}; return redactEventForRenderer;`)() as
-        (event: AgentEvent) => AgentEvent;
+      // Execute the actual boundary function (rendererEventRedaction.ts, the one register.ts
+      // imports) without booting Desktop/register side effects.
+      expect(source).toContain("import { redactEventForRenderer } from './rendererEventRedaction.js';");
+      const redact = redactEventForRenderer;
       const original: AgentEvent = {
         type: 'text', source: 'pi', data, runtimeRecovery: true,
         sessionInstanceId: 'runtime', sessionTurnGeneration: 7,
@@ -88,20 +102,22 @@ describe('maker:event hot path ordering', () => {
   );
 
   it('keeps complete PI Subagent returns on the host side of the event boundary', () => {
-    const redactor = source.slice(
-      source.indexOf('function redactEventForRenderer'),
-      source.indexOf('\nfunction ', source.indexOf('function redactEventForRenderer') + 1),
-    );
-    expect(redactor).toContain('delete rendererEvent.sessionTurnGeneration;');
-    expect(redactor).toContain('delete rendererEvent.sessionInstanceId;');
-    for (const key of [
-      'subagentObservation',
-      'returnedResult',
-      'returnedResultEmpty',
-      'returnedResultTruncated',
-    ]) {
-      expect(redactor).toContain(`'${key}'`);
-    }
+    const hostOnly = {
+      subagentObservation: { kind: 'returned' },
+      subagentParentContext: { parentSessionId: 'parent' },
+      returnedResult: 'complete subagent output',
+      returnedResultEmpty: false,
+      returnedResultTruncated: false,
+    };
+    const original = {
+      type: 'agent_task_update', source: 'pi', sessionInstanceId: 'runtime', sessionTurnGeneration: 7,
+      data: { taskId: 'subagent-1', status: 'completed', ...hostOnly },
+    } as unknown as AgentEvent;
+    const boundary = redactEventForRenderer(original);
+    expect(boundary).toEqual({ type: 'agent_task_update', source: 'pi', data: { taskId: 'subagent-1', status: 'completed' } });
+    // The Host keeps the full return for its own bookkeeping.
+    expect(original.data).toMatchObject(hostOnly);
+    expect(original.sessionTurnGeneration).toBe(7);
   });
 
   it('rewires a replacement Session instance that retains the same business id', () => {
@@ -176,18 +192,11 @@ describe('maker:event hot path ordering', () => {
   // broadcasts EVENT before usage/context/island/idle side effects: covered by the executable sessionEventPipeline tests.
 
   // tracks Claude wall clock across continuation segments and only consumes it at product completion: covered by the executable sessionEventPipeline tests.
-  it('preserves the product clock before a silent-stop continuation can emit running', () => {
-    const start = source.indexOf('async function handleSilentStopTurnEnd(');
-    const continuation = source.slice(start, source.indexOf('\nfunction ', start + 1));
-    expectOrder(
-      continuation,
-      'productTurnWallClockTracker.preserveForContinuation(session.id);',
-      'const sendResult = await session.sendHostTurnContinuation(',
-    );
-  });
+  // preserves the product clock before a silent-stop continuation can emit running: the turn-end body is in
+  // silentStopTurnEnd.ts, guarded in hostDesktopSourceContracts.guard.test.ts.
 
   it('uses the assistant API message id as Vertex output-lag evidence', () => {
-    const wireSessionSource = readEventModule('sessionClaudeTurnUsage');
+    const wireSessionSource = readEventModule('sessionClaudeTurnUsageCore');
 
     expect(wireSessionSource).toContain('assistant_message_id?: unknown;');
     expect(wireSessionSource).toContain("typeof doneData?.assistant_message_id === 'string'");
@@ -337,7 +346,7 @@ describe('maker:event hot path ordering', () => {
     expect(source).toContain(
       'autoResumeBookkeeping.claimSuppressedErrorForRetry(sessionId, clientId, source);',
     );
-    expect(source).toContain('if (!attempt.isCurrent()) {');
+    // The hooks' `if (!attempt.isCurrent()) {` is guarded in hostDesktopSourceContracts.guard.test.ts.
     expect(source).toContain(
       'autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(sessionId);',
     );
@@ -387,11 +396,12 @@ describe('maker:event hot path ordering', () => {
     const started = new Promise<void>((resolve) => { releaseStart = resolve; });
     const waitForStart = vi.fn(() => started);
     const handleWorkerTerminalTurn = vi.fn(async (_terminal: { capture: unknown }) => undefined);
+    const noteWorkerProductTerminal = vi.fn();
     const finalize = new Function(
       'workerTurnStartSequencer',
       'orcaTeamServiceForEvents',
       `${js}\nreturn ${name};`,
-    )({ waitForStart }, { handleWorkerTerminalTurn }) as (
+    )({ waitForStart }, { handleWorkerTerminalTurn, noteWorkerProductTerminal }) as (
       sessionId: string,
       payload: unknown,
     ) => void;
@@ -401,6 +411,8 @@ describe('maker:event hot path ordering', () => {
     };
 
     finalize('worker-session', payload);
+    // Releasing a deferred failure closes A's report ownership before B can start.
+    expect(noteWorkerProductTerminal).toHaveBeenCalledExactlyOnceWith(capture);
     expect(waitForStart).toHaveBeenCalledWith('worker-session');
     expect(handleWorkerTerminalTurn).not.toHaveBeenCalled();
     releaseStart();
@@ -500,13 +512,16 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('wakes queued input only for runtime self-closes, not direct product closes', () => {
+  it('wakes queued input only for runtime self-closes and runtime-refresh closes, not direct product closes', () => {
     const closedBlock = extractSessionCloseAdaptersSource();
 
     // 'unexpected' only means no Maker reason was recorded; IM /new and archive
     // sync close sessions directly and must not resurrect the old task's queue.
+    // A deferred runtime-refresh close (closeAfterCurrentTurn) can finish before
+    // turn-done's microtask drain runs, so it must also wake queued input.
+    expect(closedBlock).toContain("const isRuntimeRefresh = context.closeReason === 'runtime-refresh';");
     expect(closedBlock).toContain(
-      "wakeQueuedInput: context.closeReason === 'unexpected' && session.wasClosedByRuntime(),",
+      "wakeQueuedInput: (context.closeReason === 'unexpected' && session.wasClosedByRuntime()) || isRuntimeRefresh,",
     );
     expectOrder(
       closedBlock,
@@ -515,18 +530,19 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('preserves coordinator input boundary inside the rehydrate suppression window (#1930)', () => {
+  it('preserves coordinator input boundary inside the rehydrate suppression window and deferred runtime-refresh closes (#1930)', () => {
     const closedBlock = extractSessionCloseAdaptersSource();
 
-    // rehydrate / 凭证切换 close-rebuild 期间同一逻辑会话进程内重建:窗口内
-    // onSessionClosed 传 preserveInputBoundary(true)保留 input boundary(不 abort
-    // 驱动本次重建的 signal → #1930),但**其余清理必须照常执行**(不能整体跳过
-    // onSessionClosed,否则 rebuild 失败/close 后不 rebuild 时 coordinator 残留)。
+    // rehydrate / 凭证切换 close-rebuild 以及 deferred runtime-refresh（closeAfterCurrentTurn）
+    // 期间同一逻辑会话进程内重建:窗口内或 runtime-refresh 的 onSessionClosed 传
+    // preserveInputBoundary(true) 保留 input boundary(不 abort 驱动下一轮的 signal → #1930),
+    // 但**其余清理必须照常执行**(不能整体跳过 onSessionClosed,否则 rebuild 失败/close 后不
+    // rebuild 时 coordinator 残留)。
     expect(closedBlock).toContain(
       'agentInputCoordinatorHolder?.onSessionClosed(session.id, options);',
     );
     expect(closedBlock).toContain(
-      'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id),',
+      'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id) || isRuntimeRefresh,',
     );
     expectOrder(
       closedBlock,
@@ -535,16 +551,24 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
+  it('recycles extraDirs runtime only when the session declares native handshake recycling and skips library-slot-only sync', () => {
+    const start = source.indexOf('export function applyDirectoryGrants(');
+    const end = source.indexOf('export async function applyLibraryReadonlyExtraDir(', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const grantBlock = source.slice(start, end);
+    expect(grantBlock).toContain("result.changed && axis === 'extraDirs' && sess?.requiresRuntimeRecycleForExtraDirs?.()");
+    expect(grantBlock).toContain('if (!options.replaceLibrarySlot)');
+    expect(grantBlock).not.toContain("result.changed && axis === 'extraDirs' && sess?.agentKind === 'acp'");
+  });
+
   it('preserves continuation-only retry across its exact unexpected provider rebuild', () => {
     const closedBlock = extractSessionCloseAdaptersSource();
 
     expect(source).toContain(
       'const pendingContinuationOnlyAutoResumeRebuilds = new WeakMap<Session, number>();',
     );
-    expect(source).toContain('if (isAcceptedTurnContinuationOnlyReason(signals.reason)) {');
-    expect(source).toContain(
-      'pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);',
-    );
+    // The hooks' continuation-only rebuild steps are guarded in hostDesktopSourceContracts.guard.test.ts.
     expect(source).toContain('shouldPreserveWaitingContinuationOnlyAutoResume({');
     expect(source).toContain('leasedAttemptToken,');
     expect(source).toContain(
@@ -565,7 +589,7 @@ describe('maker:event hot path ordering', () => {
     expect(closedBlock).toContain('autoResumeBookkeeping.teardown(session.id);');
     expect(source).toMatch(/onBind: \(session: WiredSession\) => \{\s*advanceSessionTurnBoundaryGeneration\(session.id\);\s*bindContinuationOnlyAutoResumeLease\(session\);/);
     expect(source).toContain('onUnconfirmedAutoResumeTurn:');
-    expect(source).toContain('autoResumeBookkeeping.abandonUnconfirmedPersistedResume(');
+    // The hooks' abandonUnconfirmedPersistedResume step is guarded in hostDesktopSourceContracts.guard.test.ts.
   });
 
   it('clears Agent Island after mandatory closed-session cleanup', () => {
@@ -590,8 +614,8 @@ describe('maker:event hot path ordering', () => {
   });
 
   it('marks Agent Island stopped before provider abort tails can arrive', () => {
-    const coordinatorAbortStart = source.indexOf('abortSession: async (sessionId) => {');
-    const coordinatorAbortEnd = source.indexOf('\n    isTurnRunning:', coordinatorAbortStart);
+    const coordinatorAbortStart = source.indexOf('const abortInputSession = async (');
+    const coordinatorAbortEnd = source.indexOf('\n  };', coordinatorAbortStart);
     const coordinatorAbortSource = source.slice(coordinatorAbortStart, coordinatorAbortEnd);
     const directAbortStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.ABORT_SESSION');
     const directAbortEnd = source.indexOf(
@@ -608,12 +632,12 @@ describe('maker:event hot path ordering', () => {
     expect(coordinatorAbortEnd).toBeGreaterThan(coordinatorAbortStart);
     expectOrder(
       coordinatorAbortSource,
-      'const sess = getStableSessionForTurnBoundary(sessionId);',
-      'if (!sess) return;',
+      'const lookup = lookupStableSessionForTurnBoundary(sessionId);',
+      "if (lookup.status !== 'found') return;",
     );
     expectOrder(
       coordinatorAbortSource,
-      'if (!sess) return;',
+      "if (lookup.status !== 'found') return;",
       'handleAgentIslandSessionStopped(sess);',
     );
     expectOrder(
@@ -621,6 +645,7 @@ describe('maker:event hot path ordering', () => {
       'handleAgentIslandSessionStopped(sess);',
       'await sess.abort();',
     );
+    expectOrder(coordinatorAbortSource, 'handleAgentIslandSessionStopped(sess);', 'observeExplicitAbort(sess, record)');
     expect(directAbortStart).toBeGreaterThanOrEqual(0);
     expect(directAbortEnd).toBeGreaterThan(directAbortStart);
     expectOrder(
@@ -673,11 +698,10 @@ describe('maker:event hot path ordering', () => {
 
   it('tears down every automatic recovery path before an explicit Stop aborts the session', () => {
     const resetStart = source.indexOf('function resetAutomaticRecoveryForExplicitStop(');
-    const resetEnd =
-      source.indexOf('\n}\n\nfunction settleUndispatchedAutoResumeOutcome', resetStart) + 2;
+    const resetEnd = source.indexOf('\n}\n', resetStart) + 2;
     const resetSource = source.slice(resetStart, resetEnd);
-    const coordinatorAbortStart = source.indexOf('abortSession: async (sessionId) => {');
-    const coordinatorAbortEnd = source.indexOf('\n    isTurnRunning:', coordinatorAbortStart);
+    const coordinatorAbortStart = source.indexOf('const abortInputSession = async (');
+    const coordinatorAbortEnd = source.indexOf('\n  };', coordinatorAbortStart);
     const coordinatorAbortSource = source.slice(coordinatorAbortStart, coordinatorAbortEnd);
     const inputStopStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.INPUT_STOP');
     const inputStopEnd = source.indexOf(
@@ -722,7 +746,7 @@ describe('maker:event hot path ordering', () => {
     expectOrder(
       coordinatorAbortSource,
       'resetAutomaticRecoveryForExplicitStop(sessionId);',
-      'const sess = getStableSessionForTurnBoundary(sessionId);',
+      'const lookup = lookupStableSessionForTurnBoundary(sessionId);',
     );
     expectOrder(
       directAbortSource,
@@ -749,7 +773,7 @@ describe('maker:event hot path ordering', () => {
       'const goalPause = pauseGoalBeforeExplicitStop(sid);',
       'inputCoordinator.stop(',
     );
-    expectOrder(inputStopSource, 'inputCoordinator.stop(', 'await Promise.all([goalPause, makeInterrupted]);');
+    expectOrder(inputStopSource, 'inputCoordinator.stop(', 'await Promise.all([goalPause, makeInterrupted, savedStop]);');
     expect(goalPauseStart).toBeGreaterThanOrEqual(0);
     expect(goalPauseSource).toContain('catch (err)');
     expect(goalPauseSource).toContain('await Promise.resolve(observer(sessionId));');
@@ -877,16 +901,15 @@ describe('maker:event hot path ordering', () => {
     expect(wireSessionSource).toContain(
       'if (!wasInTurn) advanceSessionTurnBoundaryGeneration(session.id);',
     );
-    expectOrder(
-      closedBlock,
-      'const closedDirectAbortBoundary = getDirectAbortBoundaryForClosingSession(',
-      'cancelDirectAbortReconciliation(session.id);',
+    // Cross-file race wiring guard: the imported close adapter must retain the
+    // real abort/persist stores. Its execution order and captured Goal outcome
+    // are exercised through the lifecycle in sessionBindingLifecycle.test.ts.
+    expect(closedBlock).toMatch(
+      /beforeCloseTeardown:\s*createSessionCloseTeardown<WiredSession>\(\{/,
     );
-    expect(closedBlock).toContain('cancelDirectAbortReconciliation(session.id);');
-    expectOrder(
-      closedBlock,
-      'cancelDirectAbortReconciliation(session.id);',
-      'pendingFailedTurnAssistantPersistId.delete(session.id);',
+    expect(closedBlock).toMatch(/\bcancelDirectAbortReconciliation\s*,/);
+    expect(closedBlock).toMatch(
+      /clearPendingFailedTurnPersist:\s*sessionId\s*=>\s*\{\s*pendingFailedTurnAssistantPersistId\.delete\(sessionId\);\s*\}/,
     );
     expect(closedBlock).toContain('sessionTurnBoundaryGenerationById.delete(session.id);');
     expectOrder(
@@ -929,118 +952,11 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('keeps Codex subscription value out of real session cost totals', () => {
-    const wireSessionSource = readEventModule('sessionCodexTurnUsage');
-    const codexDoneIndex = wireSessionSource.indexOf(
-      "event.type === 'done' && event.source === 'codex'",
-    );
-    expect(codexDoneIndex).toBeGreaterThanOrEqual(0);
-
-    const codexDoneSource = wireSessionSource.slice(codexDoneIndex);
-    expect(codexDoneSource).toContain('const sessionProvider = turnContext.providerId;');
-    expect(codexDoneSource).toContain(
-      'const isRemoteCodexSession = Boolean(session.remoteHostId);',
-    );
-    expect(codexDoneSource).toContain(
-      'const codexAuthInjection = isRemoteCodexSession ? null : getCodexProxyAuthInjection();',
-    );
-    expect(readEventModule('sessionEventPreparation')).toContain(
-      '!turnModelPromiseBySession.has(session.id)',
-    );
-    expect(readEventModule('sessionEventPreparation')).toContain(
-      'turnModelPromiseBySession.set(session.id, readSessionModelForUsage(session.id));',
-    );
-    expect(codexDoneSource).toMatch(
-      /const modelPromise\s*=\s*turnModelPromiseBySession\.get\(session\.id\)\s*\?\?\s*readSessionModelForUsage\(session\.id\);/,
-    );
-    expect(codexDoneSource).toContain('turnModelPromiseBySession.delete(session.id);');
-    expect(codexDoneSource).not.toContain('hasCodexOAuthLogin()');
-    expect(codexDoneSource).toContain('promptTokens + completionTokens + cachedTokens');
-    expect(codexDoneSource).not.toContain(
-      'promptTokens + completionTokens + reasoningTokens + cachedTokens',
-    );
-    expect(codexDoneSource).toContain('const isCustomProviderRoute =');
-    expect(codexDoneSource).toContain('turnContext.isUserProviderRoute');
-    expect(codexDoneSource).toMatch(/&&\s*isCodexGatewayWireModel\(pricingModel\);/);
-    expect(codexDoneSource).toMatch(/&&\s*isExclusiveXaiModelId\(pricingModel\);/);
-    expect(codexDoneSource).toContain('const hasGatewayKey = Boolean(readClaudeApiKey());');
-    expect(codexDoneSource).toContain('const hasEffectiveGatewayRoute =');
-    expect(codexDoneSource).toContain('!isCustomProviderRoute');
-    expect(codexDoneSource).toContain("(sessionProvider === 'xd' && hasGatewayKey)");
-    expect(codexDoneSource).toMatch(/const isSubscriptionValue\s*=\s*isRemoteCodexSession\s*\|\|/);
-    expect(codexDoneSource).toContain('isCodexXaiProviderRoute ||');
-    // 用正则而非整串匹配:这段条件已按多行排版,单行字面量会因换行/缩进调整而假失败。
-    // 要守的语义是——订阅计价只在「OpenAI 供应商 + oauth-bearer 注入 + 无生效网关路由」时成立。
-    expect(codexDoneSource).toMatch(
-      /isCodexOpenAiProviderRoute\s*&&\s*codexAuthInjection === 'oauth-bearer'\s*&&\s*!hasEffectiveGatewayRoute/,
-    );
-    expect(codexDoneSource).toContain('const modelUsageKey = isSubscriptionValue');
-    expect(codexDoneSource).toContain('? codexSubscriptionUsageModelKey(pricingModel)');
-    expect(codexDoneSource).toContain(': codexApiUsageModelKey(pricingModel)');
-    expect(codexDoneSource).toContain('const price = isCodexXaiProviderRoute');
-    expect(codexDoneSource).toContain(
-      "? getSubscriptionDirectValuePrice(pricingModel, 'codex', pricing)",
-    );
-    // 订阅估值按显式来源取各自 registry 日期定价:内置 anthropic(access.kind=subscription)
-    // 不再被记成 #billing=api;默认/openai 仍走 OpenAI 价表。
-    expect(codexDoneSource).toContain("sessionProviderAccessKind === 'subscription'");
-    expect(codexDoneSource).toContain('isCodexSubscriptionAccessRoute ||');
-    expect(codexDoneSource).toMatch(
-      /\? getCodexProviderSubscriptionValuePrice\(\s*subscriptionValueProviderId,\s*pricingModel,\s*pricing,\s*\)/,
-    );
-    expect(codexDoneSource).toContain("? getModelPriceQuote(pricing, 'xd', pricingModel)");
-    expect(codexDoneSource).toContain(
-      "? getModelPriceQuote(pricing, sessionProvider, pricingModel, 'codex')",
-    );
-    expect(codexDoneSource).toContain('const pricing = isSubscriptionValue');
-    expect(codexDoneSource).not.toContain('isSubscriptionValue && !isCodexXaiProviderRoute');
-    expect(codexDoneSource).toContain('? getReferenceModelPricing()');
-    expect(codexDoneSource).toContain('? await getGatewayModelPricingForModel()');
-    expect(codexDoneSource).toContain('price ?? undefined');
-    expect(codexDoneSource).toMatch(
-      /u\.segments !== undefined && codexSegmentsReliable\s*\? codexUsageSegments\s*:\s*\[\]/,
-    );
-    expect(codexDoneSource).toContain(
-      "if (money && (isSubscriptionValue || price?.source === 'gateway'))",
-    );
-    expect(codexDoneSource).toContain(
-      "const isActualApiCost = !isSubscriptionValue && price?.source === 'gateway';",
-    );
-    expect(codexDoneSource).toContain('if (isActualApiCost)');
-    expect(codexDoneSource).toContain('void recordTurnSpend(money);');
-    expect(codexDoneSource).toContain('void recordSessionTurnSpend(session.id, money);');
-    expect(codexDoneSource).toMatch(
-      /await recordModelTurnUsage\(\{\s*sessionId: session\.id,\s*agentKind: 'codex',\s*model: modelUsageKey,\s*money: isSubscriptionValue \? unpricedSubscriptionValueMarker\(\) : undefined,\s*inputTokensDelta: promptTokens,\s*outputTokensDelta: completionTokens,\s*cacheReadTokensDelta: cachedTokens,\s*cacheCreateTokensDelta: cacheCreationTokens,\s*\}\)\.finally\(\(\) => rebroadcastCodexTodayUsage\(\)\);[\s\S]*?const pricing = isSubscriptionValue/,
-    );
-    expect(codexDoneSource).toMatch(
-      /await recordModelTurnUsage\(\{\s*sessionId: session\.id,\s*agentKind: 'codex',\s*model: modelUsageKey,\s*money,\s*inputTokensDelta: 0,\s*outputTokensDelta: 0,\s*cacheReadTokensDelta: 0,\s*cacheCreateTokensDelta: 0,\s*\}\);/,
-    );
-    const costRecordIndex = codexDoneSource.indexOf('void recordTurnSpend(money);');
-    const modelCostRecordIndex = codexDoneSource.indexOf(
-      "if (money && (isSubscriptionValue || price?.source === 'gateway'))",
-    );
-    const schedulerCostRecordIndex = codexDoneSource.indexOf('await recordSchedulerTurnCost({');
-    expect(costRecordIndex).toBeGreaterThanOrEqual(0);
-    expect(modelCostRecordIndex).toBeGreaterThanOrEqual(0);
-    expect(modelCostRecordIndex).toBeGreaterThan(
-      codexDoneSource.indexOf('const pricing = isSubscriptionValue'),
-    );
-    expect(schedulerCostRecordIndex).toBeGreaterThan(costRecordIndex);
-    expect(codexDoneSource).toContain('clientId: turnAssistantPersistId');
-    expect(codexDoneSource).toContain('money,');
-    expect(codexDoneSource).toMatch(
-      /const hasEffectiveGatewayRoute\s*=\s*!isRemoteCodexSession\s*&&\s*!isCustomProviderRoute\s*&&/,
-    );
-    expect(codexDoneSource).toContain('const isCodexXaiProviderRoute =');
-    expect(codexDoneSource).toMatch(
-      /codexAuthInjection === 'env-key'\s*\|\|\s*isCodexBudgetRoute\s*\|\|\s*\(sessionProvider === 'xd' && hasGatewayKey\)/,
-    );
-    expect(codexDoneSource).not.toContain("sessionProvider !== 'xai'");
-    expect(codexDoneSource).not.toContain('isEstimate: true');
-  });
+  // Codex billing is exercised through the production event pipeline in
+  // sessionEventPipeline.test.ts, including remote isolation and deferred pricing.
 
   it('claude-code 费用按完整请求段定价，累计 cost 首帧只建基线', () => {
-    const wireSessionSource = readEventModule('sessionClaudeTurnUsage');
+    const wireSessionSource = readEventModule('sessionClaudeTurnUsageCore');
     const claudeDoneIndex = wireSessionSource.indexOf(
       "event.type === 'done' && event.source === 'claude-code'",
     );
@@ -1052,15 +968,16 @@ describe('maker:event hot path ordering', () => {
     expect(claudeDoneSource).toContain('await getGatewayModelPricingForModel()');
     expect(claudeDoneSource).toContain(': getReferenceModelPricing();');
     expect(claudeDoneSource).toContain(
-      'const { turnMoney, estimatedTurnMoney, perModel } = resolveClaudeTurnCostSinks(',
+      'const { turnMoney, actualByCurrency, estimatedTurnMoney, perModel } = resolveClaudeTurnCostSinks(',
     );
     expect(claudeDoneSource).toContain('providerId: sessionProviderForBilling');
     expect(claudeDoneSource).toContain('billingRoute,');
     expect(claudeDoneSource).toContain(
       'const claudeUsageSegments = normalizeTurnUsageSegments(doneData?.usageSegments);',
     );
-    expect(claudeDoneSource).toContain('recordTurnSpend(turnMoney);');
-    expect(claudeDoneSource).toContain('recordSessionTurnSpend(session.id, turnMoney);');
+    expect(claudeDoneSource).toContain('for (const amount of actualByCurrency)');
+    expect(claudeDoneSource).toContain('recordTurnSpend(amount);');
+    expect(claudeDoneSource).toContain('recordSessionTurnSpend(session.id, amount);');
     expect(claudeDoneSource).toContain('subscriptionEstimate ?? unpricedSubscriptionValueMarker()');
     expect(claudeDoneSource).toContain('money: modelRowMoney,');
     // 订阅轮复用计费解析结果打 #billing=subscription 标记,
@@ -1071,9 +988,9 @@ describe('maker:event hot path ordering', () => {
     expect(claudeDoneSource).toContain(
       "const isSubscriptionValueRow = m.source === 'subscription'",
     );
-    expect(claudeDoneSource).toContain('const subscriptionTurnEstimates: RegionalMoney[] = [];');
+    expect(claudeDoneSource).toContain('const estimatedAmounts = sumMoneyByCurrency(perModel.flatMap(');
     expect(claudeDoneSource).toMatch(
-      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\),\s*currentLedgerCurrency\(\),\s*m\.segments,\s*\)/,
+      /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\),\s*m\.segments,\s*\)/,
     );
     // 订阅判定对齐 proxy 路由: 显式选 Anthropic, 或默认路由优先按 observed route, 未观察再回落无网关 key 启发式
     expect(claudeDoneSource).toContain("turnContext.subscriptionKind === 'claude'");
@@ -1103,8 +1020,8 @@ describe('maker:event hot path ordering', () => {
   });
 
   it('pi subscription turns estimate value from the shared reference-price helper', () => {
-    const wireSessionSource = readEventModule('sessionPiTurnUsage');
-    const piDoneIndex = wireSessionSource.indexOf("event.type === 'done' && event.source === 'pi'");
+    const wireSessionSource = readEventModule('sessionPiTurnUsageCore');
+    const piDoneIndex = wireSessionSource.indexOf("if ((event.type === 'done' || (identified && isTerminalAgentErrorEvent(event))) && event.source === 'pi')");
     expect(piDoneIndex).toBeGreaterThanOrEqual(0);
     const piDoneSource = wireSessionSource.slice(piDoneIndex);
     expect(piDoneSource).toContain(
@@ -1118,7 +1035,7 @@ describe('maker:event hot path ordering', () => {
     expect(piDoneSource).toContain(': getReferenceModelPricing();');
     expect(piDoneSource).toContain("getSubscriptionValuePriceFor('pi', model, pricing)");
     expect(piDoneSource).toContain(
-      'const pricingSegments = piSegmentsReliable ? group.segments : [];',
+      "? group.segments.filter(segment => !segment.id?.startsWith('pi-unattributed:')) : [];",
     );
     expect(piDoneSource).toContain('money = resolveTurnCost({');
     expect(piDoneSource).toContain('segments: pricingSegments,');
@@ -1127,19 +1044,19 @@ describe('maker:event hot path ordering', () => {
     );
     expect(piDoneSource).toContain('money ?? unpricedSubscriptionValueMarker()');
     expect(piDoneSource).toContain('money: modelRowMoney,');
-    expect(piDoneSource).toContain('if (actualMoney)');
+    expect(piDoneSource).toMatch(/if \(!identified\) \{\s*for \(const amount of actualAmounts\) \{\s*await recordTurnSpend\(amount\);\s*await recordSessionTurnSpend\(session.id, amount\)/);
     expect(piDoneSource).toContain('await recordSchedulerTurnCost({');
     // 消息 / 调度落库失败同样落进 catch:兜底只补写正常分支尚未发起的模型组,
     // 不重放已写过的用量(否则任务与模型用量翻倍)。
-    expectOrder(piDoneSource, 'recordedModels.add(model);', 'modelWrites.push(');
+    expectOrder(piDoneSource, 'recordedModels.add(model);', 'if (!identified) modelWrites.push(');
     expect(piDoneSource).toMatch(
-      /\[\.\.\.groupedSegments\]\s*\.filter\(\(\[model\]\) => !recordedModels\.has\(model\)\)\s*\.map\(/,
+      /\(identified \? \[\] : \[\.\.\.groupedSegments\]\)\s*\.filter\(\(\[model\]\) => !recordedModels\.has\(model\)\)\s*\.map\(/,
     );
   });
 
   it('records Claude subscription quota events only while the native login is connected', () => {
     const listenerSource = usageSource.match(
-      /setClaudeRateLimitInfoListener\(\(info\) => \{[\s\S]*?\n {2}\}\);/,
+      /setClaudeRateLimitInfoListener\(\(info, account(?:, [^)]+)?\) => \{[\s\S]*?\n {2}\}\);/,
     )?.[0];
     expect(listenerSource).toBeTruthy();
     if (!listenerSource) return;
@@ -1199,3 +1116,79 @@ function readEventModule(name: string): string {
     .replace(/\r\n?/g, '\n')
     .replaceAll('deps.', '');
 }
+
+describe('session context window budget reconciler', () => {
+  // The reconcile, applier and replay cases run the factory itself in
+  // maker-ipc/__tests__/sessionContextWindowBudgetReconcile.test.ts (moved out of register.ts).
+  it('replays the budget from the desktop send transaction, not only from direct sends', () => {
+    // 桌面 UI 发送（createMakerSendTransaction 的 applyPendingAgentSwitch）必须与直发
+    // 边界共用同一条重放：只挂直发的话，「回合中改预算 → 选择器点选清掉 pending → 从界面
+    // 发消息」这条最普通的路径永远等不到预算生效（GLM-5.3 独立审查，2026-10-24）。
+    const desktopSend = source.slice(
+      source.indexOf('applyPendingAgentSwitch: async (sessionId, options) => {'),
+      source.indexOf('providerGroupService?.beforeSend(', source.indexOf('applyPendingAgentSwitch: async (sessionId, options) => {')),
+    );
+    const applySwitch = desktopSend.search(/await applyPendingAgentSwitchIfIdle\(agentSwitchDeps, sessionId[,)]/);
+    const replayBudget = desktopSend.indexOf('await replayPendingSessionContextWindowBudgetUnderLock(sessionId)');
+    expect(applySwitch).toBeGreaterThanOrEqual(0);
+    expect(replayBudget).toBeGreaterThan(applySwitch);
+  });
+
+  it('runs drift-recycle closes inside the rehydrate suppression window so the in-flight send survives (cancelled-before-dispatch regression)', async () => {
+    // 2026-11-08 实报:openspec init 后每个存量会话首条消息必失败一次 —— 漂移回收的
+    // close 在抑制窗口外执行,onSessionClosed abort 了正在驱动这次回收的发送边界,
+    // session.send 拿到已 abort 的 signal 直接 cancelled-before-dispatch,手动重试
+    // 才过。回归锚点:发送事务的 closeSessionIfCurrent 依赖必须包在
+    // withRehydrateCloseSuppressed 里,且 close adapters 的 preserve 读数仍来自
+    // 同一个抑制表(机制层契约见 agent-input-coordinator #1930 用例)。
+    const start = source.indexOf('    closeSessionIfCurrent: async (sessionId) => {');
+    const end = source.indexOf('    getSessionMeta: (sessionId) => maker.getSessionMeta(sessionId),', start);
+    if (start < 0 || end < 0) throw new Error('send-transaction closeSessionIfCurrent source changed');
+    // 整条语句切片转译:直接转译表达式会带语句分号,截断 return 包装。
+    const js = transpileModule(
+      `const closeSessionIfCurrent = { ${source.slice(start, end)} };`,
+      { compilerOptions: { target: ScriptTarget.ES2022 } },
+    ).outputText;
+    const closeCalls: Array<[{ id: string }, string]> = [];
+    let suppressedDuringClose: boolean | null = null;
+    const maker = {
+      getSession: (sessionId: string) => ({ id: sessionId }),
+      closeSessionIfCurrent: async (session: { id: string }, reason: string) => {
+        suppressedDuringClose = rehydrateCloseSuppression.isSuppressed(session.id);
+        closeCalls.push([session, reason]);
+      },
+    };
+    const closeSessionIfCurrent = new Function(
+      'maker',
+      'withRehydrateCloseSuppressed',
+      `${js}; return closeSessionIfCurrent.closeSessionIfCurrent;`,
+    )(maker, withRehydrateCloseSuppressed) as (sessionId: string) => Promise<void>;
+
+    await closeSessionIfCurrent('drift-task');
+    expect(closeCalls).toEqual([[{ id: 'drift-task' }, 'runtime-refresh']]);
+    // close await 期间抑制窗口开着:close adapters 的 shouldPreserveInputBoundary
+    // 读到 true → 在途发送边界不被 abort,事务继续 lazy bootstrap 投递。
+    expect(suppressedDuringClose).toBe(true);
+    expect(rehydrateCloseSuppression.isSuppressed('drift-task')).toBe(false);
+
+    // send_to_session 通道的同型直发点(独立于发送事务 deps)也必须包在抑制窗口内。
+    const laneStart = source.indexOf('async function sendToSessionInternal');
+    const driftStart = source.indexOf(
+      "if (live?.agentKind === 'pi' && live.hasRecyclableProjectResourceDrift()) {",
+      laneStart,
+    );
+    const driftEnd = source.indexOf('live = undefined;', driftStart);
+    expect(driftStart).toBeGreaterThan(laneStart);
+    const driftBlock = source.slice(driftStart, driftEnd);
+    expect(driftBlock).toContain('withRehydrateCloseSuppressed(targetSessionId');
+
+    // 消费端:close adapters 的边界保留读数必须仍指向抑制表(两条直发点共用)。
+    const adaptersStart = source.indexOf(
+      'const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSessionCloseContext>({',
+    );
+    const adaptersEnd = source.indexOf('beforeCloseTeardown:', adaptersStart);
+    expect(source.slice(adaptersStart, adaptersEnd)).toContain(
+      'shouldPreserveInputBoundary: () => rehydrateCloseSuppression.isSuppressed(session.id)',
+    );
+  });
+});

@@ -1,3 +1,6 @@
+import { MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS } from '@cindy/maker-shared/agent-task';
+import { remoteProjectAliases } from './remoteProjectAliases';
+import { projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 /**
  * refreshRemoteDeviceSessions —— 立即(可 await)重拉某被控设备的会话列表(bootstrap / reconcile)。
  *
@@ -18,6 +21,13 @@
 import { projectScheduleSidebarIndex } from '../scheduler/lib/projectScheduleSidebarIndex';
 import { parseScheduleBindings } from '../scheduler/lib/scheduleBindingIndex';
 import type { ScheduleSidebarIndexSnapshot } from '../scheduler/lib/scheduleSidebarIndexRuns';
+import { isTeammateTaskSession } from '../../../shared/sessionSource';
+import {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  sessionListActivityTime,
+} from '../../../shared/mirrorCacheSessionList';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
@@ -30,8 +40,10 @@ import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 const log = createLogger('device-link-refresh');
 
 /**
- * 把 store 当前的全部设备分片摊成可缓存的快照(字段瘦身与 live 态剔除在 main 侧
- * 白名单里做,见 mirrorCacheStore.coerceCachedSession)。
+ * 把 store 当前的全部设备分片预收敛为可缓存的快照:按活跃度排序并收敛到与 main 落盘一致的
+ * 设备/会话上限,同时做白名单投影、只携带留存会话引用到的 projectAliases,避免每次 1.2s 去抖
+ * 经 Electron IPC structuredClone 传输上千条完整 Session 与无关大字段。
+ * Main 侧仍独立把 renderer 视为不可信输入并执行完整校验与边界裁剪。
  *
  * 用 `getAllDeviceIds()` 而不是 `getDeviceIds()`:后者只返回 **connected** 分片,于是
  * 「A 设备离线、B 设备刚完成 refresh」时这次整份回写会把 A 从缓存里抹掉,下次冷启动就
@@ -39,11 +51,36 @@ const log = createLogger('device-link-refresh');
  * (review: codex P1)。断连分片是**有意保留**的,快照必须带上它们。
  */
 export function collectSessionListSnapshot(): CachedDeviceSessionsSnapshot[] {
-  return remoteProjectsStore.getAllDeviceIds().map((deviceId) => ({
-    deviceId,
-    deviceName: remoteProjectsStore.getDeviceName(deviceId) ?? deviceId,
-    sessions: [...remoteProjectsStore.getDeviceSessions(deviceId)],
-  }));
+  const snapshots = remoteProjectAliases.getSnapshot();
+  const devices: CachedDeviceSessionsSnapshot[] = [];
+  for (const deviceId of remoteProjectsStore.getAllDeviceIds()) {
+    const byId = new Map<string, Session>();
+    for (const session of remoteProjectsStore.getDeviceSessions(deviceId)) {
+      if (typeof session?.id !== 'string' || !session.id) continue;
+      if (session.status !== 'active' && session.status !== 'archived') continue;
+      byId.set(session.id, session);
+    }
+    const topSessions = [...byId.values()]
+      .sort((a, b) => sessionListActivityTime(b) - sessionListActivityTime(a))
+      .slice(0, MAX_CACHED_SESSIONS_PER_DEVICE);
+    if (topSessions.length === 0) continue;
+    const projectAliases = projectAliasesForSessionList(snapshots.get(deviceId), topSessions);
+    const sessions: Session[] = [];
+    for (const raw of topSessions) {
+      const coerced = coerceCachedSession(raw);
+      if (coerced) sessions.push(coerced as unknown as Session);
+    }
+    if (sessions.length === 0) continue;
+    devices.push({
+      deviceId,
+      deviceName: remoteProjectsStore.getDeviceName(deviceId) ?? deviceId,
+      sessions,
+      ...(projectAliases ? { projectAliases } : {}),
+    });
+  }
+  return devices
+    .sort((a, b) => sessionListActivityTime(b.sessions[0]) - sessionListActivityTime(a.sessions[0]))
+    .slice(0, MAX_CACHED_DEVICES);
 }
 
 /** 与 listing tier 的拉取上限一致(useDeviceLinkRemoteProjects 的 LIST_LIMIT)。 */
@@ -68,7 +105,7 @@ const DEFAULT_MAX_ATTEMPTS = 6;
  */
 const MAX_TIMEOUT_ATTEMPTS = 2;
 
-/** 超时标记(renderer 看到的是 main IPC 层映射后的码,见 TRANSIENT_MARKERS 注释)。 */
+/** renderer 看到的是 main IPC 层将 INVOKE_TIMEOUT 映射后的超时码。 */
 const TIMEOUT_MARKER = 'DEVICE_LINK_TIMEOUT';
 
 /** 永久错误标记:命中即立即放弃(被控开关关 / channel 不在白名单)—— 重试也不会变。 */
@@ -81,17 +118,6 @@ const PERMANENT_MARKERS = ['REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED'] as const;
  * IPC 层映射后的 `[DEVICE_LINK_ACCESS_REVOKED]`(原始 DeviceLinkError('ACCESS_REVOKED') 经映射而来)。
  */
 const ACCESS_REVOKED_MARKER = 'DEVICE_LINK_ACCESS_REVOKED';
-/**
- * 瞬态错误标记:被控端刚上线 DB 未就绪 / 本机链路未连 / 目标暂离线 / invoke 超时 —— 值得退避重试。
- * ⚠️ 超时码用 DEVICE_LINK_TIMEOUT:invoke 超时的原始 DeviceLinkError('INVOKE_TIMEOUT') 在 main IPC
- * 层被映射成 `[DEVICE_LINK_TIMEOUT]` 才到 renderer,这里匹配的是 renderer 实际看到的已映射码。
- */
-const TRANSIENT_MARKERS = [
-  'DbClient not ready',
-  'NOT_CONNECTED',
-  'DEVICE_OFFLINE',
-  'DEVICE_LINK_TIMEOUT',
-] as const;
 
 /**
  * 该远程错误是否「瞬态、值得重试」。永久错误优先(命中即不重试);否则仅当命中已知瞬态标记
@@ -99,7 +125,7 @@ const TRANSIENT_MARKERS = [
  */
 export function isTransientRemoteError(message: string): boolean {
   if (PERMANENT_MARKERS.some((m) => message.includes(m))) return false;
-  return TRANSIENT_MARKERS.some((m) => message.includes(m));
+  return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS.some((m) => message.includes(m));
 }
 
 function parseRemoteSessionList(value: unknown, expectedStatus: RemoteSessionStatus): Session[] {
@@ -112,6 +138,41 @@ function parseRemoteSessionList(value: unknown, expectedStatus: RemoteSessionSta
   // local-db:sessions:list 是跨版本的列表投影；旧端允许缺少新版 Session 的附加字段。
   // 上面的 guard 锁住列表渲染与分组所需的最低形状，store 继续沿用既有 Session 镜像类型。
   return value as unknown as Session[];
+}
+
+/** Old hosts omit teammate lanes from sessions:list; their owner-authorized history API already exposes exact links. */
+async function readRemoteTeammateTasks(
+  deviceId: string, status: RemoteSessionStatus, limit: number, current: () => boolean,
+): Promise<Session[]> {
+  const links = new Map<string, NonNullable<Session['companion']>>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  try {
+    do {
+      if (!current()) return [];
+      const response = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:history:query', [{
+        tool: 'list_sessions', args: { source: 'bot', time_field: 'activity', limit: 200, ...(cursor ? { cursor } : {}) },
+      }]) as { ok?: boolean; sessions?: Array<{ id?: unknown; status?: unknown; source?: unknown; companion?: Session['companion'] }>; hasMore?: boolean; nextCursor?: string };
+      if (!current() || response?.ok !== true || !Array.isArray(response.sessions)) return [];
+      for (const row of response.sessions) {
+        if (typeof row.id === 'string' && row.status === status && isTeammateTaskSession(row)
+          && typeof row.companion?.id === 'string') links.set(row.id, row.companion);
+      }
+      if (!response.hasMore || links.size >= limit) break;
+      if (!response.nextCursor || cursors.has(response.nextCursor)) return [];
+      cursor = response.nextCursor;
+      cursors.add(cursor);
+    } while (current());
+    if (!current() || links.size === 0) return [];
+    const rows = await readSessionBatch([...links.keys()].slice(0, limit), deviceId);
+    if (!current()) return [];
+    return rows.flatMap(({ sessionId, value }) => value && value.source === 'bot' && value.status === status
+      ? [{ ...value, companion: links.get(sessionId)! }] : []);
+  } catch (error) {
+    if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+    // Unsupported/offline history must not replace ordinary tasks or cached companion rows.
+    return [];
+  }
 }
 
 /** 退避:250ms 起指数增长,封顶 3000ms。 */
@@ -155,6 +216,25 @@ interface RefreshTask {
 
 const refreshTasks = new Map<string, RefreshTask>();
 
+/** Every schedule index read takes the next sequence number when it starts. */
+let scheduleIndexReadSeq = 0;
+const lastScheduleIndexRead = new Map<string, { seq: number; startedAt: number }>();
+
+/**
+ * The last schedule index read that succeeded for this device. A refresh result of
+ * `ok` does not prove the index was read: a weak periodic tick may reuse a
+ * sessions-only refresh, and scope `both` tolerates an index failure. Compare `seq`
+ * with {@link remoteScheduleIndexReadSeq} taken earlier to know whether a read started
+ * after that point.
+ */
+export function remoteScheduleIndexLastRead(deviceId: string): { seq: number; startedAt: number } | undefined {
+  return lastScheduleIndexRead.get(deviceId);
+}
+
+export function remoteScheduleIndexReadSeq(): number {
+  return scheduleIndexReadSeq;
+}
+
 function refreshTaskKey(deviceId: string, status: RemoteSessionStatus): string {
   return `${deviceId}\u0000${status}`;
 }
@@ -190,6 +270,14 @@ function reconcileMissingStatusProbeQueue(
   }
   missingStatusProbeQueues.set(queueKey, queue);
   return queue;
+}
+
+/** A completion notification can reach the controller before its schedule mirror updates. */
+export async function readRemoteScheduleIndex(deviceId: string) {
+  const raw = await window.electronAPI.deviceLink.invoke(deviceId, 'maker:schedule:list-sidebar-index-runs', []);
+  const snapshot = raw as Partial<ScheduleSidebarIndexSnapshot> | null;
+  if (!Array.isArray(snapshot?.runs)) throw new Error('Invalid remote schedule index');
+  return projectScheduleSidebarIndex(snapshot.runs);
 }
 
 export async function refreshRemoteDeviceSessions(
@@ -370,7 +458,14 @@ async function runRefreshRemoteDeviceSessions(
         // 乱序保护:本次拉取已不是最新一次 → 丢弃,别覆盖更新的结果。
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
-        const sessions = parseRemoteSessionList(value, status);
+        const ordinary = parseRemoteSessionList(value, status);
+        // Optional old-host history may span many pages. Publish the successful
+        // ordinary read now; reconcile removals only after discovery completes.
+        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
+        const teammateTasks = await readRemoteTeammateTasks(deviceId, status, listLimit,
+          () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
+        if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+        const sessions = [...new Map([...teammateTasks, ...ordinary].map(session => [session.id, session])).values()];
         // Companions are fetched by resource:get + sessions:get, not by the
         // ordinary task list. Keep their live state and reconcile them by id,
         // even when the ordinary list is empty or is a full replacement.
@@ -409,31 +504,24 @@ async function runRefreshRemoteDeviceSessions(
       if (opts.scope === 'schedule' || opts.scope === 'both') {
         if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
         let scheduleIndexError: unknown;
+        const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
         try {
-          const raw = await window.electronAPI.deviceLink.invoke(
-            deviceId,
-            'maker:schedule:list-sidebar-index-runs',
-            [],
-          );
+          const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
+          const index = await readRemoteScheduleIndex(deviceId);
           if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
             return 'superseded';
-          if (
-            !raw ||
-            typeof raw !== 'object' ||
-            !Array.isArray((raw as ScheduleSidebarIndexSnapshot).runs)
-          ) {
-            throw new Error('Invalid remote schedule index');
+          if (!pendingIndex.commit(index)) return 'superseded';
+          if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
+            lastScheduleIndexRead.set(deviceId, indexRead);
           }
-          remoteProjectsStore.setDeviceScheduleIndex(
-            deviceId,
-            projectScheduleSidebarIndex((raw as ScheduleSidebarIndexSnapshot).runs),
-          );
         } catch (error) {
           // Older peers may not expose this existing channel. Keep the last mirror;
           // failure of optional schedule metadata must not hide a valid session list.
           if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
           scheduleIndexError = error;
           log.debug('remote schedule index unavailable');
+        } finally {
+          pendingIndex.release();
         }
         // 与现有首拉、重连及 schedule push 共用刷新与代次保护，每设备一份列表。
         // 不能从 run 索引猜绑定：尚未首次运行、绑定多个调度、解除绑定都需要当前列表。

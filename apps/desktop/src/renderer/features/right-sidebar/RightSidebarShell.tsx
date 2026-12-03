@@ -66,6 +66,7 @@ import { initPopupRouter, setPopupFallbackSession } from './lib/popupRouter';
 import { TabBodyErrorBoundary } from './TabBodyErrorBoundary';
 import { useRetainedBrowserTabHosts } from './hooks/useRetainedBrowserTabHosts';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { useTabCreationMenu } from './lib/useTabCreationMenu';
 import {
   isTabPoppedOut,
   summarizeSidebarTabWindows,
@@ -75,6 +76,7 @@ import {
   isGlobalTabId,
   removeGlobalTab,
   setActiveGlobalTabId,
+  subscribeRevealSessionTab,
   useActiveGlobalTabId,
   useGlobalTabs,
 } from './globalTabs';
@@ -98,6 +100,15 @@ const log = createLogger('rightSidebar.shell');
 /** 组内激活记忆的订阅(与组归属同一个通知源)。 */
 const subscribeGroupActive = (cb: () => void) => subscribeTabGroups(cb);
 const EMPTY_TAB_ID_SET = new Set<string>();
+
+// helpers
+/** 已挂载页签里属于全局页签的那部分:全局页签跨任务存活,任务页签跟任务走。 */
+function selectPinnedTabIds(
+  tabIds: ReadonlySet<string>,
+  pinnedTabIds: ReadonlySet<string>,
+): Set<string> {
+  return new Set([...tabIds].filter((tabId) => pinnedTabIds.has(tabId)));
+}
 /**
  * Mac 合并顶栏右端 spacer 宽度，对应 MainLayout 固定唤起按钮：28px 按钮 + 8px 右距。
  * detach / maximize / 收起均属于面板自身，直接渲染在本顶栏中。
@@ -129,6 +140,7 @@ interface RightSidebarShellProps {
   subagentsAvailable?: boolean;
   /** RightSidebar aside 当前是否真实展开。折叠时 keep-alive body 仍挂载但不可见。 */
   shellVisible?: boolean;
+  showCreationShortcuts?: boolean;
   isMac: boolean;
   /**
    * 主窗口 Mac 内嵌形态专用:true 时 Shell 顶部渲染 46px 合并顶栏(#650 起随全局 chrome 行高 50→46)(TabStrip +
@@ -196,6 +208,7 @@ export function RightSidebarShell({
   deviceLinkDeviceId,
   subagentsAvailable,
   shellVisible = true,
+  showCreationShortcuts,
   isMac,
   unifiedTopbar = false,
   onCloseSidebar,
@@ -360,12 +373,23 @@ export function RightSidebarShell({
     () => projectedTabs.tabs.filter((tab) => inGroup(tab.id)),
     [inGroup, projectedTabs.tabs],
   );
-  const sessionActiveTabId = projectedTabs.activeTabId;
+  // A silently discovered singleton has no task selection. Keep its group's
+  // global page visible, including when it was only the group's default page.
+  const firstTaskTab = projectedTabs.tabs[0];
+  const passiveGroup = bucket.activeTabId === null && firstTaskTab?.kind === 'subagents'
+    ? tabGroupOf(groupAssignments, firstTaskTab.id)
+    : null;
+  const keepGlobalPage = passiveGroup !== null &&
+    allPinnedTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
+  const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
   /** 本组可见页签 = 归本组的全局页签(钉在前) + 归本组的当前任务页签。 */
   const tabs = useMemo(() => [...pinnedTabs, ...sessionTabs], [pinnedTabs, sessionTabs]);
   // 激活位:用户选中的全局页签优先并跨任务保持;否则是任务自己的激活页签(在本组时);
   // 本组不含任务级激活页签时用组内上次选中的;再没有就落到第一个页签。
   const groupRememberedActiveId = groupActiveVersion;
+  const defaultTab = keepGlobalPage && passiveGroup === groupId
+    ? pinnedTabs[0]
+    : sessionTabs[0] ?? pinnedTabs[0];
   // 独立窗口:激活位只在本窗口内存里(不写任务桶、不碰主窗的全局激活位)。
   const [hostedActiveTabId, setHostedActiveTabId] = useState<string | null>(null);
   const activeTabId = soloMode
@@ -378,7 +402,7 @@ export function RightSidebarShell({
         ? sessionActiveTabId
         : groupRememberedActiveId && tabs.some((tab) => tab.id === groupRememberedActiveId)
           ? groupRememberedActiveId
-          : (sessionTabs[0]?.id ?? pinnedTabs[0]?.id ?? null);
+          : (defaultTab?.id ?? null);
 
   useEffect(() => {
     onActiveTabChange?.(activeTabId);
@@ -391,23 +415,29 @@ export function RightSidebarShell({
     sessionId: string | null;
     tabIds: Set<string>;
   }>(() => ({ sessionId: null, tabIds: new Set() }));
-  const deferredMountedTabIds =
-    deferredMountState.sessionId === sessionId ? deferredMountState.tabIds : EMPTY_TAB_ID_SET;
+  const pinnedTabIds = useMemo(() => new Set(pinnedTabs.map((tab) => tab.id)), [pinnedTabs]);
+  // 全局页签(webview 持有插件的页面状态)一旦挂载就不因任务变化卸载,所以换任务的这一帧
+  // 也要保住它们——effect 来不及:它在 commit 之后才把状态换成新任务,而这一帧的 render
+  // 已经决定了谁被卸载。任务页签仍按新任务重新计。
+  const deferredMountedTabIds = useMemo(() => {
+    if (deferredMountState.sessionId === sessionId) return deferredMountState.tabIds;
+    const kept = selectPinnedTabIds(deferredMountState.tabIds, pinnedTabIds);
+    return kept.size > 0 ? kept : EMPTY_TAB_ID_SET;
+  }, [deferredMountState, pinnedTabIds, sessionId]);
 
   useEffect(() => {
     setDeferredMountState((previous) => {
       if (previous.sessionId !== sessionId) {
-        return {
-          sessionId,
-          tabIds: activeTabId ? new Set([activeTabId]) : new Set(),
-        };
+        const tabIds = selectPinnedTabIds(previous.tabIds, pinnedTabIds);
+        if (activeTabId) tabIds.add(activeTabId);
+        return { sessionId, tabIds };
       }
       if (!activeTabId || previous.tabIds.has(activeTabId)) return previous;
       const next = new Set(previous.tabIds);
       next.add(activeTabId);
       return { sessionId, tabIds: next };
     });
-  }, [activeTabId, sessionId]);
+  }, [activeTabId, pinnedTabIds, sessionId]);
 
   useEffect(() => {
     if (!bucket.hydrated || !sessionId) return;
@@ -510,7 +540,8 @@ export function RightSidebarShell({
   ]);
 
   // 面板收束后不再注册的历史页签在 hydration 后静默关闭，避免显示死页签。
-  // `ghost:*`、`bot-delegations` 和 `bot-artifacts` 只作为数据库历史值保留。
+  // `ghost:*`、`bot-delegations`、`bot-artifacts`、`bot-workbench`(伙伴工作台已并入聊天头部
+  // 的近况浮层)和 `routines`(V1 伙伴例行工作已改为项目自动化)只作为数据库历史值保留。
   // 这些 kind 已无渲染方,
   // 留着只会落到 PlaceholderBody 变成"敬请期待"的死页签。
   useEffect(() => {
@@ -518,7 +549,9 @@ export function RightSidebarShell({
     const legacyGhostTabs = bucket.tabs.filter((tab) =>
       tab.kind.startsWith('ghost:') ||
       tab.kind === ('bot-delegations' as TabKindId) ||
-      tab.kind === ('bot-artifacts' as TabKindId),
+      tab.kind === ('bot-artifacts' as TabKindId) ||
+      tab.kind === ('bot-workbench' as TabKindId) ||
+      tab.kind === ('routines' as TabKindId),
     );
     if (legacyGhostTabs.length === 0) return;
     void (async () => {
@@ -629,6 +662,16 @@ export function RightSidebarShell({
     [onTabCreated, tabs],
   );
 
+  const creationMenu = useTabCreationMenu({
+    sessionId, subagentsAvailable: subagentsEnabled, onSelect: handleAdd,
+    reviewAvailable: tabAvailability.reviewAvailable,
+    showCreationShortcuts: showCreationShortcuts && isPrimaryGroup,
+    existingTabs: bucket.tabs,
+    sideChatPlacement: soloMode
+      ? { onOptimisticAdd: (tabId) => { setHostedActiveTabId(tabId); onTabCreated?.(tabId); } }
+      : isPrimaryGroup ? undefined : { groupId },
+  });
+
   const handleClose = useCallback(
     (tabId: string) => {
       // 全局页签的关闭是全局动作(所有任务里一起消失),不进任务桶。
@@ -668,6 +711,28 @@ export function RightSidebarShell({
     },
     [activeGlobalTabId, groupId, pinnedTabs, sessionId, soloMode],
   );
+
+  // 程序打开的任务页签(插件任务页)要露出来:与用户点选同口径离开本组的全局页签。
+  const revealContextRef = useRef({ activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds });
+  revealContextRef.current = { activeGlobalTabId, inGroup, pinnedTabs, hostedTabIds };
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    return subscribeRevealSessionTab((targetSessionId, tabId) => {
+      if (targetSessionId !== sessionId) return;
+      const context = revealContextRef.current;
+      if (soloMode) {
+        if (context.hostedTabIds?.has(tabId)) setHostedActiveTabId(tabId);
+        return;
+      }
+      // 与页签投影共用弹出归属镜像;不要依赖尚未重渲染的新页签列表。
+      if (!context.inGroup(tabId) || isTabPoppedOut(tabId)) return;
+      setGroupActiveTabId(groupId, sessionId, tabId);
+      const activeGlobal = context.activeGlobalTabId;
+      if (activeGlobal && context.pinnedTabs.some((tab) => tab.id === activeGlobal)) {
+        setActiveGlobalTabId(null);
+      }
+    });
+  }, [groupId, sessionId, soloMode]);
 
   // 主窗:已弹出的页签窗口(同任务或只有全局页签的),右键菜单「移到窗口 …」的目标。
   // 标签用窗口里第一个页签的标题(插件的 TabPillTitle 组件,不是字符串)。
@@ -809,13 +874,19 @@ export function RightSidebarShell({
     [activeTabId, onDetachTab],
   );
 
-  const bodyHosts = useRetainedBrowserTabHosts(
-    contentReady
-      ? tabs
-          .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
-          .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId }))
-      : [],
+  // 桶还没水合(contentReady=false)时只挡任务页签:全局页签不依赖任务桶,卸载它等于丢掉插件页面状态。
+  const retainedHosts = useRetainedBrowserTabHosts(
+    tabs
+      .filter((tab) => contentReady || pinnedTabIds.has(tab.id))
+      .filter((tab) => tab.id === activeTabId || deferredMountedTabIds.has(tab.id))
+      .map((tab) => ({ tab, sessionId, workdir, remoteHostId, deviceLinkDeviceId })),
   );
+  // 全局页签的 wrapper 在 keyed 列表里排最前、彼此顺序稳定:useRetainedBrowserTabHosts 会把
+  // 浏览器页签排到前面,不重排的话 React 为了让位会移动全局页签的 wrapper,断开里面的 webview guest。
+  const bodyHosts = [
+    ...retainedHosts.filter((host) => pinnedTabIds.has(host.tab.id)),
+    ...retainedHosts.filter((host) => !pinnedTabIds.has(host.tab.id)),
+  ];
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
@@ -881,7 +952,7 @@ export function RightSidebarShell({
             onActivate={handleActivate}
             onClose={handleClose}
             onReorder={handleReorder}
-            onAdd={handleAdd}
+            creationMenu={creationMenu}
             onCloseOthers={handleCloseOthers}
             onCloseAll={handleCloseAll}
             onDetachTab={soloMode ? undefined : onDetachTab}
@@ -892,28 +963,25 @@ export function RightSidebarShell({
             onGlobalTabSelected={soloMode ? handleGlobalTabSelected : undefined}
             pillVariant="chip"
             addButtonWrapperClassName="h-[30px]"
-            subagentsAvailable={subagentsEnabled}
           />
-          {/* 面板自属控件始终跟随面板：detach → maximize → 收起。固定唤起入口只在
-              面板收起或分离时存在；展开态不渲染无效的 show 按钮，也不预留空位。 */}
+          {/* 面板自属控件：分离 → 最大化 → 关闭；显示入口留在聊天区。 */}
           <div
             data-testid="right-sidebar-topbar-actions"
             className="flex h-full shrink-0 items-center gap-0.5"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
             {handleDetachActiveTab && (
-              <RightSidebarDetach size="toolbar" onDetach={handleDetachActiveTab} />
+              <RightSidebarDetach onDetach={handleDetachActiveTab} />
             )}
             {onMaximize && (
               <RightSidebarMaximize
-                size="toolbar"
                 onMaximize={onMaximize}
                 isMaximized={isMaximized}
               />
             )}
             {onCloseSidebar && (
               <RightSidebarToggle
-                size="toolbar"
+                action="close"
                 collapsed={false}
                 onToggle={onCloseSidebar}
                 side={panelSide}
@@ -939,7 +1007,7 @@ export function RightSidebarShell({
           onActivate={handleActivate}
           onClose={handleClose}
           onReorder={handleReorder}
-          onAdd={handleAdd}
+          creationMenu={creationMenu}
           showWindowControls={!isMac}
           onMaximize={onMaximize}
           onCloseSidebar={onCloseSidebar}
@@ -956,7 +1024,6 @@ export function RightSidebarShell({
           onCloseOthers={handleCloseOthers}
           onCloseAll={handleCloseAll}
           chromeWindowDrag={chromeWindowDrag}
-          subagentsAvailable={subagentsEnabled}
         />
       )}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
@@ -965,16 +1032,10 @@ export function RightSidebarShell({
             sessionId 为 null 也走这条:Shell 不显示任何内容(无激活会话)。 */}
         {!contentReady || soloMode || !sessionId || !isPrimaryGroup ? null : tabs.length === 0 ? (
           // tab 列表为空时永远渲染 EmptyState。审查页签只通过「+」dropdown 或
-          // EmptyState 的"打开审查"入口由用户主动创建。
-          <EmptyState
-            onAddFileTab={() => handleAdd('file-browser')}
-            onAddReviewTab={() => handleAdd('review')}
-            onAddSubagentsTab={() => handleAdd('subagents')}
-            onAddBackgroundTasksTab={() => handleAdd('background-tasks')}
-            subagentsAvailable={subagentsEnabled}
-            onAddBrowserTab={() => handleAdd('web-browser')}
-            onAddTerminalTab={() => handleAdd('terminal')}
-          />
+          // EmptyState 的"审查"入口由用户主动创建。
+          <EmptyState menu={creationMenu} selectionOptions={{
+            groupId, onGlobalTabSelected: soloMode ? handleGlobalTabSelected : undefined,
+          }} />
         ) : null}
         {/* Keep one keyed list even when the foreground task is empty or still
             hydrating. Pool-backed background browsers keep their original slot

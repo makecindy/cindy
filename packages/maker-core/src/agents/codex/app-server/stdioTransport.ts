@@ -8,7 +8,8 @@
  *   - child.on('close')（输出已排空）或我们调 close() → 触发 onClose, 之后 writeLine 都 reject
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
 import type {
   CloseHandler,
@@ -27,7 +28,7 @@ export interface StdioTransportOptions {
   /** `app-server` 子命令之前/之后的额外参数 (一般用于注入 `-c` overrides)。 */
   extraArgs?: string[];
   /** 本地进程生命周期观察器；仅用于宿主诊断，不得影响 transport 启动。 */
-  onProcessSpawned?: (pid: number) => void | (() => void);
+  onProcessSpawned?: (pid: number, child: ChildProcessWithoutNullStreams) => void | (() => void);
   /** stdin EOF 后等待正常保存和退出的时间；仅测试注入。 */
   gracefulCloseMs?: number;
   /** SIGTERM 后强杀宽限毫秒数;仅测试注入,生产走默认值。 */
@@ -70,8 +71,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   let sqliteInitializationError = false;
   let nativeSqliteInitializationFailed = false;
-  let resolveExit!: () => void;
-  const exitPromise = new Promise<void>((resolve) => { resolveExit = resolve; });
+  let finishExitWait: (() => void) | undefined;
 
   const args = ['app-server', ...(opts.extraArgs ?? [])];
   const child: ChildProcessWithoutNullStreams = spawn(opts.binaryPath, args, {
@@ -90,7 +90,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
   let disposeProcessRegistration: (() => void) | undefined;
   if (child.pid != null && child.pid > 0) {
     try {
-      const dispose = opts.onProcessSpawned?.(child.pid);
+      const dispose = opts.onProcessSpawned?.(child.pid, child);
       if (typeof dispose === 'function') disposeProcessRegistration = dispose;
     } catch {
       // 诊断观察器失败不能阻断 app-server；进程归属仍由既有扫描安全边界判断。
@@ -164,7 +164,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     exited = true;
     try { disposeProcessRegistration?.(); } catch { /* best-effort diagnostic cleanup */ }
     disposeProcessRegistration = undefined;
-    resolveExit();
+    finishExitWait?.();
   };
   const exitReason = () => `child exited (${exitSignal ? `signal=${exitSignal}` : `exit code=${exitCode ?? 'null'}`})`;
 
@@ -198,17 +198,33 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
     if (exited) return true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        exitPromise,
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
-      ]);
+      // Concurrent callers share the close attempt, so only one stage waits at a time.
+      await new Promise<void>((resolve) => {
+        finishExitWait = resolve;
+        timer = setTimeout(resolve, timeoutMs);
+      });
       return exited;
     } finally {
+      finishExitWait = undefined;
       if (timer) clearTimeout(timer);
     }
   };
 
   return {
+    async sampleResumeStack() {
+      if (process.platform !== 'darwin' || !child.pid || exited || closed) return [];
+      // Keep only symbols. The full report includes local paths and binary images.
+      const { stdout } = await promisify(execFile)('/usr/bin/sample',
+        [String(child.pid), '1', '20', '-file', '/dev/stdout'],
+        { timeout: 3_000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024 });
+      const graph = stdout.split('Call graph:')[1]?.split('Total number in stack')[0] ?? '';
+      const frames = new Set<string>();
+      for (const line of graph.split('\n')) {
+        const symbol = line.match(/^\s*[+!:|\s]*\d+\s+(.+?)\s+\(in [^)]+\)/)?.[1];
+        if (symbol && symbol !== '???') frames.add(symbol.slice(0, 160));
+      }
+      return [...frames].slice(0, 96);
+    },
     nativeSqliteInitializationFailed: () => nativeSqliteInitializationFailed,
     writeLine(line: string): Promise<void> {
       if (closed || exited || !child.stdin.writable) {
@@ -262,21 +278,26 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport {
           if (!outputFinalized) finishOutput(reason, false);
           else fireClose(reason); // Synchronous cancellation from a final stderr/line callback.
         }
-        return exitPromise;
+        return Promise.resolve();
       }
       if (!closePromise) {
         // 先发布 Promise，再调用可能同步重入 close() 的监听器。
         closePromise = Promise.resolve().then(async () => {
           if (exited) return;
           // EOF 让 app-server 中止在飞 turn 并保存历史；不能紧跟 SIGTERM。
-          try { child.stdin.end(); } catch { /* signal fallback below */ }
+          if (!child.stdin.writableEnded) {
+            try { child.stdin.end(); } catch { /* signal fallback below */ }
+          }
           if (await waitForExit(opts.gracefulCloseMs ?? GRACEFUL_CLOSE_MS)) return;
           try { child.kill('SIGTERM'); } catch { /* still confirm exit */ }
           if (await waitForExit(opts.forceKillGraceMs ?? FORCE_KILL_GRACE_MS)) return;
           // #3699: 卡死进程仍需强杀，且不能在确认退出前释放 Host。
           try { child.kill('SIGKILL'); } catch { /* still confirm exit */ }
           if (await waitForExit(opts.killConfirmationMs ?? KILL_CONFIRMATION_MS)) return;
-          throw new Error('Codex app-server did not exit after SIGKILL');
+          // Automation history persists the message, so name the failed stage (#11257).
+          throw new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+        }).finally(() => {
+          closePromise = null;
         });
         fireClose(reason);
       }

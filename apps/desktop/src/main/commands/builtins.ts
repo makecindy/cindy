@@ -16,7 +16,7 @@ import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { createMakeDoctorCommand } from '../cindy-make/doctorCommand.js';
@@ -49,6 +49,7 @@ export interface DesktopCommandTriggeredPayload {
     | 'cmd'
     | 'issue'
     | 'review'
+    | 'side'
     | 'jump-session'
     | 'goal'
     | 'workflows'
@@ -394,7 +395,7 @@ export function registerBuiltinDesktopCommands(
           }),
         allowInstallTest: () => !app.isPackaged,
         searchUpstream: async (request, signal) => {
-          const { outboundFetch } = await import('../maker-host/outbound-fetch.js');
+          const { outboundFetch } = await import('../maker-host/outbound-fetch.desktop.js');
           const runtime = await resolveMakeRuntime(
             { packaged: app.isPackaged, version: app.getVersion() },
             signal,
@@ -517,6 +518,12 @@ export function registerBuiltinDesktopCommands(
     description:
       'Clears the current session context in place — wipes its messages and state without creating or switching to a new session. The session stays in the sidebar.',
     execute: (ctx) => broadcastDesktopCommand(buildPayload('clear', ctx)),
+  });
+
+  registry.register({
+    name: 'side',
+    get description() { return t('chat.sideChat.commandDescription'); },
+    execute: (ctx) => sendDesktopCommandToSender(ctx, buildPayload('side', ctx)),
   });
 
   registry.register({

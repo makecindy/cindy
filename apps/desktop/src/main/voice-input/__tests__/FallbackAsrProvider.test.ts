@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AsrEvent, AsrProvider } from '@cindy/voice-input-core';
+import type { AsrEvent, AsrProvider, AsrSegment } from '@cindy/voice-input-core';
 import { VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
 import { getVoiceInputRateLimitMessage } from '../voiceInputStartError.js';
 import { VOICE_INPUT_RATE_LIMITED_MESSAGE } from '../../../shared/voiceInputErrors.js';
@@ -15,6 +15,7 @@ import type { VoiceInputProviderKind } from '../voiceInputAsrConfig.js';
 type MockAsrProvider = AsrProvider & {
   emit: (event: AsrEvent) => void;
   appended: ArrayBuffer[];
+  emitSegment: (segment: AsrSegment) => void;
 };
 
 function makeMockProvider(options?: {
@@ -22,11 +23,16 @@ function makeMockProvider(options?: {
   startGate?: Promise<void>;
   stopGate?: Promise<void>;
   recover?: () => Promise<void>;
+  endpointing?: AsrProvider['endpointing'];
 }): MockAsrProvider {
   const callbacks: Array<(event: AsrEvent) => void> = [];
   const appended: ArrayBuffer[] = [];
+  let onSegment: (segment: AsrSegment) => void = () => {};
   const provider: MockAsrProvider = {
     appended,
+    endpointing: options?.endpointing,
+    onSegment: (callback) => { onSegment = callback; },
+    emitSegment: (segment) => onSegment(segment),
     start: vi.fn(async () => {
       if (options?.startError) throw options.startError;
       await options?.startGate;
@@ -67,6 +73,30 @@ const accountRateLimit = (): Error => Object.assign(new Error('语音请求过�
 describe('FallbackAsrProvider', () => {
   beforeEach(() => {
     resetVoiceInputProviderHealthForTests();
+  });
+
+  // Continuous-input contract: capability and timing must belong to the
+  // candidate that actually won, and late loser events cannot end its turn.
+  it('forwards only the winning provider capability and endpoint metadata', async () => {
+    const first = makeMockProvider({ startError: new Error('unavailable'), endpointing: 'semantic' });
+    const winner = makeMockProvider({ endpointing: 'acoustic' });
+    const provider = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', first),
+      candidate('litellm-qwen3-asr-flash-realtime', winner),
+    ]);
+    const segments = vi.fn();
+    provider.onSegment(segments);
+    try {
+      await provider.start();
+      const result: AsrSegment = { id: 'a', text: 'hello', final: true, audioEndMs: 800, turnEnd: 'acoustic' };
+      first.emitSegment({ ...result, turnEnd: 'semantic' });
+      winner.emitSegment(result);
+      expect(provider.endpointing).toBe('acoustic');
+      expect(segments).toHaveBeenCalledExactlyOnceWith(result);
+    } finally {
+      await provider.stop();
+      await provider.dispose();
+    }
   });
 
   it.each([
@@ -138,6 +168,26 @@ describe('FallbackAsrProvider', () => {
     ], { sharedAccountRateLimit: true });
     await retry.start();
     expect(retry.activeProviderKind).toBe('litellm-volcengine-sauc-asr');
+  });
+
+  // PR #13807: a managed-account quota can stop other cloud candidates, but
+  // must not prevent the user's ready on-device fallback from starting.
+  it('tries only the on-device last resort after a shared account rate limit', async () => {
+    const error = accountRateLimit();
+    const cloudBackup = vi.fn(async () => makeMockProvider());
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', makeMockProvider({ startError: error })),
+      candidate('litellm-qwen3-asr-flash-realtime', cloudBackup),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: null, sharedAccountRateLimit: true });
+
+    await fallback.start();
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
+    expect(offline.start).toHaveBeenCalledOnce();
+    expect(cloudBackup).not.toHaveBeenCalled();
+    expect(isVoiceInputProviderCoolingDown('asr', 'litellm-volcengine-sauc-asr')).toBe(false);
+    await fallback.dispose();
   });
 
   it('preserves earlier real failures but surfaces the later account rate limit unchanged', async () => {
@@ -491,6 +541,27 @@ describe('FallbackAsrProvider', () => {
     expect(primary.dispose).toHaveBeenCalled();
     releasePrimary();
     await startPromise;
+  });
+
+  // Offline voice input is the last resort: a slow-but-alive cloud connection
+  // must win, and the on-device recognizer only takes over once it failed.
+  it('never hedges into a last-resort candidate and uses it only after the cloud fails', async () => {
+    let failPrimary!: (error: Error) => void;
+    const primaryStarted = new Promise<void>((_resolve, reject) => { failPrimary = reject; });
+    const primary = makeMockProvider({ startGate: primaryStarted });
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', primary),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: 10 });
+
+    const startPromise = fallback.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(offline.start).not.toHaveBeenCalled();
+    failPrimary(new Error('network unreachable'));
+    await startPromise;
+    expect(offline.start).toHaveBeenCalledTimes(1);
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
   });
 
   it('launches the next candidate immediately after an explicit start failure', async () => {

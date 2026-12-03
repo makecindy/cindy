@@ -1,3 +1,13 @@
+import { conversationShareRows } from "./conversationShareSequence";
+import {
+  splitRichAnswer,
+  type RichValues,
+} from "@cindy/maker-shared/rich-answer";
+import {
+  conversationShareReadableBody,
+  conversationShareRichHtml,
+} from "./conversationShareRichAnswer";
+import { layoutConversationShareRichBody } from "./conversationShareRichSvg";
 import { redactSensitiveText } from "@cindy/maker-shared/error-redaction";
 import { summarizeMessageBubblePresentation } from "@cindy/maker-shared/message-presentation";
 import { buildKatexLoaderJs } from "@/session/mathWebViewHtml";
@@ -12,9 +22,29 @@ import { buildMobileReadableViewportLayout } from "@/session/responsiveViewportL
 import { collectMobileMarkdownImages } from "@/session/messageMarkdown";
 import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
-/** 分享图只含消息内容：不带任何消息来源（自动化 / 任务 / 设备 / 插件 / 作者）。 */
+export type ConversationShareAvatarPreset = "cindy" | "dash" | "lizi";
+
+/** Optional group-chat speaker identity rendered beside messages in group share images. */
+export interface ConversationShareAuthor {
+  /** Stable speaker key for grouping adjacent messages from the same author without a gap. */
+  key: string;
+  /** Speaker display name shown above the message. */
+  name: string;
+  isBuddy?: boolean;
+  /** Optional avatar image URI prepared into `message.images`. */
+  avatarUri?: string;
+  /** Bundled preset avatar (`cindy://avatar/preset/*`). */
+  avatarPreset?: ConversationShareAvatarPreset;
+  /** Single emoji or initial grapheme used when no image is available or decoding fails. */
+  avatarText: string;
+  /** Optional circular tint background color for text/emoji fallback. */
+  avatarBackground?: string;
+}
+
+/** 分享图只含消息内容：1:1 会话不带消息来源；群聊可携带发言人头像与名字以区分角色。 */
 export interface ConversationShareMessage {
   attachments?: readonly ConversationShareAttachment[];
+  author?: ConversationShareAuthor;
   clientId: string;
   kind: "user" | "assistant";
   body: string;
@@ -22,8 +52,16 @@ export interface ConversationShareMessage {
   secondaryBody?: string;
   /** 自己发的消息:聊天里按「我的消息气泡颜色」着色,分享图同样着色。 */
   ownUserBubble?: boolean;
-  /** Export-only decoded images, keyed by attachment/Markdown source. */
+  /** Export-only decoded images, keyed by attachment/Markdown/avatar source. */
   images?: ReadonlyMap<string, ConversationShareImage>;
+  richStateKey?: string;
+  richValues?: Readonly<Record<number, RichValues>>;
+}
+
+/** In a group, only the viewer's messages use the right-hand bubble. */
+export function conversationShareBubbleKind(message: ConversationShareMessage): ConversationShareMessage["kind"] {
+  if (message.author) return message.ownUserBubble ? "user" : "assistant";
+  return message.kind;
 }
 
 export interface ConversationShareImage {
@@ -44,6 +82,9 @@ export type ConversationShareBodyPart =
 
 export interface ConversationShareWebViewColors {
   background: string;
+  success?: string;
+  warning?: string;
+  danger?: string;
   surfaceElevated: string;
   border: string;
   codeSurface: string;
@@ -74,11 +115,19 @@ export const CONVERSATION_SHARE_PADDING_Y = spacing.xl;
 export const CONVERSATION_SHARE_HAIRLINE = 0.5;
 
 /** 使用聊天面板的视口（双栏时不是整个窗口），两种出图路径共用可读宽度。 */
-export function buildConversationShareContentWidth(viewport: { width: number; height: number }): number {
-  return Math.max(280, Math.round(buildMobileReadableViewportLayout({
-    screenWidth: viewport.width,
-    screenHeight: viewport.height,
-  }).contentWidth));
+export function buildConversationShareContentWidth(viewport: {
+  width: number;
+  height: number;
+}): number {
+  return Math.max(
+    280,
+    Math.round(
+      buildMobileReadableViewportLayout({
+        screenWidth: viewport.width,
+        screenHeight: viewport.height,
+      }).contentWidth,
+    ),
+  );
 }
 
 export function buildConversationShareHtml({
@@ -89,25 +138,21 @@ export function buildConversationShareHtml({
   logoSrc,
   selectedMessages,
 }: BuildConversationShareHtmlOptions): string {
-  const messageIndex = new Map(allShareableIds.map((id, index) => [id, index]));
-  const markdownOptions = buildConversationShareMarkdownOptions(
-    contentWidth,
-    colors,
-  );
+  const markdownOptions = buildConversationShareMarkdownOptions(colors);
   const messagesHtml: string[] = [];
-  let previousIndex: number | null = null;
 
-  for (const message of selectedMessages) {
-    const currentIndex = messageIndex.get(message.clientId) ?? null;
-    if (
-      previousIndex !== null &&
-      currentIndex !== null &&
-      currentIndex - previousIndex > 1
-    ) {
+  for (const { message, hadGap } of conversationShareRows(selectedMessages, allShareableIds)) {
+    if (hadGap) {
       messagesHtml.push('<div class="share-gap" aria-hidden="true">⋯</div>');
     }
-    messagesHtml.push(buildMessageHtml(message, markdownOptions));
-    previousIndex = currentIndex;
+    messagesHtml.push(
+      buildMessageHtml(
+        message,
+        markdownOptions,
+        colors,
+        contentWidth - CONVERSATION_SHARE_PADDING_X * 2,
+      ),
+    );
   }
 
   const messagesMarkup = messagesHtml.join("");
@@ -153,6 +198,8 @@ export function buildConversationShareHtml({
 function buildMessageHtml(
   message: ConversationShareMessage,
   markdownOptions: SelectableMarkdownHtmlOptions,
+  colors: ConversationShareWebViewColors,
+  width: number,
 ): string {
   markdownOptions = {
     ...markdownOptions,
@@ -164,44 +211,91 @@ function buildMessageHtml(
       )
     : [message.body];
   if (message.secondaryBody) texts.push(message.secondaryBody);
+  const visibleTexts = texts.map((text) =>
+    conversationShareReadableBody(message, text),
+  );
   // Redaction can consume image delimiters as well as URLs. Let the existing
   // SVG path own all image-bearing text that needs redaction, even when image
   // preparation failed; never parse damaged Markdown or expose its source URL.
   if (
-    texts.some((text) => redactSensitiveText(text) !== text) &&
-    texts.some((text) => collectMobileMarkdownImages(text).length > 0)
+    visibleTexts.some((text) => redactSensitiveText(text) !== text) &&
+    visibleTexts.some((text) => collectMobileMarkdownImages(text).length > 0)
   ) {
     throw new Error("conversation-share-image-requires-svg");
   }
-  const body = redactSensitiveText(message.body).trim();
+  const readable = conversationShareReadableBody(message, message.body);
+  // Parse operations before redaction: changing a string inside JSON can invalidate the whole document.
+  // Cross-node secrets still take the existing whole-message redaction fallback.
+  if (readable !== redactSensitiveText(readable)) {
+    message = { ...message, body: readable, richValues: undefined };
+  }
+  // Rich part keys are source offsets into the unmodified conversation body.
+  const body =
+    message.kind === "assistant"
+      ? message.body
+      : redactSensitiveText(message.body).trim();
+  const renderBody = (source: string) =>
+    message.kind === "assistant"
+      ? splitRichAnswer(source)
+          .map((part) => {
+            if (part.kind === "markdown")
+              return buildSelectableMarkdownFragmentHtml(
+                redactSensitiveText(part.source).trim(),
+                markdownOptions,
+              );
+            return conversationShareRichHtml(
+              part.source,
+              message.richValues?.[part.key],
+              colors,
+              width,
+              (text) =>
+                buildSelectableMarkdownFragmentHtml(text, markdownOptions),
+              (text, left, top, available) =>
+                layoutConversationShareRichBody(
+                  {
+                    ...message,
+                    kind: "user",
+                    body: text,
+                    bodyParts: undefined,
+                    secondaryBody: undefined,
+                  },
+                  colors,
+                  left,
+                  top,
+                  available,
+                ),
+              message.images,
+            );
+          })
+          .join("")
+      : buildSelectableMarkdownFragmentHtml(source, markdownOptions);
   const secondaryBody = message.secondaryBody
     ? redactSensitiveText(message.secondaryBody).trim()
     : "";
   const bodyHtml = message.bodyParts
     ? buildBodyPartsHtml(message.bodyParts, markdownOptions)
-    : body
-      ? buildSelectableMarkdownFragmentHtml(body, markdownOptions)
+    : body.trim()
+      ? renderBody(body)
       : "";
-  const secondaryHtml = secondaryBody
-    ? buildSelectableMarkdownFragmentHtml(secondaryBody, markdownOptions)
-    : "";
+  const secondaryHtml = secondaryBody ? renderBody(secondaryBody) : "";
   const attachmentsHtml = buildAttachmentsHtml(
     message.attachments ?? [],
     message.images,
   );
   // 与聊天气泡同一套疏密档:短消息上下更紧凑,带附件 / 补充说明时间距更大。
+  const bubbleKind = conversationShareBubbleKind(message);
   const density = summarizeMessageBubblePresentation({
     attachmentCount: message.attachments?.length ?? 0,
     body: message.body,
-    kind: message.kind,
+    kind: bubbleKind,
     secondaryBody: message.secondaryBody,
   }).density;
   const ownBubbleClass =
-    message.kind === "user" && message.ownUserBubble ? " share-bubble-own" : "";
+    bubbleKind === "user" && message.ownUserBubble ? " share-bubble-own" : "";
   const bubbleHtml =
     bodyHtml || secondaryHtml
       ? [
-          `<div class="share-bubble share-bubble-${message.kind} share-bubble-${density}${ownBubbleClass}">`,
+          `<div class="share-bubble share-bubble-${bubbleKind} share-bubble-${density}${ownBubbleClass}">`,
           bodyHtml ? `<div class="share-bubble-body">${bodyHtml}</div>` : "",
           secondaryHtml
             ? `<div class="share-secondary">${secondaryHtml}</div>`
@@ -210,7 +304,7 @@ function buildMessageHtml(
         ].join("")
       : "";
   return [
-    `<article class="share-message share-message-${message.kind}" data-share-message-id="${escapeAttribute(message.clientId)}">`,
+    `<article class="share-message share-message-${bubbleKind}" data-share-message-id="${escapeAttribute(message.clientId)}">`,
     attachmentsHtml,
     bubbleHtml,
     "</article>",
@@ -267,12 +361,10 @@ function buildAttachmentsHtml(
 }
 
 function buildConversationShareMarkdownOptions(
-  contentWidth: number,
   colors: ConversationShareWebViewColors,
 ): SelectableMarkdownHtmlOptions {
-  const layout = buildMessageContentLayout({ screenWidth: contentWidth });
   return {
-    bodyGap: layout.markdownBodyGap,
+    bodyGap: spacing.lg,
     borderColor: colors.border,
     chipColor: colors.codeSurface,
     fontSize: typeScale.bodyLarge,
@@ -307,7 +399,7 @@ function buildConversationShareCss({
 }): string {
   // 尺寸与间距照搬聊天消息流(MessageRenderer):同屏宽下换行、气泡与附件一致。
   const layout = buildMessageContentLayout({ screenWidth: width });
-  const bodyGap = layout.markdownBodyGap;
+  const bodyGap = spacing.lg;
   return `
     html, body {
       margin: 0;

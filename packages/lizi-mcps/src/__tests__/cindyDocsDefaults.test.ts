@@ -328,6 +328,14 @@ describe('Word 封面 / 标题层级 / 表格', () => {
     expect(stylesXml).toContain('Heading2');
     expect(stylesXml).toContain(DOCS_THEMES.navy.title);
     expect(stylesXml).toContain(DOCS_THEMES.navy.accent);
+    // 标题样式只能有一份:docx 自带 Heading1–6,再声明同名 paragraphStyles 会让 styleId 重复,
+    // OOXML 校验报错,按 styleId 建索引的读取器直接失败。唯一的那份还要带主题,不能退回
+    // docx 自带的蓝色标题。
+    const styleIds = [...stylesXml.matchAll(/<w:style\b[^>]*\bw:styleId="([^"]+)"/g)].map((m) => m[1]);
+    expect(styleIds.filter((id, index) => styleIds.indexOf(id) !== index)).toEqual([]);
+    const heading1 = /<w:style\b[^>]*\bw:styleId="Heading1"[\s\S]*?<\/w:style>/.exec(stylesXml)?.[0] ?? '';
+    expect(heading1).toContain(`<w:color w:val="${DOCS_THEMES.navy.title}"/>`);
+    expect(heading1).toContain('<w:outlineLvl w:val="0"/>');
 
     // 表头色带用强调色,斑马纹落在第二行数据
     expect(documentXml).toContain(DOCS_THEMES.navy.accent);

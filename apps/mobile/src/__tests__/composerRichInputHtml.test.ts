@@ -1,11 +1,12 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import ts from 'typescript';
-import { detectComposerTrigger } from '@/session/composerPalette';
-import { replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
+import { composerSlashInvocationName, detectComposerTrigger } from '@/session/composerPalette';
+import { composerDocumentProjectedText, mentionComposerNode, replaceComposerTextRange, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { buildComposerRichInputHtml } from '@/session/composerRichInputHtml';
 import { parseComposerWebMessage } from '@/session/composerRichInputProtocol';
 
@@ -26,9 +27,9 @@ function pageCallback(name: string, bindings: Record<string, unknown>) {
 it.each([false, true])('atomically applies a selected slash command while queue editing=%s', (editing) => {
   const apply = vi.fn(); const placeCaret = vi.fn(); const focus = vi.fn();
   const bindings = { pendingSkillSelectionRef: { current: null }, sessionId: 's1', draftRef: { current: '/he' },
-    composerDocumentRef: { current: textComposerDocument('/he') }, queueEditingRef: { current: editing },
+    composerDocumentRef: { current: textComposerDocument('/he') }, queueEditingRef: { current: editing }, messageEditingRef: { current: null },
     composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: placeCaret, focus } },
-    applyComposerDocument: apply, detectComposerTrigger, replaceComposerTextRange, slashCommandTextNode };
+    applyComposerDocument: apply, composerSlashInvocationName, detectComposerTrigger, replaceComposerTextRange, slashCommandTextNode };
   pageCallback('selectSlashCommand', bindings)({ name: 'help', kind: 'agent-skill' });
   const document = apply.mock.calls[0][0];
   expect(document.nodes).toEqual([{ type: 'text', text: '/help', slashCommand: '/help' }, { type: 'text', text: ' ' }]);
@@ -36,6 +37,24 @@ it.each([false, true])('atomically applies a selected slash command while queue 
   expect(placeCaret).toHaveBeenCalledExactlyOnceWith(document);
   expect(focus).not.toHaveBeenCalled();
   expect(bindings.pendingSkillSelectionRef.current).toEqual({ name: 'help', sid: 's1' });
+});
+
+// Regression: type `/`, quote a message, type `com`, pick `compact`. The quote has no
+// projected text, so replacing the trigger token used to drop it with the token.
+it.each([
+  ['selectSlashCommand', '/', 'com', { name: 'compact', kind: 'agent-builtin' }, '/compact '],
+  ['selectAtResource', 'read @', 'ses', { type: 'file', name: 'sessions.ts', relPath: 'src/sessions.ts' }, 'read @src/sessions.ts '],
+])('%s keeps a quote that sits inside the trigger token', (handler, head, tail, item, expectedText) => {
+  const apply = vi.fn();
+  const quote = { type: 'quote' as const, quote: { text: 'quoted' } };
+  pageCallback(handler, { pendingSkillSelectionRef: { current: null }, sessionId: 's1', draftRef: { current: head + tail },
+    composerDocumentRef: { current: { version: 1, nodes: [{ type: 'text', text: head }, quote, { type: 'text', text: tail }] } },
+    queueEditingRef: { current: false }, messageEditingRef: { current: null },
+    composerInputRef: { current: { applyDocumentAndSetSelectionToEnd: vi.fn() } },
+    applyComposerDocument: apply, composerSlashInvocationName, detectComposerTrigger, replaceComposerTextRange, slashCommandTextNode, mentionComposerNode })(item);
+  const document = apply.mock.calls[0][0];
+  expect(composerDocumentProjectedText(document)).toBe(expectedText);
+  expect(document.nodes.at(-1)).toEqual(quote);
 });
 
 it.each([false, true])('routes touch and accessibility activation through the actual dictation overlay (native=%s)', (nativeComposerAvailable) => {
@@ -54,7 +73,7 @@ it.each([false, true])('routes touch and accessibility activation through the ac
 
 describe('mobile composer rich input HTML', () => {
 
-  const html = buildComposerRichInputHtml({
+  const config = {
     accessibilityLabel: '输入消息',
     document: { version: 1, nodes: [{ type: 'quote', quote: { text: '<quoted>' } }] },
     editable: true,
@@ -69,7 +88,8 @@ describe('mobile composer rich input HTML', () => {
       text: '#111',
       textSecondary: '#333',
     },
-  });
+  } satisfies Parameters<typeof buildComposerRichInputHtml>[0];
+  const html = buildComposerRichInputHtml(config);
 
   it('ships an offline contenteditable protocol with atom deletion and caret placement', () => {
     // The editor scrollport follows UI-driven WebView resizing without waiting
@@ -126,6 +146,104 @@ describe('mobile composer rich input HTML', () => {
     root.childNodes = [slash, text('尾')];
     expect(measure(slashTail, 0)).toEqual({ textLength: 2, atomCount: 0 });
     expect(measure(root, 1)).toEqual({ textLength: 4, atomCount: 0 });
+  });
+
+  // Test value (unit): execute the shipped HTML, not a copy of its selection code.
+  // Regression: duplicate input/selectionchange events repeat DOM scans and bridge traffic.
+  // The prefix-only test above does not cover the real input/selectionchange pair.
+  // Minimum input: a collapsed caret followed by two identical selection events.
+  it('scans a collapsed prefix once and deduplicates selection messages without losing edits or snapshots', () => {
+    const androidHtml = buildComposerRichInputHtml({ ...config, platform: 'android' });
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const window = frame.contentWindow! as Window & typeof globalThis;
+    window.document.documentElement.innerHTML = androidHtml;
+    const messages: Array<Record<string, unknown>> = [];
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (data: string) => messages.push(JSON.parse(data)) },
+    });
+    try {
+      runInNewContext(androidHtml.match(/<script>([\s\S]*?)<\/script>/i)![1], {
+        window, document: window.document, Node: window.Node,
+        ResizeObserver: class { observe() {} },
+      });
+      const composer = (window as unknown as { cindyComposer: {
+        applyDocument(value: unknown, focus: boolean, caret: unknown, id: number): void;
+        snapshot(id: number): void;
+      } }).cindyComposer;
+      const root = window.document.getElementById('editor')!;
+      const draft = { version: 1, nodes: [
+        { type: 'text', text: '前文' }, { type: 'quote', quote: { text: '引用' } },
+        { type: 'text', text: '尾文' },
+      ] };
+      composer.applyDocument(draft, false, null, 7);
+      const selection = window.getSelection()!;
+      const select = (start: Node, from: number, end = start, to = from) => {
+        const range = window.document.createRange();
+        range.setStart(start, from);
+        range.setEnd(end, to);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        window.document.dispatchEvent(new window.Event('selectionchange'));
+      };
+      root.dispatchEvent(new window.Event('touchstart'));
+      const tail = root.lastChild!;
+      const prefixReads = vi.spyOn(root.firstChild!, 'nodeValue', 'get');
+      messages.length = 0;
+      select(tail, 1);
+      expect(messages).toEqual([{ type: 'selection', documentId: 7,
+        before: { textLength: 3, atomCount: 1 }, through: { textLength: 3, atomCount: 1 } }]);
+      // The same DOM prefix must not be traversed twice for a caret.
+      expect(prefixReads).toHaveBeenCalledTimes(1);
+      for (let event = 0; event < 100; event++) window.document.dispatchEvent(new window.Event('selectionchange'));
+      root.dispatchEvent(new window.Event('input'));
+      expect(messages).toHaveLength(1);
+
+      // A real range still reports both endpoints, including the quote boundary.
+      select(root, 1, tail, 2);
+      expect(messages.at(-1)).toEqual({ type: 'selection', documentId: 7,
+        before: { textLength: 2, atomCount: 0 }, through: { textLength: 4, atomCount: 1 } });
+      select(tail, 1);
+      messages.length = 0;
+      tail.nodeValue = '改文'; // Same offsets, new document: native resets its atom selection on change.
+      selection.collapse(tail, 1);
+      root.dispatchEvent(new window.Event('input'));
+      expect(messages.map(message => message.type)).toEqual(['change', 'selection']);
+      expect(messages[1]).toMatchObject({ before: { textLength: 3, atomCount: 1 } });
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages).toHaveLength(2);
+
+      // A snapshot also resets native's selection even if its text is unchanged.
+      messages.length = 0;
+      composer.snapshot(42);
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages.map(message => message.type)).toEqual(['snapshot', 'selection']);
+      expect(messages[0]).toMatchObject({ requestId: 42, documentId: 7,
+        document: { ...draft, nodes: [...draft.nodes.slice(0, 2), { type: 'text', text: '改文' }] } });
+
+      messages.length = 0;
+      Object.defineProperty(window.document, 'hidden', { configurable: true, value: true });
+      window.document.dispatchEvent(new window.Event('visibilitychange'));
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages.map(message => message.type)).toEqual(['hidden-snapshot', 'selection']);
+
+      // A refocus must restore selection reporting even if the caret did not move.
+      root.dispatchEvent(new window.Event('focus'));
+      messages.length = 0;
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      expect(messages.map(message => message.type)).toEqual(['selection']);
+
+      // Replacing the document must not suppress an identical selection in a new scope.
+      composer.applyDocument(draft, false, null, 8);
+      root.dispatchEvent(new window.Event('touchstart'));
+      messages.length = 0;
+      select(root.lastChild!, 1);
+      expect(messages).toEqual([{ type: 'selection', documentId: 8,
+        before: { textLength: 3, atomCount: 1 }, through: { textLength: 3, atomCount: 1 } }]);
+    } finally {
+      window.close();
+      frame.remove();
+    }
   });
 
   it('initializes on the Android WebView 85 API baseline', () => {
@@ -258,7 +376,9 @@ describe('mobile composer rich input HTML', () => {
         detach(node);
         return node;
       },
+      clientHeight: 264,
       scrollHeight: 0,
+      scrollTop: 0,
       setAttribute() {},
       style: {
         paddingBottom: '',
@@ -353,6 +473,7 @@ describe('mobile composer rich input HTML', () => {
       cindyComposer?: {
         applyDocument(value: unknown, focusAfter?: boolean, caret?: { nodeIndex: number; offset: number }): void;
         commitPaste(requestId: string, nodes: unknown[]): void;
+        snapshot(requestId: number): void;
         setConfig(value: { maxHeight: number }): void;
       };
       getSelection(): typeof selection;
@@ -388,14 +509,37 @@ describe('mobile composer rich input HTML', () => {
     root.scrollHeight = 500;
     const beforeResize = messages.length;
     for (let frame = 0; frame < 100; frame += 1) onResize();
-    expect(messages.slice(beforeResize)).toEqual([{ type: 'height', height: 264 }]);
+    expect(messages.slice(beforeResize)).toEqual([
+      { type: 'height', height: 264 },
+      // Native decides from these edges whether a drag on the text scrolls or resizes.
+      { type: 'scroll-edge', atTop: true, atBottom: false },
+    ]);
+    const beforeScroll = messages.length;
+    root.scrollTop = 120;
+    listeners.get('scroll')?.();
+    root.scrollTop = 236;
+    listeners.get('scroll')?.();
+    listeners.get('scroll')?.();
+    expect(messages.slice(beforeScroll)).toEqual([
+      { type: 'scroll-edge', atTop: false, atBottom: false },
+      { type: 'scroll-edge', atTop: false, atBottom: true },
+    ]);
+    // Replacing the draft can reset scrollTop without a scroll event or a resize.
+    const beforeReplace = messages.length;
+    root.scrollTop = 0;
+    windowStub.cindyComposer?.applyDocument({ version: 1, nodes: [{ type: 'text', text: 'replaced' }] }, false);
+    expect(messages.slice(beforeReplace)).toContainEqual({ type: 'scroll-edge', atTop: true, atBottom: false });
     windowStub.cindyComposer?.setConfig({ maxHeight: 400 });
     expect(messages.at(-1)).toEqual({ type: 'height', height: 400 });
     root.scrollHeight = 80;
+    root.scrollTop = 0;
     const beforeContentShrink = messages.length;
     onResize();
     onResize();
-    expect(messages.slice(beforeContentShrink)).toEqual([{ type: 'height', height: 80 }]);
+    expect(messages.slice(beforeContentShrink)).toEqual([
+      { type: 'height', height: 80 },
+      { type: 'scroll-edge', atTop: true, atBottom: true },
+    ]);
     children[0].nodeValue = 'hello world';
     listeners.get('input')?.();
     expect(messages).toContainEqual({
@@ -406,7 +550,7 @@ describe('mobile composer rich input HTML', () => {
     listeners.get('compositionstart')?.();
     children[0].nodeValue = 'hello world composing';
     listeners.get('input')?.();
-    expect(messages).not.toContainEqual({
+    expect(messages).toContainEqual({
       type: 'change',
       document: { version: 1, nodes: [{ type: 'text', text: 'hello world composing' }] },
     });
@@ -439,8 +583,21 @@ describe('mobile composer rich input HTML', () => {
       { type: 'blur' },
     ]);
 
-    // IME completion may arrive on either side of blur. Keep preedit text
-    // private until completion/cancellation, then publish the final DOM once.
+    // #7508 / #7509, unit: visible preedit must reach native before Send.
+    // Earlier coverage deliberately withheld it. A snapshot must also work if
+    // input has not fired yet, without committing/cancelling the IME's DOM.
+    listeners.get('compositionstart')?.();
+    children[0].nodeValue = '자동완성 껐';
+    windowStub.cindyComposer?.snapshot(77);
+    expect(messages.at(-1)).toEqual({ type: 'snapshot', requestId: 77, documentId: 0,
+      document: textComposerDocument('자동완성 껐'), pendingPaste: false });
+    expect(children[0].nodeValue).toBe('자동완성 껐');
+    children[0].nodeValue = '자동완성 껐는데';
+    listeners.get('input')?.();
+    expect(messages.at(-1)).toEqual({ type: 'change', document: textComposerDocument('자동완성 껐는데') });
+
+    // Completion/cancellation can arrive on either side of blur. The native
+    // draft must follow the visible preedit and then the final DOM in both cases.
     for (const completion of ['compositionend', 'compositioncancel']) {
       for (const blurFirst of [false, true]) {
         windowStub.cindyComposer?.applyDocument({
@@ -451,10 +608,11 @@ describe('mobile composer rich input HTML', () => {
         listeners.get('compositionstart')?.();
         children[0].nodeValue = '草稿候选';
         listeners.get('input')?.();
-        expect(messages.slice(beforeComposition)).toEqual([]);
+        const preedit = { type: 'change', document: textComposerDocument('草稿候选') };
+        expect(messages.slice(beforeComposition)).toEqual([preedit]);
         if (blurFirst) {
           listeners.get('blur')?.();
-          expect(messages.slice(beforeComposition)).toEqual([{ type: 'blur' }]);
+          expect(messages.slice(beforeComposition)).toEqual([preedit, { type: 'blur' }]);
           expect(children[0].nodeValue).toBe('草稿候选');
         }
 
@@ -463,13 +621,13 @@ describe('mobile composer rich input HTML', () => {
         listeners.get(completion)?.();
         listeners.get('input')?.();
         if (!blurFirst) listeners.get('blur')?.();
-        const changes = completion === 'compositionend' ? [{
+        const changes = [{
           type: 'change',
           document: { version: 1, nodes: [{ type: 'text', text: finalText }] },
-        }] : [];
+        }];
         expect(messages.slice(beforeComposition)).toEqual(blurFirst
-          ? [{ type: 'blur' }, ...changes]
-          : [...changes, { type: 'blur' }]);
+          ? [preedit, { type: 'blur' }, ...changes]
+          : [preedit, ...changes, { type: 'blur' }]);
 
         // Completion must also unlock ordinary editing after refocusing.
         listeners.get('focus')?.();
@@ -657,6 +815,9 @@ describe('mobile composer rich input HTML', () => {
 
   it('rejects malformed image messages at the WebView boundary', () => {
     expect(parseComposerWebMessage(JSON.stringify({ type: 'paste-images-start', count: '2' }))).toBeNull();
+    expect(parseComposerWebMessage(JSON.stringify({ type: 'scroll-edge', atTop: true, atBottom: false })))
+      .toEqual({ type: 'scroll-edge', atTop: true, atBottom: false });
+    expect(parseComposerWebMessage(JSON.stringify({ type: 'scroll-edge', atTop: 'yes', atBottom: false }))).toBeNull();
     expect(parseComposerWebMessage(JSON.stringify({
       type: 'paste-images-start',
       requestId: 'images-1',

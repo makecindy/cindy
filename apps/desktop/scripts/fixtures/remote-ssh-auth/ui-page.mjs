@@ -51,7 +51,7 @@ export default {
   notCovered: 'Real SSH authentication, main/preload IPC ordering, credential resolution/redaction, host editing and key management; host APIs use synthetic data',
   cases: {
     default: {
-      about: 'Agent signed but authentication did not complete; two identity files and underlying cause',
+      about: 'Agent signed but authentication did not complete; two identity files, underlying cause only on hover',
       data: scenario('agent-signed-not-accepted', 'agentSignedNotAccepted'),
     },
     'not-loaded': {
@@ -75,13 +75,15 @@ export default {
   async check(page, ui) {
     const detail = ui.data.failed.authFailure;
     let expected = cause;
+    let expectedTitle = cause;
     if (detail) {
       const joined = identities.join(await ui.t('settings.remote.authFailure.identitySeparator'));
       const identitySet = await ui.t('settings.remote.authFailure.identitySet', { identities: joined });
       expected = await ui.t(`settings.remote.authFailure.${ui.data.messageKey}`, {
         target: 'deploy@ssh.example.com', identitySet, command: detail.command ?? '',
       });
-      expected += await ui.t('settings.remote.authFailure.cause', { cause });
+      // The raw ssh2 reason is folded technical detail: only in the hover title.
+      expectedTitle = `${expected}\n${await ui.t('settings.remote.authFailure.cause', { cause })}`;
     }
     await page.getByRole('button', {
       name: await ui.t('settings.remote.button.connect'), exact: true,
@@ -89,8 +91,9 @@ export default {
     const notice = page.getByRole('alert');
     await notice.waitFor();
     assert.ok((await notice.innerText()).includes(expected), 'connect failure toast uses the active locale');
+    if (detail) assert.ok(!(await notice.innerText()).includes(cause), 'toast keeps the raw ssh2 reason folded');
     const subtitle = page.locator('span[title]').filter({ hasText: expected });
-    assert.equal(await subtitle.getAttribute('title'), expected, 'host row retains the full diagnostic');
+    assert.equal(await subtitle.getAttribute('title'), expectedTitle, 'host row retains the full diagnostic');
     assert.equal(await subtitle.textContent(), expected, 'host row and toast agree');
     await ui.capture('authentication-failed');
   },

@@ -15,7 +15,9 @@ export {
   DEFAULT_REMOTE_FORWARD_PORT_BASE,
 } from './RemoteHost.js';
 export type {
+  ConnectOpts,
   RemoteHostDeps,
+  HostKeyErrorDetails,
   StatusListener,
   ExecOpts,
   ExecResult,
@@ -107,6 +109,9 @@ export {
 } from './hostKeys.js';
 export type { HostKeyStore, HostKeyDecision } from './hostKeys.js';
 
+export { generateOpenSshEd25519KeyPair } from './keyPair.js';
+export type { OpenSshKeyPair } from './keyPair.js';
+
 export {
   addManagedHost,
   addManagedHostWithInclude,
@@ -116,6 +121,7 @@ export {
   readSshConfig,
   readSshConfigDetailed,
   removeManagedHost,
+  renameManagedHost,
   updateManagedHostFields,
   upsertHost,
   updateHostFields,
@@ -152,6 +158,7 @@ export {
   resolveIdentityFingerprints,
   SSH_AGENT_UNAVAILABLE_CODE,
 } from './sshAuthentication.js';
+export type { AgentUnavailableReason } from './sshAuthentication.js';
 
 export type {
   AddHostInput,

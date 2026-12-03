@@ -10,10 +10,15 @@ import type {
   AsrEvent,
   AsrProvider,
   AudioTrace,
+  AudioGate,
   RefinementResult,
+  RetainedFailedVoiceAudio,
 } from '@cindy/voice-input-core';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
-import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
+import {
+  createMobileVoiceControllerSession,
+  replayMobileVoiceAudio,
+} from '@/session/mobileVoiceController';
 import { mobileVoiceEmptyTranscriptError } from '@/session/mobileVoiceInput';
 import { composerDocumentProjectedText, reconcileComposerVoiceDraft, serializeComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 
@@ -164,6 +169,127 @@ function credential(): StoredMobileVoiceCredential {
 }
 
 describe('mobileVoiceController', () => {
+  // PR #7126 / discussion_r4396776891: a rejected native drain used to skip
+  // controller cancellation. Existing cancel cases only resolved native stop.
+  // Unit: real session.cancel() must abort the gate and close ASR even on error.
+  it('cleans the speaker filter and ASR when cancelling after native drain fails', async () => {
+    const asr = new FinalOnlyAsrProvider();
+    const abort = vi.fn();
+    const gate: AudioGate = {
+      begin: vi.fn(), push: vi.fn(), finish: async () => undefined, abort,
+    };
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '',
+      audioGate: gate, onDraftChanged: vi.fn(),
+      startAudio: async () => async () => { throw new Error('native drain overflow'); },
+    });
+    await session.start();
+    abort.mockClear();
+    const stopsBeforeCancel = asr.stopCalls;
+
+    await expect(session.cancel()).rejects.toThrow('native drain overflow');
+
+    expect(abort).toHaveBeenCalledOnce();
+    expect(asr.stopCalls).toBeGreaterThan(stopsBeforeCancel);
+  });
+
+  it('fails capture if pending speaker settings reject instead of uploading unfiltered audio', async () => {
+    let reject!: (error: Error) => void;
+    const asr = new FinalOnlyAsrProvider();
+    const append = vi.spyOn(asr, 'appendAudio');
+    const error = vi.fn();
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '', onDraftChanged: vi.fn(), onError: error,
+      startAudio: startAudibleAudio, audioGate: new Promise((_resolve, fail) => { reject = fail; }),
+    });
+    await session.start();
+    reject(new Error('speaker settings unavailable'));
+    await Promise.resolve();
+    await expect(session.stop()).rejects.toThrow('speaker settings unavailable');
+    expect(append).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a short utterance delivered only by the stop receipt, while rejecting ordinary late events', async () => {
+    const asr = new FinalOnlyAsrProvider();
+    const append = vi.spyOn(asr, 'appendAudio');
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '', onDraftChanged: vi.fn(),
+      startAudio: async ({ onChunk }) => async () => {
+        const chunk = { pcm16: new Int16Array(160).fill(1000).buffer,
+          trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16000, durationMs: 10 } };
+        onChunk(chunk);
+        onChunk({ ...chunk, drained: true });
+      },
+    });
+    await session.start();
+    expect(await session.stop()).toBe('raw final');
+    expect(append).toHaveBeenCalledOnce();
+  });
+
+  it('waits for a pending native start and its drain before treating an immediate stop as silence', async () => {
+    let open!: () => void;
+    const asr = new FinalOnlyAsrProvider();
+    const append = vi.spyOn(asr, 'appendAudio');
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '', onDraftChanged: vi.fn(),
+      startAudio: ({ onChunk }) => new Promise((resolve) => {
+        open = () => resolve(async () => {
+          onChunk({ pcm16: new Int16Array(160).fill(1000).buffer, drained: true,
+            trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16000, durationMs: 10 } });
+        });
+      }),
+    });
+    const starting = session.start();
+    const stopping = session.stop();
+    open();
+    expect(await stopping).toBe('raw final');
+    await starting;
+    expect(append).toHaveBeenCalledOnce();
+  });
+
+  it('captures while the speaker settings load, and filters every retained chunk before ASR', async () => {
+    let resolveGate!: (gate: AudioGate | undefined) => void;
+    const pendingGate = new Promise<AudioGate | undefined>((resolve) => { resolveGate = resolve; });
+    const asr = new FinalOnlyAsrProvider();
+    const append = vi.spyOn(asr, 'appendAudio');
+    let emit!: (chunk: ArrayBuffer, trace?: AudioTrace) => void;
+    const gate: AudioGate = {
+      begin: (callback) => { emit = callback; },
+      push: (chunk, trace) => emit(new ArrayBuffer(chunk.byteLength), trace),
+      finish: async () => undefined,
+      abort: vi.fn(),
+    };
+    const open = vi.fn(startAudibleAudio);
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '',
+      audioGate: pendingGate, startAudio: open, onDraftChanged: vi.fn(),
+    });
+    await session.start();
+    expect(open).toHaveBeenCalledOnce();
+    expect(append).not.toHaveBeenCalled();
+    resolveGate(gate);
+    await session.stop();
+    expect(append).toHaveBeenCalledOnce();
+    expect(new Int16Array(append.mock.calls[0][0]).every((sample) => sample === 0)).toBe(true);
+  });
+
+  it('discards pending speaker audio on cancel, including a late settings result', async () => {
+    let resolveGate!: (gate: AudioGate | undefined) => void;
+    const pendingGate = new Promise<AudioGate | undefined>((resolve) => { resolveGate = resolve; });
+    const asr = new FinalOnlyAsrProvider();
+    const append = vi.spyOn(asr, 'appendAudio');
+    const session = createMobileVoiceControllerSession({
+      credential: credential(), asr, refiner: null, initialDraft: '',
+      audioGate: pendingGate, startAudio: startAudibleAudio, onDraftChanged: vi.fn(),
+    });
+    await session.start();
+    await session.cancel();
+    resolveGate(undefined);
+    await Promise.resolve();
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('removes selected quotes even when the first identical transcript arrives at stop (partials=%s)', async (partials) => {
     const initialDocument: ComposerDocument = { version: 1, nodes: [
       { type: 'quote', quote: { text: 'selected quote' } }, { type: 'text', text: 'raw final' },
@@ -592,13 +718,13 @@ describe('mobileVoiceController', () => {
       { entryId: 'history:raw final', text: 'refined final' },
     ]);
     expect(appliedLearning).toEqual([
-      {
+      expect.objectContaining({
         draft: 'prefix\nrefined final',
         rawTranscriptText: 'raw final',
         refinedText: 'refined final',
         start: 7,
         end: 20,
-      },
+      }),
     ]);
   });
 
@@ -1304,5 +1430,247 @@ describe('mobileVoiceController', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('stops pause refinement before it uses the managed session allowance kept for the final text', async () => {
+    vi.useFakeTimers();
+    try {
+      const asr = new FinalOnlyAsrProvider();
+      const refineInputs: string[] = [];
+      const session = createMobileVoiceControllerSession({
+        credential: credential(),
+        initialDraft: '',
+        asr,
+        refiner: {
+          async refine(input): Promise<RefinementResult> {
+            refineInputs.push(input.text);
+            return { accepted: true, sourceSegmentIds: input.segmentIds, basedOnText: input.text, refinedText: `${input.text}!`, elapsedMs: 1 };
+          },
+        },
+        // A voice-server that does not report its limit accepts 2 per session.
+        refineRequestBudget: () => ({ sessionKey: 'session-1', limit: 2 }),
+        startAudio: startAudibleAudio,
+        onDraftChanged: () => {},
+      });
+
+      await session.start();
+      asr.emit({ type: 'stable', text: 'First.', at: Date.now() });
+      await vi.advanceTimersByTimeAsync(3_000);
+      asr.emit({ type: 'stable', text: 'First. Second.', at: Date.now() });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(refineInputs).toEqual(['First.']);
+
+      const stopped = session.stop();
+      await vi.advanceTimersByTimeAsync(1_000);
+      // The final transcript (this provider finalizes to 'raw final') still
+      // gets the allowance that the second pause left unused.
+      await expect(stopped).resolves.toBe('raw final!');
+      expect(refineInputs).toEqual(['First.', 'raw final']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retains voiced PCM on ASR failure and replays it without reopening the microphone', async () => {
+    const retained: RetainedFailedVoiceAudio[] = [];
+    const baseCred = credential();
+    const noRefineCred: StoredMobileVoiceCredential = {
+      ...baseCred,
+      settings: { ...baseCred.settings!, refinementEnabled: false },
+    };
+    const startSubstantialAudibleAudio = async ({ onChunk }: {
+      onChunk: (chunk: { pcm16: ArrayBuffer; trace: AudioTrace }) => void;
+    }): Promise<() => Promise<void>> => {
+      onChunk({
+        pcm16: new Int16Array(6_000).fill(2_000).buffer,
+        trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 1, sampleRate: 24_000, durationMs: 250 },
+      });
+      return async () => undefined;
+    };
+    const failingAsr = new EmptyTranscriptAsrProvider();
+    const session = createMobileVoiceControllerSession({
+      credential: noRefineCred,
+      initialDraft: '前文：',
+      asr: failingAsr,
+      startAudio: startSubstantialAudibleAudio,
+      onDraftChanged: () => {},
+      onRetainedFailedAudio: (audio) => retained.push(audio),
+    });
+
+    await session.start();
+    await expect(session.stop()).rejects.toThrow();
+    expect(retained).toHaveLength(1);
+    expect(retained[0]!.durationMs).toBeGreaterThanOrEqual(200);
+
+    const replayAsr = new GatedStartAsrProvider();
+    const states: string[] = [];
+    const drafts: string[] = [];
+    const replayPromise = replayMobileVoiceAudio({
+      audio: retained[0]!,
+      credential: baseCred,
+      initialDraft: '前文：',
+      initialSelection: { start: 3, end: 3 },
+      asr: replayAsr,
+      refiner: {
+        async refine(input): Promise<RefinementResult> {
+          return {
+            accepted: true,
+            sourceSegmentIds: input.segmentIds,
+            basedOnText: input.text,
+            refinedText: '重放识别成功。',
+            elapsedMs: 1,
+          };
+        },
+      },
+      onDraftChanged: (draft) => drafts.push(draft),
+      onStateChanged: (next) => states.push(next),
+    });
+    replayAsr.resolveStart();
+    await expect(replayPromise).resolves.toBe('前文：重放识别成功。');
+    expect(replayAsr.appended.length).toBeGreaterThan(0);
+    expect(replayAsr.flushCalls).toBe(1);
+    expect(states).not.toContain('listening');
+    expect(drafts.at(-1)).toBe('前文：重放识别成功。');
+  });
+
+  // Regression: retry must never upload speech that the speaker gate muted.
+  it('retains only speaker-filtered PCM for failed-audio replay', async () => {
+    const retained: RetainedFailedVoiceAudio[] = [];
+    const base = credential();
+    let emit!: (chunk: ArrayBuffer, trace?: AudioTrace) => void;
+    let chunkCount = 0;
+    const gate: AudioGate = {
+      begin: (callback) => { emit = callback; },
+      push: (chunk, trace) => {
+        chunkCount += 1;
+        emit(chunkCount === 1 ? new ArrayBuffer(chunk.byteLength) : chunk, trace);
+      },
+      finish: async () => undefined,
+      abort: () => undefined,
+    };
+    const session = createMobileVoiceControllerSession({
+      credential: { ...base, settings: { ...base.settings!, refinementEnabled: false } },
+      initialDraft: '',
+      asr: new EmptyTranscriptAsrProvider(),
+      audioGate: gate,
+      startAudio: async ({ onChunk }) => {
+        for (let index = 0; index < 2; index += 1) {
+          onChunk({
+            pcm16: new Int16Array(4_000).fill(index === 0 ? 1_000 : 2_000).buffer,
+            trace: { capturedAt: 1, convertedAt: 1, chunkIndex: index, sampleRate: 16_000, durationMs: 250 },
+          });
+        }
+        return async () => undefined;
+      },
+      onDraftChanged: () => undefined,
+      onRetainedFailedAudio: (audio) => retained.push(audio),
+    });
+    await session.start();
+    await expect(session.stop()).rejects.toThrow();
+    expect(retained).toHaveLength(1);
+    expect(new Int16Array(retained[0]!.chunks[0]!.buffer).every((sample) => sample === 0)).toBe(true);
+    expect(new Int16Array(retained[0]!.chunks[1]!.buffer).every((sample) => sample === 2_000)).toBe(true);
+  });
+
+  // Regression: leaving a screen while a replay handshake is pending must
+  // release that voice session without waiting for the network to answer.
+  it('cancels an in-flight replay when its owner aborts', async () => {
+    const asr = new GatedStartAsrProvider();
+    const start = vi.spyOn(asr, 'start');
+    const abort = new AbortController();
+    const replay = replayMobileVoiceAudio({
+      audio: {
+        id: 'failed-voice', sampleRate: 16_000,
+        chunks: [new Uint8Array(new Int16Array(4_000).fill(2_000).buffer)],
+        totalBytes: 8_000, durationMs: 250, capturedAt: Date.now(), expiresAt: Date.now() + 60_000,
+      },
+      signal: abort.signal,
+      credential: credential(),
+      initialDraft: '',
+      asr,
+      refiner: null,
+      onDraftChanged: () => undefined,
+    });
+    for (let index = 0; index < 10 && start.mock.calls.length === 0; index += 1) await Promise.resolve();
+    expect(start).toHaveBeenCalledOnce();
+    abort.abort();
+    await expect(replay).rejects.toThrow('Voice replay cancelled');
+    asr.resolveStart();
+    await vi.waitFor(() => expect(asr.stopCalls).toBeGreaterThan(0));
+  });
+
+  it('does not retain failed audio on silent takes, explicit cancel, or mic capture error', async () => {
+    const retained: RetainedFailedVoiceAudio[] = [];
+    const baseCred = credential();
+    const noRefineCredential: StoredMobileVoiceCredential = {
+      ...baseCred,
+      settings: { ...baseCred.settings!, refinementEnabled: false },
+    };
+
+    // 1. Silent take
+    const silentAsr = new EmptyTranscriptAsrProvider();
+    const silentSession = createMobileVoiceControllerSession({
+      credential: noRefineCredential,
+      initialDraft: '',
+      asr: silentAsr,
+      startAudio: async ({ onChunk }) => {
+        onChunk({
+          pcm16: new Int16Array(4_000).buffer,
+          trace: { capturedAt: 1, convertedAt: 1, chunkIndex: 1, sampleRate: 16_000, durationMs: 250 },
+        });
+        return async () => undefined;
+      },
+      onDraftChanged: () => {},
+      onRetainedFailedAudio: (audio) => retained.push(audio),
+    });
+    await silentSession.start();
+    await expect(silentSession.stop()).resolves.toBe('');
+    expect(retained).toHaveLength(0);
+
+    // 2. Explicit user cancel
+    const cancelAsr = new FakeAsrProvider();
+    const cancelSession = createMobileVoiceControllerSession({
+      credential: noRefineCredential,
+      initialDraft: '',
+      asr: cancelAsr,
+      startAudio: async ({ onChunk }) => {
+        onChunk({
+          pcm16: new Int16Array(4_000).fill(2_000).buffer,
+          trace: { capturedAt: 1, convertedAt: 1, chunkIndex: 1, sampleRate: 16_000, durationMs: 250 },
+        });
+        return async () => undefined;
+      },
+      onDraftChanged: () => {},
+      onRetainedFailedAudio: (audio) => retained.push(audio),
+    });
+    await cancelSession.start();
+    await cancelSession.cancel();
+    expect(retained).toHaveLength(0);
+
+    // 3. Mic capture error
+    let triggerMicError: ((err: Error) => void) | undefined;
+    const micErrAsr = new FakeAsrProvider();
+    const micErrSession = createMobileVoiceControllerSession({
+      credential: noRefineCredential,
+      initialDraft: '',
+      asr: micErrAsr,
+      startAudio: async ({ onChunk, onError }) => {
+        triggerMicError = onError;
+        const pcm = new Int16Array(4_000);
+        pcm.fill(2_000);
+        onChunk({
+          pcm16: pcm.buffer,
+          trace: { capturedAt: 1, convertedAt: 1, chunkIndex: 1, sampleRate: 16_000, durationMs: 250 },
+        });
+        return async () => undefined;
+      },
+      onDraftChanged: () => {},
+      onRetainedFailedAudio: (audio) => retained.push(audio),
+    });
+    await micErrSession.start();
+    const emitMicError = triggerMicError as ((err: Error) => void) | undefined;
+    emitMicError?.(new Error('microphone interrupted'));
+    await Promise.resolve();
+    expect(retained).toHaveLength(0);
   });
 });

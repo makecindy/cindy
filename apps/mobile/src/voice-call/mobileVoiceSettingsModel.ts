@@ -1,0 +1,163 @@
+import {
+  REMOTE_CINDY_REALTIME_MODEL_ID,
+  REMOTE_CINDY_REALTIME_PRO_MODEL_ID,
+  type RemoteVoiceCallModelOption,
+  type RemoteVoiceCallProtocol,
+  type RemoteVoiceCallSelection,
+  type RemoteVoiceCallSettingsResult,
+  type RemoteVoiceCallVoiceOption,
+} from '@cindy/device-link';
+
+export const COMPATIBLE_REMOTE_REALTIME_PROTOCOLS: readonly RemoteVoiceCallProtocol[] = [
+  'openai-realtime',
+  'qwen-audio-realtime',
+];
+
+export function remoteVoiceModelKey(
+  model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'agent' | 'id'>,
+): string {
+  return JSON.stringify([model.providerId, model.agent ?? null, model.id]);
+}
+
+export function remoteVoiceSelectionKey(
+  selection: Pick<RemoteVoiceCallSelection, 'providerId' | 'agent' | 'modelId'>,
+): string {
+  return JSON.stringify([selection.providerId, selection.agent ?? null, selection.modelId]);
+}
+
+export function visibleRemoteVoiceModels(
+  models: readonly RemoteVoiceCallModelOption[],
+  selection: RemoteVoiceCallSelection | null,
+  previousSelection: RemoteVoiceCallSelection | null,
+): RemoteVoiceCallModelOption[] {
+  const selectedKey = selection ? remoteVoiceSelectionKey(selection) : null;
+  const preferredKey = selectedKey ?? (previousSelection ? remoteVoiceSelectionKey(previousSelection) : null);
+  const byOptionKey = new Map<string, RemoteVoiceCallModelOption>();
+  for (const model of models) {
+    const routeKey = remoteVoiceModelKey(model);
+    if (model.pickerVisible === false && routeKey !== selectedKey) continue;
+    const optionKey =
+      model.protocol === 'glm-realtime'
+        ? JSON.stringify([model.providerId, null, model.id])
+        : routeKey;
+    if (!byOptionKey.has(optionKey) || (preferredKey && routeKey === preferredKey)) {
+      byOptionKey.set(optionKey, model);
+    }
+  }
+  return Array.from(byOptionKey.values());
+}
+
+export function findRemoteVoiceModel(
+  models: readonly RemoteVoiceCallModelOption[],
+  selection: RemoteVoiceCallSelection | null,
+): RemoteVoiceCallModelOption | undefined {
+  if (!selection) return undefined;
+  const key = remoteVoiceSelectionKey(selection);
+  return models.find((model) => remoteVoiceModelKey(model) === key);
+}
+
+export function isCindyGatewayAlias(
+  providerId: string,
+  modelId: string,
+): 'standard' | 'pro' | null {
+  if (providerId !== 'xd') return null;
+  if (modelId === REMOTE_CINDY_REALTIME_MODEL_ID) return 'standard';
+  if (modelId === REMOTE_CINDY_REALTIME_PRO_MODEL_ID) return 'pro';
+  return null;
+}
+
+export function resolveRemoteVoiceOptions(
+  model: RemoteVoiceCallModelOption | undefined,
+  protocol: RemoteVoiceCallProtocol,
+): RemoteVoiceCallVoiceOption[] {
+  if (model && model.systemVoices.length > 0 && (!model.protocol || model.protocol === protocol)) {
+    return model.systemVoices;
+  }
+  if (protocol === 'openai-realtime') {
+    return [
+      'marin',
+      'cedar',
+      'alloy',
+      'ash',
+      'ballad',
+      'coral',
+      'echo',
+      'sage',
+      'shimmer',
+      'verse',
+    ].map((id) => ({ id, name: id }));
+  }
+  if (protocol === 'glm-realtime') {
+    return [
+      'tongtong',
+      'female-tianmei',
+      'male-qn-daxuesheng',
+      'male-qn-jingying',
+      'lovely_girl',
+      'female-shaonv',
+    ].map((id) => ({ id, name: id }));
+  }
+  return [];
+}
+
+export function buildSelectionForModel(
+  model: RemoteVoiceCallModelOption,
+  previousSelection: RemoteVoiceCallSelection | null,
+): RemoteVoiceCallSelection {
+  const key = remoteVoiceModelKey(model);
+  if (
+    previousSelection &&
+    remoteVoiceSelectionKey(previousSelection) === key &&
+    (!model.protocolLocked || previousSelection.protocol === model.protocol)
+  ) {
+    return previousSelection;
+  }
+  const protocol = model.protocol ?? 'openai-realtime';
+  const voices = resolveRemoteVoiceOptions(model, protocol);
+  return {
+    mode: 'realtime',
+    providerId: model.providerId,
+    ...(model.agent ? { agent: model.agent } : {}),
+    modelId: model.id,
+    protocol,
+    voice: voices[0]?.id ?? 'marin',
+  };
+}
+
+export function classifyRemoteVoiceSettingsError(
+  error: unknown,
+): 'unsupported_host' | 'offline' | 'failed' {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (
+    code === 'CHANNEL_NOT_ALLOWED' ||
+    /CHANNEL_NOT_ALLOWED|invalid_request|settings_unavailable|UNSUPPORTED/i.test(message)
+  ) {
+    return 'unsupported_host';
+  }
+  if (
+    code === 'DEVICE_OFFLINE' ||
+    code === 'LINK_CLOSED' ||
+    /offline|not connected|timeout|timed out/i.test(message)
+  ) {
+    return 'offline';
+  }
+  return 'failed';
+}
+
+export function parseRemoteVoiceSettingsResult(
+  raw: unknown,
+): RemoteVoiceCallSettingsResult | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Partial<RemoteVoiceCallSettingsResult>;
+  if (!Array.isArray(record.models)) return null;
+  return {
+    models: record.models,
+    selection: record.selection ?? null,
+    previousSelection: record.previousSelection ?? null,
+    resolvedDefault: record.resolvedDefault ?? null,
+  };
+}

@@ -17,7 +17,7 @@ import {
   type MenubarSettingsPatch,
 } from '../../shared/menubarQuota.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { createOverrideSettingsFile, portableOverrideSettings } from '../maker-host/override-settings-file.js';
 
 const log = desktopMakerLogger.child('menubar-settings');
 const MAX_IDS = 200;
@@ -47,6 +47,7 @@ export function normalizeMenubarSettings(raw: unknown): MenubarSettings {
       : d.statusText,
     lowAlert: typeof r.lowAlert === 'boolean' ? r.lowAlert : d.lowAlert,
     privacy: typeof r.privacy === 'boolean' ? r.privacy : d.privacy,
+    currency: r.currency === 'USD' || r.currency === 'CNY' ? r.currency : d.currency,
     scope: MENUBAR_USAGE_SCOPES.includes(r.scope as never) ? (r.scope as MenubarSettings['scope']) : d.scope,
   };
 }
@@ -64,6 +65,7 @@ export function sanitizeMenubarSettingsPatch(raw: unknown): MenubarSettingsPatch
         ? Array.isArray(r[key])
         : key === 'statusText'
           ? MENUBAR_STATUS_TEXT_MODES.includes(r[key] as never)
+          : key === 'currency' ? r.currency === 'USD' || r.currency === 'CNY' || r.currency === 'auto'
           : key === 'scope'
             ? MENUBAR_USAGE_SCOPES.includes(r[key] as never)
             : typeof r[key] === 'boolean';
@@ -89,3 +91,27 @@ export function writeMenubarSettings(patch: MenubarSettingsPatch): MenubarSettin
   if (Object.keys(clean).length > 0) store.writePatch(clean);
   return store.read();
 }
+
+const REMOTE_MENUBAR_SOURCE_PREFIX = 'remote:';
+
+function stripRemoteMenubarIds(values: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...values };
+  for (const key of ['order', 'hidden', 'shown'] as const) {
+    if (!Array.isArray(out[key])) continue;
+    const raw = out[key] as unknown[];
+    const filtered = raw.filter(
+      (id): id is string => typeof id === 'string' && !id.startsWith(REMOTE_MENUBAR_SOURCE_PREFIX),
+    );
+    if (filtered.length === 0 && raw.length > 0) {
+      delete out[key];
+    } else {
+      out[key] = filtered;
+    }
+  }
+  return out;
+}
+
+/** New-computer setup: values the user changed here, minus device-bound `remote:` source ids (docs/product-rules/new-device-setup-migration.md). */
+export const menubarPortableSettings = portableOverrideSettings(store, {
+  filter: stripRemoteMenubarIds,
+});

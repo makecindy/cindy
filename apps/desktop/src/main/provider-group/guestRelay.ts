@@ -15,9 +15,10 @@ import { reshareKeyForGuest, type RelayRunFailure } from '../remote-agent/host/g
 import type { GroupRelayLoad, GroupRelayMember, RemoteAgentGroupRelayDeps } from '../remote-agent/host/runHost.js';
 import type { RemoteAgentInvoke, RemoteAgentPoller } from '../remote-agent/controller/runClient.js';
 import { RemoteAgentRunClient } from '../remote-agent/controller/runClient.js';
+import { isRemoteRunLimitError } from '../remote-agent/controller/connectionPool.js';
 import { readSharedGroupStatus } from './sharedStatus.js';
 import { PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS } from './remoteHandler.js';
-import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './router.js';
+import { providerGroupImageModelId, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from './router.js';
 import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals } from './failurePolicy.js';
 import type { ProviderGroupOwnerScope } from './runtime.js';
 
@@ -25,6 +26,7 @@ import type { ProviderGroupOwnerScope } from './runtime.js';
 export const PROVIDER_GROUP_GUEST_INCAPABLE_MS = 10 * 60_000;
 
 export interface ProviderGroupGuestRelayDeps {
+  bindFastPolicy?: RemoteAgentGroupRelayDeps['bindFastPolicy'];
   /** 当前账号的分配器与负载(每次选电脑开头取一次)。 */
   scope(): ProviderGroupOwnerScope;
   readGroup(providerId: string): ProviderGroupConfig | null;
@@ -54,6 +56,35 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 } {
   /** 不支持接受受邀者任务的同账号电脑 → 到何时前不再试。 */
   const incapable = new Map<string, number>();
+  // Capacity is about retained instances, not runningTurns or model quota.
+  // Remember only actual executor refusals; new executors can explicitly confirm
+  // recovery on the next plan. Legacy/unreachable executors get a bounded hold.
+  const full = new Map<string, { providerId: string; until: number; isCurrent(): boolean; read?: Promise<boolean | undefined> }>();
+
+  async function capacityBlocked(agentDeviceId: string): Promise<boolean> {
+    const entry = full.get(agentDeviceId);
+    if (!entry) return false;
+    if (!entry.isCurrent()) { full.delete(agentDeviceId); return false; }
+    const read = entry.read ??= RemoteAgentRunClient.caps(deps.connect(agentDeviceId).invoke)
+      .then(caps => caps.runCapacityAvailable).catch(() => undefined)
+      .finally(() => { if (entry.read === read) entry.read = undefined; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let available: boolean | undefined;
+    try {
+      available = await Promise.race([read, new Promise<undefined>(resolve => {
+        timer = setTimeout(() => resolve(undefined), 1_500);
+      })]);
+    } finally { clearTimeout(timer); }
+    // Removal means another waiter confirmed recovery. Only a replacement
+    // entry is newer refusal evidence and must override this response.
+    if (full.get(agentDeviceId) !== entry) return full.has(agentDeviceId);
+    if (available === true || !entry.isCurrent() || (available === undefined && deps.now() >= entry.until)) {
+      full.delete(agentDeviceId);
+      return false;
+    }
+    if (available === false) entry.until = deps.now() + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+    return true;
+  }
 
   function isIncapable(agentDeviceId: string): boolean {
     const until = incapable.get(agentDeviceId);
@@ -72,6 +103,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
   }
 
   return {
+    ...(deps.bindFastPolicy ? { bindFastPolicy: deps.bindFastPolicy } : {}),
     sharedStatus: (providerId, guestController) => {
       const reshareKey = guestController ? reshareKeyForGuest(guestController) : undefined;
       return readSharedGroupStatus({
@@ -88,21 +120,36 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 
     noteReshareDenied: (agentDeviceId, reshareKey) => deps.noteReshareDenied?.(agentDeviceId, reshareKey),
 
-    async plan({ kind, model, providerId, exclude, reserve, reshareKey }) {
+    async plan({ kind, model, providerId, capability, exclude, reserve, reshareKey, direct }) {
       const config = deps.readGroup(providerId);
       if (!config) return null;
+      const scope = deps.scope();
+      // No background polling; forgotten/removed devices cannot accumulate
+      // indefinitely as groups and accounts change.
+      for (const [deviceId, entry] of full) {
+        if (!entry.isCurrent() || !deps.readGroup(entry.providerId)?.members.some(member => member.agentDeviceId === deviceId)) {
+          full.delete(deviceId);
+        }
+      }
       const skip = new Set(exclude);
+      let capacitySkipped = false;
       for (const member of config.members) {
         if (member.kind === 'device' && member.agentDeviceId && isIncapable(member.agentDeviceId)) skip.add(member.key);
         // 转分享：分享来的电脑只给它的主人同意过的人(provider-sharing.md §4.3)。
         if (reshareBlocked(member, reshareKey)) skip.add(member.key);
       }
-      const scope = deps.scope();
+      if (!direct && capability !== 'image.generate') await Promise.all(config.members
+        .filter(member => member.agentDeviceId && !member.paused && !skip.has(member.key))
+        .map(async member => {
+          if (await capacityBlocked(member.agentDeviceId!)) { skip.add(member.key); capacitySkipped = true; }
+        }));
+      if (!scope.isCurrent()) return { kind: 'unavailable' };
       let load: GroupRelayLoad | undefined;
       const pick = await scope.router.pick({
         providerId,
         agentKind: kind as AgentKind,
         model,
+        ...(capability ? { capability } : {}),
         exclude: skip,
         // 这一轮试过不行的再来选：现读最新状态(状态以本机为准，2026-10-11)。
         ...(exclude.size > 0 ? { fresh: true } : {}),
@@ -115,15 +162,21 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         return { kind: 'unavailable' };
       }
       if (pick.kind === 'none') return null;
-      if (pick.kind === 'unavailable') return { kind: 'unavailable' };
+      if (pick.kind === 'unavailable') {
+        const { full, usageLimit } = pick;
+        return { kind: 'unavailable', ...(full || capacitySkipped ? { full: true as const } : {}), usageLimit };
+      }
       const { member } = pick;
       if (member.kind === 'local' || !member.agentDeviceId) return { kind: 'local', ...(load ? { load } : {}) };
+      const view = capability ? pick.resolved.find(row => row.member.key === member.key)?.view : undefined;
+      const imageModelId = view ? providerGroupImageModelId(view, providerId, model) : undefined;
       return {
         kind: 'member',
         memberKey: member.key,
         agentDeviceId: member.agentDeviceId,
         providerId: member.providerId,
         sameAccount: member.kind === 'device',
+        ...(imageModelId ? { imageModelId } : {}),
         ...(load ? { load } : {}),
       };
     },
@@ -132,12 +185,20 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 
     noteStartFailure(providerId, member: GroupRelayMember, error, model) {
       const config = deps.readGroup(providerId);
-      if (!config?.members.some((m) => m.key === member.memberKey)) return false;
+      if (!config) return false;
+      // 历史中转会话的原成员可能已移出组：续接先回到原电脑保留原生历史，若该电脑在启动阶段因自身不可用
+      // (如关闭远程调用、离线、鉴权失效)失败，只要组仍在且开启自动换电脑，仍允许签发换电脑凭证迁移到
+      // 组内其他可用电脑(与直连历史恢复 provider-sharing-direct-execution.md 同口径)，但不向组状态写入已移出成员。
+      const inGroup = config.members.some((m) => m.key === member.memberKey);
       const message = errorText(error);
+      if (inGroup && isRemoteRunLimitError(error)) {
+        full.set(member.agentDeviceId, { providerId, until: deps.now() + PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
+          isCurrent: deps.scope().isCurrent });
+      }
       // 同账号那台太旧、还不能按受邀者隔离：不冷却它(本机自己的任务照常分过去)，只是一阵子不再给它受邀者的任务。
       // 分享来的电脑本来就把本机当受邀者隔离，不会因为这个原因接不下(真接不下时按下面的判定换下一台)。
       if (member.sameAccount && /REMOTE_AGENT_PEER_TOO_OLD|REMOTE_AGENT_UNSUPPORTED/.test(message)) {
-        incapable.set(member.agentDeviceId, deps.now() + PROVIDER_GROUP_GUEST_INCAPABLE_MS);
+        if (inGroup) incapable.set(member.agentDeviceId, deps.now() + PROVIDER_GROUP_GUEST_INCAPABLE_MS);
         return config.autoSwitch;
       }
       // 与本机自己的任务同一个判定(failurePolicy)：换到哪台都一样的不换，那台账号的问题记进组的状态；
@@ -149,19 +210,21 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         phase: 'start',
         relay: true,
         member: member.memberKey,
+        ...(inGroup ? {} : { inGroup: false }),
         ...describeProviderGroupFailure(signals, decision),
       });
       if (decision.action !== 'switch') return false;
-      if (decision.cool) {
+      if (inGroup && decision.cool) {
         const now = deps.now();
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(
           providerId,
           member.memberKey,
           now + (decision.cause === 'usage-limit' && model ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS),
-          decision.cause === 'usage-limit' ? model : undefined,
+          scopedModel,
         );
       }
-      // 账号问题仍冷却，关闭自动换电脑时把原错误交给受邀者，与运行中的口径一致。
+      // 账号问题仍冷却(仅当前组成员)，关闭自动换电脑时把原错误交给受邀者，与运行中的口径一致。
       return config.autoSwitch;
     },
 
@@ -187,7 +250,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
               ? Math.min(resetAt, now + PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS)
               : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS)
           : now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
-        const scopedModel = decision.cause === 'usage-limit' ? model : undefined;
+        const scopedModel = decision.cause === 'usage-limit' || decision.cause === 'overload' ? model : undefined;
         deps.scope().router.markCooling(providerId, member.memberKey,
           scopedModel ? until : Math.min(until, now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS), scopedModel);
       }

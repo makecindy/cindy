@@ -40,16 +40,19 @@ import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
 export type { OrcaTeamWorker, OrcaCollaborationSettings, OrcaWorkerAgentKind, OrcaWorkerPermissionMode };
+export type OrcaWorkerFormAgentKind = OrcaWorkerAgentKind | 'acp';
 
 /** 创建 Worker 表单(开启协同与追加 Worker 共用)。 */
 export interface OrcaWorkerFormValue {
   role: string;
   /** 手动选择或恢复的完整路线；仅供控制端表单使用，不进入创建协议。 */
   modelSelectionExplicit?: boolean;
-  agent: OrcaWorkerAgentKind;
+  modelGroup?: { id: string; name: string };
+  agent: OrcaWorkerFormAgentKind;
   /** null = 跟随被控端默认(该 Agent 上次新建任务的选择,回落 Lead 模型)。 */
-  model: { id: string; providerId: string | null; effort: string | null; fast: boolean } | null;
+  model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast' } | null;
   permissionMode: OrcaWorkerPermissionMode;
+  followPermissionDefault?: boolean;
   initialTask: string;
   /** 缺省为 Lead 所在电脑；指定后模型与目录都属于该运行设备。 */
   executionDeviceId?: string;
@@ -78,6 +81,8 @@ export function parseOrcaExecutionDevices(value: unknown): OrcaExecutionDeviceVi
       name: typeof row.name === 'string' && row.name ? row.name : row.deviceId,
       platform: typeof row.platform === 'string' ? row.platform : null,
       supported: row.supported === true,
+      ...(row.supportsAgentDevice === true ? { supportsAgentDevice: true } : {}),
+      ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
     }];
   });
 }
@@ -99,7 +104,7 @@ export function orcaWorkerFormFromPrefs(
   return {
     role: 'developer',
     agent,
-    model: { id: remembered.model, providerId: null, effort: remembered.effort, fast: remembered.fast },
+    model: { id: remembered.model, providerId: remembered.providerId ?? null, effort: remembered.effort, fast: remembered.fast },
     permissionMode: prefs.workerPermissionMode,
     initialTask: '',
   };
@@ -128,7 +133,7 @@ export function convergeOrcaWorkerModel(
   return {
     ...model,
     effort,
-    fast: model.fast && option.supportsFastMode && capabilities.hasFastMode,
+    fast: option.supportsFastMode && capabilities.hasFastMode && (model.fast !== 'ultrafast' || option.supportsUltrafastMode) ? model.fast : false,
   };
 }
 
@@ -146,8 +151,8 @@ export function narrowOrcaWorkerProvider(
   providers: readonly ProviderView[] | null,
 ): OrcaWorkerFormValue {
   const model = form.model;
-  // 另一台电脑(远程供应商)的选择来自那台的目录，已在选择器里按那份收窄过。
-  if (!model || !providers || orcaWorkerAgentElsewhere(form)) return form;
+  // 插件引擎 Worker 不走内置供应商目录收窄；另一台电脑(远程供应商)的选择来自那台的目录，已在选择器里收窄过。
+  if (!model || !providers || form.agent === 'acp' || orcaWorkerAgentElsewhere(form)) return form;
   const views = [...providers];
   const providerId = model.providerId
     && chatEligibleSourcesForModel(views, model.id, form.agent).some((candidate) => candidate.id === model.providerId)
@@ -171,7 +176,7 @@ export function narrowOrcaWorkerProvider(
       : model.effort && efforts.includes(model.effort)
       ? model.effort
       : entry.defaultEffort ?? efforts[0] ?? null;
-  const fast = model.fast && entry.supportsFastMode === true;
+  const fast = entry.supportsFastMode === true && (model.fast !== 'ultrafast' || entry.supportsUltrafastMode) ? model.fast : false;
   return effort === model.effort && fast === model.fast
     ? narrowed
     : { ...narrowed, model: { ...model, providerId, effort, fast } };
@@ -206,12 +211,13 @@ function formWireFields(form: OrcaWorkerFormValue) {
   const model = form.model;
   return {
     ...(model ? { model: model.id } : {}),
+    ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
     ...(model?.effort ? { effort: model.effort } : {}),
     // 选了具体模型就显式发送 Fast(含 false):省略会让被控端沿用 Lead / 默认的 Fast,与表单相反。
     // 「默认」模型(null)才省略,交给被控端一并解析。模型不支持 Fast 时被控端按 false 落。
     ...(model ? { fast: model.fast } : {}),
     ...(model?.providerId ? { providerId: model.providerId } : {}),
-    workerPermissionMode: form.permissionMode,
+    ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
     ...(form.executionDeviceId ? {
       executionDeviceId: form.executionDeviceId,
       ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),
@@ -239,6 +245,7 @@ export function buildOrcaEnableOptions(
 // ─── 错误文案 ────────────────────────────────────────────────────────────────
 
 const ORCA_ERROR_CODES = [
+  'PLUGIN_ENGINE_CANNOT_LEAD',
   'WORKER_LIMIT_HARD_EXCEEDED',
   'NO_PROVIDER_FOR_AGENT',
   'PROVIDER_ROUTE_UNAVAILABLE',
@@ -312,12 +319,15 @@ export function isOrcaCollabEligible(
 export async function readOrcaCollabEntryStatus(
   maker: MobileMakerTransport,
   session: Pick<RemoteSession, 'orcaRole' | 'orcaRemoteLead' | 'workspaceKind' | 'workingDir' | 'remoteHostId'>,
-  agent: OrcaWorkerAgentKind,
+  agent: OrcaWorkerFormAgentKind,
 ): Promise<Exclude<OrcaCollabEntryStatus, 'loading'>> {
   if (!isOrcaCollabEligible(session)) return 'ineligible';
   let capabilities;
   try {
-    capabilities = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+    const probeAgent = agent === 'acp'
+      ? (await maker.listAvailableAgents().catch(() => []))[0] ?? 'claude-code'
+      : agent;
+    capabilities = normalizeMobileAgentCapabilities(await maker.getCapabilities(probeAgent));
   } catch (error) {
     return isOrcaUnsupportedError(error) ? 'unsupported' : 'unavailable';
   }
@@ -367,12 +377,12 @@ const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  */
 async function assertWorkerPermissionSupported(
   maker: MobileMakerTransport,
-  agent: OrcaWorkerAgentKind,
-  placement: { executionDeviceId?: string; agentDeviceId?: string | null },
+  agent: OrcaWorkerFormAgentKind,
+  placement: { executionDeviceId?: string; agentDeviceId?: string | null; modelGroup?: OrcaWorkerFormValue['modelGroup'] | string },
 ): Promise<void> {
-  // 权限协议位属于 Lead 宿主。远端 Worker / 远程供应商 Worker 的 Agent 可以只安装在另一台电脑上，
+  // 权限协议位属于 Lead 宿主。插件引擎 / 远端 Worker / 远程供应商 Worker 的 Agent 可以不在本机内置列表，
   // 因此用 Lead 已注册的 Agent 查询宿主能力，不要求 Lead 也安装该 Worker Agent。
-  const probeAgent = placement.executionDeviceId || typeof placement.agentDeviceId === 'string'
+  const probeAgent = agent === 'acp' || placement.modelGroup || placement.executionDeviceId || typeof placement.agentDeviceId === 'string'
     ? (await maker.listAvailableAgents())[0]
     : agent;
   const capabilities = probeAgent
@@ -380,6 +390,9 @@ async function assertWorkerPermissionSupported(
     : null;
   if (capabilities?.supportsOrcaWorkerPermissionMode !== true) {
     throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Orca Worker permission mode');
+  }
+  if (placement.modelGroup && capabilities?.supportsOrcaWorkerModelGroup !== true) {
+    throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Worker model groups');
   }
   // 旧被控端会静默丢掉 agentDeviceId，把 Worker 建在别处：表单展示后被控端降级时同样 fail-closed。
   if (placement.agentDeviceId !== undefined && capabilities?.supportsOrcaWorkerAgentDevice !== true) {
@@ -541,6 +554,12 @@ export function orcaWorkerDisplayName(worker: Pick<OrcaTeamWorker, 'role' | 'lab
   return worker.label && worker.label !== worker.role ? `${worker.role} #${worker.label}` : worker.role;
 }
 
-export function orcaAgentLabel(agent: OrcaWorkerAgentKind): string {
-  return agent === 'codex' ? 'Codex' : agent === 'pi' ? 'Pi' : 'Claude Code';
+export function orcaAgentLabel(agent: OrcaWorkerFormAgentKind): string {
+  return agent === 'acp'
+    ? i18n.t('models.pluginEngines.genericName')
+    : agent === 'codex'
+      ? 'Codex'
+      : agent === 'pi'
+        ? 'Pi'
+        : 'Claude Code';
 }

@@ -1,3 +1,6 @@
+import { createLiziMcpProviders } from '@cindy/mcps';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -10,7 +13,8 @@ import {
   setCodexEnvironmentShutdownHook,
   shutdownCodexEnvironment,
   unregisterCodexMcpThreadContext,
-} from '../codexEnvironment.js';
+  closeCodexMcpSessionInstance,
+} from '../codexEnvironment.desktop.js';
 import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY, CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../codexBuiltinToolPolicy.js';
 import { registerAppServer, clearAppServerConfigs } from '../../mcp-apps/runtime.js';
 import { CINDY_MAKE_VENDOR_OPTION_KEY } from '../../../shared/cindyMakeSession.js';
@@ -39,18 +43,6 @@ function testProvider(): McpProvider {
       type: 'sdk',
       name: 'cindy_test',
       instance: new McpServer({ name: 'cindy_test', version: '1.0.0' }),
-    }),
-  };
-}
-
-function slackProvider(isBound: () => boolean): McpProvider {
-  return {
-    name: 'cindy_slack',
-    isEnabled: isBound,
-    toClaudeSdkConfig: () => ({
-      type: 'sdk',
-      name: 'cindy_slack',
-      instance: new McpServer({ name: 'cindy_slack', version: '1.0.0' }),
     }),
   };
 }
@@ -88,6 +80,43 @@ describe('codexEnvironment', () => {
     setCodexEnvironmentShutdownHook(null);
     await shutdownCodexEnvironment();
     clearAppServerConfigs();
+  });
+
+  // Regression: Codex handle cleanup used to remove only thread identity, retaining
+  // full McpServer objects without a client DELETE. Unit tier, real loopback bridge;
+  // existing tests covered routing but not retained transports across ended instances.
+  it('releases ended instance transports without closing a sibling or a replacement thread', async () => {
+    const config = await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
+    const bridge = config.bridge!;
+    const initialize = async (instance: string) => {
+      const url = new URL(bridge.url('cindy_test'));
+      url.searchParams.set('instance', instance);
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}`, accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+          protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' },
+        } }),
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+    await initialize('sibling');
+    for (const instance of ['first', 'second', 'third']) {
+      const ctx = { agentKind: 'codex' as const, sessionId: 'task', sessionInstanceId: instance, workingDir: '/repo', vendorOptions: {} };
+      registerCodexMcpThreadContext('thread', ctx);
+      await initialize(instance);
+      expect(bridge.mcpSessionCount()).toBe(2);
+      // Rewind/fork keeps the same instance and must not lose its already-started MCP client.
+      unregisterCodexMcpThreadContext('thread', instance);
+      registerCodexMcpThreadContext('replacement-thread', ctx);
+      expect(bridge.mcpSessionCount()).toBe(2);
+      unregisterCodexMcpThreadContext('replacement-thread', instance);
+      closeCodexMcpSessionInstance(instance);
+      expect(bridge.mcpSessionCount()).toBe(1);
+    }
+    closeCodexMcpSessionInstance('sibling');
+    expect(bridge.mcpSessionCount()).toBe(0);
   });
 
   it('reuses one bridge and exposes unbound MCP server URLs', async () => {
@@ -133,6 +162,7 @@ describe('codexEnvironment', () => {
     const appProxy = vi.fn((read: () => AppServerConfig, context: McpProviderContext) => {
       expect(read()).toEqual({
         id: 'custom_test',
+        name: 'Custom Test',
         url: 'https://example.test/mcp',
         transport,
         headers: { Authorization: 'Bearer test-only-token' },
@@ -435,24 +465,32 @@ describe('codexEnvironment', () => {
     );
   });
 
-  it('Slack 在 bridge 启动后完成绑定时，清缓存会按最新 provider gate 重建', async () => {
+  it('keeps the existing Slack gateway callable across binding changes without restarting the shared host', async () => {
     let bound = false;
-    const providers = [testProvider(), slackProvider(() => bound)];
-    const logger = noopLogger();
-
-    const beforeBind = await getCodexExtraSpawnConfig({ mcpProviders: providers, logger });
-    expect(beforeBind.extraArgs.some((arg) => arg.startsWith('mcp_servers.cindy_slack.'))).toBe(false);
-
-    // Codex 的 provider 集合冻结在首个 cached spawn config；仅改变绑定态还不会出现。
-    bound = true;
-    const stillFrozen = await getCodexExtraSpawnConfig({ mcpProviders: providers, logger });
-    expect(stillFrozen).toBe(beforeBind);
-    expect(stillFrozen.extraArgs.some((arg) => arg.startsWith('mcp_servers.cindy_slack.'))).toBe(false);
-
-    // hook-control 收到 bound gate 翻转后会走同一失效出口，再次构建即可看到工具。
-    await shutdownCodexEnvironment();
-    const afterBind = await getCodexExtraSpawnConfig({ mcpProviders: providers, logger });
-    expect(afterBind.extraArgs.some((arg) => arg.startsWith('mcp_servers.cindy_slack.'))).toBe(true);
+    const providers = createLiziMcpProviders({ slackHook: { getBridge: () => ({
+      availability: () => ({ connected: true, bound, serverSupportsTools: true }),
+      callTool: async () => ({ ok: true as const, result: { bound } }),
+    }) } });
+    const config = await getCodexExtraSpawnConfig({ mcpProviders: providers, logger: noopLogger() });
+    registerCodexMcpThreadContext('slack-thread', {
+      agentKind: 'codex', workingDir: '/workspace', sessionId: 'slack-session', sessionInstanceId: 'slack-instance',
+    });
+    const url = new URL(config.buildSessionMcpConfig!('slack-instance')['mcp_servers.cindy_slack.url'] as string);
+    const client = new Client({ name: 'slack-recovery', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { Authorization: `Bearer ${config.bridge!.token}` } },
+    }));
+    try {
+      for (const next of [false, true, false]) {
+        bound = next;
+        const result = await client.callTool({ name: 'slack_status', arguments: {}, _meta: { threadId: 'slack-thread' } });
+        expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ bound });
+        expect(await getCodexExtraSpawnConfig({ mcpProviders: providers, logger: noopLogger() })).toBe(config);
+      }
+    } finally {
+      await client.close();
+      unregisterCodexMcpThreadContext('slack-thread');
+    }
   });
 
   it('serializes remote HTTP custom headers as env_http_headers -c overrides (no bridge)', async () => {
