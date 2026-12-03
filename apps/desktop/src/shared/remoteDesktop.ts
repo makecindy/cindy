@@ -46,6 +46,7 @@ export interface DesktopHostCommand {
   /** Local-only: retain the system-selected Wayland stream for this lease. */
   portalCapture?: boolean;
   attemptId?: string;
+  retire?: true;
   candidates?: RemoteDesktopIceCandidate[];
   after?: number;
   nativeCapture?: boolean;

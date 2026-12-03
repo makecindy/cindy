@@ -315,11 +315,6 @@ import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { decideRemoteSessionExit } from './remoteSessionExit';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
-  ControlledBanner,
-  useComposerCollapsed,
-  useControlledBy,
-} from '@/features/remote-device/ControlledBanner';
-import {
   commandsForHelpCard,
   loadAllCommands,
   dispatchCommand,
@@ -636,8 +631,6 @@ interface CCAgentSessionViewProps {
   routeOwner?: boolean;
   compact?: boolean;
   orcaMode?: boolean;
-  /** 在输入区显示被控端提示。普通路由自动显示；完整态居中，折叠态位于 token 左侧。 */
-  showControlledBanner?: boolean;
   /**
    * 工具行采用紧凑布局 (flex-wrap 兜底)。
    * 之前从 orcaMode 派生 — 但 OrcaSplitView 的 toggle layout 下 pane 是满宽的,
@@ -993,7 +986,6 @@ function CCAgentSessionContent({
   routeOwner,
   compact,
   orcaMode,
-  showControlledBanner = false,
   compactToolbar = false,
   showRsbToggle = false,
   viewVisible = true,
@@ -1160,10 +1152,6 @@ function CCAgentSessionContent({
         viewVisible &&
         navigationMode !== 'sidebar-embedded' &&
         navigationMode !== 'split-pane'));
-  const showComposerControlledBanner = viewVisible && (ownsRoute || showControlledBanner);
-  const controlledBy = useControlledBy();
-  const hasControlledBanner = showComposerControlledBanner && controlledBy.length > 0;
-  const controlledBannerCollapsed = useComposerCollapsed(sessionId ?? null);
   const isMac = window.electronAPI?.platform === 'darwin';
   // messageWidth：消息流容器宽度（视觉边距 50px / compact 20px）
   // inputWidth：ChatInput / 状态栏 / workingDir 行的宽度（视觉边距 40px / compact 10px）
@@ -1181,13 +1169,11 @@ function CCAgentSessionContent({
     messageWidth,
     inputWidth,
     inputPad,
-    inputHalfWidth,
     isCompact,
     getMessageWidth,
   } = useProportionalWidth(STANDARD_CHAT_MESSAGE_WIDTH, {
     compact: isCompactRail,
   });
-  const controlledBannerMaxWidth = `min(${inputHalfWidth}, ${CONTROLLED_BANNER_MAX_WIDTH}px)`;
   const { sessions: allSessions, refreshSessions, patchLocal: patchLocalSession } = useCCSessions();
   // /ctr 接管态: attached=true 时把 ChatInput 替换为 TakeoverMask, 防止 desktop
   // 用户跟 IM 端 race; permission/ask/plan 三个 prompt 不替换 — 它们是 SDK 反向触
@@ -1257,7 +1243,6 @@ function CCAgentSessionContent({
     search.set('settingsPage', 'voice');
     navigate(`${location.pathname}?${search.toString()}`);
   }, [location.pathname, location.search, navigate]);
-  const showCenteredControlledBanner = hasControlledBanner && !controlledBannerCollapsed;
   // assistant 气泡左侧的伙伴头像。节点在整场对话里是同一个,memo 住让 MessageItem
   // 的 memo 比较仍然成立(否则每帧新节点 = 全流重渲染)。
   const botAssistantAvatar = useMemo(
@@ -6984,8 +6969,6 @@ function CCAgentSessionContent({
           pendingRemoteDesktopConfirmation || pendingInputHandoff)}
         className="mb-0"
       />
-      {showCenteredControlledBanner && <ControlledBanner
-        placement="composer" maxWidth={controlledBannerMaxWidth} sessionId={sessionId ?? null} />}
     </>
   );
 
@@ -7277,7 +7260,7 @@ function CCAgentSessionContent({
               className="mx-auto grid grid-cols-1 grid-rows-1 items-center"
               style={{ width: inputWidth }}
             >
-              {!pendingPlanReview || (hasControlledBanner && controlledBannerCollapsed) ? (
+              {!pendingPlanReview ? (
                 <RunningStatusBar
                   key={sessionId}
                   sessionKey={sessionId ?? null}
@@ -7325,15 +7308,7 @@ function CCAgentSessionContent({
                     else if (backgroundActivity.active || composerBackground.executorWork) void backgroundActivity.stopAll();
                     else void backgroundBash.stopAll();
                   }}
-                  rightLeadingSlot={
-                    hasControlledBanner && controlledBannerCollapsed ? (
-                      <ControlledBanner
-                        placement="composer"
-                        maxWidth={controlledBannerMaxWidth}
-                        sessionId={sessionId ?? null}
-                      />
-                    ) : null
-                  }
+                  rightLeadingSlot={null}
                   centeredSlot={composerCenter}
                   composerHeaderRef={showComposerHeader ? setComposerHeaderTarget : undefined}
                   className="col-start-1 row-start-1"
@@ -7599,6 +7574,7 @@ function CCAgentSessionContent({
                   // Picking 「回复」 brings the caret here, ready to type the reply.
                   focusRequest={pendingReplyQuote}
                   showBuddyNewHint={botChatIdentity?.canonicalChat === true}
+                  buddy={botChatIdentity ?? undefined}
                   onSend={handleSend}
                   onComposerTyping={handleComposerTyping}
                   onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
@@ -8145,7 +8121,6 @@ function HandoffSourcePill({
 // ---------------------------------------------------------------------------
 
 const STATUS_BAR_FADE_MS = 400;
-const CONTROLLED_BANNER_MAX_WIDTH = 420;
 
 function ComposerCenterGroup({ children }: { children: ReactNode }) {
   return <div data-composer-center-group="true"

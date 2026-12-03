@@ -50,9 +50,19 @@ export async function settleChatOutbox(store: DurableOutboxStore, roomId: string
 
 /** A later rejoin must not silently send drafts written before access was removed. */
 export async function suspendChatOutbox(store: DurableOutboxStore, roomId: string) {
-  for (const row of store.getSnapshot()) {
-    if (row.chat?.roomId === roomId && !row.suspended) {
-      await store.update(row, { state: 'failed', suspended: true, error: 'CONVERSATION_NOT_FOUND' });
+  for (const initial of store.getSnapshot()) {
+    if (initial.chat?.roomId !== roomId) continue;
+    let row: DurableOutboxRecord | undefined = initial;
+    while (row && !row.suspended) {
+      try {
+        await store.update(row, { state: 'failed', suspended: true, error: 'CONVERSATION_NOT_FOUND' });
+        break;
+      } catch (error) {
+        // A receipt or a prepared body can finish writing while the other pass
+        // discovers revocation. Suspend that revision, keeping its exact body.
+        if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
+        row = store.getSnapshot().find(candidate => candidate.item === initial.item);
+      }
     }
   }
 }
@@ -60,20 +70,28 @@ export async function suspendChatOutbox(store: DurableOutboxStore, roomId: strin
 /** One account runner; uses the existing durable ledger, never the computer/session transport. */
 export function createChatOutboxDelivery(deps: {
   store: DurableOutboxStore; client: ReturnType<typeof createChatServerClient>;
-  current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
+  signal?: AbortSignal; current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
 }) {
-  let running: Promise<void> | undefined;
+
   const { store, client } = deps;
   const current = (row: DurableOutboxRecord) => deps.current() && store.getAccountId() === row.accountId
     && store.getSnapshot().includes(row);
-  const run = async () => {
+  const revoking = new Set<string>();
+  const newlyShared = new WeakSet<DurableOutboxRecord>();
+  const pass = async (history: boolean, retryableFailures: Set<string>) => {
     const blocked = new Set<string>();
     for (let row of store.getSnapshot()) {
       if (!deps.canRun() || !deps.current()) return;
-      if (!row.chat || !current(row)) continue;
+      if (!row.chat || store.getAccountId() !== row.accountId) continue;
+      const confirming = !!row.chat.messageId && row.chat.shareToMain?.state !== 'pending';
+      if (confirming !== history) continue;
       const room = row.chat.roomId;
+      if (retryableFailures.has(room)) continue;
+      // A disk write begun before suspension may publish after this snapshot.
+      // Re-read the head before attempting a later message from the same room.
+      if (!current(row)) return true;
       // A cross-device duplicate is already sent; retain its posted marker without polling for an unknown ID.
-      if (row.chat.shareToMain?.state === 'sent' && row.chat.shareToMain.messageId === null) continue;
+      if (row.chat.shareToMain?.state === 'sent' && row.chat.shareToMain.messageId === null && !newlyShared.delete(row)) continue;
       // A later rejection cannot disprove a previous POST whose outcome was lost.
       const previouslyStarted = row.enqueueStarted === true;
       if (blocked.has(room)) continue;
@@ -82,26 +100,24 @@ export function createChatOutboxDelivery(deps: {
       if (row.suspended || row.state === 'failed') { blocked.add(room); continue; }
       const guard = () => {
         if (!current(row) || !deps.canRun()) throw new Error('OUTBOX_OWNER_CHANGED');
-        if (client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
+        if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
       };
       try {
         await client.syncListState(); guard();
-        if (client.personalList.hidden(room)) {
-          row = await store.update(row, { state: 'failed', suspended: true, error: 'CONVERSATION_NOT_FOUND' });
-          blocked.add(room); await deps.accessLost(room); continue;
-        }
         if (row.chat!.messageId) {
           if (row.chat!.shareToMain?.state === 'pending') {
             try {
               const result = await client.shareToMain(room, row.chat!.messageId!, row.chat!.input.threadRootId!, {
-                body: row.chat!.shareToMain.body,
+                signal: deps.signal, body: row.chat!.shareToMain.body,
                 save: async body => {
                   guard(); row = await store.update(row, { chat: { ...row.chat!, shareToMain: { state: 'pending', body } } }); guard();
                 },
               });
               guard(); row = await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!, state: 'sent', messageId: result.messageId, error: undefined } } }); guard();
+              if (result.messageId === null) newlyShared.add(row);
+              void confirm(true).catch(() => undefined);
             } catch (error) {
-              if (!current(row) || !deps.current()) return;
+              if (!current(row)) return deps.current() && deps.canRun();
               if (chatAccessLost(error)) throw error;
               const unavailable = error instanceof Error && error.message === 'SHARE_UNAVAILABLE';
               await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
@@ -109,6 +125,7 @@ export function createChatOutboxDelivery(deps: {
               continue;
             }
           }
+          if (!history) continue;
           const previous = peekChatMessages(room, row.chat!.input.threadRootId);
           const oldest = previous?.page.messages.reduce<string | undefined>((seq, message) => !seq || BigInt(message.seq) < BigInt(seq) ? message.seq : seq, undefined)
             ?? row.chat!.afterServerSequence;
@@ -135,7 +152,7 @@ export function createChatOutboxDelivery(deps: {
           continue;
         }
         let input = row.chat!.input;
-        if (!row.chat!.body) {
+        if (!row.chat!.body && (input.mentions.all || input.mentions.allBots || input.mentions.botIds.length)) {
           const [members, self] = await Promise.all([client.members(room), client.me()]); guard();
           const joined = members.filter(member => member.state === 'joined');
           if (input.mentions.botIds.some(id => !joined.some(member => member.id === id))) throw new Error('MENTION_UNAVAILABLE');
@@ -145,7 +162,7 @@ export function createChatOutboxDelivery(deps: {
         }
         row = await store.update(row, { state: 'sending', error: undefined,
           ...(row.chat!.body ? { enqueueStarted: true } : {}) }); guard();
-        const receipt = await client.send(room, input, { body: row.chat!.body, save: async body => {
+        const receipt = await client.send(room, input, { signal: deps.signal, body: row.chat!.body, save: async body => {
           guard(); row = await store.update(row, { chat: { ...row.chat!, body }, enqueueStarted: true }); guard();
         } });
         guard();
@@ -154,31 +171,62 @@ export function createChatOutboxDelivery(deps: {
         // This closes the restart gap between POST success and the next history read.
         await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
       } catch (error) {
-        if (!current(row) || !deps.current()) return;
+        if (!current(row)) return deps.current() && deps.canRun();
+        if (revoking.has(room)) return;
+        const lost = chatAccessLost(error);
+        if (lost) revoking.add(room);
         const status = (error as { status?: number })?.status;
         const message = row.chat?.messageId && row.chat.shareToMain
-          ? chatAccessLost(error) ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
+          ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
           : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
         const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
           || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
         blocked.add(room);
+        if (!refused) retryableFailures.add(room);
         try {
           await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
             // Only a definitive refusal with no earlier uncertain attempt releases the
             // intent for cancellation/recomposition. Never release a known receipt.
             ...(refused && !previouslyStarted && !row.chat!.messageId
               ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined } } : {}),
-            ...(chatAccessLost(error) ? { suspended: true } : {}) });
-          if (chatAccessLost(error)) {
-            await suspendChatOutbox(store, room);
-            await deps.accessLost(room);
-          }
+            ...(lost ? { suspended: true } : {}) });
         } catch { /* A failed disk write retains the last committed intent for the next foreground retry. */ }
+        try {
+          if (lost && deps.current()) {
+            await suspendChatOutbox(store, room);
+            if (deps.current()) await deps.accessLost(room);
+          }
+        } finally { if (lost) revoking.delete(room); }
       }
     }
   };
-  return { run: () => {
-    if (!running) running = run().finally(() => { running = undefined; });
-    return running;
-  } };
+  // A slow cache fill holds only the history pass. A wake during transmission
+  // is retained only for a change in sendable work, never for our own retry writes.
+  let historyWork: Promise<void> | undefined;
+  function lane(history: boolean) {
+    let running: Promise<void> | undefined;
+    let again = false;
+    return (wake: boolean) => {
+      if (running) {
+        again ||= wake;
+        return running;
+      }
+      // A rescan handles new or stale rows within this drain. Retry a failed
+      // room only on a subsequent drain, as with an ordinary timer wake.
+      const retryableFailures = new Set<string>();
+      running = (async () => {
+        try {
+          do {
+            again = false;
+            if (await pass(history, retryableFailures)) again = true;
+          } while (again && deps.current() && deps.canRun());
+        } finally { running = undefined; }
+      })();
+      if (history) historyWork = running;
+      return running;
+    };
+  }
+  const send = lane(false);
+  const confirm = lane(true);
+  return { send, confirm, run: async () => { await Promise.all([confirm(false), send(false)]); await historyWork; } };
 }

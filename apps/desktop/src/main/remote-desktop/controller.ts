@@ -137,6 +137,11 @@ const HANDOFF_WINDOW_OPS = new Set([
   'frame',
 ]);
 
+export interface DesktopOfferIceContext {
+  peerDeviceId: string;
+  region?: string;
+}
+
 export interface DesktopControllerDeps {
   /** Optional host setup before allocating the first lease or temporary output. */
   prepare?(current: () => boolean): Promise<void>;
@@ -231,6 +236,7 @@ export interface DesktopControllerDeps {
     settings?: RemoteDesktopVideoSettings,
     cursorOverlay?: boolean,
     attemptId?: string,
+    ice?: DesktopOfferIceContext,
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
@@ -1747,6 +1753,7 @@ export class RemoteDesktopController {
           request.settings,
           request.cursorOverlay,
           request.attemptId,
+          { peerDeviceId: active.peer, region: request.iceRegion },
         );
         this.require(peer, request.lease);
         return { sdp };
