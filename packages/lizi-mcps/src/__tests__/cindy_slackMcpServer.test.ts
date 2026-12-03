@@ -7,7 +7,7 @@
  *   - 大结果泄洪: >50k 自动落盘 / 显式 out_file / 路径越界拒绝 / 无 workdir 截断
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -17,6 +17,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createSlackMcpGatewayServer } from '../cindy_slackMcpServer.js';
+import { setSessionPathAuthorizer } from '../session-path-auth.js';
 import type { SlackHookMcpDeps, SlackToolBridgeLike, SlackToolBridgeResult } from '../types.js';
 
 interface BridgeOpts {
@@ -428,4 +429,54 @@ describe('Slack personal file delivery', () => {
       } finally { post.mockRestore(); await client.close(); }
     },
   );
+
+  it('does not upload a file outside the workdir whose approved path was re-pointed during approval', async () => {
+    const workdir = tmpWorkdir();
+    const outside = tmpWorkdir();
+    const approved = path.join(outside, 'approved');
+    const other = path.join(outside, 'other');
+    mkdirSync(approved);
+    mkdirSync(other);
+    writeFileSync(path.join(approved, 'bill.pdf'), 'approved bytes');
+    writeFileSync(path.join(other, 'bill.pdf'), 'unapproved bytes');
+    const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    // While the user is looking at the approval prompt, the approved folder is swapped for a link.
+    setSessionPathAuthorizer(async () => {
+      renameSync(approved, path.join(outside, 'approved-old'));
+      symlinkSync(other, approved);
+      return { allowed: true, isCurrent: () => true };
+    });
+    const upstream: string[] = [];
+    const { bridge } = makeBridge();
+    bridge.callTool = async (tool, args) => {
+      if (tool === 'status') return { ok: true, result: { teamId: 'T1', slackUserId: 'U1', communicationsEnabled: true, scopes: ['files:write'] } };
+      if (tool === 'listTools') return { ok: true, result: { tools: [
+        { name: 'slack_get_file_upload_url', inputSchema: { type: 'object', properties: { filename: { type: 'string' }, content_length: { type: 'integer' } }, required: ['filename', 'content_length'] } },
+        { name: 'slack_complete_file_upload', inputSchema: { type: 'object', properties: { file_id: { type: 'string' }, channel_id: { type: 'string' } }, required: ['file_id'] } },
+      ] } };
+      upstream.push(String(args?.name));
+      return { ok: false, error: { code: 'UNEXPECTED', message: 'no upstream call expected' } };
+    };
+    let recorded: string | null = null;
+    const journal = {
+      lookup: async () => recorded,
+      claim: async () => { if (recorded) return false; recorded = 'unknown'; return true; },
+      confirm: async (_key: string, fileId: string) => { recorded = fileId; },
+    };
+    const client = await connectServer({ getBridge: () => bridge,
+      captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+      getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: workdir }),
+    });
+    try {
+      const result = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: path.join(approved, 'bill.pdf'), channel_id: 'D1' } } }));
+      expect(result).toMatchObject({ ok: false, errorCode: 'FILE_ACCESS_DENIED' });
+      expect(upstream).toEqual([]);
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      setSessionPathAuthorizer(undefined);
+      post.mockRestore();
+      await client.close();
+    }
+  });
 });

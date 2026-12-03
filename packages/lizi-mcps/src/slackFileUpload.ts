@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { inspectSlackFile, postSlackFile } from '@cindy/remote-file-service/slack-upload';
-import { authorizeSessionPathOutsideWorkdir } from './session-path-auth.js';
+import { authorizeSessionPathOutsideWorkdir, authorizedSessionPathStillBound } from './session-path-auth.js';
 import type {
   LiziMcpSessionContext,
   SlackHookMcpDeps,
@@ -86,7 +86,7 @@ async function prepareSource(
   const source = await fs.realpath(path.resolve(context.workingDir, file));
   let root = await fs.realpath(context.workingDir);
   const relative = path.relative(root, source);
-  let checkGrant: (() => boolean) | undefined;
+  let checkGrant: (() => Promise<boolean>) | undefined;
   if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
     const grant = await authorizeSessionPathOutsideWorkdir({
       ...context,
@@ -95,12 +95,17 @@ async function prepareSource(
       operation: 'read',
     });
     if (!grant.allowed) fail('FILE_ACCESS_DENIED');
-    checkGrant = grant.isCurrent;
+    const workingDir = context.workingDir;
+    const isCurrent = grant.isCurrent;
+    // The approval wait can outlive the path: re-bind before every read so a
+    // swapped ancestor cannot redirect the upload to a file nobody approved.
+    checkGrant = async () =>
+      (!isCurrent || isCurrent()) && (await authorizedSessionPathStillBound(workingDir, source));
     root = path.dirname(source);
   }
   const check = async () => {
     await current();
-    if (checkGrant && !checkGrant()) fail('FILE_ACCESS_DENIED');
+    if (checkGrant && !(await checkGrant())) fail('FILE_ACCESS_DENIED');
   };
   await check();
   const snapshot = await inspectSlackFile(root, source);
