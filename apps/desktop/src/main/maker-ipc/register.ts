@@ -1835,6 +1835,7 @@ import {
 } from './autoResumeBookkeeping.js';
 import {
   shouldPreserveWaitingContinuationOnlyAutoResume,
+  shouldPreserveWaitingRuntimeRebuildAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
   shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
@@ -2600,6 +2601,7 @@ const {
  * still cancel via teardown.
  */
 const pendingContinuationOnlyAutoResumeRebuilds = new WeakMap<Session, number>();
+const pendingRuntimeRebuildAutoResumes = new WeakMap<Session, number>();
 const pendingSessionRuntimeFallbackRebuilds = new WeakMap<Session, number>();
 const preSendAutoResumeRebuildDepth = new Map<string, number>();
 
@@ -5024,6 +5026,27 @@ function shouldPreserveContinuationOnlyAutoResume(
  * lease; explicit closes outside the suppression window, unrelated concurrent
  * closes, and unexpected crashes still tear it down.
  */
+function shouldPreserveRuntimeRebuildAutoResume(
+  session: WiredSession,
+  closeReason: ReturnType<typeof getWiredSessionCloseReason>,
+): boolean {
+  const attemptToken = pendingRuntimeRebuildAutoResumes.get(session);
+  const coordinator = agentInputCoordinatorHolder;
+  return shouldPreserveWaitingRuntimeRebuildAutoResume({
+    closeReason,
+    closedByRuntime: session.wasClosedByRuntime(),
+    leasedAttemptToken: attemptToken,
+    guardIsCurrentAttempt:
+      attemptToken !== undefined &&
+      interruptedTurnAutoResumeGuard.isCurrentAttempt(session.id, attemptToken),
+    bookIsCurrentAttempt:
+      attemptToken !== undefined && autoResumeBookkeeping.isCurrentAttempt(session.id, attemptToken),
+    coordinatorAttemptToken: coordinator?.getAutoResumeAttemptToken(session.id),
+    hasLiveSchedule:
+      attemptToken !== undefined && autoResumeBookkeeping.hasLiveSchedule(session.id, attemptToken),
+  });
+}
+
 function shouldPreservePreSendAutoResume(
   session: WiredSession,
   closeReason: ReturnType<typeof getWiredSessionCloseReason>,
@@ -6551,6 +6574,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     const closedDirectAbortBoundary = getDirectAbortBoundaryForClosingSession(session.id, session);
     const preserveAutoResumeIntent =
       shouldPreserveContinuationOnlyAutoResume(session, closeReason) ||
+      shouldPreserveRuntimeRebuildAutoResume(session, closeReason) ||
       shouldPreserveSessionRuntimeFallbackAutoResume(session, closeReason) ||
       shouldPreservePreSendAutoResume(session, closeReason) ||
       (closeReason === 'unexpected' && session.wasClosedByRuntime() &&
@@ -6569,6 +6593,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       closeReason === 'agent-switch' &&
       (agentInputCoordinatorHolder?.hasProviderGroupSwitchHold(session.id) === true || preserveScheduledGroupRecovery);
     pendingContinuationOnlyAutoResumeRebuilds.delete(session);
+    pendingRuntimeRebuildAutoResumes.delete(session);
     return {
       closeReason,
       closedDirectAbortBoundary,
@@ -21418,7 +21443,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     saveTurnStartedAtForDeferred,
     beginSchedulerAutoResume,
     getStableSessionForTurnBoundary: (sessionId) => getStableSessionForTurnBoundary(sessionId),
-    pendingContinuationOnlyAutoResumeRebuilds, maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
+    pendingContinuationOnlyAutoResumeRebuilds,
+    pendingRuntimeRebuildAutoResumes,
+    closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
+    maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,
   });
