@@ -9518,6 +9518,7 @@
         "panelTab": "Panel “{{title}}” · terbuka di dalam halaman Plugin",
         "mainView": "Bisa menambahkan entri “{{title}}” di navigasi kiri Cindy",
         "mainViewDetail": "Saat dibuka, tampilan utama muncul di sandbox Plugin, dan tidak memberi akses ke berkas, jaringan, atau kredensial.",
+        "localServicePage": "Sematkan halaman layanan lokal",
         "taskView": "Halaman tugas “{{title}}” · terbuka di sidebar tugas",
         "taskViewDetail": "Tab mengikuti tugas dan terbuka di sandbox Plugin, tanpa memberi akses ke berkas, jaringan, atau kredensial.",
         "code": "Kode yang bisa dieksekusi",

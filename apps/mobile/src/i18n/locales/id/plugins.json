@@ -257,6 +257,7 @@
       "panelTab": "Panel “{{title}}” · terbuka di dalam halaman Plugin",
       "mainView": "Bisa menambahkan entri “{{title}}” di sidebar Cindy",
       "mainViewDetail": "Saat dibuka, tampilan utama muncul di sandbox Plugin, dan tidak memberi akses ke berkas, jaringan, atau kredensial.",
+      "localServicePage": "Sematkan halaman layanan lokal",
       "code": "Kode yang bisa dieksekusi",
       "codeDetail": "Berjalan di sandbox terpisah tanpa akses ke berkas dan jaringanmu.",
       "resident": "Berjalan terus (mulai saat diaktifkan, proses latar tetap hidup meski tidak dipanggil)",
