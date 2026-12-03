@@ -1314,6 +1314,10 @@ describe('pi translator', () => {
   it.each([
     ['The operation timed out.', 'pi-gateway-drop'],
     ["Error Code null: Service temporarily unavailable. The model's availability is currently degraded.", 'pi-gateway-drop'],
+    ['Connection error.: INVALID_CA', 'tls-certificate-error'],
+    ['Connection error.: CERT_REVOKED', 'tls-certificate-error'],
+    ['Connection error.: INVALID_PURPOSE', 'tls-certificate-error'],
+    ['Connection error.: EPROTO', 'pi-gateway-drop'],
     ['Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'tls-certificate-error'],
   ])('hands exhausted network retries back to the user instead of host auto-resume: %s', (finalError, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
