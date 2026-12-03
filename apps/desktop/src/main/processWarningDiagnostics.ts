@@ -7,8 +7,10 @@
  * 隐私边界（遵守 docs/dev-rules/log-upload-and-redaction.md）：
  * - 绝不序列化 emitter 实例本身或其任意属性。
  * - 绝不原样透传 warning.message（可能携带动态事件名、路径或第三方文本）。
- * - emitter 类型与事件名均走严格标识符白名单；非安全形态回退为固定占位符。
- * - 调用栈仅保留 `at ` 堆栈帧，且经 log-upload 红线脱敏器与跨平台家目录用户名段清洗。
+ * - emitter 类型、事件名与栈帧函数名均走严格标识符白名单；非安全形态回退为固定占位符。
+ * - 调用栈由单一 V8 帧解析器校验并拆解结构：在帧位置边界内整段移除 URL query、fragment、
+ *   userinfo 与内联/不透明协议载荷，再按路径段脱敏跨平台家目录用户名与敏感键值，最后经
+ *   log-upload 红线脱敏器收口。
  */
 
 import os from 'node:os';
@@ -35,50 +37,40 @@ export interface WarningEmitterLike {
 
 const SAFE_EMITTER_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,63}$/;
 const SAFE_EVENT_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const SAFE_FN_NAME_RE =
+  /^(?:(?:new|get|set)\s+)?[A-Za-z0-9_$.<>#[\]-]+(?:\s+\[as\s+(?:(?:get|set)\s+)?[A-Za-z0-9_$.<>#[\]-]+\])?$/;
 const SENSITIVE_EVENT_KEYWORD_RE =
   /(?:password|passwd|secret|token|api[_-]?key|apikey|credential|authorization|cookie|bearer)/i;
 const EMITTER_FROM_MESSAGE_RE = /added to \[([^\]]+)\]/;
 const COUNT_FROM_MESSAGE_RE = /\b(\d+)\s+\S+\s+listeners added to \[/;
-// 在 redact() 之前用纯字母数字哨兵临时占位家目录用户名段：
-// - 必须早于 redact()：redact() 的 url-query-value / home-user-segment 在空格处停止，先跑 redact()
-//   会把 `?p=/Users/John Smith/PRIVATE/x.js` 或 `C:\Users\Alice O'Connor\app.js` 截断并漏出空格后的内容。
-// - 两层协同：先精确占位已知 homeDir（支持任意合法用户名标点与自定义根目录，绝不做裸用户名替换），
-//   再线性扫描标准家目录前缀（支持含空格、内部撇号如 O'Connor、平衡括号如 Alice (Dev) 的其他用户路径），
-//   且严格停在闭合引号、外层帧括号与 query/字段分隔符之前。
-// - 哨兵采用两组字符集完全不相交的纯字母数字串：不引入 `<`/`>`/空白（不截断 url-query-value）。
-const HOME_DIR_PREFIX_RE = /\/Users\/|\/home\/|[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/]/g;
-const HOME_USER_MASK_CANDIDATES = ['v7f9a3e2c1', 'm4b6d8q5z0'] as const;
-const HOME_SEGMENT_HARD_STOP_RE = /[/\\:*?"`<>|&=#;,\r\n]/;
-const HOME_SEGMENT_VALID_BOUNDARY_RE = /^([/\\?&#'"`),;]|:\d+:\d+|$)/;
-const INTERNAL_APOSTROPHE_NEXT_RE = /[\p{L}\p{N}]/u;
-const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:[\\/]/;
-const V8_AT_PREFIX_RE = /^\s+at\s+(?:async\s+)?/;
-const V8_PAREN_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>|index \d+)$/;
-const V8_BARE_LOCATION_RE = /^(?:.+:\d+:\d+|native|<anonymous>)$/;
+
+const V8_AT_PREFIX_RE = /^\s+at\s+(async\s+)?/;
+const LINE_COL_SUFFIX_RE = /:(\d+):(\d+)$/;
+const INDEX_LOCATION_RE = /^index \d+$/;
+const URI_SCHEME_PREFIX_RE = /^([A-Za-z][A-Za-z0-9+.-]*):/;
+const EMBEDDED_SCHEME_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+const WINDOWS_DRIVE_SEGMENT_RE = /^[A-Za-z]:$/;
 
 const MAX_STACK_LINE_LENGTH = 2048;
 const MAX_STACK_FRAMES = 12;
 const MAX_FRAME_LENGTH = 240;
+const MAX_FN_NAME_LENGTH = 120;
+const MAX_EVAL_DEPTH = 8;
 
-function isV8StackFrame(line: string): boolean {
-  if (line.length === 0 || line.length > MAX_STACK_LINE_LENGTH) return false;
-  const prefixMatch = V8_AT_PREFIX_RE.exec(line);
-  if (!prefixMatch) return false;
-  const rest = line.slice(prefixMatch[0].length);
-  if (!rest) return false;
+type ParsedLocation =
+  | { kind: 'literal'; text: string }
+  | { kind: 'source'; source: string; lineCol: string };
 
-  if (rest.endsWith(')')) {
-    const openIdx = rest.lastIndexOf(' (');
-    if (openIdx > 0 && V8_PAREN_LOCATION_RE.test(rest.slice(openIdx + 2, -1))) {
-      return true;
-    }
-    if (rest.indexOf(' (eval at ') > 0) {
-      return true;
-    }
-  }
-
-  return V8_BARE_LOCATION_RE.test(rest);
+interface ParsedEvalOrigin {
+  evalFn: string | null;
+  origin: ParsedEvalOrigin | ParsedLocation;
+  tail: ParsedLocation | null;
 }
+
+type ParsedStackFrame =
+  | { kind: 'bare'; isAsync: boolean; location: ParsedLocation }
+  | { kind: 'paren'; isAsync: boolean; fnName: string; location: ParsedLocation }
+  | { kind: 'eval'; isAsync: boolean; fnName: string; evalOrigin: ParsedEvalOrigin };
 
 function resolveHomeDir(explicit?: string): string | undefined {
   if (explicit !== undefined) return explicit;
@@ -100,7 +92,11 @@ function sanitizeEmitterName(raw: unknown, homeDir?: string): string | null {
 
 function extractEmitterType(warning: MaxListenersWarningLike, homeDir?: string): string {
   const emitter = warning.emitter;
-  if (emitter !== null && emitter !== undefined && (typeof emitter === 'object' || typeof emitter === 'function')) {
+  if (
+    emitter !== null &&
+    emitter !== undefined &&
+    (typeof emitter === 'object' || typeof emitter === 'function')
+  ) {
     try {
       const ctorName = (emitter as { constructor?: { name?: unknown } }).constructor?.name;
       const fromCtor = sanitizeEmitterName(ctorName, homeDir);
@@ -147,8 +143,148 @@ function extractListenerCount(warning: MaxListenersWarningLike): number | null {
   return null;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function hasBalancedParens(text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') {
+      depth--;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function splitParenFrame(text: string): { fnName: string; inner: string } | null {
+  if (!text.endsWith(')')) return null;
+
+  let depth = 0;
+  let balancedOpen = -1;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === ')') {
+      depth++;
+    } else if (ch === '(') {
+      depth--;
+      if (depth === 0) {
+        balancedOpen = i;
+        break;
+      }
+    }
+  }
+  if (balancedOpen > 1 && text[balancedOpen - 1] === ' ') {
+    const candidateFn = text.slice(0, balancedOpen - 1);
+    if (hasBalancedParens(candidateFn)) {
+      return { fnName: candidateFn, inner: text.slice(balancedOpen + 1, -1) };
+    }
+  }
+
+  const firstOpen = text.indexOf(' (');
+  if (firstOpen > 0) {
+    return { fnName: text.slice(0, firstOpen), inner: text.slice(firstOpen + 2, -1) };
+  }
+  return null;
+}
+
+function parseLocation(loc: string, allowIndex: boolean): ParsedLocation | null {
+  if (!loc) return null;
+  if (loc === 'native' || loc === '<anonymous>') {
+    return { kind: 'literal', text: loc };
+  }
+  if (allowIndex && INDEX_LOCATION_RE.test(loc)) {
+    return { kind: 'literal', text: loc };
+  }
+  const match = LINE_COL_SUFFIX_RE.exec(loc);
+  if (match && match.index > 0) {
+    return { kind: 'source', source: loc.slice(0, match.index), lineCol: match[0] };
+  }
+  return null;
+}
+
+function parseEvalOrigin(inner: string, depth: number): ParsedEvalOrigin | null {
+  if (depth >= MAX_EVAL_DEPTH || !inner.startsWith('eval at ')) return null;
+
+  let head = inner;
+  let tail: ParsedLocation | null = null;
+
+  const parenCommaIdx = inner.lastIndexOf('), ');
+  if (parenCommaIdx > 0) {
+    const maybeTail = parseLocation(inner.slice(parenCommaIdx + 3), false);
+    if (maybeTail) {
+      head = inner.slice(0, parenCommaIdx + 1);
+      tail = maybeTail;
+    }
+  } else if (!inner.endsWith(')')) {
+    const commaIdx = inner.lastIndexOf(', ');
+    if (commaIdx > 0) {
+      const maybeTail = parseLocation(inner.slice(commaIdx + 2), false);
+      if (maybeTail) {
+        head = inner.slice(0, commaIdx);
+        tail = maybeTail;
+      }
+    }
+  }
+
+  const afterEvalAt = head.slice('eval at '.length);
+  if (!afterEvalAt) return null;
+
+  if (afterEvalAt.endsWith(')')) {
+    const split = splitParenFrame(afterEvalAt);
+    if (!split) return null;
+    const nested = split.inner.startsWith('eval at ')
+      ? parseEvalOrigin(split.inner, depth + 1)
+      : parseLocation(split.inner, false);
+    if (!nested) return null;
+    return { evalFn: split.fnName, origin: nested, tail };
+  }
+
+  const bareLoc = parseLocation(afterEvalAt, false);
+  if (!bareLoc) return null;
+  return { evalFn: null, origin: bareLoc, tail };
+}
+
+function parseV8StackFrame(rawLine: string): ParsedStackFrame | null {
+  if (rawLine.length === 0 || rawLine.length > MAX_STACK_LINE_LENGTH) return null;
+  const prefixMatch = V8_AT_PREFIX_RE.exec(rawLine);
+  if (!prefixMatch) return null;
+
+  const isAsync = Boolean(prefixMatch[1]);
+  const rest = rawLine
+    .slice(prefixMatch[0].length)
+    .replace(/[\t\x00-\x1f\x7f]+/g, ' ')
+    .trim();
+  if (!rest) return null;
+
+  if (rest.endsWith(')')) {
+    const split = splitParenFrame(rest);
+    if (split) {
+      if (split.inner.startsWith('eval at ')) {
+        const evalOrigin = parseEvalOrigin(split.inner, 0);
+        if (evalOrigin) {
+          return { kind: 'eval', isAsync, fnName: split.fnName, evalOrigin };
+        }
+      } else {
+        const location = parseLocation(split.inner, true);
+        if (location) {
+          return { kind: 'paren', isAsync, fnName: split.fnName, location };
+        }
+      }
+    }
+  }
+
+  const bareLocation = parseLocation(rest, false);
+  if (bareLocation) {
+    return { kind: 'bare', isAsync, location: bareLocation };
+  }
+  return null;
+}
+
+function sanitizeFnName(raw: string, homeDir?: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_FN_NAME_LENGTH || !SAFE_FN_NAME_RE.test(trimmed)) {
+    return '<redacted>';
+  }
+  return redact(trimmed, homeDir);
 }
 
 function encodeRfc3986(value: string): string {
@@ -158,183 +294,206 @@ function encodeRfc3986(value: string): string {
   );
 }
 
-function pickHomeUserMaskToken(text: string, userName: string | null): string {
-  for (let i = 0; ; i++) {
-    const base = HOME_USER_MASK_CANDIDATES[i % HOME_USER_MASK_CANDIDATES.length];
-    const token = i < HOME_USER_MASK_CANDIDATES.length ? base : `${base}${i}`;
-    if (userName && userName.length >= 3 && token.includes(userName)) continue;
-    if (!text.includes(token)) return token;
+function decodeUriComponentSafe(value: string): string {
+  if (!value.includes('%')) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
   }
 }
 
-function findNextUnescapedQuote(text: string, from: number, quoteChar: "'" | '"' | '`'): number {
-  for (let i = from; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '\\') {
-      i++;
-      continue;
-    }
-    if (ch === quoteChar) return i;
+function stripQueryAndFragment(
+  text: string,
+  allowExtendedWinPrefix: boolean,
+): { base: string; suffix: string } {
+  const searchFrom =
+    allowExtendedWinPrefix && (text.startsWith('\\\\?\\') || text.startsWith('//?/')) ? 4 : 0;
+  const qIdx = text.indexOf('?', searchFrom);
+  const hIdx = text.indexOf('#', searchFrom);
+  if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
+    return { base: text.slice(0, qIdx), suffix: '?<redacted:url-query>' };
   }
-  return -1;
+  if (hIdx !== -1) {
+    return { base: text.slice(0, hIdx), suffix: '#<redacted:url-fragment>' };
+  }
+  return { base: text, suffix: '' };
 }
 
-/**
- * 判断位置 `pos` 是否落在某个开引号（且其首个未转义闭合引号位于 `pos` 及之后）的覆盖范围内。
- * 逐个开引号向前找最近闭合点，不受更早位置的未闭合引号（如 `a='x&token='...` 或 `msg="x&token='...`）
- * 干扰，总扫描区间互不重叠，严格 O(n)。
- */
-function isProtectedByQuoteOpener(text: string, pos: number, quoteChar: "'" | '"' | '`'): boolean {
-  for (let k = 0; k < pos; k++) {
-    if (text[k] !== quoteChar) continue;
-    let backslashes = 0;
-    for (let b = k - 1; b >= 0 && text[b] === '\\'; b--) backslashes++;
-    if (backslashes % 2 === 1) continue;
-    // 单引号前紧邻字母/数字时是词内撇号（如 O'Brien、it's）或闭合引号（如 'x'），不视为开引号。
-    if (quoteChar === "'" && k > 0 && INTERNAL_APOSTROPHE_NEXT_RE.test(text[k - 1])) {
-      continue;
-    }
-    // 空引号字面量 '' / "" / `` 在原地闭合，不影响后续位置。
-    if (k + 1 < pos && text[k + 1] === quoteChar) {
-      k++;
-      continue;
-    }
-    const closeIdx = findNextUnescapedQuote(text, k + 1, quoteChar);
-    if (closeIdx >= pos) return true;
+function sanitizePathSegment(segment: string, homeDir?: string): string {
+  if (!segment || segment === '<user>') return segment;
+  let out = redact(segment, homeDir);
+  // 单个路径段内命中敏感键值（如 `token=PRIVATE SPACE`）时收口到段尾，避免空白后的私有值残留。
+  const sensitiveIdx = out.indexOf('<redacted:sensitive-field>');
+  if (sensitiveIdx !== -1) {
+    out = out.slice(0, sensitiveIdx + '<redacted:sensitive-field>'.length);
   }
-  return false;
-}
-
-function maskKnownHomeDir(text: string, maskToken: string, homeDir?: string): string {
-  if (!homeDir) return text;
-  const trimmed = homeDir.replace(/[/\\]+$/, '');
-  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  // 必须锚定至少一层父目录前缀（如 `/Users/`、`C:\Users\`、`D:\Work\`），绝不做无前缀裸用户名替换。
-  if (lastSep <= 0) return text;
-
-  const parent = trimmed.slice(0, lastSep + 1);
-  const userName = trimmed.slice(lastSep + 1);
-  if (!userName) return text;
-
-  const caseInsensitive = WINDOWS_DRIVE_PREFIX_RE.test(parent) || parent === '/Users/';
-  const posixParent = parent.includes('\\') ? parent.replace(/\\/g, '/') : parent;
-  const userVariants = new Set<string>([
-    userName,
-    encodeURIComponent(userName),
-    encodeRfc3986(userName),
-  ]);
-
-  const pairs: Array<[string, string]> = [[parent, userName]];
-  if (posixParent !== parent) {
-    pairs.push([posixParent, userName]);
-  }
-  for (const encodedUser of userVariants) {
-    if (encodedUser !== userName) {
-      pairs.push([posixParent, encodedUser]);
-    }
-  }
-
-  let out = text;
-  for (const [parentVariant, userVariant] of pairs) {
-    const pattern = new RegExp(
-      `(${escapeRegExp(parentVariant)})${escapeRegExp(userVariant)}(?=[/\\\\?&#'"\`),;]|:\\d+:\\d+|$)`,
-      caseInsensitive ? 'gi' : 'g',
-    );
-    out = out.replace(pattern, (full, matchedParent: string, offset: number) => {
-      for (const quoteChar of ["'", '"', '`'] as const) {
-        if (userVariant.includes(quoteChar) && isProtectedByQuoteOpener(out, offset, quoteChar)) {
-          return full;
-        }
+  const userName = homeUserName(homeDir);
+  if (userName && userName.length >= 3) {
+    for (const encoded of new Set([encodeURIComponent(userName), encodeRfc3986(userName)])) {
+      if (encoded !== userName) {
+        out = out.split(encoded).join('<user>');
       }
-      return `${matchedParent}${maskToken}`;
-    });
+    }
+    if (out.includes('%')) {
+      const decoded = decodeUriComponentSafe(out);
+      if (decoded !== out && decoded.includes(userName)) {
+        out = redact(decoded, homeDir);
+      }
+    }
   }
   return out;
 }
 
-function maskStandardHomeDirSegments(text: string, maskToken: string): string {
-  const prefixRe = new RegExp(HOME_DIR_PREFIX_RE.source, HOME_DIR_PREFIX_RE.flags);
-  let out = '';
-  let cursor = 0;
-  let match: RegExpExecArray | null;
+function sanitizePath(pathStr: string, homeDir?: string): string {
+  const tokens = pathStr.split(/([/\\])/);
+  const segCount = (tokens.length + 1) / 2;
 
-  while ((match = prefixRe.exec(text)) !== null) {
-    const segStart = match.index + match[0].length;
-    if (segStart >= text.length || /\s/.test(text[segStart])) continue;
+  // 1. 精确按段匹配已知 homeDir（支持自定义非 Users/home 根目录与任意标点/百分号编码用户名）。
+  if (homeDir) {
+    const homeSegs = homeDir.split(/[/\\]/).filter(Boolean);
+    if (homeSegs.length >= 2) {
+      const parentSegs = homeSegs.slice(0, -1);
+      const homeUser = homeSegs[homeSegs.length - 1];
+      const caseInsensitive = WINDOWS_DRIVE_SEGMENT_RE.test(homeSegs[0]);
+      const norm = (value: string) => (caseInsensitive ? value.toLowerCase() : value);
+      const targetParents = parentSegs.map(norm);
+      const targetUser = norm(homeUser);
 
-    const inSingleQuote = isProtectedByQuoteOpener(text, match.index, "'");
-
-    let i = segStart;
-    let parenDepth = 0;
-    while (i < text.length) {
-      const ch = text[i];
-      if (HOME_SEGMENT_HARD_STOP_RE.test(ch)) break;
-      if (ch === "'") {
-        // 仅在非单引号字面量上下文中允许词内撇号（如 O'Connor）；
-        // 处于单引号敏感字段内时绝不吞掉闭合单引号（即便其后紧接字母如 'PRIVATE/home/alice'suffix）。
+      for (let s = 0; s <= segCount - homeSegs.length; s++) {
+        let parentsMatch = true;
+        for (let j = 0; j < targetParents.length; j++) {
+          if (norm(tokens[2 * (s + j)]) !== targetParents[j]) {
+            parentsMatch = false;
+            break;
+          }
+        }
+        if (!parentsMatch) continue;
+        const userTokenIdx = 2 * (s + targetParents.length);
+        const rawUserSeg = tokens[userTokenIdx];
         if (
-          !inSingleQuote &&
-          i > segStart &&
-          !/\s/.test(text[i - 1]) &&
-          INTERNAL_APOSTROPHE_NEXT_RE.test(text[i + 1] ?? '')
+          rawUserSeg &&
+          (norm(rawUserSeg) === targetUser ||
+            norm(decodeUriComponentSafe(rawUserSeg)) === targetUser)
         ) {
-          i++;
-          continue;
+          tokens[userTokenIdx] = '<user>';
         }
-        break;
       }
-      if (ch === '(') {
-        parenDepth++;
-        i++;
-        continue;
-      }
-      if (ch === ')') {
-        if (parenDepth > 0) {
-          parenDepth--;
-          i++;
-          continue;
-        }
-        break;
-      }
-      i++;
-    }
-
-    if (
-      i > segStart &&
-      parenDepth === 0 &&
-      !/\s/.test(text[i - 1]) &&
-      HOME_SEGMENT_VALID_BOUNDARY_RE.test(text.slice(i))
-    ) {
-      out += text.slice(cursor, segStart) + maskToken;
-      cursor = i;
-      prefixRe.lastIndex = i;
     }
   }
 
-  return cursor === 0 ? text : out + text.slice(cursor);
+  // 2. 按段匹配跨平台标准家目录前缀（/Users/<user>、/home/<user>、<drive>:[\/]Users[\/]<user>），
+  //    整段替换天然覆盖含空格、撇号、括号、& 及百分号编码的用户名。
+  for (let i = 0; i + 2 < tokens.length; i += 2) {
+    const seg = tokens[i];
+    const nextSeg = tokens[i + 2];
+    if (!nextSeg) continue;
+    const isPosixHomeParent = i >= 2 && (seg === 'Users' || seg === 'home');
+    const isWindowsHomeParent =
+      i >= 2 && WINDOWS_DRIVE_SEGMENT_RE.test(tokens[i - 2]) && seg.toLowerCase() === 'users';
+    if (isPosixHomeParent || isWindowsHomeParent) {
+      tokens[i + 2] = '<user>';
+    }
+  }
+
+  // 3. 对其余路径段执行红线脱敏与编码用户名收口。
+  for (let i = 0; i < tokens.length; i += 2) {
+    tokens[i] = sanitizePathSegment(tokens[i], homeDir);
+  }
+
+  return tokens.join('');
 }
 
-function sanitizeStackFrame(rawLine: string, homeDir?: string): string {
-  // 去掉控制字符并规整为单行，防止伪造换行/记录头。
-  const compact = rawLine.replace(/[\r\t]+/g, ' ').trim();
-  const userName = homeUserName(homeDir);
-  const maskToken = pickHomeUserMaskToken(compact, userName);
-  // 1. 先用纯字母数字哨兵占位已知 homeDir 与标准家目录用户名段（支持空格/内部撇号/平衡括号、不吞引号与分隔符）。
-  const knownHomeMasked = maskKnownHomeDir(compact, maskToken, homeDir);
-  const homeSegmentMasked = maskStandardHomeDirSegments(knownHomeMasked, maskToken);
-  // 2. 再运行完整 log-upload 红线脱敏器（按原序抹凭证/引号敏感字段/URL query/邮箱/家目录/全文 homeUserName），
-  //    之后把仍保留的哨兵（如小写 Windows 盘符或自定义家目录路径）还原为 `<user>`。
-  let redacted = redact(homeSegmentMasked, homeDir).split(maskToken).join('<user>');
-  // 3. 在敏感字段脱敏后再替换 URL 编码形态的 homeUserName（覆盖非 Users 自定义家目录的 file:// 路径）。
-  if (userName && userName.length >= 3) {
-    for (const encoded of new Set([encodeURIComponent(userName), encodeRfc3986(userName)])) {
-      if (encoded !== userName) {
-        redacted = redacted.split(encoded).join('<user>');
-      }
+function sanitizeSource(source: string, homeDir?: string): string {
+  const schemeMatch = URI_SCHEME_PREFIX_RE.exec(source);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1];
+    const schemeLower = scheme.toLowerCase();
+    const afterColon = source.slice(scheme.length + 1);
+
+    // Windows 盘符路径（如 C:\... / c:/...）按本地路径处理。
+    if (scheme.length === 1 && (afterColon.startsWith('/') || afterColon.startsWith('\\'))) {
+      const { base, suffix } = stripQueryAndFragment(source, false);
+      return `${sanitizePath(base, homeDir)}${suffix}`;
     }
+
+    // 层级 URL（http://、https://、file://、ws:// 等）：先在帧位置边界内整段移除 query/fragment，
+    // 再去除 authority 中的 userinfo@ 并按段脱敏路径。
+    if (afterColon.startsWith('//')) {
+      const rest = afterColon.slice(2);
+      const { base, suffix } = stripQueryAndFragment(rest, schemeLower === 'file');
+      const slashIdx = base.search(/[/\\]/);
+      const rawAuthority = slashIdx === -1 ? base : base.slice(0, slashIdx);
+      const rawPath = slashIdx === -1 ? '' : base.slice(slashIdx);
+
+      if (
+        schemeLower === 'file' &&
+        (rawAuthority === '' || WINDOWS_DRIVE_SEGMENT_RE.test(rawAuthority))
+      ) {
+        return `${scheme}://${sanitizePath(base, homeDir)}${suffix}`;
+      }
+
+      const atIdx = rawAuthority.lastIndexOf('@');
+      const cleanAuthority =
+        atIdx !== -1
+          ? `<redacted:userinfo>@${sanitizePathSegment(rawAuthority.slice(atIdx + 1), homeDir)}`
+          : sanitizePathSegment(rawAuthority, homeDir);
+      const cleanPath = rawPath ? sanitizePath(rawPath, homeDir) : '';
+      return `${scheme}://${cleanAuthority}${cleanPath}${suffix}`;
+    }
+
+    // Node 内置模块（如 node:events / node:internal/timers）。
+    if (schemeLower === 'node') {
+      const { base, suffix } = stripQueryAndFragment(source, false);
+      return `${sanitizePath(base, homeDir)}${suffix}`;
+    }
+
+    // 其他不透明/内联协议（data:、blob:、javascript:、mailto: 等）整段隐藏载荷。
+    return `${schemeLower}:<redacted>`;
+  }
+
+  const { base, suffix } = stripQueryAndFragment(source, true);
+  // 兜底：若异常帧把 scheme:// 夹在非开头位置，拆开确保 URL userinfo/路径同样被结构化脱敏。
+  const embeddedScheme = EMBEDDED_SCHEME_RE.exec(base);
+  if (embeddedScheme && embeddedScheme.index > 0) {
+    const prefix = sanitizePath(base.slice(0, embeddedScheme.index), homeDir);
+    const urlPart = sanitizeSource(base.slice(embeddedScheme.index), homeDir);
+    return `${prefix}${urlPart}${suffix}`;
+  }
+
+  return `${sanitizePath(base, homeDir)}${suffix}`;
+}
+
+function formatSanitizedLocation(loc: ParsedLocation, homeDir?: string): string {
+  if (loc.kind === 'literal') return loc.text;
+  return `${sanitizeSource(loc.source, homeDir)}${loc.lineCol}`;
+}
+
+function formatSanitizedEvalOrigin(evalOrigin: ParsedEvalOrigin, homeDir?: string): string {
+  const originText =
+    'evalFn' in evalOrigin.origin
+      ? formatSanitizedEvalOrigin(evalOrigin.origin, homeDir)
+      : formatSanitizedLocation(evalOrigin.origin, homeDir);
+  const head =
+    evalOrigin.evalFn !== null
+      ? `eval at ${sanitizeFnName(evalOrigin.evalFn, homeDir)} (${originText})`
+      : `eval at ${originText}`;
+  if (!evalOrigin.tail) return head;
+  return `${head}, ${formatSanitizedLocation(evalOrigin.tail, homeDir)}`;
+}
+
+function formatSanitizedStackFrame(frame: ParsedStackFrame, homeDir?: string): string {
+  const prefix = frame.isAsync ? 'at async ' : 'at ';
+  let formatted: string;
+  if (frame.kind === 'bare') {
+    formatted = `${prefix}${formatSanitizedLocation(frame.location, homeDir)}`;
+  } else if (frame.kind === 'paren') {
+    formatted = `${prefix}${sanitizeFnName(frame.fnName, homeDir)} (${formatSanitizedLocation(frame.location, homeDir)})`;
+  } else {
+    formatted = `${prefix}${sanitizeFnName(frame.fnName, homeDir)} (${formatSanitizedEvalOrigin(frame.evalOrigin, homeDir)})`;
   }
   const bounded =
-    redacted.length > MAX_FRAME_LENGTH ? `${redacted.slice(0, MAX_FRAME_LENGTH)}...` : redacted;
+    formatted.length > MAX_FRAME_LENGTH ? `${formatted.slice(0, MAX_FRAME_LENGTH)}...` : formatted;
   return `  ${bounded}`;
 }
 
@@ -344,7 +503,7 @@ function stripWarningHeaderFromStack(
 ): string {
   const name = typeof warning.name === 'string' ? warning.name : '';
   const message =
-    typeof warning.message === 'string' ? warning.message.replace(/\r\n/g, '\n') : '';
+    typeof warning.message === 'string' ? warning.message.replace(/\r\n?/g, '\n') : '';
 
   let rest = normalizedStack;
   if (name && message) {
@@ -368,25 +527,28 @@ function stripWarningHeaderFromStack(
 
 function extractSanitizedStackFrames(warning: MaxListenersWarningLike, homeDir?: string): string[] {
   if (typeof warning.stack !== 'string' || !warning.stack) return [];
-  const normalizedStack = warning.stack.replace(/\r\n/g, '\n');
+  const normalizedStack = warning.stack.replace(/\r\n?/g, '\n');
   const body = stripWarningHeaderFromStack(normalizedStack, warning);
   if (!body) return [];
 
-  // 纵深防御：先按 V8 帧位置语法过滤，再仅保留最后一个连续真实帧块。
+  // 纵深防御：用同一 V8 帧解析器校验并仅保留最后一个连续真实帧块。
   // 即使 warning.message 在生成 stack 后被删改，夹在多行 message 中的任意
   // "    at ..." 文本也不会穿透到堆栈输出。
-  let currentBlock: string[] = [];
-  let lastBlock: string[] = [];
+  let currentBlock: ParsedStackFrame[] = [];
+  let lastBlock: ParsedStackFrame[] = [];
   for (const line of body.split('\n')) {
-    if (isV8StackFrame(line)) {
-      currentBlock.push(line);
+    const parsed = parseV8StackFrame(line);
+    if (parsed) {
+      currentBlock.push(parsed);
       lastBlock = currentBlock;
     } else if (currentBlock.length > 0) {
       currentBlock = [];
     }
   }
 
-  return lastBlock.slice(0, MAX_STACK_FRAMES).map((frame) => sanitizeStackFrame(frame, homeDir));
+  return lastBlock
+    .slice(0, MAX_STACK_FRAMES)
+    .map((frame) => formatSanitizedStackFrame(frame, homeDir));
 }
 
 /**
