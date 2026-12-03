@@ -123,8 +123,12 @@ function responseMessages(text: string): unknown[] | null {
 /** 一次握手请求的结果：成功；对方正常答复了 JSON-RPC 错误；或没拿到可用回包（超时、取消、非 200、坏正文）。 */
 export type McpHandshakeOutcome = 'ok' | 'rpc-error' | 'failed';
 
-/** HTTP 200 且 JSON-RPC 响应（JSON 或 SSE 正文）无 error 字段时为 `ok`。 */
+/**
+ * HTTP 200 且 JSON-RPC 响应（JSON 或 SSE 正文）无 error 字段时为 `ok`。服务明确拒绝的 4xx（如尚无会话时
+ * 对 discover 的 400）与 JSON-RPC 错误同属 `rpc-error`；超时与限流（408、429）和其它状态为 `failed`。
+ */
 export function mcpHandshakeOutcome(status: number, body: Buffer | undefined): McpHandshakeOutcome {
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return 'rpc-error';
   if (status !== 200) return 'failed';
   if (!body || body.length === 0) return 'ok';
   const messages = responseMessages(body.toString('utf8'));

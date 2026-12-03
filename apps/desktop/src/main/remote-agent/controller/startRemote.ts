@@ -40,7 +40,8 @@ import {
   createAcpMcpResultBackfiller,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
-import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 
@@ -61,6 +62,8 @@ import {
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
+import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
+import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import type {
   RemoteAgentOpenPayload,
@@ -890,6 +893,36 @@ async function prepareAndStartRemoteAgentSession(
     const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
     // 插件引擎启动期间经隧道到达本机的 MCP 握手；旧版对方电脑不拦时由这里拦（#13143）。
     const startupHandshakes = createMcpHandshakeTracker();
+    // 对方在启动引擎前请这台在本机把握手做好（见 mcpStartupPrewarm.ts）。预备好的服务记作已就绪：
+    // 引擎对它们的握手由对方在本机答复，到不了这里，是否连上由对方的门禁按引擎的真实请求判定。
+    const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
+      const antigravity = isAntigravityProviderId(providerId);
+      const prewarm = await prewarmStartupMcp({
+        servers: [CINDY_EXEC_MCP_SERVER, ...mcp.servers.keys()],
+        route: async (request, routeSignal) => {
+          const reply = await router({
+            method: request.method, path: request.path, headers: request.headers,
+            ...(request.body ? { body: request.body.toString('base64') } : {}),
+          }, routeSignal);
+          return reply.type === 'http'
+            ? { status: reply.status, headers: reply.headers, ...(reply.body ? { body: Buffer.from(reply.body, 'base64') } : {}) }
+            : { status: 502, headers: [] };
+        },
+        clientName: antigravity ? ANTIGRAVITY_MCP_CLIENT_NAME : 'cindy-remote-agent',
+        ...(antigravity ? {} : { anyClientExcept: ANTIGRAVITY_MCP_CLIENT_NAME }),
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        supportedVersions: (server) => server === CINDY_EXEC_MCP_SERVER ? EXEC_MCP_PROTOCOL_VERSIONS : SUPPORTED_PROTOCOL_VERSIONS,
+        signal,
+      });
+      if (signal.aborted || opened) return { type: 'http', status: 409, headers: [] };
+      for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
+        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed })('ok');
+      }
+      return {
+        type: 'http', status: 200, headers: [['content-type', 'application/json']],
+        body: Buffer.from(JSON.stringify({ servers: prewarm })).toString('base64'),
+      };
+    };
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
     const capture = reconnectOfferCapture.getStore();
@@ -966,6 +999,9 @@ async function prepareAndStartRemoteAgentSession(
         }
         touch();
         if (request.type === 'http') {
+          if (pluginEngine && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
+            return prewarmForStartup(signal);
+          }
           if (pluginEngine && !opened) {
             const reqBody = request.body ? Buffer.from(request.body, 'base64') : undefined;
             const handshake = parseMcpHandshakeRequest(request.method, request.path, reqBody);

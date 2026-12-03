@@ -298,6 +298,11 @@ function makeDeps(host: ReturnType<typeof createRemoteAgentHost>, controller = C
   };
 }
 
+/** 被控端启动引擎前请任务所在电脑预备握手的那次回包（见 mcpStartupPrewarm.ts）；注入失败时跳过它。 */
+function isPrewarmReply(body: string): boolean {
+  return body.startsWith('{"servers":');
+}
+
 /**
  * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
  * 否则启动期门禁按「没有工具」拒绝。
@@ -2868,7 +2873,7 @@ describe('a plugin engine of another computer', () => {
         const req = args[0] as { op?: string; payload?: { json?: { type?: string; status?: number; body?: string } } };
         if (req.op === 'reply' && failNextExecReply && req.payload?.json?.type === 'http') {
           const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
-          if (decoded.includes('"cindy_exec"')) {
+          if (decoded.includes('"cindy_exec"') && !isPrewarmReply(decoded)) {
             failNextExecReply = false;
             return baseDeps.invoke([{
               ...req,
@@ -2994,6 +2999,115 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + 真实隧道与反向路由。
+  //   引擎按 agy 的顺序握手（discover、initialize、notifications/initialized、GET、tools/list）时，任务所在电脑
+  //   只收到启动前预备的那几次请求：引擎的握手在供应端本机答复，链路再慢也赶得上 agy 的 5 秒预加载；之后的
+  //   工具调用沿用同一会话回到任务所在电脑，引擎侧关闭预备会话不会连带关掉它。
+  // - Bug／规则依据：2026-12-03 bd7b181d（#13143）：中继每次往返 7–19 秒，agy 预加载超时整批丢弃全部 MCP。
+  // - 现有覆盖缺口：其余用例里每次握手都跨链路；没有用例约束握手次数、会话延续与 agy 目录身份。
+  // - 最小失败输入：agy 身份的 initialize（protocolVersion 2025-11-25）+ 有状态 MCP 的会话请求；修复前每一步
+  //   都要往返一次（fetchMcp 收到引擎自己的握手）。
+  // - tier：unit（进程内 fake ACP host，有状态 MCP 由注入的 fetchMcp 扮演）。
+  it('answers the engine\'s startup MCP handshakes on the provider from handshakes the task computer prepared', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const received: Array<{ method: string; session: string | null; client?: string }> = [];
+    const fetchMcp: typeof fetch = async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      const session = headers.get('mcp-session-id');
+      if (init?.method === 'DELETE') {
+        received.push({ method: 'DELETE', session });
+        return new Response(null, { status: 200 });
+      }
+      const message = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8')) as {
+        id?: number; method: string; params?: { clientInfo?: { name?: string } };
+      };
+      received.push({ method: message.method, session, ...(message.params?.clientInfo ? { client: message.params.clientInfo.name } : {}) });
+      const sse = (value: unknown, extra: Record<string, string> = {}) => new Response(
+        `event: message\ndata: ${JSON.stringify(value)}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream', ...extra } });
+      if (message.method === 'initialize') {
+        return sse({ jsonrpc: '2.0', id: message.id, result: {
+          protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'cindy', version: '1' } } }, { 'mcp-session-id': 'sess-cindy' });
+      }
+      if (session !== 'sess-cindy') return new Response('Expected initialize request', { status: 400 });
+      if (message.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (message.method === 'tools/list') return sse({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] } });
+      if (message.method === 'tools/call') return sse({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: 'echoed' }] } });
+      return new Response('unexpected', { status: 500 });
+    };
+    const engineSaw: Record<string, unknown> = {};
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === AGY,
+        start: async (input) => {
+          const { url, token } = input.tunnel;
+          const call = async (server: string, method: string, body?: unknown, session?: string) => {
+            const response = await fetch(`${url}/mcp/${server}`, {
+              method,
+              headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+                ...(session ? { 'mcp-session-id': session } : {}) },
+              ...(body ? { body: JSON.stringify(body) } : {}),
+            });
+            const text = await response.text();
+            return { status: response.status, session: response.headers.get('mcp-session-id') ?? undefined,
+              json: text.startsWith('{') ? JSON.parse(text) as Record<string, any>
+                : /^data: (.+)$/m.test(text) ? JSON.parse(/^data: (.+)$/m.exec(text)![1]) as Record<string, any> : undefined };
+          };
+          for (const server of ['cindy_exec', 'cindy']) {
+            const discover = await call(server, 'POST', { jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} });
+            const init = await call(server, 'POST', { jsonrpc: '2.0', id: 2, method: 'initialize', params: {
+              protocolVersion: '2025-11-25', capabilities: { elicitation: { form: {} } }, clientInfo: { name: 'antigravity-client', version: 'v1.0.0' } } });
+            const initialized = await call(server, 'POST', { jsonrpc: '2.0', method: 'notifications/initialized' }, init.session);
+            const stream = await call(server, 'GET', undefined, init.session);
+            const list = await call(server, 'POST', { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }, init.session);
+            engineSaw[server] = { discover: discover.status, init: init.json?.result?.protocolVersion, session: init.session,
+              initId: init.json?.id, initialized: initialized.status, stream: stream.status, tools: list.json?.result?.tools?.length, listId: list.json?.id };
+          }
+          const session = (engineSaw.cindy as { session: string }).session;
+          const called = await call('cindy', 'POST', { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'echo', arguments: {} } }, session);
+          engineSaw.called = called.json?.result?.content?.[0]?.text;
+          engineSaw.closed = (await call('cindy', 'DELETE', undefined, session)).status;
+          return { ...fakeHostedAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-mcp-prewarm', workingDir: project, model: 'default', providerId: AGY, permissionMode: 'default',
+      }, {
+        ...makeDeps(host),
+        prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+        fetchMcp,
+      });
+      // cindy_exec is stateless: it answers discover with "method not found" and negotiates its own version.
+      expect(engineSaw.cindy_exec).toMatchObject({ discover: 200, init: '2025-06-18', session: undefined, initId: 2,
+        initialized: 202, stream: 405, listId: 3 });
+      expect((engineSaw.cindy_exec as { tools: number }).tools).toBeGreaterThan(0);
+      expect(engineSaw.cindy).toEqual({ discover: 400, init: '2025-11-25', session: 'sess-cindy', initId: 2,
+        initialized: 202, stream: 405, tools: 1, listId: 3 });
+      expect(engineSaw.called).toBe('echoed');
+      expect(engineSaw.closed).toBe(200);
+      // The task computer saw only its own preparation (with agy's catalog identity) and the real tool call.
+      expect(received).toEqual([
+        { method: 'server/discover', session: null },
+        { method: 'initialize', session: null, client: 'antigravity-client' },
+        { method: 'notifications/initialized', session: 'sess-cindy' },
+        { method: 'tools/list', session: 'sess-cindy' },
+        { method: 'tools/call', session: 'sess-cindy' },
+      ]);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it('bounds cindy_exec startup retries to one and allows internal client recovery on the same attempt', async () => {
     const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
       method: 'POST',
@@ -3034,8 +3148,9 @@ describe('a plugin engine of another computer', () => {
         }, {
           ...baseDeps,
           invoke: async (args) => {
-            const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
-            if (req.op === 'reply' && failFirstReply && req.payload?.json?.type === 'http') {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string; body?: string } } };
+            const decoded = req.payload?.json?.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
+            if (req.op === 'reply' && failFirstReply && req.payload?.json?.type === 'http' && !isPrewarmReply(decoded)) {
               failFirstReply = false;
               return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
             }
@@ -3097,7 +3212,8 @@ describe('a plugin engine of another computer', () => {
             if (req.op === 'reply' && req.payload?.json?.type === 'http') {
               const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
               // Fail tools/list on attempt 1, and fail initialize on attempt 2.
-              if (decoded.includes('"inputSchema"') || starts >= 2) {
+              // The task computer cannot prepare the handshakes here, so the engine's own requests cross the link.
+              if (isPrewarmReply(decoded) || decoded.includes('"inputSchema"') || starts >= 2) {
                 return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
               }
             }
