@@ -55,9 +55,11 @@ import {
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
-import { isDurableCreationDraft, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
-import { isExplicitRemoteNotFoundError } from './newSessionWorktree';
+import { isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
+import { isMissingRemoteSessionRow } from './newSessionWorktree';
 import { mergeAttachmentsWithinLimit } from './attachments';
+import { composerDocumentProjectedText, textComposerDocument } from './composerDocument';
+import { readComposerDocumentDraft, readComposerDraft, reconcileCommittedComposerDraft } from './composerDraftStore';
 import type { MobileLocalAttachmentUploadCandidate } from './mobileLocalAttachmentUpload';
 import { noteLocalSend } from './localSendMotion';
 import {
@@ -213,6 +215,7 @@ interface InternalTask extends NewSessionCreationTask {
   status: NewSessionCreationStatus;
   error: string | null;
   firstMessageSessionRefs: MobileSessionReference[];
+  hostCreateAttempted?: true;
   precreatedWorktreeSessionCreateStarted: boolean;
   /** onSessionCreated 已经调用过(重试同一个任务时不再调用)。 */
   sessionCreatedNotified?: boolean;
@@ -380,7 +383,7 @@ export function startNewSessionCreation(params: NewSessionCreationParams): void 
     remoteSessionStore.getSessionDeviceId,
   );
   const session = synthesizeSession(params);
-  remoteSessionStore.upsertDeviceSession(params.deviceId, params.deviceName, session);
+  remoteSessionStore.upsertDeviceSession(params.deviceId, params.deviceName, { ...session, creationPreviewOnly: true });
   if (session.title && session.title !== DEFAULT_DRAFT_SESSION_TITLE) {
     remoteSessionStore.setPendingTitlePreview(params.sessionId, session.title);
   }
@@ -442,7 +445,7 @@ export function retryNewSessionCreation(sessionId: string): void {
   task.error = null;
   // 重试前把乐观行 / 气泡恢复(返回编辑路径可能没走,行一般还在,upsert 幂等)。
   const session = synthesizeSession(task.params);
-  remoteSessionStore.upsertDeviceSession(task.deviceId, task.deviceName, session);
+  remoteSessionStore.upsertDeviceSession(task.deviceId, task.deviceName, { ...session, creationPreviewOnly: true });
   if (session.title && session.title !== DEFAULT_DRAFT_SESSION_TITLE) {
     remoteSessionStore.setPendingTitlePreview(sessionId, session.title);
   }
@@ -687,7 +690,11 @@ export function restoreNewSessionDurableEdit(record: DurableOutboxRecord): boole
   // later authoritative mirror row while the editor still holds this record.
   if (hasLiveNewSessionCreation(record.item.sessionId) || claimedDurableEdits.has(durableEditKey(record))) return true;
   const row = remoteSessionStore.getSessions().find(session => session.id === record.item.sessionId);
-  if (row?.pendingLocalCreation && row.deviceLinkDeviceId === record.deviceId) {
+  if (!row || row.deviceLinkDeviceId !== record.deviceId) return true;
+  if (row.cacheSeeded) {
+    // Older home snapshots stripped the preview marker. A fresh host row will replace it.
+    if (!row.creationPreviewOnly) remoteSessionStore.applySessionPatch(record.deviceId, row.id, { creationPreviewOnly: true });
+  } else if (row.creationPreviewOnly || row.pendingLocalCreation) {
     dismissRecoveredPrecreatedSession({ sessionId: record.item.sessionId, deviceId: record.deviceId });
   }
   return true;
@@ -696,10 +703,23 @@ export function restoreNewSessionDurableEdit(record: DurableOutboxRecord): boole
 /** A blank new-task form resumes the latest saved draft for its own device/project. */
 export function findNewSessionEditDraft(deviceId: string, workingDir?: string | null): DurableOutboxRecord | undefined {
   return getCurrentMobileOutboxRecords().filter(record => record.deviceId === deviceId
-    && isDurableEditRecord(record) && !hasLiveNewSessionCreation(record.item.sessionId)
+    && record.accountId === getMobileAuthOwner().accountKey
+    && (isDurableCreationDraft(record) || isUnclaimedFailedCreation(record)) && !hasLiveNewSessionCreation(record.item.sessionId)
     && !claimedDurableEdits.has(durableEditKey(record))
     && (!workingDir || record.creation?.draft.workingDir === workingDir))
     .sort((a, b) => b.createdAt - a.createdAt)[0];
+}
+
+/** Find a submission that failed after the user already left its preview. */
+export function findFailedCreationForEditor(deviceId: string, workingDir?: string | null): NewSessionCreationTask | undefined {
+  let latest: InternalTask | undefined;
+  for (const task of tasks.values()) {
+    if (task.deviceId !== deviceId || task.status !== 'create-failed' || task.returningToEdit || !isTaskOwnerCurrent(task)) continue;
+    const project = task.precreatedWorktree?.originalWorkingDir ?? task.draft.workingDir;
+    if (workingDir && workingDir !== project) continue;
+    if (!latest || latest.startedAt < task.startedAt) latest = task;
+  }
+  return latest;
 }
 
 /** All removal entry points retire recovery data as well as the visible row. */
@@ -709,26 +729,41 @@ export async function withNewSessionCreationRemoval<T>(
   status: string | undefined,
   remove: () => Promise<T>,
   isCurrent: () => boolean = () => true,
+  isMissingRow: (error: unknown) => boolean = isMissingRemoteSessionRow,
 ): Promise<T | undefined> {
   if ((status !== 'deleted' && status !== 'archived') || !isCurrent()) return remove();
   const owner = getMobileAuthOwner();
   const task = tasks.get(sessionId);
   const localFailure = task?.deviceId === deviceId && task.status === 'create-failed' && isTaskOwnerCurrent(task);
-  const savedDraft = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
+  const savedDraft = getCurrentMobileOutboxRecords().find(record => record.deviceId === deviceId
     && record.item.sessionId === sessionId && isDurableEditRecord(record));
-  const failedDraft = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
-    && record.item.sessionId === sessionId && record.creation && record.state === 'failed');
-  if (!localFailure && !savedDraft && !failedDraft) return remove();
+  const isCommittedCreationInput = (record: DurableOutboxRecord) =>
+    !!record.creation && !!(record.template || record.prepared || record.creation.hostCreated)
+    && !isDurableOutboxSettled(record) && isDurableOutboxUnsent(record) && !record.cancelRequested;
+  const removableCreation = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
+    && record.item.sessionId === sessionId && record.creation && (record.state === 'failed'
+      || (status === 'archived' && isCommittedCreationInput(record))
+      || (!hasLiveNewSessionCreation(sessionId) && (isInterruptedCreationDraft(record) || needsHostCreation(record)))));
+  if (!localFailure && !savedDraft && !removableCreation) return remove();
   const release = localFailure ? beginNewSessionReturnToEdit(sessionId) : null;
   if (localFailure && !release) throw new Error(i18n.t('session.new.worktreeCleanupPending'));
-  const retire = async () => {
+  const retire = async (preserveUnsent = false) => {
     if (!isCurrent()) return;
-    let hasRecovery = localFailure || savedDraft;
-    for (const record of getCurrentMobileOutboxRecords()) {
+    const group = getCurrentMobileOutboxRecords().filter(r => r.deviceId === deviceId && r.item.sessionId === sessionId);
+    const preserveFollowUps = preserveUnsent && group.some(r => r.creation && (isCommittedCreationInput(r) || r.enqueueStarted));
+    let hasRecovery = localFailure || !!savedDraft;
+    for (const record of group) {
       if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
       if (!isCurrent()) return;
-      if (record.deviceId !== deviceId || record.item.sessionId !== sessionId) continue;
+      if (preserveFollowUps && !record.creation) continue;
       hasRecovery = true;
+      if (preserveUnsent && isCommittedCreationInput(record)) {
+        await mobileDurableOutbox.update(record, { state: 'failed', error: undefined });
+        continue;
+      }
+      // An in-flight creation send must retain evidence until its reply
+      // or write-boundary callback reconciles it.
+      if (preserveUnsent && record.creation && record.enqueueStarted) continue;
       await mobileDurableOutbox.update(record, {
         suspended: true, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
       });
@@ -742,7 +777,10 @@ export async function withNewSessionCreationRemoval<T>(
     const prepared = localFailure ? await prepareNewSessionCreationForEdit(sessionId) : null;
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
     if (!isCurrent()) return;
-    if (prepared || (!task && savedDraft)) {
+    // An editable draft can outlive a lost create reply. Only skip the host
+    // write if creation never started or the host already fenced that ID.
+    if ((prepared && (!task?.hostCreateAttempted || task.worktreeCleanupAcknowledged))
+      || (!task && savedDraft?.creation?.cancelled)) {
       await retire();
       return;
     }
@@ -752,10 +790,10 @@ export async function withNewSessionCreationRemoval<T>(
     } catch (error) {
       // An exact host NOT_FOUND is also an authoritative removal. Preserve the
       // existing callers' mirror reconciliation, but end outbox resurrection.
-      if (isExplicitRemoteNotFoundError(error)) await retire();
+      if (isMissingRow(error)) await retire();
       throw error;
     }
-    await retire();
+    await retire(status === 'archived');
     return result;
   } finally {
     release?.();
@@ -902,11 +940,34 @@ export function drainStashedNewSessionDraft(sessionId?: string, deviceId?: strin
   return value;
 }
 
+/** Move text saved under the old task ID before a recovered editor takes ownership. */
+export async function recoverSavedCreationComposer(sessionId: string, deviceId: string): Promise<void> {
+  const owner = getMobileAuthOwner();
+  const guard = () => {
+    if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
+  await mobileDurableOutbox.reconcileDrafts(sessionId);
+  guard();
+  const [document, legacyText] = await Promise.all([
+    readComposerDocumentDraft(sessionId),
+    readComposerDraft(sessionId),
+  ]);
+  guard();
+  const before = document ?? textComposerDocument(legacyText ?? '');
+  const text = composerDocumentProjectedText(before);
+  if (!text) return;
+  const after = { ...before, nodes: before.nodes.filter(node => node.type === 'quote') };
+  await appendNewSessionEditComposer(sessionId, deviceId, {
+    text, attachments: [], draftHandoff: { before, after },
+  });
+}
+
 /** Save the visible, unsent composer before the failed chat is unmounted. */
 export async function appendNewSessionEditComposer(sessionId: string, deviceId: string, input: {
   text: string;
   attachments: readonly RemoteSerializedAttachment[];
   notice?: string | null;
+  draftHandoff?: DurableOutboxRecord['draftHandoff'];
   getUploadedSource?: (id: string) => MobileLocalAttachmentUploadCandidate | undefined;
 }): Promise<RemoteSerializedAttachment[]> {
   const owner = getMobileAuthOwner();
@@ -943,6 +1004,7 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
         throw new Error('OUTBOX_STALE_WRITE');
       }
       await mobileDurableOutbox.update(record, {
+        ...(input.draftHandoff ? { draftHandoff: input.draftHandoff } : {}),
         creation: { ...record.creation, draft: nextDraft, notice },
         uploads: [...record.uploads, ...copies.uploads],
         item: { ...record.item,
@@ -958,8 +1020,14 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
       await removeRetainedOutboxFiles(copies).catch(() => undefined);
       throw error;
     }
+    if (input.draftHandoff) await mobileDurableOutbox.reconcileDrafts(sessionId);
   } else {
     stashNewSessionDraftForEdit(task!, { draft: nextDraft, attachments: merged, notice });
+    if (input.draftHandoff) {
+      await reconcileCommittedComposerDraft(sessionId, input.draftHandoff, () => {
+        if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+      });
+    }
   }
   return dropped;
 }
@@ -1185,6 +1253,7 @@ async function createSessionIdempotent(
     try {
       assertTaskOwnerCurrent(task);
       if (task.attachmentCreateRequest?.cancelled) throw new StaleNewSessionOwnerError();
+      task.hostCreateAttempted = true;
       const created = await maker.createSession(createOpts);
       assertTaskOwnerCurrent(task);
       const result = normalizeCreateSessionResult(created);
@@ -1243,6 +1312,7 @@ async function createSessionIdempotent(
     try {
       assertTaskOwnerCurrent(task);
       if (task.attachmentCreateRequest?.cancelled) throw new StaleNewSessionOwnerError();
+      task.hostCreateAttempted = true;
       const created = await maker.createSession(createOpts);
       assertTaskOwnerCurrent(task);
       const result = normalizeCreateSessionResult(created);
@@ -1499,6 +1569,8 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
     const effectiveFinalDraft = createOutcome.finalDraft;
     assertTaskOwnerCurrent(task);
     if (!tasks.has(sessionId)) return; // 已被用户 dismiss
+    // Creation succeeded even if the following first-message handoff fails.
+    remoteSessionStore.applySessionPatch(params.deviceId, sessionId, { creationPreviewOnly: false });
     // 从这一刻起 worktree 已被会话认领；即使首条消息 enqueue 后续失败，
     // 也不应把它当作可补偿回收的孤儿记录。冷启动时的 ownership 查询仍
     // 作为 AsyncStorage 写入失败/进程中断的最后兜底。

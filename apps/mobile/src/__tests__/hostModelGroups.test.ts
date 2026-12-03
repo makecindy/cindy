@@ -28,6 +28,7 @@ import {
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
   buildHostModelGroupRouteNote,
+  formatHostModelGroupSwitchOfferModel,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
   markHostModelGroupsStale,
@@ -343,7 +344,9 @@ describe('host model group strategies', () => {
     expect(reason('usageHabit')).toBe('models.modelGroups.why.usageHabit');
     expect(reason('autoBalance')).toBe('models.modelGroups.why.autoBalance');
     expect(reason('lessBusy')).toBe('models.modelGroups.why.lessBusy');
+    expect(reason('secondaryFallback')).toBe('models.modelGroups.why.secondaryFallback');
     expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
+    expect(reason('tierFallback')).toBe('models.modelGroups.why.tierFallback');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -885,4 +888,32 @@ it.each([
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+// 2026-12-03 回归：
+// - 生产入口与结果：formatHostModelGroupSwitchOfferModel 格式化移动端「换到 X 继续」按钮里的模型与来源，
+//   跨电脑或分享来源带出位置名，本机来源保持原样。
+// - 回归依据：Mobile 会话页此前直接拼接 `${offer.modelName} · ${offer.sourceName}` 忽略 agentDeviceId。
+// - 最小输入：本机、另一台电脑、分享三条 switchOffer；tier: unit。
+it('formats mobile switch-offer labels with remote computer or share location names', () => {
+  const t = ((key: string, values?: Record<string, unknown>) =>
+    key === 'models.modelGroups.sourceOnDevice'
+      ? `${values?.provider} · ${values?.device}`
+      : key) as never;
+  const deviceName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · sub2@huang.co');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'mac-mini' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · Mac mini');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s1' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
 });

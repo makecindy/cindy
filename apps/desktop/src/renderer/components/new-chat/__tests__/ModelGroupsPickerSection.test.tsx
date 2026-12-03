@@ -80,6 +80,30 @@ describe('ModelGroupsPickerSection', () => {
     view.unmount();
   });
 
+  // PR #15216: the mounted managed picker must not detach during an async route choice,
+  // even though earlier coverage only checked a second choice. Select, try detach, then reject. Tier: unit.
+  it('keeps the existing binding during selection and allows detach after a failed selection', async () => {
+    let settle!: (applied: boolean) => void;
+    const onDetach = vi.fn();
+    const onPicked = vi.fn();
+    render(<ModelGroupsPickerSection picker={{
+      config,
+      active: { type: 'route', id: 'dev' },
+      managedMeta: { selection: { type: 'route', id: 'dev' }, routeName: 'Dev', autoSwitch: true },
+      onDetach,
+      onSelect: () => new Promise<boolean>((resolve) => { settle = resolve; }),
+    }} query="" variant="all" onPicked={onPicked} />);
+    fireEvent.click(screen.getByText('Cheap'));
+    const detach = screen.getByRole('button', { name: 'modelGroups.picker.detach' });
+    fireEvent.click(detach);
+    expect(onDetach).not.toHaveBeenCalled();
+    expect(onPicked).not.toHaveBeenCalled();
+    await act(async () => { settle(false); });
+    fireEvent.click(detach);
+    expect(onDetach).toHaveBeenCalledOnce();
+    expect(onPicked).toHaveBeenCalledOnce();
+  });
+
   // 回归(PR #14880 review): 插件表单 / 选模弹窗传入临时 favoritesOverride 时，点星标只改草稿副本，不写全局 localStorage。Tier: unit。
   it('routes star toggles to favoritesOverride without mutating localStorage', () => {
     localStorage.setItem('cindy:modelGroupFavorites:v1:owner-a', JSON.stringify(['dev']));

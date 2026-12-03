@@ -7,7 +7,7 @@
  */
 import { inspect } from 'node:util';
 import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
 import { bindClient, openThread } from '../outbound.js';
@@ -16,16 +16,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
   const secret = 'synthetic_rest_app_secret_canary';
   const bearer = 'synthetic_rest_bearer_canary';
   const appendLog = vi.fn();
-  const im = createFeishuIM({
-    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
-    ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
-    paths: { feishuMediaDir: '' },
-    httpPostForm: async () => { throw new Error('Unexpected Host request'); },
-    createLogger: () => ({
-      trace: appendLog, debug: appendLog, info: appendLog,
-      warn: appendLog, error: appendLog, fatal: appendLog,
-    }),
-  }, { ipc: false, redactRestErrors: true });
+  const im = createRestTestIM(true, appendLog);
 
   let rejectToken = true;
   let rejectSend = true;
@@ -83,6 +74,241 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     expect(logs).not.toContain(bearer);
   } finally {
     defaultHttpInstance.defaults.adapter = originalAdapter;
+    await im.dispose();
+  }
+});
+
+
+// The SDK-backed cases below cover early token rejection, which the mocked
+// outbound tests cannot reproduce. The minimum input is one cached token and
+// one rejection. Unit tier: the Axios adapter uses no sockets or real profiles.
+function createRestTestIM(redactRestErrors: boolean, log = vi.fn()) {
+  return createFeishuIM({
+    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
+    ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
+    paths: { feishuMediaDir: '' },
+    httpPostForm: async () => { throw new Error('Unexpected form request'); },
+    createLogger: () => ({ trace: log, debug: log, info: log, warn: log, error: log, fatal: log }),
+  }, { ipc: false, redactRestErrors });
+}
+
+const credentials = { appId: 'cli_0000000000000001', appSecret: 'fixture-only', service: 'feishu' } as const;
+const originalAdapter = defaultHttpInstance.defaults.adapter;
+
+afterEach(() => {
+  defaultHttpInstance.defaults.adapter = originalAdapter;
+});
+
+it.each([
+  { service: 'feishu', status: 200, redact: false },
+  { service: 'lark', status: 401, redact: false },
+  { service: 'feishu', status: 200, redact: true },
+  { service: 'lark', status: 401, redact: true },
+] as const)('refreshes a rejected history token once ($service HTTP $status, redact=$redact)', async ({ service, status, redact }) => {
+  const im = createRestTestIM(redact);
+  const used: string[] = [];
+  let exchanges = 0;
+  let rejectThrough = 0;
+  let failureCode = 99991663;
+  let failureStatus: number = status;
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    expect(url.hostname).toBe(service === 'feishu' ? 'open.feishu.cn' : 'open.larksuite.com');
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal')) {
+      return ok({ code: 0, tenant_access_token: 'fixture-token-' + ++exchanges, expire: 3600 });
+    }
+    expect(config.method).toBe('get');
+    if (url.pathname.endsWith('/chats/oc_fixture')) return ok({ code: 99991663 });
+    expect(url.pathname).toBe('/open-apis/im/v1/messages');
+    const bearer = config.headers.get('Authorization');
+    used.push(String(bearer));
+    if (Number(String(bearer).split('-').at(-1)) <= rejectThrough) {
+      const data = { code: failureCode, msg: 'synthetic failure' };
+      if (failureStatus === 200) return ok(data);
+      throw Object.assign(new Error('synthetic HTTP failure'), { response: { status: failureStatus, data } });
+    }
+    return ok({ code: 0, data: { items: [] } });
+  };
+  const read = () => im.fetchChatHistoryPage({ chatId: 'oc_fixture' });
+  try {
+    runInScope(im.scope, () => bindClient({ ...credentials, service }));
+    await read();
+    await read();
+    expect(exchanges).toBe(1);
+    rejectThrough = 1;
+    await expect(read()).resolves.toMatchObject({ messages: [] });
+    expect(used.map(bearer => bearer.at(-1))).toEqual(['1', '1', '1', '2']);
+    rejectThrough = 3;
+    await expect(read()).rejects.toThrow();
+    expect(exchanges).toBe(3);
+    expect(used.map(bearer => bearer.at(-1))).toEqual(['1', '1', '1', '2', '2', '3']);
+    await expect(read()).resolves.toMatchObject({ messages: [] });
+    expect(exchanges).toBe(4);
+    rejectThrough = 4;
+    for (const [code, status] of [[99991668, 401], [99991672, 403], [99991663, 403]]) {
+      failureCode = code;
+      failureStatus = status;
+      await expect(read()).rejects.toMatchObject({ response: { status, data: { code } } });
+    }
+    expect(exchanges).toBe(4);
+    expect(used.slice(-3)).toEqual(Array(3).fill('Bearer fixture-token-4'));
+    await expect(im.getChatName('oc_fixture')).resolves.toBeNull();
+    rejectThrough = 0;
+    await read();
+    expect(exchanges).toBe(4);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it('shares one token exchange for overlapping rejections and keeps the newer binding after a late response', async () => {
+  const im = createRestTestIM(true);
+  const firstTwoStarted = Promise.withResolvers<void>();
+  const releaseFirstTwo = Promise.withResolvers<void>();
+  const late = [0, 1].map(() => ({
+    started: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  }));
+  const exchanges: string[] = [];
+  const requests: string[] = [];
+  let simultaneous = 0;
+  let reject = false;
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal')) {
+      exchanges.push(url.hostname + ':' + JSON.parse(config.data).app_secret);
+      return ok({ code: 0, tenant_access_token: 'fixture-token-' + exchanges.length, expire: 3600 });
+    }
+    const bearer = String(config.headers.get('Authorization'));
+    requests.push(bearer);
+    const delayed = config.params.container_id === 'oc_late_same' ? late[0]
+      : config.params.container_id === 'oc_late_old' ? late[1] : undefined;
+    if (delayed && bearer.endsWith(delayed === late[0] ? '-1' : '-2')) {
+      delayed.started.resolve();
+      await delayed.release.promise;
+      return ok({ code: 99991663 });
+    }
+    if (reject && bearer.endsWith('-1')) {
+      if (++simultaneous === 2) firstTwoStarted.resolve();
+      await releaseFirstTwo.promise;
+      return ok({ code: 99991663 });
+    }
+    return ok({ code: 0, data: { items: [] } });
+  };
+  const read = (chatId = 'oc_fixture') => im.fetchChatHistoryPage({ chatId });
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    await read();
+    const lateSame = read('oc_late_same');
+    await late[0].started.promise;
+    reject = true;
+    const overlapped = Promise.all([read(), read()]);
+    await firstTwoStarted.promise;
+    releaseFirstTwo.resolve();
+    await overlapped;
+    expect(exchanges).toEqual(['open.feishu.cn:fixture-only', 'open.feishu.cn:fixture-only']);
+    late[0].release.resolve();
+    await lateSame;
+    expect(requests.map(bearer => bearer.at(-1))).toEqual(['1', '1', '1', '1', '2', '2', '2']);
+    const lateOld = expect(read('oc_late_old')).rejects.toThrow('99991663');
+    await late[1].started.promise;
+    runInScope(im.scope, () => bindClient({ ...credentials, appSecret: 'rotated-fixture', service: 'lark' }));
+    await read();
+    late[1].release.resolve();
+    await lateOld;
+    await read();
+    expect(exchanges).toEqual([
+      'open.feishu.cn:fixture-only', 'open.feishu.cn:fixture-only', 'open.larksuite.com:rotated-fixture',
+    ]);
+    expect(requests.slice(-3).map(bearer => bearer.at(-1))).toEqual(['2', '3', '3']);
+  } finally {
+    releaseFirstTwo.resolve();
+    for (const delayed of late) delayed.release.resolve();
+    await im.dispose();
+  }
+});
+
+it.each(['sendText', 'replyText'] as const)('invalidates a rejected %s token without replaying the write', async method => {
+  const im = createRestTestIM(true);
+  let exchanges = 0;
+  const writes: string[] = [];
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal')) {
+      return ok({ code: 0, tenant_access_token: 'fixture-token-' + ++exchanges, expire: 3600 });
+    }
+    const bearer = String(config.headers.get('Authorization'));
+    const { content } = JSON.parse(config.data);
+    writes.push(bearer + ':' + JSON.parse(content).text);
+    if (writes.length === 1) {
+      const data = { code: 99991663, msg: 'synthetic rejection' };
+      if (method === 'sendText') return ok(data);
+      throw Object.assign(new Error('synthetic HTTP failure'), { response: { status: 401, data } });
+    }
+    return ok({ code: 0, data: { message_id: 'om_sent' } });
+  };
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    const target = method === 'sendText' ? 'ou_receiver' : 'om_source';
+    await expect(im[method](target, 'first')).rejects.toThrow(
+      method === 'sendText' ? 'no message_id' : 'Feishu platform request failed',
+    );
+    expect(exchanges).toBe(1);
+    expect(writes).toEqual(['Bearer fixture-token-1:first']);
+    await expect(im[method](target, 'second')).resolves.toMatchObject({ messageId: 'om_sent' });
+    expect(exchanges).toBe(2);
+    expect(writes).toEqual(['Bearer fixture-token-1:first', 'Bearer fixture-token-2:second']);
+  } finally {
+    await im.dispose();
+  }
+});
+
+// A truthy, non-string token used to leave the shared exchange settled but
+// uncached. The existing rejected-exchange case never returns a success body.
+it('rejects a malformed token before reading history and recovers on the next read', async () => {
+  const appendLog = vi.fn();
+  const im = createRestTestIM(true, appendLog);
+  const secret = 'synthetic_malformed_app_secret';
+  const rawBody = 'synthetic_malformed_response';
+  const token = 'synthetic_recovered_bearer';
+  let exchanges = 0;
+  const historyBearers: unknown[] = [];
+  defaultHttpInstance.defaults.adapter = async config => {
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (config.url?.endsWith('/tenant_access_token/internal')) {
+      expect(JSON.parse(config.data).app_secret).toBe(secret);
+      return ok(++exchanges === 1
+        ? { code: 0, tenant_access_token: { rawBody }, msg: rawBody, expire: 3600 }
+        : { code: 0, tenant_access_token: token, expire: 3600 });
+    }
+    expect(config.method).toBe('get');
+    expect(config.url).toContain('/open-apis/im/v1/messages');
+    const bearer = config.headers.get('Authorization');
+    historyBearers.push(bearer);
+    return ok(bearer === 'Bearer ' + token
+      ? { code: 0, data: { items: [] } }
+      : { code: 230001, msg: rawBody });
+  };
+  const read = () => im.fetchChatHistoryPage({ chatId: 'oc_fixture' });
+  try {
+    runInScope(im.scope, () => bindClient({ ...credentials, appSecret: secret }));
+    const error = await read().catch((failure: unknown) => failure);
+    expect({ exchanges, historyRequests: historyBearers.length }).toEqual({ exchanges: 1, historyRequests: 0 });
+    expect(error).toMatchObject({ message: 'Feishu platform request failed' });
+    expect(error).not.toHaveProperty('response');
+    expect(error).not.toHaveProperty('config');
+    await expect(read()).resolves.toMatchObject({ messages: [] });
+    expect(exchanges).toBe(2);
+    expect(historyBearers).toEqual(['Bearer ' + token]);
+    await expect(read()).resolves.toMatchObject({ messages: [] });
+    expect(exchanges).toBe(2);
+    expect(historyBearers).toEqual(['Bearer ' + token, 'Bearer ' + token]);
+    const diagnostics = inspect({ error, logs: appendLog.mock.calls }, { depth: null });
+    for (const canary of [secret, rawBody, token]) expect(diagnostics).not.toContain(canary);
+  } finally {
     await im.dispose();
   }
 });

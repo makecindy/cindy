@@ -4,6 +4,7 @@ import { normalizeOrcaDeviceId, parseOrcaTeamWorkers } from '@cindy/maker-shared
 import { t } from '../i18n.desktop.js';
 import { getSelfDeviceId, remoteInvoke } from '../device-link/index.js';
 import { listWorkersByLead } from '../localDb/orcaTeamStore.js';
+import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle.js';
 import { getRemovalPreview } from '../worktree/WorktreeManager.js';
 import { getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 
@@ -33,10 +34,10 @@ export async function confirmIslandArchive(sessionId: string, deviceId: string |
     if (deviceId) {
       const result = await remoteInvoke(deviceId, 'worktree:removal-preview', [sessionId]);
       if (!result.ok) throw new Error(result.error.message);
-      return result.result as { hasWorktree: boolean; dirty: boolean };
+      return result.result as WorktreeRemovalPreview;
     }
     return getRemovalPreview(sessionId);
-  })().then(value => value && typeof value.hasWorktree === 'boolean' && typeof value.dirty === 'boolean' ? value : null)
+  })().then(value => value && typeof value.hasWorktree === 'boolean' && (value.hasWorktree === false || typeof value.dirty === 'boolean') ? value : null)
     .catch(() => null);
   const boundNames = withBudget(
     (async (): Promise<string[]> => {
@@ -102,16 +103,43 @@ export async function confirmIslandArchive(sessionId: string, deviceId: string |
     [] as string[],
   );
   const [worktree, names] = await Promise.all([preview, boundNames]);
-  if (worktree && !(worktree.hasWorktree && worktree.dirty) && names.length === 0) return true;
+  const isKnownState =
+    worktree !== null
+    && (worktree.state === undefined
+      || worktree.state === 'clean'
+      || worktree.state === 'dirty'
+      || worktree.state === 'git-operation'
+      || worktree.state === 'timed-out'
+      || worktree.state === 'check-failed');
+  const isContradictoryClean =
+    worktree !== null && worktree.hasWorktree && worktree.state === 'clean' && worktree.dirty;
+  const isConfirmedClean = worktree !== null && (
+    !worktree.hasWorktree
+    || (worktree.state === 'clean' && !worktree.dirty)
+    || (worktree.state === undefined && !worktree.dirty)
+  );
+  if (isConfirmedClean && names.length === 0) return true;
   const warning = names.length > 0
     ? t(`ccAgent.sidebar.confirmArchive.scheduleWarning_${names.length === 1 ? 'one' : 'other'}`)
       .replaceAll('{{names}}', names.map(name => t('ccAgent.sidebar.confirmArchive.scheduleName').replaceAll('{{name}}', name))
         .join(t('ccAgent.sidebar.confirmArchive.scheduleNameSeparator')))
     : '';
+  const worktreeWarning =
+    worktree !== null && !worktree.hasWorktree
+      ? ''
+      : worktree === null || !isKnownState || isContradictoryClean || worktree.state === 'check-failed'
+        ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+        : worktree.state === 'timed-out'
+          ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
+          : worktree.state === 'git-operation'
+            ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
+            : worktree.state === 'dirty' || worktree.dirty
+              ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+              : '';
   const result = await dialog.showMessageBox({
     type: 'question', message: t('ccAgent.sidebar.confirmArchive.title'),
     detail: [t('ccAgent.sidebar.confirmArchive.description'),
-      worktree?.dirty ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning') : '', warning].filter(Boolean).join(' '),
+      worktreeWarning, warning].filter(Boolean).join(' '),
     buttons: [t('ccAgent.sidebar.confirmArchive.confirm'), t('ccAgent.sidebar.confirmArchive.cancel')],
     defaultId: 1, cancelId: 1,
   });
