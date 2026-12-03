@@ -222,6 +222,9 @@ export function createVoiceSessionController(
       deps.steerStoredControlMessage(sessionId, clientId),
     moveQueuedMessage: (sessionId, clientId, position) =>
       deps.moveStoredControlMessage(sessionId, clientId, position),
+    // 语音队列工具暂不暴露停点操作；hold 会因回读不到 held 而判失败，不会静默成功。
+    holdQueuedMessage: () => undefined,
+    releaseQueueHold: () => undefined,
   });
 
   const canSteerLive = (sessionId: string, live: LiveSessionLike | null | undefined): boolean =>

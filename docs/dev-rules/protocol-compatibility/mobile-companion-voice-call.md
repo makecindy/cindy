@@ -1,6 +1,6 @@
 # Mobile Companion Realtime Voice Call Protocol Compatibility
 
-**Date:** 2026-11-30 (Updated 2026-12-02: universal task sessions, global voice settings, companion overrides, and remote speech/TTS mode)
+**Date:** 2026-11-30 (Updated 2026-12-03: universal task sessions, global voice settings, companion overrides, remote speech/TTS mode, and BYOK `gemini-live` protocol)
 **Scope:** Mobile voice calls (companions and ordinary local tasks; realtime and speech/TTS modes) over Device-Link (official + self-hosted relay) and Agent-Net encrypted peer sessions.
 
 ## Wire Surface
@@ -51,6 +51,7 @@ In speech/TTS mode, the phone and bridge use the same whole-utterance matcher fo
 | New Mobile (v2 ordinary session / `/settings/voice`) | **Older Desktop** (v1 `DL_VOICE_CALL_CHANNEL`, requires `botId`) | Any | Companion voice calls & v1 companion settings sheet degrade seamlessly to v1 behavior; ordinary-session start (`invalid_request`) and global `/settings/voice` (missing `globalMode`) cleanly classify as `unsupported_host` and prompt Desktop upgrade. |
 | Older Mobile (v1 companion-only) | New Desktop (v2) | Any | New Desktop accepts v1 `{ op: 'get-settings', botId }` and `{ op: 'set-settings', botId, selection }` and populates all v1 response fields unchanged; older mobile ignores append-only v2 response keys (including `models[].estimatedPerMinute`). |
 | New Mobile (live per-minute pricing) | **Older Desktop** (without `models[].estimatedPerMinute`) | Any | `parseRemoteVoiceSettingsResult` treats `estimatedPerMinute` as optional (and drops malformed values without rejecting `models`); Mobile UI falls back cleanly to static per-minute estimates for `cindy/realtime` and `cindy/realtime-pro`. |
+| Older Mobile (pre-`gemini-live`) / New Mobile | New Desktop (`gemini-live` BYOK) / **Older Desktop** | Any | Desktop hosts carry Gemini `systemVoices` in `models[]` so older mobile renders options without crashing; selecting `gemini-live` against an older Desktop host rejects cleanly via `parseRemoteVoiceCallRequest` (`invalid_request`) without corrupting saved preferences. |
 | Older Mobile (pre-voice-call) | New Desktop | Any | Older Mobile never invokes `DL_VOICE_CALL_CHANNEL`; zero impact on existing sessions or dictation. |
 | Any | New Desktop | **Unupgraded Self-Hosted Relay** | Relay forwards opaque `invoke` / `push` envelopes blindly without channel inspection; verified via `@cindy/device-link-relay` `interop`. |
 

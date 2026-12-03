@@ -23,6 +23,7 @@ function makeInspection(
   return {
     sourceLabel: null,
     enqueuedAtMs: 1_700_000_000_000,
+    held: false,
     ...entry,
   };
 }

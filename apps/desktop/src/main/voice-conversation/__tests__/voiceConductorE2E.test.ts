@@ -489,6 +489,7 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
       enqueuedAtMs: Date.now(),
       content: item.text,
       consuming: false,
+      held: Boolean(item.held),
     }));
 
   const controller = createVoiceSessionController({
@@ -861,21 +862,24 @@ describe('Voice Conductor full-stack E2E', () => {
   it('prunes stale passive liveChatUpdate items via conversation.item.delete and steers + manages queue end-to-end', async () => {
     const env = await bootConductor('openai-realtime');
 
-    // Emit 4 sequential non-voice user messages spaced past the 150ms debounce.
+    const listLiveChatSyncCreates = () =>
+      env.received.filter((e) => {
+        const item = e.item as { id?: string; content?: Array<{ text?: string }> } | undefined;
+        return e.type === 'conversation.item.create' && item?.content?.[0]?.text?.includes('liveChatUpdate');
+      });
+
+    // Emit 4 sequential non-voice user messages, waiting for each debounced liveChatUpdate frame.
     for (let i = 1; i <= 4; i += 1) {
       await messageStore.createMessage('bot-main', {
         clientId: `typed-msg-${i}`,
         role: 'user',
         content: `手打消息第 ${i} 条`,
       });
-      await new Promise((resolve) => setTimeout(resolve, 210));
+      await vi.waitFor(() => expect(listLiveChatSyncCreates()).toHaveLength(i));
     }
     await env.drain();
 
-    const syncCreates = env.received.filter((e) => {
-      const item = e.item as { id?: string; content?: Array<{ text?: string }> } | undefined;
-      return e.type === 'conversation.item.create' && item?.content?.[0]?.text?.includes('liveChatUpdate');
-    });
+    const syncCreates = listLiveChatSyncCreates();
     const syncDeletes = env.received.filter((e) => e.type === 'conversation.item.delete');
 
     expect(syncCreates).toHaveLength(4);
