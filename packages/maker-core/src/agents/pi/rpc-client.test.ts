@@ -171,6 +171,20 @@ describe('PiRpcProcess frame diagnostics (#3696)', () => {
     });
   });
 
+  // #15066, unit: identical counts in the opposite order cannot establish
+  // that the interrupted reply followed a tool receipt.
+  it('does not claim a later tool receipt preceded the assistant message', () => {
+    const { feed, child, onExit } = createProcessWithMocks();
+    feed({ type: 'agent_start' });
+    feed({ type: 'tool_execution_start' });
+    feed({ type: 'message_start', message: { role: 'assistant' } });
+    feed({ type: 'tool_execution_end' });
+    child.emit('close', 23, null);
+    const diagnostic = onExit.mock.calls[0][0].turnDiagnostic;
+    expect(diagnostic).toContain('tool_execution_end=1');
+    expect(diagnostic).not.toContain('following assistant reply');
+  });
+
   it('rejects pending RPC and flushes metadata at EOF without claiming executor exit', async () => {
     vi.useFakeTimers();
     const { proc, logger, feed, child, onExit, onDisconnect } = createProcessWithMocks();
