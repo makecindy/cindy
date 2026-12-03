@@ -1161,6 +1161,20 @@ export function setDraftPermissionMode(mode: PermissionMode): void {
   emit();
 }
 
+/**
+ * 省略 agentDeviceId 且非独立运行设备的旧宿主 ACP 协同依赖主进程继承宿主位置；
+ * 一旦 Lead 实际运行或路由到另一台电脑/分享，该配置不再成立（独立运行设备不继承 Lead 位置）。
+ */
+export function isOmittedHostAcpCollabIncompatibleWithLead(
+  collab: CollabDraft,
+  leadAgentDeviceId: string | null | undefined,
+): boolean {
+  return collab.worker === 'acp'
+    && !collab.workerConfig?.executionDeviceId
+    && collab.workerConfig?.agentDeviceId === undefined
+    && leadAgentDeviceId != null;
+}
+
 export function patchDraft(patch: Partial<NewMakerDraft>): void {
   rebaseStoredDefaultTuplePreference();
   const normalizedPatch: Partial<NewMakerDraft> = { ...patch };
@@ -1245,11 +1259,7 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
     && (next.remoteHostId
       || isSharedTaskPeer(next.deviceLinkDeviceId ?? '')
       || currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId
-      // 旧宿主确认的宿主 ACP 省略了 agentDeviceId，主进程会继承 Lead 位置；Lead 切到他机/分享后须清掉。
-      // 带 executionDeviceId 的 Worker 由运行设备使用自身本机 Agent，不继承 Lead 位置，须排除。
-      || (!next.collab.workerConfig?.executionDeviceId
-        && next.collab.workerConfig?.agentDeviceId === undefined
-        && next.agentDeviceId != null))
+      || isOmittedHostAcpCollabIncompatibleWithLead(next.collab, next.agentDeviceId))
   ) {
     next.collab = defaultCollab();
   } else if (currentDraft.deviceLinkDeviceId !== next.deviceLinkDeviceId && next.collab.workerConfig) {
