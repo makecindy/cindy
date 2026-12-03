@@ -48,6 +48,9 @@ struct MBCell: Decodable, Identifiable, Equatable {
   /// The pooled provider row this account belongs to (`MBGroup.id`).
   let groupId: String?
   let accessibilityLabel: String
+
+  /// Used up with nothing keeping the account working: its well's wall carries the color.
+  var drained: Bool { low == true && fill == 0 }
 }
 
 struct MBVerdict: Decodable, Equatable {
@@ -2483,7 +2486,7 @@ struct AccountRow: View {
           level: cell.level,
           reserve: cell.reserve,
           emphasized: cell.emphasized,
-          drained: cell.low == true && cell.fill == 0,
+          drained: cell.drained,
           active: cell.active == true,
           hovered: hovering,
           index: index,
@@ -2583,6 +2586,8 @@ struct PoolRow: View {
               level: group.level ?? "normal",
               reserve: false,
               emphasized: members.contains { $0.emphasized },
+              // Red only when no member is kept working by credits or a balance.
+              drained: members.allSatisfy(\.drained),
               active: members.contains { $0.active == true },
               hovered: hovering,
               index: index,
@@ -2596,7 +2601,7 @@ struct PoolRow: View {
                 level: cell.level,
                 reserve: cell.reserve,
                 emphasized: cell.emphasized,
-                drained: cell.low == true && cell.fill == 0,
+                drained: cell.drained,
                 active: cell.active == true,
                 hovered: hovering,
                 index: index + offset,
