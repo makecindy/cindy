@@ -418,4 +418,60 @@ describe('Cindy automation completion notification policy (global + per-schedule
     expect(showDesktopSessionEvent).toHaveBeenCalledTimes(1);
     expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
   });
+
+  it('preserves legacy unchanged desktop=false + feishu=true mobile push on success (Issue #14953 parity), while honoring global OFF and explicit cindy=off', async () => {
+    const legacyFeishuSchedule = {
+      ...schedule,
+      notify: { desktop: false, feishu: true },
+    } as Schedule;
+
+    // 1. Default upgrade state (global ON, no notify.cindy): matches main (desktop=0, feishu=1, mobile=1).
+    const defaultGlobal = createNotifier({ shouldNotifyCindyOnCompletion: () => true });
+    await defaultGlobal.notifier.notify(legacyFeishuSchedule, run('success'));
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(defaultGlobal.sendMarkdownText).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+
+    // 2. User disables global completion alerts: legacy mobile push quiets down while Feishu stays active.
+    vi.clearAllMocks();
+    const globalOff = createNotifier({ shouldNotifyCindyOnCompletion: () => false });
+    await globalOff.notifier.notify(legacyFeishuSchedule, run('success'));
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(globalOff.sendMarkdownText).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+
+    // 3. Under global OFF + AI explicit escalation (schedule_notify_current_run): mobile push alerts, desktop stays off.
+    vi.clearAllMocks();
+    const escalated = createNotifier({
+      shouldNotifyCindyOnCompletion: () => false,
+      isRunExplicitlyReported: (runId) => runId === 'run-1',
+    });
+    await escalated.notifier.notify(legacyFeishuSchedule, run('success'));
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(escalated.sendMarkdownText).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+
+    // 4. Once user explicitly sets notify.cindy='off', mobile push decouples from Feishu even when global is ON.
+    vi.clearAllMocks();
+    const explicitOff = createNotifier({ shouldNotifyCindyOnCompletion: () => true });
+    await explicitOff.notifier.notify(
+      { ...schedule, notify: { desktop: false, feishu: true, cindy: 'off' } } as Schedule,
+      run('success'),
+    );
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(explicitOff.sendMarkdownText).toHaveBeenCalledTimes(1);
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+
+    // 5. Pure silent / WeCom-only legacy schedule (desktop=false, feishu=false) remains quiet on desktop & mobile.
+    vi.clearAllMocks();
+    const legacyWecomOnly = createNotifier({ shouldNotifyCindyOnCompletion: () => true });
+    await legacyWecomOnly.notifier.notify(
+      { ...schedule, notify: { desktop: false, feishu: false, wecomGroup: true } } as Schedule,
+      run('success'),
+    );
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(legacyWecomOnly.sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(legacyWecomOnly.publishMarkdown).toHaveBeenCalledTimes(1);
+  });
 });

@@ -105,7 +105,7 @@
     "cindyNotifyInherit": "Suivre le global",
     "cindyNotifyOn": "Activé",
     "cindyNotifyOff": "Désactivé",
-    "cindyNotifyInheritHint": "Suit le réglage global de l’ordinateur. Les échecs et demandes notifient toujours sans archiver.",
+    "cindyNotifyInheritHint": "Suit le réglage global de l’ordinateur. Même si le réglage global est désactivé, les signalements de l’IA, les échecs et les demandes notifient toujours sans archiver.",
     "cindyNotifyOnHint": "Alerte toujours dans Cindy à la fin, même si le réglage global est désactivé.",
     "cindyNotifyOffHint": "Coupe les alertes et badges Cindy en cas de succès. Échecs, demandes, canaux externes et archivage restent inchangés."
   },

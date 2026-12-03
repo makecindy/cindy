@@ -105,7 +105,7 @@
     "cindyNotifyInherit": "全体設定に従う",
     "cindyNotifyOn": "オン",
     "cindyNotifyOff": "オフ",
-    "cindyNotifyInheritHint": "実行先コンピュータの全体設定に従います。失敗や確認待ちは通知され、自動アーカイブもされません。",
+    "cindyNotifyInheritHint": "実行先コンピュータの全体設定に従います。全体設定がオフでも、AI からの報告・失敗・確認待ちは通知され、自動アーカイブもされません。",
     "cindyNotifyOnHint": "全体設定がオフでも、完了時に常に Cindy 内で通知します。",
     "cindyNotifyOffHint": "正常完了時の Cindy 通知と未読表示をオフにします。失敗・確認待ち・外部チャネル・アーカイブ状態には影響しません。"
   },

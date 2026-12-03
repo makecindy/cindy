@@ -67,20 +67,27 @@ export class ScheduleNotifier implements Notifier {
     // 手机通道在 sendMobileSessionNotify 内另有同一道门,覆盖不走这里的调用方。
     const muted = run.sessionId ? this.runtime.isSessionNotificationsMutedSync(run.sessionId) : false;
     const isSuccess = run.status === 'success';
-    // 仅对旧版无 notify.cindy 且显式 desktop=false 的任务（如纯企微群/无桌面通知配置）保留原有静默口径。
+    // 仅对旧版无 notify.cindy 且显式 desktop=false 的任务（如纯企微群/无桌面通知配置）保留原有静默口径；
+    // 其中未改动的旧版 desktop=false 且 feishu=true 任务在成功态保留原有手机推送（仍受全局开关与 AI 主动上报约束），
+    // 避免升级后老用户漏收手机成功提醒，直到其显式配置 notify.cindy。
     const legacyExplicitDesktopOptOut = schedule.notify.desktop === false && !schedule.notify.cindy;
+    const globalCindyEnabled = this.deps.shouldNotifyCindyOnCompletion?.() ?? true;
+    const explicitlyReported = this.deps.isRunExplicitlyReported?.(run.id) === true;
     const allowCindyOnSuccess = shouldNotifyCindyOnSuccess(
       schedule.notify,
-      this.deps.shouldNotifyCindyOnCompletion?.() ?? true,
+      globalCindyEnabled,
       {
-        explicitlyReported: this.deps.isRunExplicitlyReported?.(run.id) === true,
+        explicitlyReported,
         legacyDesktopFalseAsOff: true,
       },
     );
     // 失败类运行遵循 fail-safe：即便关闭全局或单任务 Cindy 完成提醒，异常仍须触达用户。
     const allowDesktop = isSuccess ? allowCindyOnSuccess : !legacyExplicitDesktopOptOut;
     const allowMobile = isSuccess
-      ? allowCindyOnSuccess
+      ? allowCindyOnSuccess ||
+        (legacyExplicitDesktopOptOut &&
+          schedule.notify.feishu &&
+          (globalCindyEnabled || explicitlyReported))
       : legacyExplicitDesktopOptOut
         ? schedule.notify.feishu
         : true;
@@ -110,7 +117,8 @@ export class ScheduleNotifier implements Notifier {
         this.deps.logger.warn?.('WeCom group notify failed', err);
       }
     }
-    // 手机推送在成功态跟随 Cindy 完成提醒策略（不再因为开了飞书外部通道而连带推送手机）；
+    // 手机推送在成功态跟随 Cindy 完成提醒策略（显式设置 notify.cindy 后与飞书外部通道彻底解耦）；
+    // 对未改动的旧版 desktop=false 且 feishu=true 任务在成功态保留原有手机推送（受全局开关与 AI 主动上报约束），
     // 失败态遵循 fail-safe，同时保留旧版纯企微群等 desktop=false 且无 feishu 的静默口径。
     if (run.sessionId && allowMobile) {
       try {

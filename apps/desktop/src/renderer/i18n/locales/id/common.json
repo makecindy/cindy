@@ -19849,7 +19849,7 @@
         "cindyNotifyStateOff": "Mati",
         "cindyNotifyOn": "Aktif",
         "cindyNotifyOff": "Mati",
-        "cindyNotifyInheritOnHint": "Mengikuti pengaturan global — saat ini memberi tahu di Cindy saat berhasil.",
+        "cindyNotifyInheritOnHint": "Mengikuti pengaturan global — saat ini memberi tahu di Cindy saat berhasil. Meski pengaturan global dimatikan, laporan AI dan kegagalan tetap memberi tahu tanpa mengarsipkan.",
         "cindyNotifyInheritOffHint": "Mengikuti pengaturan global — penyelesaian biasa tetap tenang; laporan AI dan kegagalan tetap memberi tahu tanpa mengarsipkan.",
         "cindyNotifyOnHint": "Selalu beri tahu di Cindy saat selesai, meskipun pengaturan global mati.",
         "cindyNotifyOffHint": "Matikan notifikasi dan lencana belum dibaca Cindy saat berhasil; kegagalan, konfirmasi, saluran eksternal, dan arsip tidak terpengaruh.",

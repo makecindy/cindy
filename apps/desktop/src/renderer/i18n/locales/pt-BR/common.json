@@ -20046,7 +20046,7 @@
         "cindyNotifyStateOff": "Desativado",
         "cindyNotifyOn": "Ativado",
         "cindyNotifyOff": "Desativado",
-        "cindyNotifyInheritOnHint": "Segue a configuração global — atualmente alerta no Cindy ao concluir com sucesso.",
+        "cindyNotifyInheritOnHint": "Segue a configuração global — atualmente alerta no Cindy ao concluir com sucesso. Mesmo com o alerta global desativado, relatos da IA e falhas continuam notificando sem arquivar.",
         "cindyNotifyInheritOffHint": "Segue a configuração global — conclusões comuns ficam silenciosas; relatos da IA e falhas continuam notificando sem arquivar.",
         "cindyNotifyOnHint": "Sempre alerta no Cindy ao concluir, mesmo com o ajuste global desativado.",
         "cindyNotifyOffHint": "Silencia alertas e selos do Cindy em conclusões bem-sucedidas; falhas, solicitações, canais externos e arquivamento não mudam.",

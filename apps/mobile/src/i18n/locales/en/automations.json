@@ -105,7 +105,7 @@
     "cindyNotifyInherit": "Follow global",
     "cindyNotifyOn": "On",
     "cindyNotifyOff": "Off",
-    "cindyNotifyInheritHint": "Follows the computer’s global automation completion setting. Failures and prompts still notify without archiving.",
+    "cindyNotifyInheritHint": "Follows the computer’s global automation completion setting. Even when global alerts are off, AI escalations, failures, and prompts still notify without archiving.",
     "cindyNotifyOnHint": "Always alert in Cindy on completion, even when global alerts are off.",
     "cindyNotifyOffHint": "Mute Cindy completion alerts and unread badges on success. Failures, prompts, external channels, and archive status are unaffected."
   },

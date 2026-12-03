@@ -19851,7 +19851,7 @@
         "cindyNotifyStateOff": "Aus",
         "cindyNotifyOn": "Ein",
         "cindyNotifyOff": "Aus",
-        "cindyNotifyInheritOnHint": "Folgt der globalen Einstellung — meldet erfolgreiche Läufe derzeit in Cindy.",
+        "cindyNotifyInheritOnHint": "Folgt der globalen Einstellung — meldet erfolgreiche Läufe derzeit in Cindy. Bei deaktivierter globaler Option benachrichtigen KI-Meldungen und Fehler weiterhin ohne Archivierung.",
         "cindyNotifyInheritOffHint": "Folgt der globalen Einstellung — normale Abschlüsse bleiben ruhig; KI-Meldungen und Fehler benachrichtigen weiterhin ohne Archivierung.",
         "cindyNotifyOnHint": "Bei Abschluss immer in Cindy benachrichtigen, auch wenn globale Hinweise aus sind.",
         "cindyNotifyOffHint": "Cindy-Abschlusshinweise und Ungelesen-Badges bei Erfolg stummschalten; Fehler, Rückfragen, externe Kanäle und Archivierung bleiben unberührt.",

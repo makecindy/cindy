@@ -20046,7 +20046,7 @@
         "cindyNotifyStateOff": "Désactivé",
         "cindyNotifyOn": "Activé",
         "cindyNotifyOff": "Désactivé",
-        "cindyNotifyInheritOnHint": "Suit le réglage global — notifie actuellement dans Cindy en cas de succès.",
+        "cindyNotifyInheritOnHint": "Suit le réglage global — notifie actuellement dans Cindy en cas de succès. Même si le réglage global est désactivé, les signalements de l’IA et les échecs notifient toujours sans archiver.",
         "cindyNotifyInheritOffHint": "Suit le réglage global — les réussites habituelles restent silencieuses ; les signalements de l’IA et les échecs notifient toujours sans archiver.",
         "cindyNotifyOnHint": "Alerte toujours dans Cindy à la fin, même si le réglage global est désactivé.",
         "cindyNotifyOffHint": "Coupe les alertes et badges Cindy en cas de succès ; échecs, demandes, canaux externes et archivage restent inchangés.",

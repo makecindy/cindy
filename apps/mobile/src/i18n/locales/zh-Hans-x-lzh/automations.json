@@ -105,7 +105,7 @@
     "cindyNotifyInherit": "从全局",
     "cindyNotifyOn": "启",
     "cindyNotifyOff": "止",
-    "cindyNotifyInheritHint": "从所属电脑之全局自机既毕之告；生谬及待覆仍告，不改归档。",
+    "cindyNotifyInheritHint": "从所属电脑之全局自机既毕之告；纵全局止告，AI 主动奏报、生谬及待覆仍告，不改归档。",
     "cindyNotifyOnHint": "成功既毕恒于 Cindy 内告之，不受全局止告所限。",
     "cindyNotifyOffHint": "止成功既毕之 Cindy 告与未读之识；生谬、待覆及外道不受扰，亦不自归档。"
   },

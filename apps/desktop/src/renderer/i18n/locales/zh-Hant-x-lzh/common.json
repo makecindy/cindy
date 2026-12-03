@@ -19763,7 +19763,7 @@
         "cindyNotifyStateOff": "止",
         "cindyNotifyOn": "啟",
         "cindyNotifyOff": "止",
-        "cindyNotifyInheritOnHint": "從全局之設，今既成則於 Cindy 內告之。",
+        "cindyNotifyInheritOnHint": "從全局之設，今既成則於 Cindy 內告之；縱全局止告，AI 主動奏報或生謬仍告，不改歸檔。",
         "cindyNotifyInheritOffHint": "從全局之設，今尋常既成不擾；AI 主動奏報或生謬仍告，不改歸檔。",
         "cindyNotifyOnHint": "恆於 Cindy 內發既畢之告，不受全局止告所限。",
         "cindyNotifyOffHint": "止成功既畢之 Cindy 告與未讀之識；生謬及待覆仍告，不擾外道亦不歸檔。",

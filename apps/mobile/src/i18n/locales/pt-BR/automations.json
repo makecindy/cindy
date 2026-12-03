@@ -105,7 +105,7 @@
     "cindyNotifyInherit": "Seguir global",
     "cindyNotifyOn": "Ativado",
     "cindyNotifyOff": "Desativado",
-    "cindyNotifyInheritHint": "Segue a configuração global do computador. Falhas e solicitações continuam notificando sem arquivar.",
+    "cindyNotifyInheritHint": "Segue a configuração global do computador. Mesmo com o alerta global desativado, relatos da IA, falhas e solicitações continuam notificando sem arquivar.",
     "cindyNotifyOnHint": "Sempre alerta no Cindy ao concluir, mesmo com o ajuste global desativado.",
     "cindyNotifyOffHint": "Silencia alertas e selos do Cindy em conclusões bem-sucedidas. Falhas, solicitações, canais externos e arquivamento não mudam."
   },
