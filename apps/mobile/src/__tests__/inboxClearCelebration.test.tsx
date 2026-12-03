@@ -50,6 +50,7 @@ vi.mock('react-native-reanimated', () => ({
     View: ({ children, testID }: { children?: ReactNode; testID?: string; [key: string]: unknown }) =>
       createElement('div', testID ? { 'data-testid': testID } : undefined, children),
   },
+  FadeInDown: { duration: () => ({ delay: () => ({ withInitialValues: () => ({}) }) }) },
   Easing: { linear: (v: number) => v },
   cancelAnimation: (...args: unknown[]) => mocks.cancelAnimation(...args),
   useAnimatedStyle: (factory: () => Record<string, unknown>) => factory(),
@@ -101,18 +102,12 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock('lucide-react-native', () => {
-  const icon = (name: string) => (props: Record<string, unknown>) =>
-    createElement('span', { 'data-icon': name, ...props });
-  return {
-    Armchair: icon('Armchair'),
-    Coffee: icon('Coffee'),
-    Headphones: icon('Headphones'),
-    MoonStar: icon('MoonStar'),
-    Sprout: icon('Sprout'),
-    Sun: icon('Sun'),
-  };
-});
+vi.mock('expo-image', () => ({ Image: () => null }));
+vi.mock('@/session/inboxArt', () => ({
+  inboxArt: Object.fromEntries(['coffee', 'sun', 'moon', 'sprout', 'armchair', 'music'].map(id => [
+    id, { light: { entry: 1, still: 2 } },
+  ])),
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

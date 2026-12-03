@@ -112,7 +112,7 @@
   需要确认的，在用户确认、任务真正移出后才放（确认弹窗等待不计入 30 秒快照窗口，写入成功后才起算）；离线电脑任务的「完成／稍后处理」在本地待同步意图落盘后计入成功（手机离线状态下仅入本地 outbox、尚未发往宿主的消息不提前放礼花）。「立即取回」不算处理。
 - 遵循减少动态效果设置（不放）。
 
-「待处理」为空且没有搜索或「筛选」（不含长期「隐藏」开关）时，展开分区显示一个安静的鼓励：中性色线性图标加标题和一句话，告诉用户事情都处理完了、
+「待处理」为空且没有搜索或「筛选」（不含长期「隐藏」开关）时，展开分区显示一段鼓励：浅色或深色主题下，带淡彩圆底的图标弹出，标题和一句话依次上浮。各图标的小动作只播放一次，随后停在彩色定格；启用减少动态效果时直接显示定格。文案告诉用户事情都处理完了、
 可以歇一会儿。共 6 套（咖啡、阳光、月亮、新芽、扶手椅、耳机），每次清空随机一套（与上一次不同），同一次清空里展开收起不换；
 搜索或「筛选」无结果时仍显示「无结果」。共享状态机见 `packages/maker-shared/src/inboxClearCelebration.ts`；桌面实现见 `TaskInbox.tsx`、`TaskInboxClearedState.tsx`、`inboxClearCelebration.ts`（文案在 `ccAgent.sidebar.inbox.cleared`）；
 手机实现见 `HomeSurface.tsx`、`ConfettiBurst.tsx`、`TaskInboxClearedState.tsx`、`inboxClearCelebration.ts`（文案在 `devices.list.menu.inbox.cleared`）。
