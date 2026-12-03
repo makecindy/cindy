@@ -88,6 +88,8 @@ export type InternalRuntimeSelectionOptions = {
   nextInputChars?: number;
   /** Reassess the current Pi route after its catalog descriptor or budget changed. */
   refreshPiConfiguration?: boolean;
+  /** Trusted scheduler call: a saved model choice already accepted the smaller-window handoff. */
+  applyingUnattendedSelection?: boolean;
   /** The pending service owns removal and queue release after this apply commits. */
   applyingPiCredentialPending?: boolean;
   /** Renderer may have staged the target in DB while the old Pi runtime went cold. */
@@ -189,6 +191,7 @@ export interface AgentDeviceRuntimeSelectionInput {
   confirmedContextWindow?: number;
   internalOptions: InternalRuntimeSelectionOptions;
   runtimeStatus: {
+    source: string | null;
     orcaRole: string | null;
     agentKind: string;
     providerId: string | null;
@@ -364,6 +367,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       const [runtimeStatus] = await getDbClient()
         .drizzle.select({
           status: sessions.status,
+          source: sessions.source,
           orcaRole: sessions.orcaRole,
           orcaRemoteLead: sessions.orcaRemoteLead,
           agentKind: sessions.agentKind,
@@ -1058,6 +1062,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
       const localWindowRebuild = modelSelectionOrigin === undefined &&
         !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
+      // A saved automation model is an explicit owner choice. Unlike an Agent
+      // catalog refresh, it may accept the documented automatic context handoff.
+      const unattendedWindowRebuild = internalOptions.applyingUnattendedSelection === true && localWindowRebuild;
       const resolveWindowForRoute = (
         agentKind: AgentKind,
         routeModelId: string,
@@ -1212,7 +1219,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               recheckTargetPressure: true,
               confirmedTargetPressure:
                 (internalOptions.source === 'user' &&
-                  (ownerWindowRebuild || localWindowRebuild)) ||
+                  (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
                 (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === targetContextWindow),
               onConfirmationRequired: (contextTokens) => {
                 confirmationContextTokens = contextTokens;
@@ -1666,7 +1673,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                   recheckTargetPressure: true,
                   confirmedTargetPressure:
                     (internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true &&
-                      (ownerWindowRebuild || localWindowRebuild)) ||
+                      (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
                     (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === finalPiWindow),
                   onConfirmationRequired: (contextTokens) => {
                     finalPressureContextTokens = contextTokens;
