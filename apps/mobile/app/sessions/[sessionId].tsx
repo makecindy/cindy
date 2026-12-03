@@ -353,6 +353,7 @@ import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-pr
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  formatHostModelGroupSwitchOfferModel,
   parseHostModelGroupSessionBinding,
   stageHostSessionModelGroup,
   resolveHostModelGroup,
@@ -10756,12 +10757,32 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
-  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
-    t('models.modelGroups.switchOffer.button', {
-      model: `${offer.modelName} · ${offer.sourceName}`,
-      defaultValue: `Switch to ${offer.modelName} · ${offer.sourceName}`,
-    })
-  ), [t]);
+  const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
+  const switchOfferKeepDeviceIds = useMemo(
+    () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
+    [switchOfferRemoteDeviceId],
+  );
+  const switchOfferRemoteCatalogs = useRemoteAgentCatalogs({
+    enabled: !!deviceId && !isSharedTaskPeer(deviceId) && !!switchOfferRemoteDeviceId
+      && !remoteAgentCatalogs.some((catalog) => catalog.deviceId === switchOfferRemoteDeviceId),
+    controlledDeviceId: deviceId,
+    keepDeviceIds: switchOfferKeepDeviceIds,
+    keepOnly: true,
+  });
+  const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => {
+    const model = formatHostModelGroupSwitchOfferModel(
+      offer,
+      t,
+      (agentDeviceId) =>
+        remoteAgentCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? switchOfferRemoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)?.name
+        ?? t('models.modelGroups.anotherDevice'),
+    );
+    return t('models.modelGroups.switchOffer.button', {
+      model,
+      defaultValue: `Switch to ${model}`,
+    });
+  }, [remoteAgentCatalogs, switchOfferRemoteCatalogs, t]);
 
   const selectComposerFlatModel = useCallback((option: MobileModelOption) => {
     setModelSheetOpen(false);
