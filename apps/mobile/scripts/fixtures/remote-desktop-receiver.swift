@@ -28,6 +28,8 @@ enum RTCPeerConnectionState: Int { case new, connected, disconnected, failed, cl
 final class RTCIceCandidateErrorEvent { var errorCode = 701; var url = "stun:test.invalid:3478" }
 final class RTCConfiguration {
   enum Semantics { case unifiedPlan }
+  enum BundlePolicy { case balanced, maxBundle }
+  var bundlePolicy = BundlePolicy.balanced
   var sdpSemantics = Semantics.unifiedPlan
   var iceServers: [RTCIceServer] = []
 }
