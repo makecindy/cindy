@@ -35,13 +35,18 @@ it('shows author-only UTC days, precise zeros and suppressed averages, and disca
   try {
     setDataOwnerGeneration('author', 21);
     const view = render(<PluginAuthorUsageSection pluginId="published" />);
-    await screen.findByText(`${prefix}.title`);
+    const disclosure = await screen.findByRole('button', { name: `${prefix}.title` });
     expect(authorUsage).toHaveBeenCalledExactlyOnceWith('published');
-    const rows = within(view.container.querySelector('tbody')!).getAllByRole('row', { hidden: true });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('table')).toBeNull();
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    const table = await screen.findByRole('table', { name: `${prefix}.caption` });
+    const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(9);
     expect(rows[0].textContent).toContain('6');
     const engine = rows.find(row => row.textContent?.startsWith(`${prefix}.kinds.engine-turn`))!;
-    const cells = within(engine).getAllByRole('cell', { hidden: true });
+    const cells = within(engine).getAllByRole('cell');
     expect(cells[0].textContent).toBe('0');
     expect(cells[4].textContent).toBe(`${prefix}.below_minimum`);
     expect(cells[7].textContent).toBe(`${prefix}.suppressed`);
@@ -61,6 +66,7 @@ it('shows missing author days as unavailable rather than zeros or a small-count 
   try {
     setDataOwnerGeneration('author', 23);
     render(<PluginAuthorUsageSection pluginId="published" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.usage.author.title' }));
     expect((await screen.findAllByText('settings.ghosts.usage.author.unavailable')).length).toBeGreaterThan(1);
     expect(screen.queryByText('settings.ghosts.usage.author.below_minimum')).toBeNull();
   } finally {

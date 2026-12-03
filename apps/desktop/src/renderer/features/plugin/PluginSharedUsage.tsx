@@ -1,9 +1,13 @@
-import { Activity, ArrowDownToLine } from 'lucide-react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Activity, ArrowDownToLine, ChevronDown, ChevronRight } from 'lucide-react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PLUGIN_USAGE_KINDS, type PluginAuthorUsage, type PluginDailyDeviceCount } from '@cindy/plugin-protocol';
+import { TD_CLASS, TH_CLASS } from '@/components/settings/usage/UsageBreakdownTables';
+import { Button } from '@/components/ui/button';
+import { Collapse } from '@/components/ui/collapse';
 import { Tip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { cn } from '@/lib/utils';
 import { parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketMetric } from '../../../shared/pluginMarket';
 
 function formatCompactCount(count: bigint): string {
@@ -63,7 +67,6 @@ export function PluginSharedUsage({
 
 /** A detail-only read. Author metrics never enter the public catalog or its cache. */
 export function PluginAuthorUsageSection({ pluginId }: { pluginId: string }) {
-  const { t, i18n } = useTranslation();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const [loaded, setLoaded] = useState<{ owner: typeof owner; pluginId: string; usage: PluginAuthorUsage }>();
   useEffect(() => {
@@ -75,8 +78,14 @@ export function PluginAuthorUsageSection({ pluginId }: { pluginId: string }) {
     return () => { active = false; };
   }, [owner, pluginId]);
   if (!loaded || loaded.owner !== owner || loaded.pluginId !== pluginId) return null;
+  return <PluginAuthorUsageDetails usage={loaded.usage} />;
+}
 
-  const { usage } = loaded;
+function PluginAuthorUsageDetails({ usage }: { usage: PluginAuthorUsage }) {
+  const { t, i18n } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const contentId = useId();
+  const Chevron = expanded ? ChevronDown : ChevronRight;
   const prefix = 'settings.ghosts.usage.author';
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const dateFormat = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -86,45 +95,63 @@ export function PluginAuthorUsageSection({ pluginId }: { pluginId: string }) {
     : t(`${prefix}.${count.state}`);
 
   return (
-    <details className="mt-4 border-t border-[var(--border-default)]">
-      <summary className="cursor-pointer py-2 text-13 leading-normal text-[var(--text-primary)]">
-        <span className="font-medium">{t(`${prefix}.title`)}</span>
-        <span className="ml-2 tabular-nums text-[var(--text-secondary)]">
+    <section className="mt-4 border-t border-[var(--border-default)]">
+      <div className="flex flex-wrap items-center gap-x-2 py-1.5">
+        <Button
+          size="sm"
+          tone="quiet"
+          compact
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          onClick={() => setExpanded(open => !open)}
+        >
+          <Chevron size={14} aria-hidden="true" />
+          {t(`${prefix}.title`)}
+        </Button>
+        <span className="text-13 tabular-nums text-[var(--text-secondary)]">
           {t(`${prefix}.average`)} · {formatCount(usage.dailyAverage.total)}
         </span>
-      </summary>
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-12 leading-normal text-[var(--text-secondary)]">
-          <caption className="mb-2 text-left">{t(`${prefix}.caption`)}</caption>
-          <thead className="border-b border-[var(--border-default)]">
-            <tr>
-              <th className="py-1.5 pr-3 text-left font-medium" scope="col">{t(`${prefix}.kind`)}</th>
-              {usage.days.map(({ date }) => (
-                <th key={date} className="px-2 py-1.5 text-right font-medium" scope="col">
-                  <time dateTime={date}>{dateFormat.format(new Date(`${date}T00:00:00Z`))}</time>
-                </th>
-              ))}
-              <th className="py-1.5 pl-2 text-right font-medium" scope="col">{t(`${prefix}.average`)}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(['total', ...PLUGIN_USAGE_KINDS] as const).map(kind => (
-              <tr key={kind} className="border-b border-[var(--border-default)] tabular-nums">
-                <th className="py-1.5 pr-3 text-left font-medium" scope="row">{t(`${prefix}.kinds.${kind}`)}</th>
-                {usage.days.map(day => (
-                  <td key={day.date} className="px-2 py-1.5 text-right">
-                    {formatCount(kind === 'total' ? day.total : day.byKind[kind])}
-                  </td>
-                ))}
-                <td className="py-1.5 pl-2 text-right">
-                  {formatCount(kind === 'total' ? usage.dailyAverage.total : usage.dailyAverage.byKind[kind])}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       </div>
-    </details>
+      <div id={contentId}>
+        <Collapse open={expanded}>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse">
+              <caption className="mb-2 text-left text-13 leading-normal text-[var(--text-secondary)]">
+                {t(`${prefix}.caption`)}
+              </caption>
+              <thead>
+                <tr>
+                  <th className={cn(TH_CLASS, 'pl-0 pr-3 text-left')} scope="col">{t(`${prefix}.kind`)}</th>
+                  {usage.days.map(({ date }) => (
+                    <th key={date} className={TH_CLASS} scope="col">
+                      <time dateTime={date}>{dateFormat.format(new Date(`${date}T00:00:00Z`))}</time>
+                    </th>
+                  ))}
+                  <th className={TH_CLASS} scope="col">{t(`${prefix}.average`)}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(['total', ...PLUGIN_USAGE_KINDS] as const).map(kind => (
+                  <tr key={kind}>
+                    <th className={cn(TD_CLASS, 'pl-0 pr-3 text-left font-medium')} scope="row">
+                      {t(`${prefix}.kinds.${kind}`)}
+                    </th>
+                    {usage.days.map(day => (
+                      <td key={day.date} className={TD_CLASS}>
+                        {formatCount(kind === 'total' ? day.total : day.byKind[kind])}
+                      </td>
+                    ))}
+                    <td className={TD_CLASS}>
+                      {formatCount(kind === 'total' ? usage.dailyAverage.total : usage.dailyAverage.byKind[kind])}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Collapse>
+      </div>
+    </section>
   );
 }
 
