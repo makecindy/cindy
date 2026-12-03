@@ -89,6 +89,8 @@ export interface RemoteExecutorOptions {
   onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
   /** 模型通过 BashOutput 读到完成态或经 KillShell 结束后台命令时去重/撤回待发续跑。 */
   onBackgroundJobObserved?: (id: string) => void;
+  /** 仍在运行、退出时会唤醒会话的后台命令数变化(见 ShellSessionOptions.onBackgroundWorkChanged)。 */
+  onBackgroundWorkChanged?: (workingCount: number) => void;
 }
 
 export class ExecutorRequestError extends Error {
@@ -159,6 +161,7 @@ export class RemoteExecutor {
       ...(opts.backgroundNotificationEpoch ? { backgroundNotificationEpoch: opts.backgroundNotificationEpoch } : {}),
       ...(opts.onBackgroundJobExit ? { onBackgroundJobExit: opts.onBackgroundJobExit } : {}),
       ...(opts.onBackgroundJobObserved ? { onBackgroundJobObserved: opts.onBackgroundJobObserved } : {}),
+      ...(opts.onBackgroundWorkChanged ? { onBackgroundWorkChanged: opts.onBackgroundWorkChanged } : {}),
     });
     this.writeHooks = {
       beforeWrite: async (absPath) => {
@@ -197,6 +200,11 @@ export class RemoteExecutor {
 
   getCwd(): string {
     return this.shell.getCwd();
+  }
+
+  /** 停止代次变化后重新统计仍会唤醒会话的后台命令(见 ShellSession.syncBackgroundWork)。 */
+  syncBackgroundWork(): void {
+    this.shell.syncBackgroundWork();
   }
 
   /** 权限上限检查(Codex exec-server 中继用；本执行器自己的操作在内部检查)。 */

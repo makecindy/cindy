@@ -78,6 +78,10 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuItem: ({ children, onSelect }: { children: ReactNode; onSelect?: () => void }) => (
     <button onClick={onSelect}>{children}</button>
   ),
+  DropdownMenuSeparator: () => <hr />,
+  DropdownMenuShortcut: ({ children }: { children: ReactNode }) => (
+    <span aria-hidden="true">{children}</span>
+  ),
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
@@ -141,6 +145,20 @@ describe('ChromeActions fullscreen fallback', () => {
     );
 
     expect(screen.queryByRole('button', { name: 'contentHeader.exitFullscreen' })).toBeNull();
+  });
+
+  it('shows the toggle-sidebar shortcut in the sidebar toggle tooltip', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <ChromeActions isSidebarCollapsed={false} onToggleSidebar={vi.fn()} browseHistory={idleBrowseHistory} />
+      </MemoryRouter>,
+    );
+    const { platform, combo } = defaultCombo('toggle-sidebar');
+    await user.hover(screen.getByRole('button', { name: 'contentHeader.collapseSidebar' }));
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('contentHeader.collapseSidebar');
+    expect(tip.querySelector('kbd')?.textContent).toBe(formatAppShortcutCombo(combo, platform));
   });
 });
 
@@ -312,9 +330,9 @@ describe('session browse history buttons', () => {
     const { platform, combo } = defaultCombo('session-history-back');
     await user.hover(screen.getByRole('button', { name: 'titleBar.historyBack' }));
 
-    expect((await screen.findByRole('tooltip')).textContent).toBe(
-      `titleBar.historyBack (${formatAppShortcutCombo(combo, platform)})`,
-    );
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toContain('titleBar.historyBack');
+    expect(tip.querySelector('kbd')?.textContent).toBe(formatAppShortcutCombo(combo, platform));
   });
 
   it('walks the same stack from the keyboard shortcut', async () => {

@@ -11,6 +11,7 @@ import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistor
 import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
+import { pluginEngineFailureCause } from '../../plugin-engine-accounts/runtime.js';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLimitUsage } from '../../../shared/remoteAgentLimits.js';
 /**
  * 远程 Agent 运行服务(被控端：提供 Agent 登录、订阅与供应商的电脑)。
@@ -66,7 +67,8 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
@@ -124,6 +126,7 @@ import {
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
+import { createProviderToolResultsInterceptor } from './providerToolResults';
 import { hostSessionIdFor } from './sessionIdentity.js';
 export { hostSessionIdFor } from './sessionIdentity.js';
 
@@ -166,6 +169,7 @@ const MAX_REMEMBERED_CALLS = 256;
 export type PluginEngineHostedStartInput = Omit<HostedStartInput, 'kind'>;
 
 export interface HostedStartInput {
+  confirmRuntimeSelection?: true;
   /** Host-derived path, scoped to controller/relay/application; never from wire. */
   localApplicationStorage?: string;
   groupProviderId?: string;
@@ -205,6 +209,8 @@ export interface HostedStartInput {
   guestProvider?: { providerId: string; modelIds: string[]; routeToken: string };
   /** 控制端提供了托管 Skill：Agent 只用这些(Claude Code 的插件目录在影子目录里)，不加载本机的。 */
   controllerManagedSkills?: { claudePluginRoots: string[] };
+  /** 进程内回调：记录本机 Claude Code 子进程实际使用的 CLAUDE_CONFIG_DIR(含多账号 profile)。 */
+  onClaudeConfigDir?: (configDir: string) => void;
 }
 
 /** 一次受邀者任务的出站登记(见 RemoteAgentHostDeps.bindGuestProviderRoute)。 */
@@ -221,10 +227,12 @@ export interface GuestProviderRouteBinding {
 /** 同账号托管任务的来源登记；仅当前运行能更新或撤销它。 */
 export interface OwnerProviderRouteBinding {
   setProvider(providerId: string): void;
+  currentProvider(): string | null;
   release(): void;
 }
 
 export interface RemoteAgentHostDeps {
+  runtimeSelectionDeviceId?(): string | null | undefined;
   /**
    * 这台自己的 Cindy 托管 Skill(启用中的；命令名与 SKILL.md 所在目录)。caps 据此报指纹，任务所在电脑报「用你自己那份」
    * 时据此复制；组所在电脑中转时据此替组内电脑补文件。
@@ -286,7 +294,10 @@ export interface RemoteAgentHostDeps {
    */
   providerAccess?: {
     resolve(kind: RemoteAgentKind, model: string, providerId: string | null | undefined, controller: string,
-      sessionId?: string, context?: { groupRouting?: boolean }): Promise<string | null>;
+      sessionId?: string, context?: { groupRouting?: boolean; actualModel?: string; runtimeAxes?: {
+        effort: Parameters<NonNullable<AgentSessionHandle['setEffort']>>[0] | null;
+        fastMode: boolean | 'ultrafast';
+      } }): Promise<string | null>;
     isAllowed(providerId: string, controller: string, model?: string, sessionId?: string): boolean;
     models?(kind: RemoteAgentKind, providerId: string, controller: string, sessionId?: string): Promise<string[]>;
     restricted?(providerId: string, controller: string, sessionId?: string): boolean;
@@ -316,7 +327,12 @@ export interface RemoteAgentHostDeps {
    */
   groupRelay?: RemoteAgentGroupRelayDeps;
   /** Owner-side probe only: another account inside this exact shared provider can accept the task. */
-  canSwitchLocalAccount?(input: { providerId: string; hostSessionId: string; model: string }): Promise<boolean>;
+  canSwitchLocalAccount?(input: {
+    providerId: string;
+    hostSessionId: string;
+    model: string;
+    nativeSessionId?: string;
+  }): Promise<boolean>;
   groupContinuity?(): boolean;
   /** Group owner chooses an executor; executor accepts a bounded grant from its authenticated owner peer. */
   directGuestExecution?: {
@@ -367,6 +383,14 @@ export interface RemoteAgentHostDeps {
     warn(message: string, meta?: Record<string, unknown>): void;
   };
 }
+
+/**
+ * Max concurrent + queued direct-guest mutations (`allocate`, `open`, `delegate`, `forget`, etc.)
+ * across all guest peers on this host. Sized for 65–200+ device provider groups during bursty
+ * allocation/reconnect waves while keeping queued memory strictly bounded.
+ */
+export const MAX_DIRECT_GUEST_OPERATIONS = 1024;
+const DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS = 30_000;
 
 /** 受邀者任务交给的组内电脑(组所在电脑视角)。 */
 /** 一轮的用量(`meterRunUsage` 交给 recordGuestUsage / recordOwnerUsage)。 */
@@ -546,6 +570,7 @@ interface Run {
   ownerRoute?: OwnerProviderRouteBinding;
   /** 换模型/来源串行，避免失败回滚覆盖后一次选择。 */
   modelChange?: Promise<void>;
+  runtimeSelectionPending?: boolean;
   /** Executor-owned receipt; retained after revocation until this turn has stopped. */
   standbyTurn?: { complete(): Promise<void>; pending: boolean; countsLocally?: true; stopped?: boolean; completing?: Promise<void> };
   standbyAdmission?: { cancelled: boolean };
@@ -570,6 +595,11 @@ interface Run {
    * 运行中失败时可以发凭证。
    */
   acceptsGroupSwitch?: boolean;
+  /**
+   * 直连分享的插件引擎任务：不进入供应商组，但在续接因原绑定账号不可用失败且同分享来源下另有健康账号时，
+   * 可下发一次性交接重开凭证，由受邀端交接上下文后新开会话。
+   */
+  pluginAccountSwitch?: boolean;
   /** 本机是组所在电脑、组选中了本机这一台来运行受邀者的任务：计入本机这一台的负载。 */
   groupLoad?: GroupRelayLoad;
   /**
@@ -652,6 +682,20 @@ function failProviderNotAllowed(): never {
   fail('REMOTE_AGENT_PROVIDER_NOT_ALLOWED', 'this provider is not allowed for remote use on this computer');
 }
 
+function readRemoteRuntimeAxes(value: unknown): {
+  effort: Parameters<NonNullable<AgentSessionHandle['setEffort']>>[0] | null;
+  fastMode: boolean | 'ultrafast';
+} | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object') fail('REMOTE_AGENT_INVALID', 'invalid runtime settings');
+  const { effort, fastMode } = value as { effort?: unknown; fastMode?: unknown };
+  if ((effort !== null && !isSupportedRuntimeEffort(effort)) ||
+      (typeof fastMode !== 'boolean' && fastMode !== 'ultrafast')) {
+    fail('REMOTE_AGENT_INVALID', 'invalid effort or Fast setting');
+  }
+  return { effort, fastMode };
+}
+
 export function remoteAgentErrorInfo(error: unknown): RemoteAgentErrorInfo {
   const err = error instanceof Error ? error : new Error(String(error));
   const rawCode = (err as unknown as { code?: unknown }).code;
@@ -671,6 +715,22 @@ function isAccountFailure(failure: RelayRunFailure): boolean {
 function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
   return isAccountUsageLimitError(failure) || failure.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
     || failure.message.startsWith('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED]');
+}
+
+function isPluginAccountFailure(failure: RelayRunFailure): boolean {
+  return isAccountFailure(failure) || failure.message?.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]') === true;
+}
+
+function pluginAccountSendFailureOf(error: unknown, info: RemoteAgentErrorInfo): RelayRunFailure | null {
+  if (isAccountSendFailure(info)
+    || info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+    || info.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) {
+    return info;
+  }
+  const cause = pluginEngineFailureCause(error);
+  if (cause === error) return null;
+  const signals = providerGroupFailureSignals(cause);
+  return isAccountFailure(signals) ? signals : null;
 }
 
 /** 本机侧的任务 id：控制端设备 + 控制端任务 id 派生，避免与本机自己的任务撞 id。 */
@@ -765,6 +825,37 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
 
 export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const now = deps.now ?? Date.now;
+  function snapshotAppliedSelection(handle: AgentSessionHandle): AppliedRemoteRuntimeSelection {
+    return { model: handle.model, effort: handle.getEffort?.() || null, fastMode: handle.getFastMode?.() ?? false };
+  }
+  async function applyNativeRuntimeSelection(handle: AgentSessionHandle, model: string, providerId: string,
+    axes: NonNullable<ReturnType<typeof readRemoteRuntimeAxes>>) {
+    try {
+      return await handle.applyHostedRuntimeSelection?.(model, { ...axes, providerId });
+    } catch {
+      fail('REMOTE_AGENT_RUNTIME_UNCONFIRMED', 'The execution computer could not apply the requested runtime settings.');
+    }
+  }
+  async function confirmRuntimeSelection(run: Run, handle: AgentSessionHandle,
+    applied: AppliedRemoteRuntimeSelection | undefined, requestedModel: string,
+    providerId: string | undefined, runtimeAxes: NonNullable<ReturnType<typeof readRemoteRuntimeAxes>>,
+    deviceId: string | null | undefined) {
+    const { model, effort, fastMode } = applied ?? {};
+    if (!model || !providerId || !deviceId || effort !== runtimeAxes.effort || fastMode !== runtimeAxes.fastMode) {
+      fail('REMOTE_AGENT_PROVIDER_NOT_ALLOWED', 'The execution computer did not apply the requested runtime settings.');
+    }
+    const state = snapshotAppliedSelection(handle);
+    const selected = await deps.providerAccess?.resolve(builtinKindOf(run.kind), requestedModel,
+      providerId, run.controller, run.sessionId, { runtimeAxes: { effort, fastMode }, actualModel: model });
+    if (selected !== providerId || run.ownerRoute?.currentProvider() !== providerId || run.closing || run.handle !== handle ||
+        handle.model !== model || (handle.getEffort?.() || null) !== state.effort ||
+        (effort !== null && state.effort !== effort) || (handle.getFastMode?.() ?? false) !== fastMode ||
+        deps.runtimeSelectionDeviceId?.() !== deviceId || !deps.isOwnerCurrent(run.owner) ||
+        !deps.isControllerAuthorized(run.controller) || !deps.providerAccess?.isAllowed(providerId, run.controller, requestedModel, run.sessionId)) {
+      fail('REMOTE_AGENT_PROVIDER_NOT_ALLOWED', 'The execution computer could not confirm the requested model and source.');
+    }
+    return { deviceId, providerId, requestedModel, model, effort, fastMode };
+  }
   const sharedImageJobs = createSharedImageJobs();
   const runs = new Map<string, Run>();
   // The authenticated controller negotiates reporting while the (much slower) model runtime starts.
@@ -910,6 +1001,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   const directGuestLocks = new Map<string, DirectGuestQueue>();
   let directGuestOperations = 0;
+  let directGuestQueueWarnAt: number | undefined;
+  let directGuestQueueWarnSuppressed = 0;
 
   function drainDirectGuestQueue(queue: DirectGuestQueue): void {
     if (queue.running || !queue.waiting[0]?.ready) return;
@@ -953,7 +1046,26 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // Fence even a refused reservation: decoded relay opens bypass this budget.
     queue.allocation = undefined;
     if (dedupe?.kind !== 'revoke') queue.mutationEpoch += 1;
-    if (directGuestOperations >= 256) fail('REMOTE_AGENT_BUSY', 'too many pending shared task operations');
+    if (directGuestOperations >= MAX_DIRECT_GUEST_OPERATIONS) {
+      const at = now();
+      if (directGuestQueueWarnAt !== undefined && at >= directGuestQueueWarnAt
+        && at - directGuestQueueWarnAt < DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS) {
+        directGuestQueueWarnSuppressed += 1;
+      } else {
+        const suppressed = directGuestQueueWarnSuppressed;
+        directGuestQueueWarnAt = at;
+        directGuestQueueWarnSuppressed = 0;
+        deps.log?.warn('remote agent direct guest operation queue is full', {
+          stage: 'queue',
+          reason: 'capacity',
+          activeCount: directGuestOperations,
+          queueCount: directGuestLocks.size,
+          limit: MAX_DIRECT_GUEST_OPERATIONS,
+          suppressed,
+        });
+      }
+      fail('REMOTE_AGENT_BUSY', 'too many pending shared task operations');
+    }
     const owner = deps.captureOwner();
     directGuestOperations += 1;
     let resolve!: (value: unknown) => void;
@@ -1779,6 +1891,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       // 虚拟工作区里注定不存在的路径查询由本机直接回答，不再逐条跨设备往返(见 execServerShortcut)。
       const shortcut = payload.virtualWorkspace ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
+      const claudeConfigDirs = new Set<string>();
+      if (guestHome) claudeConfigDirs.add(guestHome);
+      const toolResultsInterceptor = run.kind === 'claude-code'
+        ? createProviderToolResultsInterceptor({
+            shadowDir,
+            getClaudeConfigDirs: () => [...claudeConfigDirs],
+            isAuthorized: () => !run.closing && deps.isOwnerCurrent(run.owner)
+              && deps.isControllerAuthorized(run.controller) && delegatedRunAllowed(run),
+          })
+        : null;
       const execConns = new Set<string>();
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
@@ -1808,6 +1930,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               }
               const denial = !allowed && typeof model === 'string' ? run.guestRoute?.modelDenial?.(model) : null;
               return { status: 200, headers: [['content-type', 'application/json']], body: Buffer.from(JSON.stringify({ allowed, ...(denial ? { code: denial.code } : {}) })) };
+            }
+            if (toolResultsInterceptor && !signal.aborted) {
+              const localToolResult = await toolResultsInterceptor(request);
+              if (localToolResult) return localToolResult;
             }
             return reverseHttp(run, request, signal);
           },
@@ -1923,8 +2049,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             && deps.providerAccess!.isAllowed(providerId, run.controller, model, run.sessionId)
           : undefined);
       }
+      const runtimeAxes = payload.requireRuntimeSelection && run.trust === 'owner' && run.kind !== REMOTE_AGENT_PLUGIN_ENGINE_KIND
+        ? readRemoteRuntimeAxes({ effort: payload.options.effort ?? null, fastMode: payload.options.fastMode ?? false })
+        : undefined;
+      const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
+      if (runtimeAxes) {
+        const provider = await deps.providerAccess?.resolve(builtinKindOf(run.kind), payload.options.model,
+          run.providerId, run.controller, payload.sessionId, { runtimeAxes });
+        if (!provider || provider !== run.providerId || run.closing ||
+          !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)) failProviderNotAllowed();
+      }
       const handle = await timing.measure('agent-session', () =>
         startHostedRun(run, {
+          ...(runtimeAxes ? { confirmRuntimeSelection: true } : {}),
           ...(run.groupProviderId ? { groupProviderId: run.groupProviderId } : {}),
           requireGroupFastPolicy: payload.groupAssigned === true || !!payload.relay
             || !!deps.directGuestExecution?.sessionDelegated(run.controller, payload.sessionId),
@@ -1944,6 +2081,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           tunnel: { url: tunnel.url, token: tunnel.token, linkActivity: () => tunnel.linkActivity() },
           mcpServers: payload.mcpServers,
           ...(controllerManagedSkills ? { controllerManagedSkills } : {}),
+          ...(run.kind === 'claude-code'
+            ? {
+                onClaudeConfigDir: (configDir: string) => {
+                  if (configDir) claudeConfigDirs.add(configDir);
+                },
+              }
+            : {}),
           ...(payload.options.localApplication ? { localApplicationStorage: path.join(guestHomeFor(guestScopeOf(run.controller, run.relayKey)),
             'local-applications', payload.options.localApplication.storageKey, run.kind) } : {}),
           ...(run.trust === 'guest' ? { guest: true, ...(guestHome ? { guestHome } : {}), ...(guestProvider ? { guestProvider } : {}) } : {}),
@@ -1970,7 +2114,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         run.authorizedModel = activeModel;
       }
+      run.runtimeSelectionPending = runtimeAxes !== undefined;
       run.handle = handle;
+      let runtimeSelectionReceipt;
+      if (runtimeAxes && run.providerId) {
+        const applied = run.kind === 'codex'
+          ? handle.appliedHostedStartupSelection
+          : run.kind === 'claude-code'
+            ? await applyNativeRuntimeSelection(handle, payload.options.model, run.providerId, runtimeAxes)
+            : snapshotAppliedSelection(handle);
+        runtimeSelectionReceipt = await confirmRuntimeSelection(
+          run, handle, applied, payload.options.model, run.providerId, runtimeAxes, runtimeDeviceId,
+        );
+      }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {
         await timing.measure('session-registration', () =>
@@ -1982,7 +2138,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (reply.type === 'interaction') return reply.result as Awaited<ReturnType<Parameters<AgentSessionHandle['setInteractionResolver']>[0]>>;
         throw new Error(reply.type === 'error' ? reply.error.message : 'interaction failed');
       });
-      append(run, { t: 'started', handle: describeHandle(handle, shadowDir, mirrorRoot, extraDirs, writableDirs, payload.virtualWorkspace === true, previousMirrorRoots) });
+      append(run, { t: 'started', handle: {
+        ...describeHandle(handle, shadowDir, mirrorRoot, extraDirs, writableDirs, payload.virtualWorkspace === true, previousMirrorRoots),
+        ...(runtimeSelectionReceipt ? { runtimeSelectionReceipt } : {}),
+      } });
+      run.runtimeSelectionPending = false;
       run.lastState = JSON.stringify(snapshotHandleState(handle));
       run.unsubscribeCapabilities = handle.onCapabilitiesChange?.(() => emitState(run));
       run.stateTimer = setInterval(() => emitState(run), STATE_INTERVAL_MS);
@@ -1991,11 +2151,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       status = 'ok';
     } catch (error) {
       if (await relayAfterLocalStartFailure(run, payload, error)) return;
-      if (run.groupResumed && run.providerId) {
+      if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
         await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
       }
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
-      await finishRun(run, 'start-failed', 'navigation', false);
+      await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
     } finally {
       startupComplete = true;
       for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
@@ -2008,9 +2168,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
    * 前面)。受邀者那边据此交接后作为全新任务重新打开，组换一台；不发凭证时受邀者照原来看到启动失败。
    */
   async function offerSwitchAfterResumeFailure(run: Run, member: GroupRelayMember, error: unknown, model: string): Promise<void> {
-    if (!run.acceptsGroupSwitch || run.closing) return;
+    if ((!run.acceptsGroupSwitch && !run.pluginAccountSwitch) || run.closing) return;
     const stopped = error instanceof AgentStartupStoppedError || error instanceof AgentNotAuthenticatedError;
-    const token = await groupSwitchOfferFor(run, member, providerGroupFailureSignals(error), model, 'start', stopped).catch(() => null);
+    const failureInput = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? pluginEngineFailureCause(error) : error;
+    const token = await groupSwitchOfferFor(run, member, providerGroupFailureSignals(failureInput), model, 'start', stopped).catch(() => null);
     if (token && !run.closing) append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: token } });
   }
 
@@ -2109,7 +2270,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           append(run, { t: 'event', event });
           continue;
         }
-        if (failure && isAccountFailure(failure)) {
+        if (failure && (isAccountFailure(failure) || (run.pluginAccountSwitch && isPluginAccountFailure(failure)))) {
           groupTurnFailed = true;
           await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), failure, handle.model, () => {
             append(run, { t: 'event', event });
@@ -2125,6 +2286,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               .catch(() => null);
             if (run.closing) break;
             if (token) append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: token } });
+          } else if (isProductTurnDoneEvent(event)) {
+            noteGroupSwitchTurnEnded(run, groupTurnFailed || !!run.accountFailure);
+            groupTurnFailed = false;
+          }
+        } else if (run.pluginAccountSwitch) {
+          if (failure) {
+            groupTurnFailed = true;
           } else if (isProductTurnDoneEvent(event)) {
             noteGroupSwitchTurnEnded(run, groupTurnFailed || !!run.accountFailure);
             groupTurnFailed = false;
@@ -2388,7 +2556,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (outcome === 'issued') deps.log?.info('remote agent group switch decision', details);
       else deps.log?.warn('remote agent group switch decision', details);
     };
-    if (!relayDeps || !run.providerId || !run.hostSessionId) {
+    const isPlugin = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
+    const acceptsSwitch = isPlugin ? run.pluginAccountSwitch === true : run.acceptsGroupSwitch === true;
+    if ((!isPlugin && !relayDeps) || !run.providerId || !run.hostSessionId) {
       logDecision('not-issued', 'not-group-routed');
       return null;
     }
@@ -2397,22 +2567,32 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // Reuse the guest/task switch token and round budget; never move an old native ID.
     const round = groupSwitchRounds.get(key(run.controller, run.hostSessionId));
     let unavailableReason: string | undefined;
-    if (!run.acceptsGroupSwitch) unavailableReason = 'not-accepted';
+    if (!acceptsSwitch) unavailableReason = 'not-accepted';
     else if (member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && !deps.canSwitchLocalAccount) unavailableReason = 'blocked';
     else if (round && now() - round.at <= GROUP_SWITCH_ROUND_MS && round.tried.has(member.memberKey)) unavailableReason = 'already-tried';
-    if (localAccountRecovery && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && run.acceptsGroupSwitch
-      && deps.canSwitchLocalAccount && decision.action === 'switch'
-      && (decision.cause === 'usage-limit' || decision.cause === 'auth')
+    const localAccountFailureCause = decision.action === 'switch'
+      && (decision.cause === 'usage-limit'
+        || decision.cause === 'auth'
+        || failureDescription.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    if (localAccountRecovery && member.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY && acceptsSwitch
+      && deps.canSwitchLocalAccount && localAccountFailureCause
       && (!round || now() - round.at > GROUP_SWITCH_ROUND_MS || !round.tried.has(member.memberKey))) {
       const sendCallId = run.lastSendCallId;
       const authorizedModel = run.authorizedModel;
       const providerId = run.providerId;
+      const nativeSessionId = run.resumeSessionId
+        ?? (run.handle?.id && run.handle.id !== '<pending>' && run.handle.id !== '<failed>' ? run.handle.id : undefined);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let probeTimedOut = false;
       let available = false;
       try {
         available = await Promise.race([
-          deps.canSwitchLocalAccount({ providerId: run.providerId, hostSessionId: run.hostSessionId, model }),
+          deps.canSwitchLocalAccount({
+            providerId: run.providerId,
+            hostSessionId: run.hostSessionId,
+            model,
+            ...(isPlugin && nativeSessionId ? { nativeSessionId } : {}),
+          }),
           new Promise<false>(resolve => {
             timer = setTimeout(() => { probeTimedOut = true; resolve(false); }, 2_000);
           }),
@@ -2421,10 +2601,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       finally { if (timer) clearTimeout(timer); }
       // A stopped/replaced turn cannot issue a late token or consume the new
       // turn's local handoff. Model changes likewise invalidate the old probe.
+      const routeStillAllowed = isPlugin
+        ? deps.pluginEngines?.isOffered(run.providerId, run.controller, model) === true
+        : deps.providerAccess?.isAllowed(run.providerId, run.controller, model, run.sessionId) === true;
       if (run.closing || run.abortRequested || run.lastSendCallId !== sendCallId
         || run.authorizedModel !== authorizedModel || run.providerId !== providerId
         || !deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller)
-        || !deps.providerAccess?.isAllowed(run.providerId, run.controller, model, run.sessionId)) {
+        || !routeStillAllowed) {
         logDecision('not-issued', 'probe-invalidated');
         return null;
       }
@@ -2435,6 +2618,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return issueGroupSwitchToken(run, exclude);
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
+    }
+    if (isPlugin || !relayDeps) {
+      logDecision('not-issued', !acceptsSwitch ? 'not-accepted'
+        : decision.action === 'switch' ? (unavailableReason ?? 'blocked') : 'failure-not-switchable', unavailableReason);
+      return null;
     }
     const canSwitch = phase === 'start'
       ? relayDeps.noteStartFailure(run.providerId, member, failure.message ?? '', model)
@@ -2490,7 +2678,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const pending = { delivery: Promise.resolve(), deliver };
     run.accountFailure = pending;
     pending.delivery = Promise.resolve().then(async () => {
-      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad
+      const token = run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch
         ? await groupSwitchOfferFor(run, member, failure, model).catch(() => null)
         : null;
       if (run.closing || run.accountFailure !== pending) return;
@@ -3149,6 +3337,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let admission: Run['standbyAdmission'];
     let standbyTurn: Run['standbyTurn'];
     let sendInvoked = false;
+    let runtimeSelectionMutated = false;
     try {
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
@@ -3185,6 +3374,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       // 受邀者每次换模型都复核：来源钉在分享的供应商上(没带来源也显式带上)，且它要提供这个模型。
       if (method === 'send') bindCompanyUsage(run);
       let nextProviderId: string | undefined;
+      let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
       // 插件引擎：来源就是引擎本身，不能换来源；关掉「允许被远程调用」或插件停用后不再开始新的一轮，也不再换模型。
       if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel')) {
@@ -3202,22 +3392,25 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
       }
-      if (access && method === 'setModel') {
+      if (access && (method === 'setModel' || (run.trust === 'owner' && method === 'requiresModelSwitchRebuild'))) {
         const opts = args[1];
         const optsObject = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
         const explicitProvider = optsObject !== undefined && 'providerId' in optsObject;
         const requested = explicitProvider ? (optsObject as { providerId?: unknown }).providerId : run.providerId;
-        const resolved = await access.resolve(
-          builtinKindOf(run.kind),
-          typeof args[0] === 'string' ? args[0] : '',
-          typeof requested === 'string' ? requested : null,
-          run.controller,
-          run.sessionId,
-        );
-        if (!resolved) failProviderNotAllowed();
-        if (explicitProvider || run.trust === 'guest') {
-          nextProviderId = resolved;
-          callArgs = [args[0], { ...(optsObject ?? {}), providerId: resolved }, ...args.slice(2)];
+        const model = typeof args[0] === 'string' ? args[0] : '';
+        runtimeAxes = run.trust === 'owner'
+          ? readRemoteRuntimeAxes((optsObject as { remoteRuntimeAxes?: unknown } | undefined)?.remoteRuntimeAxes)
+          : undefined;
+        if (method === 'setModel' || runtimeAxes) {
+          const resolved = await access.resolve(
+            builtinKindOf(run.kind), model, typeof requested === 'string' ? requested : null,
+            run.controller, run.sessionId, runtimeAxes ? { runtimeAxes } : undefined,
+          );
+          if (!resolved) failProviderNotAllowed();
+          if (method === 'setModel' && (explicitProvider || run.trust === 'guest')) {
+            nextProviderId = resolved;
+            callArgs = [args[0], { ...(optsObject ?? {}), providerId: resolved }, ...args.slice(2)];
+          }
         }
       }
       if (method === 'send' || method === 'steer') {
@@ -3235,6 +3428,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
       if (!delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+      if (runtimeAxes && (!deps.isOwnerCurrent(run.owner) || !deps.isControllerAuthorized(run.controller))) {
+        fail('REMOTE_AGENT_UNAVAILABLE', 'remote control is not allowed');
+      }
+      if (method === 'setModel' && runtimeAxes &&
+          ((runtimeAxes.effort !== null && !handle.setEffort) || (runtimeAxes.fastMode && !handle.setFastMode))) {
+        failProviderNotAllowed();
+      }
+      if ((method === 'send' || method === 'steer') && run.runtimeSelectionPending) {
+        throw new TurnDispatchRejectedError('The execution computer has not confirmed this task’s runtime settings.');
+      }
       if (nextProviderId && run.ownerRoute && run.providerId) {
         const binding = run.ownerRoute;
         const previousProviderId = run.providerId;
@@ -3264,7 +3467,25 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           takeGroupNewRound(run, callId, method, rawArgs);
           sendInvoked = true;
         }
-        value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
+        const runtimeDeviceId = runtimeAxes ? deps.runtimeSelectionDeviceId?.() : undefined;
+        runtimeSelectionMutated = method === 'setModel' && runtimeAxes !== undefined;
+        if (runtimeSelectionMutated) run.runtimeSelectionPending = true;
+        if (method === 'setModel' && runtimeAxes) {
+          if (!nextProviderId) failProviderNotAllowed();
+          const model = String(args[0]);
+          let applied;
+          if (run.kind === 'claude-code' || run.kind === 'codex') {
+            applied = await applyNativeRuntimeSelection(handle, model, nextProviderId, runtimeAxes);
+          } else {
+            await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
+            if (runtimeAxes.effort !== null) await handle.setEffort?.(runtimeAxes.effort);
+            await handle.setFastMode?.(runtimeAxes.fastMode);
+            applied = snapshotAppliedSelection(handle);
+          }
+          value = await confirmRuntimeSelection(run, handle, applied, model, nextProviderId, runtimeAxes, runtimeDeviceId);
+        } else {
+          value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
+        }
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
       } catch (error) {
         rollbackProvider?.();
@@ -3281,11 +3502,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       if (method === 'commitRewindFiles' && run.kind === 'claude-code') run.rewindPending = true;
       append(run, { t: 'result', callId, ok: true, ...(value !== undefined ? { value: JSON.parse(JSON.stringify(value)) } : {}) });
+      if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
       const info = remoteAgentErrorInfo(error);
       if (error instanceof TurnDispatchRejectedError) info.code = error.code;
       if (method === 'send' && run.lastSendCallId === callId) {
-        const accountFailure = run.accountFailure !== undefined || isAccountSendFailure(info);
+        const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
+        const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;
+        const accountFailure = run.accountFailure !== undefined || sendFailure !== null;
         const previous = info.code === 'TURN_DISPATCH_REJECTED' && !accountFailure && !run.closing
           ? run.terminalOwnership?.rejectSend(callId) : undefined;
         if (previous) {
@@ -3295,11 +3519,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           run.activeTurn = false;
         }
         if (run.accountFailure) await run.accountFailure.delivery;
-        else if (isAccountSendFailure(info)) {
-          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), info, handle?.model ?? run.authorizedModel ?? '');
+        else if (sendFailure) {
+          await deliverAccountFailure(run, localGroupMember(run.providerId ?? ''), sendFailure, handle?.model ?? run.authorizedModel ?? '');
         }
       }
       append(run, { t: 'result', callId, ok: false, error: info });
+      if (runtimeSelectionMutated) await finishRun(run, 'runtime-selection-rejected', 'navigation');
     } finally {
       if (standbyTurn) {
         standbyTurn.pending = false;
@@ -3999,6 +4224,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           uploadChunkBytes: REMOTE_AGENT_UPLOAD_CHUNK_BYTES,
           maxPayloadBytes: REMOTE_AGENT_MAX_PAYLOAD_BYTES,
           virtualWorkspace: true,
+          ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
+            ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
           ...(deps.forkHosted ? { nativeFork: true } : {}),
           ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true } : {}),
@@ -4182,6 +4409,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const groupRouted = !pluginEngine && controllerTrust === 'guest' && !relayKey && !payload.groupAssigned
           && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId)
           && !!deps.groupRelay;
+        // 直连分享的插件引擎不入供应商组，但支持同来源多账号失效时受控交接重开新会话。
+        const pluginGuestAccountRecovery = pluginEngine && controllerTrust === 'guest' && !relayKey
+          && !payload.groupAssigned
+          && !deps.directGuestExecution?.sessionDelegated(controller, payload.sessionId);
         if (payload.requireGroupSwitchToken && (!groupRouted || payload.options.resumeSessionId)) {
           fail('REMOTE_AGENT_INVALID', 'this standby task cannot be handed off on this computer');
         }
@@ -4192,13 +4423,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (!engineId || !deps.pluginEngines!.isOffered(engineId, controller, payload.options.model)) failProviderNotAllowed();
           providerId = engineId;
         } else if (deps.providerAccess) {
+          const runtimeAxes = payload.requireRuntimeSelection && controllerTrust === 'owner'
+            ? readRemoteRuntimeAxes({ effort: payload.options.effort ?? null, fastMode: payload.options.fastMode ?? false })
+            : undefined;
           const resolved = await deps.providerAccess.resolve(
             builtinKindOf(request.agentKind),
             payload.options.model,
             payload.options.providerId,
             controller,
             payload.sessionId,
-            { groupRouting: groupRouted },
+            { groupRouting: groupRouted, runtimeAxes },
           );
           if (!resolved) failProviderNotAllowed();
           providerId = resolved;
@@ -4254,6 +4488,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               const { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount } = plan;
               relayTo = { memberKey, agentDeviceId, providerId: memberProviderId, sameAccount };
             }
+          }
+        } else if (pluginGuestAccountRecovery && !payload.options.resumeSessionId && payload.groupSwitchToken) {
+          // Consume the one-time local-account handoff token on the fresh plugin engine reopen.
+          const hostSessionId = hostSessionIdFor(controller, payload.sessionId);
+          const entry = groupSwitchTokens.get(payload.groupSwitchToken);
+          if (entry && entry.controller === controller && entry.hostSessionId === hostSessionId) {
+            groupSwitchTokens.delete(payload.groupSwitchToken);
           }
         }
         if (!relayTo && !pluginEngine && !deps.isAgentAvailable(builtinKindOf(request.agentKind))) {
@@ -4352,6 +4593,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           pushParts: new Map(),
           ...(providerId ? { providerId } : {}),
           ...(groupRouted && payload.acceptsGroupSwitch === true ? { acceptsGroupSwitch: true } : {}),
+          ...(pluginGuestAccountRecovery && payload.acceptsGroupSwitch === true ? { pluginAccountSwitch: true } : {}),
           ...(reserved && !relayTo ? { groupLoad: reserved } : {}),
         };
         runs.set(key(controller, request.runId), run);

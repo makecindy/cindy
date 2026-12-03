@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CLIENT_PRIMITIVES, botGroupChatDataFromResource } from '@/session/botGroupRemote';
 
 import {
   MOBILE_REMOTE_RESOURCE_PRIMITIVES,
@@ -443,6 +445,25 @@ describe('bot group chat block', () => {
     const invoke = vi.fn(async () => response) as RemoteInvoke;
     const resource = await getRemoteResource(invoke, targets[0], ref);
     expect(resource.blocks?.[0]).toEqual({ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '**阿布**: 写好了' });
+  });
+
+  // Unit through the real Device Link resource calls. A supported Host block enables
+  // the composer, while the same client reading a G1 block stays read-only.
+  it('advertises G2 on group reads and actions and keeps a G1 reply read-only', async () => {
+    const responseFor = (primitive: string, enabled: boolean) => ({ ...response, blocks: [{ ...response.blocks[0],
+      primitive, data: { id: 'g1', name: 'Design review', supportsGroupExecution: enabled, members: [], messages: [] },
+    }] });
+    const transport = vi.fn(async () => responseFor(BOT_GROUP_EXECUTION_PRIMITIVE, true));
+    const invoke = transport as RemoteInvoke;
+    const group = await getRemoteResource(invoke, targets[0], ref, 'en', BOT_GROUP_CLIENT_PRIMITIVES);
+    expect(botGroupChatDataFromResource(group)?.supportsGroupExecution).toBe(true);
+    await invokeRemoteResourceAction(invoke, targets[0], { collectionId: 'bot-groups', resourceRef: ref, actionId: 'stop' });
+    for (const call of transport.mock.calls as unknown as Array<[string, string, [{ client: { primitives: string[] } }]]>) {
+      expect(call[2][0].client.primitives).toContain(BOT_GROUP_EXECUTION_PRIMITIVE);
+    }
+    transport.mockResolvedValueOnce(responseFor(BOT_GROUP_READ_ONLY_PRIMITIVE, false));
+    const oldGroup = await getRemoteResource(invoke, targets[0], ref, 'en', BOT_GROUP_CLIENT_PRIMITIVES);
+    expect(botGroupChatDataFromResource(oldGroup)?.supportsGroupExecution).toBe(false);
   });
 });
 

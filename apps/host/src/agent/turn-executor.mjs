@@ -14,7 +14,7 @@ import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNo
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
-import { assertHostTaskExecutionSupported as assertSupported, prepareHostUserMessage } from './send-preflight.ts';
+import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
@@ -56,6 +56,7 @@ import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnSt
   settleAutoResumeAttemptOnTerminalError } from '../../../desktop/src/main/maker-ipc/sessionEventAutoResumeSteps.ts';
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
 const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
@@ -88,8 +89,17 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
-  const assertHostTaskExecutionSupported = facts =>
-    assertSupported(facts, Boolean(deps.getOrca?.()), facts.companionReady === true);
+  const assertHostTaskExecutionSupported = (facts, stored = facts) => {
+    const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+    if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
+      throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
+    assertSupported(facts, Boolean(deps.getOrca?.()),
+      facts.companionReady === true || deps.assertGroupLaneAdmission?.(stored.id, facts) === true,
+      scheduledDeviceAgent);
+  };
+  const assertLocalProvider = (id, facts) => {
+    if (!facts.agentDeviceId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+  };
   // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
   // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
@@ -257,7 +267,7 @@ export function createTurnExecutor(deps) {
   }
 
   // recoveryOwnsError: context recovery claimed this terminal error and writes its row if it fails.
-  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null) {
+  function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
     // A stop the engine acknowledged without a terminal event: the engines' stop paths end in a
@@ -280,7 +290,12 @@ export function createTurnExecutor(deps) {
       // keeps it, with the turn's start for the clear cap, and writes it once if the resume gives up.
       if (event && deps.isSessionErrorSuppressed?.(sessionId, event) === true && deps.holdSuppressedError) {
         history.saveTurnStartedAtForDeferred(sessionId);
-        deps.holdSuppressedError(sessionId, { ...event.data, message: error });
+        const orcaTerminal = productOwner && isTerminalTurnErrorEvent(event)
+          ? deps.productTurn?.peekWorkerTerminal?.(productOwner) ?? null
+          : null;
+        if (deps.holdSuppressedError(sessionId, { ...event.data, message: error }, orcaTerminal) === true && productOwner && orcaTerminal) {
+          deps.productTurn?.markWorkerTerminalSettled?.(productOwner);
+        }
       } else {
         history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
         // A new terminal replaces an older interruption's replacement (sessionEventTerminal.ts).
@@ -309,8 +324,18 @@ export function createTurnExecutor(deps) {
           deps.hub.publish({ type: 'input_receipt', sessionId, inputClientId: turn.clientId,
             clientId: turn.clientId, status: 'interrupted' });
         }
+        const failure = event?.data ?? error;
+        const groupClientId = turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+        const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
+        const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
+          sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
+          resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
+          resultMessageClientId: consumed,
+          ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
+        } : undefined;
         deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
-          turn.terminalHandedOver === true);
+          turn.terminalHandedOver === true, groupTerminal);
       }
     });
     return turn.settlement;
@@ -685,7 +710,10 @@ export function createTurnExecutor(deps) {
       // and a stream that waits for this input follows the resume instead of ending here.
       if (handedOver && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
         const pending = deps.autoResumePendingOf?.(sessionId, turn.resumeOf ?? turn.clientId);
-        if (pending) fields.autoResumePending = pending;
+        if (pending) {
+          fields.autoResumePending = pending;
+          turn.groupResumeHeld = true;
+        }
       }
       // Recovery claims a turn's terminal error synchronously, after the coordinator has it (above), as on
       // the desktop: its preparation hands it over first, its delivery and terminal stages claim it.
@@ -699,7 +727,17 @@ export function createTurnExecutor(deps) {
         ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
           // A recovery that claims the terminal holds its failure; its final failure settles it.
           deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
-          notifyProductTurn: () => { if (productOwner) deps.productTurn.interrupt(sessionId, productOwner); } }
+          notifyProductTurn: () => {
+            if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
+            if (turn.groupInputId && !turn.interruptedByShutdown && deps.isCurrent()) {
+              void history.drain().then(() => {
+                if (history.hasFailedWrites() || !deps.isCurrent()) return;
+                deps.onGroupRecoveryFailed?.({ sessionId, activeInputClientId: turn.groupInputId, outcome: 'error', resultText: '',
+                  failureCode: botGroupRuntimeFailureCode(event.data),
+                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId) });
+              });
+            }
+          } }
         : null;
       const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
       if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);
@@ -737,7 +775,7 @@ export function createTurnExecutor(deps) {
         // The coordinator has this terminal already; finish then only wakes it once the rows settle.
         if (handedOver) turn.terminalHandedOver = true;
         if (productOwner) guardProductTurn(sessionId, () => settleProductTurn(session, event, productOwner, claim));
-        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot);
+        void finish(sessionId, turn, error, event, claim !== 'idle', usageSlot, productOwner);
         if (claim !== 'idle') recovery.settle(recoveryTerminal, claim, () => turn.settlement);
       }
       recordTurnUsage(session, event, history, usageSlot.consumed);
@@ -764,10 +802,10 @@ export function createTurnExecutor(deps) {
     deps.assertCurrent();
     const row = await deps.readSession(id);
     deps.assertCurrent();
-    assertHostTaskExecutionSupported(row);
+    assertHostTaskExecutionSupported({ ...row, id });
     await deps.getOrca?.()?.assertLocalExecution(id, row);
     deps.assertCurrent();
-    deps.assertProviderExecutionSupported?.(id, row.providerId, row.sdkSessionId);
+    assertLocalProvider(id, row);
     return row;
   }
 
@@ -781,7 +819,7 @@ export function createTurnExecutor(deps) {
       throwIpcError('PRECONDITION_FAILED', maySwitchHarness ? 'The selected Pi route is not ready' : 'Pi session is unavailable');
     }
     assertHostTaskExecutionSupported(row);
-    deps.assertProviderExecutionSupported?.(id, row.providerId, row.sdkSessionId);
+    assertLocalProvider(id, row);
   }
 
   // As the desktop's bootstrapSession (register.ts) once the runtime has started: the task row takes the
@@ -903,8 +941,10 @@ export function createTurnExecutor(deps) {
     preflightBotRuntimeResources: async opts => { await readExecutionSession(opts.id); },
     getSessionMeta: id => deps.getMaker().getSessionMeta(id),
     ensureRemoteReadyForSessionStart: async ({ session, createOpts }) => {
-      if (session) assertHostTaskExecutionSupported(session);
-      if (createOpts) assertHostTaskExecutionSupported(createOpts);
+      const deviceId = session?.agentDeviceId ?? createOpts?.agentDeviceId;
+      const stored = deviceId ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
+      if (session) assertHostTaskExecutionSupported(session, stored ?? session);
+      if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
     },
     checkWorkDirExists: async (id, ...args) => {
       await readExecutionSession(id);
@@ -919,8 +959,8 @@ export function createTurnExecutor(deps) {
     readSessionWorkingDirState: async id => ({ exists: true, workingDir: (await readExecutionSession(id)).workingDir ?? null }),
     isOrcaMcpHydrated: id => deps.getOrca?.()?.isHydrated(id) ?? true,
     synthesizeOrcaVendorOptionsFromDb: async (id, opts) => {
-      assertHostTaskExecutionSupported(opts);
       const row = await readExecutionSession(id);
+      assertHostTaskExecutionSupported(opts, row);
       return deps.getOrca?.()?.synthesize(id, opts, row) ?? false;
     },
     // The shared send transaction can rebuild a persisted role; only the
@@ -945,7 +985,7 @@ export function createTurnExecutor(deps) {
       if (nativeHistoryResume) opts.vendorOptions = { ...opts.vendorOptions, _cindyRequireNativeResume: true };
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
-        assertHostTaskExecutionSupported(opts);
+        assertHostTaskExecutionSupported(opts, stored);
         await prepareDirectoryGrantsForBootstrap(opts, {
           // Recovery must never persist unavailable grants as revocations.
           preservePersistedGrants: true,
@@ -968,7 +1008,7 @@ export function createTurnExecutor(deps) {
         // before the start admission, through the desktop's own step. The Host refuses provider-group
         // tasks at admission (send-preflight.ts), so a provider group never decides the source.
         const runtimeOverride = applySessionRuntimeOverrideForStart(opts, false);
-        await deps.admitLocalRoute(opts);
+        if (!opts.agentDeviceId) await deps.admitLocalRoute(opts);
         assertAccess?.();
         turn?.check();
         const turnSignal = turn?.sendOpts.signal;
@@ -980,7 +1020,8 @@ export function createTurnExecutor(deps) {
           : deps.getMaker().createSession({ ...opts }, signal));
         deps.assertCurrent();
         turn?.check();
-        await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
+        if (opts.requireRemoteRuntimeSelection) assertAccess?.();
+        else await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
         if (typeof opts.modelGroupStartToken === 'string' && opts.modelGroupStartToken) {
           deps.onModelGroupSessionAttached?.(opts.id, opts.modelGroupStartToken);
         }
@@ -1039,7 +1080,7 @@ export function createTurnExecutor(deps) {
       turn.check();
       await turn.sendOpts.beforeProviderStart?.();
       await readExecutionSession(id);
-      deps.assertProviderExecutionSupported?.(id, turn.createOpts.providerId);
+      assertLocalProvider(id, turn.createOpts);
       turn.check();
       historyFor(id).noteTurnStarted(id);
       await deps.markStarted?.(id);
@@ -1048,7 +1089,7 @@ export function createTurnExecutor(deps) {
     assertBeforeVendorDispatch: id => {
       const turn = turns.get(id);
       turn.check();
-      deps.assertProviderExecutionSupported?.(id, turn.createOpts.providerId);
+      assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     // The pending handoff summary (handoff-pending.ts): sent once with the next accepted send, as
@@ -1186,13 +1227,17 @@ export function createTurnExecutor(deps) {
   // every dispatch, an input's send or a context recovery's replay, opens one.
   function openTurn(sessionId, createOpts, sendOpts, clientId) {
     // Until this turn reserves its own generation, events of the previous one are recognised by theirs.
+    const group = deps.groupInput?.(sessionId);
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
-      createOpts, sendOpts, clientId, previousGeneration: turns.get(sessionId)?.generation };
+      createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
+      clientId, groupInputId: group?.clientId,
+      previousGeneration: turns.get(sessionId)?.generation };
     turns.set(sessionId, turn);
     const ownerGeneration = getActiveAppSession().generation;
     turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
+      group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
       sendOpts.assertOrcaAuthority?.();
       if (turns.get(sessionId) !== turn) throw new Error('input runtime was replaced');
@@ -1233,7 +1278,7 @@ export function createTurnExecutor(deps) {
   }
 
   async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
-    createOpts = { ...createOpts };
+    createOpts = { ...createOpts, id: sessionId };
     sendOpts = sendOpts ?? {};
     if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
     const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
@@ -1252,8 +1297,8 @@ export function createTurnExecutor(deps) {
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
       check();
-      assertHostTaskExecutionSupported(createOpts);
-      deps.assertProviderExecutionSupported?.(sessionId, createOpts.providerId);
+      assertHostTaskExecutionSupported(createOpts, stored);
+      assertLocalProvider(sessionId, createOpts);
       check();
       let session = deps.getMaker().getSession(sessionId);
       if (session?.agentKind && session.agentKind !== createOpts.agentKind) {
@@ -1299,12 +1344,12 @@ export function createTurnExecutor(deps) {
   // message's stream on a terminal of its own client id); no user row is written for it.
   async function replay(sessionId, message, createOpts, sendOpts = {}) {
     if (turns.get(sessionId)?.running || deps.getMaker().getSession(sessionId)) return { accepted: false };
-    createOpts = { ...createOpts };
+    createOpts = { ...createOpts, id: sessionId };
     const turn = openTurn(sessionId, createOpts, sendOpts, recovery?.replayClientId(sessionId));
     turn.preparing = (async () => {
-      await readExecutionSession(sessionId);
-      assertHostTaskExecutionSupported(createOpts);
-      deps.assertProviderExecutionSupported?.(sessionId, createOpts.providerId);
+      const stored = await readExecutionSession(sessionId);
+      assertHostTaskExecutionSupported(createOpts, stored);
+      assertLocalProvider(sessionId, createOpts);
       turn.check();
     })();
     const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args));
@@ -1447,9 +1492,9 @@ export function createTurnExecutor(deps) {
     },
     async restoreSession(id, options, assertCurrent) {
       deps.assertCurrent(); await assertCurrent();
-      await readExecutionSession(id);
-      assertHostTaskExecutionSupported(options);
-      deps.assertProviderExecutionSupported?.(id, options.providerId);
+      const stored = await readExecutionSession(id);
+      assertHostTaskExecutionSupported(options, stored);
+      assertLocalProvider(id, options);
       await assertCurrent();
       const maker = deps.getMaker();
       let session = maker.getSession(id);
@@ -1459,7 +1504,7 @@ export function createTurnExecutor(deps) {
         const start = { ...options, id };
         // As the bootstrap above (the desktop restores through bootstrapSession too).
         const runtimeOverride = applySessionRuntimeOverrideForStart(start, false);
-        await deps.admitLocalRoute(start);
+        if (!start.agentDeviceId) await deps.admitLocalRoute(start);
         deps.assertCurrent(); await assertCurrent();
         session = await maker.createSession({ ...start });
         await persistStartedSessionProvider(session, start, undefined, runtimeOverride);
@@ -1482,14 +1527,16 @@ export function createTurnExecutor(deps) {
     // held by an automatic continuation) stores no row here, so that stream stays open.
     persistTerminalSendError(id, message, inputClientId) {
       const history = historyFor(id);
-      history.onTurnErrorEvent(id, {
+      const persistId = history.onTurnErrorEvent(id, {
         message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
       }, null);
-      if (typeof inputClientId !== 'string') return;
-      void history.drain().then(() => {
-        if (history.hasFailedWrites() || !deps.isCurrent()) return;
-        deps.hub.publish({ type: 'input_receipt', sessionId: id, inputClientId, clientId: inputClientId, status: 'interrupted' });
-      });
+      if (typeof inputClientId === 'string') {
+        void history.drain().then(() => {
+          if (history.hasFailedWrites() || !deps.isCurrent()) return;
+          deps.hub.publish({ type: 'input_receipt', sessionId: id, inputClientId, clientId: inputClientId, status: 'interrupted' });
+        });
+      }
+      return persistId;
     },
     onPersistedSendRejected(id, message) {
       if (!isPiPromptRpcTimeoutError({ message })) return;
@@ -1501,10 +1548,17 @@ export function createTurnExecutor(deps) {
     isRunning(id) { return turns.get(id)?.running === true; },
     // The turn has its terminal and its rows are still settling: still running for dispatch (isRunning).
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
-    isInputRunning(id, clientId) { const turn = turns.get(id); return turn?.clientId === clientId && turn.running; },
+    isInputRunning(id, clientId) {
+      const turn = turns.get(id);
+      return turn?.running && (turn.clientId === clientId || turn.groupInputId === clientId);
+    },
     // Context recovery has claimed this input's terminal error and is rebuilding before its replay:
     // the input is still being answered (the replay carries its client id).
-    isInputRecovering(id, clientId) { return recovery?.replayClientId(id) === clientId; },
+    isInputRecovering(id, clientId) {
+      return recovery?.replayClientId(id) === clientId
+        || (recovery?.isRecovering(id) === true && turns.get(id)?.groupInputId === clientId);
+    },
+    recoveryGroupInputId(id) { return recovery?.isRecovering(id) ? turns.get(id)?.groupInputId : undefined; },
     /** A context recovery of the task is running: part of its turn (input-queue.mjs releaseDesktopHold). */
     isRecovering(id) { return recovery?.isRecovering(id) === true; },
     reconcileIdle(id) {

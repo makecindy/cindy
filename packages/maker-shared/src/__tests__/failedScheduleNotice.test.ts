@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   activeScheduleFailures,
   compareFailedScheduleRuns,
+  formatScheduledUpstreamOverloadError,
   isAutoResumeFailureSupersededBySession,
+  isScheduleFailureSupersededBySession,
   isScheduleModelOverloaded,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
@@ -160,15 +162,69 @@ describe('historical schedule failure notice', () => {
       { userSendAt: 300, activeTurnStartedAt: 301, lastTurnEndedAt: 350, hasErrorTail: false },
     )).toBe(false);
   });
+
+  // Unit regression: direct scheduled execution failures (without the auto-resume prefix)
+  // must also retire after a strictly newer clean turn on the bound session, while
+  // persistent schedule blockers (quota pool limits, unavailable pinned models, plugin
+  // refusals, precheck blocks) remain visible even after subsequent session turns.
+  it('supersedes direct non-persistent execution failures after a clean turn while keeping persistent blockers', () => {
+    const cleanSession = {
+      userSendAt: 170,
+      activeTurnStartedAt: 205,
+      lastTurnEndedAt: 290,
+      hasErrorTail: false,
+    };
+    for (const errorMsg of [
+      'upstream 503',
+      formatScheduledUpstreamOverloadError('Selected model is at capacity.'),
+      '⚠️ 模型服务繁忙：上游暂时没有可用容量。请直接在这里重发这条消息重试，或在 Cindy 里换一个模型。',
+    ]) {
+      const directRun = { runId: 'direct-1', firedAt: 100, finishedAt: 200, failureKind: 'execution' as const, errorMsg };
+      expect(isScheduleFailureSupersededBySession(directRun, cleanSession)).toBe(true);
+      expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun: directRun, ...cleanSession })).toBe(false);
+      // Direct execution failures require a completed newer turn, not userSendAt alone.
+      expect(isScheduleFailureSupersededBySession(directRun, { userSendAt: 250, hasErrorTail: false })).toBe(false);
+      expect(isScheduleFailureSupersededBySession(directRun, { ...cleanSession, hasErrorTail: true })).toBe(false);
+    }
+
+    for (const blocker of [
+      { errorMsg: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=1796320799000' },
+      { errorMsg: '[MODEL_SELECTION_UNAVAILABLE] Scheduled model is unavailable' },
+      { errorMsg: '[PLUGIN_ENGINE_RESUME_UNAVAILABLE] Plugin engine unavailable' },
+      { errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5" (explicit-source-disabled)' },
+      { errorMsg: 'schedule remote route unavailable before dispatch: provider unavailable' },
+      { errorMsg: 'scheduled task auto-resume failed: schedule route unavailable: the plugin engine route changed before dispatch' },
+      { errorMsg: 'TASK_ACTION_AUTHORIZATION_EXPIRED' },
+      { errorMsg: 'pre-run hook failed with exit code 1' },
+      { errorMsg: 'upstream 503', preRunBlocked: true as const },
+    ]) {
+      expect(
+        isScheduleFailureSupersededBySession(
+          { finishedAt: 200, failureKind: 'execution', ...blocker },
+          cleanSession,
+        ),
+      ).toBe(false);
+    }
+  });
   it.each([
     ['Selected model is at capacity. Please try a different model.', true],
     ['scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.', true],
+    ['[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.', true],
+    ['scheduled task auto-resume failed: [UPSTREAM_OVERLOADED] Upstream model service is temporarily overloaded.', true],
+    ['⚠️ 模型服务繁忙：上游暂时没有可用容量。请直接在这里重发这条消息重试，或在 Cindy 里换一个模型。', true],
+    ['⚠️ 模型服務繁忙：上游暫時沒有可用容量。', true],
+    ['⚠️ The model service is busy — the upstream has no capacity right now.', true],
+    ['⚠️ モデルサービスが混雑しています。上流に空き容量がありません。', true],
     ['scheduled task auto-resume failed: The engine is currently overloaded', true],
     ['scheduled task auto-resume failed: API Error: 529 {"type":"overloaded_error"}', true],
     ['HTTP 529 Service Unavailable', true],
     ['PR #529 failed', false],
+    ['pre-run hook failed: [UPSTREAM_OVERLOADED] capacity', false],
+    ['pre-run hook failed: ⚠️ 模型服务繁忙：上游暂时没有可用容量。', false],
     ['pre-run hook failed: Selected model is at capacity', false],
     ['pre-run hook failed: HTTP 529', false],
+    ['schedule route unavailable: model "currently overloaded" is disabled in settings (model-disabled)', false],
     ['Subscription provider was disconnected', false],
   ])('classifies model overload messages strictly: %s -> %s', (message, expected) => {
     expect(isScheduleModelOverloaded(message)).toBe(expected);

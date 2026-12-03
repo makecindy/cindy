@@ -9,6 +9,7 @@
  */
 
 export { registerGetCapabilitiesTool } from './get_capabilities.js';
+export { registerGroupChatTools, type GroupChatToolCallbacks, type GroupToolOutcome } from './groups.js';
 export { registerAppUpdateTools, type AppUpdateCallbacks } from './app_update.js';
 export { registerGrokLoginTools, type GrokLoginCallbacks, type GrokLoginState } from './grok_login.js';
 export { registerInputHandoffTool, type InputHandoffCallbacks, type InputHandoffToolRequest, type InputHandoffToolResult } from './input_handoff.js';
@@ -109,6 +110,10 @@ export {
   type MoveQueuedMessageDeps,
 } from './move_queued_message.js';
 export {
+  registerHoldQueuedMessageTool,
+  type HoldQueuedMessageDeps,
+} from './hold_queued_message.js';
+export {
   registerIdleWorkerTool,
   type IdleWorkerDeps,
 } from './idle_worker.js';
@@ -155,6 +160,8 @@ export {
   registerSteerSessionTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerStopSessionTurnTool,
   registerGetSessionRuntimeTool,
   registerSetSessionRuntimeTool,

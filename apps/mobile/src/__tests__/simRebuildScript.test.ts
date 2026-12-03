@@ -6,7 +6,7 @@ import { mobileClientBundleEnv } from '../../../../scripts/shared/client-endpoin
 import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../../scripts/shared/pnpm-invocation.mjs';
 import { extractMobileDevRegionArgs, withLocalMobileRegionConfig } from '../../scripts/lib/mobile-dev-region.mjs';
 import { extractSimWhoamiUdidArgs, resolveMobileSimulatorBundleId, selectBootedSimulator, findSimulatorDeviceSet, simctlArgs, simulatorBackendNotice } from '../../scripts/lib/sim-whoami.mjs';
-import { inspectIOSBuildTools, withUserGemPodOnPath, COCOAPODS_SETUP_HINT } from '../../scripts/sim-pod-install.mjs';
+import { inspectIOSBuildTools, withUserCargoOnPath, withUserGemPodOnPath, COCOAPODS_SETUP_HINT } from '../../scripts/sim-pod-install.mjs';
 
 const source = readFileSync(resolve(process.cwd(), 'scripts/sim-rebuild.mjs'), 'utf8');
 const start = source.indexOf('const iosDir =');
@@ -18,14 +18,15 @@ const builtApp = `${mobileDir}/ios/build/Build/Products/Debug-iphonesimulator/Ci
 // 实现按宿主平台 join/delimiter 拼 PATH,测试输入与断言同样如此。
 const userGemDir = join('/home/test', '.gem', 'ruby', '2.6.0');
 const userGemBin = join(userGemDir, 'bin');
+const userCargoBin = join('/home/test', '.cargo', 'bin');
 const udid = '11111111-1111-1111-1111-111111111111';
 
 // Execute the real CLI workflow with in-memory filesystem and process boundaries.
 // simPodInstall and simNativeIdentity suites cover their real implementations separately.
 async function rebuild(options: {
   args?: string[]; platform?: 'darwin' | 'win32'; cached?: boolean; cachedArch?: string;
-  fingerprintFailure?: boolean; metroHealthy?: boolean; builtArch?: string; cindyBooted?: boolean;
-  unavailableTool?: string; toolFailure?: string; nativeMismatch?: boolean; podOnlyInUserGem?: boolean;
+  fingerprintFailure?: boolean; postBuildFingerprint?: string; metroHealthy?: boolean; builtArch?: string; cindyBooted?: boolean;
+  unavailableTool?: string; toolFailure?: string; nativeMismatch?: boolean; podOnlyInUserGem?: boolean; cargoOnlyInUserCargo?: boolean;
 } = {}) {
   const cindySet = { name: 'cindy', path: '/home/test/Library/Application Support/BaguetteCindy/devices' };
   const env = { EXPO_PUBLIC_APP_VARIANT: 'beta', npm_execpath: '/tools/pnpm.cjs' };
@@ -39,8 +40,12 @@ async function rebuild(options: {
     if (options.podOnlyInUserGem && command === 'pod' && !(opts as { env?: { PATH?: string } }).env?.PATH?.includes(userGemBin)) {
       throw Object.assign(new Error('spawn pod ENOENT'), { code: 'ENOENT' });
     }
+    if (options.cargoOnlyInUserCargo && command === 'cargo' && !(opts as { env?: { PATH?: string } }).env?.PATH?.includes(userCargoBin)) {
+      throw Object.assign(new Error('spawn cargo ENOENT'), { code: 'ENOENT' });
+    }
     if (command === options.unavailableTool) throw Object.assign(new Error('private child output'), { code: options.toolFailure ?? 'ENOENT' });
     if (command === 'pod') return '1.16.2';
+    if (command === 'cargo') return 'cargo 1.88.0';
     if (command === 'plutil') return args[1] === 'CFBundleIdentifier' ? 'com.xd.cindy' : 'Cindy';
     if (command === 'lipo') return args[1].startsWith(cacheRoot) ? (options.cachedArch ?? 'arm64') : (options.builtArch ?? 'arm64');
     if (command === '/node' && args.includes('config')) return JSON.stringify({ android: { package: 'com.xd.cindy' } });
@@ -52,7 +57,12 @@ async function rebuild(options: {
     if (['pnpm', '/node', 'xcodebuild', 'cmd.exe', '/sdk/adb', 'xcrun'].includes(command)) return '';
     throw new Error(`unexpected executable ${command}`);
   });
-  const spawnSync = vi.fn((_command: string, _args: string[], _opts: { env: object }) => ({ status: 0, stdout: JSON.stringify({ hash: 'fingerprint' }) }));
+  let fingerprintCalls = 0;
+  const spawnSync = vi.fn((_command: string, _args: string[], _opts: { env: object }) => {
+    fingerprintCalls += 1;
+    const hash = fingerprintCalls > 1 && options.postBuildFingerprint ? options.postBuildFingerprint : 'fingerprint';
+    return { status: 0, stdout: JSON.stringify({ hash }) };
+  });
   const podInstallBounded = vi.fn(async () => undefined);
   const rmSync = vi.fn();
   const cpSync = vi.fn();
@@ -80,6 +90,7 @@ async function rebuild(options: {
     computeSimulatorNativeFingerprint: () => 'native-fingerprint', inspectSimulatorNativeIdentity: ({ appPath }: { appPath: string }) => ({ healthy: !(options.nativeMismatch && appPath.startsWith(cacheRoot)), code: 'native-mismatch' }),
     inspectIOSBuildTools: (opts: object) => inspectIOSBuildTools({ ...opts, run: execFileSync }), COCOAPODS_SETUP_HINT,
     withUserGemPodOnPath: (opts: object) => withUserGemPodOnPath({ ...opts, run: execFileSync as never, exists: () => true }),
+    withUserCargoOnPath: (opts: object) => withUserCargoOnPath({ ...opts, run: execFileSync as never, exists: () => true, homeDir: '/home/test', platform: 'darwin' }),
     computeFingerprintReport: (_dir: string, opts: { run: (input: object) => { hash: string } }) => {
       if (options.fingerprintFailure) throw new Error('fingerprint unavailable');
       return { platforms: { ios: opts.run({ binPath: '/fingerprint/cli.js', projectDir: mobileDir, platform: 'ios' }).hash } };
@@ -127,6 +138,28 @@ describe('sim-rebuild workflow', () => {
     const [{ env }] = result.podInstallBounded.mock.calls[0] as unknown as [{ env: { PATH: string } }];
     // 测试进程桩的 env 没有 PATH,所以结果就是用户 gem 目录本身。
     expect(env.PATH).toBe(userGemBin);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：sim-rebuild.mjs 主流程在 cargo 仅存在于 ~/.cargo/bin 时自动补齐
+  //   PATH 传给 expo prebuild，且当 prebuild 改变了指纹时按产物实际指纹目录落盘缓存。
+  // - Bug／规则依据：2026-12-01 回归，Agent 子进程缺 ~/.cargo/bin 导致 prebuild 失败，且旧逻辑
+  //   把 prebuild 后变化的产物写进 prebuild 前的缓存键导致条目永久失效。
+  // - 现有覆盖缺口：simRebuildScript.test.ts 此前未覆盖 cargo 回退与构建后指纹偏移写缓存。
+  // - 最小失败输入：cargoOnlyInUserCargo=true 与 postBuildFingerprint='fingerprint-after'。
+  // - tier：unit（与本文件其余用例一致的内存桩流程测试）。
+  it('adds ~/.cargo/bin to PATH for prebuild when cargo is only in user cargo dir', async () => {
+    const result = await rebuild({ args: ['--build-only'], cargoOnlyInUserCargo: true });
+    expect(result.error).toEqual(new Error('exit:0'));
+    const prebuildCall = result.execFileSync.mock.calls.find(([, args]) => args.includes('prebuild'));
+    expect((prebuildCall?.[2] as { env?: { PATH?: string } })?.env?.PATH).toBe(userCargoBin);
+  });
+
+  it('stores build artifact under post-prebuild fingerprint instead of poisoning pre-build key', async () => {
+    const result = await rebuild({ args: ['--build-only'], postBuildFingerprint: 'fingerprint-after' });
+    expect(result.error).toEqual(new Error('exit:0'));
+    expect(result.cpSync).toHaveBeenCalledWith(builtApp, `${cacheRoot}/ios-arm64-fingerprint-after/Cindy.app`, expect.any(Object));
+    expect(result.writeFileSync).toHaveBeenCalledWith(`${cacheRoot}/ios-arm64-fingerprint-after/meta.json`, expect.any(String));
   });
 
   it('installs a compatible cache without requiring CocoaPods', async () => {

@@ -69,6 +69,7 @@ function harness() {
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
     issueConfirmBridge: { pendingSnapshots: () => [] },
+    ghostGrantConfirmBridge: { pendingSnapshots: () => [] },
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
@@ -79,6 +80,9 @@ function harness() {
     flushAssistantBlock: vi.fn(), onInteractionMessage: vi.fn(),
     redactToolInputForUntrustedBoundary: (_tool: string, input: unknown) => input,
     broadcastToAllWindows: vi.fn(),
+    log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
+    normalizeAndStampAskUserDecision: (decision: InteractionDecision) => decision,
+    isSessionSharedTaskActive: () => false,
     MAKER_PUSH: { INTERACTION_REQUEST: 'request', INTERACTION_DISMISSED: 'dismissed' },
     handleAgentIslandInteractionAfterBroadcast: vi.fn(), handleAgentIslandInteractionDismissed: vi.fn(),
     dismissRendererInteraction: dismiss, persistInteractionDecision: vi.fn(),
@@ -225,4 +229,34 @@ it('times out an untouched optional question but keeps an active editor pending'
   h.answer('active', { kind: 'ask_user_question', answers: { choice: 'User answer' } });
   await expect(active.promise).resolves.toMatchObject({ answers: { choice: 'User answer' } });
   h.cleanup('blocking-task', 'session_closed');
+});
+
+// Bug #14791: Defense-in-depth parity with Host's createInteractionBroker: a duplicate requestId
+// from another session must not overwrite or cancel an existing session's pending interaction.
+it.each(['ask_user_question', 'permission'] as const)('rejects a colliding %s requestId without clobbering or cancelling the earlier session', async (kind) => {
+  const h = harness();
+  const first = h.request('shared-id', 'session-a', kind);
+  const second = h.request('shared-id', 'session-b', kind);
+
+  const expectedReject: InteractionDecision = kind === 'ask_user_question'
+    ? { kind: 'ask_user_question', answers: {}, dismissed: true }
+    : { kind: 'permission', behavior: 'deny', reason: 'duplicate_request_id' };
+  await expect(second.promise).resolves.toEqual(expectedReject);
+  expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
+  expect(first.settled).not.toHaveBeenCalled();
+
+  // Trigger abort synchronously before dispatch settles so interactionRouter invokes onCancel
+  // for session-c; the session ownership check must prevent it from cancelling session-a.
+  const abortThird = new AbortController();
+  const third = h.request('shared-id', 'session-c', kind, undefined, abortThird.signal);
+  abortThird.abort();
+  await third.promise;
+  expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
+  expect(first.settled).not.toHaveBeenCalled();
+
+  const answer: InteractionDecision = kind === 'ask_user_question'
+    ? { kind: 'ask_user_question', answers: { q1: 'A' } }
+    : { kind: 'permission', behavior: 'allow' };
+  await expect(h.resolveFromIpc({}, 'shared-id', answer)).resolves.toEqual({ accepted: true });
+  await expect(first.promise).resolves.toEqual(answer);
 });

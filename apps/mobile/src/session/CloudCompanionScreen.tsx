@@ -1,4 +1,6 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
@@ -26,6 +28,7 @@ import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
@@ -64,6 +67,7 @@ type Notice = 'noTargets' | 'devicesFailed' | null;
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
 }) {
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
   const { colors } = useTheme();
   const { width, barEdge } = useAdaptiveWindow();
@@ -195,13 +199,33 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
-  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const userScrolling = useRef(false);
+  const previousScroll = useRef<{ offsetY: number; contentHeight: number; viewportHeight: number } | null>(null);
+  const updateScrollPosition = (event: NativeSyntheticEvent<NativeScrollEvent>, duringGesture: boolean) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    stickToBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < STICK_TO_BOTTOM_PX;
-    if (contentOffset.y < LOAD_OLDER_THRESHOLD_PX && room.before && !room.loadingOlder && contentSize.height > layoutMeasurement.height) {
+    const metrics = {
+      offsetY: contentOffset.y,
+      contentHeight: contentSize.height,
+      viewportHeight: layoutMeasurement.height,
+    };
+    const previous = previousScroll.current;
+    previousScroll.current = metrics;
+    // Controller and accessibility scrolling can move the native ScrollView without
+    // drag callbacks. Upward movement in an unchanged scroll range is not layout growth.
+    const movedUp = previous !== null && previous.contentHeight === metrics.contentHeight
+      && previous.viewportHeight === metrics.viewportHeight && metrics.offsetY < previous.offsetY;
+    const userMoved = duringGesture || movedUp;
+    const atBottom = metrics.contentHeight - metrics.offsetY - metrics.viewportHeight < STICK_TO_BOTTOM_PX;
+    if (atBottom || userMoved) stickToBottom.current = atBottom;
+    if (userMoved && metrics.offsetY < LOAD_OLDER_THRESHOLD_PX && room.before && !room.loadingOlder
+      && metrics.contentHeight > metrics.viewportHeight) {
       stickToBottom.current = false;
       void room.loadOlder();
     }
+  };
+  const finishScrollGesture = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    updateScrollPosition(event, true);
+    userScrolling.current = false;
   };
 
   const avatar = (size: number) => <RemoteCompanionAvatar avatar={cached?.display.avatar} imageUrl={imageUrl} deviceId={deviceId} name={name}
@@ -244,8 +268,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   } else {
     timeline = <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={styles.timeline}
       maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-      onScroll={onScroll} scrollEventThrottle={64}
-      onContentSizeChange={() => { if (stickToBottom.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
+      onScroll={event => updateScrollPosition(event, userScrolling.current)} scrollEventThrottle={64}
+      onScrollBeginDrag={() => { userScrolling.current = true; }}
+      onScrollEndDrag={finishScrollGesture}
+      onMomentumScrollBegin={() => { userScrolling.current = true; }}
+      onMomentumScrollEnd={finishScrollGesture}
+      onContentSizeChange={() => { if (stickToBottom.current && !userScrolling.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
       testID="cloudCompanion.timeline">
       <View style={styles.olderSlot}>
         {room.loadingOlder ? <ActivityIndicator color={colors.textTertiary} testID="cloudCompanion.loadingOlder" />
@@ -305,7 +333,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           onPress={() => { void openPicker(); }} />
       </CompanionCardActions>}
     </View>
-    {timeline}
+    <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
     {openMedia ? <ImageLightbox images={gallery} initialUrl={openMedia.media.url}
       onClose={() => setOpenMedia(null)} onResolveRemoteMedia={noRemoteMedia} /> : null}
     <View style={styles.footer} testID="cloudCompanion.composerHint">

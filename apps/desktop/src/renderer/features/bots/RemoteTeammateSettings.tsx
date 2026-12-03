@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, parseRemoteResourceChangedPayload } from '@cindy/device-link';
 
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { SettingsCard, SettingsDrawerScope, SettingsPageHeader, SettingsRow } from '@/components/ui/settings-rows';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useCompanionWallpaperSummary } from '@/hooks/useWallpaperSettings';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractIpcError } from '@/utils/ipcError';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -14,6 +16,10 @@ import { BotPronounProvider } from './botPronounContext';
 import { BotSettings } from './BotsHomeView';
 import { BotSettingsTargetContext } from './botSettingsTarget';
 import { RemoteBotSettings } from './RemoteBotSettings';
+import { BotWallpaperSettings } from './BotWallpaperSettings';
+import { botSettingsIcons } from './botSettingsIcons';
+import { useCompanionCloud } from './companionCloudStore';
+import { companionWallpaperKey } from './companionWallpaperKey';
 import { createRemoteBotSettingsTarget, type RemoteBotSettingsHandle } from './remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from './remoteBotSettingsClient';
 import type { RemoteBot } from './remoteBotRoster';
@@ -24,8 +30,9 @@ interface Props {
   bot: RemoteBot;
   /** The home is online but cannot be controlled; this never makes it callable. */
   controlOff?: boolean;
-  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels';
+  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'wallpaper';
   beforeCloseRef: MutableRefObject<(() => Promise<boolean>) | null>;
+  onWallpaperPageChange?: (active: boolean) => void;
   onBack: () => void;
   onDeleted: () => void;
 }
@@ -50,8 +57,14 @@ export function RemoteTeammateSettings(props: Props) {
 }
 
 function RemoteTeammateSettingsContent(props: Props) {
-  const { bot } = props;
+  const { bot, onWallpaperPageChange } = props;
   const { t } = useTranslation();
+  const cloud = useCompanionCloud();
+  const wallpaperKey = companionWallpaperKey(bot.id, bot.deviceId, cloud);
+  const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
+  const [wallpaperOpen, setWallpaperOpen] = useState(props.initialPage === 'wallpaper');
+  const showWallpaper = wallpaperOpen && wallpaperKey !== null;
+  const restoreWallpaperFocus = useRef(false);
   const offlineDescription = t(props.controlOff ? 'bots.cloud.homeControlOff' : 'bots.remote.offlineDescription', {
     name: bot.name, device: bot.deviceName.trim() || t('bots.cloud.unknownDevice'),
   });
@@ -59,7 +72,7 @@ function RemoteTeammateSettingsContent(props: Props) {
   const [attempt, setAttempt] = useState(0);
   // Probe while the computer is reachable; going offline keeps what was already learned.
   useEffect(() => {
-    if (!bot.online) return;
+    if (!bot.online || showWallpaper) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -84,13 +97,75 @@ function RemoteTeammateSettingsContent(props: Props) {
     return () => {
       cancelled = true;
     };
-  }, [bot.deviceId, bot.online, attempt]);
+  }, [bot.deviceId, bot.online, attempt, showWallpaper]);
 
-  if (support.state === 'unsupported')
-    return <RemoteBotSettings bot={bot} initialPage={props.initialPage === 'memory' || props.initialPage === 'capabilities' ? props.initialPage : undefined} beforeCloseRef={props.beforeCloseRef} onDeleted={props.onDeleted} />;
-  if (support.state === 'ready') return <RemoteSettingsPages {...props} ops={support.ops} offlineDescription={offlineDescription} />;
+  useEffect(() => {
+    if (!showWallpaper) return;
+    onWallpaperPageChange?.(true);
+    return () => onWallpaperPageChange?.(false);
+  }, [showWallpaper, onWallpaperPageChange]);
+
+  if (showWallpaper) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pb-8 pt-3">
+        <SettingsPageHeader
+          title={t('bots.wallpaper.title')}
+          onBack={() => {
+            restoreWallpaperFocus.current = true;
+            setWallpaperOpen(false);
+          }}
+          backLabel={t('bots.settingsBack')}
+          backProps={{ autoFocus: true }}
+        />
+        <BotWallpaperSettings companionKey={wallpaperKey} />
+      </div>
+    );
+  }
+
+  // This entry is usable before the host advertises capabilities or returns a profile.
+  const WallpaperIcon = botSettingsIcons.wallpaper;
+  const wallpaperEntry = wallpaperKey ? (
+    <SettingsDrawerScope>
+      <SettingsCard className="mb-4">
+        <SettingsRow
+          title={t('bots.wallpaper.title')}
+          lead={<WallpaperIcon size={18} className="text-[var(--text-secondary)]" aria-hidden />}
+          value={wallpaperSummary.customized && wallpaperSummary.wallpaperId
+            ? t(`settings.appearance.wallpaper.options.${wallpaperSummary.wallpaperId}`)
+            : undefined}
+          chevron
+          autoFocus={restoreWallpaperFocus.current}
+          onFocus={() => { restoreWallpaperFocus.current = false; }}
+          onClick={() => setWallpaperOpen(true)}
+        />
+      </SettingsCard>
+    </SettingsDrawerScope>
+  ) : null;
+  if (support.state === 'unsupported') {
+    return (
+      <RemoteBotSettings
+        bot={bot}
+        initialPage={props.initialPage === 'memory' || props.initialPage === 'capabilities' ? props.initialPage : undefined}
+        beforeCloseRef={props.beforeCloseRef}
+        onDeleted={props.onDeleted}
+        wallpaperEntry={wallpaperEntry}
+      />
+    );
+  }
+  if (support.state === 'ready') {
+    return (
+      <RemoteSettingsPages
+        {...props}
+        initialPage={props.initialPage === 'wallpaper' ? 'home' : props.initialPage}
+        ops={support.ops}
+        offlineDescription={offlineDescription}
+        wallpaperEntry={wallpaperEntry}
+      />
+    );
+  }
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-5 text-13 text-[var(--text-primary)]">
+      {wallpaperEntry}
       {!bot.online ? (
         <p role="status">{offlineDescription}</p>
       ) : support.state === 'failed' ? (
@@ -105,7 +180,9 @@ function RemoteTeammateSettingsContent(props: Props) {
   );
 }
 
-function RemoteSettingsPages({ bot, ops, initialPage: requestedPage = 'home', beforeCloseRef, onBack, offlineDescription }: Props & { ops: ReadonlySet<BotSettingsOp>; offlineDescription: string }) {
+function RemoteSettingsPages({
+  bot, ops, initialPage: requestedPage = 'home', beforeCloseRef, onWallpaperPageChange, onBack, offlineDescription, wallpaperEntry,
+}: Props & { ops: ReadonlySet<BotSettingsOp>; offlineDescription: string; wallpaperEntry: ReactNode }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const online = useRef(bot.online);
@@ -163,6 +240,7 @@ function RemoteSettingsPages({ bot, ops, initialPage: requestedPage = 'home', be
   if (!profile) {
     return (
       <div className="min-h-0 flex-1 overflow-y-auto p-5 text-13 text-[var(--text-primary)]">
+        {wallpaperEntry}
         {!bot.online ? (
           <p role="status">{offlineDescription}</p>
         ) : status === 'failed' || status === 'gone' ? (
@@ -190,6 +268,7 @@ function RemoteSettingsPages({ bot, ops, initialPage: requestedPage = 'home', be
             key={`${bot.deviceId}:${bot.id}:${initialPage}`}
             initialPage={initialPage}
             beforeCloseRef={beforeCloseRef}
+            onWallpaperPageChange={onWallpaperPageChange}
             bot={profile}
             onBack={onBack}
             onOpenSession={onOpenSession}

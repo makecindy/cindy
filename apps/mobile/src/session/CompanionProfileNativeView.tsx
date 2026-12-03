@@ -17,6 +17,9 @@ export interface CompanionProfileNativeViewProps {
   onSearch?(): void;
   /** Open the companion realtime voice model & voice settings sheet. */
   onOpenVoice?(): void;
+  /** Open per-buddy wallpaper settings (iOS / platforms supporting app wallpaper). */
+  onOpenWallpaper?(): void;
+  wallpaperValue?: string;
   /** Change the computer this companion runs on (cloud companions). */
   onHome?(): void;
   /** The teammate project's automations, listed in place with a switch each. */

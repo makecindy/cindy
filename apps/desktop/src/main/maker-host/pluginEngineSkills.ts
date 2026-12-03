@@ -9,12 +9,13 @@
  */
 
 import path from 'node:path';
-import { canonicalSkillPath, snapshotDisabledSkillPaths, type ListCustomizationsOptions, type ListCustomizationsResult, type PluginEngineBriefingSkill } from '@cindy/maker-core';
+import { filterDisabledSkillEntries, type ListCustomizationsOptions, type ListCustomizationsResult, type PluginEngineBriefingSkill } from '@cindy/maker-core';
+import { DESKTOP_DRIVER_SKILL_NAME } from './capability-routing.js';
 
 export interface PluginEngineSkillPorts {
   listManagedSkills(): Promise<ReadonlyArray<{ name: string; description?: string; path?: string }>>;
   scanCustomizations(engine: 'pi', options: ListCustomizationsOptions): Promise<ListCustomizationsResult>;
-  readDisabledSkillPaths(): readonly string[];
+  readDisabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
 }
 
 /**
@@ -27,12 +28,10 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
       ports.listManagedSkills(),
       ports.scanCustomizations('pi', { workingDirs: workingDir ? [workingDir] : [], kinds: ['skill'] }),
     ]);
-    // Each disabled path and each Skill is resolved once (not once per pair); with nothing turned off,
-    // nothing is resolved.
-    const disabledPaths = ports.readDisabledSkillPaths();
-    const disabled = disabledPaths.length ? new Set(snapshotDisabledSkillPaths(disabledPaths)) : null;
+    // Project copies need not share the physical identity of the driver's global Skill.
     const discovered = scanned.items
-      .filter((item) => item.kind === 'skill' && item.enabled !== false)
+      .filter((item) => item.kind === 'skill' && item.enabled !== false
+        && item.name !== DESKTOP_DRIVER_SKILL_NAME && path.basename(item.absolutePath) !== DESKTOP_DRIVER_SKILL_NAME)
       .map((item) => ({
         name: item.name,
         description: item.description,
@@ -40,14 +39,16 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
         scope: item.scope === 'repo' ? 'repo' as const : 'user' as const,
         managed: false,
       }));
-    return [...managed.map((skill) => ({ ...skill, scope: 'user' as const, managed: true })), ...discovered]
-      .filter((skill) => !disabled || !skill.path || !disabled.has(canonicalSkillPath(skill.path)))
-      .map((skill) => ({
-        name: skill.name,
-        ...(skill.description ? { description: skill.description } : {}),
-        ...(skill.path ? { path: skill.path } : {}),
-        scope: skill.scope,
-        ...(skill.managed ? { managed: true } : {}),
-      }));
+    const skills = await filterDisabledSkillEntries(
+      [...managed.map((skill) => ({ ...skill, scope: 'user' as const, managed: true })), ...discovered],
+      await ports.readDisabledSkillPaths(),
+    );
+    return skills.map((skill) => ({
+      name: skill.name,
+      ...(skill.description ? { description: skill.description } : {}),
+      ...(skill.path ? { path: skill.path } : {}),
+      scope: skill.scope,
+      ...(skill.managed ? { managed: true } : {}),
+    }));
   };
 }

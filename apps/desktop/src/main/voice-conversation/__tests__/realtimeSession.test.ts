@@ -81,9 +81,6 @@ async function fixture(
   });
   await session.start();
   const send = (e: object) => peer.send(JSON.stringify(e));
-  const flush = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  };
   return {
     session,
     received,
@@ -92,7 +89,6 @@ async function fixture(
     turns,
     handoff,
     send,
-    flush,
     async drainEvents() {
       const pong = once(peer, 'pong');
       peer.ping();
@@ -124,7 +120,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         expect(config.tools[0].function.name).toBe('handoff_task');
       }
       f.session.audio(new ArrayBuffer(640));
-      await f.flush();
+      await f.drainEvents();
       const audio = f.received.find((e) => e.type === 'input_audio_buffer.append');
       expect(Buffer.from(audio.audio, 'base64').length).toBe(
         protocol === 'openai-realtime' ? 958 : 640,
@@ -139,7 +135,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         delta: Buffer.alloc(480).toString('base64'),
       });
       f.send({ type: 'response.done', response: { id: 'response', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events).toContainEqual({ type: 'realtime-audio', itemId: 'answer' });
       expect(await f.session.read('answer')).toEqual({ pcm: new ArrayBuffer(480), done: true });
     });
@@ -166,7 +162,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       transcribe('q1', 'First question');
       f.send({ type: 'input_audio_buffer.committed', item_id: 'silence' });
       transcribe('silence', '');
-      await f.flush();
+      await f.drainEvents();
       expect(f.record.turns.map(turn => turn.id)).toEqual(['greeting', 'q1', 'a1', 'q2', 'a2']);
       expect(f.record.turns[2]).toMatchObject({ text: 'First answer', complete: true });
     });
@@ -175,7 +171,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       const f = await fixture(protocol);
       f.send({ type: 'response.created', response: { id: 'stream' } });
       f.send({ type: 'response.audio.delta', response_id: 'stream', item_id: 'answer', delta: Buffer.alloc(48).toString('base64') });
-      await f.flush();
+      await f.drainEvents();
       await f.session.read('answer');
       const pending = f.session.read('answer');
       f.send({ type: 'error', error: { code: 'server_error', message: 'private diagnostics' } });
@@ -235,7 +231,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         transcript: 'Still heard you',
       });
       f.send({ type: 'response.done', response: { id: 'resp-2', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events.some((e) => e.type === 'error')).toBe(false);
       expect(await f.session.read('answer-2')).toEqual({ pcm: new ArrayBuffer(480), done: true });
       expect(f.record.turns).toMatchObject([{ id: 'answer-2', role: 'assistant', text: 'Still heard you', complete: true }]);
@@ -258,14 +254,17 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       f.send(tool);
       f.send(tool);
       f.send({ type: 'response.done', response: { id: 'response', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.handoff).not.toHaveBeenCalled();
       f.send({
         type: 'conversation.item.input_audio_transcription.completed',
         item_id: 'user-1',
         transcript: '实际用户原话',
       });
-      await f.flush();
+      await vi.waitFor(() => {
+        expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+      });
+      await f.drainEvents();
       expect(f.turns).toContainEqual(['user-1', 'user', '实际用户原话']);
       expect(f.handoff).toHaveBeenCalledExactlyOnceWith('user-1', 'model context');
       expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
@@ -277,7 +276,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       await f.drainEvents();
       f.session.deliverResult('task-1', 'actual result');
       f.session.deliverResult('task-1', 'actual result');
-      await f.flush();
+      await f.drainEvents();
       expect(
         f.received.filter((e) => e.item?.content?.[0]?.text?.includes('actual result')),
       ).toHaveLength(1);
@@ -323,7 +322,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         item_id: 'question-answer',
         transcript: '选第一个',
       });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events).toContainEqual({
         type: 'realtime-utterance',
         itemId: 'question-answer',
@@ -333,8 +332,9 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       expect(f.turns).toHaveLength(0);
       f.changeOwner();
       f.send({ type: 'response.created', response: { id: 'late' } });
-      await f.flush();
-      expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      await vi.waitFor(() => {
+        expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      });
       expect(f.handoff).not.toHaveBeenCalled();
     });
 
@@ -351,11 +351,11 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         delta: Buffer.alloc(480).toString('base64'),
       });
       f.send({ type: 'response.done', response: { id: 'next', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       const interrupt = f.events.find((e) => e.type === 'realtime-interrupt');
       f.session.interrupt(undefined, interrupt.throughResponse);
       expect((await f.session.read('next-answer')).pcm.byteLength).toBe(480);
-      await f.flush();
+      await f.drainEvents();
       expect(f.received.filter((e) => e.type === 'response.cancel')).toHaveLength(0);
     });
 
@@ -385,7 +385,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
     it('suppresses a muted unfinished utterance and its automatic response after unmute', async () => {
       const f = await fixture(protocol);
       f.send({ type: 'input_audio_buffer.speech_started', item_id: 'muted-input' });
-      await f.flush();
+      await f.drainEvents();
       f.session.setMuted(true);
       f.session.setMuted(false);
       f.send({ type: 'input_audio_buffer.committed', item_id: 'muted-input' });
@@ -394,7 +394,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         item_id: 'muted-input',
         transcript: '旧音频',
       });
-      await f.flush();
+      await f.drainEvents();
       expect(f.turns).toHaveLength(0);
       expect(f.events.some((e) => e.type === 'realtime-utterance')).toBe(false);
       f.send({ type: 'response.created', response: { id: 'stream' } });
@@ -404,7 +404,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
         item_id: 'stream-answer',
         delta: Buffer.alloc(48).toString('base64'),
       });
-      await f.flush();
+      await f.drainEvents();
       // The suppressed automatic response is discarded, and no audio escapes.
       expect((await f.session.read('stream-answer')).done).toBe(true);
     });
@@ -434,7 +434,11 @@ it.each(['cancelled', 'ambiguous', 'superseded'])('does not dispatch a %s untagg
   if (scenario === 'superseded') f.send({ type: 'input_audio_buffer.committed', item_id: 'two' });
   f.send({ type: 'response.done', response: { id: 'reply', status: scenario === 'cancelled' ? 'cancelled' : 'completed' } });
   f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'one', transcript: 'original' });
-  await f.flush();
+  if (scenario === 'ambiguous') {
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: '' }));
+  } else {
+    await f.drainEvents();
+  }
   expect(f.handoff).not.toHaveBeenCalled();
 });
 

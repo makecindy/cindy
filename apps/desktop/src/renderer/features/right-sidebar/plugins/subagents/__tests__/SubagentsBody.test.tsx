@@ -524,7 +524,7 @@ describe('SubagentsBody', () => {
     expect(listCalls).toBe(afterUnmount);
   }, 15_000);
 
-  it('does not expose Claude or Codex runs through the new remote PI path', async () => {
+  it('shows the remote Codex run in the connected device list', async () => {
     currentDetail = { ...detail('remote codex'), provider: 'codex', title: 'Remote Codex run' };
     render(
       <SubagentsBody
@@ -537,7 +537,7 @@ describe('SubagentsBody', () => {
       />,
     );
     await waitFor(() => expect(deviceInvoke).toHaveBeenCalled());
-    expect(screen.queryByText('Remote Codex run')).toBeNull();
+    expect(await screen.findByText('Remote Codex run')).toBeTruthy();
   });
 
   it('renders the detail with the normal Session message components', async () => {
@@ -651,7 +651,7 @@ describe('SubagentsBody', () => {
   });
 
   it.each(['claude-code', 'codex'] as const)(
-    'does not expose a persisted %s selection through the Pi-only sidebar',
+    'restores the supported read-only provider detail for a persisted %s selection',
     async (provider) => {
       currentDetail = {
         ...detail('legacy summary'),
@@ -672,14 +672,10 @@ describe('SubagentsBody', () => {
           }}
         />,
       );
-      await screen.findByText('rightSidebar.subagents.empty');
-      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeNull();
-      expect(screen.queryByText('legacy assignment')).toBeNull();
-      expect(screen.queryByText('legacy result')).toBeNull();
-      expect(screen.queryByTestId('session-user-message')).toBeNull();
-      expect(screen.queryByTestId('session-assistant-message')).toBeNull();
+      expect(await screen.findByText('legacy assignment')).toBeTruthy();
+      expect(screen.getByText('legacy result')).toBeTruthy();
+      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeTruthy();
       expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
-      expect(container.textContent).not.toContain('$9.99');
     },
   );
 
@@ -1502,6 +1498,40 @@ describe('SubagentsBody', () => {
     );
 
     expect(await screen.findByText('rightSidebar.subagents.completedNoReply')).toBeTruthy();
+  });
+
+  // Component regression: a Claude tool result can change while its rowid is unchanged.
+  it('reloads a revised Claude transcript from the first page and skips unchanged history', async () => {
+    currentDetail = {
+      ...detail('running'), provider: 'claude-code', transcriptRevision: 'before',
+      capabilities: { ...detail('running').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Old summary' })], tailCursor: '5',
+    }).mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Completed output' })], tailCursor: '5',
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'claude-code' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Old summary')).toBeTruthy();
+    const changed = () => act(() => onChanged({
+      sessionId: 'session-1', runId: 'run-1', created: false, firstForSession: false,
+    }, OWNER_STAMP));
+    const initialDetailReads = loadDetail.mock.calls.length;
+    changed();
+    await waitFor(() => expect(loadDetail.mock.calls.length).toBeGreaterThan(initialDetailReads));
+    expect(loadTranscript).toHaveBeenCalledTimes(1);
+    currentDetail = { ...currentDetail, transcriptRevision: 'after' };
+    changed();
+    expect(await screen.findByText('Completed output')).toBeTruthy();
+    expect(screen.queryByText('Old summary')).toBeNull();
+    expect(loadTranscript).toHaveBeenNthCalledWith(2, {
+      sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'run-1', limit: 200,
+    });
   });
 
   it('appends from tailCursor after a change instead of duplicating entries', async () => {

@@ -33,6 +33,7 @@ import {
   type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
+import type { PluginMarketRateLimitEvent } from './rateLimit.js';
 
 import { preparePluginShare } from './sharing.js';
 import { installLocalPluginShare, readLocalPluginShare, prepareLocalPluginShare, releaseLocalPluginShare, releaseLocalPluginSharesForCaller } from './localSharing.js';
@@ -97,15 +98,25 @@ export function defaultMarketPluginSyncOutcome(
   return 'failed';
 }
 
+export interface SyncDefaultMarketPluginsOptions {
+  onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
+}
+
 export async function syncDefaultMarketPlugins(
   trigger: PluginMarketSnapshotOptions['trigger'] = 'background',
+  options?: SyncDefaultMarketPluginsOptions,
 ): Promise<DefaultMarketPluginSyncOutcome> {
   try {
     let reconciliationOutcome: 'completed' | 'failed' | null = null;
+    const rateLimitState: { event: PluginMarketRateLimitEvent | null } = { event: null };
     const snapshot = await snapshotAndSignalRemovalNotice({
       trigger,
       onDefaultReconciliationOutcome: (outcome) => {
         reconciliationOutcome = outcome;
+      },
+      onRateLimited: (info) => {
+        rateLimitState.event = info;
+        options?.onRateLimited?.(info);
       },
     });
     const outcome = defaultMarketPluginSyncOutcome(
@@ -113,10 +124,17 @@ export async function syncDefaultMarketPlugins(
       reconciliationOutcome ?? 'completed',
     );
     if (outcome === 'failed') {
-      log.warn('default plugin startup sync incomplete', {
-        unavailableReason: snapshot.unavailableReason,
-        organizationAccessError: snapshot.organizationAccessError ?? null,
-      });
+      if (rateLimitState.event?.suppressedByCooldown) {
+        log.debug?.('default plugin startup sync skipped during rate-limit cooldown', {
+          trigger,
+          retryAfterMs: Math.max(0, rateLimitState.event.retryAt - Date.now()),
+        });
+      } else {
+        log.warn('default plugin startup sync incomplete', {
+          unavailableReason: snapshot.unavailableReason,
+          organizationAccessError: snapshot.organizationAccessError ?? null,
+        });
+      }
     }
     return outcome;
   } catch (error) {

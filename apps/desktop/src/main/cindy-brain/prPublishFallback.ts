@@ -21,6 +21,8 @@ import type { MinimalAgentEvent } from './subscriptionGateway.js';
 
 export const CINDY_GITHUB_GHOST_ID = 'cindy-github';
 export const CINDY_GITHUB_PR_CARD_TOOL = 'pr_card';
+const CINDY_GITHUB_CALL_TOOL = 'call_tool';
+const CINDY_GITHUB_CREATE_PR_OP = 'create_pull_request';
 
 const SHELL_TOOL_NAMES = new Set([
   'bash',
@@ -34,15 +36,45 @@ const SHELL_TOOL_NAMES = new Set([
   'terminal',
 ]);
 const POSIX_SHELL_WRAPPER_RE =
-  /^\s*(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(['"])([\s\S]*)\1\s*$/;
+  /^\s*(?:"[^"\n]*\/(?:zsh|bash|sh)"|'[^'\n]*\/(?:zsh|bash|sh)'|(?:\S*\/)?(?:zsh|bash|sh))\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(['"])([\s\S]*)\1\s*$/;
 const POWERSHELL_WRAPPER_RE =
   /^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[a-zA-Z]+\s+)*(?:-c|-command)\s+(['"])([\s\S]*)\1\s*$/i;
-const GH_PR_CREATE_RE =
-  /^\s*(?:(?:\(|\$\(\s*)*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"'`]+)\s+)*(?:env\s+)?(?:(?:(?:\/|[A-Za-z]:\\)[^\s"']+[\\/])?gh(?:\.exe)?)\s+pr\s+create(?:\s|$)/;
-const GH_NON_PUBLISH_FLAG_RE = /(?:^|\s)(?:--help|-h|--dry-run)(?:\s|$)/;
-const GH_REPO_FLAG_RE =
-  /(?:^|\s)(?:-R|--repo)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s"'`]+))/;
 const HEREDOC_START_RE = /^<<(-?)\s*(?:(['"])([^'"\n]+)\2|\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))/;
+const SHELL_REDIRECT_OPERATOR = /(?:<<<|<<-?|<>|<&|>>|>&|>\||[<>])/.source;
+const SHELL_REDIRECT_OPERATOR_RE = new RegExp('^' + SHELL_REDIRECT_OPERATOR);
+const POSIX_SHELL_BASENAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+const MAX_SHELL_PARSE_DEPTH = 6;
+const GH_NON_PUBLISH_FLAGS = new Set(['--help', '-h', '--dry-run']);
+const GH_PR_CREATE_VALUE_FLAGS = new Set([
+  '-a',
+  '--assignee',
+  '-B',
+  '--base',
+  '-b',
+  '--body',
+  '-F',
+  '--body-file',
+  '-H',
+  '--head',
+  '-l',
+  '--label',
+  '-m',
+  '--milestone',
+  '-p',
+  '--project',
+  '--recover',
+  '-R',
+  '--repo',
+  '-r',
+  '--reviewer',
+  '-T',
+  '--template',
+  '-t',
+  '--title',
+]);
+const SHELL_ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHELL_REDIRECT_TOKEN_RE = new RegExp('^(?:\\d*' + SHELL_REDIRECT_OPERATOR + '|&>>?)(.*)$');
+const SHELL_CONTROL_KEYWORDS = new Set(['then', 'do', 'else', 'elif', '{', '!']);
 
 function prKey(owner: string, repo: string, prNumber: number): string {
   return `${owner.toLowerCase()}/${repo.toLowerCase()}#${prNumber}`;
@@ -71,39 +103,281 @@ function unwrapShellCommand(raw: string): string {
   return raw;
 }
 
-interface PendingHeredoc {
-  delimiter: string;
-  stripTabs: boolean;
+interface ShellToken {
+  raw: string;
+  value: string;
+  quoted: boolean;
+}
+
+function tokenizeShellSegment(segment: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  let i = 0;
+
+  while (i < segment.length) {
+    while (i < segment.length && /\s/.test(segment[i])) i += 1;
+    if (i >= segment.length) break;
+
+    let raw = '';
+    let value = '';
+    let quoted = false;
+    const isWindowsPath = /^[A-Za-z]:\\/.test(segment.slice(i));
+
+    while (i < segment.length && !/\s/.test(segment[i])) {
+      const ch = segment[i];
+      if (ch === "'") {
+        quoted = true;
+        raw += ch;
+        i += 1;
+        while (i < segment.length && segment[i] !== "'") {
+          raw += segment[i];
+          value += segment[i];
+          i += 1;
+        }
+        if (i < segment.length) {
+          raw += "'";
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        quoted = true;
+        raw += ch;
+        i += 1;
+        while (i < segment.length && segment[i] !== '"') {
+          if (segment[i] === '\\' && i + 1 < segment.length) {
+            const next = segment[i + 1];
+            raw += '\\' + next;
+            if (next === '"' || next === '\\' || next === '$' || next === '`') {
+              value += next;
+            } else if (next !== '\n') {
+              value += '\\' + next;
+            }
+            i += 2;
+            continue;
+          }
+          raw += segment[i];
+          value += segment[i];
+          i += 1;
+        }
+        if (i < segment.length) {
+          raw += '"';
+          i += 1;
+        }
+        continue;
+      }
+      if ((ch === '<' || ch === '>') && raw.length > 0 && !/^\d+$/.test(raw) && !SHELL_REDIRECT_TOKEN_RE.test(raw) && raw !== '&') {
+        break;
+      }
+      if (ch === '\\' && !isWindowsPath && i + 1 < segment.length) {
+        const next = segment[i + 1];
+        raw += '\\' + next;
+        if (next !== '\n') value += next;
+        i += 2;
+        continue;
+      }
+      raw += ch;
+      value += ch;
+      i += 1;
+    }
+
+    if (raw) tokens.push({ raw, value, quoted });
+  }
+
+  return tokens;
+}
+
+function stripShellRedirections(tokens: ShellToken[]): ShellToken[] {
+  const out: ShellToken[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const match = SHELL_REDIRECT_TOKEN_RE.exec(tokens[i].raw);
+    if (match) {
+      if (!match[1]) i += 1;
+      continue;
+    }
+    out.push(tokens[i]);
+  }
+  return out;
+}
+
+function skipShellPrefixTokens(tokens: ShellToken[]): number {
+  let idx = 0;
+  while (idx < tokens.length && !tokens[idx].quoted && SHELL_CONTROL_KEYWORDS.has(tokens[idx].raw)) {
+    idx += 1;
+  }
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (SHELL_ENV_ASSIGNMENT_RE.test(tok.raw)) {
+      idx += 1;
+      continue;
+    }
+    if (!tok.quoted && (tok.value === 'command' || tok.value === 'exec')) {
+      idx += 1;
+      while (idx < tokens.length && !tokens[idx].quoted && /^-[a-zA-Z]+$/.test(tokens[idx].value)) {
+        idx += 1;
+      }
+      if (idx < tokens.length && !tokens[idx].quoted && tokens[idx].value === '--') idx += 1;
+      continue;
+    }
+    if (!tok.quoted && tok.value === 'env') {
+      idx += 1;
+      while (idx < tokens.length) {
+        const arg = tokens[idx];
+        if (SHELL_ENV_ASSIGNMENT_RE.test(arg.raw)) {
+          idx += 1;
+          continue;
+        }
+        if (!arg.quoted && (arg.value === '-u' || arg.value === '-C')) {
+          idx += 2;
+          continue;
+        }
+        if (!arg.quoted && /^-[i0v]+$/.test(arg.value)) {
+          idx += 1;
+          continue;
+        }
+        if (!arg.quoted && arg.value === '--') {
+          idx += 1;
+          break;
+        }
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  return idx;
+}
+
+function commandBasename(cmd: string): string {
+  const normalized = cmd.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  return (slash === -1 ? normalized : normalized.slice(slash + 1)).toLowerCase();
 }
 
 /**
- * Split a shell script into top-level executable command segments while ignoring
- * separators and text inside quotes, comments, and heredoc bodies.
+ * Determine whether a command segment invokes a POSIX shell that executes
+ * commands from stdin (so an attached stdin heredoc like `bash -euo pipefail <<'BASH'`
+ * should be recursively parsed as executable script, unlike `cat <<'EOF'`,
+ * `bash -n <<'EOF'`, `bash -c ... <<'EOF'`, or `bash script.sh <<'EOF'`).
  */
-function extractExecutableSegments(script: string): string[] {
+function isShellStdinHeredocSegment(segment: string): boolean {
+  const tokens = stripShellRedirections(tokenizeShellSegment(segment));
+  const start = skipShellPrefixTokens(tokens);
+  if (start >= tokens.length) return false;
+  if (!POSIX_SHELL_BASENAMES.has(commandBasename(tokens[start].value))) return false;
+
+  let forceStdin = false;
+  let endOfOptions = false;
+  for (let i = start + 1; i < tokens.length; i += 1) {
+    const arg = tokens[i].value;
+    if (!endOfOptions) {
+      if (arg === '--' || arg === '-') {
+        endOfOptions = true;
+        continue;
+      }
+      if (
+        arg === '--help' ||
+        arg === '--version' ||
+        arg === '--noexec' ||
+        arg === '--dump-strings' ||
+        arg === '--dump-po-strings'
+      ) {
+        return false;
+      }
+      if (arg === '--rcfile' || arg === '--init-file') {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--')) continue;
+      if (/^[-+][a-zA-Z]+$/.test(arg)) {
+        const flags = arg.slice(1);
+        if (arg[0] === '-') {
+          if (flags.includes('c') || flags.includes('n') || flags.includes('D')) return false;
+          if (flags.includes('s')) forceStdin = true;
+        }
+        if (flags.endsWith('o') || flags.endsWith('O')) {
+          if (arg[0] === '-' && tokens[i + 1]?.value === 'noexec') return false;
+          i += 1;
+        }
+        continue;
+      }
+    }
+    if (forceStdin || arg === '/dev/stdin') return true;
+    return false;
+  }
+  return true;
+}
+
+interface PendingHeredoc {
+  delimiter: string;
+  stripTabs: boolean;
+  quotedDelimiter: boolean;
+  executable: boolean;
+  lines: string[];
+}
+
+/**
+ * Split a shell script into executable command segments while ignoring inert
+ * quotes, comments, and data heredoc bodies, and recursively descending into
+ * executable shell stdin heredocs (`bash -euo pipefail <<'BASH'`) and command
+ * substitutions (`$(...)` / `"$(...)"`).
+ */
+function parseExecutableSegments(
+  script: string,
+  startIndex = 0,
+  stopOnCloseParen = false,
+  depth = 0,
+): { segments: string[]; nextIndex: number; closed: boolean } {
   const segments: string[] = [];
   const pendingHeredocs: PendingHeredoc[] = [];
+  const parenStack: Array<'subshell' | 'other'> = [];
+  let stdinHeredoc: PendingHeredoc | null = null;
   let activeHeredoc: PendingHeredoc | null = null;
+  let heredocLinePrefix = '';
   let current = '';
   let quote: "'" | '"' | null = null;
   let inComment = false;
-  let i = 0;
+  let i = startIndex;
 
   const flush = () => {
     const trimmed = current.trim();
-    if (trimmed) segments.push(trimmed);
     current = '';
+    if (stdinHeredoc && depth < MAX_SHELL_PARSE_DEPTH && isShellStdinHeredocSegment(trimmed)) {
+      stdinHeredoc.executable = true;
+    }
+    stdinHeredoc = null;
+    if (trimmed) {
+      if (depth < MAX_SHELL_PARSE_DEPTH) {
+        const unwrapped = unwrapShellCommand(trimmed);
+        if (unwrapped !== trimmed) {
+          segments.push(...parseExecutableSegments(unwrapped, 0, false, depth + 1).segments);
+          return;
+        }
+      }
+      segments.push(trimmed);
+    }
   };
 
   while (i < script.length) {
     if (activeHeredoc) {
       const nl = script.indexOf('\n', i);
       const lineEnd = nl === -1 ? script.length : nl;
-      const rawLine = script.slice(i, lineEnd).replace(/\r$/, '');
-      const candidate = activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+      const rawLine = heredocLinePrefix + script.slice(i, lineEnd).replace(/\r$/, '');
       i = nl === -1 ? script.length : nl + 1;
+      if (!activeHeredoc.quotedDelimiter && nl !== -1 && /(?:^|[^\\])(?:\\\\)*\\$/.test(rawLine)) {
+        heredocLinePrefix = rawLine.slice(0, -1);
+        continue;
+      }
+      heredocLinePrefix = '';
+      const candidate = activeHeredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
       if (candidate === activeHeredoc.delimiter) {
+        if (activeHeredoc.executable && depth < MAX_SHELL_PARSE_DEPTH) {
+          const body = activeHeredoc.lines.join('\n');
+          const innerScript = activeHeredoc.quotedDelimiter ? body : body.replace(/\\([\\$`])/g, '$1');
+          segments.push(...parseExecutableSegments(innerScript, 0, false, depth + 1).segments);
+        }
         activeHeredoc = pendingHeredocs.shift() ?? null;
+      } else if (activeHeredoc.executable) {
+        activeHeredoc.lines.push(candidate);
       }
       continue;
     }
@@ -135,6 +409,16 @@ function extractExecutableSegments(script: string): string[] {
         i += 2;
         continue;
       }
+      if (ch === '$' && script[i + 1] === '(' && depth < MAX_SHELL_PARSE_DEPTH) {
+        const sub = parseExecutableSegments(script, i + 2, true, depth + 1);
+        i = sub.nextIndex;
+        if (!sub.closed) {
+          return { segments, nextIndex: i, closed: false };
+        }
+        segments.push(...sub.segments);
+        current += '$(...)';
+        continue;
+      }
       current += ch;
       if (ch === '"') quote = null;
       i += 1;
@@ -147,8 +431,23 @@ function extractExecutableSegments(script: string): string[] {
         i += 2;
         continue;
       }
+      if (script[i + 1] === '\r' && script[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
       current += ch + script[i + 1];
       i += 2;
+      continue;
+    }
+
+    if (ch === '$' && script[i + 1] === '(' && depth < MAX_SHELL_PARSE_DEPTH) {
+      const sub = parseExecutableSegments(script, i + 2, true, depth + 1);
+      i = sub.nextIndex;
+      if (!sub.closed) {
+        return { segments, nextIndex: i, closed: false };
+      }
+      segments.push(...sub.segments);
+      current += '$(...)';
       continue;
     }
 
@@ -165,18 +464,65 @@ function extractExecutableSegments(script: string): string[] {
       continue;
     }
 
-    // Detect heredoc operator `<<EOF` / `<<'EOF'` / `<<-"EOF"` (not `<<<` here-string).
-    if (ch === '<' && script[i + 1] === '<' && script[i + 2] !== '<') {
-      const m = HEREDOC_START_RE.exec(script.slice(i));
-      if (m) {
-        const delimiter = m[3] ?? m[4] ?? m[5] ?? '';
-        if (delimiter) {
-          pendingHeredocs.push({ delimiter, stripTabs: m[1] === '-' });
+    if (ch === '(') {
+      const trimmed = current.trim();
+      if (trimmed === '' || trimmed === '!') {
+        current = '';
+        parenStack.push('subshell');
+      } else {
+        parenStack.push('other');
+        current += ch;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ')') {
+      if (parenStack.length === 0) {
+        if (stopOnCloseParen) {
+          flush();
+          return { segments, nextIndex: i + 1, closed: true };
         }
-        current += m[0];
-        i += m[0].length;
+        flush();
+        i += 1;
         continue;
       }
+      const kind = parenStack.pop();
+      if (kind === 'subshell') {
+        flush();
+      } else {
+        current += ch;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '<' || ch === '>') {
+      const redirect = script.slice(i);
+      const [operator] = SHELL_REDIRECT_OPERATOR_RE.exec(redirect)!;
+      const fdMatch = /(?:^|\s)(\d+)$/.exec(current);
+      const isStdin = fdMatch ? Number(fdMatch[1]) === 0 : ch === '<';
+      if (isStdin) stdinHeredoc = null;
+      if (operator === '<<' || operator === '<<-') {
+        const match = HEREDOC_START_RE.exec(redirect);
+        if (match) {
+          const pending: PendingHeredoc = {
+            delimiter: match[3] ?? match[4] ?? match[5],
+            stripTabs: match[1] === '-',
+            quotedDelimiter: match[5] === undefined,
+            executable: false,
+            lines: [],
+          };
+          pendingHeredocs.push(pending);
+          if (isStdin) stdinHeredoc = pending;
+          current += match[0];
+          i += match[0].length;
+          continue;
+        }
+      }
+      current += operator;
+      i += operator.length;
+      continue;
     }
 
     if (ch === '\n' || ch === '\r') {
@@ -211,31 +557,81 @@ function extractExecutableSegments(script: string): string[] {
     i += 1;
   }
 
+  if (stopOnCloseParen) {
+    return { segments, nextIndex: i, closed: false };
+  }
+
   // Unclosed quote or unterminated heredoc: treat conservatively by not flushing partial quoted tail.
   if (quote === null && !activeHeredoc) {
     flush();
   }
-  return segments;
+  return { segments, nextIndex: i, closed: true };
+}
+
+function extractExecutableSegments(script: string): string[] {
+  return parseExecutableSegments(script).segments;
+}
+
+function parseGhPrCreateSegment(segment: string): { targetRepo: string | null } | null {
+  if (!segment.includes('gh')) return null;
+  // Strip simple PowerShell assignment like `$pr = gh pr create --fill`
+  const cleaned = segment.replace(/^\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*/, '');
+  const tokens = stripShellRedirections(tokenizeShellSegment(cleaned));
+  const start = skipShellPrefixTokens(tokens);
+  if (start + 2 >= tokens.length) return null;
+
+  const bin = commandBasename(tokens[start].value);
+  if (bin !== 'gh' && bin !== 'gh.exe') return null;
+  if (tokens[start + 1].value !== 'pr' || tokens[start + 2].value !== 'create') return null;
+
+  let targetRepo: string | null = null;
+  let endOfOptions = false;
+  for (let i = start + 3; i < tokens.length; i += 1) {
+    const arg = tokens[i].value;
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true;
+      continue;
+    }
+    if (!endOfOptions) {
+      if (GH_NON_PUBLISH_FLAGS.has(arg)) return null;
+      if (arg === '-R' || arg === '--repo') {
+        if (i + 1 < tokens.length) {
+          targetRepo = normalizeGithubRepoSpec(tokens[i + 1].value);
+          i += 1;
+        }
+        continue;
+      }
+      if (arg.startsWith('--repo=')) {
+        targetRepo = normalizeGithubRepoSpec(arg.slice('--repo='.length));
+        continue;
+      }
+      if (arg.startsWith('-R=')) {
+        targetRepo = normalizeGithubRepoSpec(arg.slice('-R='.length));
+        continue;
+      }
+      if (arg.startsWith('-R') && arg.length > 2) {
+        targetRepo = normalizeGithubRepoSpec(arg.slice(2));
+        continue;
+      }
+      if (GH_PR_CREATE_VALUE_FLAGS.has(arg)) {
+        i += 1;
+        continue;
+      }
+    }
+  }
+  return { targetRepo };
 }
 
 /**
  * Determine whether a shell command executes `gh pr create` (excluding `--help`,
- * `--dry-run`, and text inside quotes, comments, or heredoc bodies).
+ * `--dry-run`, and inert text inside quotes, comments, or data heredoc bodies).
  */
 function parseGhPrCreateCommand(command: string): { targetRepo: string | null } | null {
   if (!command || !command.includes('gh')) return null;
   const script = unwrapShellCommand(command);
   for (const segment of extractExecutableSegments(script)) {
-    if (!segment.includes('gh')) continue;
-    // Strip simple shell/PowerShell assignment like `PR_URL=$(gh pr create ...)` or `$url = gh pr create ...`
-    const normalized = segment
-      .replace(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=\$\(\s*/, '')
-      .replace(/^\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*/, '');
-    if (GH_PR_CREATE_RE.test(normalized) && !GH_NON_PUBLISH_FLAG_RE.test(normalized)) {
-      const repoMatch = GH_REPO_FLAG_RE.exec(normalized);
-      const rawRepo = repoMatch ? (repoMatch[1] ?? repoMatch[2] ?? repoMatch[3] ?? '') : '';
-      return { targetRepo: rawRepo ? normalizeGithubRepoSpec(rawRepo) : null };
-    }
+    const parsed = parseGhPrCreateSegment(segment);
+    if (parsed) return parsed;
   }
   return null;
 }
@@ -256,6 +652,25 @@ function extractShellCommand(input: unknown, fallbackToolName?: string): string 
   return null;
 }
 
+function extractShellCommands(input: unknown, fallbackToolName?: string): string[] {
+  const candidates: string[] = [];
+  const primary = extractShellCommand(input, fallbackToolName);
+  if (primary) candidates.push(primary);
+  if (input && typeof input === 'object') {
+    const actions = (input as Record<string, unknown>).commandActions;
+    if (Array.isArray(actions)) {
+      for (const action of actions) {
+        if (!action || typeof action !== 'object') continue;
+        const cmd = (action as Record<string, unknown>).command;
+        if (typeof cmd === 'string' && cmd.trim() && !candidates.includes(cmd)) {
+          candidates.push(cmd);
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
 function isShellToolName(toolName: string): boolean {
   const lower = toolName.trim().toLowerCase();
   if (SHELL_TOOL_NAMES.has(lower)) return true;
@@ -269,6 +684,7 @@ export function isPrPublishFallbackTurnOrigin(kind: string | undefined): boolean
 }
 
 interface TrackedCreateCall {
+  kind: 'shell' | 'plugin-create-pr';
   targetRepo: string | null;
   pr: PrRef | null;
   settled: boolean;
@@ -299,9 +715,66 @@ interface TrackedHandoffCall {
 const GITHUB_PR_SHORTHAND_RE =
   /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9]\d*)\b/g;
 
-function parsePrCardCall(toolName: string, input: unknown, mcpToolName?: string): TrackedPrCardCall | null {
+function isGhostCallToolNames(toolName: string, mcpToolName?: string): boolean {
   const names = [toolName, mcpToolName].filter((name): name is string => !!name?.trim());
-  if (!names.some((name) => name.trim().toLowerCase().endsWith('ghost_call'))) return null;
+  return names.some((name) => name.trim().toLowerCase().endsWith('ghost_call'));
+}
+
+function parseGithubPluginCreatePrCall(
+  toolName: string,
+  input: unknown,
+  mcpToolName?: string,
+): { targetRepo: string | null } | null {
+  if (!isGhostCallToolNames(toolName, mcpToolName)) return null;
+  if (!input || typeof input !== 'object') return null;
+  const rec = input as Record<string, unknown>;
+  if (rec.ghost_id !== CINDY_GITHUB_GHOST_ID || rec.tool !== CINDY_GITHUB_CALL_TOOL) return null;
+  const callArgs = rec.args && typeof rec.args === 'object' ? (rec.args as Record<string, unknown>) : null;
+  if (!callArgs || callArgs.name !== CINDY_GITHUB_CREATE_PR_OP) return null;
+  const opArgs =
+    callArgs.args && typeof callArgs.args === 'object'
+      ? (callArgs.args as Record<string, unknown>)
+      : null;
+  const owner = typeof opArgs?.owner === 'string' ? opArgs.owner.trim() : '';
+  const repo = typeof opArgs?.repo === 'string' ? opArgs.repo.trim() : '';
+  return {
+    targetRepo: owner && repo ? normalizeGithubRepoSpec(`${owner}/${repo}`) : null,
+  };
+}
+
+function parseCreatedPrFromGhostPayload(text: string, targetRepo: string | null): PrRef | null {
+  const parsed = parseJsonToolPayload(text);
+  if (!parsed || parsed.ok !== true) return null;
+  const result =
+    parsed.result && typeof parsed.result === 'object' && !Array.isArray(parsed.result)
+      ? (parsed.result as Record<string, unknown>)
+      : null;
+  const data =
+    result?.data && typeof result.data === 'object' && !Array.isArray(result.data)
+      ? (result.data as Record<string, unknown>)
+      : result;
+  if (!data) return null;
+  if (typeof data.html_url === 'string') {
+    const ref = extractPrRefs(data.html_url).find((r) => !r.provider || r.provider === 'github');
+    if (ref) return ref;
+  }
+  const num = typeof data.number === 'number' ? data.number : Number(data.number);
+  if (targetRepo && Number.isSafeInteger(num) && num > 0) {
+    const [owner, repo] = targetRepo.split('/');
+    if (owner && repo) {
+      return {
+        owner,
+        repo,
+        prNumber: num,
+        url: `https://github.com/${owner}/${repo}/pull/${num}`,
+      };
+    }
+  }
+  return null;
+}
+
+function parsePrCardCall(toolName: string, input: unknown, mcpToolName?: string): TrackedPrCardCall | null {
+  if (!isGhostCallToolNames(toolName, mcpToolName)) return null;
   if (!input || typeof input !== 'object') return null;
   const rec = input as Record<string, unknown>;
   if (rec.ghost_id !== CINDY_GITHUB_GHOST_ID || rec.tool !== CINDY_GITHUB_PR_CARD_TOOL) return null;
@@ -523,15 +996,42 @@ export class TurnPrPublishTracker {
       if (!toolUseId || (!toolName && !mcpToolName)) return;
 
       if (isShellToolName(toolName) || acpKind === 'execute') {
-        const command = extractShellCommand(data.input, acpKind === 'execute' ? toolName : undefined);
-        const parsed = command ? parseGhPrCreateCommand(command) : null;
+        const commands = extractShellCommands(data.input, acpKind === 'execute' ? toolName : undefined);
+        const parsed = commands.map((cmd) => parseGhPrCreateCommand(cmd)).find((res) => res !== null) ?? null;
         if (parsed) {
           const existing = this.createCalls.get(toolUseId);
           if (existing) {
             if (!existing.targetRepo && parsed.targetRepo) existing.targetRepo = parsed.targetRepo;
           } else {
-            this.createCalls.set(toolUseId, { targetRepo: parsed.targetRepo, pr: null, settled: false, failed: false, settledFull: false });
+            this.createCalls.set(toolUseId, {
+              kind: 'shell',
+              targetRepo: parsed.targetRepo,
+              pr: null,
+              settled: false,
+              failed: false,
+              settledFull: false,
+            });
           }
+        }
+        return;
+      }
+
+      const pluginCreatePrCall = parseGithubPluginCreatePrCall(toolName, data.input, mcpToolName);
+      if (pluginCreatePrCall) {
+        const existing = this.createCalls.get(toolUseId);
+        if (existing) {
+          if (!existing.targetRepo && pluginCreatePrCall.targetRepo) {
+            existing.targetRepo = pluginCreatePrCall.targetRepo;
+          }
+        } else {
+          this.createCalls.set(toolUseId, {
+            kind: 'plugin-create-pr',
+            targetRepo: pluginCreatePrCall.targetRepo,
+            pr: null,
+            settled: false,
+            failed: false,
+            settledFull: false,
+          });
         }
         return;
       }
@@ -585,15 +1085,26 @@ export class TurnPrPublishTracker {
         if (!isFull && createCall.settledFull) continue;
         if (isFull) createCall.settledFull = true;
         createCall.settled = true;
-        if (info.isError) {
+        const failed =
+          info.isError ||
+          (createCall.kind === 'plugin-create-pr' && isGhostToolErrorPayload(info.text));
+        if (failed) {
           createCall.failed = true;
           createCall.pr = null;
         } else if (!createCall.failed) {
-          const githubRefs = extractPrRefs(info.text).filter(
-            (ref) => !ref.provider || ref.provider === 'github',
-          );
-          if (githubRefs.length === 1) {
-            createCall.pr = githubRefs[0];
+          const fromPayload =
+            createCall.kind === 'plugin-create-pr'
+              ? parseCreatedPrFromGhostPayload(info.text, createCall.targetRepo)
+              : null;
+          if (fromPayload) {
+            createCall.pr = fromPayload;
+          } else {
+            const githubRefs = extractPrRefs(info.text).filter(
+              (ref) => !ref.provider || ref.provider === 'github',
+            );
+            if (githubRefs.length === 1) {
+              createCall.pr = githubRefs[0];
+            }
           }
         }
       }
@@ -743,7 +1254,15 @@ export interface PrPublishFallbackDeps {
     target: PrPublishFallbackTarget,
     sessionId: string,
   ): void;
-  finalizeCardCall(callId: string): void;
+  finalizeCardCall(callId: string): boolean | void;
+  anchorFallbackCard?(request: {
+    sessionId: string;
+    callId: string;
+    target: PrPublishFallbackTarget;
+    repo: string;
+    prNumber: number;
+    result: unknown;
+  }): Promise<void> | void;
   callPrCard(request: {
     instanceId: string;
     callId: string;
@@ -759,7 +1278,8 @@ export interface PrPublishFallbackDeps {
 
 /**
  * Invoke `cindy-github` `pr_card(published: true)` for PRs newly created via `gh pr create`
- * when the turn ended without calling `pr_card`. Always fail-open and owner-fenced.
+ * or `cindy-github` `create_pull_request` when the turn ended without calling `pr_card`.
+ * Always fail-open and owner-fenced.
  */
 export async function runPublishedPrCardFallback(
   deps: PrPublishFallbackDeps,
@@ -792,8 +1312,10 @@ export async function runPublishedPrCardFallback(
         ...(sessionContext ? { session_context: sessionContext } : {}),
       };
       deps.registerCardCall(callId, target, sessionId);
+      let hasCard = false;
+      let res: { ok: boolean; result?: unknown; errorCode?: string } | undefined;
       try {
-        const res = await deps.callPrCard({
+        res = await deps.callPrCard({
           instanceId: target.instanceId,
           callId,
           sessionId,
@@ -812,7 +1334,17 @@ export async function runPublishedPrCardFallback(
           ...(res.errorCode ? { errorCode: res.errorCode } : {}),
         });
       } finally {
-        deps.finalizeCardCall(callId);
+        hasCard = deps.finalizeCardCall(callId) === true;
+      }
+      if (res?.ok && hasCard && deps.isCurrent() && deps.anchorFallbackCard) {
+        await deps.anchorFallbackCard({
+          sessionId,
+          callId,
+          target,
+          repo,
+          prNumber: pr.prNumber,
+          result: res.result,
+        });
       }
     }
   } catch (err) {

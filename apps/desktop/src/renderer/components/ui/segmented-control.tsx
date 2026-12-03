@@ -32,6 +32,7 @@ export const SEGMENTED_DENSITY: Readonly<
 
 interface SegmentedControlProps<T extends string> {
   'data-setting-id'?: string;
+  'data-settings-search-action'?: string;
   value: T | null;
   options: readonly SegmentedOption<T>[];
   onValueChange: (value: T) => void;
@@ -59,6 +60,7 @@ interface SegmentedControlProps<T extends string> {
 /** Desktop single selection. Business effects and panel ownership stay with the caller. */
 export function SegmentedControl<T extends string>({
   'data-setting-id': settingId,
+  'data-settings-search-action': searchAction,
   value,
   options,
   onValueChange,
@@ -121,6 +123,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       data-setting-id={settingId}
+      data-settings-search-action={searchAction}
       ref={root}
       role={role}
       aria-label={ariaLabel}

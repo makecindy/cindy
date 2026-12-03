@@ -23,16 +23,18 @@ afterEach(() => {
   resetPluginCatalogMemoryForTest();
 });
 
-it('reuses signed icons across recommendations and search results in the same catalog partition', async () => {
+it('reuses signed icons without replacing recommendation metadata', async () => {
   const memory = pluginCatalogMemory('first-owner', 'local');
   const item = {
     pluginId: 'plugin', ghostId: 'plugin-ghost', scope: 'public', publisherKind: 'official',
-    releaseId: 'release-1', sourceType: 'server',
+    releaseId: 'release-1', version: '1.0.0', sourceType: 'server',
+    name: 'Recommended calendar', description: 'Plan your week',
     icon: { mimeType: 'image/png', sizeBytes: 1024, sha256: 'a'.repeat(64),
       url: 'https://icons.invalid/recommended', thumbnailUrl: 'https://icons.invalid/thumb-a',
       expiresAt: '2099-01-01T00:00:00Z' },
   } as PluginMarketItem;
-  const searchItem = { ...item, icon: { ...item.icon!, url: 'https://icons.invalid/search' } };
+  const searchItem = { ...item, name: 'Calendar', description: 'Original catalog description',
+    icon: { ...item.icon!, url: 'https://icons.invalid/search' } };
   const other = { ...item, pluginId: 'other-plugin', ghostId: 'other-ghost' };
   const withoutIcon = { ...item, pluginId: 'no-icon', icon: null };
   const recommendations = vi.fn()
@@ -50,7 +52,7 @@ it('reuses signed icons across recommendations and search results in the same ca
   await expect(readPluginRecommendations(memory, memory.todayPool)).rejects.toThrow('temporary outage');
   expect(memory.todayPool[0]?.icon).toBe(item.icon);
   const renewed = await readPluginRecommendations(memory, memory.todayPool);
-  expect(renewed).toEqual([searchItem, { ...other, icon: null }, withoutIcon]);
+  expect(renewed).toEqual([{ ...item, icon: searchItem.icon }, { ...other, icon: null }, withoutIcon]);
   expect(readReusedMarketIcon(memory.marketIcons, cachedPage[0]!).icon).toBe(searchItem.icon);
   expect(recommendations).toHaveBeenCalledTimes(3);
   expect(recommendations).toHaveBeenNthCalledWith(1);
@@ -62,9 +64,12 @@ it('reuses signed icons across recommendations and search results in the same ca
     icon: { ...searchItem.icon!, sha256: 'b'.repeat(64), thumbnailUrl: undefined } };
   recommendations.mockResolvedValueOnce([newRelease]);
   const updated = await readPluginRecommendations(memory, memory.todayPool);
-  expect(updated).toEqual([newRelease, ...renewed.slice(1)]);
+  expect(updated).toEqual([{ ...item, icon: null }, ...renewed.slice(1)]);
   expect(readReusedMarketIcon(memory.marketIcons, cachedPage[0]!).icon).toBe(searchItem.icon);
   expect(recommendations).toHaveBeenLastCalledWith(['plugin']);
+  const newRecommendation = { ...newRelease, description: 'Plan your week' };
+  recommendations.mockResolvedValueOnce([newRecommendation]);
+  await expect(readPluginRecommendations(memory)).resolves.toEqual([newRecommendation]);
   expect(lookup).not.toHaveBeenCalled();
 });
 

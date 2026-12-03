@@ -72,10 +72,12 @@ export function PluginScheduleDraft({
   intent,
   deviceId,
   onClose,
+  pushRefreshActive = true,
 }: {
   intent: Extract<PluginNativeIntent, { kind: "schedule" }>;
   deviceId: string;
   onClose(): void;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { colors } = useTheme(),
@@ -151,10 +153,12 @@ export function PluginScheduleDraft({
     maker,
     deviceId,
     picker || draft.agentKind === "acp",
+    pushRefreshActive,
   );
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
+    pushRefreshActive,
     discoverAll: picker && remoteSupported,
     invoke: link.invoke,
     remoteCatalogs,

@@ -19,7 +19,10 @@ describe('user message durable write', () => {
         releasePendingOutcome: vi.fn((_s: string, token: number, clientId: string) => { calls.push(`release:${token}:${clientId}`); }),
       },
       silentStopAutoResumeGuard: { noteUserSend: vi.fn(() => { calls.push('silent'); }) },
-      interruptedTurnAutoResumeGuard: { noteUserSend: vi.fn(() => { calls.push('interrupted'); }) },
+      interruptedTurnAutoResumeGuard: {
+        noteUserSend: vi.fn(() => { calls.push('interrupted'); }),
+        noteAutomaticTurn: vi.fn(() => { calls.push('interrupted-automatic'); }),
+      },
       usageLimitAutoResume: { noteUserAction: vi.fn(() => { calls.push('usage'); }) },
       startFallbackTurn: vi.fn(() => { calls.push('turn'); }),
       getProviderGroupService: () => ({ noteUserAction: () => { calls.push('group'); } }),
@@ -42,11 +45,12 @@ describe('user message durable write', () => {
       { broadcastOwnerScope: 'owner' });
   });
 
-  it('charges only the silent-stop budget for an automatic input', async () => {
+  it('resets consecutive failures without recharging episode budget for an automatic input', async () => {
     const f = fixture();
     await f.write('s1', { clientId: 'c2', role: 'user', content: 'run', agentMeta: { origin: { kind: 'scheduler' } } } as never);
-    // An automatic input is still a new turn: sources that failed earlier may take over again.
-    expect(f.calls).toEqual(['turn', 'silent']);
+    // An automatic input is still a new turn: sources that failed earlier may take over again,
+    // and consecutive interrupted-turn failures reset without bypassing the sliding episode cap.
+    expect(f.calls).toEqual(['turn', 'silent', 'interrupted-automatic']);
   });
 
   it('registers an auto-resume\'s pending outcome without charging, and releases it when the write fails', async () => {

@@ -71,6 +71,7 @@ import {
   makerToDbAgentKind,
   makerToDbEngineKind,
   normalizeDbAgentKind,
+  normalizeDbEngineKind,
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
@@ -622,6 +623,9 @@ export interface PendingAgentSwitchRegistry {
   set(sessionId: string, intent: PendingAgentSwitchIntent): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
   clear(sessionId: string): void | Promise<void>;
+  /** Clears a persisted deferred smart-route choice (`kind: 'route'`) when the user picks a concrete model directly. */
+  clearDeferredRoute?(sessionId: string): Promise<boolean>;
+  forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
@@ -660,6 +664,7 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
 export function createPendingAgentSwitchRegistry(
   persistence?: ReturnType<typeof createSessionModelChoiceStore> & {
     scopeKey(): string | null;
+    onDeferredRouteCleared?(sessionId: string): void;
   },
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
@@ -720,7 +725,11 @@ export function createPendingAgentSwitchRegistry(
       assertCurrent();
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
+      let clearedDeferredRoute = false;
       if (intent?.rememberRemoteSelection) {
+        const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
+        assertCurrent();
+        clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
           sessionId, { kind: 'manual', intent }, intent.persistedModelChoice,
         );
@@ -730,10 +739,15 @@ export function createPendingAgentSwitchRegistry(
       } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved) await persistence.clear(sessionId, saved.raw);
+        if (saved) {
+          clearedDeferredRoute = saved.choice.kind === 'route';
+          await persistence.clear(sessionId, saved.raw);
+        }
       }
       assertCurrent();
-      return apply();
+      const nextRevision = apply();
+      if (clearedDeferredRoute) persistence.onDeferredRouteCleared?.(sessionId);
+      return nextRevision;
     });
     const settled = write.then(() => {}, () => {});
     snapshot.writes.set(sessionId, settled);
@@ -742,6 +756,23 @@ export function createPendingAgentSwitchRegistry(
     });
     return write;
   }
+  const clearDeferredRoute = (sessionId: string): Promise<boolean> => {
+    const snapshot = state();
+    if (!persistence || !snapshot.scope) return Promise.resolve(false);
+    const write = (snapshot.writes.get(sessionId) ?? Promise.resolve()).then(async () => {
+      if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing the route');
+      const saved = await persistence.read(sessionId);
+      if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing the route');
+      if (saved?.choice.kind !== 'route') return false;
+      return persistence.clear(sessionId, saved.raw);
+    });
+    const settled = write.then(() => {}, () => {});
+    snapshot.writes.set(sessionId, settled);
+    void settled.then(() => {
+      if (snapshot.writes.get(sessionId) === settled) snapshot.writes.delete(sessionId);
+    });
+    return write;
+  };
   return {
     restore: persistence ? restore : undefined,
     canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
@@ -753,6 +784,7 @@ export function createPendingAgentSwitchRegistry(
       if (intent) intent.modelGroupPickedKey = pickedKey;
     },
     clear: (sessionId) => { const result = change(sessionId); if (result instanceof Promise) return result.then(() => undefined); },
+    clearDeferredRoute: persistence ? clearDeferredRoute : undefined,
     revision: (sessionId) => state().revisions.get(sessionId) ?? 0,
     clearIfRevision: (sessionId, expectedRevision) => change(sessionId, undefined, expectedRevision),
   };
@@ -794,6 +826,7 @@ export async function relocateForFreshStart(
     | 'readOwnerGeneration'
     | 'applyResumeFallbackAtomically'
     | 'describeAgentDevice'
+    | 'describePluginEngine'
     | 'log'
   >,
   params: {
@@ -814,20 +847,27 @@ export async function relocateForFreshStart(
   const { sessionId, agentDeviceId, providerId } = params;
   const row = await deps.getSessionRow(sessionId);
   if (!row || row.status === 'deleted') throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  if (!row.model) throwIpcError('PRECONDITION_FAILED', `Session ${sessionId} has no model to relocate`);
-  if (row.agentKind === 'acp') throwIpcError('PRECONDITION_FAILED', 'tasks running on a plugin engine run on this computer only');
-  const model = row.model;
-  const dbKind = normalizeDbAgentKind(row.agentKind);
+  const pluginEngine = isPluginEngineKind(row.agentKind);
+  if (pluginEngine && !params.sharedRelocation) {
+    throwIpcError('PRECONDITION_FAILED', 'tasks running on a plugin engine run on this computer only');
+  }
+  if (!row.model && !pluginEngine) throwIpcError('PRECONDITION_FAILED', `Session ${sessionId} has no model to relocate`);
+  const model = row.model ?? '';
+  const dbKind: DbEngineKind = normalizeDbEngineKind(row.agentKind);
+  const pluginEngineName = dbKind === 'acp' ? deps.describePluginEngine?.(providerId ?? row.providerId) ?? undefined : undefined;
+  const engineLabel = pluginEngineName ?? agentEngineLabel(dbKind);
   const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
   const source = await deps.listMessagesForHandoff(sessionId);
   const handoffOptions: BuildHandoffOptions = {
-    fromLabel: `${agentEngineLabel(dbKind)} (on a different computer)`,
-    toLabel: agentEngineLabel(dbKind),
+    fromLabel: `${engineLabel} (on a different computer)`,
+    toLabel: engineLabel,
     sessionId,
     reason: 'agent-switch',
-    targetContextWindow: await deps.resolveHandoffWindow?.({
-      sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
-    }),
+    targetContextWindow: dbKind === 'acp'
+      ? null
+      : await deps.resolveHandoffWindow?.({
+          sessionId, agent: dbToMakerAgentKind(dbKind), model, providerId, agentDeviceId,
+        }),
     ...(await switchCompanionRecall(deps, sessionId)),
   };
   const full = buildHandoff(source, handoffOptions);
@@ -841,7 +881,7 @@ export async function relocateForFreshStart(
     }
   };
   let nativeId: string | null = null;
-  if (!params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
+  if (dbKind !== 'acp' && !params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
     try {
       nativeId = await deps.relocateNativeHistory({ sessionId, kind: dbToMakerAgentKind(dbKind),
         nativeId: row.sdkSessionId, workingDir: row.workingDir, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
@@ -861,8 +901,8 @@ export async function relocateForFreshStart(
   const boundaryContent: AgentSwitchBoundaryContent = {
     fromAgentKind: dbKind,
     toAgentKind: dbKind,
-    fromModel: row.model,
-    toModel: row.model,
+    fromModel: model,
+    toModel: model,
     fromProviderId,
     toProviderId: providerId,
     fromSdkSessionId: row.sdkSessionId,
@@ -875,6 +915,7 @@ export async function relocateForFreshStart(
     toAgentDeviceId: agentDeviceId,
     fromAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(fromAgentDeviceId) ?? null,
     toAgentDeviceName: params.sharedRelocation ? null : deps.describeAgentDevice?.(agentDeviceId) ?? null,
+    ...(pluginEngineName ? { fromEngineName: pluginEngineName, toEngineName: pluginEngineName } : {}),
     attribution: relocationAttribution,
   };
   const deferred = params.sharedRelocation === true && params.deferSharedCommit === true;
@@ -896,7 +937,7 @@ export async function relocateForFreshStart(
         reason: relocationAttribution.reason,
         from: {
           agentKind: dbToMakerEngineKind(dbKind),
-          model: row.model,
+          model,
           providerId: fromProviderId,
           agentDeviceId: fromAgentDeviceId,
         },
@@ -1071,6 +1112,8 @@ export async function performSessionAgentSwitch(
     localWindowRequest?: boolean;
     requireLiveRemoteAdmission?: true;
     modelChoiceCommit?: SessionModelChoiceCommit;
+    /** Explicit immediate replacement: evict the old in-memory choice after the route commits. */
+    supersedePendingSelection?: true;
     beforeMutation?: () => Promise<void>;
     /** Internal forced group relocation: admit before an actual close or route commit, never during preparation. */
     onRelocationMutationStart?: () => void;
@@ -1117,7 +1160,8 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
-  if (!params.applyNow && deps.pendingSwitches?.restore) await deps.pendingSwitches.restore(sessionId);
+  if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
+  const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
   let requestedAgentDeviceId = agentDeviceId;
   // Capture after cold hydration, before route admission can await another computer.
   const pendingRevisionAtStart = deps.pendingSwitches?.revision?.(sessionId);
@@ -1426,6 +1470,7 @@ export async function performSessionAgentSwitch(
         ? { localAutomationSwitch: true } : {}),
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
       ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
       targetAgentKind,
       model,
@@ -1534,11 +1579,9 @@ export async function performSessionAgentSwitch(
     && targetAgentDeviceId !== currentAgentDeviceId;
 
   return deps.withCloseSuppressed(sessionId, async () => {
-    // The companion may have been disabled or moved while history was read.
-    // Its host guard is asynchronous; a still-current input lease is not enough.
-    if (params.providerGroupRelocation && row.source === 'bot') {
+    // Account handoff authority or companion configuration can change while history is read.
+    if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
       await params.beforeMutation?.();
-      params.assertSelectionCurrent?.();
     }
     throwIfAgentSwitchAborted(signal);
     params.assertSelectionCurrent?.();
@@ -1690,7 +1733,9 @@ export async function performSessionAgentSwitch(
       }
     }
 
-    if (params.providerGroupRelocation && row.source === 'bot') await params.beforeMutation?.();
+    if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
+      await params.beforeMutation?.();
+    }
     if (rebuildingRoute) assertTransferCurrent();
     params.assertSelectionCurrent?.();
     params.onRelocationMutationStart?.();
@@ -1727,6 +1772,14 @@ export async function performSessionAgentSwitch(
       // settings write fails, the caller must see the original route, not a half switch.
       if (nativeBootstrapReady) await restoreNativeProbeSource(error);
       throw error;
+    }
+    if (params.supersedePendingSelection && deps.pendingSwitches) {
+      // The route write already replaced the durable choice. Forget only the superseded
+      // in-memory intent, leaving the receipt and any newer choice intact.
+      if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
+        deps.pendingSwitches.forget?.(sessionId);
+      }
+      if (!deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
     }
     if (normalizedProviderId !== undefined) {
       deps.setSessionProvider(sessionId, normalizedProviderId);

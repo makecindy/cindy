@@ -18,6 +18,11 @@ NS_ASSUME_NONNULL_BEGIN
             voiceProcessing:(BOOL)voiceProcessing
          playbackSampleRate:(double)playbackSampleRate
                       error:(NSError **)error;
+- (BOOL)startWithSampleRate:(double)sampleRate
+            voiceProcessing:(BOOL)voiceProcessing
+         playbackSampleRate:(double)playbackSampleRate
+      allowCarRouteFallback:(BOOL)allowCarRouteFallback
+                      error:(NSError **)error;
 - (NSArray<NSDictionary *> *)drain;
 - (BOOL)enqueuePlaybackItemId:(NSString *)itemId
                         pcm16:(NSData *)pcm16

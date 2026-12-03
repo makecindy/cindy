@@ -333,7 +333,7 @@ export async function listProjects(params: {
 }
 
 export async function renameProject(params: {
-  callerSessionId: string;
+  callerSessionId?: string;
   workingDir: string;
   name: string;
 }) {
@@ -355,12 +355,12 @@ export async function renameProject(params: {
   });
 }
 
-export async function removeProject(params: { callerSessionId: string; workingDir: string }) {
+export async function removeProject(params: { callerSessionId?: string; workingDir: string }) {
   const directory = validateLocalProjectDirectory(params.workingDir);
   if (!directory.ok) return directory;
   return withLocalProjectContext(params.callerSessionId, async (context) => {
     const workingDir = await requireRegisteredProject(context, directory.workingDir);
-    await setLocalProjectHidden(workingDir, true, context.owner);
+    await setLocalProjectHidden(workingDir, true, context.owner, context.assertCurrent);
     return { ok: true as const, workingDir, removed: true };
   });
 }

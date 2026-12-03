@@ -364,11 +364,18 @@ const COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Controller-side single-flight coalescing targets session and schedule index
- * reads. Provider/capability reads already go through MetadataContinuityReader.
+ * Controller-side single-flight coalescing targets idempotent listing,
+ * capability and catalog reads (`local-db:sessions:list`, `maker:get-capabilities`,
+ * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
+ * Multi-window Desktop renderers, Mobile views, and live-only / non-cached paths
+ * all converge at `DeviceLinkClient.invoke` / `AgentNetSessionLinks.invoke`,
+ * where `RemoteListingReadCoalescer` deduplicates concurrent identical in-flight
+ * reads without introducing a completed-result cache.
  */
 export const CONTROLLER_COALESCIBLE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
+  'maker:get-capabilities',
+  'maker:provider:list',
   'maker:schedule:list-sidebar-index-runs',
 ]);
 

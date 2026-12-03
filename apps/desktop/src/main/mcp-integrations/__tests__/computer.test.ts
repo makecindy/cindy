@@ -727,6 +727,35 @@ describe('computer mcp integration', () => {
     });
   });
 
+  // Regression: upstream cua-driver install.sh / install.ps1 auto-runs `cua-driver connect`
+  // (writing raw cua-driver MCP + ~/.agents/skills/cua-driver links into local agents) and
+  // `cua-driver test` unless CUA_DRIVER_NO_CONNECT=1 and CUA_DRIVER_NO_TEST=1 are set.
+  it.each([
+    ['darwin', 'CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1'],
+    ['win32', "$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1';"],
+  ] as const)('disables upstream agent connect and self-test in %s fallback installCommand and installer env', async (platform, expectedSnippet) => {
+    setPlatform(platform);
+    mockDriverSpawn({ error: new Error('ENOENT') });
+    const status = await getComputerDriverStatus();
+    expect(status.installCommand).toContain(expectedSnippet);
+
+    mockDriverSpawn({ stdout: 'installed\n' });
+    mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
+    if (platform === 'darwin') {
+      mockDriverSpawn({
+        stdout: '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
+      });
+    }
+    const before = spawnMock.mock.calls.length;
+    await installComputerDriver();
+    const installerCall = spawnMock.mock.calls
+      .slice(before)
+      .find((call) => String(call[0]).match(/bash|powershell/i));
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_CONNECT).toBe('1');
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_TEST).toBe('1');
+  });
+
   it('passes tool calls through a long-lived cua-driver MCP session and parses JSON output', async () => {
     const oldDisplay = process.env.DISPLAY;
     process.env.DISPLAY = ':99';
@@ -5277,6 +5306,8 @@ describe('computer driver update check', () => {
       .slice(installerCallsBefore)
       .find((call) => String(call[0]).match(/bash|powershell/i));
     expect(installerCall?.[2]?.env?.CUA_DRIVER_RS_VERSION).toBe('0.7.0');
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_CONNECT).toBe('1');
+    expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_TEST).toBe('1');
 
     // 成功后缓存被清:下一次 check 重新走网络(注入 no-update 响应验证)
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
