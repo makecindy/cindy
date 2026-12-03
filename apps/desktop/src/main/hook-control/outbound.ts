@@ -83,7 +83,7 @@ export function buildHookPromptNote(im: string | undefined): string {
   // 官方 Discord 同理: cindy_discord 是用户另配的个人 Discord bot, 不是这条官方对话的出口。
   const feishuToolNote =
     im === 'feishu'
-      ? '回复会自动发回当前飞书 / Lark 对话;不要用 cindy_feishu_bot 发送普通消息或文件(那是用户另行配置的个人机器人)。用户明确要求卡片或表单时,可用其中的 task_card,卡片会发到当前对话。'
+      ? '回复会自动发回当前飞书 / Lark 对话;不要用 cindy_feishu_bot 发送普通消息或文件(那是用户另行配置的个人机器人),除非用户明确要求通过它发送。用户明确要求卡片或表单时,可用其中的 task_card,卡片会发到当前对话。'
       : im === 'discord'
         ? '回复会自动发回当前 Discord 对话;不要用 cindy_discord 发送或读取这条对话(那是用户另行配置的个人 Discord 机器人,与当前对话无关),' +
           '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
