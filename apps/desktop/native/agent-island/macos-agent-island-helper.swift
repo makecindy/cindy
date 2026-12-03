@@ -1637,7 +1637,9 @@ private let expandedIslandPanelResizeInnerHitWidth: CGFloat = 12
 private let expandedIslandResizeOuterHitWidth: CGFloat = 8
 private let expandedIslandMeasuredMinHeight: CGFloat = 118
 private let agentIslandQuotaDetailRowHeight: CGFloat = 25
+private let agentIslandQuotaDetailDividerHeight: CGFloat = 1
 private let agentIslandQuotaDetailVerticalInset: CGFloat = 6
+private let agentIslandQuotaDetailMaxVisibleRows: Int = 4
 private let expandedIslandCenterSnapDistance: CGFloat = 30
 private let expandedIslandLayoutEmitInterval: TimeInterval = 0.033
 private let hardwareNotchTextRevealStartSideWidth: CGFloat = 44
@@ -2295,8 +2297,15 @@ struct AgentIslandLayout: Equatable {
       return max(8, notchBaselineHeight)
     }
     if state.totalCount == 0 {
-      let count = state.displayQuota.filter { $0.resetLabel != nil }.count
-      let detailHeight = count == 0 ? 0 : CGFloat(count) * agentIslandQuotaDetailRowHeight + agentIslandQuotaDetailVerticalInset * 2
+      let visibleCount = min(
+        state.displayQuota.filter { $0.resetLabel != nil }.count,
+        agentIslandQuotaDetailMaxVisibleRows
+      )
+      let detailHeight = visibleCount == 0
+        ? 0
+        : CGFloat(visibleCount) * agentIslandQuotaDetailRowHeight
+          + CGFloat(max(0, visibleCount - 1)) * agentIslandQuotaDetailDividerHeight
+          + agentIslandQuotaDetailVerticalInset * 2
       return min(560, 154 + detailHeight)
     }
     if state.measuredContentHeight > 0 {
@@ -3346,30 +3355,51 @@ struct AgentIslandQuotaRow: View {
 struct AgentIslandQuotaDetails: View {
   let items: [AgentIslandQuotaItem]
 
+  private var maxViewportHeight: CGFloat {
+    CGFloat(agentIslandQuotaDetailMaxVisibleRows) * agentIslandQuotaDetailRowHeight
+      + CGFloat(max(0, agentIslandQuotaDetailMaxVisibleRows - 1)) * agentIslandQuotaDetailDividerHeight
+  }
+
   var body: some View {
     let accounts = items.filter { $0.resetLabel != nil }
     if !accounts.isEmpty {
-      VStack(spacing: 0) {
+      let rows = VStack(spacing: 0) {
         ForEach(accounts) { item in
           if item.id != accounts.first?.id {
-            Rectangle().fill(.white.opacity(0.07)).frame(height: 1)
+            Rectangle().fill(.white.opacity(0.07)).frame(height: agentIslandQuotaDetailDividerHeight)
           }
           HStack(spacing: 8) {
             AgentIslandQuotaRow(items: [item], maxWidth: CGFloat(item.width))
+              .layoutPriority(2)
             if let accountLabel = item.accountLabel {
               Text(accountLabel)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white.opacity(0.46))
                 .lineLimit(1)
+                .truncationMode(.tail)
             }
             Spacer(minLength: 4)
             Text(item.resetLabel ?? "")
               .font(.system(size: 10).monospacedDigit())
               .foregroundStyle(.white.opacity(0.58))
               .lineLimit(1)
-              .fixedSize(horizontal: true, vertical: false)
+              .minimumScaleFactor(0.85)
+              .truncationMode(.middle)
+              .layoutPriority(1)
           }
           .frame(height: agentIslandQuotaDetailRowHeight)
+        }
+      }
+
+      Group {
+        if accounts.count > agentIslandQuotaDetailMaxVisibleRows {
+          ScrollView(.vertical, showsIndicators: true) {
+            rows
+              .frame(maxWidth: .infinity, alignment: .topLeading)
+          }
+          .frame(height: maxViewportHeight, alignment: .top)
+        } else {
+          rows
         }
       }
       .padding(.horizontal, 10)
