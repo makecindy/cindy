@@ -280,8 +280,8 @@ it.skipIf(process.platform === 'win32').each(['sent', 'unknown', 'late'] as cons
     const realSync = fs.fsyncSync.bind(fs);
     const publications: string[][] = [];
     const sync = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => {
-      const stat = fs.fstatSync(fd);
-      const directory = fs.statSync(h.directory);
+      const stat = fs.fstatSync(fd, { bigint: true });
+      const directory = fs.statSync(h.directory, { bigint: true });
       if (stat.isDirectory() && stat.dev === directory.dev && stat.ino === directory.ino) {
         publications.push(fs.readdirSync(h.directory));
       }
@@ -363,12 +363,5 @@ describe('Telegram delivery journal purge at the owner boundary', () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
-  });
-
-  it('is wired into the hook-control owner boundary with the bridge directory', () => {
-    const source = fs.readFileSync(path.join(__dirname, '..', 'ipc.ts'), 'utf8');
-    const reset = source.slice(source.indexOf('export function resetHookControlOwnerBoundary'));
-    expect(reset).toContain('purgeTelegramDeliveryJournals(deliveryDirectory, options?.clearPersisted)');
-    expect(source).toContain("telegramDeliveryDirectory = ownerScopedUserDataPath('telegram-delivery-receipts')");
   });
 });

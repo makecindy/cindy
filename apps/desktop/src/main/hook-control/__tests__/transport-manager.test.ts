@@ -14,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   HOOK_FEATURE_GROUP_RELAY,
-  HOOK_FEATURE_MESSAGE_OPS,
   makeMessageOpResult,
   HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
   HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT,
@@ -5407,7 +5406,9 @@ describe('official Telegram scheduled message transport', () => {
     expect(manager.telegramDeliveryStatus().supported).toBe(false);
     socket.send(serializeHookMessage(makeWelcome({ serverName: 'telegram-server', features: [...TELEGRAM_FEATURES, HOOK_FEATURE_MESSAGE_OPS] })));
     socket.send(serializeHookMessage(makeProviderBindState(TELEGRAM_CONFIRMED)));
-    await new Promise(resolve => setTimeout(resolve, 30));
+    // Frames are handled in order: the pong proves the welcome and bind state above were processed.
+    socket.send(serializeHookMessage(makePing()));
+    await server.waitFor('pong');
     expect(manager.telegramDeliveryStatus().supported).toBe(false); // msg-op-v1 is reaction-only on old servers
     expect(await manager.sendTelegramDelivery({ opId: 'old-server', scope: { externalKey: key }, action: { kind: 'send', text: 'test' } })).toMatchObject({ deliveryState: 'not_sent' });
     expect(server.frames.filter(f => f.type === 'msg.op')).toHaveLength(0);
