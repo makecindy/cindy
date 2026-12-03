@@ -35,6 +35,7 @@ import { NotSupportedError, type Capabilities, type ManualCompactResult } from '
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
+import type { AgentBuiltinCommand } from '../../types/palette.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
 import {
@@ -106,6 +107,7 @@ import {
   type AcpCindyError,
   asRecord,
   normalizeAvailableCommandNames,
+  normalizeAvailableCommands,
   normalizeConfigOptions,
   normalizeInitializeResult,
   normalizePermissionOptions,
@@ -875,6 +877,14 @@ export class AcpSession {
   private readonly openedAt: number;
   private readonly compactTimeoutMs: number;
   private readonly commandListGraceMs: number;
+  /**
+   * The engine's last `available_commands_update` (name + description), replaced
+   * wholesale: the engine re-broadcasts the whole list after it adds or removes
+   * commands, and an empty list clears it. `commandNames` above only grows
+   * because the send/steer guard must keep accepting what was advertised once;
+   * the composer shows what the engine advertises *now*.
+   */
+  private availableCommands: AgentBuiltinCommand[] = [];
   private sendChain: Promise<void> = Promise.resolve();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
@@ -1038,6 +1048,15 @@ export class AcpSession {
   /** Names the ACP endpoint advertised after session creation. */
   getPluginEngineCommandNames(): readonly string[] {
     return [...this.commandNames];
+  }
+
+  /**
+   * AgentSessionHandle: the `/…` list this session's engine advertised through
+   * `available_commands_update`, with descriptions. Empty until the engine
+   * broadcasts one and empty again after it broadcasts an empty list.
+   */
+  getSessionCommands(): AgentBuiltinCommand[] {
+    return this.availableCommands;
   }
 
   get capabilities(): Capabilities {
@@ -1812,9 +1831,14 @@ export class AcpSession {
         return;
       }
       case 'available_commands_update': {
-        const names = normalizeAvailableCommandNames(update.availableCommands).map((name) => name.toLowerCase());
+        const advertised = update.availableCommands;
+        const names = normalizeAvailableCommandNames(advertised).map((name) => name.toLowerCase());
         for (const name of names) this.commandNames.add(name);
-        if (Array.isArray(update.availableCommands)) this.applyAgentCommands(names);
+        if (Array.isArray(advertised)) {
+          this.applyAgentCommands(names);
+          // The composer list is the engine's latest word: replaced, not appended.
+          this.availableCommands = normalizeAvailableCommands(advertised);
+        }
         return;
       }
       case 'context_compacted':
