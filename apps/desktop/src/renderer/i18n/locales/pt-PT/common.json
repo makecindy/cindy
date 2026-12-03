@@ -25751,5 +25751,54 @@
         "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
       }
     }
+  },
+  "modelArena": {
+    "title": "Classificação de modelos",
+    "description": "Pontuações dos agentes Arena e custo por tarefa. Serve apenas para escolher rota; não envia pedidos.",
+    "boardLabel": "Quadro",
+    "board": {
+      "code": "Código",
+      "work": "Trabalho",
+      "chat": "Conversa"
+    },
+    "onlyAvailable": "Apenas modelos que este computador executa",
+    "available": "{{count}} rota(s)",
+    "notConnected": "Não ligado",
+    "loading": "A ler o catálogo local…",
+    "unavailable": "Não foi possível ler o catálogo local. Tente novamente daqui a pouco.",
+    "empty": "Não há nenhum modelo disponível neste computador.",
+    "footer": "Arena {{asOf}} · {{total}} modelos, {{available}} disponíveis aqui",
+    "chartTitle": "Fronteira de Pareto · melhor pontuação pelo custo",
+    "frontierLegend": "Fronteira",
+    "availableLegend": "Disponível aqui",
+    "chartAria": "Distribuição do índice do modelo face ao custo por tarefa",
+    "chartHint": "O eixo X é o custo mediano por tarefa (escala log) e o Y o índice Arena. Cada ponto da fronteira é a melhor pontuação no seu preço.",
+    "chartEmpty": "Não há dados de custo suficientes para desenhar este quadro.",
+    "offFrontierLegend": "Disponível, fora da fronteira",
+    "perTask": "por tarefa",
+    "routesHere": "{{count}} rota(s) neste computador",
+    "trialRequest": "Simular uma tarefa",
+    "trialPlaceholder": "ex.: corrigir um erro de lista vazia numa função Python",
+    "trialBudget": "Orçamento (cêntimos)",
+    "trialRun": "Calcular rota",
+    "trialAcceptance": "Passa a revisão",
+    "trialInvalid": "Verifique a tarefa e o orçamento: {{detail}}",
+    "trialEconomics": "Próprio {{self}}c · Delegado {{routed}}c · limite {{margin}}%",
+    "costBasisArena": "base de custo: mediana Arena por tarefa",
+    "action": {
+      "self": "Fazer aqui",
+      "delegate": "Delegar",
+      "escalate": "Mudar de rota",
+      "blocked": "Bloqueado"
+    },
+    "reason": {
+      "front_desk_on_frontier": "A recepção já está na fronteira de custo/qualidade.",
+      "quality_required": "A recepção não atinge o mínimo de qualidade; é preciso uma rota mais forte.",
+      "cost_margin_met": "Delegar é mais barato com a mesma qualidade e ultrapassa o limite.",
+      "dispatch_margin_not_met": "Delegar poupa demasiado pouco para pagar a passagem e a verificação.",
+      "previous_route_failed": "A rota anterior falhou; mude para outra.",
+      "user_selected_route": "Uma rota foi escolhida explicitamente, o que prevalece sobre o limite.",
+      "front_desk_infeasible": "A rota da recepção não serve aqui (modelo ou nível incompatível); resta delegar."
+    }
   }
 }

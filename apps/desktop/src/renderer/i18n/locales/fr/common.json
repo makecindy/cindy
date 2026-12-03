@@ -25751,5 +25751,54 @@
         "restoreDetail": "Les services reprennent automatiquement dès le retour en ligne."
       }
     }
+  },
+  "modelArena": {
+    "title": "Classement des modèles",
+    "description": "Scores des agents Arena et coût par tâche. Sert uniquement au routage ; aucune requête n'est envoyée.",
+    "boardLabel": "Tableau",
+    "board": {
+      "code": "Code",
+      "work": "Travail",
+      "chat": "Dialogue"
+    },
+    "onlyAvailable": "Seulement les modèles exécutables sur cet ordinateur",
+    "available": "{{count}} route(s)",
+    "notConnected": "Non connecté",
+    "loading": "Lecture du catalogue local…",
+    "unavailable": "Catalogue local illisible. Réessayez dans un instant.",
+    "empty": "Aucun modèle disponible sur cet ordinateur.",
+    "footer": "Arena {{asOf}} · {{total}} modèles, {{available}} disponibles ici",
+    "chartTitle": "Frontière de Pareto · meilleur score pour le coût",
+    "frontierLegend": "Frontière",
+    "availableLegend": "Disponible ici",
+    "chartAria": "Répartition de l'indice des modèles selon le coût par tâche",
+    "chartHint": "L'axe X est le coût médian par tâche (échelle log), l'axe Y l'indice Arena. Chaque point de la frontière est le meilleur score à son prix.",
+    "chartEmpty": "Pas assez de données de coût pour tracer ce tableau.",
+    "offFrontierLegend": "Disponible, hors frontière",
+    "perTask": "par tâche",
+    "routesHere": "{{count}} route(s) sur cet ordinateur",
+    "trialRequest": "Essayer une tâche",
+    "trialPlaceholder": "ex. corriger un plantage de liste vide dans une fonction Python",
+    "trialBudget": "Budget (centimes)",
+    "trialRun": "Calculer la route",
+    "trialAcceptance": "Passe la revue",
+    "trialInvalid": "Vérifiez la tâche et le budget : {{detail}}",
+    "trialEconomics": "Ici {{self}}c · Délégué {{routed}}c · seuil {{margin}} %",
+    "costBasisArena": "base de coût : médiane Arena par tâche",
+    "action": {
+      "self": "Faire ici",
+      "delegate": "Déléguer",
+      "escalate": "Changer de route",
+      "blocked": "Bloqué"
+    },
+    "reason": {
+      "front_desk_on_frontier": "L'accueil est déjà sur la frontière coût/qualité.",
+      "quality_required": "L'accueil n'atteint pas le plancher de qualité : une route plus forte est requise.",
+      "cost_margin_met": "Déléguer coûte moins cher à qualité égale et dépasse le seuil.",
+      "dispatch_margin_not_met": "Déléguer économise trop peu pour payer le relais et la vérification.",
+      "previous_route_failed": "La route précédente a échoué ; on en change.",
+      "user_selected_route": "Une route a été choisie explicitement, ce qui prime sur le seuil.",
+      "front_desk_infeasible": "La route d'accueil est inutilisable ici (modèle ou palier incompatible) : seule la délégation reste."
+    }
   }
 }

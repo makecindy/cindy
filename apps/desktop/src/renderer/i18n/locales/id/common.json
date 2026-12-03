@@ -25498,5 +25498,54 @@
         "restoreDetail": "Layanan otomatis aktif kembali segera setelah perangkat online."
       }
     }
+  },
+  "modelArena": {
+    "title": "Peringkat model",
+    "description": "Skor agen Arena dan biaya per tugas. Hanya untuk memilih rute; tidak mengirim permintaan.",
+    "boardLabel": "Papan",
+    "board": {
+      "code": "Kode",
+      "work": "Kerja",
+      "chat": "Obrolan"
+    },
+    "onlyAvailable": "Hanya model yang bisa dijalankan komputer ini",
+    "available": "{{count}} rute",
+    "notConnected": "Belum terhubung",
+    "loading": "Membaca katalog model lokal…",
+    "unavailable": "Katalog model lokal tidak terbaca. Coba lagi sebentar.",
+    "empty": "Tidak ada model yang tersedia di komputer ini.",
+    "footer": "Arena {{asOf}} · {{total}} model, {{available}} tersedia di sini",
+    "chartTitle": "Batas Pareto · skor terbaik untuk biayanya",
+    "frontierLegend": "Batas",
+    "availableLegend": "Tersedia di sini",
+    "chartAria": "Sebaran indeks model terhadap biaya per tugas",
+    "chartHint": "Sumbu X adalah biaya median per tugas (skala log), sumbu Y indeks Arena. Setiap titik batas adalah skor terbaik pada harganya.",
+    "chartEmpty": "Data biaya di papan ini belum cukup untuk digambar.",
+    "offFrontierLegend": "Tersedia, di luar batas",
+    "perTask": "per tugas",
+    "routesHere": "{{count}} rute di komputer ini",
+    "trialRequest": "Coba satu tugas",
+    "trialPlaceholder": "mis. memperbaiki crash daftar kosong di fungsi Python",
+    "trialBudget": "Anggaran (sen)",
+    "trialRun": "Hitung rute",
+    "trialAcceptance": "Lolos peninjauan",
+    "trialInvalid": "Periksa tugas dan anggaran: {{detail}}",
+    "trialEconomics": "Mandiri {{self}}c · Delegasi {{routed}}c · ambang {{margin}}%",
+    "costBasisArena": "dasar biaya: median Arena per tugas",
+    "action": {
+      "self": "Kerjakan di sini",
+      "delegate": "Delegasikan",
+      "escalate": "Ganti rute",
+      "blocked": "Terblokir"
+    },
+    "reason": {
+      "front_desk_on_frontier": "Meja depan sudah berada di batas biaya/kualitas.",
+      "quality_required": "Meja depan tidak mencapai batas kualitas, perlu rute yang lebih kuat.",
+      "cost_margin_met": "Delegasi lebih murah pada kualitas sama dan melewati ambang.",
+      "dispatch_margin_not_met": "Delegasi terlalu sedikit menghemat untuk biaya serah terima dan verifikasi.",
+      "previous_route_failed": "Rute sebelumnya gagal; ganti ke rute lain.",
+      "user_selected_route": "Rute dipilih secara eksplisit, sehingga mengalahkan ambang.",
+      "front_desk_infeasible": "Rute meja depan tidak bisa dipakai di sini (model atau tingkat tidak cocok), jadi hanya bisa delegasi."
+    }
   }
 }

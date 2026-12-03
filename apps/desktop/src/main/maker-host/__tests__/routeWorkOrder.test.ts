@@ -81,16 +81,17 @@ describe('工单', () => {
 });
 
 describe('模型榜', () => {
+  // Arena 上这个模型是按 Max 档跑出来的：本机也声明 Max，才算“这个配置能用”。
   const entries = [
-    { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
-    { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+    { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['max'] },
+    { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['max'] },
   ];
 
   it('全量榜：标出哪些本机能用', () => {
     const board = buildLeaderboard(entries, 'code');
     expect(board.total).toBeGreaterThan(10);
     const deepseek = board.rows.find((row) => row.label.startsWith('DeepSeek-V4.1-Flash'));
-    expect(deepseek?.routes).toEqual([{ engine: 'pi', provider: 'opencode-go', effort: 'medium' }]);
+    expect(deepseek?.routes).toEqual([{ engine: 'pi', provider: 'opencode-go', effort: 'max' }]);
     const opus = board.rows.find((row) => row.label.startsWith('Claude Opus 5.5'));
     expect(opus?.routes).toEqual([]);
   });
@@ -128,9 +129,15 @@ describe('从活动目录摊候选', () => {
     expect(candidates.every((c) => c.available)).toBe(true);
   });
 
-  it('代码任务要求终端能力，其余只要文本', () => {
-    expect(candidatesFromProviders(providers, 'code').candidates[0].capabilities).toEqual(['text', 'terminal']);
-    expect(candidatesFromProviders(providers, 'qa').candidates[0].capabilities).toEqual(['text']);
+  it('候选带的是路线自己的能力，任务要求由策略单独比对', () => {
+    // 本地编码引擎提供终端；`acp` 走外部代理，只认文本。
+    const { candidates } = candidatesFromProviders(providers, 'code');
+    expect(candidates.every((c) => c.capabilities.includes('terminal'))).toBe(true);
+    const acp = candidatesFromProviders(
+      [{ id: 'p', connected: true, models: { acp: [{ id: 'remote', efforts: ['high'] }] } }],
+      'code',
+    ).candidates[0];
+    expect(acp.capabilities).toEqual(['text']);
   });
 
   it('未连接的模型即使分数更高也不会被派出去', () => {
@@ -138,10 +145,11 @@ describe('从活动目录摊候选', () => {
       request: '写个去重函数', taskType: 'code', acceptance: '断言通过',
       budgetCents: 100, frontDesk, providers, qualityGap: 0,
     });
-    // claude-opus-5 在 Coding 榜更高，但没连接，所以最高可行的只能是 Codex 或前台
+    // claude-opus-5 在 Coding 榜更高，但没连接：它连候选都不该进。
     expect(decision.route?.model).not.toBe('claude-opus-5');
-    expect(decision.action).toBe('delegate');
-    expect(decision.selectionReason).toBe('quality_required');
+    expect(decision.excluded.every((item) => item.route[2] !== 'claude-opus-5')).toBe(true);
+    // 剩下的路线都按 Arena 参考价算成本，超出 100 分预算的不派。
+    expect(decision.action).toBe('self');
   });
 
   it('没有连接的供应商时退回前台，而不是凭空派单', () => {

@@ -53,6 +53,50 @@ interface ArenaTableShape {
 
 const arena = arenaFrontier as unknown as ArenaTableShape;
 
+/**
+ * 档位名两边写法不同（Arena `xHigh` / 目录 `xhigh`、Arena `Max` / 目录 `max`）：
+ * 比较前统一成小写字母数字。空值表示“该行不区分档位”。
+ */
+export function normalizeEffort(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normalized.length ? normalized : null;
+}
+
+function rowsForModel(modelId: string): Array<{ label: string; effort: string | null; index: number; usdPerTask: number | null }> {
+  const name = arenaNameFor(modelId);
+  if (!name) return [];
+  const rows: Array<{ label: string; effort: string | null; index: number; usdPerTask: number | null }> = [];
+  for (const table of Object.values(arena.boards)) {
+    for (const [label, effort, index, usdPerTask] of table.rows) {
+      if (label !== name) continue;
+      if (rows.some((row) => row.effort === effort)) continue;
+      rows.push({ label, effort, index, usdPerTask });
+    }
+  }
+  return rows;
+}
+
+/**
+ * 某条具体路线的每任务成本（美分），口径为 Arena 每任务中位成本。
+ *
+ * 只认同名行：档位对得上就用那一行；行本身不分档位也用；对不上时取该模型所有行的
+ * **最高**成本 —— 成本上限只允许高估，不能靠便宜档位的价格给贵档位兜底。
+ * 没有可核对的数字时返回 undefined（未知，不是 0）。
+ */
+export function arenaCostCentsFor(modelId: string, effort: string | null | undefined): number | undefined {
+  const rows = rowsForModel(modelId).filter((row) => row.usdPerTask !== null && Number.isFinite(row.usdPerTask));
+  if (rows.length === 0) return undefined;
+  const target = normalizeEffort(effort);
+  const exact = rows.filter((row) => target === null
+    || row.effort === null
+    || normalizeEffort(row.effort) === target);
+  const pool = exact.length ? exact : rows;
+  const ceiling = Math.max(...pool.map((row) => row.usdPerTask as number));
+  const cents = Math.ceil(ceiling * 100);
+  return Number.isSafeInteger(cents) && cents >= 0 ? cents : undefined;
+}
+
 /** 模型 id → Arena 榜上的展示名。没有映射就是没有可比分数，不猜。 */
 export function arenaNameFor(modelId: string): string | null {
   return arena.matches[modelId] ?? null;
@@ -72,6 +116,7 @@ export function buildLeaderboard(
     const name = arenaNameFor(entry.model);
     if (!name) continue;
     const list = routesByArenaName.get(name) ?? [];
+    // 目录没声明档位时给 null：这条路线只表示“模型可用”，不替任何档位背书。
     const efforts = entry.efforts.length ? entry.efforts : [null];
     for (const effort of efforts) {
       const route: LeaderboardRoute = { engine: entry.engine, provider: entry.provider, effort };
@@ -85,9 +130,13 @@ export function buildLeaderboard(
 
   const rows: LeaderboardRow[] = [];
   for (const [label, effort, index, usdPerTask] of arena.boards[board]?.rows ?? []) {
-    const routes = routesByArenaName.get(label) ?? [];
-    if (options.onlyAvailable && routes.length === 0) continue;
-    rows.push({ label, model: label, effort, index, usdPerTask, routes });
+    const target = normalizeEffort(effort);
+    // 只认档位对得上的路线：本机只有 high 时，Max 那行不能算可用。
+    const matched = (routesByArenaName.get(label) ?? []).filter((route) => target === null
+      || route.effort === null
+      || normalizeEffort(route.effort) === target);
+    if (options.onlyAvailable && matched.length === 0) continue;
+    rows.push({ label, model: label, effort, index, usdPerTask, routes: matched });
   }
 
   return {

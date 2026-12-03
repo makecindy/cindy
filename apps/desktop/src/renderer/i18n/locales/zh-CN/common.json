@@ -25275,7 +25275,10 @@
     "trialPlaceholder": "例如：修一个 Python 函数的空列表崩溃",
     "trialBudget": "预算（美分）",
     "trialRun": "试算路线",
+    "trialAcceptance": "通过验收",
+    "trialInvalid": "检查任务与预算：{{detail}}",
     "trialEconomics": "自办 {{self}} 分 · 派单 {{routed}} 分 · 阈值 {{margin}}%",
+    "costBasisArena": "成本口径：Arena 每任务中位",
     "action": {
       "self": "自己做",
       "delegate": "派单",

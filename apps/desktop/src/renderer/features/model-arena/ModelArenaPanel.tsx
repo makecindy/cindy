@@ -4,7 +4,7 @@
  * 数据两条来源：随包目录里的 Arena 榜（`@cindy/model-providers` 的 arena-frontier），
  * 以及当前已连接的供应商目录（`maker.listProviders`）。不发请求、不缓存。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/components/ui/badge';
@@ -12,11 +12,13 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { useProviders } from '@/hooks/useProviders';
 import { ArenaFrontierChart } from './ArenaFrontierChart';
-import { catalogEntriesFromProviders, type ProviderView } from './catalogEntries';
+import { catalogEntriesFromProviders } from './catalogEntries';
 import { Button } from '@/components/ui/button';
 import {
   buildLeaderboard,
+  inferTaskType,
   planTask,
   type RouteDecision,
   type RouteTuple,
@@ -32,28 +34,24 @@ export function ModelArenaPanel() {
   const { t } = useTranslation();
   const [board, setBoard] = useState<ArenaBoard>('code');
   const [onlyAvailable, setOnlyAvailable] = useState(true);
-  const [entries, setEntries] = useState<CatalogRouteEntry[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [providers, setProviders] = useState<ProviderDirectoryEntry[] | null>(null);
   const [order, setOrder] = useState('修一个 Python 函数的空列表崩溃');
-  const [budgetCents, setBudgetCents] = useState(10);
+  const [budgetInput, setBudgetInput] = useState('10');
   const [decision, setDecision] = useState<RouteDecision | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [trialError, setTrialError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const snapshot = await window.electronAPI.maker.listProviders();
-        if (cancelled) return;
-        setEntries(catalogEntriesFromProviders(snapshot.providers as ProviderView[]));
-        setProviders(snapshot.providers as unknown as ProviderDirectoryEntry[]);
-      } catch {
-        if (!cancelled) setFailed(true);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+  // 用共享的供应商快照，而不是挂载时读一次：同一页里连上/断开供应商后，
+  // 榜单和下一次试算要跟着变，不能等面板收起重开。
+  const { providers: providerViews, loading, error } = useProviders();
+  const entries = useMemo<CatalogRouteEntry[] | null>(
+    () => (loading ? null : catalogEntriesFromProviders(providerViews)),
+    [loading, providerViews],
+  );
+  const providers = useMemo<ProviderDirectoryEntry[]>(
+    () => providerViews as unknown as ProviderDirectoryEntry[],
+    [providerViews],
+  );
+  const failed = error !== null;
 
   // 前台路线必须取自目录里真实存在的档位：DeepSeek V4.1 Flash 只提供 low/high/max，
   // 写死 medium 会让前台被判成“不可用”，把结果误导成“前台缺能力”。
@@ -109,28 +107,44 @@ export function ModelArenaPanel() {
               <input
                 type="number"
                 min={1}
-                value={budgetCents}
-                onChange={(event) => setBudgetCents(Math.max(1, Number(event.target.value) || 1))}
+                step={1}
+                value={budgetInput}
+                onChange={(event) => setBudgetInput(event.target.value)}
                 className="mt-1 w-full rounded-md border border-[var(--border-default)] bg-transparent px-2 py-1 text-12 tabular-nums text-text-primary outline-none focus:border-[var(--accent-cta-bg)]"
               />
             </label>
             <Button
               size="sm"
+              data-settings-search-skip=""
+              disabled={!order.trim() || !Number.isSafeInteger(Number(budgetInput)) || Number(budgetInput) < 1}
               onClick={() => {
-                if (!providers) return;
-                setDecision(planTask({
-                  request: order,
-                  taskType: /代码|函数|脚本|测试|报错/.test(order) ? 'code' : /总结|整理|提取|分组/.test(order) ? 'document' : 'qa',
-                  acceptance: '通过验收',
-                  budgetCents,
-                  frontDesk,
-                  providers,
-                }));
+                const budgetCents = Number(budgetInput);
+                setTrialError(null);
+                try {
+                  setDecision(planTask({
+                    request: order.trim(),
+                    taskType: inferTaskType(order),
+                    acceptance: t('modelArena.trialAcceptance'),
+                    budgetCents,
+                    frontDesk,
+                    providers,
+                  }));
+                } catch (cause) {
+                  // 输入不合格时策略会同步抛错：把原因说清楚，别把上一次结果留在页面上。
+                  setDecision(null);
+                  setTrialError(cause instanceof Error ? cause.message : String(cause));
+                }
               }}
             >
               {t('modelArena.trialRun')}
             </Button>
           </div>
+
+          {(trialError || (!order.trim() && decision === null)) && (
+            <p className="mt-2 text-11 text-text-tertiary">
+              {trialError ? t('modelArena.trialInvalid', { detail: trialError }) : t('modelArena.trialInvalid', { detail: '—' })}
+            </p>
+          )}
 
           {decision && (
             <div className="mt-2 rounded-md border border-[var(--border-default)] p-2.5 text-11">
@@ -158,6 +172,7 @@ export function ModelArenaPanel() {
                     routed: decision.economics.chosenDeliveredCents,
                     margin: Math.round(decision.economics.dispatchMargin * 100),
                   })}
+                  {decision.costBasis === 'arena-median' && ` · ${t('modelArena.costBasisArena')}`}
                 </div>
               )}
             </div>

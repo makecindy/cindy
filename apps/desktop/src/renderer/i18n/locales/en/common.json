@@ -25383,7 +25383,10 @@
     "trialPlaceholder": "e.g. fix an empty-list crash in a Python function",
     "trialBudget": "Budget (cents)",
     "trialRun": "Plan route",
+    "trialAcceptance": "Passes review",
+    "trialInvalid": "Check the task and budget: {{detail}}",
     "trialEconomics": "Self {{self}}c · Dispatch {{routed}}c · margin {{margin}}%",
+    "costBasisArena": "cost basis: Arena median per task",
     "action": {
       "self": "Do it here",
       "delegate": "Dispatch",

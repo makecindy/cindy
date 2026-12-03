@@ -25500,5 +25500,54 @@
         "restoreDetail": "Dienste laufen automatisch weiter, sobald das Gerät online ist."
       }
     }
+  },
+  "modelArena": {
+    "title": "Modell-Rangliste",
+    "description": "Arena-Agent-Werte und Kosten pro Aufgabe. Nur zur Routenwahl; es werden keine Anfragen gesendet.",
+    "boardLabel": "Wertung",
+    "board": {
+      "code": "Code",
+      "work": "Arbeit",
+      "chat": "Chat"
+    },
+    "onlyAvailable": "Nur Modelle, die dieser Rechner ausführen kann",
+    "available": "{{count}} Route(n)",
+    "notConnected": "Nicht verbunden",
+    "loading": "Lokaler Modellkatalog wird gelesen…",
+    "unavailable": "Lokaler Modellkatalog nicht lesbar. Bitte später erneut versuchen.",
+    "empty": "Auf diesem Rechner ist kein Modell verfügbar.",
+    "footer": "Arena {{asOf}} · {{total}} Modelle, {{available}} hier verfügbar",
+    "chartTitle": "Pareto-Front · bester Wert für den Preis",
+    "frontierLegend": "Front",
+    "availableLegend": "Hier verfügbar",
+    "chartAria": "Verteilung von Modellindex und Kosten pro Aufgabe",
+    "chartHint": "X ist der Medianpreis pro Aufgabe (log), Y der Arena-Index. Jeder Punkt der Front ist der beste Wert zu seinem Preis.",
+    "chartEmpty": "Zu wenig Kostendaten für ein Diagramm.",
+    "offFrontierLegend": "Verfügbar, außerhalb der Front",
+    "perTask": "pro Aufgabe",
+    "routesHere": "{{count}} Route(n) auf diesem Rechner",
+    "trialRequest": "Aufgabe testen",
+    "trialPlaceholder": "z. B. Absturz bei leerer Liste in einer Python-Funktion beheben",
+    "trialBudget": "Budget (Cent)",
+    "trialRun": "Route planen",
+    "trialAcceptance": "Besteht die Prüfung",
+    "trialInvalid": "Aufgabe und Budget prüfen: {{detail}}",
+    "trialEconomics": "Selbst {{self}}c · Delegiert {{routed}}c · Schwelle {{margin}} %",
+    "costBasisArena": "Kostenbasis: Arena-Median pro Aufgabe",
+    "action": {
+      "self": "Hier erledigen",
+      "delegate": "Delegieren",
+      "escalate": "Route wechseln",
+      "blocked": "Blockiert"
+    },
+    "reason": {
+      "front_desk_on_frontier": "Die Front liegt bereits auf der Kosten-/Qualitätsfront.",
+      "quality_required": "Die Front verfehlt die Qualitätsgrenze, eine stärkere Route ist nötig.",
+      "cost_margin_met": "Delegieren ist bei gleicher Qualität günstiger und überschreitet die Schwelle.",
+      "dispatch_margin_not_met": "Delegieren spart zu wenig für Übergabe und Prüfung.",
+      "previous_route_failed": "Die vorherige Route ist fehlgeschlagen; wechsle die Route.",
+      "user_selected_route": "Eine Route wurde ausdrücklich gewählt; das schlägt die Schwelle.",
+      "front_desk_infeasible": "Die Front-Route ist hier nicht nutzbar (Modell oder Stufe passt nicht), daher nur Delegieren."
+    }
   }
 }

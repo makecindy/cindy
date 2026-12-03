@@ -25395,5 +25395,54 @@
         "restoreDetail": "オンライン復帰後、各サービスが自動で再開されます。"
       }
     }
+  },
+  "modelArena": {
+    "title": "モデルランキング",
+    "description": "Arena エージェントのスコアとタスクあたりのコスト。経路選択のみに使い、リクエストは送りません。",
+    "boardLabel": "ボード",
+    "board": {
+      "code": "コード",
+      "work": "ワーク",
+      "chat": "チャット"
+    },
+    "onlyAvailable": "この PC で実行できるモデルのみ",
+    "available": "経路 {{count}} 件",
+    "notConnected": "未接続",
+    "loading": "ローカルモデルカタログを読み込み中…",
+    "unavailable": "ローカルモデルカタログを読み込めません。しばらくしてから再試行してください。",
+    "empty": "この PC で利用できるモデルがありません。",
+    "footer": "Arena {{asOf}} · {{total}} モデル、この PC で {{available}} 件が利用可能",
+    "chartTitle": "Pareto フロンティア · コストに対する最高スコア",
+    "frontierLegend": "フロンティア",
+    "availableLegend": "この PC で利用可能",
+    "chartAria": "モデル指数とタスクあたりコストの分布",
+    "chartHint": "横軸はタスクあたりの中央コスト（対数）、縦軸は Arena 指数。フロンティア上の点は、その価格で最高スコアのモデルです。",
+    "chartEmpty": "このボードには作図に足るコストデータがありません。",
+    "offFrontierLegend": "利用可能（フロンティア外）",
+    "perTask": "タスクあたり",
+    "routesHere": "この PC の経路 {{count}} 件",
+    "trialRequest": "タスクを試算",
+    "trialPlaceholder": "例：Python 関数の空リストクラッシュを直す",
+    "trialBudget": "予算（セント）",
+    "trialRun": "経路を試算",
+    "trialAcceptance": "レビューを通過する",
+    "trialInvalid": "タスクと予算を確認してください：{{detail}}",
+    "trialEconomics": "自前 {{self}}c · 委任 {{routed}}c · しきい値 {{margin}}%",
+    "costBasisArena": "コスト基準：Arena のタスクあたり中央値",
+    "action": {
+      "self": "ここで実行",
+      "delegate": "委任",
+      "escalate": "経路を切替",
+      "blocked": "実行不可"
+    },
+    "reason": {
+      "front_desk_on_frontier": "フロントはすでにコスト／品質のフロンティア上にあります。",
+      "quality_required": "フロントが品質下限に届かないため、より強い経路が必要です。",
+      "cost_margin_met": "同品質で委任が安く、しきい値を超えています。",
+      "dispatch_margin_not_met": "委任の節約が小さく、引き継ぎと検証の費用に届きません。",
+      "previous_route_failed": "前の経路が失敗しました。別の経路に切り替えます。",
+      "user_selected_route": "経路が明示指定されたため、しきい値より優先します。",
+      "front_desk_infeasible": "フロントの経路がここでは使えません（モデルまたは推論段の不一致）。委任のみ可能です。"
+    }
   }
 }

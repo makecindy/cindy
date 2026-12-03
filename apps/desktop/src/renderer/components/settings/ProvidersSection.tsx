@@ -3979,6 +3979,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           className="text-13 text-[var(--text-secondary)] underline-offset-2 hover:underline"
           onClick={() => setArenaOpen((open) => !open)}
           aria-expanded={arenaOpen}
+          data-settings-search-action="Expands the Arena model leaderboard and route trial"
         >
           {t('modelArena.title')}
         </button>

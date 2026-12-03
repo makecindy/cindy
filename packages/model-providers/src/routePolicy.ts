@@ -41,6 +41,11 @@ export interface RouteCandidate {
   taskScores?: Readonly<Record<string, number>>;
   /** 本机实测的每任务成本上限（美分）。未知就是未知，不要填 0。 */
   costCeilingCents?: number;
+  /**
+   * 这个成本数字的来源：本机实测（同任务历史）、Arena 每任务中位成本、或调用方直接给定。
+   * 界面要如实显示口径——参考值不能冒充实测。
+   */
+  costSource?: 'measured' | 'arena-median' | 'caller';
   durationCeilingSeconds?: number;
   allowanceEstimates?: Readonly<Record<string, number>>;
   /** 本机实测：这一路线的每轮成本与期望轮次，用于算“交付开销”。 */
@@ -103,11 +108,17 @@ export interface RouteDecision {
   route?: { engine: string; provider: string; model: string; effort: string };
   /** 看过但因阈值没选的那条候选。 */
   consideredRoute?: { engine: string; provider: string; model: string; effort: string };
+  /** 上面那条候选自己的分数——`score` 永远属于真正执行的那条路线。 */
+  consideredScore?: number | null;
   score?: number | null;
   scoreSource?: string | null;
   bestFeasibleScore?: number | null;
   requiredScore?: number | null;
   costCeilingCents?: number;
+  /** 执行这条路线要花掉的完整交付成本（交接 + 执行 + 验收 + 返工），预留按它算。 */
+  deliveredCents?: number;
+  /** 成本口径：实测 / Arena 每任务中位 / 调用方给定。 */
+  costBasis?: 'measured' | 'arena-median' | 'caller';
   remainingCentsIfFullySpent?: number;
   economics?: {
     frontDeskDeliveredCents: number | null;
@@ -204,7 +215,11 @@ export function selectRoute(
   }
 
   const remaining = request.budgetCents - (request.spentCents ?? 0);
+  const machineCheckable = request.acceptanceMachineCheckable === true;
   const frontKey = keyOf(request.frontDesk);
+  // 交接/验收成本以「前台自己干一轮」为基准；前台不在候选里时退回候选自身成本。
+  const frontCostHint = candidates
+    .find((candidate) => keyOf(tupleOf(candidate)) === frontKey)?.costCeilingCents;
   const preferredKey = request.preferredRoute ? keyOf(request.preferredRoute) : null;
   const required = new Set(request.requiredCapabilities);
   const excluded: RouteDecision['excluded'] = [];
@@ -214,6 +229,7 @@ export function selectRoute(
     score: number;
     scoreSource: string | null;
     cost: number;
+    delivered: number;
     allowance: number | undefined;
   }> = [];
 
@@ -224,6 +240,11 @@ export function selectRoute(
     const arenaScore = declared === undefined ? arenaScoreFor(candidate.model, request.taskType) : null;
     const score = declared ?? arenaScore?.index;
     const cost = candidate.costCeilingCents;
+    const delivered = !isAmount(cost)
+      ? Number.POSITIVE_INFINITY
+      : key === frontKey
+        ? cost
+        : deliveredForDispatch(candidate, frontCostHint ?? cost, machineCheckable);
     const allowanceEstimate = request.allowance
       ? candidate.allowanceEstimates?.[request.allowance.bucket]
       : undefined;
@@ -235,7 +256,8 @@ export function selectRoute(
     else if (![...required].every((capability) => candidate.capabilities.includes(capability))) reason = 'missing_capability';
     else if (request.failure && key === keyOf(request.failure.route)) reason = 'previous_route_failed';
     else if (score === undefined || !Number.isFinite(score)) reason = 'no_comparable_task_score';
-    else if (!isAmount(cost) || cost > remaining) reason = 'outside_budget_or_unknown_cost';
+    // 预算按完整交付开销判：交接和验收也是真金白银，不能只比模型自身的上限。
+    else if (!isAmount(cost) || delivered > remaining) reason = 'outside_budget_or_unknown_cost';
     else if (request.allowance && (!isAmount(allowanceEstimate)
       || allowanceEstimate > request.allowance.limitUnits - (request.allowance.spentUnits ?? 0))) {
       reason = 'outside_allowance_budget_or_unknown_usage';
@@ -253,6 +275,7 @@ export function selectRoute(
       score: score as number,
       scoreSource: declared !== undefined ? 'caller' : arenaScore?.source ?? null,
       cost: cost as number,
+      delivered,
       allowance: allowanceEstimate,
     });
   }
@@ -278,19 +301,17 @@ export function selectRoute(
   const requiredScore = best - gap;
   const pickPool = eligible.filter((item) => item.score >= requiredScore);
   const pool = pickPool.length ? pickPool : eligible;
-  pool.sort((a, b) => a.cost - b.cost
+  pool.sort((a, b) => a.delivered - b.delivered
+    || a.cost - b.cost
     || b.score - a.score
     || Number(b.key === frontKey) - Number(a.key === frontKey)
     || a.key.localeCompare(b.key, 'en'));
   const chosen = preferred ?? pool[0];
 
   const margin = request.dispatchMargin ?? 0.15;
-  const machineCheckable = request.acceptanceMachineCheckable === true;
   const frontItem = eligible.find((item) => item.key === frontKey);
-  const frontDelivered = frontItem ? frontItem.cost : null;
-  const chosenDelivered = chosen.key === frontKey
-    ? chosen.cost
-    : deliveredForDispatch(chosen.candidate, frontItem?.cost ?? chosen.cost, machineCheckable);
+  const chosenDelivered = chosen.delivered;
+  const frontDeliveredForDecision = frontItem ? frontItem.delivered : null;
 
   let action: RouteAction;
   let selectionReason: RouteSelectionReason;
@@ -306,38 +327,47 @@ export function selectRoute(
   } else if (frontItem.score < requiredScore) {
     [action, selectionReason] = ['delegate', 'quality_required'];
   } else {
-    const saving = frontDelivered ? (frontDelivered - chosenDelivered) / frontDelivered : 0;
+    const saving = frontItem.delivered > 0
+      ? (frontItem.delivered - chosenDelivered) / frontItem.delivered
+      : 0;
     [action, selectionReason] = saving >= margin
       ? ['delegate', 'cost_margin_met']
       : ['self', 'dispatch_margin_not_met'];
   }
 
+  const fallsBackToFront = action === 'self' && chosen.key !== frontKey;
+  const executedItem = action === 'self' ? frontItem : chosen;
   const executed = action === 'self' ? request.frontDesk : tupleOf(chosen.candidate);
+  const executedScore = executedItem?.score ?? null;
+  const executedDelivered = executedItem?.delivered ?? chosen.delivered;
   const decision: RouteDecision = {
     action,
     selectionReason,
     route: { engine: executed[0], provider: executed[1], model: executed[2], effort: executed[3] },
-    score: Number.isFinite(chosen.score) ? chosen.score : null,
-    scoreSource: chosen.scoreSource,
+    score: executedScore !== null && Number.isFinite(executedScore) ? executedScore : null,
+    scoreSource: executedItem?.scoreSource ?? null,
     bestFeasibleScore: best,
     requiredScore,
-    costCeilingCents: chosen.cost,
-    remainingCentsIfFullySpent: remaining - chosen.cost,
+    costCeilingCents: executedItem?.cost,
+    deliveredCents: Number.isFinite(executedDelivered) ? executedDelivered : undefined,
+    costBasis: executedItem?.candidate.costSource,
+    remainingCentsIfFullySpent: remaining - executedDelivered,
     economics: {
-      frontDeskDeliveredCents: frontDelivered,
+      frontDeskDeliveredCents: frontDeliveredForDecision,
       chosenDeliveredCents: chosenDelivered,
       dispatchMargin: margin,
       machineCheckableAcceptance: machineCheckable,
     },
     excluded,
   };
-  if (action === 'self' && chosen.key !== frontKey) {
+  if (fallsBackToFront) {
     decision.consideredRoute = {
       engine: chosen.candidate.engine,
       provider: chosen.candidate.provider,
       model: chosen.candidate.model,
       effort: chosen.candidate.effort,
     };
+    decision.consideredScore = Number.isFinite(chosen.score) ? chosen.score : null;
   }
   if (action !== 'self') {
     decision.handoff = {
@@ -345,7 +375,7 @@ export function selectRoute(
       acceptance: request.acceptance,
       requiredCapabilities: [...required].sort(),
       remainingBudgetCents: remaining,
-      reservedCents: chosen.cost,
+      reservedCents: Number.isFinite(executedDelivered) ? executedDelivered : chosen.delivered,
       failure: request.failure ?? null,
     };
   }

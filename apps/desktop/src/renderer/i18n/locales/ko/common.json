@@ -25395,5 +25395,54 @@
         "restoreDetail": "기기가 온라인으로 돌아오면 모든 서비스가 자동으로 재개됩니다."
       }
     }
+  },
+  "modelArena": {
+    "title": "모델 순위",
+    "description": "Arena 에이전트 점수와 작업당 비용. 경로 선택에만 쓰며 요청을 보내지 않습니다.",
+    "boardLabel": "보드",
+    "board": {
+      "code": "코드",
+      "work": "업무",
+      "chat": "대화"
+    },
+    "onlyAvailable": "이 컴퓨터에서 실행 가능한 모델만",
+    "available": "경로 {{count}}개",
+    "notConnected": "연결 안 됨",
+    "loading": "로컬 모델 카탈로그를 읽는 중…",
+    "unavailable": "로컬 모델 카탈로그를 읽을 수 없습니다. 잠시 후 다시 시도하세요.",
+    "empty": "이 컴퓨터에서 사용할 수 있는 모델이 없습니다.",
+    "footer": "Arena {{asOf}} · {{total}}개 모델, 이 컴퓨터에서 {{available}}개 사용 가능",
+    "chartTitle": "Pareto 전선 · 비용 대비 최고 점수",
+    "frontierLegend": "전선",
+    "availableLegend": "이 컴퓨터에서 사용 가능",
+    "chartAria": "모델 지수와 작업당 비용 분포",
+    "chartHint": "가로축은 작업당 중간 비용(로그), 세로축은 Arena 지수입니다. 전선 위의 점은 그 가격대에서 가장 높은 점수입니다.",
+    "chartEmpty": "이 보드에는 그래프를 그릴 만큼의 비용 데이터가 없습니다.",
+    "offFrontierLegend": "사용 가능하지만 전선 밖",
+    "perTask": "작업당",
+    "routesHere": "이 컴퓨터의 경로 {{count}}개",
+    "trialRequest": "작업 시산",
+    "trialPlaceholder": "예: Python 함수의 빈 목록 크래시 수정",
+    "trialBudget": "예산(센트)",
+    "trialRun": "경로 시산",
+    "trialAcceptance": "검수 통과",
+    "trialInvalid": "작업과 예산을 확인하세요: {{detail}}",
+    "trialEconomics": "자체 {{self}}c · 위임 {{routed}}c · 기준 {{margin}}%",
+    "costBasisArena": "비용 기준: Arena 작업당 중간값",
+    "action": {
+      "self": "여기서 실행",
+      "delegate": "위임",
+      "escalate": "경로 전환",
+      "blocked": "실행 불가"
+    },
+    "reason": {
+      "front_desk_on_frontier": "프런트가 이미 비용/품질 전선 위에 있습니다.",
+      "quality_required": "프런트가 품질 하한에 못 미쳐 더 강한 경로가 필요합니다.",
+      "cost_margin_met": "같은 품질에서 위임이 더 싸고 기준을 넘습니다.",
+      "dispatch_margin_not_met": "위임으로 아끼는 양이 인계와 검수 비용에 못 미칩니다.",
+      "previous_route_failed": "이전 경로가 실패했습니다. 다른 경로로 바꿉니다.",
+      "user_selected_route": "경로를 직접 지정했으므로 기준보다 우선합니다.",
+      "front_desk_infeasible": "프런트 경로를 여기서 쓸 수 없습니다(모델 또는 추론 단계 불일치). 위임만 가능합니다."
+    }
   }
 }

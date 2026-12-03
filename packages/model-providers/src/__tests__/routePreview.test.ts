@@ -1,0 +1,115 @@
+/**
+ * 候选摊平与榜单对齐：这两层都在回答“本机到底能用什么”，错一条就会把
+ * 用户关掉的模型、承诺不了的档位、未知的成本带进派单决策。
+ */
+import { describe, expect, it } from 'vitest';
+
+import {
+  arenaCostCentsFor,
+  buildLeaderboard,
+  candidatesFromProviders,
+  capabilitiesForRoute,
+  inferTaskType,
+  normalizeEffort,
+  type ProviderDirectoryEntry,
+} from '../index.js';
+
+const providers = (overrides: ProviderDirectoryEntry[] = []): ProviderDirectoryEntry[] => [
+  {
+    id: 'opencode-go',
+    connected: true,
+    models: {
+      pi: [
+        { id: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'] },
+        { id: 'mimo-v2.6-flash', efforts: ['high'] },
+      ],
+    },
+  },
+  ...overrides,
+];
+
+describe('候选摊平', () => {
+  it('停用的供应商、停用的模型不进候选', () => {
+    const { candidates } = candidatesFromProviders([
+      { ...providers()[0], suspended: true },
+      {
+        id: 'codex-local',
+        connected: true,
+        models: { codex: [{ id: 'gpt-6.2-sol', efforts: ['high'], disabled: true }] },
+      },
+    ], 'code');
+    expect(candidates).toEqual([]);
+  });
+
+  it('没声明推理档的模型不补默认档', () => {
+    const { candidates, catalog } = candidatesFromProviders([
+      { id: 'p', connected: true, models: { pi: [{ id: 'x', efforts: [] }, { id: 'y', effortsUnknown: true, efforts: ['high'] }] } },
+    ], 'code');
+    expect(candidates).toEqual([]);
+    expect(catalog.get(JSON.stringify(['pi', 'p', 'x']))).toBeUndefined();
+  });
+
+  it('每条路线带自己的能力，而不是抄任务要求', () => {
+    const { candidates } = candidatesFromProviders([
+      { id: 'p', connected: true, models: { acp: [{ id: 'remote', efforts: ['high'] }] } },
+    ], 'code');
+    expect(candidates[0]?.capabilities).toEqual(['text']);
+    expect(capabilitiesForRoute('pi')).toContain('terminal');
+  });
+
+  it('成本按每条路线自己的 Arena 中位价，未知就留空', () => {
+    const { candidates } = candidatesFromProviders(providers(), 'code');
+    const flash = candidates.find((item) => item.model === 'deepseek-v4.1-flash' && item.effort === 'high');
+    const unknown = candidatesFromProviders([
+      { id: 'p', connected: true, models: { pi: [{ id: 'no-arena-row', efforts: ['high'] }] } },
+    ], 'code').candidates[0];
+    expect(flash?.costSource).toBe('arena-median');
+    expect(unknown?.costCeilingCents).toBeUndefined();
+    expect(unknown?.costSource).toBe('arena-median');
+  });
+
+  it('调用方给实测成本时覆盖参考价', () => {
+    const { candidates } = candidatesFromProviders(providers(), 'code', { costPerTaskCents: 3 });
+    expect(candidates.every((item) => item.costCeilingCents === 3 && item.costSource === 'measured')).toBe(true);
+  });
+});
+
+describe('榜与档位对齐', () => {
+  it('档位名两边写法不同也能对上', () => {
+    expect(normalizeEffort('xHigh')).toBe('xhigh');
+    expect(normalizeEffort('Max')).toBe('max');
+    expect(normalizeEffort(null)).toBeNull();
+  });
+
+  it('本机只有 High 时，同名模型的 Max 那行不算可用', () => {
+    const board = buildLeaderboard(
+      [{ engine: 'claude-code', provider: 'anthropic', model: 'anthropic/claude-opus-5-5', efforts: ['high'] }],
+      'code',
+      { onlyAvailable: true },
+    );
+    const cells = board.rows.map((row) => `${row.effort}`);
+    expect(cells).toEqual(['High']);
+    expect(board.rows[0]?.routes.map((route) => route.effort)).toEqual(['high']);
+  });
+
+  it('成本上限只高估：档位对不上时取该模型最贵的一行', () => {
+    const exact = arenaCostCentsFor('gpt-6.2-sol', 'high');
+    const fallback = arenaCostCentsFor('gpt-6.2-sol', 'nonexistent-tier');
+    expect(exact).toBeTypeOf('number');
+    expect(fallback).toBeTypeOf('number');
+    expect(fallback as number).toBeGreaterThanOrEqual(exact as number);
+  });
+});
+
+describe('任务分类', () => {
+  it('中英文都能认出代码任务', () => {
+    expect(inferTaskType('修一个 Python 函数的空列表崩溃')).toBe('code');
+    expect(inferTaskType('fix an empty-list crash in a Python function')).toBe('code');
+  });
+
+  it('文档任务与普通问答分开', () => {
+    expect(inferTaskType('把这份会议记录整理成待办')).toBe('document');
+    expect(inferTaskType('summarize these meeting minutes')).toBe('document');
+    expect(inferTaskType('78 人里至少几个人同月出生')).toBe('qa');
+  });
+});

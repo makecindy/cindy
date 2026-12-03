@@ -25390,5 +25390,54 @@
         "restoreDetail": "裝置重新上線後自動恢復各項服務。"
       }
     }
+  },
+  "modelArena": {
+    "title": "模型榜",
+    "description": "Arena 智能體榜的分數與每任務成本；只用於選路，不發請求。",
+    "boardLabel": "分榜",
+    "board": {
+      "code": "程式碼",
+      "work": "工作",
+      "chat": "問答"
+    },
+    "onlyAvailable": "只看本機可用",
+    "available": "可用 {{count}} 條",
+    "notConnected": "未連線",
+    "loading": "讀取本機模型目錄…",
+    "unavailable": "讀不到本機模型目錄，請稍後再試。",
+    "empty": "本機沒有可用的模型。",
+    "footer": "Arena {{asOf}} · 共 {{total}} 個模型，本機可用 {{available}} 個",
+    "chartTitle": "Pareto 前緣 · 同等品質裡最便宜",
+    "frontierLegend": "前緣線",
+    "availableLegend": "本機可用",
+    "chartAria": "模型指數與每任務成本的分布圖",
+    "chartHint": "橫軸是每任務中位成本（對數），縱軸是 Arena 指數；線上每個點都是它價格檔位裡分數最高的模型。",
+    "chartEmpty": "這一榜沒有足夠的成本資料可畫圖。",
+    "offFrontierLegend": "可用但不在前緣",
+    "perTask": "每任務",
+    "routesHere": "本機可用 {{count}} 條路線",
+    "trialRequest": "試算一條任務",
+    "trialPlaceholder": "例如：修一個 Python 函式的空列表崩潰",
+    "trialBudget": "預算（美分）",
+    "trialRun": "試算路線",
+    "trialAcceptance": "通過驗收",
+    "trialInvalid": "請檢查任務與預算：{{detail}}",
+    "trialEconomics": "自辦 {{self}} 分 · 派單 {{routed}} 分 · 門檻 {{margin}}%",
+    "costBasisArena": "成本口徑：Arena 每任務中位",
+    "action": {
+      "self": "自己做",
+      "delegate": "派單",
+      "escalate": "換路線接手",
+      "blocked": "無法執行"
+    },
+    "reason": {
+      "front_desk_on_frontier": "前台就在成本／品質前緣上，自己做最划算。",
+      "quality_required": "前台達不到品質下限，必須交給更強的路線。",
+      "cost_margin_met": "同等品質下派單更便宜，且超過門檻。",
+      "dispatch_margin_not_met": "派單省得不夠多，不值得多一輪交接與驗收。",
+      "previous_route_failed": "上一條路線失敗了，換一條接手。",
+      "user_selected_route": "使用者明確指定了路線，優先於門檻。",
+      "front_desk_infeasible": "前台這條路線在目錄裡不可用（模型或推理檔位對不上），只能派單。"
+    }
   }
 }

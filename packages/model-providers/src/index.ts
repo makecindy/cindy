@@ -365,12 +365,16 @@ export {
   ROUTE_FIELDS,
 } from './routePolicy.js';
 export {
-  buildLeaderboard,
+  arenaCostCentsFor,
   arenaNameFor,
+  buildLeaderboard,
+  normalizeEffort,
 } from './modelLeaderboard.js';
 export {
   candidatesFromProviders,
+  capabilitiesForRoute,
   capabilitiesForTask,
+  inferTaskType,
   planTask,
 } from './routePreview.js';
 export type {

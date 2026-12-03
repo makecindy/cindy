@@ -62,6 +62,41 @@ describe('Arena 冷启动评分', () => {
   });
 });
 
+describe('预算', () => {
+  it('按完整交付开销判预算：模型自身不超，但交接与验收使其超了 → 排除', () => {
+    // 预算 10 分；候选模型 10 分，交接 1 分、人工验收 1 分 → 交付 12 分。
+    const decision = selectRoute(
+      request({ qualityGap: 20, budgetCents: 10, taskType: 'document', acceptanceMachineCheckable: false }),
+      [route({ model: 'deepseek-v4.1-flash', costCeilingCents: 1, capabilities: ['text'] }),
+       route({ model: 'gpt-6.2-sol', engine: 'codex', provider: 'openai', costCeilingCents: 10, capabilities: ['text'] })],
+      catalogEffortsFrom([
+        { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
+        { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+      ]),
+    );
+    expect(decision.action).toBe('self');
+    expect(decision.excluded).toContainEqual({
+      route: ['codex', 'openai', 'gpt-6.2-sol', 'medium'],
+      reason: 'outside_budget_or_unknown_cost',
+    });
+  });
+
+  it('派单时预留的是完整交付开销，交接与验收都在里面', () => {
+    const decision = selectRoute(
+      request({ qualityGap: 20, budgetCents: 100, taskType: 'document', acceptanceMachineCheckable: false }),
+      [route({ model: 'deepseek-v4.1-flash', costCeilingCents: 10, capabilities: ['text'] }),
+       route({ model: 'gpt-6.2-sol', engine: 'codex', provider: 'openai', costCeilingCents: 4, capabilities: ['text'] })],
+      catalogEffortsFrom([
+        { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
+        { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+      ]),
+    );
+    expect(decision.action).toBe('delegate');
+    expect(decision.handoff?.reservedCents).toBe(decision.deliveredCents);
+    expect(decision.deliveredCents as number).toBeGreaterThan(4);
+  });
+});
+
 describe('选路', () => {
   it('前台在质量下限内且最便宜 → 自己做', () => {
     const decision = selectRoute(
@@ -106,6 +141,12 @@ describe('选路', () => {
     );
     expect(thin.action).toBe('self');
     expect(thin.selectionReason).toBe('dispatch_margin_not_met');
+    // 退回前台后，分数与成本必须属于真正执行的前台，不能沿用没执行的候选。
+    expect(thin.route?.model).toBe('deepseek-v4.1-flash');
+    expect(thin.score).toBe(1127);
+    expect(thin.consideredRoute?.model).toBe('hy4-preview');
+    expect(thin.consideredScore).toBe(1113);
+    expect(thin.costCeilingCents).toBe(10);
     expect(thin.consideredRoute?.model).toBe('hy4-preview');
   });
 
