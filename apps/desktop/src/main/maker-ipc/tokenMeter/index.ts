@@ -75,6 +75,7 @@ export class TokenMeter {
       bodyOnly: boolean;
     },
     epoch?: number,
+    slot?: number,
   ): void {
     this.ledger.record(
       sessionId,
@@ -87,7 +88,20 @@ export class TokenMeter {
       },
       Date.now(),
       epoch,
+      slot,
     );
+  }
+
+  /**
+   * 派发时同步占住派发序槽位：大体请求的旁路扫描可能跨回合边界才完成，
+   * 先占槽保证配对数量自洽；返回槽 id，供 recordRequest 回填。
+   */
+  reserveRequest(
+    sessionId: string,
+    route: TokenMeterRouteKey,
+    epoch = this.ledger.epochOf(sessionId),
+  ): number | null {
+    return this.ledger.reserve(sessionId, route, epoch);
   }
 
   /** 当前回合代次；旁路扫描用它在提交时丢弃跨边界的过期样本。 */
