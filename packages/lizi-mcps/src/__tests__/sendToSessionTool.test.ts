@@ -640,7 +640,7 @@ describe('send_to_session tool', () => {
       ok: true,
       wake_kind: 'queued',
       queued_message_id: 'queued-by-session-1',
-      note: expect.stringContaining('list_session_queue'),
+      note: expect.stringContaining('当前宿主未提供队列或历史查询工具'),
     });
   });
 
@@ -775,7 +775,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(sent).toEqual({
       ok: true, target_session_id: remoteId, target_device_id: 'mbp', agent_kind: 'codex',
       wake_kind: 'queued', target_title: 'remote task', target_last_user_send_at: null,
-      note: expect.stringContaining('get_chat_history'),
+      note: expect.stringContaining('当前宿主未提供队列或历史查询工具'),
     });
   });
 
