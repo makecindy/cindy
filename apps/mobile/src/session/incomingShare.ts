@@ -22,6 +22,11 @@ import {
 } from '@/session/attachments';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
+import {
+  forgetIncomingSharePresented,
+  hasPresentedIncomingShares,
+  isIncomingShareExpired,
+} from '@/session/incomingSharePresented';
 
 export interface IncomingShareBatch {
   id: string;
@@ -109,6 +114,7 @@ function updateIncomingShareOwner(
   for (const batch of discarded) {
     pendingBatches.splice(pendingBatches.indexOf(batch), 1);
     acknowledgeBatch(batch);
+    void forgetIncomingSharePresented(batch.id);
     void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map((payload) => payload.contentUri ?? payload.value))
       .catch(() => undefined);
   }
@@ -280,6 +286,7 @@ export function consumeIncomingShareBatch(id: string): boolean {
   for (const completed of pendingNativeReads) completed.add(consumed.id);
   const currentIndex = pendingBatches.indexOf(consumed);
   if (currentIndex >= 0) pendingBatches.splice(currentIndex, 1);
+  void forgetIncomingSharePresented(consumed.id);
   refreshCurrentBatch();
   emit();
   return true;
@@ -298,6 +305,41 @@ export function leaveIncomingShareChooser(cancelBatchId: string | null, leave: (
   try { if (cancelBatchId) discardIncomingShareBatch(cancelBatchId); }
   catch { /* Keep the unacknowledged batch and owned files available for retry. */ }
   leave();
+}
+
+function dropIncomingShareBatch(id: string): void {
+  const index = pendingBatches.findIndex((batch) => batch.id === id);
+  if (index < 0) return;
+  const [batch] = pendingBatches.splice(index, 1);
+  refreshCurrentBatch();
+  emit();
+  if (!batch) return;
+  void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
+}
+
+/**
+ * A share the user was shown and never claimed must not come back forever.
+ * Shares that were not presented yet (login, account switch) are never touched.
+ */
+export async function expireStaleIncomingShare(native: IncomingShareNative, now = Date.now()): Promise<void> {
+  if (!await hasPresentedIncomingShares()) return;
+  const raw = native.getSharedPayloadsAsync ? await native.getSharedPayloadsAsync() : native.getSharedPayloads();
+  if (raw.length === 0) return;
+  // Legacy arrays and snapshots without a native invocation ID derive the batch
+  // ID from content alone. A newer share of the same content would collide with
+  // the old presentation record, so only durable native IDs may expire.
+  const id = native.getSharedPayloadId?.(raw);
+  if (!id) return;
+  const destinationChosen = () => pendingBatches.some((batch) => batch.id === id && batch.destination);
+  // A composer already owns this batch; it is not an ignored chooser entry.
+  if (destinationChosen()) return;
+  if (!await isIncomingShareExpired(id, now)) return;
+  // The record read is asynchronous: the user may have picked a destination in
+  // the meantime, so re-check before discarding the files they just chose.
+  if (destinationChosen()) return;
+  discardNativeShare(native, raw);
+  void forgetIncomingSharePresented(id);
+  dropIncomingShareBatch(id);
 }
 
 /** Raw local files need no asynchronous resolver; the uploader stats their size. */

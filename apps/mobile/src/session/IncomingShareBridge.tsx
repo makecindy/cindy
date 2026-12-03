@@ -7,10 +7,12 @@ import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   currentIncomingShareBatch,
+  expireStaleIncomingShare,
   receiveIncomingShare,
   useIncomingShareBatch,
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
+import { markIncomingSharePresented } from '@/session/incomingSharePresented';
 
 /**
  * 根级系统分享桥（iOS Share Extension / Android 分享入口）：未登录时先保留原生槽位；
@@ -49,6 +51,12 @@ export function IncomingShareBridge() {
               } catch { /* Older binaries may not expose the shared container. */ }
               if (!active) return;
               const owner = getMobileAuthOwner();
+              try {
+                // Only a share that was already shown to the user can expire;
+                // a snapshot waiting for sign-in is never touched here.
+                await expireStaleIncomingShare(sharing);
+              } catch { /* Keep it available; the next foreground retries. */ }
+              if (!active) return;
               try {
                 await receiveIncomingShare(sharing);
                 if (active && owner.accountKey && owner === getMobileAuthOwner()) resolveResumeSource('share', !!currentIncomingShareBatch());
@@ -96,11 +104,13 @@ export function IncomingShareBridge() {
     }
     if (segments.join('/') === 'incoming-share') {
       presentedBatchIds.current.add(batch.id);
+      void markIncomingSharePresented(batch.id);
       return;
     }
     // A storage error leaves the batch pending. Let the user leave the error
     // screen and return to retry instead of repeatedly forcing it back open.
     presentedBatchIds.current.add(batch.id);
+    void markIncomingSharePresented(batch.id);
     router.navigate('/incoming-share');
   }, [auth.initialized, auth.isAuthenticated, batch, router, segments]);
 
