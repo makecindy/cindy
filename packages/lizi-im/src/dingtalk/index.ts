@@ -1254,8 +1254,13 @@ function findMarkdownChunkSpans(text: string): {
     }
     if (text[index] === "\n") {
       const previousLineStart = text.lastIndexOf("\n", index - 1) + 1;
+      const previousPrefix = markdownBlockPrefix(text.slice(previousLineStart, index));
+      const nextPrefix = markdownBlockPrefix(text.slice(index + 1));
+      const quotePrefix = /^(?: {0,3}>[ \t]?)+$/;
+      const continuesQuote = quotePrefix.test(previousPrefix) && quotePrefix.test(nextPrefix) &&
+        previousPrefix.replace(/[^>]/g, "") === nextPrefix.replace(/[^>]/g, "");
       if (/^[ \t]*\r?\n/.test(text.slice(index + 1)) ||
-        markdownBlockPrefix(text.slice(index + 1)) ||
+        (nextPrefix && !continuesQuote) ||
         /^ {0,3}#{1,6}[ \t]+/.test(text.slice(previousLineStart, index))) {
         active.clear();
       }
