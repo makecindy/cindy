@@ -161,6 +161,10 @@ export function resolveSessionWriteDevices(
 
 export interface RemoteSessionRunStatus {
   isRunning: boolean;
+  /** Local display evidence from maker status / list-active.isTurnRunning only.
+   * Activity's running preview also covers enqueue and cold startup. Keep this
+   * separate from the maker-event boundary used to clear stale turn content. */
+  runtimeTurnRunning?: boolean;
   /** Terminal failure remains sticky until the next run, even after read acknowledgement. */
   hasTerminalError?: boolean;
   /** Existing maker:event identity, retained locally for live/history error deduplication. */
@@ -4623,6 +4627,7 @@ export const remoteSessionStore = {
     const next = clearLiveGenerationOnWideRunStart(current, {
       ...current,
       isRunning: running,
+      runtimeTurnRunning: running,
       reconnectAttempt: running ? current.reconnectAttempt : null,
       sideTaskRunning: running ? current.sideTaskRunning : false,
       startedAt: running ? (current.startedAt ?? Date.now()) : null,
@@ -4676,17 +4681,18 @@ export const remoteSessionStore = {
     }
     let changed = false;
     for (const [sessionId, { running, activityPhase, activityAttention }] of snapshotStates) {
+      // A snapshot requested before a live event must not undo its start/stop
+      // evidence (including preparation for the next accepted input).
+      if ((sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
       acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources);
       if (!running) {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
       }
       const current = readSessionRunStatus(sessionId);
-      const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
-        > activityEpochAtFetchStart;
       // A fresh host snapshot can repair a missed activity clear while the phone was
       // backgrounded. Old hosts omit these optional fields, so keep their push-only path.
-      if (!hasNewerMakerActivity && typeof activityAttention === 'boolean'
+      if (typeof activityAttention === 'boolean'
         && (isRemoteSessionLiveActivityPhase(activityPhase) || activityPhase === 'idle')) {
         if (activityPhase === 'running' || activityPhase === 'needs-interaction'
           || (activityAttention && activityPhase !== 'idle')) {
@@ -4706,7 +4712,8 @@ export const remoteSessionStore = {
       const next = clearLiveGenerationOnWideRunStart(current, {
         ...current,
         isRunning: running,
-        reconnectAttempt: running && hasNewerMakerActivity ? current.reconnectAttempt : null,
+        runtimeTurnRunning: running,
+        reconnectAttempt: null,
         sideTaskRunning: running ? current.sideTaskRunning : false,
         startedAt: running ? (current.startedAt ?? Date.now()) : null,
       });
@@ -5535,6 +5542,7 @@ export const remoteSessionStore = {
       }
       const next: RemoteSessionRunStatus = {
         isRunning,
+        runtimeTurnRunning: typeof data?.isRunning === 'boolean' ? data.isRunning : current.runtimeTurnRunning,
         ...(current.hasTerminalError !== undefined ? { hasTerminalError: current.hasTerminalError } : {}),
         ...(current.terminalError !== undefined ? { terminalError: current.terminalError } : {}),
         reconnectAttempt: null,
@@ -6227,6 +6235,9 @@ function writeMakerTurnRunning(sessionId: string, running: boolean): boolean {
 
 function writeSessionRunStatus(sessionId: string, next: RemoteSessionRunStatus): boolean {
   const current = readSessionRunStatus(sessionId);
+  // All existing terminal/reset paths clear execution evidence together. A later
+  // enqueue preview must not inherit the previous turn's runtime state.
+  if (!next.isRunning && next.runtimeTurnRunning) next = { ...next, runtimeTurnRunning: false };
   if (next.isRunning && !current.isRunning && current.hasTerminalError) {
     next = { ...next, hasTerminalError: false, terminalError: null };
   }

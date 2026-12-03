@@ -403,6 +403,7 @@
     "forkConfirmDescription": "Se creará una sesión independiente con el contexto hasta este punto. La sesión original no cambia y los mensajes futuros en cualquiera de las sesiones no afectarán a la otra.",
     "forkConfirm": "Iniciar nueva sesión",
     "forkCancel": "Cancelar",
+    "preparing": "Preparando…",
     "modelSwitchPreparation": {
       "preparing": "Preparando…",
       "failed": "Error al cambiar",

@@ -403,6 +403,7 @@
     "forkConfirmDescription": "系统会根据这里的对话上下文创建一个独立的新任务。原任务不会改变，之后两边的消息互不影响。",
     "forkConfirm": "开启新任务",
     "forkCancel": "取消",
+    "preparing": "准备中…",
     "modelSwitchPreparation": {
       "preparing": "准备中…",
       "failed": "切换失败",

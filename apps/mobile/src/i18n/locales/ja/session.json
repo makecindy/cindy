@@ -403,6 +403,7 @@
     "forkConfirmDescription": "この時点の会話コンテキストを使って、独立した新しいセッションを作成します。元のセッションは変更されず、以後のメッセージは互いに影響しません。",
     "forkConfirm": "新しいセッションを始める",
     "forkCancel": "キャンセル",
+    "preparing": "準備中…",
     "modelSwitchPreparation": {
       "preparing": "準備中…",
       "failed": "切り替えに失敗",

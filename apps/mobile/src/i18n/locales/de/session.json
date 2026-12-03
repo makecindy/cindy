@@ -403,6 +403,7 @@
     "forkConfirmDescription": "Mit dem Kontext an dieser Stelle wird eine separate Sitzung erstellt. Die ursprüngliche Sitzung bleibt unverändert. Künftige Nachrichten in einer Sitzung beeinflussen die andere nicht.",
     "forkConfirm": "Neue Sitzung starten",
     "forkCancel": "Abbrechen",
+    "preparing": "Wird vorbereitet…",
     "modelSwitchPreparation": {
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",

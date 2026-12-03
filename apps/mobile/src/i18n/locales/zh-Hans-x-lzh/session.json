@@ -403,6 +403,7 @@
     "forkConfirmDescription": "将据此处言谈之上下文，另立一独立新差事。原差事不改，此后两处之讯互不相扰。",
     "forkConfirm": "另开差事",
     "forkCancel": "罢",
+    "preparing": "正备…",
     "modelSwitchPreparation": {
       "preparing": "正备…",
       "failed": "切换未成",
