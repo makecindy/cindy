@@ -1677,6 +1677,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   const linksFound: MarkdownChunkSpan[] = [];
   const parentheses: number[] = [];
   const destinationEnds = new Map<number, number>();
+  const parens: Array<{ start: number }> = [];
   const spaces: Array<{ start: number }> = [];
   const angles: Array<{ start: number }> = [];
   // Index destination syntax once, including oversized links. Length limits
@@ -1684,6 +1685,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   for (const match of text.matchAll(/\\[\s\S]|[()<>\s]/g)) {
     const char = match[0];
     if (char.length !== 1) continue;
+    if (char === "(" || char === ")") parens.push({ start: match.index });
     if (char === "(") parentheses.push(match.index);
     else if (char === ")") {
       const start = parentheses.pop();
@@ -1728,19 +1730,36 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
       !/^\(<?https?:\/\//i.test(syntax.slice(index + 1, index + 11))) continue;
     const angled = syntax[index + 2] === "<";
     const destinationStart = index + 2 + (angled ? 1 : 0);
-    const end = angled ? angles[markdownSpanIndex(angles, destinationStart)]?.start : destinationEnds.get(index + 1);
-    if (end === undefined || (angled && (syntax[end] !== ">" || syntax[end + 1] !== ")")) ||
-      (spaces[markdownSpanIndex(spaces, destinationStart)]?.start ?? text.length) < end) continue;
+    const space = spaces[markdownSpanIndex(spaces, destinationStart)]?.start ?? text.length;
+    let end = angled ? angles[markdownSpanIndex(angles, destinationStart)]?.start : undefined;
+    if (!angled) {
+      let cursor = markdownSpanIndex(parens, destinationStart);
+      for (;;) {
+        const at = parens[cursor]?.start ?? text.length;
+        if (at >= space) { end = space < text.length ? space : undefined; break; }
+        if (text[at] === ")") { end = at; break; }
+        const pair = destinationEnds.get(at);
+        if (pair === undefined || pair >= space) break;
+        cursor = markdownSpanIndex(parens, pair, true);
+      }
+    }
+    if (end === undefined || (angled && text[end] !== ">") || space < end) continue;
+    const afterDestination = end + Number(angled);
+    // Titles are opaque, including parentheses inside quoted titles. Resolve
+    // them after the URL so title punctuation cannot change its boundary.
+    const tail = text.slice(afterDestination).match(/^(?:[ \t\r\n]+(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\)))?[ \t\r\n]*\)/);
+    if (!tail || /\r?\n[ \t]*\r?\n/.test(tail[0])) continue;
+    const linkEnd = afterDestination + tail[0].length;
     if (!image && index - start > 1 && index - start <= 513 && end - destinationStart <= 2048) linksFound.push({
       start,
-      end: end + (angled ? 2 : 1),
+      end: linkEnd,
       opening: "",
       closing: "",
     });
     // Deactivate earlier link labels without discarding image descriptions,
     // which may contain links. A position threshold avoids rescanning ancestors.
     if (!image) activeLinkStart = index;
-    index = end + (angled ? 1 : 0);
+    index = linkEnd - 1;
   }
 
   return { code: ranges.sort((left, right) => left.start - right.start), links: linksFound };

@@ -767,6 +767,14 @@ describe("DingTalkIM", () => {
     ["image in link label", "[![first](https://example.com/first.png)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["link in image label", "![a [docs](https://example.com/docs)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["inactive outer link", "[[docs](https://example.com/docs)](https://example.com/`) ![alt](https://example.com/image.png) tail`", false],
+    ["double-quoted title", '[docs](https://example.com/ "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["single-quoted title", "[docs](https://example.com/ 'tip `') ![alt](https://example.com/image.png) tail`", true],
+    ["parenthesized title", "[docs](https://example.com/ (tip `)) ![alt](https://example.com/image.png) tail`", true],
+    ["angled URL with title", '[docs](<https://example.com/> "tip `") ![alt](https://example.com/image.png) tail`', true],
+    ["title parentheses", '[docs](https://example.com/ "tip ) (`") ![alt](https://example.com/image.png) tail`', true],
+    ["escaped title quote", '[docs](https://example.com/ "tip \\" `") ![alt](https://example.com/image.png) tail`', true],
+    ["unclosed title is literal", '[docs](https://example.com/ "tip `) ![alt](https://example.com/image.png) tail`', false],
+    ["enclosing code before title", '`[docs](https://example.com/ "tip") ![alt](https://example.com/image.png) tail`', false],
     ["real enclosing code", "`[docs](https://example.com/) ![alt](https://example.com/image.png)`", false],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
@@ -817,11 +825,11 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["a\\]b", "a[b]c"])("recognizes and keeps the complete %s link label", async (label) => {
+  it.each([["a\\]b", ""], ["a[b]c", ""], ["docs", ' "tip ) (`"']])("recognizes and keeps the complete %s link label", async (label, title) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
-    const link = `[${label}](https://example.com/?query=${"q".repeat(200)})`;
+    const link = `[${label}](https://example.com/?query=${"q".repeat(200)}${title})`;
     const prefix = `# Result\n${"x".repeat(3390)}`;
     try {
       await im.init();
