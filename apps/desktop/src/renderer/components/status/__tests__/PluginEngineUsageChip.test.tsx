@@ -504,4 +504,39 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).not.toContain('剩余 95%');
     expect(localStorage.getItem('usageChip.collapsed')).toBeNull();
   });
+
+  // #15000 / unit: the compact plugin chip summary follows the same rule as the task
+  // chip — an alarming window must be readable before hover, not only inside the card.
+  it('收起时优先显示告警窗口而不是最近的一段', async () => {
+    localStorage.setItem('usageChip.collapsed', 'true');
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-collapsed-alert');
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        { label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 },
+        { label: 'weekly', windowMinutes: 10080, remainingPercent: 20, resetsAt: now + 86_400_000 },
+      ],
+    };
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage: vi.fn(async () => snapshot) } });
+    const i18n = await makeI18n('zh-CN');
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="agy-parity-collapsed-alert:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          modelName="Gemini 4 Neon"
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('剩余 20%');
+    expect(trigger.textContent).not.toContain('剩余 80%');
+  });
 });

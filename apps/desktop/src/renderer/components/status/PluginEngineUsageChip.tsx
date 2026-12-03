@@ -542,6 +542,14 @@ export function PluginEngineUsageChip({
       : balanceSegments.length > 0
         ? balanceSegments
         : [t('quotaCard.resetPending')];
+  // 收起态摘要与任务额度 chip 同一把尺子：告警窗口优先(crit 优先于 warn)，没有告警
+  // 才留最近的一段。收起只压缩信息量，不把额度预警藏到悬停之后(#15000)。
+  const alertingWindowIndex = (() => {
+    const crit = chipWindows.findIndex((window) => window.level === 'crit');
+    return crit >= 0 ? crit : chipWindows.findIndex((window) => window.level === 'warn');
+  })();
+  const collapsedSummary =
+    !mixed && alertingWindowIndex >= 0 ? windowSegments[alertingWindowIndex] : chipSegments[0];
 
   const title = name || t('quotaCard.usageTitle');
   const baseAccount = pluginEngineUsageAccount(usage, {
@@ -653,7 +661,7 @@ export function PluginEngineUsageChip({
             data-testid="task-usage-trigger"
           >
             <UsageChipLabel collapsed={!expanded} label={renderSegmentedLabel(chipSegments)}
-              summary={chipSegments[0]} />
+              summary={collapsedSummary} />
           </button>
         </PopoverTrigger>
         {collapseControl}
