@@ -165,7 +165,8 @@ import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
 import { getHostSourceDevice, getRemoteLinkCloseEpoch, getSelfDeviceId, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { readDeviceProviderCatalog, readDeviceProviderViews, readRemotePluginEngines, readRemoteProviderRoute, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { setPluginModelPickerPluginEnginesProvider } from '../cindy-brain/ghostModelPicker.js';
 import { checkDeviceRoute } from '../remote-agent/controller/deviceRouteCheck.js';
 import { cancelPendingRemoteStart, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture } from '../remote-agent/controller/startRemote.js';
@@ -472,7 +473,7 @@ import {
   type GhostSetupInteractionSnapshot,
 } from '../cindy-brain/ghostSetupInteractionBridge.js';
 import { getGhostSetupCoordinator, initGhostSetupCoordinator } from '../cindy-brain/ghostSetupCoordinator.js';
-import { classifyGhostVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
+import { classifyGhostTargetVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
 import { resolveSafe as resolveCindyMediaUrl, supportedMime as isCindyMediaMime } from '../cindy-media/blobStore.desktop.js';
 import { companionAvatarCache } from '../companion-cloud/avatarCacheHost.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
@@ -496,7 +497,6 @@ import {
   isGhostAvailableForActiveSession,
 } from '../cindy-brain/index.js';
 import {
-  hasDeliveryNamespace,
   installedGhostStoragePart,
 } from '../../shared/pluginIdentity.js';
 import {
@@ -558,10 +558,14 @@ import {
 import {
   createSessionControlService,
   sessionQueueOriginForDispatcher,
+  type SessionControlRemotePluginCaller,
 } from './sessionControlService.js';
 import { runSessionExecutionAction } from './sessionExecutionActions.js';
 import {
   createQueueReorderAdapter,
+  type SessionQueueControlResult,
+  type SessionQueueHoldGate,
+  type SessionQueueHoldReleaseResult,
   type SessionQueueMoveResult,
   type SessionQueueSteerResult,
 } from './sessionQueueControl.js';
@@ -1125,7 +1129,9 @@ import { normalizeSessionContextWindowBoundsRoute } from '../../shared/sessionCo
 import { readWorkflowProgressForSession } from '../workflow-progress/reader.js';
 import { readSessionBackgroundTaskOutputTail } from '../background-task-output/reader.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
+import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession } from './automaticContinueEligibility.js';
+import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
 import { notePromptPredictionSessionStopped } from './promptPredictionStopLedger.js';
 import {
   estimateReferenceTokens,
@@ -1283,6 +1289,7 @@ import {
   type ListWorkerQueuedMessagesResult,
   type MergeWorkerQueuedMessagesResult,
   type MoveWorkerQueuedMessageResult,
+  type HoldWorkerQueuedMessageResult,
   type OrcaTeamService,
   type OrcaWorkerEffort,
   type SendToWorkerResult,
@@ -1383,7 +1390,6 @@ import {
   createPendingAgentSwitchRegistry,
   isUserPendingAgentSwitchIntent,
   performSessionAgentSwitch,
-  projectPendingAgentSwitchIntent,
   projectPendingModelGroupTarget,
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
@@ -1501,7 +1507,6 @@ import {
   getSessionProvider,
   hasSessionProvider,
   hydrateSessionProvider,
-  normalizeSessionProviderId,
   setSessionProvider,
 } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog, getXdGatewayModelAccessSnapshot, setDiscoveredProviderModels } from '../maker-host/active-catalog.js';
@@ -1666,27 +1671,21 @@ import {
 } from '../maker-host/codex-custom-provider-route.js';
 import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
-  acceptSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
-  deferSessionRuntimeAxisMutation,
   clearSessionRuntimeRouteChange,
   recordFailedSessionRuntimeFallbackCandidate,
   getPendingSessionRuntimeMutation,
   applySessionRuntimeOverrideForStart,
   getSessionRuntimeControlSnapshot,
   isPendingSessionRuntimeRouteExplicit,
-  recordSessionRuntimeRouteChange,
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeEffort,
-  resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
   sessionRuntimeGenerationMatches,
-  settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
-  type SessionRuntimeRouteChangeActor,
 } from './sessionRuntimeControl.js';
 import {
   createChannelModelGroupOverloadFallback,
@@ -1696,7 +1695,6 @@ import {
 import {
   createHandleSetModel,
   type ApplySessionRuntimeSelection,
-  type InternalRuntimeSelectionOptions,
 } from './sessionRuntimeSelectionApply.js';
 import {
   createSessionRuntimeCleanup,
@@ -1705,6 +1703,7 @@ import {
   createUpdateScheduledPreference,
 } from './sessionRuntimeProjection.js';
 import { createResolvePendingRuntimeAxisPatch } from './pendingRuntimeAxisPatch.js';
+import { createAgentDeviceRuntimeSelection } from './agentDeviceRuntimeSelection.js';
 import { assertModelRouteUsableWith } from './modelRouteAdmission.js';
 import {
   clearPendingCredentialSwitchWith,
@@ -3042,6 +3041,8 @@ interface OrcaCollabService {
           | 'NOT_FOUND'
           | 'QUEUED_MESSAGE_NOT_FOUND'
           | 'MESSAGE_CONSUMING'
+          | 'MESSAGE_HELD'
+          | 'QUEUE_HELD_BOUNDARY'
           | 'NOT_AUTHORIZED'
           | 'INVALID_ARGS'
           | 'UNSUPPORTED_CAPABILITY'
@@ -3062,6 +3063,8 @@ interface OrcaCollabService {
           | 'NOT_FOUND'
           | 'QUEUED_MESSAGE_NOT_FOUND'
           | 'MESSAGE_CONSUMING'
+          | 'MESSAGE_HELD'
+          | 'QUEUE_HELD_BOUNDARY'
           | 'NOT_AUTHORIZED'
           | 'INVALID_ARGS'
           | 'UNSUPPORTED_CAPABILITY'
@@ -3084,6 +3087,25 @@ interface OrcaCollabService {
     position: number;
   }) => Promise<
     SessionQueueMoveResult | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
+  >;
+  holdSessionQueuedMessage: (params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    beforeMutation?: () => Promise<void>;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+  }) => Promise<
+    | SessionQueueControlResult
+    | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
+  >;
+  releaseSessionQueueHold: (params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    beforeMutation?: () => Promise<void>;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+  }) => Promise<
+    | SessionQueueHoldReleaseResult
+    | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
   >;
   steerSession: (params: {
     callerSessionId?: string;
@@ -3348,6 +3370,14 @@ interface OrcaCollabService {
     queuedMessageId: string;
     position: number;
   }) => Promise<MoveWorkerQueuedMessageResult>;
+  holdWorkerQueuedMessage: (params: {
+    callerLeadSessionId: string;
+    workerRef?: string;
+    queuedMessageId: string;
+  }) => Promise<HoldWorkerQueuedMessageResult>;
+  releaseOwnQueueHold: (params: {
+    callerLeadSessionId: string;
+  }) => Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   updateWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
     workerRef: string;
@@ -3989,15 +4019,16 @@ initGhostSetupCoordinator({
     // Coordinator 的 UI 只消费 TARGET_UNAVAILABLE 状态；这里的 message 会随
     // ensureReady 结果回到模型，因此与 ghost_info / ghost_call 共用同一口径。
     const instance = findGhostForInstanceId(ghostId);
-    const visibility = classifyGhostVisibility(
-      instance?.manifest.id ?? ghostId,
+    const visibility = classifyGhostTargetVisibility(
+      ghostId,
+      instance,
       workingDir ?? null,
       {
         listGhosts: () => getGhostManager().list(),
+        findInstalledInstance: (id: string) => getGhostManager().findInstalledInstance(id),
         isAvailableForActiveSession: isGhostAvailableForActiveSession,
         isDisabledForWorkdir: isGhostDisabledForWorkdir,
       },
-      instance && hasDeliveryNamespace(instance) ? instance.namespace : undefined,
     );
     if (!visibility.ok) return visibility;
     const ghost = visibility.ghost;
@@ -5809,14 +5840,14 @@ let healStaleExplicitProviderRouteHolder: ((
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent' },
+  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
 ) => Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }>) | null = null;
 
 /** IM model cards already own the send lock; reuse Desktop's window-safe Pi transaction. */
 export async function applyPiImModelSelectionUnderLock(
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent' },
+  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
 ): Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }> {
   if (!applyPiImModelSelectionHolder) throw new Error('Pi model selection is not ready');
   return applyPiImModelSelectionHolder(sessionId, model, providerId, previousRoute, options);
@@ -12216,6 +12247,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const agentSwitchPending = createPendingAgentSwitchRegistry({
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
+    onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
   });
   const settleAppliedModelChoice = async (sessionId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
@@ -14923,22 +14955,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 远程执行器（cindy_exec）工作类后台命令自然退出时自动续跑：走统一排队通道（空闲时立刻拉起，
   // 忙时排队并支持模型已用 BashOutput 读到完成态时撤回），保留目标会话原 planMode 与权限档。
   setRemoteExecBackgroundContinuation({
-    dispatch: async ({ sessionId, clientId, message, assertDispatchCurrent }) => {
-      await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-      const result = await sendToSessionInternal({
-        targetSessionId: sessionId,
-        message,
-        persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
-        clientId,
-        forceQueue: true,
-        inheritTargetPlanMode: true,
-        resumeWithStoredPermissionMode: true,
-        assertDispatchCurrent,
-      }, 'bot');
-      return result.ok
-        ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
-        : { ok: false };
-    },
+    dispatch: ({ sessionId, clientId, message, assertDispatchCurrent }) =>
+      // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
+      runTaskActionRequest(async () => {
+        await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
+        const result = await sendToSessionInternal({
+          targetSessionId: sessionId,
+          message,
+          persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
+          clientId,
+          forceQueue: true,
+          inheritTargetPlanMode: true,
+          resumeWithStoredPermissionMode: true,
+          assertDispatchCurrent,
+        }, 'bot');
+        return result.ok
+          ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
+          : { ok: false };
+      }),
     cancelQueued: (sessionId, clientId) => {
       if (!inputCoordinator.hasPendingQueueItem(sessionId, clientId)) return false;
       inputCoordinator.remove(sessionId, clientId);
@@ -14989,6 +15023,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : Promise.resolve(notReadyControl),
       moveQueuedMessage: (params) => handoffSessionControl
         ? handoffSessionControl.moveQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      holdQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.holdQueuedMessage(params)
         : Promise.resolve(notReadyControl),
       isSelfDeviceId: (id) => id === getSelfDeviceId(),
     },
@@ -18134,6 +18171,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 : ('user' as const),
           content: entry.content,
           consuming: entry.consuming,
+          held: entry.held,
         })),
         isWorking: isSessionTurnDispatchBoundaryBusy(
           sessionTurnActivityTracker,
@@ -18143,7 +18181,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         willQueue:
           inputCoordinator.shouldQueueNewTurn(sessionId) || sendToSessionLocks.has(sessionId),
         queuePaused: inputCoordinator.getProjection(sessionId).queuePaused,
+        queueHeld: inputCoordinator
+          .getProjection(sessionId)
+          .pendingQueue.some((item) => item.held === true),
       };
+    },
+    getWorkerQueueHeld: (sessionId: string) =>
+      inputCoordinator.getProjection(sessionId).pendingQueue.some((item) => item.held === true),
+    holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
+      // 与 stop 的 assertAuthority 同口径：入口拦一次，排队等待让完后再拦一次。
+      await gate?.assertAuthorized?.();
+      inputCoordinator.hold(sessionId, clientId);
+    },
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+      await gate?.assertAuthorized?.();
+      inputCoordinator.releaseHold(sessionId);
     },
     ensureWorkerQueueRestored: async (sessionId: string) => {
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
@@ -19772,7 +19824,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
-        return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery });
+        return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
       },
     }),
     getPluginCaller: () => {
@@ -19943,6 +19995,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
+    holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
+      await gate?.assertAuthorized?.();
+      inputCoordinator.hold(sessionId, clientId);
+    },
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+      await gate?.assertAuthorized?.();
+      inputCoordinator.releaseHold(sessionId);
+    },
     createId,
   });
 
@@ -19979,8 +20039,51 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
     return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
   };
+  const readSessionRuntimeWithAcp = createLocalSessionRuntimeReader({
+    readAcpTask: async (id) => {
+      const [row] = await getDbClient().drizzle.select({
+        model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
+        permissionMode: sessions.permissionMode, agentDeviceId: sessions.agentDeviceId,
+      }).from(sessions).where(and(eq(sessions.id, id), eq(sessions.agentKind, 'acp'),
+        eq(sessions.source, 'desktop'), ne(sessions.status, 'deleted'),
+        isNull(sessions.remoteHostId))).limit(1);
+      return row ?? null;
+    },
+    readActivity: readCanonicalSessionActivity,
+    live: (id) => maker.getSession(id),
+    readControl: async (id, agentDeviceId) => {
+      const control = getSessionRuntimeControlSnapshot(id);
+      const group = readModelGroupSessionBinding(id, { repair: false });
+      const [locked, change] = await Promise.all([
+        hasExplicitSessionTaskModel(id),
+        control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
+      ]);
+      const locationKind: 'local' | 'device' | 'share' = !agentDeviceId
+        ? 'local'
+        : isProviderShareAgentDeviceId(agentDeviceId)
+          ? 'share'
+          : 'device';
+      return {
+        runtimeGeneration: control.generation,
+        fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
+        lastRouteChange: visibleRouteChange(id, change),
+        pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, agentDeviceId),
+        routeSource: {
+          kind: locationKind,
+          providerDeviceId: agentDeviceId ?? 'local',
+          providerDeviceName: locationKind === 'share' ? null : describeAgentDevice(agentDeviceId),
+          managedBy: group ? 'model-group' : readProviderGroupBinding(id) ? 'provider-group' : null,
+        },
+      };
+    },
+    ownerGuard: () => {
+      const scope = captureDataOwnerBroadcastScope();
+      return () => isDataOwnerBroadcastScopeCurrent(scope);
+    },
+    readOther: (params) => getSessionRuntimeForControl(params),
+  });
   handoffSessionControl = {
-    getSessionRuntime: getSessionRuntimeForControl,
+    getSessionRuntime: readSessionRuntimeWithAcp,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     controlSession: (params) => sessionControlService.controlSession(params),
@@ -19990,6 +20093,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     cancelQueuedMessage: (params) => sessionControlService.cancelQueuedMessage(params),
     steerQueuedMessage: (params) => sessionControlService.steerQueuedMessage(params),
     moveQueuedMessage: (params) => sessionControlService.moveQueuedMessage(params),
+    holdQueuedMessage: (params) => sessionControlService.holdQueuedMessage(params),
     isSelfDeviceId: (id) => id === getSelfDeviceId(),
   };
 
@@ -20006,40 +20110,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     captureTargetScope: () => captureOrcaCatalogAuthority(),
   });
   orcaCollabServiceHolder = {
-    getLocalSessionRuntime: createLocalSessionRuntimeReader({
-      readAcpTask: async (id) => {
-        const [row] = await getDbClient().drizzle.select({
-          model: sessions.model, providerId: sessions.providerId, effort: sessions.effort,
-          permissionMode: sessions.permissionMode,
-        }).from(sessions).where(and(eq(sessions.id, id), eq(sessions.agentKind, 'acp'),
-          eq(sessions.source, 'desktop'), ne(sessions.status, 'deleted'),
-          isNull(sessions.agentDeviceId), isNull(sessions.remoteHostId))).limit(1);
-        return row ?? null;
-      },
-      readActivity: readCanonicalSessionActivity,
-      live: (id) => maker.getSession(id),
-      readControl: async (id) => {
-        const control = getSessionRuntimeControlSnapshot(id);
-        const group = readModelGroupSessionBinding(id, { repair: false });
-        const [locked, change] = await Promise.all([
-          hasExplicitSessionTaskModel(id),
-          control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
-        ]);
-        return {
-          runtimeGeneration: control.generation,
-          fallbackEnabled: !locked && group !== null && modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), group.selection),
-          lastRouteChange: visibleRouteChange(id, change),
-          pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, null),
-          routeSource: { kind: 'local', providerDeviceId: 'local', providerDeviceName: describeAgentDevice(null),
-            managedBy: group ? 'model-group' : readProviderGroupBinding(id) ? 'provider-group' : null },
-        };
-      },
-      ownerGuard: () => {
-        const scope = captureDataOwnerBroadcastScope();
-        return () => isDataOwnerBroadcastScopeCurrent(scope);
-      },
-      readOther: (params) => getSessionRuntimeForControl(params),
-    }),
+    getLocalSessionRuntime: readSessionRuntimeWithAcp,
     workerApprovalCatalog: orcaWorkerApproval.catalogLookups,
     listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
@@ -20063,6 +20134,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     cancelSessionQueuedMessage: (params) => sessionControlService.cancelQueuedMessage(params),
     steerSessionQueuedMessage: (params) => sessionControlService.steerQueuedMessage(params),
     moveSessionQueuedMessage: (params) => sessionControlService.moveQueuedMessage(params),
+    holdSessionQueuedMessage: (params) => sessionControlService.holdQueuedMessage(params),
+    releaseSessionQueueHold: (params) => sessionControlService.releaseQueueHold(params),
     steerSession: (params) => sessionControlService.steerSession(params),
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     getSessionRuntime: getSessionRuntimeForControl,
@@ -20157,6 +20230,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     mergeWorkerQueuedMessages: (params) => orcaTeamService.mergeWorkerQueuedMessages(params),
     steerWorkerQueuedMessage: (params) => orcaTeamService.steerWorkerQueuedMessage(params),
     moveWorkerQueuedMessage: (params) => orcaTeamService.moveWorkerQueuedMessage(params),
+    holdWorkerQueuedMessage: (params) => orcaTeamService.holdWorkerQueuedMessage(params),
+    releaseOwnQueueHold: (params) => orcaTeamService.releaseOwnQueueHold(params),
     startTeam: ({ leadSessionId, workerPermissionMode }) => startOrcaTeamForCaller(leadSessionId, workerPermissionMode),
     createWorker: async (params) => {
       params = { ...params, useCreationPrefs: true };
@@ -24124,7 +24199,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return inputCoordinator.compact(
         sid,
         typedCreateOpts,
-        opts && typeof opts === 'object' ? (opts as { userName?: string }) : undefined,
+        {
+          ...(opts && typeof opts === 'object' ? (opts as { userName?: string }) : {}),
+          ownerConfirmed: true,
+        },
       );
     },
   );
@@ -24452,6 +24530,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      const confirmedRecoveryClientId =
+        opts && typeof opts === 'object' && 'confirmedRecoveryClientId' in opts
+        && typeof opts.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
+          ? opts.confirmedRecoveryClientId.trim()
+          : undefined;
+      const ownerConfirmed = Boolean(
+        opts && typeof opts === 'object' && 'ownerConfirmed' in opts && opts.ownerConfirmed === true
+        && confirmedRecoveryClientId,
+      );
       if (opts && typeof opts === 'object' && 'expectedQueueHeadClientId' in opts) {
         const expected = requireClientId(opts.expectedQueueHeadClientId);
         const revision = 'expectedSwitchRevision' in opts ? opts.expectedSwitchRevision : undefined;
@@ -24461,9 +24548,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!agentSwitchPending.get(sid) || agentSwitchPending.revision?.(sid) !== revision) {
           return inputCoordinator.getProjection(sid);
         }
-        return inputCoordinator.retryLastError(sid, expected, revision);
+        return inputCoordinator.retryLastError(sid, expected, revision, { ownerConfirmed, confirmedRecoveryClientId });
       }
-      return inputCoordinator.retryLastError(sid);
+      return inputCoordinator.retryLastError(sid, undefined, undefined, { ownerConfirmed, confirmedRecoveryClientId });
     },
   );
 
@@ -24767,6 +24854,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
 
   ipcMain.handle(
+    MAKER_INVOKE.INPUT_SET_HOLD,
+    async (_e, sessionId: unknown, clientId: unknown, opts?: unknown) => {
+      const sid = requireSessionId(sessionId);
+      await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      return applyQueueHold(
+        inputCoordinator,
+        sid,
+        clientId === null ? null : requireClientId(clientId),
+      );
+    },
+  );
+
+  ipcMain.handle(
     MAKER_INVOKE.INPUT_MOVE,
     async (_e, sessionId: unknown, clientId: unknown, targetIndex: unknown, opts?: unknown) => {
       if (typeof targetIndex !== 'number' || !Number.isFinite(targetIndex)) {
@@ -24977,6 +25077,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ? (prov.status === 'provisioning' ? 'running' : 'error')
             : (activity?.phase ?? 'idle'),
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
+          ...(typeof activity?.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
+          ...(typeof activity?.lastActivityAtMs === 'number' ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
         } : {}),
         ...(prov ? {
           worktreeProvisioningStatus: prov.status,
@@ -25208,391 +25310,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // session 不存在(被 close / 还没 send 创建出来)就 no-op 不报错, 让 renderer
   // 可以乐观调用 (UI 更新先行, IPC 失败也不会回滚 UI, 老 agentManager 同语义)。
 
-  /**
-   * Agent 在另一台电脑上运行的任务：模型目录、来源、思考档与上下文窗口都属于那台电脑，本机目录
-   * 不参与校验，由那台的 Agent 在切换时裁决(不认识的模型直接报错，任务保持原模型)。点选仍先
-   * 记成意图、在发送时于同一把会话锁里落地，与本机任务一致。
-   */
-  const applyAgentDeviceRuntimeSelection = async (input: {
-    sessionId: string;
-    model: string;
-    providerId: unknown;
-    atomicSelection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast' } | undefined;
-    /** 渲染端按那台的目录确认过的目标上下文窗口(换到更小窗口的模型时)。 */
-    confirmedContextWindow?: number;
-    internalOptions: InternalRuntimeSelectionOptions;
-    runtimeStatus: {
-      orcaRole: string | null;
-      agentKind: string;
-      providerId: string | null;
-      effort: string | null;
-      fastMode: boolean | 'ultrafast';
-      agentDeviceId: string | null;
-      model: string | null;
-      sdkSessionId: string | null;
-    };
-    assertRuntimeOwnerCurrent(): void;
-    assertSharedTaskCurrent: { admit(): void };
-    supersededByOwnerBoundary(): boolean;
-  }): ReturnType<typeof applySessionRuntimeSelection> => {
-    const {
-      sessionId, model, providerId, atomicSelection, internalOptions, runtimeStatus,
-      assertRuntimeOwnerCurrent, assertSharedTaskCurrent, supersededByOwnerBoundary,
-    } = input;
-    let targetContextWindow = typeof input.confirmedContextWindow === 'number' && input.confirmedContextWindow > 0
-      ? input.confirmedContextWindow
-      : undefined;
-    const currentProviderId = hasSessionProvider(sessionId)
-      ? getSessionProvider(sessionId)
-      : runtimeStatus.providerId?.trim() || null;
-    await agentSwitchPending.restore?.(sessionId);
-    assertRuntimeOwnerCurrent();
-    const pendingSelection = agentSwitchPending.get(sessionId);
-    const targetProviderId =
-      typeof providerId === 'string' || providerId === null
-        ? (normalizeSessionProviderId(providerId) ?? null)
-        : internalOptions.source === 'user' && pendingSelection?.sameAgentSelection
-          ? (pendingSelection.providerId ?? null)
-          : currentProviderId;
-    const targetEffort = atomicSelection
-      ? atomicSelection.effort
-      : ((runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort']);
-    const targetFastMode = atomicSelection?.fastMode ?? runtimeStatus.fastMode;
-    const agentKind = dbToMakerAgentKind(runtimeStatus.agentKind as 'cc' | 'codex' | 'pi');
-    if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend) {
-      assertRuntimeOwnerCurrent();
-      assertSharedTaskCurrent.admit();
-      // 那台的目录里没有这个模型(例如控制端列的是任务所在电脑的目录)：现在就拒绝，
-      // 不登记一个发送时必然失败、之后每次发送都重试的意图。
-      if (runtimeStatus.agentDeviceId) {
-        await assertAgentDeviceRouteUsable(runtimeStatus.agentDeviceId, agentKind, model, targetProviderId);
-        if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-        assertRuntimeOwnerCurrent();
-        assertSharedTaskCurrent.admit();
-      }
-      // Axis-only revisions keep the receipt for this exact route, as local selections do.
-      // A new model, provider, harness or explicit execution target needs its own confirmation.
-      const previousIntent = agentSwitchPending.get(sessionId);
-      const acknowledgedWindow = targetContextWindow ?? (
-        previousIntent?.sameAgentSelection && previousIntent.model === model &&
-        previousIntent.targetAgentKind === agentKind && previousIntent.providerId === targetProviderId &&
-        (previousIntent.targetAgentDeviceId === undefined || previousIntent.targetAgentDeviceId === runtimeStatus.agentDeviceId)
-          ? previousIntent.confirmedContextWindow : undefined);
-      const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
-      const intent = {
-        ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
-        ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
-        ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
-        ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
-        ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
-        sameAgentSelection: true,
-        targetAgentKind: agentKind,
-        model,
-        providerId: targetProviderId,
-        effort: targetEffort ?? undefined,
-        fastMode: targetFastMode,
-        ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
-      };
-      const remoteChoice = {
-        ...intent,
-        ...(runtimeStatus.agentDeviceId && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
-          !internalOptions.configStaged && !internalOptions.runtimeSource
-          ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
-          : {}),
-      };
-      await agentSwitchPending.set(sessionId, remoteChoice);
-      agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(remoteChoice));
-      wakeSessionInputAfterCredentialSwitch(sessionId);
-      const response = { deferred: true, superseded: false, pendingUntilSend: true };
-      if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
-      return response;
-    }
-    if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
-    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
-    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
-    // conflict although nothing had changed; four running tasks refused an effort-only change.
-    if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
-        internalOptions.applyingPendingGeneration === undefined &&
-        (isSessionInTurn(sessionId) ||
-          (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
-      const axisOnly = internalOptions.routeExplicit === false;
-      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
-      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
-      const routeModel = waiting?.profile.model ?? model;
-      const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
-      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
-      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
-      // route must be offered there. An effort / Fast change stays on the route the task already
-      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
-      const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
-        .then((catalog) => catalog.views, (error: unknown) => {
-          if (!axisOnly) throw error;
-          log.debug('agent-device catalog unavailable for a deferred axis change', {
-            sessionId, error: error instanceof Error ? error.message : String(error),
-          });
-          return [] as ProviderView[];
-        });
-      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-      const catalogModel = findCatalogModel(
-        catalogViews.find((view) => view.id === (routeProviderId ?? effectiveSourceIdForModel(catalogViews, null, routeModel, agentKind))),
-        routeModel, agentKind, { exact: true });
-      const axes = catalogModel && atomicSelection ? resolveSessionRuntimeAxes({
-        model: catalogModel, effort: targetEffort, fastMode: targetFastMode,
-        effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
-      }) : undefined;
-      if (axes && !axes.ok) {
-        throwIpcError('INVALID_PARAMS', axes.reason === 'effort-unavailable'
-          ? `effort "${targetEffort}" is unavailable for model "${routeModel}"`
-          : `Fast is unavailable for model "${routeModel}"`);
-      }
-      const deferredEffort = axes?.ok ? axes.effort : targetEffort;
-      const deferredFastMode = axes?.ok ? axes.fastMode : targetFastMode;
-      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
-      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-      assertRuntimeOwnerCurrent();
-      // The values above were ruled on for the route waiting when this call began. If that route
-      // was replaced, applied or cancelled during either await, they describe a route that will not
-      // land: the caller reads the task again.
-      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
-      if (waiting !== stillWaiting) return { deferred: false, superseded: true };
-      // The turn may have ended during either await above. With nothing waiting, the idle path
-      // below applies the change now; registering it would miss the turn-end settlement. With a
-      // route still waiting, the change joins it and lands with it: applying it here instead would
-      // put a value ruled on for that route onto the current one and discard the route the caller
-      // was already told would take effect (PR #13828 review, 2026-11-29).
-      if (isSessionInTurn(sessionId) || stillWaiting) {
-        assertSharedTaskCurrent.admit();
-        const generation = axisOnly
-          ? deferSessionRuntimeAxisMutation({
-              sessionId,
-              source: internalOptions.source,
-              effectiveProfile: {
-                ...(internalOptions.effectiveProfile ?? {
-                  agentKind, model: runtimeStatus.model ?? model, providerId: currentProviderId,
-                  effort: (runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort'], fastMode: runtimeStatus.fastMode,
-                }),
-                agentDeviceId: runtimeStatus.agentDeviceId,
-              },
-              pendingPatch: {
-                ...(internalOptions.effortExplicit === true && atomicSelection ? { effort: deferredEffort } : {}),
-                ...(internalOptions.fastExplicit === true && atomicSelection ? { fastMode: deferredFastMode } : {}),
-              },
-            })
-          : acceptSessionRuntimeMutation({
-              sessionId,
-              source: internalOptions.source,
-              previousProfile: internalOptions.previousProfile,
-              deferred: true,
-              profile: {
-                agentKind, agentDeviceId: runtimeStatus.agentDeviceId, model, providerId: targetProviderId,
-                effort: deferredEffort, fastMode: deferredFastMode,
-              },
-            });
-        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
-          log.debug('deferred agent-device runtime projection broadcast failed', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-        return { deferred: true, superseded: false, generation, effectiveModelId: model, effectiveProviderId: targetProviderId };
-      }
-    }
-    const ownerWindowRebuild = internalOptions.deviceLinkModelSelectionOrigin === 'owner' &&
-      !isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) &&
-      (runtimeStatus.model !== model || currentProviderId !== targetProviderId);
-    const orcaSelectionOnSend = !!runtimeStatus.orcaRole && internalOptions.source === 'user' &&
-      internalOptions.applyingUserSelectionOnSend === true;
-    const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
-    const recheckExecutor = (orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
-    if (recheckExecutor) {
-      // Selection-time metadata may be absent or stale after a queued turn. Read
-      // the execution computer again; an acknowledgement is not window metadata.
-      const catalog = await readUsableAgentDeviceCatalog(
-        recheckExecutor, agentKind, model, targetProviderId,
-      );
-      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-      assertRuntimeOwnerCurrent();
-      targetContextWindow = resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, model, targetProviderId) ?? undefined;
-    }
-    let live = maker.getSession(sessionId);
-    if (ownerWindowRebuild && agentKind !== 'codex') {
-      if (runtimeStatus.sdkSessionId && (!targetContextWindow || agentKind === 'pi')) {
-        throwIpcError('PRECONDITION_FAILED', agentKind === 'pi'
-          ? 'Pi final context window on the execution computer could not be verified; runtime selection was not changed'
-          : 'target context window could not be verified; runtime selection was not changed');
-      }
-    }
-    if (live && isSessionInTurn(sessionId)) {
-      // 自动跟随(渠道默认 / 回退)在回合中不改；用户的选择由发送边界在回合外落地。
-      if (internalOptions.source !== 'user') return { deferred: false, superseded: true };
-      throwIpcError('PRECONDITION_FAILED', 'the agent is still working; change the model after this turn');
-    }
-    // 换到上下文更小的模型：与本机任务同一套保护——占用超过目标窗口的安全线时先把对话交接
-    // 成摘要、关掉当前会话，下一次发送按新模型重新开始。Orca 发送前重读目标窗口，
-    // 只有本机确认的具体窗口仍匹配时才允许重建，冷恢复也经过同一保护。
-    let rebuiltForWindow = false;
-    if (verifyWindowOnSend && targetContextWindow && !contextOverflowRolloverHolder) {
-      throwIpcError('PRECONDITION_FAILED', 'model window switch protection is unavailable; runtime selection was not changed');
-    }
-    if ((live || verifyWindowOnSend) && targetContextWindow && contextOverflowRolloverHolder) {
-      const prepared = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
-        contextWindow: targetContextWindow,
-        verifiedHandoffWindow: recheckExecutor
-          ? targetContextWindow
-          : await resolveDesktopHandoffWindow(sessionId, {
-              agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId,
-            }),
-        nextInputChars: internalOptions.nextInputChars,
-        recheckTargetPressure: true,
-        confirmedTargetPressure: ownerWindowRebuild ||
-          (!internalOptions.deviceLinkModelSelectionOrigin && (
-            orcaSelectionOnSend ? input.confirmedContextWindow === targetContextWindow
-              : internalOptions.applyingUserSelectionOnSend === true
-          )),
-        assertCanCommit: () => {
-          assertRuntimeOwnerCurrent();
-          assertSharedTaskCurrent.admit();
-        },
-      });
-      if (prepared === 'busy') {
-        throwIpcError('PRECONDITION_FAILED', 'the agent is still working; change the model after this turn');
-      }
-      if (prepared === 'confirmation-required') {
-        return { deferred: false, superseded: false, contextWindowConfirmationRequired: targetContextWindow };
-      }
-      if (verifyWindowOnSend && prepared !== 'not-needed' && prepared !== 'rebuilt') {
-        throwIpcError('PRECONDITION_FAILED', 'model window switch could not be verified; runtime selection was not changed');
-      }
-      if (verifyWindowOnSend) {
-        if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-        assertRuntimeOwnerCurrent();
-      }
-      rebuiltForWindow = prepared === 'rebuilt';
-      // Cold Pi verification can attach a runtime; use that handle for setModel.
-      if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
-    }
-    if (live && !rebuiltForWindow) {
-      // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
-      // 并接上原来的对话；否则直接在那台的会话里切换。
-      const axisOnly = internalOptions.routeExplicit === false &&
-        runtimeStatus.model === model && currentProviderId === targetProviderId;
-      const rebuild = axisOnly ? false
-        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
-      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
-      assertRuntimeOwnerCurrent();
-      // Remote preflight may outlive guest membership. Admit only once the first
-      // mutation starts; a window rebuild admits earlier via assertCanCommit.
-      assertSharedTaskCurrent.admit();
-      if (rebuild) {
-        await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
-      } else {
-        if (!axisOnly) await live.setModel?.(model, {
-          providerId: targetProviderId,
-          ...(targetEffort ? { effort: targetEffort } : {}),
-        });
-        if (atomicSelection) {
-          // Codex setModel changes only the route. Axis-only updates need setEffort for every
-          // harness; on a route change the other harnesses already apply effort in setModel.
-          if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
-          await live.setFastMode?.(targetFastMode);
-        }
-      }
-    }
-    // A cold runtime can reach persistence without setModel or a window rebuild.
-    assertRuntimeOwnerCurrent();
-    assertSharedTaskCurrent.admit();
-    setSessionProvider(sessionId, targetProviderId);
-    if (atomicSelection) {
-      setSessionEffort(sessionId, targetEffort);
-      setSessionFastMode(sessionId, targetFastMode);
-    }
-    const patch: Record<string, unknown> = { model, providerId: targetProviderId };
-    if (atomicSelection) {
-      if (targetEffort !== null) patch.effort = targetEffort;
-      patch.fastMode = targetFastMode;
-    }
-    await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit
-      ? { modelChoiceCommit: internalOptions.modelChoiceCommit } : undefined);
-    if (internalOptions.source === 'user' && !internalOptions.configStaged) {
-      await updateScheduledPreference(sessionId, null);
-      await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
-      if (!internalOptions.preserveModelGroupBinding) {
-        unbindModelGroupSession(sessionId);
-      }
-    }
-    if (!internalOptions.applyingUserSelectionOnSend) {
-      await agentSwitchPending.clear(sessionId);
-      broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
-    }
-    const profile: SessionRuntimeProfile = {
-      agentKind,
-      agentDeviceId: runtimeStatus.agentDeviceId,
-      model,
-      providerId: targetProviderId,
-      effort: targetEffort ?? (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? null,
-      fastMode: targetFastMode,
-    };
-    let generation: number;
-    if (internalOptions.source === 'user') {
-      generation = recordUserSessionRuntimeMutation(sessionId);
-    } else if (internalOptions.applyingPendingGeneration !== undefined) {
-      // The queued change keeps the generation its caller was given; a second number here would
-      // turn that caller's next change into a conflict.
-      settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
-      generation = getSessionRuntimeControlSnapshot(sessionId).generation;
-    } else {
-      generation = acceptSessionRuntimeMutation({
-        sessionId,
-        source: internalOptions.source,
-        previousProfile: internalOptions.previousProfile,
-        deferred: false,
-        profile,
-      });
-    }
-    const remoteCommitActor: SessionRuntimeRouteChangeActor =
-      internalOptions.routeChangeAttribution?.by ??
-      (internalOptions.source === 'fallback'
-        ? 'fallback'
-        : internalOptions.source === 'agent'
-          ? 'agent'
-          : internalOptions.runtimeSource === 'agent'
-            ? 'agent'
-            : internalOptions.configStaged
-              ? 'config-sync'
-              : 'user');
-    recordSessionRuntimeRouteChange(sessionId, {
-      by: remoteCommitActor,
-      reason:
-        internalOptions.routeChangeAttribution?.reason ??
-        (internalOptions.source === 'fallback'
-          ? 'fallback'
-          : internalOptions.configStaged
-            ? 'config-sync'
-            : 'explicit'),
-      from: {
-        agentKind,
-        model: runtimeStatus.model,
-        providerId: currentProviderId,
-        agentDeviceId: runtimeStatus.agentDeviceId ?? null,
-      },
-      to: {
-        agentKind,
-        model,
-        providerId: targetProviderId,
-        agentDeviceId: runtimeStatus.agentDeviceId ?? null,
-      },
-    });
-    wakeSessionInputAfterCredentialSwitch(sessionId);
-    await broadcastSessionRuntimeProjection(sessionId, internalOptions.source === 'user' ? profile : undefined)
-      .catch((error) => {
-        log.debug('agent-device runtime projection broadcast failed', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    return { deferred: false, superseded: false, generation, persistedRoute: true, effectiveProviderId: targetProviderId };
-  };
+  const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(() => ({
+    maker, agentSwitchPending, assertAgentDeviceRouteUsable, readUsableAgentDeviceCatalog,
+    agentSwitchDeps, wakeSessionInputAfterCredentialSwitch, markRemoteSettingPersistedInsideHandler,
+    isSessionInTurn, contextOverflowRolloverHolder, resolveHandoffWindow: resolveDesktopHandoffWindow,
+    persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
+    broadcastSessionPatched, broadcastSessionRuntimeProjection, log,
+  }));
 
   const handleSetModel = createHandleSetModel(() => ({
     maker,
@@ -25655,6 +25379,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
       ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
       ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+      ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
     });
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {

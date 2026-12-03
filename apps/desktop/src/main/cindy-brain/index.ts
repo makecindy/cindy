@@ -486,7 +486,7 @@ import { GhostConnectionManager, normalizeGhostConnectionHost } from './ghostCon
 import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings } from '../deepLink.js';
+import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession } from '../deepLink.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
@@ -4447,9 +4447,19 @@ function getGhostFirstPartyFactsLoader(): GhostFirstPartyFactsLoader {
       isPendingLegacyNamespace: (ghostId) => getGhostManager().isPendingLegacyNamespace(ghostId),
       readLegacyFirstPartyEligible: (ghostId) => getGhostManager().readLegacyFirstPartyEligible(ghostId),
       readTrustedSource: (ghostId) => {
-        const ghost = findGhostForInstanceId(ghostId);
+        // loadGhostFirstPartyFactsLoader 传入 installRelId（如 `_ns/xd/foo`）；先按规范实例键
+        // 直查单实例并核对物理目录一致，避免命名空间插件退化为全量 scanInstalled()，同时保留
+        // 非规范 instanceKey（如模拟器迁移）回退到原 findGhostForInstanceId(ghostId) 的精确语义。
+        const lookupId = isValidPluginInstallRelId(ghostId)
+          ? pluginInstallStoragePart(ghostId)
+          : ghostId;
+        const exact = lookupId !== ghostId ? getGhostManager().findInstalledInstance(lookupId) : undefined;
+        const ghost = exact && installedGhostPhysicalRelId(exact) === ghostId
+          ? (isGhostAvailableForActiveSession(installedGhostStoragePart(exact)) ? exact : null)
+          : findGhostForInstanceId(ghostId);
+        if (!ghost?.builtin || ghost.trust?.level !== 'cindy-official') return null;
         const evidence = getGhostManager().approvedInstallEvidence(ghostId);
-        if (!ghost?.builtin || ghost.trust?.level !== 'cindy-official' || !evidence?.packageSha256) return null;
+        if (!evidence?.packageSha256) return null;
         return {
           kind: 'builtin-official',
           ghostId: ghost.manifest.id,
@@ -5356,6 +5366,11 @@ export function getGhostBrowserExtensionSlot(): GhostBrowserExtensionSlot {
       },
       policyDir: () => ownerScopedUserDataPath('browser-extension'),
       ownerScopeKey: () => activeOwnerScopeKey(),
+      onOpenTask: (sessionId) => {
+        if (!getDeepLinkMainWindow()) return false;
+        openMainWindowSession(sessionId, { focus: true });
+        return true;
+      },
       log,
     });
   }

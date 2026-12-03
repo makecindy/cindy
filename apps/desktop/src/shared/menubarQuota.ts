@@ -49,12 +49,15 @@ export type MenubarColor =
   | 'ink2'
   | 'ink3'
   | 'fill'
+  | 'fill2'
+  | 'fill3'
   | 'warn'
   | 'error'
   | 'claude'
   | 'claude2'
   | 'claude3'
   | 'codex'
+  | 'codex2'
   | 'pi';
 
 export type MenubarLevel = 'normal' | 'warn' | 'error';
@@ -111,6 +114,25 @@ export type MenubarDetailAction =
   | { kind: 'open-app' }
   | { kind: 'none' };
 
+export interface MenubarDetailGroup {
+  id: string;
+  /** Short model-pool label shown on the segmented switcher (e.g. "Gemini", "Claude & GPT"). */
+  label: string;
+  /** Tightest remaining percentage shown beside the label (e.g. "92%"). */
+  value: string;
+  level: MenubarLevel;
+  rings: MenubarRing[];
+  bigValue: string;
+  bigUnit: string | null;
+  bigColor: MenubarColor | null;
+  bigCompact: boolean;
+  bigCaption: string;
+  legend: { label: string; color: MenubarColor }[];
+  sayPrimary: string;
+  saySecondary: string | null;
+  facts: MenubarFact[];
+}
+
 export interface MenubarDetail {
   id: string;
   logoSvg: string;
@@ -127,6 +149,12 @@ export interface MenubarDetail {
   sayPrimary: string;
   saySecondary: string | null;
   facts: MenubarFact[];
+  /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
+  groups?: MenubarDetailGroup[];
+  /** Group selected initially (the tightest pool). */
+  defaultGroupId?: string;
+  /** Compact device / freshness line placed below the cards on grouped details. */
+  footnote?: string;
   actionLabel: string;
   action: MenubarDetailAction;
 }

@@ -219,6 +219,7 @@ import {
   markSessionAutomaticHistoryLoadCompleted,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
+  sessionScrollKey,
 } from '@/lib/sessionScrollStore';
 import {
   isInsideMainContiguousRun,
@@ -4262,7 +4263,7 @@ function _trimMessagesIfNeeded(): void {
   for (const [id] of recent) {
     if (retained.size >= WARM_READING_WINDOWS) break;
     const state = sessions.get(id);
-    const scroll = readSessionScroll(id);
+    const scroll = readSessionScroll(sessionScrollKey(id, getStickySessionDeviceId(id)));
     if (!state?.historyLoaded || _activeViewSessions.has(id) || _isSessionBusy(id, state) ||
       scroll?.isNearBottom !== false ||
       state.messages.length <= TRIM_THRESHOLD || state.messages.length > WARM_READING_MAX_MESSAGES) continue;
@@ -4572,7 +4573,7 @@ function _trimSessionMessages(sessionId: string): void {
   // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
   // 上翻阅读中不裁；快照缺地板（旧快照/窗口未建立）时无法证明前缀不可见，同样不裁。
   if (_activeViewSessions.has(sessionId)) {
-    const scroll = readSessionScroll(sessionId);
+    const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
     // 聚合所有挂载视图的地板：同会话双面板（如 Orca worker 面板 + 侧栏）各自记录，
     // 旧快照/未带 viewId 的写入回退到单槽 windowFloorClientId。
     const floorIds = scroll?.renderFloorsByView
@@ -16426,6 +16427,20 @@ function setQueueEditLock(sessionId: string, clientId: string, locked: boolean):
   ).catch((err) => log.warn('setQueueEditLock failed:', err));
 }
 
+/**
+ * 设置/清除队列停点。clientId = 挂起那一条(它及之后不再自动派发),null = 恢复。
+ * 与其它队列编辑同口径:只靠 main 回填的 projection,本地不预改队列。
+ */
+function setQueueHold(sessionId: string, clientId: string | null): void {
+  if (!sessionId) return;
+  const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  runInputProjectionOperation(sessionId, (input) =>
+    boundaryOpts
+      ? input.setHold(sessionId, clientId, boundaryOpts)
+      : input.setHold(sessionId, clientId),
+  ).catch((err) => log.warn('setQueueHold failed:', err));
+}
+
 function moveQueueItem(sessionId: string, clientId: string, targetIndex: number): void {
   if (!sessionId || !clientId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
@@ -18046,6 +18061,16 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     requestInputProjection(sessionId);
     return Promise.resolve(false);
   }
+  if (queued.held === true) {
+    // 这条是用户设的停点:先拦在发起侧,不白跑一次 IPC;宿主仍会按自己的队列再判一次,
+    // 因为投影可能还没收到别处设下的停点。
+    log.warn('steerQueuedMessage rejected: queued message is paused', {
+      sessionId,
+      clientId,
+    });
+    requestInputProjection(sessionId);
+    return Promise.resolve(false);
+  }
   return withAgentSendDispatch(
     sessionId,
     () => Promise.resolve(false),
@@ -18469,7 +18494,11 @@ function clearError(sessionId: string): Promise<boolean> {
   return disposed;
 }
 
-function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
@@ -18521,7 +18550,19 @@ function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientI
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected ? { ...boundaryOpts, ...expected } : boundaryOpts;
+  const confirmedRecoveryClientId = opts?.ownerConfirmed === true
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
+    : undefined;
+  const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
+  const retryOpts = expected || ownerConfirmed
+    ? {
+        ...boundaryOpts,
+        ...expected,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(
@@ -20858,6 +20899,8 @@ export const makerChatStore = {
   setQueueExpanded,
   /** Resume a paused queue and try dispatching the current head. */
   resumeQueue,
+  /** Set (clientId) or clear (null) the queue stop point; held rows never auto-send. */
+  setQueueHold,
   /** Move a queued row to a new insertion index. */
   moveQueueItem,
   /** Toggle a short-lived edit/drag lock that prevents auto-drain races. */

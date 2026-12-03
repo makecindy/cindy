@@ -604,6 +604,7 @@ describe("mobile maker transport", () => {
       "maker:input:set-expanded",
       "maker:input:set-interaction-lock",
       "maker:input:set-edit-lock",
+      "maker:input:set-hold",
       "maker:input:clear-session",
       "fs:list-dir",
       "fs:stat-path",
@@ -969,6 +970,12 @@ describe("mobile maker transport", () => {
     await maker.compactSession("s1", "");
     await maker.compactSession("s1", "focus on API design");
     await maker.input.retryLastError("s1");
+    await maker.input.retryLastError("s1", { ownerConfirmed: true });
+    await maker.input.retryLastError("s1", {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
+    });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
     await maker.input.clearError("s1");
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
@@ -1047,6 +1054,9 @@ describe("mobile maker transport", () => {
       ["maker:compact-session", ["s1", ""]],
       ["maker:compact-session", ["s1", "focus on API design"]],
       ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
       ["maker:input:clear-error", ["s1"]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],
