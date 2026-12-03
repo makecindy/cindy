@@ -274,7 +274,8 @@ describe('cindy-ghost:// target lookup', () => {
       }, { 'main.js': '// ok\n', 'settings.html': '<!doctype html>' });
       const installedOauth = await instrumentedManager.install(oauthPkg);
       expect(installedOauth).toMatchObject({ ghost: { instanceKey: expect.any(String) } });
-      const oauthKey = installedOauth.ghost!.instanceKey!;
+      if (!('ghost' in installedOauth)) throw new Error('expected oauth install');
+      const oauthKey = installedOauth.ghost.instanceKey!;
 
       instrumentedManager.list();
       const kvRead = vi.fn(() => ({ theme: 'dark' }));
