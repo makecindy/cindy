@@ -147,9 +147,10 @@ export function buildLeaderboard(
   for (const [label, effort, index, usdPerTask] of arena.boards[board]?.rows ?? []) {
     const target = normalizeEffort(effort);
     // 只认档位对得上的路线：本机只有 high 时，Max 那行不能算可用。
+    // 榜上写了档位，就只认声明了同一档的路线；目录没声明档位的路线不替任何档位背书。
     const matched = (routesByArenaName.get(label) ?? []).filter((route) => target === null
-      || route.effort === null
-      || normalizeEffort(route.effort) === target);
+      ? route.effort === null
+      : normalizeEffort(route.effort) === target);
     if (options.onlyAvailable && matched.length === 0) continue;
     rows.push({ label, model: label, effort, index, usdPerTask, routes: matched });
   }

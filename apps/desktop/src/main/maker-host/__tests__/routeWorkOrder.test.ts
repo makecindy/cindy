@@ -10,17 +10,17 @@ import { buildWorkOrder, inferTaskType, planRoute } from '../routeWorkOrder.js';
 import { catalogEffortsFrom, type RouteCandidate, type RouteTuple } from '@cindy/model-providers';
 import { candidatesFromProviders, planTask } from '../routeCandidates.js';
 
-const frontDesk: RouteTuple = ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'medium'];
+const frontDesk: RouteTuple = ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'max'];
 const catalog = catalogEffortsFrom([
-  { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
-  { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
-  { engine: 'pi', provider: 'opencode-go', model: 'mimo-v2.6-flash', efforts: ['medium'] },
+  { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['max'] },
+  { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['max'] },
+  { engine: 'pi', provider: 'opencode-go', model: 'mimo-v2.6-flash', efforts: ['max'] },
 ]);
 const candidate = (model: string, extra: Partial<RouteCandidate> = {}): RouteCandidate => ({
   engine: model.startsWith('gpt') ? 'codex' : 'pi',
   provider: model.startsWith('gpt') ? 'openai' : 'opencode-go',
   model,
-  effort: 'medium',
+  effort: 'max',
   available: true,
   capabilities: ['text', 'terminal'],
   costCeilingCents: 1,
@@ -112,8 +112,8 @@ describe('模型榜', () => {
 
 describe('从活动目录摊候选', () => {
   const providers = [
-    { id: 'opencode-go', connected: true, models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['medium'] }, { id: 'mimo-v2.6-flash', efforts: ['medium'] }] } },
-    { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-6.2-sol', efforts: ['medium', 'high'] }] } },
+    { id: 'opencode-go', connected: true, models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['max'] }, { id: 'mimo-v2.6-flash', efforts: ['max'] }] } },
+    { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-6.2-sol', efforts: ['max', 'high'] }] } },
     // 未连接的供应商不该进候选
     { id: 'anthropic', connected: false, models: { 'claude-code': [{ id: 'claude-opus-5', efforts: ['high'] }] } },
   ];
@@ -122,9 +122,9 @@ describe('从活动目录摊候选', () => {
     const { candidates } = candidatesFromProviders(providers, 'code');
     expect(candidates.map((c) => `${c.provider}/${c.model}/${c.effort}`).sort()).toEqual([
       'openai/gpt-6.2-sol/high',
-      'openai/gpt-6.2-sol/medium',
-      'opencode-go/deepseek-v4.1-flash/medium',
-      'opencode-go/mimo-v2.6-flash/medium',
+      'openai/gpt-6.2-sol/max',
+      'opencode-go/deepseek-v4.1-flash/max',
+      'opencode-go/mimo-v2.6-flash/max',
     ]);
     expect(candidates.every((c) => c.available)).toBe(true);
   });
@@ -156,7 +156,7 @@ describe('从活动目录摊候选', () => {
     const decision = planTask({
       request: '写个去重函数', taskType: 'code', acceptance: '断言通过',
       budgetCents: 100, frontDesk,
-      providers: [{ id: 'opencode-go', connected: true, models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['medium'] }] } }],
+      providers: [{ id: 'opencode-go', connected: true, models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['max'] }] } }],
       qualityGap: 20,
     });
     expect(decision.action).toBe('self');

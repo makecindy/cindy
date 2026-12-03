@@ -12,6 +12,7 @@
  *   5. 前台仍满足质量下限时，只有派单“交付开销”比自办低至少 dispatchMargin 才派，否则 self。
  */
 import arenaFrontierJson from '../reference/arena-frontier.json' with { type: 'json' };
+import { effortRank } from './effortResolution.js';
 import type { AgentKind, Effort } from './types.js';
 
 export const ROUTE_FIELDS = ['engine', 'provider', 'model', 'effort'] as const;
@@ -178,8 +179,14 @@ export function arenaScoreFor(
       exact = { index, usdPerTask, effort: rowEffort };
     }
   }
-  // 档位能对上就用那一行；对不上时退回该模型的最高行，但来源里写着真实档位，
-  // 不会把 Max 的成绩悄悄算到 high 头上。
+  // 档位能对上就用那一行。对不上时只允许**保守**借用：本机档位不低于榜上档位
+  // （例如本机 max、榜上是 High）时，用一个更弱配置的成绩垫底，质量下限只会上调
+  // 不会漏过；本机档位更弱时借用更强的成绩会让路线"看起来达标"，直接判无分。
+  if (!exact && best !== null && wantedEffort !== null && best.effort !== null) {
+    const rowRank = effortRank(best.effort.toLowerCase() as Effort);
+    const columnRank = effortRank(effortForRank(wantedEffort));
+    if (columnRank < rowRank) return null;
+  }
   best = exact ?? best;
   if (!best) return null;
   return {
@@ -187,6 +194,11 @@ export function arenaScoreFor(
     usdPerTask: best.usdPerTask,
     source: `arena:${board}:${arena.asOf}${best.effort ? `:${best.effort}` : ''}`,
   };
+}
+
+/** 归一后的档位名还原成目录里的写法；未知档返回原名（`effortRank` 会按最保守处理）。 */
+function effortForRank(normalized: string): Effort {
+  return (normalized === 'xhigh' ? 'xhigh' : normalized) as Effort;
 }
 
 /** 任务类型 → Arena 榜；没有对应榜时返回 null。 */

@@ -17,19 +17,19 @@ import {
   type RouteRequest,
 } from '../routePolicy.js';
 
-const frontDesk = ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'medium'] as const;
+const frontDesk = ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'max'] as const;
 
 const catalog = catalogEffortsFrom([
-  { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
-  { engine: 'pi', provider: 'opencode-go', model: 'hy4-preview', efforts: ['medium'] },
-  { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+  { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['max'] },
+  { engine: 'pi', provider: 'opencode-go', model: 'hy4-preview', efforts: ['max'] },
+  { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['max'] },
   { engine: 'pi', provider: 'example', model: 'specialist', efforts: ['high'] },
 ]);
 
 const route = (overrides: Partial<RouteCandidate> & Pick<RouteCandidate, 'model'>): RouteCandidate => ({
   engine: 'pi',
   provider: 'opencode-go',
-  effort: 'medium',
+  effort: 'max',
   available: true,
   capabilities: ['text', 'terminal'],
   costCeilingCents: 5,
@@ -70,13 +70,13 @@ describe('预算', () => {
       [route({ model: 'deepseek-v4.1-flash', costCeilingCents: 1, capabilities: ['text'] }),
        route({ model: 'gpt-6.2-sol', engine: 'codex', provider: 'openai', costCeilingCents: 10, capabilities: ['text'] })],
       catalogEffortsFrom([
-        { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
-        { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+        { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['max'] },
+        { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['max'] },
       ]),
     );
     expect(decision.action).toBe('self');
     expect(decision.excluded).toContainEqual({
-      route: ['codex', 'openai', 'gpt-6.2-sol', 'medium'],
+      route: ['codex', 'openai', 'gpt-6.2-sol', 'max'],
       reason: 'outside_budget_or_unknown_cost',
     });
   });
@@ -87,8 +87,8 @@ describe('预算', () => {
       [route({ model: 'deepseek-v4.1-flash', costCeilingCents: 10, capabilities: ['text'] }),
        route({ model: 'gpt-6.2-sol', engine: 'codex', provider: 'openai', costCeilingCents: 4, capabilities: ['text'] })],
       catalogEffortsFrom([
-        { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
-        { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+        { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['max'] },
+        { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['max'] },
       ]),
     );
     expect(decision.action).toBe('delegate');
@@ -152,7 +152,7 @@ describe('选路', () => {
 
   it('用户显式指定路线优先于阈值', () => {
     const decision = selectRoute(
-      request({ qualityGap: 20, preferredRoute: ['pi', 'opencode-go', 'hy4-preview', 'medium'] }),
+      request({ qualityGap: 20, preferredRoute: ['pi', 'opencode-go', 'hy4-preview', 'max'] }),
       [route({ model: 'deepseek-v4.1-flash', costCeilingCents: 1 }),
        route({ model: 'hy4-preview', costCeilingCents: 9 })],
       catalog,
@@ -188,7 +188,7 @@ describe('选路', () => {
 describe('阻断', () => {
   const cases: Array<[string, RouteRequest, RouteCandidate[], string]> = [
     ['目录里没有', request(), [route({ model: 'deepseek-v4.1-flash', provider: 'nope' })], 'route_not_in_cindy_catalog'],
-    ['推理档不支持', request(), [route({ model: 'deepseek-v4.1-flash', effort: 'max' })], 'effort_not_in_cindy_catalog'],
+    ['推理档不支持', request(), [route({ model: 'deepseek-v4.1-flash', effort: 'ultra' })], 'effort_not_in_cindy_catalog'],
     ['不可用', request(), [route({ model: 'deepseek-v4.1-flash', available: false })], 'route_unavailable'],
     ['缺能力', request({ requiredCapabilities: ['browser'] }), [route({ model: 'deepseek-v4.1-flash' })], 'missing_capability'],
     ['超预算', request({ budgetCents: 0 }), [route({ model: 'deepseek-v4.1-flash', costCeilingCents: 5 })], 'outside_budget_or_unknown_cost'],
@@ -216,7 +216,7 @@ describe('阻断', () => {
 
   it('显式指定的路线不可用 → 阻断，而不是悄悄换一条', () => {
     const decision = selectRoute(
-      request({ preferredRoute: ['pi', 'opencode-go', 'hy4-preview', 'max'] }),
+      request({ preferredRoute: ['pi', 'opencode-go', 'hy4-preview', 'ultra'] }),
       [route({ model: 'deepseek-v4.1-flash' }), route({ model: 'hy4-preview' })],
       catalog,
     );
@@ -234,7 +234,7 @@ describe('阻断', () => {
 describe('交付开销', () => {
   it('交接、执行、验收、返工都要计入', () => {
     const cost = deliveredForDispatch(
-      { engine: 'pi' as RouteEngine, provider: 'p', model: 'm', effort: 'medium', available: true,
+      { engine: 'pi' as RouteEngine, provider: 'p', model: 'm', effort: 'max', available: true,
         capabilities: [], costPerTurnCents: 10, expectedTurns: 2, handoffCents: 4, verifyCents: 6, failureRate: 0.5 },
       3,
       false,
@@ -243,7 +243,7 @@ describe('交付开销', () => {
   });
 
   it('可机器验收时不再付验收轮', () => {
-    const base = { engine: 'pi' as RouteEngine, provider: 'p', model: 'm', effort: 'medium', available: true,
+    const base = { engine: 'pi' as RouteEngine, provider: 'p', model: 'm', effort: 'max', available: true,
       capabilities: [], costPerTurnCents: 10, handoffCents: 4 };
     expect(deliveredForDispatch(base, 3, true)).toBe(14);
     // 验收轮按前台的每轮成本补，这里是 3
@@ -252,7 +252,7 @@ describe('交付开销', () => {
 
   it('成本未知时不当作免费', () => {
     const cost = deliveredForDispatch(
-      { engine: 'pi' as RouteEngine, provider: 'p', model: 'm', effort: 'medium', available: true, capabilities: [] },
+      { engine: 'pi' as RouteEngine, provider: 'p', model: 'm', effort: 'max', available: true, capabilities: [] },
       3,
       true,
     );

@@ -82,6 +82,15 @@ describe('榜与档位对齐', () => {
     expect(normalizeEffort(null)).toBeNull();
   });
 
+  it('没声明档位的模型不替任何带档位的行背书', () => {
+    const board = buildLeaderboard(
+      [{ engine: 'claude-code', provider: 'anthropic', model: 'anthropic/claude-opus-5-5', efforts: [] }],
+      'code',
+      { onlyAvailable: true },
+    );
+    expect(board.rows.every((row) => row.routes.length === 0)).toBe(true);
+  });
+
   it('本机只有 High 时，同名模型的 Max 那行不算可用', () => {
     const board = buildLeaderboard(
       [{ engine: 'claude-code', provider: 'anthropic', model: 'anthropic/claude-opus-5-5', efforts: ['high'] }],
@@ -103,12 +112,18 @@ describe('榜与档位对齐', () => {
 });
 
 describe('分数与成本按档位/分榜取', () => {
-  it('档位对不上时退回最高行，但来源写着真实档位', () => {
+  it('档位对得上就用那一行', () => {
     const max = arenaScoreFor('anthropic/claude-opus-5-5', 'code', 'max');
     const high = arenaScoreFor('anthropic/claude-opus-5-5', 'code', 'high');
     expect(max?.source).toContain(':Max');
     expect(high?.source).toContain(':High');
     expect(high?.index).toBeLessThan(max?.index as number);
+  });
+
+  it('只许保守借用：本机档位更弱时不给分', () => {
+    // gpt-6.2-sol 只有 Max 一行：本机跑 max 可以（同档），跑 high 不能拿 Max 的成绩。
+    expect(arenaScoreFor('gpt-6.2-sol', 'code', 'max')?.index).toBe(1258);
+    expect(arenaScoreFor('gpt-6.2-sol', 'code', 'high')).toBeNull();
   });
 
   it('成本取任务自己的榜：文档任务的数不等于代码任务', () => {
