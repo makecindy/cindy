@@ -17,6 +17,7 @@ import { toast } from '@/lib/toast';
 
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
 import {
+  appendGhostPanelSlotToken,
   ghostPanelSlotScopeFromUrl,
   installedGhostStoragePart,
   installedGhostWebviewPartitionClaim,
@@ -275,11 +276,14 @@ export function GhostWebviewBody({
     let cleanupWebview: (() => void) | null = null;
     const targetSrc = `${GHOST_SCHEME}://${manifest.id}/${html}${query ? `?${query}` : ''}`;
 
-    const mountWebview = (): (() => void) => {
+    const mountWebview = (slotToken?: string): (() => void) => {
       crashMarkedRef.current = false;
       const webview = document.createElement('webview') as WebviewTag;
       webview.setAttribute('partition', partitionClaim);
-      webview.setAttribute('src', targetSrc);
+      webview.setAttribute(
+        'src',
+        slotToken ? appendGhostPanelSlotToken(targetSrc, slotToken) : targetSrc,
+      );
       webview.setAttribute('style', 'display:flex;flex:1 1 auto;width:100%;height:100%;');
       let themeTimer: ReturnType<typeof setTimeout> | null = null;
       // 状态机见 createGhostThemeInjector:换肤误触发去重、dom-ready(含拖动
@@ -394,7 +398,7 @@ export function GhostWebviewBody({
           return;
         }
         acquiredToken = lease.token;
-        cleanupWebview = mountWebview();
+        cleanupWebview = mountWebview(lease.token);
       },
       (err) => {
         if (disposed) return;

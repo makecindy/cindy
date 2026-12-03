@@ -1682,14 +1682,14 @@ function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
   return panelGuestRegistrySingleton;
 }
 
-/** did-attach-webview 将实际附加的 guest WebContents 绑定到当前单活许可。 */
+/** did-attach-webview 将实际附加的 guest WebContents 绑定到对应签发 token 的单活许可。 */
 export function attachGhostPanelGuestWebContents(
   instanceKey: string,
   ownerId: number,
   guest: GhostPanelGuestWebContentsLike,
-  scope?: string,
+  options: { token?: string; scope?: string },
 ): void {
-  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, scope);
+  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options);
 }
 
 /** 意识仓库根(userData/cindy-brain;旧 brain 目录首次解析时原地迁移)。 */

@@ -53,7 +53,10 @@ import {
   resolveGhostWebviewAttach,
   attachGhostPageModelPicker,
 } from './cindy-brain/index.js';
-import { ghostPanelSlotScopeFromUrl } from '../shared/pluginIdentity.js';
+import {
+  ghostPanelSlotScopeFromUrl,
+  stripGhostPanelSlotTokenFromUrl,
+} from '../shared/pluginIdentity.js';
 import { classifyGhostPanelNavigation } from './cindy-brain/previewGate.js';
 import { ghostMediaHandoverDragScript, ghostMediaHandoverTargetTracker } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { registerGhostWebContents } from './cindy-brain/runtime/electronSandboxAdapter.js';
@@ -180,6 +183,28 @@ export function applyGhostWebviewHardening(
 }
 
 type GhostWebviewAttachResolver = typeof resolveGhostWebviewAttach;
+
+/**
+ * 在 will-attach-webview 阶段从 `params.src` 提取并剥离内部单活许可 token,再计算槽位作用域:
+ * 剥离发生在 authorizeGhostWebviewAttach 与 guest.loadURL(params.src) 之前,guest 不可见该 token;
+ * 未申请许可的豁免视图(如 mainView.multiple: true 或设置页)不带 token,返回 `slotToken: undefined`。
+ */
+export function extractGhostPanelSlotAttachMeta(params: Record<string, string>): {
+  scope: string | undefined;
+  slotToken: string | undefined;
+} {
+  if (typeof params.src !== 'string') {
+    return { scope: undefined, slotToken: undefined };
+  }
+  const { cleanUrl, token } = stripGhostPanelSlotTokenFromUrl(params.src);
+  if (cleanUrl !== params.src) {
+    params.src = cleanUrl;
+  }
+  return {
+    scope: ghostPanelSlotScopeFromUrl(params.src),
+    slotToken: token,
+  };
+}
 
 /**
  * 把 Renderer 的 ghost-only claim 换成 Main 已核准的 owner partition，并同步
@@ -1020,6 +1045,7 @@ export function installWebviewHardener(): void {
     // 不装浏览器的 popup 路由与快捷键转发)。
     let pendingGhostAttach: ReturnType<typeof authorizeGhostWebviewAttach> = null;
     let pendingGhostScope: string | undefined;
+    let pendingGhostSlotToken: string | undefined;
     let pendingCaptchaAttach = false;
     let pendingRemoteSettings: ReturnType<typeof resolveRemoteSettingsAttach> = null;
     contents.on('will-attach-webview', (e, webPreferences, params) => {
@@ -1027,6 +1053,7 @@ export function installWebviewHardener(): void {
       pendingRemoteSettings = null;
       pendingGhostAttach = null;
       pendingGhostScope = undefined;
+      pendingGhostSlotToken = undefined;
       if (typeof params.partition === 'string' && params.partition.startsWith(REMOTE_PLUGIN_SETTINGS_PARTITION)) {
         const view = resolveRemoteSettingsAttach(contents, params.partition, params.src);
         if (!view) { e.preventDefault(); return; }
@@ -1043,6 +1070,7 @@ export function installWebviewHardener(): void {
       // 分区/地址/已装清单三对齐才放行并保留专属分区;验证失败直接拒附加
       // (绝不回落到浏览器分区,那会让 cindy-ghost:// 内容跑进错误 session)。
       if (typeof params.partition === 'string' && params.partition.startsWith(GHOST_PARTITION_PREFIX)) {
+        const extracted = extractGhostPanelSlotAttachMeta(params);
         const authorized = authorizeGhostWebviewAttach(
           webPreferences as unknown as Record<string, unknown>,
           params,
@@ -1050,10 +1078,13 @@ export function installWebviewHardener(): void {
         if (!authorized) {
           e.preventDefault();
           pendingGhostAttach = null;
+          pendingGhostScope = undefined;
+          pendingGhostSlotToken = undefined;
           return;
         }
         pendingGhostAttach = authorized;
-        pendingGhostScope = typeof params.src === 'string' ? ghostPanelSlotScopeFromUrl(params.src) : undefined;
+        pendingGhostScope = extracted.scope;
+        pendingGhostSlotToken = extracted.slotToken;
         return;
       }
       pendingGhostAttach = null;
@@ -1107,13 +1138,20 @@ export function installWebviewHardener(): void {
       if (pendingGhostAttach) {
         const authorized = pendingGhostAttach;
         const ghostScope = pendingGhostScope;
+        const ghostSlotToken = pendingGhostSlotToken;
         const ghostId = authorized.id;
         pendingGhostAttach = null;
         pendingGhostScope = undefined;
+        pendingGhostSlotToken = undefined;
         // 崩溃豁免登记(lifecycle 的全局 render-process-gone 守卫据此放行,
         // 面板错误接管态负责用户侧收尾)。
         registerGhostWebContents(guestContents.id);
-        attachGhostPanelGuestWebContents(authorized.instanceId, contents.id, guestContents, ghostScope);
+        if (ghostSlotToken) {
+          attachGhostPanelGuestWebContents(authorized.instanceId, contents.id, guestContents, {
+            token: ghostSlotToken,
+            scope: ghostScope,
+          });
+        }
         attachGhostPageModelPicker(contents, guestContents, authorized.instanceId,
           () => authorized.isCurrent());
         installNativeTrackpad(contents, guestContents, () => {

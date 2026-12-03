@@ -154,27 +154,32 @@ export class GhostPanelGuestRegistry {
   }
 
   /**
-   * 绑定 did-attach-webview 实际创建的 guest WebContents 到当前活跃许可:
-   * 之后 renderer 调用 release() 时,若该 guest 尚未 destroyed(仍在异步执行 pagehide),
-   * 注册表会等到 guest 真正 destroyed 后再放行下一位(仍受 3s 兜底)。
+   * 绑定 did-attach-webview 实际创建的 guest WebContents 到对应签发 token 的当前活跃许可:
+   * 仅当 token 与当前持有者完全一致时才绑定(跳过未申请许可的 allowMultiple/设置页 guest
+   * 及过期的迟到 attach);之后 renderer 调用 release() 或宿主开始导航/崩溃/销毁时,若该 guest
+   * 尚未 destroyed,注册表会等到 guest 真正 destroyed 后再放行下一位(仍受 3s 兜底)。
    */
   attachGuest(
     instanceKey: string,
     ownerId: number,
     guest: GhostPanelGuestWebContentsLike,
-    scope?: string,
-  ): void {
-    const slotKey = makeSlotKey(instanceKey, scope);
+    options: { token?: string; scope?: string },
+  ): boolean {
+    const token = options.token;
+    if (!token) return false;
+    const slotKey = makeSlotKey(instanceKey, options.scope);
     const entry = this.entries.get(slotKey);
     const holder = entry?.holder;
-    if (!entry || !holder || holder.ownerId !== ownerId || holder.guest) return;
+    if (!entry || !holder || holder.ownerId !== ownerId || holder.token !== token || holder.guest) {
+      return false;
+    }
     if (guest.isDestroyed()) {
       if (holder.releasing) {
         this.clearHolderGuest(holder);
         entry.holder = null;
         this.promoteNext(slotKey, entry);
       }
-      return;
+      return true;
     }
     const onGuestDestroyed = () => {
       if (entry.holder !== holder) return;
@@ -190,6 +195,7 @@ export class GhostPanelGuestRegistry {
     holder.guestCleanup = () => {
       guest.removeListener?.('destroyed', onGuestDestroyed);
     };
+    return true;
   }
 
   /**
@@ -207,17 +213,7 @@ export class GhostPanelGuestRegistry {
     if (!entry) return false;
 
     if (entry.holder && this.matchesIdentity(entry.holder, tokenOrRequestId, ownerId)) {
-      if (entry.holder.guest && !entry.holder.guest.isDestroyed()) {
-        if (!entry.holder.releasing) {
-          entry.holder.releasing = true;
-          entry.holder.releasingAt = this.now();
-          this.syncEvictionTimer(slotKey, entry);
-        }
-        return true;
-      }
-      this.clearHolderGuest(entry.holder);
-      entry.holder = null;
-      this.promoteNext(slotKey, entry);
+      this.releaseActiveHolder(slotKey, entry);
       return true;
     }
 
@@ -239,7 +235,12 @@ export class GhostPanelGuestRegistry {
     return false;
   }
 
-  /** 宿主 WebContents 销毁 / 崩溃 / 整页重载时立即回收其全部在活许可与排队请求。 */
+  /**
+   * 宿主 WebContents 开始整页导航 / 崩溃 / 销毁时回收其全部槽位:
+   * - 排队中的等待请求立即取消;
+   * - 在活持有者若已绑定尚未 destroyed 的真实 guest,走同一 guest 销毁闸等待其卸载完成
+   *   (受 3s guest-destroy-timeout 兜底),避免旧页卸载完成前提前放行下一位。
+   */
   releaseOwner(ownerId: number): void {
     for (const [slotKey, entry] of [...this.entries.entries()]) {
       if (entry.waiters.length > 0) {
@@ -257,9 +258,7 @@ export class GhostPanelGuestRegistry {
       }
 
       if (entry.holder?.ownerId === ownerId) {
-        this.clearHolderGuest(entry.holder);
-        entry.holder = null;
-        this.promoteNext(slotKey, entry);
+        this.releaseActiveHolder(slotKey, entry);
       } else {
         this.syncEvictionTimer(slotKey, entry);
         this.pruneIfEmpty(slotKey, entry);
@@ -299,6 +298,24 @@ export class GhostPanelGuestRegistry {
       this.entries.set(slotKey, entry);
     }
     return entry;
+  }
+
+  private releaseActiveHolder(slotKey: string, entry: InstanceSlotEntry): void {
+    const holder = entry.holder;
+    if (!holder) return;
+    if (holder.guest && !holder.guest.isDestroyed()) {
+      if (!holder.releasing) {
+        holder.releasing = true;
+        holder.releasingAt = this.now();
+        this.syncEvictionTimer(slotKey, entry);
+      } else if (!entry.evictTimer) {
+        this.syncEvictionTimer(slotKey, entry);
+      }
+      return;
+    }
+    this.clearHolderGuest(holder);
+    entry.holder = null;
+    this.promoteNext(slotKey, entry);
   }
 
   private clearHolderGuest(holder: ActiveHolder): void {

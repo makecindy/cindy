@@ -289,7 +289,12 @@ describe('GhostPanelGuestRegistry', () => {
 
     const lease1 = await registry.acquire('mivo-canvas', { ownerId: 10, scope: 'view:panel.html' });
     const guest1 = makeGuest(901);
-    registry.attachGuest('mivo-canvas', 10, guest1, 'view:panel.html');
+    expect(
+      registry.attachGuest('mivo-canvas', 10, guest1, {
+        token: lease1.token!,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(true);
 
     let second: GhostPanelSlotAcquireResult | null = null;
     const secondPromise = registry
@@ -313,7 +318,12 @@ describe('GhostPanelGuestRegistry', () => {
 
     // 若 guest 卡死永不 destroyed,3s 后仍强回收并记脱敏 warn(不含 scope)。
     const guest2 = makeGuest(902);
-    registry.attachGuest('mivo-canvas', 20, guest2, 'view:panel.html');
+    expect(
+      registry.attachGuest('mivo-canvas', 20, guest2, {
+        token: promoted.token!,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(true);
     const thirdPromise = registry.acquire('mivo-canvas', { ownerId: 30, scope: 'view:panel.html' });
     expect(registry.release('mivo-canvas', promoted.token!, 20, 'view:panel.html')).toBe(true);
     vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS);
@@ -327,11 +337,262 @@ describe('GhostPanelGuestRegistry', () => {
 
     // 无等待者时若 guest 同样卡死不销毁,3s 后自动清理避免下次打开白等 3s。
     const guest3 = makeGuest(903);
-    registry.attachGuest('mivo-canvas', 30, guest3, 'view:panel.html');
+    expect(
+      registry.attachGuest('mivo-canvas', 30, guest3, {
+        token: third.token!,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(true);
     expect(registry.release('mivo-canvas', third.token!, 30, 'view:panel.html')).toBe(true);
     expect(registry.activeToken('mivo-canvas', 'view:panel.html')).toBe(third.token);
     vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS);
     expect(registry.activeToken('mivo-canvas', 'view:panel.html')).toBeNull();
+
+    registry.dispose();
+  });
+
+  it('waits for bound guests to be destroyed when their host starts navigating while cancelling queued waiters', async () => {
+    const warn = vi.fn();
+    const registry = new GhostPanelGuestRegistry({ log: { warn } });
+    const handlers = new Map<string, (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+
+    registerGhostPanelGuestRegistryIpc({
+      ipcMain: {
+        handle: (channel, listener) => {
+          handlers.set(channel, listener as (e: IpcMainInvokeEvent, ...args: unknown[]) => unknown);
+        },
+      },
+      assertTrustedSender: vi.fn(),
+      registry,
+    });
+
+    const acquireHandler = handlers.get(GHOST_PANEL_SLOT_ACQUIRE_CHANNEL)!;
+
+    const makeSender = (id: number) => {
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const sender = {
+        id,
+        isDestroyed: () => false,
+        on: (event: string, fn: (...args: unknown[]) => void) => {
+          let set = listeners.get(event);
+          if (!set) {
+            set = new Set();
+            listeners.set(event, set);
+          }
+          set.add(fn);
+        },
+        once: (event: string, fn: (...args: unknown[]) => void) => {
+          const wrapper = (...args: unknown[]) => {
+            listeners.get(event)?.delete(wrapper);
+            fn(...args);
+          };
+          sender.on(event, wrapper);
+        },
+        removeListener: (event: string, fn: (...args: unknown[]) => void) => {
+          listeners.get(event)?.delete(fn);
+        },
+        emit: (event: string, ...args: unknown[]) => {
+          for (const fn of [...(listeners.get(event) ?? [])]) fn(...args);
+        },
+      };
+      return sender;
+    };
+
+    const makeGuest = (id: number) => {
+      const listeners = new Set<() => void>();
+      let destroyed = false;
+      return {
+        id,
+        isDestroyed: () => destroyed,
+        once: (_event: 'destroyed', fn: () => void) => {
+          listeners.add(fn);
+        },
+        removeListener: (_event: 'destroyed', fn: () => void) => {
+          listeners.delete(fn);
+        },
+        destroy: () => {
+          destroyed = true;
+          for (const fn of [...listeners]) {
+            listeners.delete(fn);
+            fn();
+          }
+        },
+      };
+    };
+
+    const win1 = makeSender(101);
+    const win2 = makeSender(202);
+    const evt = (sender: ReturnType<typeof makeSender>) =>
+      ({ sender: sender as unknown as WebContents }) as IpcMainInvokeEvent;
+
+    // win1 持有 mivo-canvas 并已绑定存活 guest1;win2 排队等待接管。
+    const lease1 = (await acquireHandler(
+      evt(win1),
+      'mivo-canvas',
+      'req-1',
+      'view:panel.html',
+    )) as GhostPanelSlotAcquireResult;
+    const guest1 = makeGuest(701);
+    expect(
+      registry.attachGuest('mivo-canvas', 101, guest1, {
+        token: lease1.token!,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(true);
+
+    let win2Promoted: GhostPanelSlotAcquireResult | null = null;
+    const win2WaitPromise = (
+      acquireHandler(
+        evt(win2),
+        'mivo-canvas',
+        'req-2',
+        'view:panel.html',
+      ) as Promise<GhostPanelSlotAcquireResult>
+    ).then((res) => {
+      win2Promoted = res;
+      return res;
+    });
+
+    // 同时 win1 在另一插件槽位上有排队请求(由 win2 持有),导航开始时排队请求必须立刻取消。
+    const otherLease = (await acquireHandler(
+      evt(win2),
+      'other-plugin',
+      'req-other-1',
+      'view:panel.html',
+    )) as GhostPanelSlotAcquireResult;
+    expect(otherLease.acquired).toBe(true);
+    const win1QueuedPromise = acquireHandler(
+      evt(win1),
+      'other-plugin',
+      'req-other-2',
+      'view:panel.html',
+    ) as Promise<GhostPanelSlotAcquireResult>;
+
+    // 宿主开始整页重载(Electron 41 object-form did-start-navigation),此时 guest1 仍在卸载:
+    win1.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+
+    // 1) win1 的排队请求立即取消;
+    await expect(win1QueuedPromise).resolves.toEqual({ acquired: false, token: null });
+    // 2) guest1 尚未 destroyed 前绝不能提前放行 win2;
+    await Promise.resolve();
+    expect(win2Promoted).toBeNull();
+    vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS - 1);
+    await Promise.resolve();
+    expect(win2Promoted).toBeNull();
+    // 3) guest1 完成销毁后立即放行 win2,无需等到 3s 超时。
+    guest1.destroy();
+    const promoted = await win2WaitPromise;
+    expect(promoted.acquired).toBe(true);
+    expect(promoted.token).not.toBe(lease1.token);
+    expect(warn).not.toHaveBeenCalled();
+
+    // 若宿主重载时绑定的 guest 卡死不销毁,3s guest-destroy-timeout 兜底强回收并放行下一位。
+    const guest2 = makeGuest(702);
+    expect(
+      registry.attachGuest('mivo-canvas', 202, guest2, {
+        token: promoted.token!,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(true);
+    let win1Reacquired: GhostPanelSlotAcquireResult | null = null;
+    const win1ReacquirePromise = (
+      acquireHandler(
+        evt(win1),
+        'mivo-canvas',
+        'req-3',
+        'view:panel.html',
+      ) as Promise<GhostPanelSlotAcquireResult>
+    ).then((res) => {
+      win1Reacquired = res;
+      return res;
+    });
+
+    win2.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    await Promise.resolve();
+    expect(win1Reacquired).toBeNull();
+    vi.advanceTimersByTime(DEFAULT_GHOST_PANEL_SLOT_WAIT_TIMEOUT_MS);
+    const reacquired = await win1ReacquirePromise;
+    expect(reacquired.acquired).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('timed out'),
+      expect.objectContaining({ instanceKey: 'mivo-canvas', reason: 'guest-destroy-timeout' }),
+    );
+
+    registry.dispose();
+  });
+
+  it('correlates attached guests with their lease token so exempt or stale guests cannot hijack a panel slot', async () => {
+    const warn = vi.fn();
+    const registry = new GhostPanelGuestRegistry({ log: { warn } });
+
+    const makeGuest = (id: number) => {
+      const listeners = new Set<() => void>();
+      let destroyed = false;
+      return {
+        id,
+        isDestroyed: () => destroyed,
+        once: (_event: 'destroyed', fn: () => void) => {
+          listeners.add(fn);
+        },
+        removeListener: (_event: 'destroyed', fn: () => void) => {
+          listeners.delete(fn);
+        },
+        destroy: () => {
+          destroyed = true;
+          for (const fn of [...listeners]) {
+            listeners.delete(fn);
+            fn();
+          }
+        },
+      };
+    };
+
+    // 面板与 mainView.multiple=true 共用同一 panel.html:
+    // 面板先拿到 lease1,同 renderer 内豁免的 mainView 先 attach(无 token),随后真面板才 attach。
+    const lease1 = await registry.acquire('mivo-canvas', { ownerId: 10, scope: 'view:panel.html' });
+    const exemptMainViewGuest = makeGuest(801);
+    const staleGuest = makeGuest(802);
+    const realPanelGuest = makeGuest(803);
+
+    expect(
+      registry.attachGuest('mivo-canvas', 10, exemptMainViewGuest, {
+        token: undefined,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(false);
+    expect(
+      registry.attachGuest('mivo-canvas', 10, staleGuest, {
+        token: 'gp-stale',
+        scope: 'view:panel.html',
+      }),
+    ).toBe(false);
+    expect(
+      registry.attachGuest('mivo-canvas', 10, realPanelGuest, {
+        token: lease1.token!,
+        scope: 'view:panel.html',
+      }),
+    ).toBe(true);
+
+    // 面板拆窗/搬窗时只需等待真面板 guest 销毁,不得被仍在活的 mainView 拖满 3s 兜底。
+    let movedResult: GhostPanelSlotAcquireResult | null = null;
+    const movedPromise = registry
+      .acquire('mivo-canvas', { ownerId: 20, scope: 'view:panel.html' })
+      .then((res) => {
+        movedResult = res;
+        return res;
+      });
+
+    expect(registry.release('mivo-canvas', lease1.token!, 10, 'view:panel.html')).toBe(true);
+    await Promise.resolve();
+    expect(movedResult).toBeNull();
+
+    // 销毁真面板 guest 后立即放行(无需推进计时器),即使 exemptMainViewGuest 仍保持打开。
+    realPanelGuest.destroy();
+    const moved = await movedPromise;
+    expect(moved.acquired).toBe(true);
+    expect(moved.token).not.toBe(lease1.token);
+    expect(exemptMainViewGuest.isDestroyed()).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
 
     registry.dispose();
   });
