@@ -1689,6 +1689,42 @@ describe('LibraryVault', () => {
       nativeReplace.mockReset();
     });
 
+    // r4788359418: first open writes meta.json before usageDirectory exists, so the guard alone
+    // cannot see META_DIR being swapped for a link during the backoff. Anchored directory chain
+    // must abort the retry instead of renaming into the outside meta.json.
+    // tier: unit; minimum failure is one EPERM on the first meta rename plus a META_DIR swap.
+    it('首次 open 写 meta 退避期间 .cindy-library 被换成外部链接时停止重试，不覆盖外部 meta.json', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaTarget = path.join(metaDir, 'meta.json');
+      const outsideMetaDir = path.join(tmpRoot, 'outside', '.cindy-library');
+      const outsideMeta = path.join(outsideMetaDir, 'meta.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let metaAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === metaTarget) {
+          metaAttempts += 1;
+          if (metaAttempts === 1) {
+            await fs.promises.mkdir(path.join(outsideMetaDir, 'tmp'), { recursive: true });
+            await fs.promises.writeFile(outsideMeta, 'OUTSIDE-SENTINEL');
+            // Keep the staged tmp identity reachable through the swapped path.
+            await realRename(src, path.join(outsideMetaDir, 'tmp', path.basename(String(src))));
+            await realRename(metaDir, path.join(tmpRoot, 'parked-meta-dir'));
+            await fs.promises.symlink(outsideMetaDir, metaDir, 'junction');
+            throw errno('EPERM', 'defender lock');
+          }
+        }
+        await realRename(src, dst);
+      });
+
+      const vault = makeVault();
+      const res = await driveFakeRetryTimers(() => vault.open());
+      expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(metaAttempts).toBe(1);
+      expect(await fs.promises.readFile(outsideMeta, 'utf8')).toBe('OUTSIDE-SENTINEL');
+    });
+
     it.each([2, 5] as const)(
       'win32 write(atomicWrite) 前 %i 次 rename 抛 EPERM 后恢复成功并每次校验 assertCurrent',
       async (failures) => {
@@ -2529,6 +2565,69 @@ describe('LibraryVault', () => {
       expect(d).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
       expect(await fs.promises.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('outside-original');
     });
+
+    // Same-path directory replacement keeps resolveTarget() unchanged, so the boundary check and the
+    // usage-directory check both pass; only the anchored target directory chain notices the swap.
+    // tier: unit; minimum failure is one transient error at the call site plus one `out` replacement.
+    it.each(['write', 'write-commit', 'rename-overwrite', 'rename-exclusive'] as const)(
+      'win32 %s 退避期间目标父目录被同名新目录替换时停止重试，不写进新目录',
+      async (mode) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        const vault = makeVault();
+        await vault.open();
+        await vault.write({ path: 'src/a.txt', content: 'aaa' });
+        await vault.write({ path: 'out/b.txt', content: 'bbb' });
+        const out = path.join(libraryRoot, 'out');
+        const target = path.join(out, mode === 'rename-exclusive' ? 'c.txt' : 'b.txt');
+        const realRename = fs.promises.rename.bind(fs.promises);
+        const realLink = fs.promises.link.bind(fs.promises);
+        const replaceOut = async () => {
+          await realRename(out, path.join(libraryRoot, 'out-old'));
+          await fs.promises.mkdir(out);
+        };
+        let attempts = 0;
+        vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+          if (String(dst) === target) {
+            attempts += 1;
+            if (attempts === 1) await replaceOut();
+            throw errno('EPERM', 'defender lock');
+          }
+          await realRename(src, dst);
+        });
+        vi.spyOn(fs.promises, 'link').mockImplementation(async (src, dst) => {
+          if (String(dst) === target) {
+            attempts += 1;
+            if (attempts === 1) await replaceOut();
+            throw errno('EPERM', 'defender lock');
+          }
+          await realLink(src, dst);
+        });
+
+        let res: unknown;
+        if (mode === 'write') {
+          res = await driveFakeRetryTimers(() => vault.write({ path: 'out/b.txt', content: 'new!' }));
+        } else if (mode === 'write-commit') {
+          const begin = await vault.writeBegin({ path: 'out/b.txt', totalBytes: 4 });
+          if (!begin.ok) throw new Error(begin.message);
+          await vault.writeChunk({ streamId: begin.streamId, seq: 1, content: 'new!' });
+          res = await driveFakeRetryTimers(() => vault.writeCommit({ streamId: begin.streamId }));
+        } else {
+          res = await driveFakeRetryTimers(() => vault.rename({
+            from: 'src/a.txt',
+            to: mode === 'rename-exclusive' ? 'out/c.txt' : 'out/b.txt',
+            overwrite: mode === 'rename-overwrite',
+          }));
+        }
+        expect(res).toMatchObject({ ok: false });
+        expect(attempts).toBe(1);
+        expect(await fs.promises.readdir(out)).toEqual([]);
+        expect(await fs.promises.readFile(path.join(libraryRoot, 'out-old', 'b.txt'), 'utf8')).toBe('bbb');
+        if (mode.startsWith('rename')) {
+          expect(await fs.promises.readFile(path.join(libraryRoot, 'src', 'a.txt'), 'utf8')).toBe('aaa');
+        }
+      },
+    );
 
     it.each(['write', 'delete'] as const)(
       'win32 首次变更的用量脏标记落盘退避期间父目录被换成库外链接时，%s 中止且不碰库外文件',

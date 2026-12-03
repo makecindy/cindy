@@ -271,9 +271,15 @@ export async function readLibraryOverviewCold(
   let state: LibraryState = 'ready';
   let reason: string | null = null;
   try {
+    const metaPath = path.join(root, META_DIR, META_FILE);
     const rawMeta = await withWin32TransientRetry(
-      () => fs.promises.readFile(path.join(root, META_DIR, META_FILE), 'utf8'),
-      { assertCurrent: () => true, delaysMs: OVERVIEW_COLD_RETRY_DELAYS_MS },
+      () => fs.promises.readFile(metaPath, 'utf8'),
+      {
+        assertCurrent: () => true,
+        // 只读:锚定 meta 文件本身与 META_DIR、库根;退避期间被换就放弃,不读别处的 meta。
+        anchorPaths: [metaPath, ...toRetryAnchorChain(root, metaPath)],
+        delaysMs: OVERVIEW_COLD_RETRY_DELAYS_MS,
+      },
     );
     const meta = JSON.parse(rawMeta) as {
       orphaned?: unknown;
@@ -290,7 +296,8 @@ export async function readLibraryOverviewCold(
       /* 暂无可展示的账本（含 Win32 瞬时锁冲突时安全降级）。 */
     }
   } catch (error) {
-    if (process.platform === 'win32' && isWin32TransientFsError(error)) {
+    if (process.platform === 'win32' && (isWin32TransientFsError(error) || error instanceof TransientRetryAbortedError)) {
+      // 锚定的目录在退避期间被换同样按「暂时不可用」处理,下次重读再定。
       // 降级为 readonly 而非 unavailable，避免设置页误触发“存储位置已变化”与破坏性“解除位置记录”按钮。
       state = 'readonly';
       reason = 'temporarily-unavailable';
@@ -346,6 +353,26 @@ function isInsideDir(base: string, target: string): boolean {
   const b = foldCase(path.resolve(base));
   const t = foldCase(path.resolve(target));
   return t === b || t.startsWith(b + path.sep);
+}
+
+/**
+ * Win32 退避重试的目录链锚点:每个路径所在目录逐级向上直到库根(含库根)。
+ * 任一级被换成 junction/symlink 都会让下层路径解析到别处,所以整条链都要在
+ * 首次尝试前锚定、每次重试前复验(见 withWin32TransientRetry 的 anchorPaths)。
+ */
+function toRetryAnchorChain(root: string, ...absPaths: string[]): string[] {
+  const rootKey = foldCase(path.resolve(root));
+  const chain = new Set<string>();
+  for (const absPath of absPaths) {
+    let dir = path.dirname(path.resolve(absPath));
+    while (isInsideDir(root, dir)) {
+      chain.add(dir);
+      if (foldCase(dir) === rootKey) break;
+      dir = path.dirname(dir);
+    }
+  }
+  chain.add(path.resolve(root));
+  return [...chain];
 }
 
 /**
@@ -1119,6 +1146,7 @@ export class LibraryVault {
           await withWin32TransientRetry(() => fs.promises.link(tmp, target), {
             assertCurrent: guard.assertCurrent,
             sourcePath: tmp,
+            anchorPaths: toRetryAnchorChain(this.root, tmp, target),
           });
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
@@ -1130,6 +1158,9 @@ export class LibraryVault {
       } else {
         await renameWithTransientRetry(tmp, target, {
           assertCurrent: guard.assertCurrent,
+          // 首次 open 写 meta 时 usageDirectory 尚未建立,guard 不复验账本目录;
+          // 目录链锚点不依赖它,META_DIR 与库根在首次尝试前就锚定。
+          anchorPaths: toRetryAnchorChain(this.root, tmp, target),
         });
       }
       const after = await this.lstatTargetBigInt(target);
@@ -1704,6 +1735,7 @@ export class LibraryVault {
         // mount fails this rename before touching the destination; never copy over it.
         await renameWithTransientRetry(stream.tmpAbs, publishing, {
           assertCurrent: guard.assertCurrent,
+          anchorPaths: toRetryAnchorChain(this.root, stream.tmpAbs, publishing),
         });
         movedToPublishing = true;
         // 搬到待发布名后锚定回 writeChunk 记下的身份：fsync 之后到搬运完成之间的替换在这里拦下。
@@ -1718,6 +1750,7 @@ export class LibraryVault {
         await withWin32TransientRetry(() => replaceFile(publishing, resolved.target), {
           assertCurrent: async () => (await guard.assertCurrent()) && (await isPublishingIdentityCurrent()),
           sourcePath: publishing,
+          anchorPaths: toRetryAnchorChain(this.root, publishing, resolved.target),
         });
         published = true;
       } catch (err) {
@@ -2128,7 +2161,8 @@ export class LibraryVault {
           try {
             await withWin32TransientRetry(
               () => fs.promises.rm(resolved.target, { recursive: true, force: false }),
-              { assertCurrent: guard.assertCurrent },
+              // 目标本体由 guard 里的 dev/ino 复验锚定(目录内容会变,不比大小/修改时间)。
+              { assertCurrent: guard.assertCurrent, anchorPaths: toRetryAnchorChain(this.root, resolved.target) },
             );
           } catch (err) {
             const remaining = await this.scanDirUsage(resolved.usageTarget);
@@ -2149,7 +2183,7 @@ export class LibraryVault {
           try {
             await withWin32TransientRetry(
               () => fs.promises.rmdir(resolved.target),
-              { assertCurrent: guard.assertCurrent },
+              { assertCurrent: guard.assertCurrent, anchorPaths: toRetryAnchorChain(this.root, resolved.target) },
             );
           } catch (err) {
             if (targetChanged) return fail('INTERNAL', '目标在重试期间已变更，删除已中止');
@@ -2167,7 +2201,7 @@ export class LibraryVault {
         try {
           await withWin32TransientRetry(
             () => fs.promises.unlink(resolved.target),
-            { assertCurrent: guard.assertCurrent },
+            { assertCurrent: guard.assertCurrent, anchorPaths: toRetryAnchorChain(this.root, resolved.target) },
           );
         } catch (err) {
           if (targetChanged) return fail('INTERNAL', '目标在重试期间已变更，删除已中止');
@@ -2292,6 +2326,7 @@ export class LibraryVault {
       }
       try {
         await fs.promises.mkdir(path.dirname(dst.target), { recursive: true });
+        const moveAnchors = toRetryAnchorChain(this.root, src.target, dst.target);
         if (req.overwrite === true) {
           await renameWithTransientRetry(src.target, dst.target, {
             assertCurrent: async () => {
@@ -2303,6 +2338,7 @@ export class LibraryVault {
               }
               return true;
             },
+            anchorPaths: moveAnchors,
           });
         } else {
           // 原子排他:link 失败 EEXIST = 目标刚被并发创建;成功后 unlink 源。
@@ -2311,6 +2347,7 @@ export class LibraryVault {
           await withWin32TransientRetry(() => fs.promises.link(src.target, dst.target), {
             assertCurrent: assertSourceIdentityCurrent,
             sourcePath: src.target,
+            anchorPaths: moveAnchors,
           });
           linked = true;
           // 重试 unlink 前还须确认目标仍是刚链接的同一对象:退避期间目标被替换时,
@@ -2326,6 +2363,8 @@ export class LibraryVault {
               }
               return true;
             },
+            sourcePath: src.target,
+            anchorPaths: moveAnchors,
           });
         }
       } catch (err) {

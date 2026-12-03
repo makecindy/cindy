@@ -371,6 +371,69 @@ describe('renameWithTransientRetry (#14943)', () => {
     expect(attempts).toBe(1);
   });
 
+  // Anchor chain: directories are pinned (dev/ino/kind) before the first attempt and re-checked before
+  // each retry, so a swap of the target directory or of any ancestor during backoff stops the retry.
+  // tier: unit; minimum failure is one EPERM plus one directory swap inside the op.
+  it.each(['target-dir', 'ancestor-link'] as const)(
+    '退避期间锚定目录被替换（%s）时重试前抛 TransientRetryAbortedError，不再执行操作',
+    async (mode) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const parent = src('lib');
+      const leaf = path.join(parent, 'meta');
+      await fs.promises.mkdir(leaf, { recursive: true });
+      let attempts = 0;
+      const { outcome, delays } = await runWithRecordedBackoff(() =>
+        withWin32TransientRetry(
+          async () => {
+            attempts += 1;
+            if (mode === 'target-dir') {
+              await fs.promises.rename(leaf, src('meta-old'));
+              await fs.promises.mkdir(leaf);
+            } else {
+              // Ancestor becomes a link to the moved original: lstat(leaf) still sees the same
+              // inode through it, so only the ancestor anchor can notice the swap.
+              await fs.promises.rename(parent, src('lib-old'));
+              await fs.promises.symlink(src('lib-old'), parent, 'junction');
+            }
+            throw errnoError('EPERM');
+          },
+          { assertCurrent: () => true, anchorPaths: [leaf, parent, dir] },
+        ),
+      );
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) expect(outcome.error).toBeInstanceOf(TransientRetryAbortedError);
+      expect(attempts).toBe(1);
+      expect(delays).toEqual([WIN32_TRANSIENT_RETRY_DELAYS_MS[0]]);
+    },
+  );
+
+  // Unanchorable means main's behavior: fail on the first transient error, marked retryable, no backoff.
+  // tier: unit; minimum failure is one EPERM with a missing anchor or a missing source.
+  it.each(['missing-anchor', 'missing-source'] as const)(
+    '锚定不了身份（%s）时不重试：首个瞬时错误立即失败并标 retryable，与 main 一致',
+    async (mode) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const lockError = errnoError('EPERM', 'locked');
+      let attempts = 0;
+      const options = mode === 'missing-anchor'
+        ? { assertCurrent: () => true, anchorPaths: [src('no-such-dir'), dir] }
+        : { assertCurrent: () => true, sourcePath: src('no-such-source'), anchorPaths: [dir] };
+      const { outcome, delays } = await runWithRecordedBackoff(() =>
+        withWin32TransientRetry(async () => {
+          attempts += 1;
+          throw lockError;
+        }, options),
+      );
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error).toBe(lockError);
+        expect(outcome.error).toMatchObject({ code: 'EPERM', retryable: true });
+      }
+      expect(attempts).toBe(1);
+      expect(delays).toEqual([]);
+    },
+  );
+
   it('识别 cindy-windows-atomic-rename.exe 的瞬时共享/访问锁 stderr，对非瞬时 OS 错误不重试', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const sharingErr = Object.assign(new Error('Command failed'), {

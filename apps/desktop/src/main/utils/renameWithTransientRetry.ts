@@ -47,7 +47,20 @@ export interface Win32TransientRetryOptions {
    * `renameWithTransientRetry` 总是以 oldPath 填入。
    */
   sourcePath?: string;
+  /**
+   * 重试锚点：目标与源所在的目录链（调用方给到库根目录为止，含库根），也可含被读取的文件本身。
+   * 首次尝试前记下每一项的身份（dev/ino/类型；目录内容会正常变化，不比大小与修改时间），每次重试前复验，
+   * 任一项被换（含任一级祖先被换成 junction/symlink，导致下层解析到别处）即抛 {@link TransientRetryAbortedError}。
+   */
+  anchorPaths?: readonly string[];
   delaysMs?: readonly number[];
+}
+
+interface AnchorIdentity {
+  path: string;
+  dev: bigint;
+  ino: bigint;
+  kind: SourceIdentity['kind'];
 }
 
 interface SourceIdentity {
@@ -75,9 +88,31 @@ async function readSourceIdentity(sourcePath: string): Promise<SourceIdentity | 
   }
 }
 
+/** 读不到或 ino=0（拿不到稳定身份）时返回 null：该锚点无法锚定。 */
+async function readAnchorIdentity(anchorPath: string): Promise<AnchorIdentity | null> {
+  try {
+    const st = await fs.promises.lstat(anchorPath, { bigint: true });
+    if (st.ino === 0n) return null;
+    return { path: anchorPath, dev: st.dev, ino: st.ino, kind: toSourceKind(st) };
+  } catch {
+    return null;
+  }
+}
+
+async function areAnchorsCurrent(anchors: readonly AnchorIdentity[]): Promise<boolean> {
+  for (const expected of anchors) {
+    const current = await readAnchorIdentity(expected.path);
+    if (current === null || current.kind !== expected.kind
+      || current.dev !== expected.dev || current.ino !== expected.ino) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * ino=0（部分 Windows 网络盘拿不到稳定身份）时只比对类型、文件大小与修改时间，不误拒存量卷；
- * 首次未能读到身份时 fail-closed，不在无身份的情况下重试。
+ * 首次未能读到身份时 fail-closed（调用方在此之前已按「锚定不了不重试」直接失败）。
  */
 async function isSourceIdentityCurrent(sourcePath: string, expected: SourceIdentity | null): Promise<boolean> {
   if (expected === null) return false;
@@ -136,7 +171,10 @@ function delay(ms: number): Promise<void> {
 /**
  * 仅在 `win32` 平台且命中瞬时锁错误（`EPERM` / `EBUSY` / `EACCES`）时按退避序列重试。
  * 非 `win32` 平台与 `ENOENT` 等确定性错误首次失败即原样抛出。
- * 每次重试前必调 `assertCurrent`，防止重试等待窗口内作品库被替换后误写旧库。
+ * 每次重试前必调 `assertCurrent`，并复验首次尝试前锚定的源与目录链身份，防止重试等待窗口内
+ * 文件或目录被替换后误写到别处。
+ * 任一锚点（源或目录链）在首次尝试前锚定不了身份时不重试：首次瞬时失败即抛原错误并附带
+ * `retryable: true`，与不带重试的旧行为一样立即失败。
  * 重试耗尽后保留原始错误类型并附带 `retryable: true`。
  */
 export async function withWin32TransientRetry<T>(
@@ -145,10 +183,25 @@ export async function withWin32TransientRetry<T>(
 ): Promise<T> {
   const delays = options.delaysMs ?? WIN32_TRANSIENT_RETRY_DELAYS_MS;
   const { sourcePath } = options;
-  // 只有 win32 会进入退避；其他平台不额外读取源身份。
-  const sourceIdentity = sourcePath !== undefined && process.platform === 'win32'
-    ? await readSourceIdentity(sourcePath)
-    : null;
+  // 只有 win32 会进入退避；其他平台不额外读取身份。
+  let sourceIdentity: SourceIdentity | null = null;
+  let anchors: AnchorIdentity[] = [];
+  let anchored = true;
+  if (process.platform === 'win32') {
+    if (sourcePath !== undefined) {
+      sourceIdentity = await readSourceIdentity(sourcePath);
+      if (sourceIdentity === null) anchored = false;
+    }
+    for (const anchorPath of new Set(options.anchorPaths ?? [])) {
+      const identity = await readAnchorIdentity(anchorPath);
+      if (identity === null) {
+        anchored = false;
+        break;
+      }
+      anchors.push(identity);
+    }
+    if (!anchored) anchors = [];
+  }
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await operation();
@@ -156,6 +209,8 @@ export async function withWin32TransientRetry<T>(
       if (process.platform !== 'win32' || !isWin32TransientFsError(error)) {
         throw error;
       }
+      // 锚定不了就不在未知对象上重试：按旧行为立即失败，只标 retryable 交由上层重来。
+      if (!anchored) throw markErrorRetryable(error);
       if (attempt >= delays.length) {
         // 放弃前复验：调用方可能保留源文件供同一请求重试，被替换的源不能留作"原字节"。
         if (sourcePath !== undefined && !(await isSourceIdentityCurrent(sourcePath, sourceIdentity))) {
@@ -167,6 +222,9 @@ export async function withWin32TransientRetry<T>(
       const current = await options.assertCurrent();
       if (current === false) {
         throw new TransientRetryAbortedError();
+      }
+      if (!(await areAnchorsCurrent(anchors))) {
+        throw new TransientRetryAbortedError('Anchored directory replaced during transient lock retry');
       }
       if (sourcePath !== undefined && !(await isSourceIdentityCurrent(sourcePath, sourceIdentity))) {
         throw new TransientRetrySourceChangedError();
