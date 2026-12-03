@@ -30,6 +30,9 @@ export const windowBehaviorSettings = defineSettings({
     tab: 'general',
     targetId: 'settings-search-tray-card',
     titleKey: 'settings.windowBehavior.trayCard.label',
+    // 用户按现象搜「托盘弹窗」「悬停弹窗」，看不到设置名「托盘悬浮卡片」就会以为
+    // 没有这个开关（#14483）。别名只进搜索索引，不进界面文案。
+    aliases: ['托盘弹窗', '悬停弹窗', '托盘自动弹出'],
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.trayCard.hint',
     isVisible: ({ platform }) => platform === 'win32',

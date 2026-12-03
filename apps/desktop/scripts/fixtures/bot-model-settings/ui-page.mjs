@@ -52,7 +52,7 @@ export default {
       await list.getByText('Shared Gemini', { exact: true }).waitFor();
       assert.equal(await list.getByRole('status').count(), 0);
       await ui.capture('ready-favorite-local-pending');
-      await page.locator('[data-rail-item="favorites"]').click();
+      await page.locator('[data-picker-sub-tab=":favorites"]').click();
       await list.getByText('Shared Gemini', { exact: true }).click();
       await pickers.first().getByText('Shared Gemini', { exact: true }).waitFor();
       await ui.capture('selected-remote-favorite');

@@ -23,18 +23,37 @@ export default {
     await page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') }).waitFor();
     if (ui.case === 'cindy-brands') {
       // 2026-11-30 user decision: a source holding models of many makers gets a second-level menu on top of its list —
-      // pills, icons only, the chosen one spelled out. Only inside that source's cell, never in "All" or a search.
+      // pills, icons only, the chosen one spelled out. Maker pills appear only inside that source's cell;
+      // 2026-12-01: the All view has its own top pills (All / Recent / Favorites), never maker pills.
+      await page.locator('[data-rail-item="all"]').click();
       const tabs = page.locator('[data-picker-sub-tabs]');
-      assert.equal(await tabs.count(), 0, 'no maker pills in the All view');
+      assert.equal(await tabs.locator('[data-picker-sub-tab="deepseek"]').count(), 0, 'no maker pills in the All view');
       await page.locator('[data-rail-item="provider:xd"]').click();
       await tabs.waitFor();
       const pills = tabs.locator('[data-picker-sub-tab]');
       assert.ok(await pills.count() >= 10, `one pill per maker, got ${await pills.count()}`);
+      // 2026-12-01 user decision (Option B): pinned sub-tabs stay locked to a single row and scroll horizontally when overflowing.
+      const rowHeight = await tabs.evaluate((el) => el.getBoundingClientRect().height);
+      assert.ok(rowHeight <= 48, `sub-tabs wrapped into multiple rows: ${rowHeight}px`);
       const all = await ui.t('newChat.modelSelector.unified.railAll');
       assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), all, 'starts on All, spelled out');
       const rows = page.getByRole('option');
       const total = await rows.count();
       await ui.capture('makers-all');
+      // 2026-12-01 user decision: sub-tabs stay pinned at top while the right-side search row scrolls away with the list.
+      const pinnedBefore = await page.locator('[data-pinned-sub-tabs]').boundingBox();
+      const searchBefore = await page.locator('[data-model-search-row]').boundingBox();
+      const scroller = page.locator('[data-model-list-scroll]');
+      const scrollerBox = await scroller.boundingBox();
+      assert.ok(pinnedBefore && searchBefore && scrollerBox);
+      await scroller.evaluate((el) => { el.scrollTop = 180; });
+      const pinnedAfter = await page.locator('[data-pinned-sub-tabs]').boundingBox();
+      const searchAfter = await page.locator('[data-model-search-row]').boundingBox();
+      assert.ok(pinnedAfter && searchAfter);
+      assert.ok(Math.abs(pinnedAfter.y - pinnedBefore.y) <= 1, `pinned sub-tabs moved on scroll: ${pinnedBefore.y} -> ${pinnedAfter.y}`);
+      assert.ok(searchAfter.y + searchAfter.height <= scrollerBox.y + 1, `search row did not scroll out of view: ${searchAfter.y} vs ${scrollerBox.y}`);
+      await ui.capture('makers-scrolled');
+      await scroller.evaluate((el) => { el.scrollTop = 0; });
       const deepseek = tabs.locator('[data-picker-sub-tab="deepseek"]');
       // Not chosen: the icon alone, its (localized) name in the tooltip. Chosen: the name is spelled out beside it.
       assert.equal((await deepseek.textContent()).trim(), '');
@@ -46,21 +65,15 @@ export default {
       // Every row keeps what a model row has in this picker (it is the same list, only narrowed).
       await rows.first().hover();
       await ui.capture('makers-deepseek');
-      // 2026-11-30 user decision: the picker remembers where it was — the cell and, per cell, the pill. Leaving the cell
-      // and coming back keeps the maker; a source with a single maker has no pills at all.
+      // Leaving the cell and coming back within the same opening keeps the chosen maker pill;
+      // a source with a single maker has no pills at all.
       await page.locator('[data-rail-item="provider:openai"]').click();
       assert.equal(await tabs.count(), 0, 'a source with one maker has no pills');
       await page.locator('[data-rail-item="provider:xd"]').click();
       assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), makerName);
-      // What it left for the next opening (this page wipes storage on every load, so reopening itself is covered by the
-      // unit test in unifiedModelPanelRendering.test.tsx): the cell, and that cell's maker.
-      const remembered = JSON.parse(await page.evaluate(() => localStorage.getItem('xdt:modelPickerView:v1')));
-      assert.deepEqual(remembered.rail, { kind: 'provider', providerId: 'xd' });
-      assert.equal(remembered.subs['provider:xd'], 'deepseek');
-      // Back to All in the pills clears that cell's memory; the search spans every source and shows no pills.
+      // Back to All in the pills restores the full list for Cindy AI.
       await tabs.locator('[data-picker-sub-tab=":all"]').click();
       assert.equal(await rows.count(), total);
-      assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('xdt:modelPickerView:v1'))).subs['provider:xd'], undefined);
       return;
     }
     if (ui.case === 'uploaded-icon') {
@@ -91,7 +104,8 @@ export default {
       return;
     }
     if (ui.case === 'share-favorite-recovery') {
-      await page.locator('[data-rail-item="favorites"]').click();
+      await page.locator('[data-rail-item="all"]').click();
+      await page.locator('[data-picker-sub-tab=":favorites"]').click();
       const favorite = page.getByRole('option').filter({ hasText: 'Opus 5' });
       await favorite.waitFor();
       await page.evaluate(() => window.setFixtureShareVisible(false));
@@ -117,10 +131,12 @@ export default {
       return;
     }
     if (ui.case === 'default') {
+      await page.locator('[data-rail-item="all"]').click();
       await ui.capture('all-view');
       return;
     }
-    // 切到「最近」格:三条最近使用,其中 GPT-5.6(codex) 带 Ultrafast、GPT-5.6(cc) 带 Fast。
+    // 切到「全部 → 最近」格:三条最近使用,其中 GPT-5.6(codex) 带 Ultrafast、GPT-5.6(cc) 带 Fast。
+    await page.locator('[data-rail-item="all"]').click();
     await page.getByRole('button', { name: await ui.t('newChat.modelSelector.unified.railRecent'), exact: true }).click();
     await page.getByText('GPT-5.6').first().waitFor();
     // 分别断言两种速度的三元组后缀(速度只存在 title="引擎 · 档位 · 速度" 里,

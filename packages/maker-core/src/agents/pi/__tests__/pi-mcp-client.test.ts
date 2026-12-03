@@ -92,6 +92,7 @@ describe('Pi native plugin hook opt-in', () => {
       process: { env: { CINDY_PI_TOOL_LIFECYCLE: points } },
       pi: { on }, guestToolGate: guest, currentPermissionState: permission,
       JSON: { stringify, parse: JSON.parse },
+      retainBridgeOriginal: () => undefined,
     });
     expect(on.mock.calls.map(([event]) => event)).toEqual(events);
     expect(stringify).not.toHaveBeenCalled();
@@ -115,6 +116,7 @@ it('keeps transformed Pi input as own JSON data without invoking prototype sette
     process: { env: { CINDY_PI_TOOL_LIFECYCLE: 'call' } }, guestToolGate: null,
     currentPermissionState: () => ({ reviewOnly: false }),
     pi: { on: (_event: string, handler: typeof callback) => { callback = handler; } },
+    retainBridgeOriginal: () => undefined,
   });
   const input: Record<string, unknown> = { path: '/fixture/safe.txt' };
   const prototype = Object.getPrototypeOf(input);

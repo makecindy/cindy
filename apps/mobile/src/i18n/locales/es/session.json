@@ -325,6 +325,7 @@
     "nextAgentSwitch": "Siguiente cambia a {{agent}} · {{model}}",
     "nextModelSelection": "Siguiente · {{model}}",
     "createFailedTitle": "Error al crear la sesión",
+    "fileUploadFailed": "No se pudo subir «{{name}}». {{reason}}",
     "createFailedDefault": "Error al crear la sesión.",
     "createFailedNotice": "Error al crear la sesión: {{message}}",
     "backToEdit": "Volver a editar",
@@ -403,7 +404,6 @@
     "forkConfirm": "Iniciar nueva sesión",
     "forkCancel": "Cancelar",
     "modelSwitchPreparation": {
-      "pending": "Próximo mensaje",
       "preparing": "Preparando…",
       "failed": "Error al cambiar",
       "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."

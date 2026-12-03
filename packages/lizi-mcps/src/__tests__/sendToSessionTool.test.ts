@@ -1081,4 +1081,49 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(description).toContain('[任务标题](sessionUrl)');
     expect(description).toContain('[任务标题](task_link)');
   });
+
+  // 2026-12-01 回归：send_to_session 新建任务须支持 model_group 透传与互斥校验，并在回执中回显 model_group。
+  // 生产入口：registerSendToSessionTool；最小输入：带 model_group 新建 + 与 model/agent_kind 混传冲突；tier: unit。
+  it('forwards model_group on create, returns it in receipt, and rejects conflicting route overrides', async () => {
+    const sendToSession = vi.fn().mockResolvedValue({
+      ok: true as const,
+      targetSessionId: 'child-mg-1',
+      agentKind: 'codex' as const,
+      wakeKind: 'created' as const,
+      targetTitle: 'MG Task',
+      targetLastUserSendAt: null,
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'frontline',
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 'parent-1' }),
+      sendToSession,
+    });
+
+    const created = parse(await registry.call('send_to_session', {
+      message: 'Run analysis',
+      model_group: 'frontline',
+      effort: 'high',
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      dispatcherSessionId: 'parent-1',
+      message: 'Run analysis',
+      modelGroup: 'frontline',
+      effort: 'high',
+    }));
+    expect(created).toMatchObject({ ok: true, target_session_id: 'child-mg-1', model_group: 'frontline' });
+
+    for (const conflict of [
+      { message: 'Run', model_group: 'frontline', model: 'gpt-6' },
+      { message: 'Run', model_group: 'frontline', agent_kind: 'codex' },
+      { message: 'Run', model_group: 'frontline', provider_id: 'openai' },
+      { message: 'Run', model_group: 'frontline', provider_device_id: 'mac-2' },
+    ]) {
+      const rejected = parse(await registry.call('send_to_session', conflict));
+      expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+  });
 });

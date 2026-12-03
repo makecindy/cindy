@@ -41,6 +41,7 @@ import {
   redactSensitiveText,
   parseGeminiInputRateLimit,
   localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
@@ -114,7 +115,8 @@ export function ErrorMessageCard({
     : parsedRemoteKey;
   const isAttachmentAccessDenied = kind === 'reply-error'
     && remoteKey === 'chat.remoteError.DEVICE_LINK_MEDIA_ACCESS_DENIED';
-  const remoteGuidance = remoteKey && i18n.exists(remoteKey) ? t(remoteKey) : undefined;
+  const remoteGuidance = localizeUnavailableModelGroup(message, t)
+    ?? (remoteKey && i18n.exists(remoteKey) ? t(remoteKey) : undefined);
   const i18nKey = errorReasonI18nKey(reason, decoded);
   const isProviderSafetyRefusal = isProviderSafetyRefusalError(decoded, reason);
   const isStreamInterrupted = !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(message, reason);

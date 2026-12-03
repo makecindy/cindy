@@ -25,8 +25,10 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
+import { createModelGroupResolver } from '../resolver.js';
 import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
 const view = (id: string, name: string, agent: string, modelIds: string[], extra: Record<string, unknown> = {}) => ({
   id, name, source: 'builtin', agents: [agent], auth: { method: 'api-key' }, connected: true, routing: { [agent]: {} },
@@ -703,6 +705,424 @@ describe('provider routes', () => {
       ['byok-1', null, false],
       ['openai', 'default', true],
     ]);
+  });
+
+  // 2026-12-02 用户反馈（PR #14390）：自动合成路由不应带上单个成员的账号邮箱或副本序号（如「xAI · dashhuang@gmail.com」），
+  // 否则选择器的二级页签和分组标题被单个账号拉得过长且语义不准。最小失败输入：首个成员名含「· 邮箱」或插件多账号后缀。Tier: unit。
+  it('strips single-account details and copy suffixes from auto-merged source route names', () => {
+    const xaiLocal = view('xai-1', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+    });
+    const xaiRemote = view('xai', 'xAI', 'pi', ['grok-4.7'], { logoKind: 'xai', remoteInvocationEnabled: true });
+    const openaiCopy = view('openai-2', 'OpenAI · alice@corp.com (2)', 'codex', ['gpt-6-luna'], {
+      logoKind: 'openai',
+      openAiAccount: { source: 'oauth', identity: 'alice@corp.com' },
+    });
+    const openaiByok = view('byok-1', 'OpenAI-Codex', 'codex', ['byok-codex/gpt-6-luna'], {
+      source: 'organization',
+      logoKind: 'openai-spectrum',
+    });
+    const agyAccount = {
+      key: '_root__cindy-antigravity-acp:agy~ab12cd34',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy~ab12cd34',
+      ghostId: 'cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity · alice',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const agyRemote = {
+      ...agyAccount,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      name: 'Antigravity',
+    };
+    const config = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal, openaiCopy, openaiByok],
+      pluginEngines: [agyAccount],
+      remote: new Map([['mac-2', [xaiRemote]]]),
+      remotePluginEngines: new Map([['share:s1', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:xai')?.name).toBe('xAI');
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:openai')?.name).toBe('OpenAI');
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:antigravity')?.name).toBe('Antigravity');
+  });
+
+  // 2026-12-02 用户反馈（PR #14390）：本机与另一台自己的电脑登着同一个 xAI 账号（即使连接 id 不同、远端是旧版本未发 subscriptionAccountKeys、
+  // 或媒体模型元数据略有差异），不合并成「2 个来源」路由，只优先用本机；本机禁用后也不合并；不同邮箱或好友分享仍正常合并。Tier: unit。
+  it('does not auto-merge same-account local and remote xAI connections across different ids', () => {
+    const xaiLocal = view('xai-local', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      subscriptionAccountKeys: ['xai:dashhuang@gmail.com'],
+      imageModels: [{ id: 'xai/grok-imagine', name: 'Grok Imagine' }],
+    });
+    const xaiMiniSame = view('xai-mini', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      remoteInvocationEnabled: true,
+    });
+    const sameAccountConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal],
+      remote: new Map([['mac-mini', [xaiMiniSame]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(sameAccountConfig.sourceRoutes?.find((r) => r.id === 'auto:xai')).toBeUndefined();
+
+    // 本机禁用后仅剩远端 1 个来源，同样不建合并路由。
+    const localSuspended = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [{ ...xaiLocal, suspended: true }],
+      remote: new Map([['mac-mini', [xaiMiniSame]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(localSuspended.sourceRoutes?.find((r) => r.id === 'auto:xai')).toBeUndefined();
+
+    // 另一台电脑是不同邮箱，或好友分享（无 subscriptionAccount），仍自动合并为 2 个来源。
+    const xaiMiniOther = view('xai-work', 'xAI · work@xd.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'work@xd.com' },
+      remoteInvocationEnabled: true,
+    });
+    const diffAccountConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal],
+      remote: new Map([['mac-mini', [xaiMiniOther]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(diffAccountConfig.sourceRoutes?.find((r) => r.id === 'auto:xai')).toMatchObject({
+      name: 'xAI',
+      sources: [{ providerId: 'xai-local' }, { providerId: 'xai-work', agentDeviceId: 'mac-mini' }],
+    });
+  });
+
+  // 2026-12-02 用户裁决（PR #14390）：Antigravity 等插件执行引擎在本机登录多个账号时，与 Anthropic / OpenAI 一样
+  // 自动拆平合成一条 `auto:antigravity` 合并路由，逐个账号支持开关/排序/权重/暂停与按账号模型子集；仅 1 个账号时不合成。
+  // Tier: unit。
+  it('flattens a multi-account local plugin engine into an automatic source route with per-account controls', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agy = {
+      key: '_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      providerId: agyProviderId,
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5' },
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const accounts = [
+      { id: 'a1', label: 'a1@example.test', usable: true },
+      { id: 'a2', label: 'a2@example.test', usable: true, supportedModelIds: new Set(['gemini-4-neon']) },
+      { id: 'a3', label: 'a3@example.test', usable: true },
+      { id: 'paused', label: 'paused@example.test', paused: true, usable: true },
+    ];
+    const stored: ModelGroupsConfig = {
+      routes: [],
+      autoStrategy: { 'auto:antigravity': 'weighted' },
+      autoSources: {
+        'auto:antigravity': [
+          { providerId: agyProviderId, accountId: 'a3', weight: 4 },
+          { providerId: agyProviderId, accountId: 'a1', off: true },
+        ],
+      },
+    };
+    const config = effectiveModelGroupsConfig(stored, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      localAccounts: new Map([[agyProviderId, accounts]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    const agyRoute = config.sourceRoutes?.find((r) => r.id === 'auto:antigravity');
+    expect(agyRoute).toEqual({
+      id: 'auto:antigravity',
+      name: 'Antigravity',
+      strategy: 'weighted',
+      auto: true,
+      sources: [
+        { providerId: agyProviderId, accountId: 'a3', weight: 4 },
+        { providerId: agyProviderId, accountId: 'a1', off: true },
+        { providerId: agyProviderId, accountId: 'a2' },
+      ],
+    });
+    const agyChildren = childrenOf(config, 'auto:antigravity');
+    const opus = agyChildren.find((r) => r.candidates[0]?.model === 'claude-opus-5')!;
+    const gemini = agyChildren.find((r) => r.candidates[0]?.model === 'gemini-4-neon')!;
+    // a2 仅支持 gemini-4-neon，不出现在 claude-opus-5；a1 带 off: true；a3 带 weight: 4。
+    expect(opus.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'claude-opus-5', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'claude-opus-5', off: true },
+    ]);
+    expect(gemini.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon', off: true },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+    ]);
+    // 借调到 Anthropic 的同名模型仍然保留。
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+      { providerId: 'anthropic' },
+      { providerId: agyProviderId, sameModelsOnly: true },
+    ]);
+    // 只有 1 个账号且无远端时，不自动合成 auto:antigravity。
+    const singleAccount = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      localAccounts: new Map([[agyProviderId, [accounts[0]!]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(singleAccount.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：effectiveModelGroupsConfig 对本机插件引擎账号池全暂停、空池(账号已全部拿出为独立连接)、
+   *   手动路由点名已暂停/已移除槽位或整池，以及跨品牌同名模型借调(engineOffers)的合成与展开结果。
+   * - Bug／规则依据：2026-12-02 用户反馈(单账号 Antigravity-HH 已暂停仍被智能路由选中导致 AGENT_NOT_READY)；
+   *   model-groups.md §3.5 与 subscription-account-pools.md「插件引擎的账号」(暂停账号或空池不作为可用来源，已选路由
+   *   在 forSelected 下按原展开 ID 接替到健康的远端成员；暂停账号独占的模型不得借调给别家品牌路由)。
+   * - 现有覆盖缺口：此前仅测多账号部分暂停，未测单号暂停+远端接替、多号全暂停、移出后空根池([])、手动路由暂停槽位与借调过滤。
+   * - 最小失败输入：本机 Antigravity 唯一 default 槽位 paused: true + 远端 Antigravity 健康；暂停槽位独占 claude-opus-5。
+   * - tier：unit(纯函数目录合成与展开)。
+   */
+  it('skips paused or emptied local plugin engine account pools while keeping selected-route failover to remote', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyLocal = {
+      key: '_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      providerId: agyProviderId,
+      name: 'Antigravity-HH',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5' },
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agyRemote = {
+      ...agyLocal,
+      name: 'Antigravity_新加坡云',
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+
+    // 1. 本机双成员正常时，记录合并展开后的子路由 ID。
+    const bothHealthy = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agyLocal],
+      localAccounts: new Map([[agyProviderId, [{ id: 'default', label: 'hh@example.test', paused: false, usable: true }]]]),
+      remotePluginEngines: new Map([['cloud-sg', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    const geminiId = childrenOf(bothHealthy, 'auto:antigravity').find((r) => r.name === 'Gemini 4 Neon')!.id;
+    expect(geminiId).toBeTruthy();
+
+    // 2. 本机唯一账号暂停：新任务不再列出 auto:antigravity；auto:anthropic 里也只剩远端借调成员、不再包含已暂停的本机引擎；
+    //    且已绑定该路由的任务(forSelected: true)沿原展开 ID 直接接替到远端 Antigravity_新加坡云。
+    const singlePausedCatalog = {
+      views: [OTHER],
+      pluginEngines: [agyLocal],
+      localAccounts: new Map([[agyProviderId, [{ id: 'default', label: 'hh@example.test', paused: true, usable: false }]]]),
+      remotePluginEngines: new Map([['cloud-sg', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    };
+    const singlePausedPublic = effectiveModelGroupsConfig({ routes: [] }, singlePausedCatalog);
+    expect(singlePausedPublic.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+    expect(singlePausedPublic.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+      { providerId: 'anthropic' },
+      { providerId: agyProviderId, agentDeviceId: 'cloud-sg', sameModelsOnly: true },
+    ]);
+
+    const singlePausedForSelected = effectiveModelGroupsConfig({ routes: [] }, singlePausedCatalog, { forSelected: true });
+    const keptGemini = singlePausedForSelected.routes.find((r) => r.id === geminiId);
+    expect(keptGemini).toMatchObject({
+      id: geminiId,
+      hidden: true,
+      candidates: [{ agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' }],
+    });
+
+    // 3. 本机多账号全部暂停，或账号已全部移出成空根池([])：本机均不参选，已绑定路由照样切去远端。
+    for (const pool of [
+      [
+        { id: 'a1', label: 'a1@example.test', paused: true, usable: false },
+        { id: 'a2', label: 'a2@example.test', paused: true, usable: false },
+      ],
+      [],
+    ]) {
+      const cfg = effectiveModelGroupsConfig({ routes: [] }, {
+        ...singlePausedCatalog,
+        localAccounts: new Map([[agyProviderId, pool]]),
+      }, { forSelected: true });
+      expect(cfg.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+      expect(cfg.routes.find((r) => r.id === geminiId)?.candidates).toEqual([
+        { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+      ]);
+    }
+
+    // 4. 活号只提供 gemini-4-neon、暂停号才提供 claude-opus-5 时，不得凭暂停号把 Antigravity 错借调进 auto:anthropic。
+    const splitModelsConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agyLocal],
+      localAccounts: new Map([[agyProviderId, [
+        { id: 'active-gemini', label: 'g@example.test', paused: false, usable: true, supportedModelIds: new Set(['gemini-4-neon']) },
+        { id: 'paused-claude', label: 'c@example.test', paused: true, usable: false, supportedModelIds: new Set(['claude-opus-5']) },
+      ]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(splitModelsConfig.sourceRoutes?.find((r) => r.id === 'auto:anthropic')).toBeUndefined();
+
+    // 5. 手动供应商路由里点名的已暂停/已移除账号槽位或全暂停整池候选被跳过(设置里的 sources 原样保留，不退回整引擎)。
+    const manualStored: ModelGroupsConfig = {
+      routes: [],
+      sourceRoutes: [{
+        id: 'manual-agy',
+        name: 'My Agy',
+        strategy: 'order',
+        sources: [
+          { providerId: agyProviderId, accountId: 'paused-slot', weight: 3 },
+          { providerId: agyProviderId, accountId: 'removed-slot' },
+          { providerId: agyProviderId },
+          { providerId: agyProviderId, agentDeviceId: 'cloud-sg' },
+        ],
+      }],
+    };
+    const manualConfig = effectiveModelGroupsConfig(manualStored, singlePausedCatalog);
+    expect(manualConfig.sourceRoutes?.find((r) => r.id === 'manual-agy')?.sources).toEqual(manualStored.sourceRoutes![0]!.sources);
+    const manualGemini = childrenOf(manualConfig, 'manual-agy').find((r) => r.name === 'Gemini 4 Neon');
+    expect(manualGemini?.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+    ]);
+
+    // 6. 发前评估闭环(evaluateModelGroupBeforeSend)：已绑定合并路由的本机单账号插件会话，在本机账号暂停后
+    //    经 forSelected 保留的隐藏子路由触发 preflight-unavailable 切去远端一次，且 autoSwitch=false 或远端无该模型时不切。
+    const turnResolverFor = (cfg: ModelGroupsConfig, remoteEngines = [agyRemote]) => createModelGroupResolver({
+      config: () => cfg,
+      recordDecision: () => undefined,
+      views: async () => [OTHER],
+      pluginEngines: () => [agyLocal],
+      localPluginEngineAvailable: () => false,
+      remoteInvocable: () => true,
+      agents: () => AGENTS,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSourceCounts: () => new Map(),
+      locations: async () => ({ status: 'complete', locations: [{ kind: 'remote-device', agentDeviceId: 'cloud-sg', name: '新加坡云' }] }),
+      remoteViews: async () => ({ stale: false, views: [] }),
+      remotePluginEngines: async () => remoteEngines,
+      scope: () => 'owner-a',
+      now: () => 1_000_000,
+    });
+    const boundLocalKey = modelGroupCandidateKey({ agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' });
+    const turnResolver = turnResolverFor(singlePausedForSelected);
+    const switched = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy',
+      {
+        source: 'user',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        model: 'gemini-4-neon',
+        sdkSessionId: 'native-1',
+        lastTurnEndedAt: 950_000,
+      },
+    );
+    expect(switched).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      selection: { type: 'route', id: geminiId },
+      target: { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+      crossLocation: true,
+    });
+
+    // 切到远端后下一轮保持在远端，不反复横跳。
+    const boundRemoteKey = modelGroupCandidateKey({
+      agentKind: 'acp',
+      providerId: agyProviderId,
+      agentDeviceId: 'cloud-sg',
+      model: 'gemini-4-neon',
+    });
+    const settledAfterSwitch = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundRemoteKey, at: 1_000_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_001_000,
+      },
+      'sess-agy',
+      {
+        source: 'user',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        agentDeviceId: 'cloud-sg',
+        model: 'gemini-4-neon',
+        sdkSessionId: 'native-sg-1',
+        lastTurnEndedAt: 1_000_500,
+      },
+    );
+    expect(settledAfterSwitch).toEqual({ action: 'keep', reason: 'cache-warm' });
+
+    // autoSwitch 关掉时发前保持原来源；远端也不提供该模型时 route-missing 保持原来源。
+    const autoOffForSelected = effectiveModelGroupsConfig(
+      { routes: [], autoSwitchOff: ['auto:antigravity'] },
+      singlePausedCatalog,
+      { forSelected: true },
+    );
+    const autoOffResolver = turnResolverFor(autoOffForSelected);
+    expect(await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => autoOffForSelected,
+        candidateFacts: (r, ctx, opts) => autoOffResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy',
+      { source: 'user', agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+    )).toEqual({ action: 'keep', reason: 'auto-switch-off' });
+
+    const remoteMissingModel = { ...agyRemote, models: [{ id: 'claude-opus-5', displayName: 'Claude Opus 5' }] };
+    const noAlternativeCfg = effectiveModelGroupsConfig({ routes: [] }, {
+      ...singlePausedCatalog,
+      remotePluginEngines: new Map([['cloud-sg', [remoteMissingModel]]]),
+    }, { forSelected: true });
+    const noAltResolver = turnResolverFor(noAlternativeCfg, [remoteMissingModel]);
+    expect(await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => noAlternativeCfg,
+        candidateFacts: (r, ctx, opts) => noAltResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy',
+      { source: 'user', agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+    )).toEqual({ action: 'keep', reason: 'route-missing' });
   });
 });
 

@@ -809,4 +809,45 @@ describe('MarketPluginDetailView', () => {
     expect(action.lastElementChild?.getAttribute('aria-hidden')).toBe('true');
     expect(action.hasAttribute('disabled')).toBe(true);
   });
+
+  it('enables the explicit recovery action when Main projects a same-version mismatch as update-available with updateRequiresConsent, and disables it once installed', () => {
+    const onInstall = vi.fn();
+    const { rerender } = render(
+      <MarketPluginDetailView
+        detail={{
+          ...detail,
+          sourceType: 'git-market',
+          sourceMarketName: 'team-lib',
+          installState: 'update-available',
+          updateRequiresConsent: true,
+        }}
+        busy={false}
+        onBack={vi.fn()}
+        onInstall={onInstall}
+        onIconLoadError={vi.fn()}
+      />,
+    );
+
+    const recoveryButton = screen.getByRole('button', { name: 'settings.ghosts.market.update' });
+    expect(recoveryButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(recoveryButton);
+    expect(onInstall).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MarketPluginDetailView
+        detail={{
+          ...detail,
+          sourceType: 'git-market',
+          sourceMarketName: 'team-lib',
+          installState: 'installed',
+        }}
+        busy={false}
+        onBack={vi.fn()}
+        onInstall={onInstall}
+        onIconLoadError={vi.fn()}
+      />,
+    );
+    const installedButton = screen.getByRole('button', { name: 'settings.ghosts.market.installed' });
+    expect(installedButton.hasAttribute('disabled')).toBe(true);
+  });
 });

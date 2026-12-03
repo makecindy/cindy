@@ -282,4 +282,45 @@ describe('archive target identity', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.sidebar.confirmArchive.discardAndArchive' }));
     await vi.waitFor(() => expect(lastResult).toBe('discard'));
   });
+
+  it('shows honest status warnings without discard checkbox for timed-out/unknown and git-operation warning for active Git ops', async () => {
+    let lastResult: TaskArchiveConfirmation | undefined;
+    function StateArchiveButtons() {
+      const confirm = useConfirmTaskArchive();
+      return (
+        <>
+          <button onClick={() => { void confirm('timed-out', []).then((r) => { lastResult = r; }); }}>Archive timed-out</button>
+          <button onClick={() => { void confirm('unknown', []).then((r) => { lastResult = r; }); }}>Archive unknown</button>
+          <button onClick={() => { void confirm('git-operation-discardable', []).then((r) => { lastResult = r; }); }}>Archive git-op</button>
+        </>
+      );
+    }
+    render(<ConfirmDialogProvider><StateArchiveButtons /></ConfirmDialogProvider>);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive timed-out' }));
+    let dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning');
+    expect(dialog.textContent).not.toContain('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning');
+    expect(within(dialog).queryByRole('checkbox')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.sidebar.confirmArchive.cancel' }));
+    await vi.waitFor(() => expect(lastResult).toBe(false));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive unknown' }));
+    dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning');
+    expect(dialog.textContent).not.toContain('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning');
+    expect(within(dialog).queryByRole('checkbox')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.workdirBrowse.archiveSession.confirm' }));
+    await vi.waitFor(() => expect(lastResult).toBe(true));
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive git-op' }));
+    dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning');
+    expect(dialog.textContent).not.toContain('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning');
+    expect(within(dialog).getByRole('checkbox', { name: 'ccAgent.sidebar.confirmArchive.discardChanges' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.workdirBrowse.archiveSession.confirm' }));
+    await vi.waitFor(() => expect(lastResult).toBe(true));
+  });
 });

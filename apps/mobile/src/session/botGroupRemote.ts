@@ -155,11 +155,12 @@ function enumOf<T extends string>(value: unknown, allowed: ReadonlySet<T>): T | 
   return typeof value === 'string' && allowed.has(value as T) ? value as T : null;
 }
 
-function parseMember(value: unknown): BotGroupMemberView | null {
+function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberView | null {
   const record = recordOf(value);
   const botId = id(record?.botId);
   const name = text(record?.name, MAX_NAME);
   if (!record || !botId || name === null) return null;
+  const actorKind = record.actorKind ?? defaultActorKind;
   let avatarUrl: string | null = null;
   try {
     const url = new URL(text(record.avatarUrl, 4_096) ?? '');
@@ -177,7 +178,7 @@ function parseMember(value: unknown): BotGroupMemberView | null {
     ...(record.showOrgName === true ? { showOrgName: true } : {}),
     ...(text(record.ownerName, MAX_NAME) ? { ownerName: text(record.ownerName, MAX_NAME)! } : {}),
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
-    ...(record.actorKind === 'human' || record.actorKind === 'bot' || record.actorKind === 'integration' ? { actorKind: record.actorKind } : {}),
+    ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
     // The computer running my companion: its group tasks are read there, not on the route's computer.
@@ -440,8 +441,10 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   const groupId = id(record?.id);
   const name = text(record?.name, MAX_NAME);
   if (!record || !groupId || name === null || !Array.isArray(record.members) || !Array.isArray(record.messages)) return null;
+  const serverBacked = record.serverBacked === true;
   const members = record.members.slice(0, 16).flatMap((raw) => {
-    const member = parseMember(raw);
+    // Older local groups contain only bot profiles and omit actorKind.
+    const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
   });
   const messages = record.messages.slice(0, 500).flatMap((raw) => {
@@ -462,7 +465,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     name,
     ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
     ...(record.external === true ? { external: true } : {}),
-    serverBacked: record.serverBacked === true,
+    serverBacked,
     ...(record.supportsGroupExecution === false ? { supportsGroupExecution: false } : {}),
     ...(typeof record.readSequence === 'string' && /^\d{1,30}$/.test(record.readSequence) ? { readSequence: record.readSequence } : {}),
     singleSpeaker: record.singleSpeaker === true,

@@ -150,6 +150,25 @@ it('relayouts the non-captured display and releases its listeners on stop', asyn
   expect(screen.listenerCount('display-metrics-changed')).toBe(0);
 });
 
+// Production entry: PrivacyScreen.set -> watchInput callback (4th arg maskWindowIds).
+// Basis: Linux X11 privacy helper needs the native XIDs of all mask windows so it
+// can re-raise them above newly mapped override-redirect popups via SubstructureNotify.
+// Gap: PrivacyScreen.watch previously forwarded only (localInput, failed, pointer).
+// Minimal failing input: two displays -> watchInput called with [1, 2] as 4th argument.
+// Tier: unit.
+it('passes native mask window IDs to the privacy input watcher for X11 z-order enforcement', async () => {
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  const h = fixture();
+  await h.masks.set(true, () => true);
+  expect(h.watch).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.any(Function),
+    expect.any(Function),
+    [1, 2],
+  );
+  h.masks.stop();
+});
+
 // Unit: a second monitor rejecting capture exclusion must not acknowledge an
 // active privacy screen or leave the first mask and its input hook installed.
 it('rejects Windows privacy activation when one monitor cannot exclude its mask', async () => {

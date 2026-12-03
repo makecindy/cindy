@@ -12,6 +12,7 @@ import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
+import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
   resolveOrcaWorkerPermissionMode,
@@ -278,6 +279,7 @@ export type OrcaWorkerCreationResult =
         effort: string | null;
         fastMode: boolean | 'ultrafast';
         providerId: string | null;
+        modelGroup?: string;
         role: string;
         label: string;
         /** Worker 的 Agent 所在电脑；null = Worker 的任务所在电脑。 */
@@ -1164,6 +1166,13 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if ((!request.useCreationPrefs || request.agent === 'acp') && request.agent) {
       return createResolvedWorkerInTeam({ ...request, agent: request.agent }, assertCurrent, onCreated);
     }
+    // 显式按模型组创建(未传 concrete agent): 不读手工创建偏好，交由模型组解析；不可用时 fail-closed。
+    if (request.modelGroup && !request.agent) {
+      if (request.executionDeviceId !== undefined) {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model_group cannot be combined with execution_device_id' };
+      }
+      return createResolvedWorkerInTeam(request, assertCurrent, onCreated, undefined, false);
+    }
     const role = normalizeOrcaWorkerRole(request.role);
     if (!role.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: role.message };
     const label = normalizeOrcaWorkerLabel(request.label);
@@ -1184,54 +1193,74 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       : selection.defaults.fallbackReason ? { ...result, message: `${selection.defaults.fallbackReason} ${result.message}` } : result;
   }
 
-  async function createResolvedWorkerInTeam(params: OrcaWorkerCreateInTeamParams, assertCurrent?: () => Promise<void>,
+  async function createResolvedWorkerInTeam(
+    rawParams: Omit<OrcaWorkerCreateInTeamParams, 'agent'> & { agent?: EngineKind },
+    assertCurrent?: () => Promise<void>,
     onCreated?: (assertCreatedCurrent: () => Promise<void>) => void,
-    rememberedRouting?: OrcaWorkerProviderRoutingContext): Promise<OrcaWorkerCreationResult> {
-    const role = normalizeOrcaWorkerRole(params.role);
+    rememberedRouting?: OrcaWorkerProviderRoutingContext,
+    hasExplicitFallbackAgent = true,
+  ): Promise<OrcaWorkerCreationResult> {
+    const role = normalizeOrcaWorkerRole(rawParams.role);
     if (!role.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: role.message };
-    const label = normalizeOrcaWorkerLabel(params.label);
+    const label = normalizeOrcaWorkerLabel(rawParams.label);
     if (!label.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: label.message };
-    params = { ...params, label: label.value };
+    let workingParams = { ...rawParams, label: label.value };
     // finishWorkerCreation(下方)是闭包，拿不到上面的收窄，先取出值。
     const roleValue = role.value;
     const labelValue = label.value;
 
-    const admission = await checkWorkerCreationAdmission(params.leadSessionId, label.value, assertCurrent);
+    const admission = await checkWorkerCreationAdmission(workingParams.leadSessionId, label.value, assertCurrent);
     if (!admission.ok) return admission;
     const { settings } = admission;
-    const lead = await deps.getLeadSessionRow(params.leadSessionId);
+    const lead = await deps.getLeadSessionRow(workingParams.leadSessionId);
     if (!lead) {
-      return { ok: false, errorCode: 'NOT_FOUND', message: `lead session ${params.leadSessionId} not found` };
+      return { ok: false, errorCode: 'NOT_FOUND', message: `lead session ${workingParams.leadSessionId} not found` };
     }
     // 同上：给 finishWorkerCreation 用的已确认 Lead。
     const workerLead: OrcaLeadSessionSnapshot = lead;
-    if (params.worktree !== undefined && (!params.worktree || typeof params.worktree !== 'object'
-      || Array.isArray(params.worktree) || lead.remoteHostId || params.executionDeviceId !== undefined
-      || (lead.workspaceKind === 'dialogue' && params.workingDir === undefined)
+    if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
+      || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
+      || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)
       || !deps.resolveWorkerWorktreeSource || !deps.getWorkerWorktree
       || !deps.createWorkerWorktree || !deps.discardWorkerWorktree)) {
       return {ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker worktree requires a local project'};
     }
-    if (params.modelGroup && !deps.modelGroupStart) {
+    if (workingParams.modelGroup && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
-    const modelGroup = params.modelGroup && params.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(params.modelGroup, {
-      keptModelName: params.model || (lead.agentKind === 'acp' ? '' : lead.model),
+    const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
+      keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
       ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
     }) : null;
     const groupRoute = modelGroup?.route;
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
+      return {
+        ok: false,
+        errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: `Model group "${workingParams.modelGroup}" has no available route right now.`,
+      };
+    }
+    const callerExplicitModelGroupEffort = !hasExplicitFallbackAgent && workingParams.effort !== undefined;
     if (groupRoute) {
-      params = {
-        ...params,
+      workingParams = {
+        ...workingParams,
         agent: groupRoute.agentKind === 'cc' ? 'claude-code' : groupRoute.agentKind,
         providerId: groupRoute.providerId,
         model: groupRoute.model,
-        effort: groupRoute.effort as OrcaWorkerEffort | undefined,
-        fast: false,
+        effort: callerExplicitModelGroupEffort
+          ? workingParams.effort
+          : (groupRoute.effort as OrcaWorkerEffort | undefined),
+        fast: !hasExplicitFallbackAgent && workingParams.fast !== undefined
+          ? workingParams.fast
+          : (groupRoute.fastMode ?? false),
         agentDeviceId: groupRoute.agentDeviceId,
       };
       rememberedRouting = undefined;
     }
+    if (!workingParams.agent) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
+    }
+    const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: workingParams.agent };
     const workerLocation = resolveWorkerAgentDeviceId(params, lead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: workerLocation.message };
@@ -1862,6 +1891,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           await assertCurrent?.();
           const bootstrapped = await deps.bootstrapSession(workerOpts);
           workerSession = bootstrapped.session;
+          if (callerExplicitModelGroupEffort && groupRoute) {
+            markModelGroupSessionTaskEffort(workerSession.id, workingParams.effort);
+          }
         } catch (err) {
           if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
           return toInternalFailure(err);
@@ -1923,6 +1955,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
             effort: resolved.effort,
             fastMode: resolved.fastMode,
             providerId: resolved.providerId,
+            ...(params.modelGroup && groupRoute ? { modelGroup: params.modelGroup } : {}),
             role: roleValue,
             label: labelValue,
             agentDeviceId: workerAgentDeviceId,

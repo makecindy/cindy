@@ -63,6 +63,7 @@
     "label": "仲間をメンション",
     "avatarHint": "この仲間を下書きの末尾にメンションします。",
     "allBots": "すべての仲間",
+    "groupBuddyTag": "グループの仲間",
     "allBotsHint": "仲間のみ"
   },
   "composer": {

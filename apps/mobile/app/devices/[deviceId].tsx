@@ -3,40 +3,31 @@ import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { deviceDisplayName } from '@/device-link/deviceName';
-import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
-import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
+import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSharedValue } from 'react-native-reanimated';
 import {
-  ActivityIndicator,
   AppState,
   RefreshControl,
-  ScrollView,
   SectionList,
   StyleSheet,
   View,
   useWindowDimensions,
 } from 'react-native';
-import { Text } from '@/components/AppText';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
-import { unresponsiveDevicesStore, useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { mapContentEqual } from '@/utils/valueEquality';
 import { useStableValue } from '@/utils/useStableValue';
 import {
-  MainWindowActionButton,
   MainWindowActionGroup,
   MainWindowEmptyState,
-  MainWindowMetric,
-  MainWindowOptionButton,
   RemoteListSyncingPlaceholder,
-  SummaryStrip,
 } from '@/components/MobilePrimitives';
 import {
   SimpleStackHeader,
@@ -47,42 +38,24 @@ import {
 import { buildMainWindowLayout } from '@/components/mainWindowLayout';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
-import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
-import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
-import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
 import {
   automationGroupKey,
-  buildRemoteSessionListContext,
   buildRemoteSessionSections,
   deviceSessionEmptyState,
-  remoteSessionControlsSummary,
-  remoteSessionFilterLabel,
-  summarizeRemoteSessionOverview,
   type RemoteAutomationSessionGroup,
   type RemoteSessionListItem,
   type RemoteSessionScheduleInfo,
   type RemoteSessionStatusFilter,
 } from '@/session/sessionList';
-import {
-  mobileSessionBulkActionButtonLabel,
-  mobileSessionBulkPatch,
-  pruneSessionSelection,
-  sessionIdsForListItem,
-  summarizeMobileSessionBulkAction,
-  visibleMobileSessionBulkActions,
-  visibleSessionIdsFromSections,
-  type MobileSessionBulkAction,
-} from '@/session/sessionSelection';
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import { ConversationSearchFilterSheet } from '@/session/ConversationSearchFilterSheet';
 import { useConversationSearchFilterMenu } from '@/session/useConversationSearchFilterMenu';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import {
-  conversationSearchAllowsLocalWrites,
   listConversationSearchProjects,
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
@@ -92,7 +65,6 @@ import { HomeListViewportContext, HomeSessionRow } from '@/session/HomeSurface';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { createDisclosureListCell, ListDisclosureScope, useListDisclosureTransition } from '@/session/listDisclosureTransition';
 import { RenameSessionModal } from '@/session/RenameSessionModal';
-import { SessionImportSheet } from '@/session/SessionImportSheet';
 import { SessionOptionsPresenter } from '@/session/SessionOptionsExpoSheet';
 import { SwipeableSessionRow, type SessionSwipeControls } from '@/session/SwipeableSessionRow';
 import type { SessionSwipeAction } from '@/session/swipeRowRegistry';
@@ -123,27 +95,36 @@ import {
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
 import { shouldSuppressRemoteListEmptyState } from '@/session/sessionEmptyState';
-import { anyMayHaveBoundSchedules, countSessionsWithActiveBoundSchedules } from '@/session/archiveScheduleConfirm';
 import type { RemoteSession } from '@/session/types';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { spacing } from '@/theme/tokens';
 
 const LIST_LIMIT = 200;
-// label 走 i18n key(在使用点 t() 求值),不在模块顶层冻结语言。
-const STATUS_FILTERS: Array<{ value: RemoteSessionStatusFilter; labelKey: string }> = [
-  { value: 'active', labelKey: 'devices.detail.filter.active' },
-  { value: 'waiting', labelKey: 'devices.detail.filter.waiting' },
-  { value: 'automation', labelKey: 'devices.detail.filter.automation' },
-  { value: 'archived', labelKey: 'devices.detail.filter.archived' },
-  { value: 'all', labelKey: 'devices.detail.filter.all' },
-];
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
 
 export default function DeviceDetailScreen() {
+  const params = useLocalSearchParams<{
+    deviceId?: string;
+    workingDir?: string;
+    automationGroupKey?: string;
+  }>();
+  const deviceId = readRouteString(params.deviceId);
+  const hasScope = Boolean(
+    readRouteString(params.workingDir) || readRouteString(params.automationGroupKey),
+  );
   const screenFocused = useIsFocused();
   const scrollY = useSharedValue(0);
   const { height: viewportHeight } = useWindowDimensions();
   const viewport = useMemo(() => ({ scrollY, viewportHeight }), [scrollY, viewportHeight]);
+  if (!hasScope) {
+    return (
+      <Redirect
+        href={deviceId
+          ? { pathname: '/devices/manage/[deviceId]', params: { deviceId } }
+          : '/'}
+      />
+    );
+  }
   return (
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
       <HomeListViewportContext.Provider value={viewport}>
@@ -249,18 +230,14 @@ function DeviceDetailScreenContent() {
   }), [deviceId, projectAliases, projectWorkingDir, routeProjectName, sessions]);
   const messageVersion = useRemoteMessageVersion();
 
-  const [statusFilter, setStatusFilter] = useState<RemoteSessionStatusFilter>(
-    () => parseRouteStatusFilter(readRouteString(params.statusFilter)),
-  );
+  const statusFilter = parseRouteStatusFilter(readRouteString(params.statusFilter));
   const requestedListFilter = automationScopeKey ? 'all' : remoteListStatusFilter(statusFilter);
   const listQueryScope = useMemo(() => ({ deviceId, filter: requestedListFilter }), [deviceId, requestedListFilter]);
   const listQueryScopeRef = useRef(listQueryScope);
   listQueryScopeRef.current = listQueryScope;
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
   const [searchFilterOpen, setSearchFilterOpen] = useState(false);
-  const [sessionImportOpen, setSessionImportOpen] = useState(false);
   const insets = useSafeAreaInsets();
   const headerHeight = useHeaderHeight();
   const [loading, setLoading] = useState(false);
@@ -318,17 +295,7 @@ function DeviceDetailScreenContent() {
   // 自动化 / 项目分支视图的条件挂载 banner:普通弱网断线也要有可见信号(防闪延迟后)
   const showConnectionBanner = useShowConnectionBanner(status, error, connectionIssue, deviceUnresponsive);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
-  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
-  const [selectionRequested, setSelectionRequested] = useState(false);
   const [expandedAutomationGroups, setExpandedAutomationGroups] = useState<string[]>([]);
-  const [bulkActionPending, setBulkActionPending] = useState<MobileSessionBulkAction | null>(null);
-  const [bulkConfirmAction, setBulkConfirmAction] = useState<MobileSessionBulkAction | null>(null);
-  // 批量归档确认里「绑定了自动化的任务数」;按请求序号丢弃过期结果。
-  const [bulkScheduleCount, setBulkScheduleCount] = useState(0);
-  // 查询返回(成功或失败)前不允许确认归档,否则提醒还没出现任务就已归档。
-  const [bulkScheduleLoading, setBulkScheduleLoading] = useState(false);
-  const bulkScheduleRequestRef = useRef(0);
-  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [scheduleIndex, setScheduleIndex] = useState<Map<string, RemoteSessionScheduleInfo>>(
     () => new Map(),
   );
@@ -349,7 +316,7 @@ function DeviceDetailScreenContent() {
     setActionSheetSession,
     setRenameSessionDraft,
     swipeRegistry,
-  } = useSessionListActions({ animateListChange });
+  } = useSessionListActions({ animateListChange, preferredRpcDeviceId: deviceId });
 
   useEffect(() => {
     if (!deviceId || !scheduleMirrorInvalidations.has(deviceId)) return;
@@ -482,10 +449,6 @@ function DeviceDetailScreenContent() {
     () => applyRemoteScheduleTimingsToIndex(scheduleIndex, scheduleEventSnapshot.scheduleTimings),
     [scheduleEventSnapshot.scheduleTimings, scheduleIndex],
   );
-  const filterCounts = useMemo(
-    () => summarizeRemoteSessionOverview(sessions, pendingInteractionIndex, effectiveScheduleIndex),
-    [effectiveScheduleIndex, pendingInteractionIndex, sessions],
-  );
 
   const sections = useMemo(
     () => buildRemoteSessionSections(sessions, Date.now(), {
@@ -500,8 +463,8 @@ function DeviceDetailScreenContent() {
       statusFilter: automationScopeKey ? 'all' : statusFilter,
       // 未起名会话的显示文案:共享层不兜中文串,由这里给已解析的 i18n 值。
       unnamedLabel: t('session.menu.unnamedTitle'),
-      // 项目作用域精简页与完整设备详情页都折叠自动化组(HomeSessionRow 支持组行
-      // 展开,与首页交互一致);自动化任务作用域页本身就是"某任务的全部运行",必须平铺不折叠。
+      // 项目作用域精简页折叠自动化组(HomeSessionRow 支持组行展开,与首页交互一致);
+      // 自动化任务作用域页本身就是"某任务的全部运行",必须平铺不折叠。
       groupAutomations: !automationScopeKey,
     }),
     [
@@ -527,48 +490,12 @@ function DeviceDetailScreenContent() {
       ? [{ key: 'search', title: '', data: indexedSearch.results }]
       : [];
   }, [automationScopeKey, indexedSearch.results, indexedSearch.status, searchQuery, sections]);
-  const listContext = useMemo(
-    () => buildRemoteSessionListContext({
-      overview: filterCounts,
-      searchQuery,
-      sections: displaySections,
-      statusFilter,
-    }),
-    [displaySections, filterCounts, searchQuery, statusFilter],
-  );
-  const visibleSessionIds = useMemo(() => visibleSessionIdsFromSections(displaySections), [displaySections]);
-  const selectedSessionIdSet = useMemo(() => new Set(selectedSessionIds), [selectedSessionIds]);
-  const selectedSessions = useMemo(() => {
-    const selected = new Set(selectedSessionIds);
-    return sessions.filter((session) => selected.has(session.id));
-  }, [selectedSessionIds, sessions]);
-  const bulkActionSummaries = useMemo(() => ({
-    archive: summarizeMobileSessionBulkAction(selectedSessions, 'archive'),
-    delete: summarizeMobileSessionBulkAction(selectedSessions, 'delete'),
-    pin: summarizeMobileSessionBulkAction(selectedSessions, 'pin'),
-    restore: summarizeMobileSessionBulkAction(selectedSessions, 'restore'),
-    unpin: summarizeMobileSessionBulkAction(selectedSessions, 'unpin'),
-  }), [i18nInstance.language, selectedSessions]);
-  const bulkActionLayout = useMemo(
-    () => visibleMobileSessionBulkActions(bulkActionSummaries),
-    [bulkActionSummaries],
-  );
-  const bulkConfirmSummary = bulkConfirmAction ? bulkActionSummaries[bulkConfirmAction] : null;
-  const selectionMode = selectionRequested || selectedSessionIds.length > 0;
-  const controlsSummary = useMemo(
-    () => remoteSessionControlsSummary(statusFilter, filterCounts),
-    [filterCounts, statusFilter, t],
-  );
   const windowLayout = buildMainWindowLayout({
     actionCount: 3,
     kind: 'detail',
     metricCount: 4,
     screenWidth,
   });
-  const emptyState = useMemo(
-    () => deviceSessionEmptyState(statusFilter, searchQuery),
-    [searchQuery, statusFilter, t],
-  );
   // 当前设备和筛选同步完成前抑制空状态，旧筛选的成功不能证明新筛选为空。
   // 同步失败时 ConnectionBanner 已有错误提示，不再同时显示 loading 或空结果。
   // 抑制期渲染 RemoteListSyncingPlaceholder(800ms 内空白,超时浮现「正在同步」),
@@ -581,19 +508,6 @@ function DeviceDetailScreenContent() {
     loading: loading || indexedSearch.status === 'searching',
     failed: !!effectiveError,
   });
-  useEffect(() => {
-    setSelectedSessionIds((prev) => {
-      const next = pruneSessionSelection(prev, visibleSessionIds);
-      return next.length === prev.length && next.every((id, index) => id === prev[index]) ? prev : next;
-    });
-  }, [visibleSessionIds]);
-
-  const clearSelection = useCallback(() => {
-    setSelectionRequested(false);
-    setSelectedSessionIds([]);
-    setBulkConfirmAction(null);
-    setBulkNotice(null);
-  }, []);
 
   const openSession = useCallback((targetSessionId: string, focusClientId?: string) => {
     if (swipeRegistry.closeOpenRow()) return;
@@ -639,132 +553,6 @@ function DeviceDetailScreenContent() {
     });
   }, [deviceId, deviceName, guardedPush]);
 
-  const toggleSelection = useCallback((sessionIds: readonly string[]) => {
-    setBulkConfirmAction(null);
-    setBulkNotice(null);
-    setSelectedSessionIds((prev) => {
-      const next = new Set(prev);
-      const allSelected = sessionIds.every((id) => next.has(id));
-      for (const id of sessionIds) {
-        if (allSelected) next.delete(id);
-        else next.add(id);
-      }
-      return [...next];
-    });
-  }, []);
-
-  const beginSelection = useCallback((sessionIds: readonly string[]) => {
-    setBulkConfirmAction(null);
-    setBulkNotice(null);
-    setSelectedSessionIds((prev) => Array.from(new Set([...prev, ...sessionIds])));
-  }, []);
-
-  const executeBulkAction = useCallback(async (
-    action: MobileSessionBulkAction,
-    targets: readonly RemoteSession[],
-  ) => {
-    if (bulkActionPending !== null || targets.length === 0) return;
-    const deletionCurrent = action === 'delete' ? captureMobileRemoteControlScope(deviceId) : () => true;
-    if (!deletionCurrent()) return;
-    setBulkActionPending(action);
-    setBulkNotice(null);
-    const patch = mobileSessionBulkPatch(action);
-    // 乐观批量:先把全部目标当帧 applySessionPatch(行立即消失 / 重排 / 变化)、
-    // 退出确认态并清空选择,RPC 转后台并发;失败的条目用点击时的会话快照原样
-    // 还原(归档 / 删除行已移出列表,反向 patch 复活不了)并提示。页面内并发由
-    // bulkActionPending 互斥,不需要写序守卫。
-    // 本地乐观更新按会话物理 shard 路由(被认领的 stale 会话物理仍在旧 shard),
-    // 与 Home 一致;否则 applySessionPatch 在错误 shard 找不到该会话、乐观更新
-    // 丢失。远端 patch 走当前设备 transport(认领会话的物理机就是当前设备)。
-    const rows = targets.map((session) => ({
-      session,
-      rowDeviceId: session.deviceLinkDeviceId ?? remoteSessionStore.getSessionDeviceId(session.id) ?? deviceId,
-    }));
-    for (const { session, rowDeviceId } of rows) {
-      remoteSessionStore.applySessionPatch(rowDeviceId, session.id, patch);
-    }
-    setBulkConfirmAction(null);
-    setSelectedSessionIds([]);
-    setSelectionRequested(false);
-    try {
-      const failed: typeof rows = [];
-      const unconfirmed: typeof rows = [];
-      await Promise.all(rows.map(async (row) => {
-        try {
-          const updated = await withNewSessionCreationRemoval(row.session.id, deviceId, patch.status,
-            async () => { if (deletionCurrent()) return maker.patchSessionMeta(row.session.id, patch); });
-          if (updated && deletionCurrent()) remoteSessionStore.applySessionPatch(row.rowDeviceId, row.session.id, updated);
-        } catch (err) {
-          if (!deletionCurrent()) return;
-          if (patch.status !== undefined && patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
-            remoteSessionStore.applySessionPatch(row.rowDeviceId, row.session.id, { status: 'deleted' });
-            remoteSessionStore.requestReseed(row.rowDeviceId);
-            return;
-          }
-          if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) unconfirmed.push(row);
-          else failed.push(row);
-        }
-      }));
-      if (!deletionCurrent()) return;
-      if (failed.length || unconfirmed.length) {
-        for (const { session, rowDeviceId } of [...failed, ...unconfirmed]) {
-          const shardName = remoteSessionStore.getSessions()
-            .find((s) => s.deviceLinkDeviceId === rowDeviceId)?.deviceLinkDeviceName
-            ?? session.deviceLinkDeviceName
-            ?? rowDeviceId;
-          remoteSessionStore.upsertDeviceSession(rowDeviceId, shardName, session);
-        }
-        setSelectedSessionIds(failed.map(({ session }) => session.id));
-        setBulkNotice(unconfirmed.length
-          ? t('session.screen.deleteUnconfirmed')
-          : t('devices.detail.bulk.partialFailure', { done: rows.length - failed.length, failed: failed.length }));
-      }
-      if (action !== 'delete') await loadSessions();
-    } finally {
-      setBulkActionPending(null);
-    }
-  }, [bulkActionPending, deviceId, loadSessions, maker, t]);
-
-  // 确认卡打开后所选任务变了:提醒是按打开时的候选算的,关掉卡片让用户重新发起,
-  // 避免确认时归档了从未被查询过的任务。
-  useEffect(() => {
-    bulkScheduleRequestRef.current += 1;
-    setBulkScheduleLoading(false);
-    setBulkConfirmAction(null);
-  }, [selectedSessionIds]);
-
-  const requestBulkAction = useCallback((action: MobileSessionBulkAction) => {
-    const summary = bulkActionSummaries[action];
-    if (summary.candidates.length === 0) {
-      setBulkNotice(
-        action === 'archive'
-          ? t('devices.detail.bulk.noArchivable')
-          : action === 'pin'
-            ? t('devices.detail.bulk.noPinnable')
-            : action === 'restore'
-              ? t('devices.detail.bulk.noRestorable')
-              : action === 'unpin'
-                ? t('devices.detail.bulk.noUnpinnable')
-                : t('devices.detail.bulk.noDeletable'),
-      );
-      return;
-    }
-    const scheduleRequest = ++bulkScheduleRequestRef.current;
-    setBulkScheduleCount(0);
-    // 全部已知无绑定时不查询、不禁用确认(与单条路径同一个快路径)。
-    const needsLookup = action === 'archive' && anyMayHaveBoundSchedules(deviceId, summary.candidates);
-    setBulkScheduleLoading(needsLookup);
-    if (needsLookup) {
-      void countSessionsWithActiveBoundSchedules(deviceId, invoke, summary.candidates)
-        .then((count) => {
-          if (bulkScheduleRequestRef.current !== scheduleRequest) return;
-          setBulkScheduleCount(count);
-          setBulkScheduleLoading(false);
-        });
-    }
-    setBulkConfirmAction(action);
-  }, [bulkActionSummaries, deviceId, invoke, t]);
-
   const actionOverlays = (
     <>
       <ConversationSearchFilterSheet
@@ -797,14 +585,6 @@ function DeviceDetailScreenContent() {
         renameSessionTarget={renameSessionTarget}
         setActionSheetSession={setActionSheetSession}
         setRenameSessionDraft={setRenameSessionDraft}
-      />
-      <SessionImportSheet
-        deviceId={deviceId}
-        deviceName={deviceName}
-        online={status === 'online' && !deviceUnresponsive}
-        onClose={() => setSessionImportOpen(false)}
-        onOpenSession={(id) => openSession(id)}
-        visible={sessionImportOpen}
       />
     </>
   );
@@ -893,9 +673,7 @@ function DeviceDetailScreenContent() {
     );
   }
 
-  // 项目作用域(从首页「查看全部 N 条对话」进入):干净布局 —— 头部 + 直接的会话列表(复用首页
-  // 干净会话行),不带整台电脑的控制台(metric pill / 分组 / 筛选 / 批量 / listContext)。
-  // 整台电脑模式(无 workingDir)继续走下面完整的 console 布局。
+  // 项目作用域(从首页「查看全部 N 条对话」进入):干净布局 —— 头部 + 直接的会话列表(复用首页干净会话行)。
   if (projectWorkingDir) {
     const projectItems = sections.flatMap((section) => section.data);
     const connectionBanner = showConnectionBanner ? (
@@ -1034,374 +812,7 @@ function DeviceDetailScreenContent() {
     );
   }
 
-  return (
-    <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID="deviceDetail.screen">
-      <SimpleStackHeader
-        syncing={!showConnectionBanner && (loading || status === 'connecting')}
-        action={{
-          label: t('devices.common.create'),
-          onPress: () => guardedPush({
-            pathname: '/sessions/new',
-            params: {
-              deviceId,
-              deviceName,
-              deviceOptions: serializeNewSessionDeviceOptions([{ deviceId, name: deviceName }]),
-            },
-          }),
-          testID: 'deviceDetail.newSessionButton',
-        }}
-        backTestID="deviceDetail.backButton"
-        onBack={() => goBackGuarded(router)}
-        title={projectName ?? deviceName}
-        titleTestID="deviceDetail.title"
-      />
-
-      <ConnectionBanner
-        deviceUnresponsive={deviceUnresponsive}
-        error={error}
-        issue={connectionIssue}
-        lastSyncedAt={lastSyncedAt}
-        loading={loading}
-        onSync={() => void loadSessions()}
-        status={status}
-      />
-
-      <SummaryStrip
-        style={{
-          gap: windowLayout.summaryGap,
-          paddingHorizontal: windowLayout.contentPaddingHorizontal,
-          paddingVertical: windowLayout.contentPaddingVertical,
-        }}
-        testID="deviceDetail.summary"
-      >
-        <View style={[styles.summaryActions, { gap: windowLayout.metricGap }]}>
-          <MainWindowActionButton action={{
-            label: t('remoteDesktop.title'),
-            onPress: () => guardedPush({ pathname: '/devices/desktop/[deviceId]', params: { deviceId, deviceName } }),
-            testID: 'deviceDetail.remoteDesktop',
-          }} />
-          <MainWindowActionButton action={{
-            label: t('devices.sessionImport.entry'),
-            onPress: () => setSessionImportOpen(true),
-            testID: 'deviceDetail.sessionImport',
-          }} />
-        </View>
-        <View style={[styles.summaryTopRow, { gap: windowLayout.metricGap }]}>
-          <MainWindowMetric
-            accessibilityLabel={t('devices.detail.metric.activeA11y')}
-            label={t('devices.detail.metric.active')}
-            onPress={() => setStatusFilter('active')}
-            selected={statusFilter === 'active'}
-            style={{ minHeight: windowLayout.metricMinHeight, minWidth: windowLayout.metricMinWidth }}
-            testID="deviceDetail.metric.活动"
-            variant="pill"
-            value={filterCounts.active}
-          />
-          <MainWindowMetric
-            accessibilityLabel={t('devices.detail.metric.waitingA11y')}
-            label={t('devices.detail.metric.waiting')}
-            onPress={() => setStatusFilter('waiting')}
-            selected={statusFilter === 'waiting'}
-            style={{ minHeight: windowLayout.metricMinHeight, minWidth: windowLayout.metricMinWidth }}
-            testID="deviceDetail.metric.待处理"
-            variant="pill"
-            urgent={filterCounts.waiting > 0}
-            value={filterCounts.waiting}
-          />
-          <MainWindowMetric
-            accessibilityLabel={t('devices.detail.metric.automationA11y')}
-            label={t('devices.detail.metric.automation')}
-            onPress={() => setStatusFilter('automation')}
-            selected={statusFilter === 'automation'}
-            style={{ minHeight: windowLayout.metricMinHeight, minWidth: windowLayout.metricMinWidth }}
-            testID="deviceDetail.metric.自动化"
-            variant="pill"
-            value={filterCounts.automation}
-          />
-          {loading ? <ActivityIndicator color={colors.textSecondary} /> : null}
-        </View>
-      </SummaryStrip>
-
-      <View
-        style={[
-          styles.controls,
-          {
-            gap: windowLayout.toolbarGap,
-            paddingHorizontal: windowLayout.toolbarPaddingHorizontal,
-            paddingVertical: windowLayout.toolbarPaddingVertical,
-          },
-        ]}
-        testID="deviceDetail.sessionControls"
-      >
-        <View style={[styles.compactControlsRow, { gap: windowLayout.toolbarGap, minHeight: windowLayout.toolbarMinHeight }]}>
-          <Text style={styles.controlsSummary} numberOfLines={1} testID="deviceDetail.controlsSummary">
-            {controlsSummary}
-          </Text>
-          <MainWindowActionGroup
-            density="compact"
-            secondaryActions={[
-              {
-                accessibilityLabel: searchOpen ? t('devices.detail.search.closeA11y') : t('devices.detail.search.openA11y'),
-                active: searchOpen || !!searchQuery.trim(),
-                label: t('devices.detail.search.label'),
-                onPress: () => {
-                  if (searchOpen && !searchQuery.trim()) {
-                    setSearchOpen(false);
-                    return;
-                  }
-                  setSearchOpen(true);
-                },
-                testID: 'deviceDetail.searchToggleButton',
-              },
-              {
-                accessibilityLabel: filtersOpen ? t('devices.detail.filters.collapseA11y') : t('devices.detail.filters.expandA11y'),
-                active: filtersOpen,
-                label: t('devices.detail.filters.label'),
-                onPress: () => setFiltersOpen((value) => !value),
-                testID: 'deviceDetail.filtersToggleButton',
-              },
-              {
-                label: t('session.new.select'),
-                accessibilityLabel: t('session.new.select'),
-                active: selectionMode,
-                onPress: () => {
-                  swipeRegistry.closeOpenRow();
-                  if (selectionMode) clearSelection();
-                  else setSelectionRequested(true);
-                },
-                testID: 'deviceDetail.selectionToggleButton',
-              },
-            ]}
-            testID="deviceDetail.toolbarActions"
-          />
-        </View>
-
-        {searchOpen || !!searchQuery.trim() ? (
-          <HomeSearchBar
-            autoFocus={searchOpen && !searchQuery}
-            filterA11y={searchFilterA11y}
-            filterActions={searchFilterMenu.filterActions}
-            filterActive={indexedSearch.activeFilterCount > 0}
-            searching={indexedSearch.status === 'searching'}
-            poolCapped={indexedSearch.poolCapped}
-            onChangeQuery={setSearchQuery}
-            onFilterAction={searchFilterMenu.onFilterAction}
-            onOpenFilter={() => setSearchFilterOpen(true)}
-            padded={false}
-            query={searchQuery}
-            testIDs={{
-              clear: 'deviceDetail.searchCloseButton',
-              filter: 'deviceDetail.searchFilterButton',
-              input: 'deviceDetail.searchInput',
-              row: 'deviceDetail.searchRow',
-            }}
-          />
-        ) : null}
-
-        {filtersOpen ? (
-          <>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={styles.segmentScroll}
-              contentContainerStyle={styles.segmentScrollContent}
-            >
-              {STATUS_FILTERS.map((item) => {
-                const label = t(item.labelKey);
-                return (
-                  <MainWindowOptionButton
-                    accessibilityLabel={t('devices.detail.filter.a11y', { label })}
-                    key={item.value}
-                    label={remoteSessionFilterLabel(item.value, filterCounts, label)}
-                    onPress={() => setStatusFilter(item.value)}
-                    selected={statusFilter === item.value}
-                    testID={`deviceDetail.statusFilter.${item.value}`}
-                  />
-                );
-              })}
-            </ScrollView>
-          </>
-        ) : null}
-        {selectionMode ? (
-          <View style={styles.selectionBar} testID="deviceDetail.selectionBar">
-            <View style={styles.selectionHeaderRow}>
-              <View style={styles.selectionTitleBlock}>
-                <Text style={styles.selectionText} testID="deviceDetail.selectionCount">
-                  {t('devices.detail.selection.count', { count: selectedSessionIds.length })}
-                </Text>
-                <Text style={styles.selectionMeta}>
-                  {bulkActionLayout.primary.length + bulkActionLayout.destructive.length > 0
-                    ? t('devices.detail.selection.canAct')
-                    : t('devices.detail.selection.cannotAct')}
-                </Text>
-              </View>
-              <MainWindowActionGroup
-                density="compact"
-                secondaryActions={[
-                  {
-                    accessibilityLabel: t('devices.detail.selection.clearA11y'),
-                    disabled: bulkActionPending !== null,
-                    label: t('devices.common.cancel'),
-                    onPress: clearSelection,
-                    testID: 'deviceDetail.clearSelectionButton',
-                  },
-                ]}
-                testID="deviceDetail.selectionHeaderActions"
-              />
-            </View>
-            {bulkActionLayout.primary.length > 0 ? (
-              <MainWindowActionGroup
-                secondaryActions={bulkActionLayout.primary.map((action) => ({
-                  accessibilityLabel: bulkActionAccessibilityLabel(action, t),
-                  disabled: bulkActionPending !== null,
-                  label: bulkActionPending === action
-                    ? bulkActionPendingLabel(action, t)
-                    : mobileSessionBulkActionButtonLabel(bulkActionSummaries[action]),
-                  onPress: () => requestBulkAction(action),
-                  testID: bulkActionTestID(action),
-                }))}
-                testID="deviceDetail.bulkPrimaryActions"
-              />
-            ) : null}
-            {bulkActionLayout.destructive.length > 0 ? (
-              <MainWindowActionGroup
-                dangerActions={bulkActionLayout.destructive.map((action) => ({
-                  accessibilityLabel: bulkActionAccessibilityLabel(action, t),
-                  disabled: bulkActionPending !== null,
-                  label: bulkActionPending === action
-                    ? bulkActionPendingLabel(action, t)
-                    : mobileSessionBulkActionButtonLabel(bulkActionSummaries[action]),
-                  onPress: () => requestBulkAction(action),
-                  testID: bulkActionTestID(action),
-                  tone: 'danger',
-                }))}
-                testID="deviceDetail.bulkDangerActions"
-              />
-            ) : null}
-            {bulkConfirmSummary ? (
-              <View style={styles.bulkConfirmCard} testID="deviceDetail.bulkConfirmCard">
-                <Text style={styles.bulkConfirmTitle}>{bulkConfirmSummary.title}</Text>
-                <Text style={styles.bulkConfirmText}>{bulkConfirmSummary.description}</Text>
-                {bulkConfirmSummary.action === 'archive' && bulkScheduleCount > 0 ? (
-                  <Text style={styles.bulkConfirmText}>
-                    {t('session.menu.archiveScheduleBulkNotice', { count: bulkScheduleCount })}
-                  </Text>
-                ) : null}
-                <MainWindowActionGroup
-                  primaryActions={[
-                    {
-                      accessibilityLabel: bulkActionAccessibilityLabel(bulkConfirmSummary.action, t),
-                      disabled: bulkActionPending !== null || bulkConfirmSummary.candidates.length === 0
-                        || (bulkConfirmSummary.action === 'archive' && bulkScheduleLoading),
-                      label: bulkActionPending === bulkConfirmSummary.action
-                        ? bulkActionPendingLabel(bulkConfirmSummary.action, t)
-                        : bulkConfirmSummary.confirmText,
-                      onPress: () => void executeBulkAction(bulkConfirmSummary.action, bulkConfirmSummary.candidates),
-                      testID: 'deviceDetail.bulkConfirmButton',
-                      tone: 'primary',
-                    },
-                  ]}
-                  cancelAction={{
-                    accessibilityLabel: t('devices.detail.bulk.cancelA11y'),
-                    disabled: bulkActionPending !== null,
-                    label: t('devices.common.cancel'),
-                    onPress: () => setBulkConfirmAction(null),
-                    testID: 'deviceDetail.bulkConfirmCancelButton',
-                  }}
-                  testID="deviceDetail.bulkConfirmActions"
-                />
-              </View>
-            ) : null}
-            {bulkActionLayout.primary.length === 0 && bulkActionLayout.destructive.length === 0 ? (
-              <Text style={styles.bulkNotice}>{t('devices.detail.bulk.noneModifiable')}</Text>
-            ) : null}
-          </View>
-        ) : null}
-        {bulkNotice ? (
-          <Text style={styles.bulkNotice} testID="deviceDetail.bulkNotice">{bulkNotice}</Text>
-        ) : null}
-
-        <View style={styles.listContextCard} testID="deviceDetail.listContext">
-          <View style={styles.listContextHeader}>
-            <Text style={styles.listContextTitle} numberOfLines={1}>
-              {listContext.title}
-            </Text>
-            <Text style={styles.listContextCount} testID="deviceDetail.listContextCount">
-              {listContext.resultCount}
-            </Text>
-          </View>
-          <Text style={styles.listContextDetail} numberOfLines={1}>
-            {listContext.detail}
-          </Text>
-          <Text style={styles.listContextHint}>
-            {listContext.hint}
-          </Text>
-        </View>
-      </View>
-
-      <ListDisclosureScope controller={disclosure.controller}>
-        <SectionList
-          CellRendererComponent={DeviceListCell}
-          onScroll={(event) => { if (viewport) viewport.scrollY.value = event.nativeEvent.contentOffset.y; }}
-          scrollEventThrottle={16}
-          {...simpleScrollInsetProps}
-          sections={displaySections}
-          keyExtractor={(item) => item.automationGroup?.key ?? item.session.id}
-          refreshControl={<RefreshControl refreshing={loading} onRefresh={loadSessions} tintColor={colors.textSecondary} />}
-          stickySectionHeadersEnabled={false}
-          contentContainerStyle={[
-            styles.listContent,
-            {
-              paddingHorizontal: windowLayout.listPaddingHorizontal,
-              paddingVertical: windowLayout.listPaddingVertical,
-            },
-          ]}
-          testID="deviceDetail.sessionList"
-          renderSectionHeader={({ section }) => (
-            section.title ? <Text style={styles.sectionTitle}>{section.title}</Text> : null
-          )}
-          ListEmptyComponent={(suppressListEmptyState ? (
-            effectiveError ? null : <RemoteListSyncingPlaceholder testID="deviceDetail.syncing" />
-          ) : (
-            <MainWindowEmptyState
-              centered
-              copy={emptyState.copy}
-              style={{
-                marginTop: spacing.xxl,
-                minHeight: windowLayout.emptyMinHeight,
-                padding: windowLayout.emptyPadding,
-              }}
-              testID="deviceDetail.empty"
-              title={emptyState.title}
-            />
-          )) ?? undefined}
-          renderItem={({ item }) => (
-            <DeviceDetailSessionRow
-              expandedAutomationGroups={expandedAutomationGroups}
-              item={item}
-              onLongPress={conversationSearchAllowsLocalWrites(item)
-                ? () => beginSelection(sessionIdsForListItem(item))
-                : undefined}
-              onOpenAutomationGroup={item.automationGroup ? openAutomationGroup : undefined}
-              onOpenSession={(it) => openSession(
-                  it.session.id,
-                  'searchFocusClientId' in it ? (it as { searchFocusClientId?: string }).searchFocusClientId : undefined,
-                )}
-              onPressSelection={conversationSearchAllowsLocalWrites(item)
-                ? () => toggleSelection(sessionIdsForListItem(item))
-                : undefined}
-              onToggleAutomationGroup={toggleAutomationGroup}
-              selected={sessionIdsForListItem(item).every((id) => selectedSessionIdSet.has(id))}
-              selectionMode={selectionMode}
-              swipe={conversationSearchAllowsLocalWrites(item) ? sessionSwipeControls : undefined}
-              testID="deviceDetail.sessionRow"
-            />
-          )}
-        />
-      </ListDisclosureScope>
-      {actionOverlays}
-    </SafeAreaView>
-  );
+  return null;
 }
 
 function DeviceDetailSessionRow({
@@ -1409,13 +820,9 @@ function DeviceDetailSessionRow({
   expandedAutomationGroups,
   hideDivider = false,
   item,
-  onLongPress,
   onOpenAutomationGroup,
   onOpenSession,
-  onPressSelection,
   onToggleAutomationGroup,
-  selected = false,
-  selectionMode = false,
   suppressBlockTopBorder = false,
   swipe,
   testID,
@@ -1424,42 +831,29 @@ function DeviceDetailSessionRow({
   expandedAutomationGroups?: readonly string[];
   hideDivider?: boolean;
   item: RemoteSessionListItem;
-  onLongPress?: () => void;
   onOpenAutomationGroup?: (group: RemoteAutomationSessionGroup) => void;
   onOpenSession(item: RemoteSessionListItem): void;
-  onPressSelection?: () => void;
   onToggleAutomationGroup?: (key: string) => void;
-  selected?: boolean;
-  selectionMode?: boolean;
   suppressBlockTopBorder?: boolean;
   swipe?: SessionSwipeControls;
   testID: string;
 }) {
-  const consoleList = testID === 'deviceDetail.sessionRow';
   const row = (
     <HomeSessionRow
       asBlock={asBlock}
-      automationChildTestID={consoleList ? 'deviceDetail.automationGroupChild' : undefined}
-      automationChildrenTestID={consoleList ? 'deviceDetail.automationGroupChildren' : undefined}
       expandedAutomationGroups={expandedAutomationGroups}
-      groupRowTestID={consoleList ? 'deviceDetail.automationGroupRow' : undefined}
       hideDivider={hideDivider}
       item={item}
-      onLongPress={onLongPress}
       onOpenAutomationGroup={onOpenAutomationGroup}
       onOpenSession={onOpenSession}
-      onPressSelection={onPressSelection}
       onToggleAutomationGroup={onToggleAutomationGroup}
-      selected={selected}
-      selectionMarkTestID={consoleList ? 'deviceDetail.sessionSelectionMark' : undefined}
-      selectionMode={selectionMode}
       suppressBlockTopBorder={suppressBlockTopBorder}
-      swipe={selectionMode ? undefined : swipe}
+      swipe={swipe}
       testID={testID}
       titleTestIDPrefix="deviceDetail.sessionRowTitle"
     />
   );
-  if (!swipe || selectionMode || item.automationGroup) return row;
+  if (!swipe || item.automationGroup) return row;
   return (
     <SwipeableSessionRow
       onArchive={swipe.onArchive}
@@ -1532,30 +926,6 @@ function remoteListStatusFilter(filter: RemoteSessionStatusFilter): RemoteListSt
   return 'active';
 }
 
-function bulkActionPendingLabel(action: MobileSessionBulkAction, t: TFunction): string {
-  if (action === 'pin') return t('devices.detail.bulk.pinning');
-  if (action === 'unpin') return t('devices.detail.bulk.unpinning');
-  if (action === 'archive') return t('devices.detail.bulk.archiving');
-  if (action === 'restore') return t('devices.detail.bulk.restoring');
-  return t('devices.detail.bulk.deleting');
-}
-
-function bulkActionAccessibilityLabel(action: MobileSessionBulkAction, t: TFunction): string {
-  if (action === 'pin') return t('devices.detail.bulk.pinA11y');
-  if (action === 'unpin') return t('devices.detail.bulk.unpinA11y');
-  if (action === 'archive') return t('devices.detail.bulk.archiveA11y');
-  if (action === 'restore') return t('devices.detail.bulk.restoreA11y');
-  return t('devices.detail.bulk.deleteA11y');
-}
-
-function bulkActionTestID(action: MobileSessionBulkAction): string {
-  if (action === 'pin') return 'deviceDetail.bulkPinButton';
-  if (action === 'unpin') return 'deviceDetail.bulkUnpinButton';
-  if (action === 'archive') return 'deviceDetail.bulkArchiveButton';
-  if (action === 'restore') return 'deviceDetail.bulkRestoreButton';
-  return 'deviceDetail.bulkDeleteButton';
-}
-
 /** 解析自动化作用域入口带的 sessionId 快照(JSON 数组);解析失败按空快照处理,仅靠组键匹配。 */
 function parseSessionIdsParam(value: string | null): string[] {
   if (!value) return [];
@@ -1590,133 +960,7 @@ function readRouteString(value: unknown): string | null {
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.surface },
-  summaryActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  summaryTopRow: {
-    alignItems: 'stretch',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-  },
   listContent: { paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
-  controls: {
-    borderBottomColor: colors.border,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-  },
-  compactControlsRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-    minHeight: 38,
-  },
-  controlsSummary: {
-    color: colors.textSecondary,
-    flex: 1,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-    minWidth: 0,
-  },
   projectConnectionAnchor: { left: 0, position: 'absolute', right: 0 },
   projectSearchChrome: { paddingBottom: spacing.sm },
-  segmentScroll: {
-    marginHorizontal: -spacing.lg,
-  },
-  segmentScrollContent: {
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-  },
-  selectionBar: {
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: spacing.sm,
-    padding: spacing.md,
-  },
-  selectionHeaderRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-    justifyContent: 'space-between',
-  },
-  selectionTitleBlock: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  selectionText: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
-  selectionMeta: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
-  bulkConfirmCard: {
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: spacing.sm,
-    padding: spacing.md,
-  },
-  bulkConfirmTitle: {
-    color: colors.textPrimary,
-    fontSize: typeScale.body,
-    fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.body,
-  },
-  bulkConfirmText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-  },
-  bulkNotice: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  listContextCard: {
-    backgroundColor: colors.surfaceElevated,
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: spacing.xs,
-    padding: spacing.md,
-  },
-  listContextHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: spacing.sm,
-    justifyContent: 'space-between',
-  },
-  listContextTitle: {
-    color: colors.textPrimary,
-    flex: 1,
-    fontSize: typeScale.body,
-    lineHeight: lineHeight.body,
-    fontWeight: fontWeight.medium,
-    minWidth: 0,
-  },
-  listContextCount: {
-    color: colors.textPrimary,
-    fontSize: typeScale.body,
-    lineHeight: lineHeight.body,
-    fontWeight: fontWeight.medium,
-  },
-  listContextDetail: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-  },
-  listContextHint: {
-    color: colors.textTertiary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-  },
-  sectionTitle: {
-    color: colors.textTertiary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.semibold,
-    paddingBottom: spacing.xs,
-    paddingTop: spacing.md,
-  },
 });

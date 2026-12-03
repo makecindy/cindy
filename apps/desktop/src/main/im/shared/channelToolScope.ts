@@ -87,11 +87,12 @@ export interface FeishuToolScope {
 }
 
 /**
- * 企业微信 / 钉钉 / Discord 伙伴专线轮次的作用域:没有渠道直通工具,不带 transport,只回答
- * 「当前在哪个对话、这一轮是不是主人触发」(伙伴技能读写按它授权)。
+ * 企业微信 / 钉钉 / Discord 伙伴专线轮次，或无直通工具的 Telegram 轮次作用域:
+ * 没有渠道直通工具,不带 transport,只回答「当前在哪个对话、这一轮是不是主人触发」
+ * (伙伴技能读写与跨任务主人原话转交按它授权)。
  */
 export interface LaneTurnScope {
-  channel: 'wecom' | 'dingtalk' | 'discord' | 'wechat' | 'x';
+  channel: 'wecom' | 'dingtalk' | 'discord' | 'wechat' | 'x' | 'telegram';
   /** 连接的 botContextId。 */
   botId: string;
   laneUserId: string;
@@ -99,10 +100,26 @@ export interface LaneTurnScope {
   chatKind: 'direct' | 'group';
   /** 触发本轮的是不是主人(与本轮权限策略同一判定, 不来自模型参数)。 */
   requesterIsOwner: boolean;
-  companion: true;
+  companion: boolean;
 }
 
-export type LaneTurnScopeChannel = LaneTurnScope['channel'];
+/**
+ * 官方 Hook（Telegram / 飞书 / Slack / Discord）主人轮次的轻量作用域:
+ * 不带个人 bot transport，只向宿主登记已核实的主人身份与落库消息锚点（inputClientId），
+ * 让跨任务转交（send_to_session）和账号作用域工具识别出这是绑定主人的授权轮次。
+ */
+export interface HookTurnScope {
+  channel: 'hook';
+  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord';
+  botId: string;
+  laneUserId: string;
+  chatId: string;
+  chatKind: 'direct' | 'group';
+  requesterIsOwner: boolean;
+  companion: boolean;
+}
+
+export type LaneTurnScopeChannel = Exclude<LaneTurnScope['channel'], 'telegram'>;
 
 export function isLaneTurnScopeChannel(channel: string): channel is LaneTurnScopeChannel {
   return channel === 'wecom' || channel === 'dingtalk' || channel === 'discord' || channel === 'wechat' || channel === 'x';
@@ -137,7 +154,14 @@ export interface DiscordToolScope {
   assertCurrent?: () => void;
 }
 
-export type ChannelToolScope = (TelegramToolScope | FeishuToolScope | IMessageToolScope | DiscordToolScope | LaneTurnScope) & {
+export type ChannelToolScope = (
+  | TelegramToolScope
+  | FeishuToolScope
+  | IMessageToolScope
+  | DiscordToolScope
+  | LaneTurnScope
+  | HookTurnScope
+) & {
   /** Local durable input, stamped by the IM runner after persistence succeeds. */
   inputClientId?: string;
   /** Optional terminal reply bound to the same inbound scope as the channel tools. */

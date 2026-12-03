@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import {
   setMobileAuthOwner,
@@ -18,6 +19,14 @@ const mocks = vi.hoisted(() => ({
   getDeviceIdentity: vi.fn(),
   setDeviceIdentity: vi.fn(),
 }));
+const lifecycle = vi.hoisted(() => ({ currentState: 'active', change: (_state: string) => {} }));
+vi.mock('react-native', () => ({ AppState: {
+  get currentState() { return lifecycle.currentState; },
+  addEventListener: (_event: string, change: (state: string) => void) => {
+    lifecycle.change = change;
+    return { remove() { lifecycle.change = () => {}; } };
+  },
+} }));
 vi.mock('@/auth/secureStorage', () => ({
   getSecureItem: vi.fn(),
   setSecureItem: vi.fn(),
@@ -27,6 +36,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({
 }));
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
+  MOBILE_VISUAL_MOCK_ENABLED: false,
 }));
 vi.mock('@/device-link/remoteStatus', () => ({
   formatRemoteError: (error: Error) => error.message,
@@ -80,6 +90,41 @@ afterEach(() => {
   act(() => root.unmount());
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+// P1-1 / unit: RTT changes independently of the roster. A still-mounted detail screen or a
+// backgrounded phone must stop sampling; resuming the list must immediately show the new RTT.
+it('samples current readings on focus and foreground, and stops while hidden', async () => {
+  vi.useFakeTimers();
+  const ids = ['studio'];
+  let rttMs = 18;
+  const read = vi.fn(() => new Map([['studio', { path: 'direct' as const, rttMs }]]));
+  const Meter = ({ focused }: { focused: boolean }) => {
+    const reading = useDeviceConnectionReadings(focused, ids, read).get('studio');
+    return createElement('span', null, reading?.rttMs);
+  };
+  const container = document.createElement('div');
+  const meter = createRoot(container);
+  try {
+    await act(async () => meter.render(createElement(Meter, { focused: true })));
+    expect(container.textContent).toBe('18');
+    act(() => { lifecycle.currentState = 'background'; lifecycle.change('background'); });
+    rttMs = 142;
+    act(() => vi.advanceTimersByTime(7000));
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => { lifecycle.currentState = 'active'; lifecycle.change('active'); });
+    expect(container.textContent).toBe('142');
+    rttMs = 220;
+    act(() => vi.advanceTimersByTime(2000));
+    expect(container.textContent).toBe('220');
+    await act(async () => meter.render(createElement(Meter, { focused: false })));
+    const visibleReads = read.mock.calls.length;
+    act(() => vi.advanceTimersByTime(7000));
+    expect(read).toHaveBeenCalledTimes(visibleReads);
+  } finally {
+    act(() => meter.unmount());
+    lifecycle.currentState = 'active';
+  }
 });
 
 it('keeps the last device list on refresh failure and can retry', async () => {
@@ -625,4 +670,80 @@ it('does not terminate the new account when the rejected-delete refresh returns 
   } finally {
     unregister();
   }
+});
+
+// PR #14415 r4757482898: pull-to-refresh on list and detail screens must stay active until
+// /api/device-link/devices completes and hand the fresh roster to live probes. Minimal failing
+// inputs: in-flight roster fetch (promise must not settle early), overlapping refresh (stale first
+// response must not settle early), and blur/edit/error (must settle with null and never hang).
+// Tier: unit (jsdom).
+it('keeps refresh() pending until the latest roster fetch settles and returns the reconciled list', async () => {
+  await render();
+  const first = deferred<{ devices: DeviceView[] }>();
+  const second = deferred<{ devices: DeviceView[] }>();
+  apiFetch
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+
+  let settledFirst = false;
+  let settledSecond = false;
+  let firstPromise!: Promise<DeviceView[] | null>;
+  let secondPromise!: Promise<DeviceView[] | null>;
+  act(() => {
+    firstPromise = state.refresh().then((res) => {
+      settledFirst = true;
+      return res;
+    });
+  });
+  await Promise.resolve();
+  expect(settledFirst).toBe(false);
+
+  act(() => {
+    secondPromise = state.refresh().then((res) => {
+      settledSecond = true;
+      return res;
+    });
+  });
+  // Stale first response arriving after a newer refresh must not overwrite devices or settle early.
+  await act(async () => {
+    first.resolve({ devices: [{ ...device, appVersion: '1.0.0' }] });
+    await Promise.resolve();
+  });
+  expect(settledFirst).toBe(false);
+  expect(settledSecond).toBe(false);
+
+  const upgraded: DeviceView = { ...device, appVersion: '2.0.0' };
+  await act(async () => {
+    second.resolve({ devices: [upgraded] });
+    expect(await firstPromise).toEqual([upgraded]);
+    expect(await secondPromise).toEqual([upgraded]);
+  });
+  expect(state.devices).toEqual([upgraded]);
+  expect(state.loading).toBe(false);
+});
+
+it('settles refresh() with null when skipped while editing, failed, or blurred mid-flight', async () => {
+  await render();
+  // Skipped while editing: resolves immediately without issuing a network call.
+  const callsBeforeEdit = apiFetch.mock.calls.length;
+  act(() => state.openRename(device));
+  await act(async () => {
+    expect(await state.refresh()).toBeNull();
+  });
+  expect(apiFetch.mock.calls.length).toBe(callsBeforeEdit);
+  act(() => state.closeRename());
+
+  // Blurred mid-flight: settles awaiting pull-to-refresh immediately instead of hanging.
+  const inflight = deferred<{ devices: DeviceView[] }>();
+  apiFetch.mockReturnValueOnce(inflight.promise);
+  let pending!: Promise<DeviceView[] | null>;
+  act(() => {
+    pending = state.refresh();
+  });
+  await render('account-a', false);
+  expect(await pending).toBeNull();
+  await act(async () => {
+    inflight.resolve({ devices: [{ ...device, appVersion: '9.9.9' }] });
+  });
+  expect(state.devices).toEqual([device]);
 });

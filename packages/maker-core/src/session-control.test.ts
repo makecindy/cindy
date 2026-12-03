@@ -508,7 +508,8 @@ describe('Session graceful-stop control state', () => {
       input: {},
     }));
     await vi.waitFor(() => {
-      expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(1);
+      // Both permissions block, but neither identifies the running tool.
+      expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(2);
     });
 
     await expect(session.requestGracefulStop()).resolves.toEqual({
