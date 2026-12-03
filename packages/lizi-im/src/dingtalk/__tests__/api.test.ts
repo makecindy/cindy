@@ -227,6 +227,48 @@ describe("DingTalkApiClient", () => {
     expect(setupSignal?.aborted).toBe(true);
   });
 
+  it("aborts the token refresh that an inbound download needs", async () => {
+    let tokenSignal: AbortSignal | undefined;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === "https://api.dingtalk.com/v1.0/oauth2/accessToken") {
+        tokenSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    // 立刻挂上处理: 否则拒绝发生在断言挂载之前, Node 会报未处理拒绝。
+    const downloading = api.downloadFile("download-code").then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await vi.waitFor(() => expect(tokenSignal).toBeDefined());
+
+    api.abortActiveMediaRequests();
+
+    expect(await downloading).toBeInstanceOf(Error);
+    expect(tokenSignal?.aborted).toBe(true);
+  });
+
+  it("refuses to start a new inbound download once the media scope is closed", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+
+    api.abortActiveMediaRequests();
+
+    await expect(api.downloadFile("download-code")).rejects.toThrow(
+      /media scope is closed/,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("keeps the signed-URL setup deadline and abort handle alive through the body read", async () => {
     vi.useFakeTimers();
     try {

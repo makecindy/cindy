@@ -31,11 +31,27 @@ export interface DingTalkOutboundTarget {
   sessionWebhookExpiresAt: number | null;
 }
 
+/**
+ * 一次入站下载的作用域。
+ *
+ * 入站下载是多阶段的：取令牌 → 取签名下载地址 → 取字节。账号边界的中止是
+ * 一次性的扫描，只能停掉「当下在途」的请求 —— 被中止的下载在令牌刷新返回后
+ * 仍会往下走，那些后续请求诞生在扫描之后，扫不到它们，于是换号最多还要再等
+ * 两段 30s 超时。作用域把整条链收在一起：作用域一中止，链上后续每个阶段
+ * 都立刻失败，不再排新的超时。
+ */
+interface InboundMediaScope {
+  readonly controller: AbortController;
+  aborted: boolean;
+}
+
 export class DingTalkApiClient {
   private accessToken: AccessTokenCache | null = null;
   private oapiAccessToken: AccessTokenCache | null = null;
   private readonly activeRequests = new Set<AbortController>();
-  private readonly activeMediaRequests = new Set<AbortController>();
+  private readonly activeMediaScopes = new Set<InboundMediaScope>();
+  /** 入站下载作用域是否已关闭：关闭后不再受理新的入站下载。 */
+  private mediaScopeClosed = false;
   private closed = false;
 
   constructor(
@@ -54,9 +70,22 @@ export class DingTalkApiClient {
     this.activeRequests.clear();
   }
 
+  /**
+   * 账号边界中止入站下载。
+   *
+   * 中止的是「整条下载链」而不是单个请求：作用域被标记为中止后，链上后续
+   * 的每个阶段（令牌刷新、签名 URL、字节下载）都直接失败，不会再排新的
+   * 30s 超时。作用域之外的出站请求不受影响。
+   */
   abortActiveMediaRequests(): void {
-    for (const controller of this.activeMediaRequests) controller.abort();
-    this.activeMediaRequests.clear();
+    for (const scope of this.activeMediaScopes) {
+      scope.aborted = true;
+      scope.controller.abort();
+    }
+    this.activeMediaScopes.clear();
+    // 作用域关闭后不再受理新的入站下载：中止之后才到的附件不该再排一次
+    // 令牌刷新与签名 URL 请求（那正是换号要多等两段超时的原因）。
+    this.mediaScopeClosed = true;
   }
 
   close(): void {
@@ -158,39 +187,47 @@ export class DingTalkApiClient {
     downloadCode: string,
     guardedMediaFetcher?: DingTalkMediaFetcher,
   ): Promise<{ buffer: Uint8Array; mimeType: string }> {
-    const token = await this.getAccessToken();
-    const response = await this.postJson(
-      DOWNLOAD_URL,
-      { downloadCode, robotCode: this.appKey },
-      token,
-      // 取签名下载地址是入站下载的一环：账号换代时要能立刻中止，
-      // 且 body 读也必须有截止时间（见 fetchGuarded）。
-      { mediaScoped: true },
-    );
-    const downloadUrl = stringField(response, "downloadUrl");
-    if (!downloadUrl)
-      throw new Error("dingtalk media response missing downloadUrl");
-    const normalizedDownloadUrl = normalizeMediaDownloadUrl(downloadUrl);
-    if (guardedMediaFetcher) {
-      let downloaded: Awaited<ReturnType<DingTalkMediaFetcher>>;
-      try {
-        downloaded = await guardedMediaFetcher(
-          normalizedDownloadUrl,
-          MAX_DINGTALK_IMAGE_BYTES,
-        );
-      } catch {
-        // Signed media URLs may contain temporary credentials in their query.
-        // Do not propagate host errors that could echo the full URL into logs.
-        throw new Error("dingtalk guarded media download failed");
+    const scope = this.beginMediaScope();
+    try {
+      // 令牌刷新是下载链的第一段：账号换代时它也必须立刻停，
+      // 否则换号要等满这段 30s 超时（见 getAccessToken 的 scope）。
+      const token = await this.getAccessToken(scope);
+      const response = await this.postJson(
+        DOWNLOAD_URL,
+        { downloadCode, robotCode: this.appKey },
+        token,
+        // 取签名下载地址是入站下载的一环：账号换代时要能立刻中止，
+        // 且 body 读也必须有截止时间（见 fetchGuarded）。
+        { scope },
+      );
+      const downloadUrl = stringField(response, "downloadUrl");
+      if (!downloadUrl)
+        throw new Error("dingtalk media response missing downloadUrl");
+      const normalizedDownloadUrl = normalizeMediaDownloadUrl(downloadUrl);
+      if (guardedMediaFetcher) {
+        let downloaded: Awaited<ReturnType<DingTalkMediaFetcher>>;
+        try {
+          downloaded = await guardedMediaFetcher(
+            normalizedDownloadUrl,
+            MAX_DINGTALK_IMAGE_BYTES,
+          );
+        } catch {
+          // Signed media URLs may contain temporary credentials in their query.
+          // Do not propagate host errors that could echo the full URL into logs.
+          throw new Error("dingtalk guarded media download failed");
+        }
+        return validateDownloadedImage(downloaded.buffer);
       }
+      const downloaded = await this.fetchTrustedMedia(
+        normalizedDownloadUrl,
+        MAX_DINGTALK_IMAGE_BYTES,
+        "dingtalk media",
+        scope,
+      );
       return validateDownloadedImage(downloaded.buffer);
+    } finally {
+      this.endMediaScope(scope);
     }
-    const downloaded = await this.fetchTrustedMedia(
-      normalizedDownloadUrl,
-      MAX_DINGTALK_IMAGE_BYTES,
-      "dingtalk media",
-    );
-    return validateDownloadedImage(downloaded.buffer);
   }
 
   /**
@@ -202,52 +239,60 @@ export class DingTalkApiClient {
     downloadCode: string,
     guardedMediaFetcher?: DingTalkMediaFetcher,
   ): Promise<{ buffer: Uint8Array; mimeType: string }> {
-    const token = await this.getAccessToken();
-    const response = await this.postJson(
-      DOWNLOAD_URL,
-      { downloadCode, robotCode: this.appKey },
-      token,
-      // 取签名下载地址是入站下载的一环：账号换代时要能立刻中止，
-      // 且 body 读也必须有截止时间（见 fetchGuarded）。
-      { mediaScoped: true },
-    );
-    const downloadUrl = stringField(response, "downloadUrl");
-    if (!downloadUrl)
-      throw new Error("dingtalk file response missing downloadUrl");
-    const normalizedDownloadUrl = normalizeMediaDownloadUrl(downloadUrl);
-    if (guardedMediaFetcher) {
-      let downloaded: Awaited<ReturnType<DingTalkMediaFetcher>>;
-      try {
-        downloaded = await guardedMediaFetcher(
-          normalizedDownloadUrl,
-          MAX_DINGTALK_FILE_BYTES,
-        );
-      } catch {
-        // Signed media URLs may contain temporary credentials in their query.
-        // Do not propagate host errors that could echo the full URL into logs.
-        throw new Error("dingtalk guarded file download failed");
+    const scope = this.beginMediaScope();
+    try {
+      const token = await this.getAccessToken(scope);
+      const response = await this.postJson(
+        DOWNLOAD_URL,
+        { downloadCode, robotCode: this.appKey },
+        token,
+        { scope },
+      );
+      const downloadUrl = stringField(response, "downloadUrl");
+      if (!downloadUrl)
+        throw new Error("dingtalk file response missing downloadUrl");
+      const normalizedDownloadUrl = normalizeMediaDownloadUrl(downloadUrl);
+      if (guardedMediaFetcher) {
+        let downloaded: Awaited<ReturnType<DingTalkMediaFetcher>>;
+        try {
+          downloaded = await guardedMediaFetcher(
+            normalizedDownloadUrl,
+            MAX_DINGTALK_FILE_BYTES,
+          );
+        } catch {
+          // Signed media URLs may contain temporary credentials in their query.
+          // Do not propagate host errors that could echo the full URL into logs.
+          throw new Error("dingtalk guarded file download failed");
+        }
+        return {
+          buffer: downloaded.buffer,
+          mimeType: downloaded.mimeType ?? "application/octet-stream",
+        };
       }
-      return {
-        buffer: downloaded.buffer,
-        mimeType: downloaded.mimeType ?? "application/octet-stream",
-      };
+      return this.fetchTrustedMedia(
+        normalizedDownloadUrl,
+        MAX_DINGTALK_FILE_BYTES,
+        "dingtalk file",
+        scope,
+      );
+    } finally {
+      this.endMediaScope(scope);
     }
-    return this.fetchTrustedMedia(
-      normalizedDownloadUrl,
-      MAX_DINGTALK_FILE_BYTES,
-      "dingtalk file",
-    );
   }
 
   private async fetchTrustedMedia(
     downloadUrl: string,
     maxBytes: number,
     description: string,
+    scope: InboundMediaScope,
   ): Promise<{ buffer: Uint8Array; mimeType: string }> {
     if (this.closed) throw new Error("dingtalk API client is closed");
+    if (scope.aborted)
+      throw new Error("dingtalk inbound media scope is closed");
     const controller = new AbortController();
+    const onScopeAbort = (): void => controller.abort();
+    scope.controller.signal.addEventListener("abort", onScopeAbort, { once: true });
     this.activeRequests.add(controller);
-    this.activeMediaRequests.add(controller);
     const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
     try {
       let currentUrl = new URL(downloadUrl);
@@ -301,7 +346,7 @@ export class DingTalkApiClient {
     } finally {
       clearTimeout(timer);
       this.activeRequests.delete(controller);
-      this.activeMediaRequests.delete(controller);
+      scope.controller.signal.removeEventListener("abort", onScopeAbort);
     }
   }
 
@@ -325,14 +370,26 @@ export class DingTalkApiClient {
     );
   }
 
-  private async getAccessToken(): Promise<string> {
+  /**
+   * 取访问令牌。
+   *
+   * 入站下载要把令牌刷新也纳入下载作用域：令牌缓存过期时这一段会发一次
+   * POST，若它不在作用域里，账号边界的中止扫不到它，换号要等满这段超时，
+   * 而且它返回后还会继续往下走（再发签名 URL 请求）。
+   */
+  private async getAccessToken(scope?: InboundMediaScope): Promise<string> {
     if (this.accessToken && this.accessToken.expiresAt - 60_000 > Date.now()) {
       return this.accessToken.value;
     }
-    const body = await this.postJson(ACCESS_TOKEN_URL, {
-      appKey: this.appKey,
-      appSecret: this.appSecret,
-    });
+    const body = await this.postJson(
+      ACCESS_TOKEN_URL,
+      {
+        appKey: this.appKey,
+        appSecret: this.appSecret,
+      },
+      undefined,
+      { scope },
+    );
     const value = stringField(body, "accessToken");
     if (!value) throw new Error("dingtalk access token response is invalid");
     const expiresIn = numberField(body, "expireIn") ?? 7_200;
@@ -407,7 +464,7 @@ export class DingTalkApiClient {
     url: string,
     body: Record<string, unknown>,
     accessToken?: string,
-    opts?: { mediaScoped?: boolean },
+    opts?: { scope?: InboundMediaScope },
   ): Promise<unknown> {
     const { res, release, signal } = await this.fetchGuarded(
       url,
@@ -420,7 +477,7 @@ export class DingTalkApiClient {
         },
         body: JSON.stringify(body),
       },
-      { mediaScoped: opts?.mediaScoped === true },
+      { scope: opts?.scope },
     );
     let payload: unknown = null;
     try {
@@ -462,8 +519,8 @@ export class DingTalkApiClient {
   /**
    * 带信号与截止时间的请求。
    *
-   * `mediaScoped` 的 controller 额外登记进 activeMediaRequests：账号边界中止入站
-   * 下载时，这类请求也必须能立刻停（否则换号要等满整段超时）。
+   * 带 `scope` 的请求属于一条入站下载链：作用域中止时它立刻停，作用域已经
+   * 中止时它不再发出（否则中止之后新生的请求又要排满一整段超时）。
    *
    * `release` 交给调用方在读完 body 之后再调用 —— 在此之前 controller 与定时器都
    * 留着：头部到达就撤掉定时器的话，body 卡住时既没有截止时间也无法再中止。
@@ -471,17 +528,23 @@ export class DingTalkApiClient {
   private async fetchGuarded(
     input: Parameters<DingTalkFetch>[0],
     init: Parameters<DingTalkFetch>[1],
-    opts?: { mediaScoped?: boolean },
+    opts?: { scope?: InboundMediaScope },
   ): Promise<{ res: Response; release: () => void; signal: AbortSignal }> {
     if (this.closed) throw new Error("dingtalk API client is closed");
+    const scope = opts?.scope;
+    if (scope?.aborted)
+      throw new Error("dingtalk inbound media scope is closed");
     const controller = new AbortController();
+    const onScopeAbort = (): void => controller.abort();
+    scope?.controller.signal.addEventListener("abort", onScopeAbort, {
+      once: true,
+    });
     this.activeRequests.add(controller);
-    if (opts?.mediaScoped) this.activeMediaRequests.add(controller);
     const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
     const release = (): void => {
       clearTimeout(timer);
       this.activeRequests.delete(controller);
-      this.activeMediaRequests.delete(controller);
+      scope?.controller.signal.removeEventListener("abort", onScopeAbort);
     };
     try {
       const res = await this.fetcher(input, { ...init, signal: controller.signal });
@@ -490,6 +553,22 @@ export class DingTalkApiClient {
       release();
       throw err;
     }
+  }
+
+  /** 开一条入站下载链的作用域：账号边界中止时整条链一起停。 */
+  private beginMediaScope(): InboundMediaScope {
+    if (this.mediaScopeClosed)
+      throw new Error("dingtalk inbound media scope is closed");
+    const scope: InboundMediaScope = {
+      controller: new AbortController(),
+      aborted: false,
+    };
+    this.activeMediaScopes.add(scope);
+    return scope;
+  }
+
+  private endMediaScope(scope: InboundMediaScope): void {
+    this.activeMediaScopes.delete(scope);
   }
 }
 
