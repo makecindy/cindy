@@ -359,6 +359,8 @@ export function ChatThreadListPanel({
   const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
   const [reloadNonce, setReloadNonce] = useState(0);
   const serverIndexEnabled = serverIndexed && typeof window.electronAPI?.maker?.chatServer?.listThreads === 'function';
+  const groupIdRef = useRef(groupId);
+  groupIdRef.current = groupId;
   const historyRevisionRef = useRef(historyRevision);
   historyRevisionRef.current = historyRevision;
   const threadReadSignatureRef = useRef(threadReadSignature);
@@ -859,15 +861,19 @@ export function ChatThreadListPanel({
     if (thread.following === undefined || togglingIds.has(thread.rootId)) return;
     const api = window.electronAPI?.maker?.chatServer;
     if (!api?.followThread) return;
+    const requestGroupId = groupId;
+    const baseSignature = threadReadSignatureRef.current;
     setTogglingIds(previous => new Set([...previous, thread.rootId]));
     try {
-      const result = await api.followThread({ groupId, rootId: thread.rootId, following: !thread.following });
+      const result = await api.followThread({ groupId: requestGroupId, rootId: thread.rootId, following: !thread.following });
+      if (!mountedRef.current || groupIdRef.current !== requestGroupId) return;
       if (!result.ok) toast.error(t(chatErrorKey(result.errorCode)));
       else {
-        if (serverIndexEnabled) {
+        const readStateAdvanced = threadReadSignatureRef.current !== baseSignature;
+        if (serverIndexEnabled && !readStateAdvanced) {
           setLocalFollowOverrides(previous => {
             const next = new Map(previous);
-            next.set(thread.rootId, { following: result.following, baseSignature: threadReadSignatureRef.current });
+            next.set(thread.rootId, { following: result.following, baseSignature });
             return next;
           });
           setServerState(previous => ({
@@ -877,7 +883,7 @@ export function ChatThreadListPanel({
           }));
           if (pageCache) {
             for (const scope of ['mine', 'all'] as const) {
-              const scopeCacheKey = serverThreadPageCacheKey(groupId, historyRevisionRef.current, scope);
+              const scopeCacheKey = serverThreadPageCacheKey(requestGroupId, historyRevisionRef.current, scope);
               const entry = pageCache.get(scopeCacheKey);
               if (entry) {
                 pageCache.set(scopeCacheKey, {
@@ -891,13 +897,17 @@ export function ChatThreadListPanel({
         onRefresh?.();
       }
     } catch {
-      toast.error(t('bots.groupChat.server.requestFailed'));
+      if (mountedRef.current && groupIdRef.current === requestGroupId) {
+        toast.error(t('bots.groupChat.server.requestFailed'));
+      }
     } finally {
-      setTogglingIds(previous => {
-        const next = new Set(previous);
-        next.delete(thread.rootId);
-        return next;
-      });
+      if (mountedRef.current) {
+        setTogglingIds(previous => {
+          const next = new Set(previous);
+          next.delete(thread.rootId);
+          return next;
+        });
+      }
     }
   };
 

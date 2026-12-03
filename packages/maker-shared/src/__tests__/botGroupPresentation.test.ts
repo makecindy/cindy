@@ -44,7 +44,7 @@ import {
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
-import { botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
 // the eligible IDs and keep unnamed choices distinguishable even when the snapshot reorders.
@@ -1099,4 +1099,29 @@ it('clears retained historical thread unreads when readSeq covers unread.latest 
 
   const cleared = mergeBotGroupLiveThreadOverlay([row], [], 'mine', false, readAt90);
   expect(cleared[0]?.unread).toEqual({ count: 0, mentioned: false });
+});
+
+// Unit, PR #15099 Codex P2 (invalidate in-flight loadMore when mentionReadChanged arrives while olderItems is still empty):
+// Existing pagination-reset tests only checked mentionReadChanged with already-loaded olderItems.
+// Minimal failing input: previous={items:[head], olderItems:[], loadingMore:true, hasMore:true} + fresh={hasMore:true} + mentionReadChanged:true.
+it('resets pagination on mentionReadChanged while the first older page is still in flight', () => {
+  const head: BotGroupThreadSummary = {
+    rootId: 'root-head',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Head topic',
+    rootCreatedAt: 2_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '100',
+    lastReply: { authorName: 'Alice', text: 'Latest', createdAt: 2_000 },
+  };
+  const merged = mergeBotGroupServerThreadHeadPage(
+    { items: [head], olderItems: [], hasMore: true, nextBefore: '100', loadingMore: true },
+    { threads: [head], hasMore: true, nextBefore: '100' },
+    { mentionReadChanged: true },
+  );
+  expect(merged.paginationReset).toBe(true);
 });

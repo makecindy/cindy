@@ -513,7 +513,7 @@ export function mergeBotGroupServerThreadHeadPage(
     };
   }
   const freshIds = new Set(fresh.threads.map(item => item.rootId));
-  if (options?.mentionReadChanged && previous.olderItems.some(item => item.unread.mentioned)) {
+  if (options?.mentionReadChanged && (previous.loadingMore || previous.olderItems.some(item => item.unread.mentioned))) {
     return {
       items: [...fresh.threads],
       olderItems: [],

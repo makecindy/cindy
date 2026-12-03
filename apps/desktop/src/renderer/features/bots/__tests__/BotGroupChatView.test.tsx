@@ -8695,6 +8695,72 @@ describe('sidebar topic reply navigation', () => {
     }
   });
 
+  // Unit, PR #15099 Codex P2 (reject stale followThread acknowledgement after newer cross-device threadReadSignature update):
+  // Existing follow tests resolved followThread before any concurrent read-state update.
+  // Minimal failing input: delayed followThread(true) resolving after cross-device threadReadSignature changed to following=0.
+  it('ignores stale desktop followThread acknowledgement when threadReadSignature advanced while in flight', async () => {
+    const idRace = '80000000-0000-4000-8000-0000000000f1';
+    const now = Date.now();
+    const baseRow = {
+      rootId: idRace,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: 'Follow race topic',
+      rootCreatedAt: now - 10_000,
+      replyCount: 1,
+      following: false,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: '50',
+      lastReply: { authorName: 'Alice', text: 'Reply', createdAt: now - 2_000 },
+    };
+    let resolveFollow!: (value: { ok: true; following: boolean }) => void;
+    const followThread = vi.fn().mockImplementation(() => new Promise(resolve => { resolveFollow = resolve; }));
+    const listThreads = vi.fn().mockResolvedValue({ ok: true, threads: [baseRow], hasMore: false, nextBefore: null });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, {
+      listThreads,
+      followThread,
+    });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: `${idRace}:40:0`,
+      threads: [baseRow],
+    });
+    mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Follow race topic');
+
+    // Start followThread(true) from this desktop client, leaving the HTTP ack delayed.
+    const followBtn = within(panel).getByRole('button', { name: 'bots.groupChat.server.thread.follow' });
+    fireEvent.click(followBtn);
+    await waitFor(() => expect(followThread).toHaveBeenCalledWith({ groupId: 'g1', rootId: idRace, following: true }));
+
+    // Before the ack lands, another device performs a newer unfollow that updates threadReadSignature.
+    currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadReadSignature: `${idRace}:50:0`,
+      threads: [baseRow],
+    });
+    await act(async () => {
+      for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+    });
+
+    // Now the stale HTTP ack { ok: true, following: true } arrives: must NOT install a sticky following=true override.
+    await act(async () => {
+      resolveFollow({ ok: true, following: true });
+      await Promise.resolve();
+    });
+    const updatedBtn = within(panel).getByRole('button', { name: 'bots.groupChat.server.thread.follow' });
+    expect(updatedBtn.getAttribute('aria-pressed')).toBe('false');
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {
