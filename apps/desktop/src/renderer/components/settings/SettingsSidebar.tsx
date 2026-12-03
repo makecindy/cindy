@@ -20,11 +20,14 @@ export function SettingsSidebar({
   const { t } = useTranslation();
   return (
     <aside
-      className="flex h-full min-h-0 shrink-0 flex-col gap-2 overflow-y-auto pl-6 pr-4 pt-7"
+      className="flex h-full min-h-0 shrink-0 flex-col gap-2 pl-6 pr-4 pt-7"
       style={{ width }}
       aria-label={title}
     >
-      <div className="flex items-center gap-2.5 px-3 pb-[18px]">
+      {/* 返回键和标题固定在顶部,只有下面的菜单滚动。原先它们和菜单同在一个
+          overflow-y-auto 容器里:菜单项比可用高度多时(例如滚到「关于」),
+          返回键会跟着滚出视野,用户只能重启客户端才回得去(#14830)。 */}
+      <div className="flex shrink-0 items-center gap-2.5 px-3 pb-[18px]">
         <Tip text={t('settings.back')} side="bottom">
           <button data-settings-search-action="Return from settings or close the extensions subpage"
             type="button"
@@ -40,7 +43,7 @@ export function SettingsSidebar({
           {title}
         </h1>
       </div>
-      {children}
+      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     </aside>
   );
 }
