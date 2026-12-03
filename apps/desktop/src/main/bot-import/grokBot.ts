@@ -290,14 +290,45 @@ function repairJsonSyntax(raw: string): string {
   return changes.length ? changes.join('') + raw.slice(start) : raw;
 }
 
+/** JSON.parse validates syntax but collapses repeated members. Check their
+ * decoded names in the original text before trusting the parsed object. */
+function parseUnambiguousJson(text: string): unknown {
+  const parsed: unknown = JSON.parse(text);
+  const scopes: Array<Set<string> | undefined> = [];
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (char === '{' || char === '[') {
+      scopes.push(char === '{' ? new Set() : undefined);
+    } else if (char === '}' || char === ']') {
+      scopes.pop();
+    } else if (char === '"') {
+      const start = index++;
+      let escaped = false;
+      while (text[index] !== '"') {
+        if (text[index] === '\\') { escaped = true; index++; }
+        index++;
+      }
+      const members = scopes.at(-1);
+      if (!members) continue;
+      let next = index + 1;
+      while (/\s/.test(text[next] ?? '')) next++;
+      if (text[next] !== ':') continue;
+      const key = escaped ? JSON.parse(text.slice(start, index + 1)) as string : text.slice(start + 1, index);
+      if (members.has(key)) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
+      members.add(key);
+    }
+  }
+  return parsed;
+}
+
 function tryParseJsonObject(raw: string): Record<string, unknown> | undefined {
   const text = raw.trim();
   if (!text.startsWith('{') || !text.endsWith('}')) return undefined;
-  const parse = (candidate: string) => JSON.parse(candidate) as Record<string, unknown>;
-  try { return parse(text); } catch { /* Repair only after exact JSON fails. */ }
+  const parse = (candidate: string) => parseUnambiguousJson(candidate) as Record<string, unknown>;
+  try { return parse(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
   const repaired = repairJsonSyntax(text);
   if (repaired !== text) {
-    try { return parse(repaired); } catch { /* Try other candidates. */ }
+    try { return parse(repaired); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
   }
   return undefined;
 }
@@ -346,7 +377,7 @@ function assertAssignment(key: string, value: string): void {
   assertNoResourceUrlCredentials(value);
 }
 
-/** Validate then project every readable skill resource in its original encoding. */
+/** Validate decoded text before publishing it. Only the runtime entry uses canonical UTF-8. */
 function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; text?: string } {
   const structured = /\.(?:json|ya?ml|toml)$/i.test(name);
   const assignments = /\.(?:ini|cfg|conf|properties)$/i.test(name);
@@ -357,12 +388,13 @@ function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; 
   const content = text.replace(/^\uFEFF/, '');
   assertNoResourceUrlCredentials(content);
   const inspectConfig = (value: unknown) => assertNoSecretKeys(value);
-  const frontmatter = /(?:^|\/)SKILL\.md$/i.test(name)
+  const skillEntry = /(?:^|\/)SKILL\.md$/i.test(name);
+  const frontmatter = skillEntry
     ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1]
     : undefined;
   if (structured || frontmatter !== undefined) {
     try {
-      if (/\.json$/i.test(name)) inspectConfig(JSON.parse(content));
+      if (/\.json$/i.test(name)) inspectConfig(parseUnambiguousJson(content));
       else if (/\.toml$/i.test(name)) inspectConfig(parseToml(content));
       else yaml.loadAll(frontmatter ?? content, inspectConfig, { schema: yaml.JSON_SCHEMA });
     } catch (error) {
@@ -377,7 +409,8 @@ function sanitizeGrokBotResource(name: string, bytes: Buffer): { bytes: Buffer; 
       assertAssignment(key, scalar);
     }
   }
-  const sanitized = sanitizeGrokBotText(text);
+  const sanitized = sanitizeGrokBotText(skillEntry ? content : text);
+  if (skillEntry) return { bytes: encoding === 'utf-8' && sanitized === text ? bytes : Buffer.from(sanitized, 'utf8'), text: sanitized };
   if (sanitized === text) return { bytes, text };
   const encoded = Buffer.from(sanitized, encoding === 'utf-8' ? 'utf8' : 'utf16le');
   return { bytes: encoding === 'utf-16be' ? encoded.swap16() : encoded, text: sanitized };
@@ -773,10 +806,11 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
           if (!rel) continue;
           if (sanitizeGrokBotText(rel) !== rel) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
           if (!file) { issue = 'SKILL_ATTACHMENT_UNSUPPORTED'; continue; }
-          budget.reserveFile(file.bytes.length);
+          const resource = sanitizeGrokBotResource(rel, file.bytes);
+          budget.reserveFile(Math.max(file.bytes.length, resource.bytes.length));
           files.push({
             name: rel,
-            bytes: sanitizeGrokBotResource(rel, file.bytes).bytes,
+            bytes: resource.bytes,
             executable: file.executable,
           });
         }

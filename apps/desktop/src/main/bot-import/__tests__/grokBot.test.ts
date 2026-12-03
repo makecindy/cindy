@@ -124,6 +124,23 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(next.sources).toHaveLength(1);
   });
 
+  // Unit, PR #14873: the parser must reject repeated members before applying
+  // the credential policy, even if the later spelling uses a JSON escape.
+  it('rejects duplicate JSON members in skill config and export manifests', async () => {
+    const zip = new JSZip();
+    zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Scout', skills: ['report'] }] }));
+    zip.file('report/SKILL.md', '# Report');
+    zip.file('report/config.json', String.raw`{"settings":[{"api_key":"fixture-value","api_\u006bey":"[redacted]"}]}`);
+    await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
+      .rejects.toMatchObject({ code: 'SOURCE_EXPORT_INVALID' });
+    await expect(parseGrokBotExportFromText('{"name":"Scout","instructions":"Review","api_key":"fixture-value","api_key":"[redacted]"}'))
+      .rejects.toMatchObject({ code: 'SOURCE_EXPORT_INVALID' });
+    const config = '{"settings":[{"name":"one"},{"name":"two"}]}';
+    zip.file('report/config.json', config);
+    const [bot] = await parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' }));
+    expect(bot?.skills[0]?.files.find(file => file.name === 'config.json')?.bytes.toString('utf8')).toBe(config);
+  });
+
   // Unit, PR #14873: detection precedes credential validation. A legitimate
   // attachment keeps its encoding, while a declared config that cannot be
   // decoded must not be copied as if it were an opaque image.
@@ -281,7 +298,8 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     );
     zip.file('wrapped/openbot-import.json', JSON.stringify(manifest));
     zip.file('wrapped/agents/ops/avatar.png', tinyPng);
-    zip.file('wrapped/agents/ops/skills/release-check/SKILL.md', '---\nname: release-check\ndescription: Check releases\n---\nVerify changelog.');
+    const skillText = '---\nname: release-check\ndescription: Check releases\n---\nVerify changelog. 核对发布记录。';
+    zip.file('wrapped/agents/ops/skills/release-check/SKILL.md', Buffer.from('\uFEFF' + skillText, 'utf16le').swap16());
     zip.file('wrapped/agents/ops/skills/release-check/notes.md', 'Checklist');
     zip.file('wrapped/agents/ops/skills/release-check/check.py', '#!/usr/bin/env python3\n', { unixPermissions: 0o100755 });
     zip.file('wrapped/agents/ops/files/INSTRUCTIONS.md', Buffer.from('\uFEFFFull release helper instructions verbatim from file.', 'utf16le').swap16());
@@ -297,6 +315,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(skill?.files?.map(file => [file.name, file.executable])).toEqual(expect.arrayContaining([
       ['SKILL.md', false], ['notes.md', false], ['check.py', true],
     ]));
+    expect(skill?.files?.find(file => file.name === 'SKILL.md')?.bytes).toEqual(Buffer.from(skillText, 'utf8'));
     expect(snapshot.items.find(item => item.view.category === 'connections')?.mcp?.transport).toBe('sse');
     const routine = snapshot.items.find(item => item.view.category === 'automations');
     expect(routine?.automation?.input?.triggers).toEqual([{ id: 'time', kind: 'cron', expression: '30 9 * * 1-5', timezone: 'UTC' }]);
