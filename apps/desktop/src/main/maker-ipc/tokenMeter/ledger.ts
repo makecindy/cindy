@@ -151,7 +151,17 @@ export class TokenMeterLedger {
   private readonly sessions = new Map<string, SessionState>();
   /** 回合代次按会话独立存账：缺席会话也要换代，否则「首个请求 >512k」的旁路扫描
    * 在排程与提交之间跨越回合边界时拿不到过期证据（缺席恒 0 的空洞）。 */
+  /** 回合代次存账：封顶防跨任务累积；逐出只影响老会话的过期扫描防护（宁丢不污染）。 */
   private readonly epochs = new Map<string, number>();
+
+  private bumpEpoch(sessionId: string): void {
+    const next = (this.epochs.get(sessionId) ?? 0) + 1;
+    this.epochs.set(sessionId, next);
+    if (this.epochs.size > MAX_SESSIONS * 4) {
+      const oldest = this.epochs.keys().next().value;
+      if (oldest !== undefined && oldest !== sessionId) this.epochs.delete(oldest);
+    }
+  }
 
   /** 记录一次已发出的请求（折叠前后的特征）；slot 指向占位槽时回填。 */
   record(
@@ -179,21 +189,7 @@ export class TokenMeterLedger {
       return;
     }
     if (!session) {
-      session = {
-        pending: [],
-        interceptByRoute: new Map(),
-        interceptBasis: null,
-        ready: [],
-        buckets: [],
-      };
-      this.sessions.set(sessionId, session);
-      if (this.sessions.size > MAX_SESSIONS) {
-        const oldest = this.sessions.keys().next().value;
-        if (oldest !== undefined && oldest !== sessionId) {
-          this.sessions.delete(oldest);
-          this.epochs.delete(oldest);
-        }
-      }
+      session = this.ensureSession(sessionId);
     }
     // 新回合的第一个请求重新开门（终态错误关闭的会话在这里恢复计量）。
     session.closed = false;
@@ -221,12 +217,15 @@ export class TokenMeterLedger {
    */
   discardTurn(sessionId: string): void {
     // 代次换代不依赖会话存在：缺席会话也要推进，封住首扫描跨界的空洞。
-    this.epochs.set(sessionId, (this.epochs.get(sessionId) ?? 0) + 1);
+    this.bumpEpoch(sessionId);
     const session = this.sessions.get(sessionId);
     if (!session) return;
     session.pending.length = 0;
     session.buckets.length = 0;
+    session.ready = [];
     session.closed = true;
+    // 完全排干的会话即刻移除；有校准残余的保留（LRU/封顶兜底）。
+    this.dropIfDrained(sessionId, session);
   }
 
   /** 当前回合代次；登记方在旁路回调里比对，过期即丢弃。 */
@@ -375,19 +374,46 @@ export class TokenMeterLedger {
    * 多于请求行），扫描迟到时整轮 fail-closed 弃样，而不是把上一回合
    * 的特征带进下一回合。
    */
+  /** 创建或复用会话状态：创建时强制 MAX_SESSIONS 逐出（含 epochs 同步清理）。 */
+  private ensureSession(sessionId: string): SessionState {
+    let session = this.sessions.get(sessionId);
+    if (session) return session;
+    session = {
+      pending: [],
+      interceptByRoute: new Map(),
+      interceptBasis: null,
+      ready: [],
+      buckets: [],
+    };
+    this.sessions.set(sessionId, session);
+    if (this.sessions.size > MAX_SESSIONS) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest !== undefined && oldest !== sessionId) {
+        this.sessions.delete(oldest);
+        this.epochs.delete(oldest);
+      }
+    }
+    return session;
+  }
+
+  /** 回合边界消费后调用：完全排干且无校准残余的会话即刻移除，不等到 LRU。 */
+  private dropIfDrained(sessionId: string, session: SessionState): void {
+    if (
+      session.pending.length > 0 ||
+      session.buckets.length > 0 ||
+      session.ready.length > 0
+    ) {
+      return;
+    }
+    for (const pool of session.interceptByRoute.values()) {
+      if (pool.length > 0) return;
+    }
+    this.sessions.delete(sessionId);
+  }
+
   reserve(sessionId: string, route: TokenMeterRouteKey, epoch?: number): number | null {
     if (epoch !== undefined && epoch !== (this.epochs.get(sessionId) ?? 0)) return null;
-    let session = this.sessions.get(sessionId);
-    if (!session) {
-      session = {
-        pending: [],
-        interceptByRoute: new Map(),
-        interceptBasis: null,
-        ready: [],
-        buckets: [],
-      };
-      this.sessions.set(sessionId, session);
-    }
+    const session = this.ensureSession(sessionId);
     session.closed = false;
     if (session.pending.length >= MAX_PENDING_PER_TURN) {
       session.pending.length = 0;
@@ -413,10 +439,12 @@ export class TokenMeterLedger {
       session.ready = this.pair(session);
       // 真正消耗了请求队列才换代：此后才完成的旁路扫描属于过期代次。
       // 只有用量桶（计量被关的回合）不算边界，避免顶掉下一回合的有效代次。
-      if (hadPending) this.epochs.set(sessionId, (this.epochs.get(sessionId) ?? 0) + 1);
+      if (hadPending) this.bumpEpoch(sessionId);
     }
     const ready = session.ready;
     session.ready = [];
+    // 完全排干且无校准残余的会话即刻移除（epochs 保留以维持代次单调）。
+    this.dropIfDrained(sessionId, session);
     return ready;
   }
 
