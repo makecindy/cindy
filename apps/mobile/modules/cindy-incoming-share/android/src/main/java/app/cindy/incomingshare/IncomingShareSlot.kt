@@ -99,7 +99,8 @@ class IncomingShareSlot(
     if (!containerDir.exists() && !containerDir.mkdirs() && !containerDir.exists()) {
       throw IOException("Could not create incoming share directory")
     }
-    val deadlineNanos = if (!wait && retryTimeoutMs > 0L) {
+    val hasDeadline = !wait && retryTimeoutMs > 0L
+    val deadlineNanos = if (hasDeadline) {
       System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(retryTimeoutMs)
     } else {
       0L
@@ -126,9 +127,11 @@ class IncomingShareSlot(
           channel.lock()
         } else {
           var acquiredLock = channel.tryLock()
-          while (acquiredLock == null && deadlineNanos > 0L && System.nanoTime() < deadlineNanos) {
+          while (acquiredLock == null && hasDeadline) {
+            val remainingNanos = deadlineNanos - System.nanoTime()
+            if (remainingNanos <= 0L) break
             try {
-              Thread.sleep(5L)
+              Thread.sleep(minOf(5L, maxOf(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos))))
             } catch (_: InterruptedException) {
               Thread.currentThread().interrupt()
               break

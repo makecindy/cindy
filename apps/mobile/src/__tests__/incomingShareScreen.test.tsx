@@ -403,3 +403,21 @@ it('explicitly cancels via header action and surfaces an inline retry message wh
   expect(container.querySelector('[data-testid="incomingShare.releaseError"]')).toBeNull();
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(false); });
 });
+
+it('advances to the next queued share instead of stranding it when cancelling one of multiple queued shares', async () => {
+  const secondAck = vi.fn();
+  stageIncomingShareBatch([{ value: 'https://example.invalid/second', shareType: 'url' } as any], secondAck, 'share-2');
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  await act(async () => root.render(el(IncomingShareScreen)));
+
+  const cancelButton = container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement;
+  await act(() => cancelButton.click());
+  expect(secondAck).toHaveBeenCalledOnce();
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  expect(mock.back).not.toHaveBeenCalled();
+  expect(container.textContent).toContain('https://example.invalid/shared');
+
+  await act(() => cancelButton.click());
+  expect(mock.acknowledge).toHaveBeenCalledOnce();
+  expect(mock.back).toHaveBeenCalledOnce();
+});

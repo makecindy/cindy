@@ -379,6 +379,7 @@ export default function IncomingShareScreen() {
 
   const cancel = () => {
     if (!activeBatch) { back(); return; }
+    const hasAnotherQueued = unassignedBatches.length > 1;
     try {
       if (!discardIncomingShareBatch(activeBatch.id)) {
         setReleaseError(true);
@@ -388,9 +389,12 @@ export default function IncomingShareScreen() {
       setReleaseError(true);
       return;
     }
-    cancelReleasedRef.current = true;
     setReleaseError(false);
-    back();
+    setSelectedBatchId(null);
+    if (!hasAnotherQueued) {
+      cancelReleasedRef.current = true;
+      back();
+    }
   };
 
   const removeItem = (payloadIndex: number) => {
@@ -455,7 +459,9 @@ export default function IncomingShareScreen() {
           {unassignedBatches.length > 1 ? (
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={`${t('composer.incomingShare.title')} ${activeQueueIndex + 1} / ${unassignedBatches.length}`}
               testID="incomingShare.queueSwitch"
+              hitSlop={DEVICE_CHIP_HIT_SLOP}
               style={({ pressed }) => [styles.queuePill, pressed && mobileInteractionStyles.pressed]}
               onPress={cycleQueuedBatch}
             >
@@ -797,7 +803,7 @@ const makeStyles = (c: ThemeColors) => StyleSheet.create({
   root: { flex: 1, backgroundColor: c.surface },
   content: { flex: 1 },
   grabberWrap: { alignItems: 'center', paddingTop: spacing.sm, paddingBottom: spacing.xs },
-  grabber: { width: 36, height: 4, borderRadius: radius.pill, backgroundColor: c.borderStrong },
+  grabber: { width: 36, height: 4, borderRadius: radius.pill, backgroundColor: c.sheetGrabber },
   header: {
     minHeight: 48,
     flexDirection: 'row',
@@ -857,7 +863,7 @@ const makeStyles = (c: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: c.border,
   },
-  thumbStrip: { gap: spacing.sm, paddingTop: spacing.xs, paddingRight: spacing.xs },
+  thumbStrip: { gap: spacing.sm, paddingTop: spacing.sm, paddingRight: spacing.sm },
   thumbWrap: { position: 'relative' },
   thumbImage: {
     width: 64,
@@ -968,7 +974,7 @@ const makeStyles = (c: ThemeColors) => StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   retryRow: {
-    minHeight: 36,
+    minHeight: 44,
     justifyContent: 'center',
     paddingVertical: spacing.xs,
   },
