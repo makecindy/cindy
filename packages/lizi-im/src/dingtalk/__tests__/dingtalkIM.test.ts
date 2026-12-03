@@ -566,6 +566,61 @@ describe("DingTalkIM", () => {
     ]);
   });
 
+  // Codex P1（#14801 复审）：缓存命中也要按 staging 复用 —— 命中即 pin 会在
+  // 消息落库前把 blob 固定成用户附件；这条投递随后被丢弃（换代／去重／账号门）
+  // 时仓里留下没有 session owner 的孤儿 blob，回收器永远清不掉。
+  // 最小失败输入：去掉 getCachedImage 的 staging: true，本用例会看到 options 里没有它。
+  it("keeps a cached inbound image staged until message persistence", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const getCachedImage = vi.fn(async () => ({
+      absPath: "/media/cached.png",
+      url: "cindy-media://cached.png",
+      mimeType: "image/png",
+    }));
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: Uint8Array.from([0x89, 0x50, 0x4e, 0x47]),
+      mimeType: "image/png",
+    }));
+    host.media = {
+      getCachedImage,
+      cacheImage: vi.fn(async () => ({
+        absPath: "/media/unreachable.png",
+        url: "cindy-media://unreachable.png",
+      })),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, {
+      clientFactory: () => client,
+      fetcher: validCredentialFetcher(),
+    });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    await im.init();
+
+    client.emit(
+      directMessage({
+        msgId: "picture-cache-hit",
+        msgtype: "picture",
+        content: { downloadCode: "download-cached" },
+      }),
+    );
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(getCachedImage).toHaveBeenCalledWith("dingtalk", "download-cached", {
+      staging: true,
+      shouldReuse: expect.any(Function),
+    });
+    // 命中就不该再下载，也不该再写一次仓。
+    expect(fetchRemoteImage).not.toHaveBeenCalled();
+    expect(host.media?.cacheImage).not.toHaveBeenCalled();
+    expect(received[0]?.attachments).toEqual([
+      expect.objectContaining({ kind: "image", absPath: "/media/cached.png" }),
+    ]);
+  });
+
   // #14765: 私聊里的文件消息(回调已带 downloadCode)要真正交给 agent, 而不是像
   // 以前那样被标成不支持丢掉。最小失败输入: 把 file 解析回 unsupported 即可复现。
   it("hands a direct-chat file to the host file staging", async () => {

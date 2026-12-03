@@ -848,6 +848,10 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const cacheImage = media.cacheImage;
     const signal = this.connectionAbort?.signal;
     const cached = await media.getCachedImage("dingtalk", downloadCode, {
+      // 命中也按 staging 复用: 只查不 pin, blob 保持可回收, 由消息落库时
+      // pin 成用户附件。若在这里就 pin, 这条投递随后被丢弃(换代／去重／账号
+      // 门)时仓里会留下没有 session owner 的孤儿 blob, 回收器永远清不掉。
+      staging: true,
       shouldReuse: () => connectionVersion === this.connectionVersion,
     });
     if (connectionVersion !== this.connectionVersion) return null;
