@@ -1,6 +1,6 @@
 # 云端 Cindy：验收结果与剩余缺口
 
-截至 2026-12-01。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
+截至 2026-12-03。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
 另一台电脑连接。推进顺序和各阶段的完成条件见[分阶段路线](headless-runtime-plan.md#分阶段路线2026-11-25-起)。
 
 ## 阶段 1：自用实例验收
@@ -43,15 +43,47 @@
 以上后台改动沿用已有协议，现有桌面和手机可继续连接，无需随后台升级。较早的客户端仍会使用
 各自版本的错误提示。
 
-后续为官方 Discord 和飞书／Lark 提取共用的 Host 显式绑定控制器，让两者共用授权、取消和
-断线后核对服务端绑定的流程。
+官方 Discord 和飞书／Lark 在 Host 共用授权等待、按轮次取消和断线后对服务端绑定状态的核对。
+Discord 仍只管理单条绑定，并自动取消需要替换确认的授权。飞书／Lark 仍按协商出的应用范围核对
+绑定和授权轮次，兼容旧版单绑定。生产 CLI 回环已覆盖，真实平台仍待协测。
+
+### 无图形 Linux 的插件运行
+
+2026-12-03 在 Debian 13 ARM64 来宾上，用包含 [#14452](https://github.com/makecindy/cindy/pull/14452)
+的源码 `5dc12185975` 验证了 Chromium 156 原生沙箱。普通用户通过
+[Host 的 Chromium 探针](../../apps/host/src/plugins/chromium-readiness.ts)。
+[签名控制端回环](../../apps/host/src/plugins/remote-management.test.mjs)通过 2 项、无跳过，
+覆盖插件包上传、发起控制端批准以及拒绝其他控制端代批。
+
+沿用[已安装插件夹具](../../apps/host/scripts/plugins-installed.e2e.mjs)，在同一测试资料目录中分两个
+独立进程验证。第二个进程沿用原安装，批准状态、启用状态和插件 KV 均保留，两次经 Agent MCP
+调用插件声明的宿主工具 `cindy_helper.list_projects` 都返回同一个预置项目。回环和重启验证使用合成账号。
+
+在同一 Debian ARM64 来宾上，通过正式 `cindy-host login` 完成 PKCE 登录。签名控制端经 WebRTC
+上传专用测试插件包，随后通过远程管理接口批准安装。控制端断开后有序停止 `cindy-host serve`，
+再以新进程打开同一资料目录，原控制端重新连接。插件实例、原批准和启用状态一致，两次 Host 进程均正常退出。
+
+重启前后各通过正式 Host 发起一次普通聊天任务。原生 Claude Code 经任务权限卡和插件 MCP 调用
+`cindy_helper.list_projects`，两次均返回同一个测试项目。首轮写入插件 KV，重启后只读并取得同一值。
+登录服务和模型响应均由本地协议夹具提供，Chromium 沙箱和系统钥匙环为来宾原生运行环境。
+
+**待实机验收。** 用专用账号登录，沿同一流程安装、批准并由真实模型调用插件，再验证完整重启后的复调。
 
 ### IM 代码审查后的状态与后续项
 
 六个渠道均已完成代码级审查，仍未进行真实平台实测，待同事实测。本轮逐条状态如下：
 
 - P1-1 已修复：飞书 SDK 的 system busy（code=1）、403（pullConnectConfig 的 code=403）、网络错误和重试耗尽会交给共用退避恢复，认证失败和连接冲突停止；这份恢复逻辑由桌面和 Host 共用，桌面遇到 system busy 或 403 的行为因此从停止改为自动重试。
-- P1-2 只完成文档规避：个人飞书／Lark 要求同一应用只在一处启用并按步骤切换，跨端租约仍是后续项。
+- P1-2 已完成双端回环验证。主干 `f0fe22442411` 上，飞书和 Lark 各通过 11 个断言点。
+  桌面与 Host 同时启用时有两条连接。替身只向一端投递时，该端执行一次并回复一次。
+  同端重投已处理的事件时，即使中间发生短断重连，实例内去重仍生效。
+  替身刻意把同一事件重投给另一端时，两端各执行并回复一次。
+  按[验收步骤](feishu-personal-acceptance.md#云端收发与恢复)双向先停后切时，连接总数均为 1 → 0 → 1。
+  每次只在新端连上后投递新事件，由新端执行并回复一次。另在 `6ddd2f26baa` 上用平台替身验证了四种组合（两品牌 × 两种旧端）。
+  唯一旧接收进程退出且连接数归零后，新端用同一应用的有效凭据在空资料上独立连接，新消息均执行一次、回复一次。
+  用原资料和凭据重开旧端后，连接数回到两条，仅向旧端投递的新消息仍由旧端执行并回复一次。
+  阶段 2 仍按先停后切验收。Cindy 显示离线或旧端无法操作时，旧端仍可能接收平台事件。
+  跨端租约和自动接管留作后续项，切换空窗补投与厂商真实跨端重试仍待验证。本次结果不计入真实平台实测。
 - P2-1、P2-4、P2-5、P2-6、P2-7、P2-8 已完成代码修复并有回归。P2-2 已在 Telegram 文档写明单端启用和切换步骤。
 - P2-3 Host 不再向 Telegram、Discord、官方 Telegram hook 和个人飞书／Lark 的群轮次建议 `cindy_group_history` 取图。个人 Telegram、官方 Telegram 和个人飞书的桌面入口仍在适用时提供取图建议，桌面个人 Discord 也保留当前频道或话题的历史取图工具。Host 个人 Telegram 和 Discord 也不会提示使用各自的桌面专用渠道工具。
 - P2-9 已完成 CLI 的本地参数与类型化错误分类，平台原文仍使用固定安全文字；官方 hook 端点缺失返回 `HOOK_ENDPOINT_UNAVAILABLE`。
@@ -191,17 +223,24 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 
 ## 剩余缺口
 
-按用户影响排序：
+| 当前状态 | 条目与边界 |
+| --- | --- |
+| 交付或产品行为仍有差异 | **1 macOS 常驻**仍需手工安装源码模板，缺发布包。**2 伙伴**由云端主力运行保留副本时仍不能合并。 |
+| 已接通，待补真实环境证据 | **1** 仍缺退出 macOS 后重登自启、已登录实例访问钥匙串的复验。**4 投递未确认**有回环回归，真实断链中的回执与原任务对账待验。**7 设备名**的两种云主机开通代码已接入写入器，各待一台新机验证首屏名称和重启后的改名结果。**5 缺引擎提示**、**9 可靠帧断链场景**和 **10 跨电脑运行设置**仍有实网验收缺口。 |
+| 已关闭的开发项 | **3 模型准入异常**未再现。**6 远控降级提示**、**8 个人账号 CLI 登录方式**、**11 Pi 恢复入口**已补齐。设备名超长造成的 Agent-Net 握手拒绝也已修复。 |
 
-**Agent-Net hello 名称校验（#13918，已修复）。** macOS CI 的 Host 回归失败是因为 GitHub runner 的主机名经过 Host 的
+群执行、定时任务和 Linux 插件各自沿原验收记录推进。下列编号继续保留其实现和验收证据。
+
+**Agent-Net hello 名称校验（[#14264](https://github.com/makecindy/cindy/pull/14264) 已修复）。** macOS CI 的 Host 回归失败是因为 GitHub runner 的主机名经过 Host 的
 `主机名 · Cindy Host` 回退后超过 Agent-Net relay 允许的 64 字符，relay 以 `1008 invalid control` 拒收 `metadata-deviceName`。
 原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
 `code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
 Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在共享 hello 名称规范化，清理控制字符、空值回退固定名称，并按字素安全截断到 64 字符；保留服务端关闭原因转发诊断。产品同时首拨裁决不变，`CI && darwin` 跳过已删除。
 
-1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
-   后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。
-2. **伙伴入口与投递（已接通，云端实机待验收）。** 伙伴列表和主对话入口已接入。
+1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，可用[同一份配置登录、查状态和停止](launchd.md#用同一配置运行命令)。
+   尚无 macOS 发布包。用户退出 macOS 后重新登录时的自启，以及带真实账号运行时经 Electron 辅助进程
+   访问钥匙串，均尚未实测。
+2. **伙伴入口、投递与剩余限制。** 伙伴列表和主对话入口已接入。
    将主力设为云端设备后，云端可以接手伙伴资料和主任务，桌面和手机可以打开主任务并续发，
    桌面的跨设备投递也沿用同一输入和回执。切号、资料占用或收到主力变更通知会使旧的写入
    权限失效。在线的云端主力会先结算队列、同步资料，再交出主力。主力切换仍有 Chat Server
@@ -249,9 +288,11 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
    和 `claude-haiku-4-5` 均正常回复。云端与桌面共用同一份模型目录，也使用同一套筛选规则。
    将来如再发现目录和网关准入不一致，在服务端修正。初次验收见
    [#12830](https://github.com/makecindy/cindy/pull/12830)。
-4. **建任务后投递未确认。** 云端建好任务后，桌面占用、前置条件失效、授权过期或入队前取消等明确拒绝，
+4. **建任务后的投递回执。** [#13435](https://github.com/makecindy/cindy/pull/13435) 已区分明确拒绝与结果未知。
+   云端建好任务后，桌面占用、前置条件失效、授权过期或入队前取消等明确拒绝，
    会返回「任务已建，消息未送达」，并通过原回执通道结算认领。写入或回包仍无法确认时，发送方继续收到
    「结果未知」，应先查原任务的历史和队列。桌面接收端也会结算任务重启期间、获得发送锁前的明确拒绝。
+   [Host 回环](../../apps/host/src/device-link.test.mjs)覆盖入队前拒绝、接收后回执丢失和按原任务读历史。
    见[云端投递判定](../../apps/host/src/agent/session-handoff.ts)
    和[回执结算](../../apps/desktop/src/main/maker-ipc/sessionHandoffCore.ts)。
 5. **缺引擎的提示（本机夹具已验）。** 云主机确认没有可用引擎时，桌面和手机在新建任务失败后显示
@@ -269,12 +310,14 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
    并在冷启动后重新打开任务，均通过。手机验收使用原生指纹匹配的开发包。
    手机 `model-groups:get` 的旧端拒绝分支由本地夹具覆盖，云端当前包无法触发。
 7. **设备名（手动改名已验收，新开通实例待验收）。** 2026-11-29 在正式服务端手动改名后，
-   重启云端服务名字仍保留。开通方应在启用云端 Host 前，把用户开通时起的名字写入
-   镜像的设备名配置文件；用户在设备设置里手动改过的名字始终优先。没有开通名时，Host 沿用
-   `CINDY_HOST_DEVICE_NAME`，再回退到「主机名 · Cindy Host」。写入器在
-   [云主机镜像仓](https://github.com/makecindy/cindy-cloud-images)；现有实例不因更新镜像自动改名，
-   仍待交付流程接入和新实例验收。云厂商元数据可能只给机器生成名，暂不读取；后续若能证明
-   元数据保存了用户起的名字，再评估作为补充来源。见[设备信息采集](../../apps/host/src/platform/machine-status.ts)。
+   重启云端服务名字仍保留。[云主机镜像 #8](https://github.com/makecindy/cindy-cloud-images/pull/8)
+   已合入名称写入器和可选环境文件。两种云主机的开通代码均已接入写入器。有开通名且镜像提供写入器时，
+   先写入 `CINDY_HOST_DEVICE_NAME` 再启用 Host。隔离回环中，两种开通路径的首次注册都带上了开通名。
+   未配置时回退到「主机名 · Cindy Host」。用户在设备设置里手动改过的名字优先，现有实例不会因镜像配方更新自动改名。
+   实际交付时，每家云商还需核对服务版本、目标镜像内的写入器和设备列表首次显示的名称。
+   随后手动改名并重启 Host，检查两端读到的名称是否一致。
+   云厂商元数据可能只给机器生成名，暂不读取。若能证明元数据保存了用户起的名字，再评估作为补充来源。
+   见[设备信息采集](../../apps/host/src/platform/machine-status.ts)。
 8. **个人账号 CLI 登录（已补）。** 个人登录仍使用服务器开放的浏览器方式；只有一种时直接选用。
    有多种时，交互终端按桌面同名方式列出选项，输入编号后继续浏览器验证；非交互终端列出每种方式的
    `--method=<id>` 写法，并以 `LOGIN_METHOD_REQUIRED`（退出码 2）拒绝继续，不等待输入。
@@ -315,7 +358,7 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
     已通过，其中 `Desktop Agent controls all ten Host v1 actions through Device Link` 覆盖全部动作，完整
     `apps/host/src/device-link.test.mjs` 共 57 项通过。US Host（main `2c01e76b2b`）已包含 #13936，尚未在云上
     用 Agent 实机验证。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，均走各自已有的流程。
-    云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
+    Host 自己的 Agent 也已接通本机运行设置与队列工具，见[工具入口回归](../../apps/host/src/host-tools.test.mjs)。
     通用通道见[跨电脑任务运行控制](../dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md#跨电脑任务运行控制队列管理与订阅用量2026-11-28)。
 11. **云主机的 Pi 版本恢复入口（已补）。** 无图形云端 Host 现在复用 Pi 的显式选择文件和校验目录，
     提供 `cindy-host pi status`、`pi check` 和带明确版本的 `pi install --source=official|upstream
