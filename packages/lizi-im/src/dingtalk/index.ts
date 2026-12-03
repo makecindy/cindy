@@ -1208,12 +1208,22 @@ function findMarkdownChunkSpans(text: string): {
   const code = markdownCodeRanges(text);
   const syntax = maskMarkdownCode(text, code);
   const linksFound: MarkdownChunkSpan[] = [];
-  const links = /\[([^[\]\r\n]{1,512})\]\(https?:\/\//g;
-  for (const match of syntax.matchAll(links)) {
-    const start = match.index;
-    if (markdownEscaped(text, start) || (text[start - 1] === "!" && !markdownEscaped(text, start - 1))) continue;
-    const destinationStart = start + match[0].indexOf("](") + 2;
-    let end = start + match[0].length;
+  const labelOpeners: number[] = [];
+  for (let index = 0; index < syntax.length; index += 1) {
+    const char = syntax[index];
+    if (char === "\\" && syntax[index + 1] !== "\n" && syntax[index + 1] !== "\r") {
+      index += 1;
+      continue;
+    }
+    if (char === "\n" || char === "\r") labelOpeners.length = 0;
+    if (char === "[") labelOpeners.push(index);
+    if (char !== "]") continue;
+    const start = labelOpeners.pop();
+    if (start === undefined || index - start <= 1 || index - start > 513 ||
+      (text[start - 1] === "!" && !markdownEscaped(text, start - 1)) ||
+      !/^\(https?:\/\//.test(syntax.slice(index + 1, index + 10))) continue;
+    const destinationStart = index + 2;
+    let end = destinationStart;
     let depth = 0;
     for (; end - destinationStart <= 2048 && end < syntax.length; end += 1) {
       const char = syntax[end];
@@ -1235,6 +1245,10 @@ function findMarkdownChunkSpans(text: string): {
       closing: "",
       atomic: true,
     });
+    // A link cannot contain another link. Advance over the destination and
+    // deactivate outer label openers without rescanning unmatched brackets.
+    labelOpeners.length = 0;
+    index = end;
   }
 
   const formatting: MarkdownChunkSpan[] = [];
@@ -1256,20 +1270,7 @@ function findMarkdownChunkSpans(text: string): {
       continue;
     }
     if (text[index] === "\n") {
-      const previousLineStart = text.lastIndexOf("\n", index - 1) + 1;
-      const previousPrefix = markdownBlockPrefix(text.slice(previousLineStart, index));
-      const nextPrefix = markdownBlockPrefix(text.slice(index + 1));
-      const quotePrefix = /^(?: {0,3}>[ \t]?)+$/;
-      const previousQuote = previousPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-      const previousBlock = previousPrefix.slice(previousQuote.length);
-      const continuesQuote = previousQuote && quotePrefix.test(nextPrefix) &&
-        previousQuote.replace(/[^>]/g, "") === nextPrefix.replace(/[^>]/g, "") &&
-        !/^ {0,3}#{1,6}[ \t]+/.test(previousBlock);
-      if (/^[ \t]*\r?\n/.test(text.slice(index + 1)) ||
-        (nextPrefix && !continuesQuote) ||
-        /^ {0,3}#{1,6}[ \t]+/.test(text.slice(previousLineStart, index))) {
-        active.clear();
-      }
+      if (markdownInlineBlockBoundary(text, index)) active.clear();
       continue;
     }
     const marker = text[index];
@@ -1352,6 +1353,26 @@ function markdownEscaped(text: string, index: number): boolean {
   return slashes % 2 === 1;
 }
 
+function markdownInlineBlockBoundary(text: string, newline: number): boolean {
+  const previousLine = text.slice(text.lastIndexOf("\n", newline - 1) + 1, newline);
+  const nextEnd = text.indexOf("\n", newline + 1);
+  const nextLine = text.slice(newline + 1, nextEnd < 0 ? text.length : nextEnd);
+  const previousPrefix = markdownBlockPrefix(previousLine);
+  const nextPrefix = markdownBlockPrefix(nextLine);
+  const previousQuote = previousPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+  const nextQuote = nextPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+  const previousContent = previousLine.slice(previousQuote.length);
+  const nextContent = nextLine.slice(nextQuote.length);
+  const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
+  const continuesQuote = previousQuote && /^(?: {0,3}>[ \t]?)+$/.test(nextPrefix) &&
+    previousQuote.replace(/[^>]/g, "") === nextQuote.replace(/[^>]/g, "") &&
+    !heading.test(previousContent);
+  return !previousContent.trim() || !nextContent.trim() ||
+    Boolean(nextPrefix && !continuesQuote) || heading.test(previousContent) || heading.test(nextContent) ||
+    /^ {0,3}(?:=+|-+)[ \t]*$/.test(nextContent) ||
+    /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(nextContent);
+}
+
 function markdownCodeRanges(text: string): Array<{ start: number; end: number; block?: boolean }> {
   const ranges: Array<{ start: number; end: number; block?: boolean }> = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listIndent: number } | undefined;
@@ -1390,7 +1411,15 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
   );
   const next = new Map<number, number>();
   const closing = new Map<number, number>();
+  const boundaries = [...text.matchAll(/\n/g)]
+    .filter((match) => markdownInlineBlockBoundary(text, match.index))
+    .map((match) => match.index);
+  let boundaryIndex = boundaries.length - 1;
   for (let index = ticks.length - 1; index >= 0; index -= 1) {
+    while (boundaryIndex >= 0 && boundaries[boundaryIndex] >= ticks[index].index) {
+      next.clear();
+      boundaryIndex -= 1;
+    }
     const length = ticks[index][0].length;
     const end = next.get(length);
     if (end !== undefined) closing.set(index, end);
@@ -1423,7 +1452,7 @@ function escapeMarkdownImages(text: string): string {
   let codeIndex = 0;
   return text.replace(/!\[/g, (opener, index: number) => {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
-    return code[codeIndex] && code[codeIndex].start <= index ? opener : "!\\[";
+    return markdownEscaped(text, index) || (code[codeIndex] && code[codeIndex].start <= index) ? opener : "!\\[";
   });
 }
 

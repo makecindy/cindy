@@ -225,6 +225,87 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["## Next", "- Next", "> Next", "1. Next"])("ends inline code before the %s block when image upload fails", async (block) => {
+    const { host } = makeHost();
+    const fetchRemoteImage = vi.fn().mockRejectedValue(new Error("unavailable"));
+    host.media = {
+      cacheImage: vi.fn(async () => { throw new Error("unexpected cache write"); }),
+      getCachedImage: vi.fn(async () => null),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n\`lead ![alt](https://example.com/image.png)\n${block}\ntrailing\``;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      expect(fetchRemoteImage).toHaveBeenCalledOnce();
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text.replace("![alt]", "!\\[alt]"));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([1, 2])("preserves image opener escape parity after %s backslashes", async (slashes) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = `# Result\n${"\\".repeat(slashes)}`;
+    const text = `${prefix}![docs](https://example.com)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(slashes % 2 ? text : `${prefix}!\\[docs](https://example.com)`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["a\\]b", "a[b]c"])("recognizes and keeps the complete %s link label", async (label) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const link = `[${label}](https://example.com/?query=${"q".repeat(200)})`;
+    const prefix = `# Result\n${"x".repeat(3390)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: link, terminal: "done" });
+      await im.commitFinal({ userId: "owner-1", text: prefix + link, terminal: "done" });
+      const bodies = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      expect(bodies.map((body) => JSON.parse(body.msgParam).text)).toEqual([link, prefix, link]);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["> ", "- "])("preserves inline code across a %s soft continuation", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const continuation = prefix === "- " ? "  " : prefix;
+    const text = `# Result\n${prefix}\`lead\n${continuation}![alt](url)\``;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["> ~~~\n> code", "- ~~~\n  code"])("ends code when the %s container ends", async (code) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
