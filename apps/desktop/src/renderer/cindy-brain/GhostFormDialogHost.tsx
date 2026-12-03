@@ -341,24 +341,34 @@ const FORM_TEXTAREA_MAX_HEIGHT = 240;
 /**
  * 插件表单的多行字段:至少 2 行,随内容长高到 FORM_TEXTAREA_MAX_HEIGHT,超出后框内滚动。
  * 写法同 GhostCardForm 的 CardTextarea。弹窗宽度变化(换行数随之变化)时重新量;还没布局(宽度为 0)时不量,免得量成 0。
+ * 用户拖过(内联高度不再是上次自动设的值)就保留拖出来的高度、不再自动改高,内容超出时框内滚动。
  */
 function FormTextarea(props: TextareaProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const autoHeight = useRef('');
   useLayoutEffect(() => {
     const input = ref.current;
     if (!input) return;
+    const dragged = () => autoHeight.current !== '' && input.style.height !== autoHeight.current;
     const fit = () => {
+      if (dragged()) {
+        input.style.overflowY = 'auto';
+        return;
+      }
       if (!input.clientWidth) return;
       input.style.height = 'auto';
       const natural = input.scrollHeight + 2;
-      input.style.height = `${Math.min(natural, FORM_TEXTAREA_MAX_HEIGHT)}px`;
+      autoHeight.current = `${Math.min(natural, FORM_TEXTAREA_MAX_HEIGHT)}px`;
+      input.style.height = autoHeight.current;
       input.style.overflowY = natural > FORM_TEXTAREA_MAX_HEIGHT ? 'auto' : 'hidden';
     };
     fit();
     if (typeof ResizeObserver === 'undefined') return;
     let width = input.clientWidth;
     const observer = new ResizeObserver(() => {
-      if (input.clientWidth !== width) {
+      if (dragged()) {
+        fit();
+      } else if (input.clientWidth !== width) {
         width = input.clientWidth;
         fit();
       }
