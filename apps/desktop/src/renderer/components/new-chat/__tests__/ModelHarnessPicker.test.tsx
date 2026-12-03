@@ -403,5 +403,15 @@ describe('model harness choices', () => {
         { source: 'builtin', auth: { native: 'xai' } },
       ),
     ).toEqual([xaiOnlyHarness]);
+
+    // Standalone ChatGPT/Codex subscription accounts (`source: 'user'` + `auth.native: 'codex'`) are excluded.
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine],
+        { providerId: 'codex-account-2', capabilities: responsesCaps },
+        null,
+        { source: 'user', auth: { native: 'codex' } },
+      ),
+    ).toEqual([]);
   });
 });

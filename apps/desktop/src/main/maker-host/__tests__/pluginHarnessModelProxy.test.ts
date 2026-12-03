@@ -588,4 +588,36 @@ describe('pluginHarnessModelProxy', () => {
       await proxy.close();
     }
   });
+
+  it('ends downstream responses promptly when proxy.close() aborts an in-flight upstream fetch', async () => {
+    let fetchStarted!: () => void;
+    const fetchStartedPromise = new Promise<void>((resolve) => { fetchStarted = resolve; });
+
+    const proxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'xai',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://cli-chat-proxy.grok.com/v1',
+        upstreamModelId: 'grok-4.6',
+        resolveUpstreamHeaders: async () => ({ authorization: 'Bearer real-tok' }),
+      },
+      {
+        outboundFetch: async (_input, init) => {
+          fetchStarted();
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          });
+        },
+      },
+    );
+
+    const pendingResPromise = fetch(`${proxy.url}/responses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'grok-4.6', input: [] }),
+    });
+    await fetchStartedPromise;
+    const [res] = await Promise.all([pendingResPromise, proxy.close()]);
+    expect(res.status).toBe(503);
+  });
 });

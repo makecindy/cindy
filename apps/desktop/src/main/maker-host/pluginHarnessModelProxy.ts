@@ -399,15 +399,34 @@ export async function openPluginHarnessModelProxy(
 
       const readable = Readable.fromWeb(upstreamRes.body as unknown as import('node:stream/web').ReadableStream);
       readable.on('error', () => {
-        if (!res.writableEnded) res.end();
+        if (!res.writableEnded && !res.destroyed) res.end();
       });
-      readable.pipe(res);
-      await new Promise<void>((resolve) => {
-        res.once('close', resolve);
-        res.once('finish', resolve);
-      });
+      const abortReadable = () => {
+        readable.destroy();
+        if (!res.writableEnded && !res.destroyed) res.destroy();
+      };
+      controller.signal.addEventListener('abort', abortReadable, { once: true });
+      try {
+        if (closed || controller.signal.aborted) {
+          abortReadable();
+        } else {
+          readable.pipe(res);
+          await new Promise<void>((resolve) => {
+            res.once('close', resolve);
+            res.once('finish', resolve);
+          });
+        }
+      } finally {
+        controller.signal.removeEventListener('abort', abortReadable);
+      }
     } catch (error) {
-      if (!closed && !controller.signal.aborted && !res.headersSent) {
+      if (closed || controller.signal.aborted) {
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
+        } else if (!res.writableEnded && !res.destroyed) {
+          res.destroy();
+        }
+      } else if (!res.headersSent && !res.destroyed) {
         sendJson(res, 502, {
           error: { message: error instanceof Error ? error.message : 'Upstream model request failed' },
         });
@@ -415,6 +434,9 @@ export async function openPluginHarnessModelProxy(
     } finally {
       res.off('close', abortOnResponseClose);
       activeControllers.delete(controller);
+      if (closed && !res.writableFinished && !res.destroyed) {
+        res.destroy();
+      }
     }
   });
 
@@ -592,6 +614,9 @@ export async function resolveHostModelProxyRoute(
   const custom = await deps.getCustomProvider(storedId);
   if (!custom) {
     throw new Error(`Host model provider ${hostProviderId} is not available for plugin harness routing`);
+  }
+  if (custom.auth?.method === 'oauth' && (custom.auth.native || !custom.auth.oauth)) {
+    throw new Error(`Provider ${custom.name} OAuth mode is not supported for plugin harness routing`);
   }
 
   const provider = buildUserProvider(custom);

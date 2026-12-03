@@ -99,8 +99,10 @@ export function isSupportedHostModelProxyProvider(
   provider?: { source?: string; auth?: { native?: string | null } } | null,
 ): boolean {
   if (provider) {
-    if (provider.source === 'user') return true;
     if (provider.auth?.native === 'xai') return true;
+    // Standalone ChatGPT/Codex or Claude subscription accounts are projected as `source: 'user'`
+    // with `auth.native` set; only BYOM custom providers without non-xAI native auth are supported.
+    if (provider.source === 'user' && !provider.auth?.native) return true;
     return false;
   }
   return providerId === 'xai' || providerId.startsWith('xai-') || providerId.startsWith('xai~');
