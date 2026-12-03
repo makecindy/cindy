@@ -74,12 +74,37 @@ describe('spawned plugin cards', () => {
   let children: string[];
   const child = (task: string, id: string) => ({ ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify([task, id]) } });
   function SpawnProbe({ device = 'mac', task = 's', card = 'c' }: { device?: string; task?: string; card?: string }) {
-    children = usePluginSpawnCards(device, task, card); return null;
+    children = usePluginSpawnCards(device, task, card).callIds; return null;
   }
   async function show(props = {}) {
     root ??= createRoot(document.createElement('div'));
     await act(async () => { root!.render(createElement(SpawnProbe, props)); });
   }
+  // Review regression, unit: a failed discovery previously looked successful
+  // beside a loaded root. Exercise the existing card retry entry with no push,
+  // then retain confirmed children if a later list read fails. No timer/retry loop.
+  it('exposes discovery failure and retries both discovery and root through the card retry', async () => {
+    let card!: ReturnType<typeof usePluginResultCard>;
+    function CardProbe() { card = usePluginResultCard('mac', 's', 'c', false, true); return null; }
+    h.list.mockRejectedValueOnce(new Error('temporary timeout'));
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(CardProbe)); });
+    expect(card.blocks).toBeDefined();
+    expect(card.error).toBe(true);
+    expect(card.spawnCallIds).toEqual([]);
+    h.list.mockResolvedValue({ items: [child('s', 'c::sp1')] });
+    await act(async () => { card.retry(); });
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(card.error).toBe(false);
+    expect(card.spawnCallIds).toEqual(['c::sp1']);
+    h.list.mockRejectedValueOnce(new Error('temporary timeout'));
+    await act(async () => { card.retry(); });
+    expect(card.error).toBe(true);
+    expect(card.spawnCallIds).toEqual(['c::sp1']);
+    await act(async () => { card.retry(); });
+    expect(card.error).toBe(false);
+  });
   it('restores persisted children on a fresh mount, pages once and filters foreign refs', async () => {
     h.list.mockResolvedValueOnce({ items: [child('s', 'c::sp1'), child('foreign', 'c::sp2'), child('s', 'other::sp3')], nextCursor: 'c::sp1' })
       .mockResolvedValueOnce({ items: [child('s', 'c::sp2'), child('s', 'c::sp1')] });
@@ -105,7 +130,8 @@ describe('spawned plugin cards', () => {
       expect(h.list).toHaveBeenCalledTimes(1);
       release({ items: [child('s', 'c::sp1')] });
     });
-    expect(children).toEqual([]);
+    // Same-scope progress notices must not starve successful discovery.
+    expect(children).toEqual(['c::sp1']);
     await act(async () => { await vi.advanceTimersByTimeAsync(250); });
     expect(children).toEqual(['c::sp2']); expect(h.list).toHaveBeenCalledTimes(2);
     h.appState.currentState = 'background';

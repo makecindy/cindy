@@ -60,6 +60,9 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
   const scope = JSON.stringify([binding, connectionEpoch, status, focused, enabled]);
   const current = useRef(scope); current.current = scope;
   const [snapshot, setSnapshot] = useState<{ binding: string; ids: string[] }>();
+  const [failure, setFailure] = useState<{ binding: string; error: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(value => value + 1), []);
   useEffect(() => {
     if (!enabled || !deviceId || !focused || status !== 'online' || rootCallId.includes('::sp')) return;
     let disposed = false, reading = false, dirty = false, generation = 0;
@@ -103,9 +106,14 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
         }
         pending.consumers.add(valid);
         const ids = await pending.promise;
-        if (valid() && expected === generation) setSnapshot({ binding, ids });
+        if (valid() && expected === generation) {
+          setSnapshot({ binding, ids });
+          setFailure({ binding, error: false });
+        }
       } catch {
-        // A transient discovery failure retains confirmed children, with no retry loop.
+        // Keep confirmed children and expose the existing card retry control;
+        // transient failures do not create a background retry loop.
+        if (valid() && expected === generation) setFailure({ binding, error: true });
       } finally {
         pending?.consumers.delete(valid);
         reading = false;
@@ -115,7 +123,9 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
     const schedule = (invalidate = true) => {
       if (!valid()) return;
       if (invalidate) {
-        generation += 1;
+        // A content notice means another pass is needed, not that IDs already
+        // read in this owner/root scope are invalid. Lifecycle changes fence
+        // replies separately, so continuous progress cannot starve discovery.
         const pending = spawnReads.get(scope);
         if (pending) pending.stale = true;
       }
@@ -138,8 +148,12 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
     const app = AppState.addEventListener('change', next => { generation += 1; if (next === 'active') schedule(); });
     void load();
     return () => { disposed = true; generation += 1; off(); stop(); app.remove(); if (timer) clearTimeout(timer); };
-  }, [binding, scope, enabled, deviceId, sessionId, rootCallId, focused, status, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner]);
-  return snapshot?.binding === binding ? snapshot.ids : [];
+  }, [binding, scope, enabled, deviceId, sessionId, rootCallId, focused, status, invoke, onRemoteResourceChanged, subscribe, unsubscribe, owner, attempt]);
+  return {
+    callIds: snapshot?.binding === binding ? snapshot.ids : [],
+    error: enabled && failure?.binding === binding && failure.error,
+    retry,
+  };
 }
 
 /** Card content and Host-projected actions are scoped to account + device + task.
@@ -148,10 +162,11 @@ export function usePluginSpawnCards(deviceId: string | undefined, sessionId: str
  * replace a recycled row or another account's card. */
 export function usePluginResultCard(deviceId: string | undefined, sessionId: string, callId: string, followMailReplacement = false, includeSpawnCards = false) {
   const resource = useSessionPluginResource(deviceId, sessionId, callId, 'plugin-results', 'card', followMailReplacement);
-  const spawnCallIds = usePluginSpawnCards(deviceId, sessionId, callId, includeSpawnCards && !followMailReplacement);
+  const spawned = usePluginSpawnCards(deviceId, sessionId, callId, includeSpawnCards && !followMailReplacement);
+  const retry = useCallback(() => { resource.retry(); spawned.retry(); }, [resource.retry, spawned.retry]);
   // A card the plugin moved to a newer call (or a replaced mail view) is shown only at its new place.
   const hidden = isSupersededCardBlocks(resource.blocks);
-  return { ...resource, hidden, spawnCallIds };
+  return { ...resource, hidden, spawnCallIds: spawned.callIds, error: resource.error || spawned.error, retry };
 }
 
 export function useSessionPluginResource(deviceId: string | undefined, sessionId: string, callId: string, collectionId: string, kind: string, followMailReplacement = false) {
