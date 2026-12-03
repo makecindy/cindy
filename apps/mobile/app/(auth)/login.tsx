@@ -106,6 +106,7 @@ import { fontWeight, iconSize, iconStroke, lineHeight, loginPalettes, loginSizes
  */
 export interface LoginScreenProps {
   additionalAccount?: boolean;
+  closeOnQrCancel?: boolean;
   onClose?: () => void;
 }
 
@@ -121,6 +122,7 @@ function socialProviderName(channel: string): string {
 
 export function LoginScreen({
   additionalAccount = false,
+  closeOnQrCancel = false,
   onClose,
 }: LoginScreenProps = {}) {
   // 订阅语言变化:本屏文案走 loginText()(非响应式),useTranslation 保证
@@ -439,6 +441,7 @@ export function LoginScreen({
     setIdentifierFormatError(null);
     void auth.dispatchLoginAction({ type: 'reset' });
   };
+  const cancelQr = closeOnQrCancel && onClose ? onClose : reset;
 
   // 返回按钮改为面板内左上角(figma §4.6 @(20,20)):首屏(identifier)无返回;
   // SSO 组织标识 子视图退回首屏输入;其余步骤(选方式/验证码/选身份/绑定)整体重置。
@@ -452,9 +455,11 @@ export function LoginScreen({
             setSsoOrgMode(false);
           }
         : null
-      : step && step !== 'browser-redirect' && step !== 'completed'
-        ? reset
-        : null;
+      : step === 'qr-region-switch'
+        ? cancelQr
+        : step && step !== 'browser-redirect' && step !== 'completed'
+          ? reset
+          : null;
 
   const error = authErrorText(auth.authError);
   const errorNode = error ? (
@@ -1201,7 +1206,7 @@ export function LoginScreen({
         />
         <LoginPrimaryButton
           label={loginText('cancel')}
-          onPress={reset}
+          onPress={cancelQr}
           testID="login.qrWaitingCancel"
         />
         {errorNode}
@@ -1233,7 +1238,7 @@ export function LoginScreen({
         <LoginMethodRow
           disabled={disabled}
           icon="back"
-          onPress={reset}
+          onPress={cancelQr}
           subtitle={loginText('qrRegionStayDesc')}
           testID="login.qrRegionStay"
           title={loginText('qrRegionStay')}

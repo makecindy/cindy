@@ -44,6 +44,12 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import {
+  clearQrAddAccountSession,
+  startQrAddAccountSession,
+  takePendingQrLoginIntent,
+  usePendingQrLoginIntent,
+} from '@/auth/qrLoginIntent';
 import { useLoginFirstLaunchLight } from '@/auth/loginFirstLaunchGate';
 import { loginText } from '@/auth/loginMessages';
 import { resolveStartupSplashHandoff } from '@/auth/startupSplashContinuity';
@@ -169,6 +175,9 @@ function NavigationGate() {
   const pendingSharedTaskInvitation = usePendingSharedTaskInvitationIntent();
   // 登录前扫了「加入中转」二维码:登录完成后回到加入页继续(加入码只在内存里)。
   const pendingRelayJoin = Boolean(usePendingRelayJoinIntent()?.link);
+  // 手机相机或官网落地页拉起的扫码登录意图（只在内存，不进路由参数）。
+  const pendingQrLogin = usePendingQrLoginIntent();
+  const { t } = useTranslation();
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
@@ -234,6 +243,43 @@ function NavigationGate() {
       router.replace('/shared-session');
     }
   }, [auth.initialized, auth.isAuthenticated, pendingRelayJoin, pendingSharedTaskInvitation, router, segments]);
+
+  // 离开 /add-account 路由（例如 Android 系统返回键直接弹出页面）时清除扫码来源标记；
+  // 仅在确实进入过 /add-account 后再离开时清除，避免 router.push('/add-account') 尚未提交
+  // segments 时提前清掉标记。
+  const wasOnAddAccountRef = useRef(false);
+  useEffect(() => {
+    const onAddAccount = segments[0] === 'add-account';
+    if (onAddAccount) {
+      wasOnAddAccountRef.current = true;
+    } else if (wasOnAddAccountRef.current) {
+      wasOnAddAccountRef.current = false;
+      clearQrAddAccountSession();
+    }
+  }, [segments]);
+
+  // 消费系统相机或官网深链带来的扫码登录请求：
+  // - 未登录：直达登录页发起 qr-claim；
+  // - 已登录：保护当前会话，以添加账号模式打开 /add-account 发起 qr-claim，
+  //   电脑允许后同账号无缝保留、不同账号自动添加并切换。
+  useEffect(() => {
+    if (!auth.initialized || auth.recoveringSession || !pendingQrLogin) return;
+    const intent = takePendingQrLoginIntent();
+    if (!intent) return;
+    if (!intent.payload) {
+      Alert.alert(t('settings.qrLogin.wrongCode'));
+      return;
+    }
+    const alreadySignedIn = auth.isAuthenticated;
+    if (alreadySignedIn) startQrAddAccountSession();
+    else clearQrAddAccountSession();
+    void auth.beginQrLogin(intent.payload);
+    if (alreadySignedIn) {
+      if (segments[0] !== 'add-account') router.push('/add-account');
+    } else if (segments[0] !== '(auth)') {
+      router.replace('/login');
+    }
+  }, [auth, pendingQrLogin, router, segments, t]);
 
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.accountDeletionRestored) return;
