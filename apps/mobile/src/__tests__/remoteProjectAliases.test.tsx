@@ -218,6 +218,7 @@ it('settles after the retry budget is exhausted instead of pending forever', asy
   h.invoke.mockRejectedValue(new Error('timeout'));
   await act(async () => root.render(createElement(SettledProbe)));
   expect(settledView).toBe(false);
+  // 前 3 次读失败会各排一次 2s 重试;预算用完后必须给出结论,不能一直挂着加载态。
   await act(async () => {
     await vi.runAllTimersAsync();
   });
@@ -236,4 +237,3 @@ it('keeps the last good alias snapshot when the retry budget runs out after a su
   expect(settledView).toBe(true);
 });
 
-});
