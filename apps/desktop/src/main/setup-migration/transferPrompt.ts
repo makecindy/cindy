@@ -7,6 +7,7 @@
 import { Notification, dialog, type BrowserWindow } from 'electron';
 
 import { t } from '../i18n.desktop.js';
+import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 import type { SetupTransferPrompt } from './transfer.js';
 
 const MAX_LINES = 12;
@@ -64,7 +65,7 @@ export async function confirmSetupTransfer(
     // Raise an OS notification when the window wasn't already focused so the user notices
     // the 2-minute confirmation window even if Cindy was minimized or behind another app.
     try {
-      if (!wasFocused && Notification.isSupported()) {
+      if (!wasFocused && !isLocalPrivacyScreenActive() && Notification.isSupported()) {
         const notice = new Notification({
           title: t('setupMigration.transfer.prompt.title'),
           body: `${message} (${prompt.code})`,

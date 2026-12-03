@@ -218,8 +218,11 @@ function appInForeground(): boolean {
 async function notify(title: string, body: string, onClick: () => void): Promise<void> {
   if (appInForeground() || !Notification.isSupported()) return;
   try {
-    const { getDesktopNotificationsEnabled } = await import('../notificationService.js');
-    if (!getDesktopNotificationsEnabled()) return;
+    const [{ getDesktopNotificationsEnabled }, { isLocalPrivacyScreenActive }] = await Promise.all([
+      import('../notificationService.js'),
+      import('../remote-desktop/privacyScreenPresence.js'),
+    ]);
+    if (!getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
   } catch {
     return;
   }

@@ -21,11 +21,12 @@ function localIngressEnabled(): boolean {
 
 /** 发送方的 429 用户看不到，不主动提醒的话任务会悄悄停到第二天。 */
 async function notifyQuotaExhausted({ limit, resetAt }: RemoteWebhookQuota): Promise<void> {
-  const [{ getDesktopNotificationsEnabled }, { t }] = await Promise.all([
+  const [{ getDesktopNotificationsEnabled }, { isLocalPrivacyScreenActive }, { t }] = await Promise.all([
     import('../../notificationService.js'),
+    import('../../remote-desktop/privacyScreenPresence.js'),
     import('../../i18n.desktop.js'),
   ]);
-  if (!getDesktopNotificationsEnabled() || !Notification.isSupported()) return;
+  if (!getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive() || !Notification.isSupported()) return;
   const body = t('scheduler.webhook.quotaExhausted')
     .replaceAll('{{limit}}', String(limit))
     .replaceAll('{{time}}', new Date(resetAt).toLocaleString());

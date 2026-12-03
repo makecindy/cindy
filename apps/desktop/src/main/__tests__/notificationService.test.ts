@@ -2582,4 +2582,62 @@ describe('teammate reply previews', () => {
     await invokeHandler({ sessionId: 'bot-main', title: 'Mochi', kind: 'done' });
     expect(notificationCtor).toHaveBeenCalledWith(expect.objectContaining({ title: 'Cindy · Mochi', body: 'New reply' }));
   });
+
+  it('suppresses local desktop banners and dismisses active ones while privacy screen is active without blocking mobile or Feishu', async () => {
+    keepNotificationsOpen = true;
+    const { initNotificationService, showDesktopChatMessage } = await freshService();
+    const { setLocalPrivacyScreenActive } = await import('../remote-desktop/privacyScreenPresence');
+    const feishuIm = makeFeishuIm('ou_owner');
+    initNotificationService(baseDeps(feishuIm));
+
+    await invokeHandler({
+      sessionId: 's-before',
+      title: 'Before Cover',
+      kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(1);
+    const activeBanner = notificationInstances[0]!;
+
+    const owner = {};
+    setLocalPrivacyScreenActive(owner, true);
+    try {
+      expect(activeBanner.close).toHaveBeenCalledOnce();
+
+      await invokeHandler({
+        sessionId: 's-during',
+        title: 'During Cover',
+        kind: 'done',
+        channels: { desktop: true, feishu: true, mobile: true },
+      });
+      expect(notificationCtor).toHaveBeenCalledTimes(1);
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      expect(feishuIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+
+      await showDesktopChatMessage(
+        {
+          conversationKind: 'direct',
+          groupId: 'g1',
+          groupName: 'Group',
+          messageId: 'm1',
+          senderName: 'Mochi',
+          preview: 'Secret message',
+          avatar: '',
+        },
+        () => true,
+      );
+      expect(notificationCtor).toHaveBeenCalledTimes(1);
+    } finally {
+      setLocalPrivacyScreenActive(owner, false);
+      keepNotificationsOpen = false;
+    }
+
+    await invokeHandler({
+      sessionId: 's-after',
+      title: 'After Cover',
+      kind: 'done',
+      channels: { desktop: true, feishu: false, mobile: false },
+    });
+    expect(notificationCtor).toHaveBeenCalledTimes(2);
+  });
 });

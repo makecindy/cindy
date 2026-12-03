@@ -10,6 +10,7 @@
 
 import { app, Notification } from 'electron';
 import { QUOTA_PANEL_DESIGN } from '../../shared/quotaPanelDesign.js';
+import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 
 import type {
   MenubarGate,
@@ -326,7 +327,7 @@ export class QuotaPanelController {
       this.lowNotification = null;
       return;
     }
-    if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled()) return;
+    if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
     if (!Notification.isSupported()) return;
     const notification = new Notification({
       title: input.t('notify.lowTitle'),

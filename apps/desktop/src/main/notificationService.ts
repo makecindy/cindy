@@ -41,6 +41,10 @@ import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
 import {
+  isLocalPrivacyScreenActive,
+  onLocalPrivacyScreenChange,
+} from './remote-desktop/privacyScreenPresence';
+import {
   getNotificationImageLabel,
   getSessionExternalNotificationText,
   getSessionNotificationBody,
@@ -54,6 +58,19 @@ export type { SessionEventKind } from './sessionNotificationCopy';
 const log = createLogger('notificationService');
 let desktopNotificationsEnabled = true;
 let shouldSilenceTaskNotification: (kind: SessionEventKind) => boolean = () => false;
+let stopPrivacyNotificationWatch: (() => void) | null = null;
+
+/** Dismisses active local OS notification banners (e.g. when a privacy screen covers this Mac). */
+export function dismissLiveDesktopNotifications(): void {
+  for (const notification of [...liveNotifications]) {
+    liveNotifications.delete(notification);
+    try {
+      notification.close();
+    } catch {
+      // Ignore already-closed native notifications.
+    }
+  }
+}
 
 /** Renderer owns persistence; main keeps the current value for scheduler-originated toasts. */
 export function getDesktopNotificationsEnabled(): boolean {
@@ -92,13 +109,13 @@ export async function showDesktopChatMessage(payload: ChatMessageNotification, c
     try { return new URL(window.webContents.getURL()).hash.split('?')[0] === `#/bots/groups/${payload.groupId}`; }
     catch { return false; }
   };
-  if (!current() || !desktopNotificationsEnabled || visible() || !Notification.isSupported()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible() || !Notification.isSupported()) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const thumbnail = await Promise.race([
     companionAvatarThumbnail(payload.avatar).catch(() => undefined),
     new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 600); }),
   ]).finally(() => clearTimeout(timer));
-  if (!current() || !desktopNotificationsEnabled || visible()) return;
+  if (!current() || !desktopNotificationsEnabled || isLocalPrivacyScreenActive() || visible()) return;
   const icon = thumbnail ? nativeImage.createFromBuffer(Buffer.from(thumbnail, 'base64')) : undefined;
   const notification = new Notification({ title: payload.conversationKind === 'direct' ? payload.senderName : [payload.groupName,payload.threadName].filter(Boolean).join(' · '),
     body: payload.conversationKind === 'direct' ? payload.preview : [payload.senderName,payload.preview].filter(Boolean).join(': '),
@@ -643,6 +660,10 @@ export interface NotificationServiceDeps {
 export function initNotificationService(deps: NotificationServiceDeps): void {
   const { getWindow, feishuIm } = deps;
   shouldSilenceTaskNotification = deps.shouldSilenceTaskNotification ?? (() => false);
+  stopPrivacyNotificationWatch?.();
+  stopPrivacyNotificationWatch = onLocalPrivacyScreenChange((active) => {
+    if (active) dismissLiveDesktopNotifications();
+  });
 
   ipcMain.handle('notification:set-desktop-enabled', (_event, enabled: unknown) => {
     if (typeof enabled !== 'boolean') {
@@ -1009,6 +1030,12 @@ function showDesktopToast(
   interaction?: InteractionNotification,
 ): boolean {
   const body = previewBody ?? getSessionNotificationBody(kind);
+
+  // Never pop a local OS notification banner above an active privacy screen.
+  if (isLocalPrivacyScreenActive()) {
+    interaction?.release();
+    return false;
+  }
 
   // Electron Notification 在某些 Linux 桌面环境下可能不可用——静默兜底。
   if (!Notification.isSupported()) {
