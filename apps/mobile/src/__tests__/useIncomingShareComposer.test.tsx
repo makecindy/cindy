@@ -19,8 +19,11 @@ let root: Root;
 const appendText = vi.fn(), enqueueUploads = vi.fn(), onError = vi.fn();
 const link: ResolvedSharePayload = { value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null };
 const file: ResolvedSharePayload = { value: 'file:///share/report.pdf', shareType: 'file', contentUri: 'file:///share/report.pdf', contentType: 'file', contentMimeType: 'application/pdf', originalName: 'report.pdf', contentSize: 20 };
-function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported }: { destination?: string | readonly string[]; ready?: boolean; count?: number; attachmentsSupported?: boolean }) {
-  useIncomingShareComposer({ destination, ready, attachmentsSupported, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
+function Composer({ destination = 'chosen', ready = true, count = 0, attachmentsSupported, deviceSelection }: {
+  destination?: string | readonly string[]; ready?: boolean; count?: number; attachmentsSupported?: boolean;
+  deviceSelection?: Parameters<typeof useIncomingShareComposer>[0]['deviceSelection'];
+}) {
+  useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
   return null;
 }
 beforeEach(() => {
@@ -45,6 +48,28 @@ it('waits for the chosen focused composer to hydrate, then appends text and uplo
   act(() => root.render(<Composer />));
   expect(ack).toHaveBeenCalledOnce();
 });
+it('switches the reused new-task composer before consuming an explicitly targeted share', () => {
+  const acknowledge = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], acknowledge)!;
+  const destinationDevice = { deviceId: 'computer-b', name: 'Computer B' };
+  selectIncomingShareDestination(batch.id, 'new', destinationDevice);
+  const selectDevice = vi.fn();
+  act(() => root.render(<Composer destination="new" ready={false} deviceSelection={{ selectedId: 'computer-a', select: selectDevice }} />));
+  expect(selectDevice).not.toHaveBeenCalled();
+
+  act(() => root.render(<Composer destination="new" deviceSelection={{ selectedId: 'computer-a', select: selectDevice }} />));
+  expect(selectDevice).toHaveBeenCalledExactlyOnceWith(destinationDevice);
+  expect(acknowledge).not.toHaveBeenCalled();
+  expect(appendText).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+
+  act(() => root.render(<Composer destination="new" deviceSelection={{ selectedId: 'computer-b', select: selectDevice }} />));
+  expect(selectDevice).toHaveBeenCalledOnce();
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
+});
+
 it('keeps every file pending when the destination tray is full', () => {
   const ack = share();
   act(() => root.render(<Composer count={20} />));

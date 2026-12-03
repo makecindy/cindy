@@ -21,6 +21,7 @@ import {
   type MobileAttachmentCategory,
 } from '@/session/attachments';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
+import type { NewSessionDeviceOption } from '@/session/newSession';
 import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
 
 export interface IncomingShareBatch {
@@ -30,6 +31,7 @@ export interface IncomingShareBatch {
   discard?: () => void;
   owner: MobileAuthOwnerGeneration;
   destination?: string;
+  newSessionDevice?: NewSessionDeviceOption;
 }
 
 export interface IncomingShareUploadSelection {
@@ -257,12 +259,12 @@ export function stageIncomingShareBatch(
 }
 
 /** Only the destination explicitly chosen by the user may claim this batch. */
-export function selectIncomingShareDestination(id: string, destination: string): boolean {
+export function selectIncomingShareDestination(id: string, destination: string, newSessionDevice?: NewSessionDeviceOption): boolean {
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
   const batch = pendingBatches[index]!;
   if (!isMobileAuthOwnerCurrent(batch.owner)) return false;
-  pendingBatches[index] = { ...batch, destination };
+  pendingBatches[index] = { ...batch, destination, newSessionDevice };
   refreshCurrentBatch();
   emit();
   return true;

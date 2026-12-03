@@ -1504,6 +1504,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
   useNewSessionWorkspacePreferences({
     selectedDeviceId,
+    deferDefaultDevice: !!incomingShareBatch?.newSessionDevice,
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
@@ -2099,17 +2100,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [editRecoveredDraft]);
 
-  const incomingShareDeviceSettled = !!selectedDeviceId
-    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
-  useIncomingShareComposer({
-    destination: 'new',
-    ready: isShareTargetFocused && newSessionPreferencesLoaded && incomingShareDeviceSettled && !creating,
-    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
-      voiceDictionaryLearningTrackerRef, setDraft }, text),
-    attachmentCount: attachments.length,
-    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
-  });
-
   const handleFirstMessageInputContentSizeChange = useCallback((event: TextInputContentSizeChangeEvent) => {
     const nextHeight = Math.max(
       MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
@@ -2248,6 +2238,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       };
     });
   }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
+
+  const incomingShareDeviceSettled = !!selectedDeviceId
+    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
+  useIncomingShareComposer({
+    destination: 'new',
+    ready: isShareTargetFocused && newSessionPreferencesLoaded && !creating
+      && (!!incomingShareBatch?.newSessionDevice || incomingShareDeviceSettled),
+    deviceSelection: { selectedId: selectedDeviceId, select: selectDevice },
+    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
+      voiceDictionaryLearningTrackerRef, setDraft }, text),
+    attachmentCount: attachments.length,
+    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
+  });
 
   const handleBack = useCallback(() => {
     // 弹栈返回,保留首页已挂载的状态(设备筛选等)。此前用 replace('/devices') 会重挂载

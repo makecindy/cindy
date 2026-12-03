@@ -12,6 +12,7 @@ const mock = vi.hoisted(() => ({
   preferredDevice: null as { deviceId: string; name: string } | null,
   prevent: false, onRemove: undefined as ((event: { data: { action: object }; repeat: () => void }) => void) | undefined,
   acknowledge: vi.fn(), readDevices: vi.fn(), invoke: vi.fn(async () => [] as any[]),
+  readPreferences: vi.fn(async () => ({ device: mock.preferredDevice })),
   openLink: vi.fn(async () => undefined), owner: { generation: 1 },
   revoked: new Set<string>(),
   roster: { items: [] as any[], groupTargets: [] as any[], loading: false, error: null, refresh: vi.fn() },
@@ -32,7 +33,8 @@ vi.mock('react-native', () => ({
     'data-testid': testID,
     'aria-label': accessibilityLabel,
   }, typeof children === 'function' ? children({ pressed: false }) : children),
-  FlatList: ({ data, renderItem }: any) => el('div', null, data.map((item: any) => el('div', { key: item.key }, renderItem({ item })))),
+  FlatList: ({ data, renderItem, ListHeaderComponent }: any) => el('div', { 'data-testid': 'destination-list' },
+    ListHeaderComponent, data.map((item: any) => el('div', { key: item.key }, renderItem({ item })))),
 }));
 vi.mock('lucide-react-native', () => ({
   ChevronDown: () => null,
@@ -89,7 +91,7 @@ vi.mock('@/session/BotGroupAvatars', () => ({
 }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45 }));
 vi.mock('@/session/newSessionPreferenceStore', () => ({
-  readNewSessionPreferences: async () => ({ device: mock.preferredDevice }),
+  readNewSessionPreferences: mock.readPreferences,
 }));
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: {
@@ -121,6 +123,7 @@ vi.mock('@/theme', async () => {
 import {
   __resetIncomingShareForTest,
   consumeIncomingShareBatch,
+  discardIncomingShareBatch,
   incomingShareGroupDestination,
   stageIncomingShareBatch,
 } from '@/session/incomingShare';
@@ -171,7 +174,7 @@ it('hands the new-task screen eligible computers instead of an empty route and r
   await act(async () => root.render(el(IncomingShareScreen)));
   expect(container.querySelector('input')).toBeNull();
   await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
-  expect(mock.select).toHaveBeenCalledWith('share-1', 'new');
+  expect(mock.select).toHaveBeenCalledWith('share-1', 'new', undefined);
   const route = mock.dismissTo.mock.calls[0]![0];
   expect(route.pathname).toBe('/sessions/new');
   const options = parseNewSessionDeviceOptions(route.params.deviceOptions);
@@ -184,6 +187,7 @@ it('hands the new-task screen eligible computers instead of an empty route and r
 });
 
 it('cycles online computers inline on the New Task row before navigating', async () => {
+  mock.routes = [{ name: 'sessions/new' }, { name: 'incoming-share' }];
   mock.readDevices.mockResolvedValue({ devices: [desktop('mac-mini', { name: 'Mac Mini' }), desktop('macbook', { name: 'MacBook' })] });
   await act(async () => root.render(el(IncomingShareScreen)));
   const deviceChip = container.querySelector('[data-testid="incomingShare.newTaskDevice"]') as HTMLButtonElement;
@@ -192,6 +196,7 @@ it('cycles online computers inline on the New Task row before navigating', async
   expect(mock.select).not.toHaveBeenCalled();
   expect(deviceChip.textContent).toContain('MacBook');
   await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
+  expect(mock.select).toHaveBeenCalledExactlyOnceWith('share-1', 'new', { deviceId: 'macbook', name: 'MacBook' });
   expect(mock.dismissTo.mock.calls[0]![0].params).toMatchObject({ deviceId: 'macbook', deviceName: 'MacBook', deviceExplicit: '1' });
 });
 
@@ -257,6 +262,7 @@ it.each(['new', 'task', 'companion', 'group'])('hands off a pending share to %s 
         : target === 'group'
           ? incomingShareGroupDestination('', 'grp-1')
           : JSON.stringify(['first', 'resource', 'bots', 'bot', 'bot-a']),
+    undefined,
   );
   expect(mock.acknowledge).not.toHaveBeenCalled();
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
@@ -310,7 +316,7 @@ it('returns to an already-open new-task screen without overwriting its route par
   mock.routes = [{ name: 'sessions/new' }, { name: 'incoming-share' }];
   await act(async () => root.render(el(IncomingShareScreen)));
   await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
-  expect(mock.select).toHaveBeenCalledWith('share-1', 'new');
+  expect(mock.select).toHaveBeenCalledWith('share-1', 'new', undefined);
   expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith('/sessions/new');
 });
 
@@ -331,14 +337,31 @@ it('pins the handed-off batch and supports switching between multiple queued sha
   expect(container.textContent).toContain('https://example.invalid/shared');
   await act(() => queueButton.click());
   expect(queueButton.textContent).toBe('1 / 2');
+  expect(mock.readPreferences).toHaveBeenCalledOnce();
+  expect(mock.readDevices).toHaveBeenCalledOnce();
+  expect(mock.invoke).toHaveBeenCalledOnce();
 
   await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
   expect(removed).toBe(true);
-  expect(mock.select).toHaveBeenCalledWith('share-2', 'new');
+  expect(mock.select).toHaveBeenCalledWith('share-2', 'new', undefined);
   expect(mock.acknowledge).not.toHaveBeenCalled();
   expect(secondAck).not.toHaveBeenCalled();
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
   await act(() => { expect(consumeIncomingShareBatch('share-2')).toBe(true); });
+});
+
+it('keeps the expanded preview and destinations in the same scrolling list', async () => {
+  __resetIncomingShareForTest();
+  const text = 'Long paragraph…\n\n'.repeat(30) + 'End of the share';
+  stageIncomingShareBatch([{ value: text, shareType: 'text' } as any], vi.fn(), 'long-text');
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  await act(async () => root.render(el(IncomingShareScreen)));
+
+  const list = container.querySelector('[data-testid="destination-list"]')!;
+  const preview = list.querySelector<HTMLButtonElement>('[data-testid="incomingShare.previewText"]')!;
+  await act(() => preview.click());
+  expect(preview.textContent).toContain(text);
+  expect(list.querySelector('[data-testid="incomingShare.newTask"]')).not.toBeNull();
 });
 
 it('shows distinct icons for plain text vs URLs and removes individual files from the preview strip', async () => {
@@ -350,13 +373,14 @@ it('shows distinct icons for plain text vs URLs and removes individual files fro
   expect(container.querySelector('[data-testid="incomingShare.icon.text"]')).toBeTruthy();
   expect(container.querySelector('[data-testid="incomingShare.icon.url"]')).toBeNull();
 
-  __resetIncomingShareForTest();
+  await act(() => { expect(discardIncomingShareBatch('text-1')).toBe(true); });
   const multiAck = vi.fn();
-  stageIncomingShareBatch([
-    { value: 'file:///shared/a.jpg', contentUri: 'file:///shared/a.jpg', shareType: 'image', originalName: 'a.jpg' } as any,
-    { value: 'file:///shared/b.jpg', contentUri: 'file:///shared/b.jpg', shareType: 'image', originalName: 'b.jpg' } as any,
-  ], multiAck, 'multi-1');
-  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(async () => {
+    stageIncomingShareBatch([
+      { value: 'file:///shared/a.jpg', contentUri: 'file:///shared/a.jpg', shareType: 'image', originalName: 'a.jpg' } as any,
+      { value: 'file:///shared/b.jpg', contentUri: 'file:///shared/b.jpg', shareType: 'image', originalName: 'b.jpg' } as any,
+    ], multiAck, 'multi-1');
+  });
   expect(container.querySelectorAll('img')).toHaveLength(2);
   await act(() => (container.querySelector('[data-testid="incomingShare.removeItem.0"]') as HTMLButtonElement).click());
   expect(container.querySelectorAll('img')).toHaveLength(1);

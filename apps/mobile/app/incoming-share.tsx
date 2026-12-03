@@ -163,6 +163,7 @@ export default function IncomingShareScreen() {
     ? unassignedBatches.find((item) => item.id === selectedBatchId) ?? null
     : null;
   const activeBatch = pinnedBatch ?? selectedBatch ?? unassignedBatches[0] ?? batch;
+  const hasActiveBatch = !!activeBatch;
   const activeQueueIndex = activeBatch
     ? Math.max(0, unassignedBatches.findIndex((item) => item.id === activeBatch.id))
     : 0;
@@ -200,7 +201,7 @@ export default function IncomingShareScreen() {
   }, [activeBatch?.id]);
 
   useEffect(() => {
-    if (!focused || !activeBatch) return;
+    if (!focused || !hasActiveBatch) return;
     const owner = getMobileAuthOwner();
     let disposed = false;
     void readNewSessionPreferences()
@@ -211,10 +212,10 @@ export default function IncomingShareScreen() {
       })
       .catch(() => undefined);
     return () => { disposed = true; };
-  }, [focused, activeBatch?.id, accountGeneration]);
+  }, [focused, hasActiveBatch, accountGeneration]);
 
   useEffect(() => {
-    if (!focused || !activeBatch) return;
+    if (!focused || !hasActiveBatch) return;
     const owner = getMobileAuthOwner();
     let disposed = false;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
@@ -260,7 +261,7 @@ export default function IncomingShareScreen() {
     }).catch(() => { if (current()) setError(true); })
       .finally(() => { if (current()) setLoading(false); });
     return () => { disposed = true; };
-  }, [focused, activeBatch?.id, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
+  }, [focused, hasActiveBatch, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
 
   const selectedDevice = useMemo(() => (
     devices.find((item) => item.deviceId === pickedDeviceId)
@@ -351,12 +352,12 @@ export default function IncomingShareScreen() {
     }
   }, [focused]);
 
-  const choose = (destination: string, action: () => void) => {
+  const choose = (destination: string, action: () => void, newSessionDevice?: NewSessionDeviceOption) => {
     // A queued second press must not replace the destination during transition.
     if (!activeBatch || !navigation.isFocused() || handoffBatchIdRef.current === activeBatch.id) return;
     handoffBatchIdRef.current = activeBatch.id;
     setHandoffBatchId(activeBatch.id);
-    if (selectIncomingShareDestination(activeBatch.id, destination)) action();
+    if (selectIncomingShareDestination(activeBatch.id, destination, newSessionDevice)) action();
     else {
       handoffBatchIdRef.current = null;
       setHandoffBatchId(null);
@@ -483,85 +484,6 @@ export default function IncomingShareScreen() {
             </Text>
           )}
 
-          <View style={styles.previewCard} testID="incomingShare.preview">
-            {fileEntries.length > 0 && (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.thumbStrip}
-              >
-                {fileEntries.map(({ payload, payloadIndex }) => {
-                  const fileName = payload.originalName || t('composer.incomingShare.file');
-                  return (
-                    <View key={`${activeBatch.id}:${payloadIndex}:${payload.value}`} style={styles.thumbWrap}>
-                      {payload.shareType === 'image' ? (
-                        <Image
-                          source={{ uri: payload.contentUri ?? payload.value }}
-                          style={styles.thumbImage}
-                          accessibilityLabel={fileName}
-                        />
-                      ) : (
-                        <View style={styles.thumbFileTile}>
-                          <FileTypeIcon name={fileName} size={iconSize.action} />
-                          <Text numberOfLines={1} style={styles.thumbFileName}>{fileName}</Text>
-                        </View>
-                      )}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t('composer.attachments.removeAttachment', { name: fileName })}
-                        testID={`incomingShare.removeItem.${payloadIndex}`}
-                        hitSlop={REMOVE_BADGE_HIT_SLOP}
-                        style={({ pressed }) => [styles.removeBadge, pressed && mobileInteractionStyles.pressed]}
-                        onPress={() => removeItem(payloadIndex)}
-                      >
-                        <X color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
-                      </Pressable>
-                    </View>
-                  );
-                })}
-              </ScrollView>
-            )}
-
-            {!!text && (
-              <Pressable
-                disabled={!textExpandable}
-                accessibilityRole={textExpandable ? 'button' : undefined}
-                testID="incomingShare.previewText"
-                style={({ pressed }) => [styles.previewTextRow, pressed && textExpandable && mobileInteractionStyles.pressed]}
-                onPress={() => { if (textExpandable) setTextExpanded((value) => !value); }}
-              >
-                {fileEntries.length === 0 && (
-                  <View style={styles.previewIcon} testID={hasUrlPayload ? 'incomingShare.icon.url' : 'incomingShare.icon.text'}>
-                    {hasUrlPayload ? (
-                      <Link color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-                    ) : (
-                      <FileText color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-                    )}
-                  </View>
-                )}
-                <View style={styles.rowContent}>
-                  <Text
-                    numberOfLines={textExpanded ? undefined : 3}
-                    style={styles.body}
-                  >
-                    {textExpanded ? text : text.replace(/\n{2,}/g, '\n')}
-                  </Text>
-                </View>
-              </Pressable>
-            )}
-
-            <View style={styles.previewFooter}>
-              {fileEntries.length > 0 && (
-                <Text numberOfLines={1} style={styles.previewMeta}>
-                  {fileEntries.length > 1
-                    ? t('composer.incomingShare.fileCount', { count: fileEntries.length })
-                    : (fileEntries[0]!.payload.originalName || t('composer.incomingShare.file'))}
-                </Text>
-              )}
-              <Text style={styles.note}>{t('composer.incomingShare.hint')}</Text>
-            </View>
-          </View>
-
           <FlatList<Row>
             data={rows}
             keyExtractor={(row) => row.key}
@@ -570,6 +492,86 @@ export default function IncomingShareScreen() {
             initialNumToRender={12}
             maxToRenderPerBatch={12}
             windowSize={7}
+            ListHeaderComponent={(
+              <View style={styles.previewCard} testID="incomingShare.preview">
+                {fileEntries.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.thumbStrip}
+                  >
+                    {fileEntries.map(({ payload, payloadIndex }) => {
+                      const fileName = payload.originalName || t('composer.incomingShare.file');
+                      return (
+                        <View key={`${activeBatch.id}:${payloadIndex}:${payload.value}`} style={styles.thumbWrap}>
+                          {payload.shareType === 'image' ? (
+                            <Image
+                              source={{ uri: payload.contentUri ?? payload.value }}
+                              style={styles.thumbImage}
+                              accessibilityLabel={fileName}
+                            />
+                          ) : (
+                            <View style={styles.thumbFileTile}>
+                              <FileTypeIcon name={fileName} size={iconSize.action} />
+                              <Text numberOfLines={1} style={styles.thumbFileName}>{fileName}</Text>
+                            </View>
+                          )}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('composer.attachments.removeAttachment', { name: fileName })}
+                            testID={`incomingShare.removeItem.${payloadIndex}`}
+                            hitSlop={REMOVE_BADGE_HIT_SLOP}
+                            style={({ pressed }) => [styles.removeBadge, pressed && mobileInteractionStyles.pressed]}
+                            onPress={() => removeItem(payloadIndex)}
+                          >
+                            <X color={colors.ctaText} size={iconSize.xs} strokeWidth={iconStroke.bold} />
+                          </Pressable>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+
+                {!!text && (
+                  <Pressable
+                    disabled={!textExpandable}
+                    accessibilityRole={textExpandable ? 'button' : undefined}
+                    testID="incomingShare.previewText"
+                    style={({ pressed }) => [styles.previewTextRow, pressed && textExpandable && mobileInteractionStyles.pressed]}
+                    onPress={() => { if (textExpandable) setTextExpanded((value) => !value); }}
+                  >
+                    {fileEntries.length === 0 && (
+                      <View style={styles.previewIcon} testID={hasUrlPayload ? 'incomingShare.icon.url' : 'incomingShare.icon.text'}>
+                        {hasUrlPayload ? (
+                          <Link color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+                        ) : (
+                          <FileText color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+                        )}
+                      </View>
+                    )}
+                    <View style={styles.rowContent}>
+                      <Text
+                        numberOfLines={textExpanded ? undefined : 3}
+                        style={styles.body}
+                      >
+                        {textExpanded ? text : text.replace(/\n{2,}/g, '\n')}
+                      </Text>
+                    </View>
+                  </Pressable>
+                )}
+
+                <View style={styles.previewFooter}>
+                  {fileEntries.length > 0 && (
+                    <Text numberOfLines={1} style={styles.previewMeta}>
+                      {fileEntries.length > 1
+                        ? t('composer.incomingShare.fileCount', { count: fileEntries.length })
+                        : (fileEntries[0]!.payload.originalName || t('composer.incomingShare.file'))}
+                    </Text>
+                  )}
+                  <Text style={styles.note}>{t('composer.incomingShare.hint')}</Text>
+                </View>
+              </View>
+            )}
             renderItem={({ item: row }) => {
               if (row.kind === 'heading') {
                 return <Text style={styles.sectionLabel}>{row.label}</Text>;
@@ -605,16 +607,17 @@ export default function IncomingShareScreen() {
               if (row.kind === 'new') {
                 const openNewTask = () => {
                   if (!selectedDevice) return;
+                  const explicitDevice = pickedDeviceId === selectedDevice.deviceId ? selectedDevice : undefined;
                   const hasOpenNewTask = navigation.getState?.()?.routes?.some((route) => route.name === 'sessions/new') ?? false;
-                  choose('new', () => router.dismissTo(hasOpenNewTask && !pickedDeviceId ? '/sessions/new' : {
+                  choose('new', () => router.dismissTo(hasOpenNewTask && !explicitDevice ? '/sessions/new' : {
                     pathname: '/sessions/new',
                     params: {
                       deviceId: selectedDevice.deviceId,
                       deviceName: selectedDevice.name,
                       deviceOptions: serializeNewSessionDeviceOptions(devices),
-                      ...(pickedDeviceId ? { deviceExplicit: '1' } : {}),
+                      ...(explicitDevice ? { deviceExplicit: '1' } : {}),
                     },
-                  }));
+                  }), explicitDevice);
                 };
                 return (
                   <View style={styles.newTaskRowWrap}>
