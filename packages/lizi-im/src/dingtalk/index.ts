@@ -982,6 +982,7 @@ interface MarkdownLinePrefix {
   source: string;
   lazyQuote: string;
   listPrefix?: string;
+  paragraphContinuation?: boolean;
 }
 
 interface MarkdownBlocks {
@@ -1095,7 +1096,7 @@ function formatMarkdownChunk(
   const hasFormattedText = formattedText.length > contentOffset;
   // A new independent message has no paragraph before a lazy line. Its
   // original indentation would become code; reopen a canonical quote instead.
-  const chunkWhitespace = !continuationPrefix && (sourcePrefix.lazyQuote || reopenList)
+  const chunkWhitespace = !continuationPrefix && (sourcePrefix.lazyQuote || reopenList || sourcePrefix.paragraphContinuation)
     ? leadingWhitespace.replace(/[ \t]+$/, "")
     : leadingWhitespace;
   return (
@@ -1126,6 +1127,7 @@ function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, pre
     source: prefix?.source.slice(offset) ?? "",
     lazyQuote: atPrefix ? prefix.lazyQuote : "",
     listPrefix: atPrefix && start > 0 ? prefix.listPrefix : undefined,
+    paragraphContinuation: atPrefix && prefix.paragraphContinuation,
   };
 }
 
@@ -1414,14 +1416,14 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   const code: MarkdownBlocks["code"] = [];
   let fence: { start: number; marker: string; length: number; quoteDepth: number; listDepth: number } | undefined;
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
-  const startsBlock = (content: string) => {
+  const startsBlock = (content: string, setext = false) => {
     const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     return heading.test(content) ||
-      /^ {0,3}(?:=+|-+)[ \t]*$/.test(content) ||
+      (setext && /^ {0,3}(?:=+|-+)[ \t]*$/.test(content)) ||
       /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content) ||
       Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
   };
-  let previous: { content: string; quoteDepth: number; indentedCode: boolean } | undefined;
+  let previous: { content: string; quoteDepth: number; listDepth: number; indentedCode: boolean; block: boolean } | undefined;
   const lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number; quoteColumn: number }> = [];
   let lastListPrefix: { tail: (typeof lists)[number]; quoteDepth: number; heading: string; value: string } | undefined;
   let quoteColumns = [0];
@@ -1506,13 +1508,13 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
           code.push({ start: fence.start, end: line.index + line[0].length, block: true });
           fence = undefined;
           // The next line follows a completed block, not a paragraph.
-          previous = { content: "", quoteDepth: physical.depth, indentedCode: false };
+          previous = { content: "", quoteDepth: physical.depth, listDepth: lists.length, indentedCode: false, block: true };
         }
         continue;
       }
     }
     if (previous && content.trim() && (!previous.content.trim() ||
-      startsBlock(previous.content) || startsBlock(content))) {
+      previous.block || startsBlock(content))) {
       lists.length = matchedListCount(contentColumn, physical.depth);
     }
     // List continuation indentation is a container, not an indented code
@@ -1547,7 +1549,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       // Only an ordered item numbered 1 can interrupt a paragraph. Other
       // numbers can still start a list after a block or continue an old list.
       if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth >= quoteDepth &&
-        !startsBlock(previous.content) && !continuesList &&
+        !previous.block && !continuesList &&
         /^\d/.test(marker) && !/^1[.)]$/.test(marker)) break;
       containerIndent += item.length;
       while (lists.length && (lists.length > physicalListLimit || listColumn(lists[lists.length - 1], true) >= markerColumn ||
@@ -1557,26 +1559,31 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       content = content.slice(item.length);
       startsList = true;
     }
+    // A Setext underline must belong to an existing paragraph in the same
+    // physical quote/list containers; an isolated '=' is ordinary text.
+    const block = startsBlock(content, Boolean(previous && !startsList && previous.content.trim() &&
+      !previous.block && !previous.indentedCode && previous.quoteDepth === quoteDepth &&
+      previous.listDepth === matchedListCount(contentColumn, quoteDepth)));
     // Missing quote markers can be lazy paragraph continuation, including
     // indented text. Keep the logical depth until a real block interrupts it.
     let lazyQuote = "";
     if (previous && quoteDepth < previous.quoteDepth && !startsList && !previous.indentedCode &&
-      previous.content.trim() && content.trim() && !startsBlock(previous.content) && !startsBlock(content)) {
+      previous.content.trim() && content.trim() && !previous.block && !block) {
       lazyQuote = "> ".repeat(previous.quoteDepth - quoteDepth);
       quoteDepth = previous.quoteDepth;
     }
-    if (!lazyQuote && (startsBlock(content) || (previous && quoteDepth !== previous.quoteDepth && !startsList))) {
+    if (!lazyQuote && (block || (previous && quoteDepth !== previous.quoteDepth && !startsList))) {
       lists.length = matchedListCount(containerIndent + (content.match(/^[ \t]*/)?.[0].length ?? 0), quoteDepth);
     }
     // Apply this after lazy depth is resolved, including when a fence exit
     // cleared the previous paragraph. Keep only still-matched quote parents.
     while (lists.length && lists[lists.length - 1].quoteDepth > quoteDepth) lists.pop();
     const indentedCode = /^ {4}/.test(content) && (!previous || previous.indentedCode ||
-      !previous.content.trim() || startsBlock(previous.content) || quoteDepth !== previous.quoteDepth);
+      !previous.content.trim() || previous.block || quoteDepth !== previous.quoteDepth);
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
       previous.indentedCode || indentedCode ||
       quoteDepth > previous.quoteDepth ||
-      startsBlock(previous.content) || startsBlock(content))) {
+      previous.block || block)) {
       boundaries.add(line.index - 1);
     }
     if (indentedCode) {
@@ -1589,7 +1596,9 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       }
     }
     const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
-    if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length) {
+    const paragraphContinuation = Boolean(previous && !quoteDepth && !lists.length && !startsList && !block && !indentedCode &&
+      previous.content.trim() && !previous.block && /^ {4}/.test(content));
+    if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length || paragraphContinuation) {
       const prefixColumns = containerIndent + headingPrefix.length;
       let column = 0;
       let end = 0;
@@ -1613,9 +1622,9 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
           lastListPrefix = { tail, quoteDepth, heading: headingPrefix, value: listPrefix };
         }
       }
-      prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote, listPrefix: listPrefix || undefined });
+      prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote, listPrefix: listPrefix || undefined, paragraphContinuation });
     }
-    previous = { content, quoteDepth, indentedCode };
+    previous = { content, quoteDepth, listDepth: lists.length, indentedCode, block };
   }
   if (fence) code.push({ start: fence.start, end: text.length, block: true });
   return { boundaries, prefixes, code };
