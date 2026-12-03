@@ -68,5 +68,11 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
     if (authority?.isCurrent() && authority.mode !== 'chat') authority.onTaskCreated?.(task);
   }
 
-  return { registerGroupToolAuthority, authorizeGroupTool, reportGroupTaskCreated };
+  /** Active owner-scoped group source for a live group turn (`@Cindy` or Bot group lane). */
+  function readGroupToolSource(sessionId: string): MessageSourceGroup | undefined {
+    const authority = authorities.get(sessionId);
+    return authority?.isCurrent() && authority.mode === 'owner' ? authority.sourceGroup : undefined;
+  }
+
+  return { registerGroupToolAuthority, authorizeGroupTool, reportGroupTaskCreated, readGroupToolSource };
 }

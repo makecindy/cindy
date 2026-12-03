@@ -243,6 +243,7 @@ app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
   stopWorktreeRecycleMaintenance();
+  stopMultiboxAutoUpdate();
   // Do not terminate Main while one workspace patch command is settling.
   await waitForTurnChangeSetActions();
   // 退出前先把 onClose 重副作用(worktree stash/删除、临时附件清理)一刀切抑制掉:
@@ -713,7 +714,11 @@ import { readFileBytesForPreview } from './fileReadBytes.js';
 import { copyPngToClipboard } from './pngClipboard.js';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
-import { copyFileToClipboardWindows, copyFileToClipboardMacOS } from './fileClipboard.js';
+import {
+  copyFileToClipboardLinux,
+  copyFileToClipboardMacOS,
+  copyFileToClipboardWindows,
+} from './fileClipboard.js';
 import { COPY_TEXT_TO_CLIPBOARD_CHANNEL } from '../shared/textClipboard.js';
 import {
   readLinuxClipboardSnapshot,
@@ -727,7 +732,7 @@ import { instanceAuthReady, instanceLoginRequired, instanceLoginRecovered } from
 import { startAuthRecoveryControl } from './instance-runtime/auth-recovery.js';
 import { instanceLoginRecoveryHandlers } from './instance-runtime/login-recovery.js';
 import { startInstanceStatus } from './instance-runtime/status.js';
-import { registerCloudProviderSettings } from './instance-runtime/providerSettingsRegistration.js';
+import { registerCloudProviderSettings, registerRemoteDeviceSettings } from './instance-runtime/providerSettingsRegistration.js';
 import { publishedPluginOauthIdentity } from './plugin-oauth/runtime.js';
 import { startCloudSettingsSnapshotPublisher } from './host-settings/snapshotRuntime.js';
 import { startCloudSettingsWebTransport } from './host-settings/webRuntime.js';
@@ -835,6 +840,8 @@ import {
   WorktreeManager,
   WorktreePool,
   reconcilePendingSafeDirectoryCleanups,
+  startMultiboxAutoUpdate,
+  stopMultiboxAutoUpdate,
   worktreeStore,
 } from './worktree';
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
@@ -1369,6 +1376,7 @@ import {
   screenGhostControlPoint,
   resolveGhostControlPointPlugin,
   diagnoseScheduleHookPluginForActiveOwner,
+  getActiveOwnerPluginSkillProjection,
   getLiveScreenHost,
   getGhostLastActivityAt,
   pluginLiveScreenViews,
@@ -1866,6 +1874,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
           (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
+      resolvePluginSkillProjection: getActiveOwnerPluginSkillProjection,
     });
     // startScheduler fences resets while its async startup is in flight. Keep
     // the boundary check immediately before listener publication as a second
@@ -7996,6 +8005,16 @@ const registerIpcHandlers = () => {
     });
 
     startReadyWorktreeMaintenance();
+    startMultiboxAutoUpdate({
+      getStateDir: () => {
+        try {
+          return app.getPath('userData');
+        } catch {
+          return null;
+        }
+      },
+      isReady: () => !isQuitting,
+    });
     // 删除 worktree 时因拿不到全局 safe.directory 锁而落盘的残留路径, 启动期补清。
     void reconcilePendingSafeDirectoryCleanups().catch((err) => {
       console.error(
@@ -9768,9 +9787,8 @@ const registerIpcHandlers = () => {
         // to write the file-list format:
         //   - Windows  → PowerShell  Set-Clipboard -LiteralPath
         //   - macOS    → osascript    set the clipboard to (POSIX file ...)
-        //   - Linux    → image: fall back to nativeImage bitmap.
-        //                video: not supported (no portable file-list format
-        //                across DEs without xclip/wl-copy pre-installed).
+        //   - Linux    → image: nativeImage bitmap for broad chat/doc paste.
+        //                video/files: RFC 2483 text/uri-list via Electron clipboard.
         try {
           if (process.platform === 'win32') {
             await copyFileToClipboardWindows(absPath);
@@ -9783,7 +9801,7 @@ const registerIpcHandlers = () => {
             }
             clipboard.writeImage(image);
           } else {
-            return { success: false, error: '当前平台暂不支持复制视频文件' };
+            await copyFileToClipboardLinux(absPath);
           }
         } catch (err) {
           return {
@@ -11757,6 +11775,9 @@ app.on('ready', async () => {
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
+  // 全设备通用的远程设置（模型/供应商、IM 机器人、个性化、存储、通用设置等），走同账号 Device Link。
+  const stopRemoteDeviceSettings = registerRemoteDeviceSettings();
+  app.once('will-quit', stopRemoteDeviceSettings);
   registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   // 0.1.137–0.1.139 拆坏的内置订阅供应商自动并回(subscription-account-pools.md「升级拆坏的自动并回」)。

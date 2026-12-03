@@ -57,6 +57,7 @@ import {
   isModelDisabled,
   isProviderDisabled,
   storedCustomProviderId,
+  xaiAccountKey,
   type Catalog,
   type CatalogCapabilityEvidence,
   type CatalogIO,
@@ -1018,8 +1019,14 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
   singleton = createProviderService({
     getModelContextLimits: readModelContextLimits,
     projectProvider: provider => {
+      const xaiIdentity = provider.connected && (provider.id === 'xai' || provider.auth?.native === 'xai')
+        ? (provider.subscriptionAccount?.identity
+          ?? (provider.id === 'xai' ? (hasGrokOAuthLogin() ? grokAccountIdentity('xai') : undefined) : subscriptionAccountState(provider.id).identity))
+        : undefined;
+      const xaiKey = xaiIdentity ? xaiAccountKey(xaiIdentity) : undefined;
       const accountKeys = subscriptionProviderAccountKeys(provider.id)
-        ?? (provider.connected && provider.openAiAccount?.accountKey ? [provider.openAiAccount.accountKey] : undefined);
+        ?? (provider.connected && provider.openAiAccount?.accountKey ? [provider.openAiAccount.accountKey] : undefined)
+        ?? (xaiKey ? [xaiKey] : undefined);
       const projected = { ...projectSubscriptionFastPolicy(provider),
         ...(accountKeys ? { subscriptionAccountKeys: accountKeys } : {}) };
       // Only a provider whose own account belongs to another provider (and that has no accounts

@@ -87,6 +87,8 @@ vi.mock("react-native", async () => {
         ref: nativeRef,
         "data-testid": testID,
         "data-native-text": nativeText,
+        "data-font-size": layoutStyle.fontSize,
+        "data-line-height": layoutStyle.lineHeight,
         "data-min-height": layoutStyle.minHeight,
         "data-padding-left": layoutStyle.paddingLeft,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -385,7 +387,8 @@ vi.mock("@/session/messageActions", async (original) => ({
 }));
 
 import { i18n } from "@/i18n";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
@@ -441,6 +444,37 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+// P1-6: the native renderer and its Markdown marks each have their own style.
+// A table-WebView or provider-only test cannot catch a missed heading/code span.
+it('rescales native Markdown text in place across body, heading, quote, list and code', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const lines = ['# HeadingOne', '## HeadingTwo', 'BodySample', '> QuoteSample',
+    '- ListSample', 'Before `inlineSample` after', '```txt\nBlockSample\n```'];
+  const layout = buildMessageContentLayout({ screenWidth: 390 });
+  const metrics = (text: string) => {
+    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      if (!walker.currentNode.textContent?.includes(text)) continue;
+      const el = walker.currentNode.parentElement?.closest('[data-font-size]');
+      return [Number(el?.getAttribute('data-font-size')), Number(el?.getAttribute('data-line-height'))];
+    }
+    throw new Error('Missing message text: ' + text);
+  };
+  try {
+    for (const [step, multiplier] of [['md', 1], ['xl', 1.25], ['xs', 0.88]] as const) {
+      act(() => root.render(<ReadingScaleContext.Provider value={step}>
+        <MarkdownBody layout={layout} text={lines.join('\n\n')} selectable />
+      </ReadingScaleContext.Provider>));
+      for (const [sample, size, height] of [
+        ['HeadingOne', 20, 28], ['HeadingTwo', 18, 28], ['BodySample', 17, 26],
+        ['QuoteSample', 17, 26], ['ListSample', 17, 26], ['inlineSample', 15, 20], ['BlockSample', 15, 20],
+      ] as const) expect(metrics(sample), sample).toEqual([size * multiplier, height * multiplier]);
+    }
+  } finally { act(() => root.unmount()); }
 });
 
 // Production MessageRenderer entrance, not a copied card predicate. A saved Pi

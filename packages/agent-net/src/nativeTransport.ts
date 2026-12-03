@@ -298,8 +298,10 @@ export class NativeTransport implements Transport {
     this.bodies = enhanced && this.features.has('probe-grants');
     // Only enable WebRTC datagram overlay on native engines that support per-peer outbound
     // relay UDP suppression while keeping inbound `relay_links` intact (`relay-udp-outbound-control`),
-    // or when relay UDP is not configured.
-    const canRouteWebRtc = !enhanced || !options.relayUdpServer || this.features.has('relay-udp-outbound-control');
+    // or when relay UDP cannot be configured, even after late relay discovery.
+    const canUseRelayUdp = options.relayUdpServer ||
+      (this.features.has('relay-udp-v2') && identity.udpPort && options.relay?.udpCredentials);
+    const canRouteWebRtc = !enhanced || !canUseRelayUdp || this.features.has('relay-udp-outbound-control');
     this.webrtcOverlay = options.webrtcRuntime && canRouteWebRtc
       ? new AgentNetWebRtcOverlay({
           runtime: options.webrtcRuntime,

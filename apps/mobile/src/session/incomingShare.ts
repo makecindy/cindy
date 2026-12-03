@@ -182,7 +182,7 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function getSnapshot(): IncomingShareBatch | null {
+export function currentIncomingShareBatch(): IncomingShareBatch | null {
   return currentBatch;
 }
 
@@ -192,7 +192,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useIncomingShareBatch(): IncomingShareBatch | null {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribe, currentIncomingShareBatch, currentIncomingShareBatch);
 }
 
 export function useIncomingShareBatchById(id: string | null): IncomingShareBatch | null {

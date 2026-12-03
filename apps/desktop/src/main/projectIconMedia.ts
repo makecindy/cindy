@@ -11,6 +11,7 @@ import {
   isAppSessionBoundaryPending,
 } from './appSessionState.js';
 import { getDbClient } from './localDb/client/current.js';
+import { drizzleForWrite } from './localDb/client/drizzleProxy.js';
 import { isProjectImageDraft, isProjectImage } from '@cindy/maker-shared/project-alias-sync';
 import { throwIpcError } from './utils/ipcValidate.js';
 function mediaProjectKey(key: string): string {
@@ -33,9 +34,11 @@ export async function importProjectIcon(
   value: string,
   projectKey: string,
   assertCurrent: () => void,
+  preSend?: () => void,
 ): Promise<string> {
   if (!isProjectImageDraft(value)) throwIpcError('INVALID_PARAMS', 'Invalid project image');
-  const db = getDbClient().drizzle;
+  const client = getDbClient();
+  const db = drizzleForWrite(client, preSend);
   const scope = journal.captureMediaRefCompensationScope();
   const input = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
   let buffer: Buffer;
@@ -61,6 +64,7 @@ export async function importProjectIcon(
       refCompensationScope: scope,
     },
     db,
+    preSend ? client.drizzle : db,
   );
   return result.url;
 }
@@ -69,9 +73,10 @@ export async function releasePreviousProjectImages(
   projectKey: string,
   icon: string | null,
   assertCurrent: () => void,
+  preSend?: () => void,
 ) {
   assertCurrent();
-  const db = getDbClient().drizzle;
+  const db = drizzleForWrite(getDbClient(), preSend);
   const params = {
     refKind: 'integration-cache' as const,
     refId: `project-icon:${mediaProjectKey(projectKey)}`,

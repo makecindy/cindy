@@ -26,6 +26,7 @@ import {
   hasDeliveryNamespace,
   installedGhostStoragePart,
   isValidPluginInstallRelId,
+  isValidPluginStoragePart,
   LOCAL_PLUGIN_NAMESPACE,
   parsePluginInstallRelId,
   parsePluginStoragePart,
@@ -37,6 +38,7 @@ import {
   pluginInstallStoragePart,
   pluginInstallRelId,
   pluginStoragePart,
+  type PluginLogicalIdentity,
 } from '../../shared/pluginIdentity.js';
 
 
@@ -119,6 +121,7 @@ import {
   assertManagedPluginParentSync,
   approvedCindyModelActionsField,
   approvedHarnessesField,
+  runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
@@ -3256,6 +3259,58 @@ export class GhostManager {
       : undefined;
   }
 
+  /**
+   * Resolve the physical skill-projection `storagePart` (`instanceKey`) for the unique active,
+   * approved, enabled, namespace-confirmed plugin matching `identity`.
+   *
+   * Reads the owner's plugin instance registry and verifies the matched instance's live approval
+   * receipt; never infers logical namespace from a bare directory name. Returns `null` when the
+   * registry is blocked, no unique confirmed match exists, or the live approval disagrees.
+   */
+  resolveConfirmedSkillProjectionStoragePart(identity: PluginLogicalIdentity): string | null {
+    this.ensureCurrentOwnerContextSync();
+    if (this.instanceRegistryService.isBlocked()) return null;
+    const registry = this.instanceRegistryService.current() ?? this.syncInstanceRegistry();
+    if (this.instanceRegistryService.isBlocked()) return null;
+    const matches = Object.values(registry.instances).filter((record) =>
+      record.active &&
+      record.namespaceState === 'confirmed' &&
+      record.ghostId === identity.ghostId &&
+      record.namespace === identity.namespace,
+    );
+    if (matches.length !== 1) return null;
+    const record = matches[0]!;
+    if (!isValidPluginInstallRelId(record.contentRelId) || !isValidPluginStoragePart(record.instanceKey)) {
+      return null;
+    }
+    const contentIdentity = parsePluginInstallRelId(record.contentRelId);
+    if (!contentIdentity || contentIdentity.ghostId !== record.ghostId) return null;
+    // Non-bare content directories (_ns/_root/<id> or _ns/<ns>/<id>) must agree with the
+    // confirmed logical namespace; bare directories may carry an in-place confirmed org namespace.
+    if (record.contentRelId !== record.ghostId && contentIdentity.namespace !== record.namespace) {
+      return null;
+    }
+    if (findInstanceByContentRelId(registry, record.contentRelId)?.instanceKey !== record.instanceKey) {
+      return null;
+    }
+    if (this.hasPendingMutationJournal(record.contentRelId)) return null;
+    let dir: string;
+    try {
+      dir = this.contentPath(record.contentRelId);
+      if (classifyGhostDirEntrySync(dir) !== 'directory') return null;
+    } catch {
+      return null;
+    }
+    const approval = this.readApproval(record.contentRelId);
+    if (approval.state !== 'approved' || approval.receipt.id !== record.ghostId) return null;
+    if (!hasDeliveryNamespace(approval.receipt) || (approval.receipt.namespace ?? null) !== record.namespace) {
+      return null;
+    }
+    if (!this.effectiveEnabled(dir, approval.receipt.enabled)) return null;
+    if (findFeatureRetirement(approval.receipt.manifest)) return null;
+    return record.instanceKey;
+  }
+
   private projectListedEntries(
     listedDirs: Array<{ relId: string; dir: string }>,
     readReceipt?: (relId: string) => GhostInstallReceiptReadResult,
@@ -3315,6 +3370,7 @@ export class GhostManager {
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
           ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
+          ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
@@ -3685,9 +3741,8 @@ export class GhostManager {
     // 阶段 2:receipt。走到这里镜像已确认落盘,catch 里才允许按"镜像已生效"降级。
     if (receiptResult.state === 'approved') {
       try {
-        // 快照被外部删掉时从当前安装目录重建(内容与批准 manifest 的一致性由
-        // ensureSkillSnapshot 的 SKILL.md 逐字校验兜住);停用方向即使重建不了
-        // 也照样落盘,由技能对账把落链撤掉。
+        // 启用时验证／重建快照，仍按批准的内容指纹核对。停用只保留已有快照，
+        // 不等待快照子进程；由技能对账撤掉落链，下次启用再验证／重建。
         await this.receiptStore.write(
           { ...receiptResult.receipt, enabled },
           { skillSourceDir: dir, requireSkillSnapshot: enabled, relId },
@@ -4279,6 +4334,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4319,6 +4375,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4510,6 +4567,7 @@ export class GhostManager {
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           approvedHarnesses: opts?.approvedHarnesses,
+          approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -4648,6 +4706,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4693,6 +4752,7 @@ export class GhostManager {
       approvedCindyModelActions?: readonly string[];
       /** Task engines whose permission row the user saw in this confirmation. */
       approvedHarnesses?: readonly string[];
+      approvedRuntimeDefaultOn?: boolean;
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -5043,6 +5103,8 @@ export class GhostManager {
           ...(opts.approvedHarnesses ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedHarnesses ?? [] : []),
         ],
+        approvedRuntimeDefaultOn: opts.approvedRuntimeDefaultOn === true ||
+          (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.approvedRuntimeDefaultOn === true),
         ...((opts.observeCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.observeCapabilityApproved === true)) &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...((opts.companionsCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.companionsCapabilityApproved === true)) &&
@@ -5484,6 +5546,8 @@ export class GhostManager {
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         // 随包种子与控制节点同口径：Cindy 自己发布，声明的执行引擎随版本视为已批准。
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
+        // 「对本机所有任务默认生效」不由发行方代批：它让插件读取、改写每个任务的模型请求，
+        // 必须由用户本人在安装／更新确认里同意。随包种子只带声明，不带同意。
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),

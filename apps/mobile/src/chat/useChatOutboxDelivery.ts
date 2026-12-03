@@ -16,20 +16,57 @@ export function useChatOutboxDelivery(accountId: string) {
     let active = true;
     const current = () => active && api.current() && isMobileAuthOwnerCurrent(owner)
       && owner.accountKey === accountId && owner.accountId === api.userId;
-    const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client: api.client, current,
-      canRun: () => AppState.currentState === 'active',
-      accessLost: async roomId => {
-        if (!current()) return;
-        await Promise.all([forgetChatMessages(roomId), forgetRemoteResource(api.userId, roomId)]);
-      } });
-    const run = () => { if (current()) void runner.run().catch(() => undefined); };
-    const off = mobileDurableOutbox.subscribe(run);
+    let foreground = AppState.currentState === 'active';
+    const start = () => {
+      const controller = new AbortController();
+      const live = () => current() && !controller.signal.aborted;
+      const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client: api.client,
+        current: live, canRun: () => foreground, signal: controller.signal,
+        accessLost: async roomId => {
+          if (live()) await Promise.all([forgetChatMessages(roomId), forgetRemoteResource(api.userId, roomId)]);
+        } });
+      return { runner, controller };
+    };
+    let delivery = start();
+    const run = () => { if (current() && foreground) void delivery.runner.run().catch(() => undefined); };
+    const snapshot = () => new Map(mobileDurableOutbox.getSnapshot()
+      .filter(row => row.chat).map(row => [row.item, row] as const));
+    let previous = snapshot();
+    const off = mobileDurableOutbox.subscribe(() => {
+      const before = previous;
+      previous = snapshot();
+      if (!current() || !foreground) return;
+      // Updating the prepared body or recording a retryable error also emits.
+      // Neither creates new work. One trailing pass covers all actual changes.
+      let send = false, confirm = false;
+      for (const [item, row] of previous) {
+        const old = before.get(item);
+        if (row === old) continue;
+        if (!old || old.state === 'failed' && row.state === 'queued'
+          || old.chat?.shareToMain?.state !== row.chat!.shareToMain?.state
+          || old.chat?.messageId !== row.chat!.messageId) {
+          if (row.chat!.messageId && row.chat!.shareToMain?.state !== 'pending') confirm = true;
+          else send = true;
+        }
+      }
+      if (send || [...before].some(([item, row]) => row.state === 'failed' && !previous.has(item)))
+        void delivery.runner.send(true).catch(() => undefined);
+      if (confirm) void delivery.runner.confirm(true).catch(() => undefined);
+    });
     const offInvalidation = subscribeChatInvalidation(roomId => {
       if (current()) void suspendChatOutbox(mobileDurableOutbox, roomId).catch(() => undefined);
     });
     const timer = setInterval(run, 5_000);
-    const app = AppState.addEventListener('change', state => { if (state === 'active') run(); });
+    const app = AppState.addEventListener('change', state => {
+      if (foreground === (state === 'active')) return;
+      foreground = state === 'active';
+      if (!foreground) { delivery.controller.abort(); return; }
+      if (current() && mobileDurableOutbox.getSnapshot().some(row => row.chat && !row.suspended))
+        api.interruptDeliveryReads();
+      delivery = start();
+      run();
+    });
     run();
-    return () => { active = false; off(); offInvalidation(); clearInterval(timer); app.remove(); };
+    return () => { active = false; delivery.controller.abort(); off(); offInvalidation(); clearInterval(timer); app.remove(); };
   }, [accountId, api]);
 }

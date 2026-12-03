@@ -734,6 +734,67 @@ describe('cindy-bridge extension source', () => {
     expect(sandbox.runtimeModelControl).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       phase: 'payload', request: expect.objectContaining({ max_tokens: 384_000 }),
     }));
+
+    // #14523, unit: execute the registered production request hook. Existing
+    // budget/ID coverage had no incomplete call identities. A single blank
+    // name or id and its result must not poison every subsequent Chat request.
+    sandbox.modelRequestControlActive = false;
+    const call = (id: unknown, name: unknown) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    for (const [id, name] of [['', ''], ['call_bad', ''], ['', 'read'], [undefined, 'read'], ['call_bad', undefined], ['  ', 'read']]) {
+      const valid = call('call_good', 'future_extension_tool');
+      const messages = [
+        { role: 'user', content: 'preserve user text' },
+        { role: 'assistant', content: 'preserve assistant text', tool_calls: [call(id, name), valid] },
+        { role: 'tool', tool_call_id: id, content: 'invalid identity result' },
+        { role: 'tool', tool_call_id: 'call_good', content: 'successful result' },
+        { role: 'assistant', content: null, tool_calls: [call('call_bad', 'read')] },
+        { role: 'tool', tool_call_id: 'call_bad', content: 'later valid reuse' },
+      ];
+      const request = { messages, tools: [{ type: 'function', function: { name: 'read' } }] };
+      const before = JSON.stringify(request);
+      const result = await callback({ payload: request }, { model });
+      expect(result.messages).toEqual([
+        messages[0], { ...messages[1], tool_calls: [valid] }, messages[3], messages[4], messages[5],
+      ]);
+      expect(result.tools).toBe(request.tools);
+      expect(JSON.stringify(request)).toBe(before);
+      expect(await callback({ payload: result }, { model })).toBe(result);
+      expect(await callback({ payload: request }, { model: { api: 'openai-responses' } })).toBe(request);
+    }
+    const invalidOnly = { messages: [
+      { role: 'assistant', content: null, tool_calls: [call('', '')] },
+      { role: 'tool', content: 'missing field tool_call_id' },
+      { role: 'assistant', content: 'keep text', tool_calls: [call('bad', '')] },
+      { role: 'tool', tool_call_id: 'bad', content: 'bad name result' },
+      { role: 'user', content: 'continue' },
+    ] };
+    expect((await callback({ payload: invalidOnly }, { model })).messages).toEqual([
+      { role: 'assistant', content: 'keep text' }, invalidOnly.messages[4],
+    ]);
+    // Codex review #14601: Pi emits one result per call, even for a malformed
+    // sibling sharing an ID. Pair occurrences in either order, not just IDs.
+    for (const invalidFirst of [true, false]) {
+      const calls = [call('same', ''), call('same', 'future_tool')];
+      const results = [
+        { role: 'tool', tool_call_id: 'same', content: 'invalid call error' },
+        { role: 'tool', tool_call_id: 'same', content: 'valid sibling result' },
+      ];
+      const validResult = results[1];
+      if (!invalidFirst) { calls.reverse(); results.reverse(); }
+      const duplicate = { messages: [
+        { role: 'assistant', tool_calls: calls }, ...results,
+      ] };
+      const before = JSON.stringify(duplicate);
+      expect((await callback({ payload: duplicate }, { model })).messages).toEqual([
+        { ...duplicate.messages[0], tool_calls: [call('same', 'future_tool')] }, validResult,
+      ]);
+      expect(JSON.stringify(duplicate)).toBe(before);
+    }
+    const normal = { messages: [
+      { role: 'assistant', tool_calls: [call('complete_late_id', 'read')] },
+      { role: 'tool', tool_call_id: 'complete_late_id', content: 'fixture' },
+    ] };
+    expect(await callback({ payload: normal }, { model })).toBe(normal);
   });
 
   it('is valid standalone TypeScript for the Pi runtime to load', () => {
