@@ -40,14 +40,19 @@ export function publicUsagePolicyModel(models: ReadonlySet<string>, raw: string)
   const exact = raw.trim();
   if (!exact || exact.length > 512 || /(?:^|\/)byok-/i.test(exact)) return;
   if (!exact.includes('/') && models.has(exact)) return exact;
-  const candidates = [...modelCandidates([exact.toLowerCase()])];
+  const initial = [exact.toLowerCase()];
   const match = (choices: string[]) =>
     choices.find(value => !value.includes('/') && models.has(value)) ??
     choices.map(value => value.replace(/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)-(\d+)/i, '$1.$2'))
       .find(value => !value.includes('/') && models.has(value)) ??
     choices.find(value => models.has(value));
-  const primary = match(candidates) ?? (models.has(exact) ? exact : undefined);
-  if (primary) return primary;
+  // Prefer the same edition before looking for a compatible base model.
+  const sameEdition = match([...modelCandidates(initial, 'aliases')]);
+  if (sameEdition) return sameEdition;
+  if (models.has(exact)) return exact;
+  const candidates = [...modelCandidates(initial)];
+  const variant = match(candidates);
+  if (variant) return variant;
   const fallback = candidates.flatMap(value => {
     const base = value.replace(LAST_RESORT_TIER, '');
     return base === value ? [] : [base];
