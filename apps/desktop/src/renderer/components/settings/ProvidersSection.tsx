@@ -4145,13 +4145,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <Button data-setting-id={providersSettings.addProvider.id}
                 variant="secondary"
                 size="lg"
+                compact
                 ref={addProviderButtonRef}
                 type="button"
                 onClick={() => setWizard({})}
-                className="w-full"
+                title={t(providersSettings.addProvider.titleKey)}
+                className="w-full min-w-0"
               >
                 <Plus size={15} />
-                {t(providersSettings.addProvider.titleKey)}
+                <span className="min-w-0 truncate">{t(providersSettings.addProvider.titleKey)}</span>
               </Button>
               <ProviderImportFileButton
                 key={`${dataOwnerId}:${ownerGeneration}`}
