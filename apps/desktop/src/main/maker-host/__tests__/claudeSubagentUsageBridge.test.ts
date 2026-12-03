@@ -383,7 +383,7 @@ const cacheCases = [
 
 it.each([
   ...Object.entries({
-    proxy: 0.0027, 'sdk-only-total': 0.0027, 'sdk-only-total-partial-child': null, 'sdk-only-total-mismatch': 0.0027, 'sdk-and-proxy': 0.0027, legacy: null, truncated: null, 'foreign-session': null,
+    proxy: 0.0027, 'main-child-shared-id': 0.0027, 'sdk-only-total': 0.0027, 'sdk-only-total-partial-child': null, 'sdk-only-total-mismatch': 0.0027, 'sdk-and-proxy': 0.0027, legacy: null, truncated: null, 'foreign-session': null,
     untagged: null, 'late-launch': null, 'early-response': 0.0027, 'middle-delta': 0.304,
     'same-response-cycles': 0.3027, 'truncated-second-cycle': null, 'malformed-next-cycle': null, 'reused-request-id': 0.0074,
     'resumed-agent': 0.0054, 'ambiguous-resume': 0.0027, 'restarted-stream': 0.0027, 'restart-without-output': null,
@@ -423,7 +423,7 @@ it.each([
     if (cache?.name === 'unknown prior cache baseline') {
       emit({ type: 'result', result: 'previous turn', usage: { input_tokens: 20, output_tokens: 5 } });
     }
-    sdkRequest('msg-main', 'main-model');
+    sdkRequest(mode === 'main-child-shared-id' ? 'msg-child' : 'msg-main', 'main-model');
     if (mode !== 'late-launch') {
       emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool-a', name: 'Agent', input: { prompt } }] } });
     }

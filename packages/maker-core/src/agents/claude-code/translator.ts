@@ -516,7 +516,9 @@ function mergeProxyUsage(
       // Only a known different owner rules out a same-ID SDK segment. A
       // previous invocation can still emit usage after its turn registry clears.
       const possible = sameId.filter(id => {
-        const owner = ctx.turn.subagentTasks?.get(sdkParent(id))?.taskId;
+        const parent = sdkParent(id);
+        if (parent === CLAUDE_MAIN_USAGE_PARENT) return false;
+        const owner = ctx.turn.subagentTasks?.get(parent)?.taskId;
         return !owner || owner === taskId;
       });
       if (possible.length > 1) continue;
