@@ -5,14 +5,11 @@ export {
   createBenchmarkFixture,
 } from './scenarios.js';
 export {
+  DEFAULT_GEMINI_LIVE_VOICE,
+  DEFAULT_GEMINI_LIVE_WS_URL,
   runVoiceConductorBenchmark,
   runOfflineVoiceConductorBenchmark,
 } from './runner.js';
-export {
-  DEFAULT_GEMINI_LIVE_VOICE,
-  DEFAULT_GEMINI_LIVE_WS_URL,
-  runGeminiLiveBenchmarkModel,
-} from './geminiLiveSession.js';
 export {
   formatVoiceConductorMarkdown,
   formatVoiceConductorTerminal,

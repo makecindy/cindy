@@ -253,6 +253,9 @@ const KNOWN_OPENAI_REALTIME_VOICES = new Set(
 const KNOWN_GLM_REALTIME_VOICES = new Set(
   realtimeSystemVoices('glm-realtime', 'glm-realtime-flash').map((v) => v.id),
 );
+const KNOWN_GEMINI_LIVE_VOICES = new Set(
+  realtimeSystemVoices('gemini-live', 'gemini-4-live').map((v) => v.id),
+);
 
 function isRealtimeVoiceOverrideCompatible(
   override: CompanionVoiceOverride,
@@ -274,7 +277,9 @@ function isRealtimeVoiceOverrideCompatible(
   if (protocol === 'qwen-audio-realtime') {
     return Boolean(
       resolved.model.hasCustomVoiceCatalog && matchesModel &&
-      !KNOWN_OPENAI_REALTIME_VOICES.has(voice) && !KNOWN_GLM_REALTIME_VOICES.has(voice),
+      !KNOWN_OPENAI_REALTIME_VOICES.has(voice) &&
+      !KNOWN_GLM_REALTIME_VOICES.has(voice) &&
+      !KNOWN_GEMINI_LIVE_VOICES.has(voice),
     );
   }
   return false;

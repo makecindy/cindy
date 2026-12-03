@@ -414,6 +414,7 @@ const COMPANION_REALTIME_PROTOCOLS: readonly RealtimeProtocol[] = [
   'openai-realtime',
   'qwen-audio-realtime',
   'glm-realtime',
+  'gemini-live',
 ];
 
 export function normalizeVoiceCallMode(value: unknown): VoiceCallMode | undefined {

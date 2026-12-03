@@ -20,7 +20,6 @@ import {
   buildBenchmarkReference,
   createBenchmarkFixture,
 } from './scenarios.js';
-import { runGeminiLiveBenchmarkModel } from './geminiLiveSession.js';
 import type {
   VoiceConductorBenchmarkOptions,
   VoiceConductorBenchmarkProtocol,
@@ -34,6 +33,11 @@ import type {
   VoiceConductorToolTrace,
   VoiceConductorTurnResult,
 } from './types.js';
+
+export const DEFAULT_GEMINI_LIVE_WS_URL =
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+export const DEFAULT_GEMINI_LIVE_VOICE = 'Puck';
 
 function summarizeTokens(turns: readonly VoiceConductorTurnResult[]): VoiceConductorTokenSummary {
   let totalResponses = 0;
@@ -198,6 +202,7 @@ async function runSingleModel(
       : {}),
     assertCurrent: () => undefined,
     reference: buildBenchmarkReference(fixture, options.targetKind),
+    ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
     emit: (event) => {
       if (event.type === 'realtime-audio') {
         if (activeTurn && activeTurn.firstAudioMs === undefined) {
@@ -224,13 +229,18 @@ async function runSingleModel(
       if (!activeTurn) return;
       const type = String(event.type ?? '');
       if (dir === 'send') {
-        if (type === 'response.create') {
+        if (
+          type === 'response.create' ||
+          type === 'gemini.tool_response' ||
+          (type === 'gemini.client_content' && event.turnComplete === true)
+        ) {
           activeTurn.pendingResponseCreates += 1;
           clearTimeout(activeTurn.settleTimer);
         } else if (
-          type === 'conversation.item.create' &&
-          typeof (event.item as Record<string, unknown> | undefined)?.id === 'string' &&
-          String((event.item as Record<string, unknown>).id).startsWith('cs_')
+          (type === 'conversation.item.create' &&
+            typeof (event.item as Record<string, unknown> | undefined)?.id === 'string' &&
+            String((event.item as Record<string, unknown>).id).startsWith('cs_')) ||
+          (type === 'gemini.client_content' && event.turnComplete === false)
         ) {
           activeTurn.syncCreated += 1;
         } else if (
@@ -246,6 +256,26 @@ async function runSingleModel(
           const resp = event.response as Record<string, unknown> | undefined;
           activeTurn.activeResponseId = typeof resp?.id === 'string' ? resp.id : 'unknown';
           clearTimeout(activeTurn.settleTimer);
+        } else if (type === 'gemini.usage') {
+          const usage = event.usage as Record<string, unknown> | undefined;
+          const details = usage?.input_token_details as Record<string, unknown> | undefined;
+          if (usage) {
+            activeTurn.usage.push({
+              responseId: `gemini_usage_${activeTurn.usage.length + 1}`,
+              status: 'completed',
+              ...(typeof usage.total_tokens === 'number' ? { totalTokens: usage.total_tokens } : {}),
+              ...(typeof usage.input_tokens === 'number' ? { inputTokens: usage.input_tokens } : {}),
+              ...(typeof usage.output_tokens === 'number'
+                ? { outputTokens: usage.output_tokens }
+                : {}),
+              ...(typeof details?.cached_tokens === 'number'
+                ? { cachedTokens: details.cached_tokens }
+                : {}),
+              ...(typeof usage.thoughts_tokens === 'number'
+                ? { thoughtsTokens: usage.thoughts_tokens }
+                : {}),
+            });
+          }
         } else if (type === 'response.done') {
           const resp = event.response as Record<string, unknown> | undefined;
           const responseId = typeof resp?.id === 'string' ? resp.id : 'unknown';
@@ -273,6 +303,9 @@ async function runSingleModel(
               : {}),
             ...(typeof details?.cached_tokens === 'number'
               ? { cachedTokens: details.cached_tokens }
+              : {}),
+            ...(typeof usage?.thoughts_tokens === 'number'
+              ? { thoughtsTokens: usage.thoughts_tokens }
               : {}),
           });
           if (activeTurn.activeResponseId === responseId) {
@@ -666,10 +699,15 @@ async function runSingleModel(
     : undefined;
   const totalToolCalls = ranTurns.reduce((sum, t) => sum + t.toolCalls.length, 0);
 
+  const displayId =
+    target.label ||
+    (target.thinkingLevel ? `${target.modelId} (${target.thinkingLevel})` : target.modelId);
+
   return {
-    modelId: target.label || target.modelId,
+    modelId: displayId,
     serverModel: session.getServerModel(),
     protocol,
+    ...(target.thinkingLevel ? { thinkingLevel: target.thinkingLevel } : {}),
     voice,
     targetKind: options.targetKind,
     connectMs,
@@ -703,26 +741,14 @@ export async function runVoiceConductorBenchmark(
 
   const models: VoiceConductorModelReport[] = [];
   for (const target of options.models) {
-    const resolvedProtocol: VoiceConductorBenchmarkProtocol =
-      target.protocol ?? target.resolveConnection().protocol;
-    if (resolvedProtocol === 'gemini-live') {
-      models.push(
-        await runGeminiLiveBenchmarkModel(target, scenarios, {
-          targetKind,
-          turnTimeoutMs,
-          settleQuietMs,
-        }),
-      );
-    } else {
-      models.push(
-        await runSingleModel(target, scenarios, {
-          mode: options.mode ?? 'live',
-          targetKind,
-          turnTimeoutMs,
-          settleQuietMs,
-        }),
-      );
-    }
+    models.push(
+      await runSingleModel(target, scenarios, {
+        mode: options.mode ?? 'live',
+        targetKind,
+        turnTimeoutMs,
+        settleQuietMs,
+      }),
+    );
   }
 
   return {

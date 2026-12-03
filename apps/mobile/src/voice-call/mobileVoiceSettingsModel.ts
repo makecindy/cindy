@@ -55,7 +55,7 @@ export function visibleRemoteVoiceModels(
     const routeKey = remoteVoiceModelKey(model);
     if (model.pickerVisible === false && routeKey !== selectedKey) continue;
     const optionKey =
-      model.protocol === 'glm-realtime'
+      model.protocol === 'glm-realtime' || model.protocol === 'gemini-live'
         ? JSON.stringify([model.providerId, null, model.id])
         : routeKey;
     if (!byOptionKey.has(optionKey) || (preferredKey && routeKey === preferredKey)) {
@@ -113,6 +113,20 @@ export function resolveRemoteVoiceOptions(
       'male-qn-jingying',
       'lovely_girl',
       'female-shaonv',
+    ].map((id) => ({ id, name: id }));
+  }
+  if (protocol === 'gemini-live') {
+    return [
+      'Puck',
+      'Aoede',
+      'Kore',
+      'Zephyr',
+      'Charon',
+      'Fenrir',
+      'Leda',
+      'Orus',
+      'Sulafat',
+      'Achernar',
     ].map((id) => ({ id, name: id }));
   }
   return [];

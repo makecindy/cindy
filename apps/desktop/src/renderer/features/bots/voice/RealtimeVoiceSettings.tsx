@@ -116,7 +116,10 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   for (const model of models) {
     if (model.pickerVisible === false && model !== selectedModel) continue;
     const routeKey = voiceModelKey(model);
-    const optionKey = model.protocol === 'glm-realtime' ? voiceModelKey({ ...model, agent: undefined }) : routeKey;
+    const optionKey =
+      model.protocol === 'glm-realtime' || model.protocol === 'gemini-live'
+        ? voiceModelKey({ ...model, agent: undefined })
+        : routeKey;
     if (!visible.has(optionKey) || (preferred && routeKey === voiceModelKey(preferred))) visible.set(optionKey, model);
   }
   const save = (value: RealtimeVoiceSelection | null) => {

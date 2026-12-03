@@ -2,7 +2,10 @@ import type {
   VoiceCallHandoffDelivery,
   VoiceCallLiveSessionState,
 } from '@cindy/maker-core';
-import type { RealtimeProtocol } from '../../../shared/realtimeVoice.js';
+import type {
+  GeminiLiveThinkingLevel,
+  RealtimeProtocol,
+} from '../../../shared/realtimeVoice.js';
 import type { RealtimeConnection } from '../realtimeModels.js';
 import type { RealtimeDisconnectInfo } from '../realtimeSession.js';
 import type {
@@ -14,9 +17,9 @@ import type {
   VoiceTaskListItem,
 } from '../taskBridge.js';
 
+export type { GeminiLiveThinkingLevel };
 export type VoiceConductorBenchmarkTargetKind = 'companion' | 'session';
-export type VoiceConductorBenchmarkProtocol = RealtimeProtocol | 'gemini-live';
-export type GeminiLiveThinkingLevel = 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+export type VoiceConductorBenchmarkProtocol = RealtimeProtocol;
 
 export type VoiceConductorToolTrace = {
   name: string;

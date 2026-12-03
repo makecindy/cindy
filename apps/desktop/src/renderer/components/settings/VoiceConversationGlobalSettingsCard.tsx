@@ -244,7 +244,9 @@ export function VoiceConversationGlobalSettingsCard() {
       if (model.pickerVisible === false && model !== selectedRealtimeModel) continue;
       const routeKey = voiceModelKey(model);
       const optionKey =
-        model.protocol === 'glm-realtime' ? voiceModelKey({ ...model, agent: undefined }) : routeKey;
+        model.protocol === 'glm-realtime' || model.protocol === 'gemini-live'
+          ? voiceModelKey({ ...model, agent: undefined })
+          : routeKey;
       if (!map.has(optionKey) || (preferred && routeKey === voiceModelKey(preferred))) {
         map.set(optionKey, model);
       }

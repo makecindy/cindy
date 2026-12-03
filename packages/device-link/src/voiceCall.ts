@@ -70,7 +70,8 @@ export type RemoteVoiceCallMode = 'realtime' | 'speech';
 export type RemoteVoiceCallProtocol =
   | 'openai-realtime'
   | 'qwen-audio-realtime'
-  | 'glm-realtime';
+  | 'glm-realtime'
+  | 'gemini-live';
 
 export type RemoteVoiceCallSpeechProtocol =
   | 'openai'
@@ -333,6 +334,7 @@ const VALID_VOICE_PROTOCOLS = new Set<string>([
   'openai-realtime',
   'qwen-audio-realtime',
   'glm-realtime',
+  'gemini-live',
 ]);
 const VALID_SPEECH_PROTOCOLS = new Set<string>([
   'openai',

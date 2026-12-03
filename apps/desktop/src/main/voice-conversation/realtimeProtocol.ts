@@ -1,5 +1,7 @@
 import {
+  defaultGeminiLiveThinkingLevel,
   realtimeSpeedRange,
+  type GeminiLiveThinkingLevel,
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 
@@ -47,6 +49,12 @@ export function isPromptEchoTranscript(transcript: string, prompt?: string): boo
 export function realtimeSocketUrl(base: URL, model: string, official?: RealtimeProtocol): string {
   const url = new URL(base);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (official === 'gemini-live') {
+    const version = /^\/(v1(?:beta|alpha))(?:\/|$)/.exec(url.pathname)?.[1] ?? 'v1beta';
+    url.pathname = `/ws/google.ai.generativelanguage.${version}.GenerativeService.BidiGenerateContent`;
+    url.search = '';
+    return url.href;
+  }
   url.pathname = official === 'qwen-audio-realtime'
     ? '/api-ws/v1/realtime'
     : (url.pathname.replace(/\/+$/, '') || '/v1') + '/realtime';
@@ -54,14 +62,23 @@ export function realtimeSocketUrl(base: URL, model: string, official?: RealtimeP
   return url.href;
 }
 
-export function realtimeHeaders(key: string, overrides?: Record<string, string>, deleted: readonly string[] = []) {
+export function realtimeHeaders(
+  key: string,
+  overrides?: Record<string, string>,
+  deleted: readonly string[] = [],
+  protocol?: RealtimeProtocol,
+) {
   const headers: Record<string, string> = {};
   const excluded =
-    /^(authorization|proxy-authorization|cookie|host|connection|content-type|content-length|upgrade|sec-websocket-.*|x-api-key|api-key|xi-api-key|openai-beta|chatgpt-account-id|openai-account-id|originator|session_id)$/i;
+    /^(authorization|proxy-authorization|cookie|host|connection|content-type|content-length|upgrade|sec-websocket-.*|x-api-key|x-goog-api-key|api-key|xi-api-key|openai-beta|chatgpt-account-id|openai-account-id|originator|session_id)$/i;
   for (const [name, value] of Object.entries(overrides ?? {}))
     if (!excluded.test(name)) headers[name.toLowerCase()] = value;
   for (const name of deleted) delete headers[name.toLowerCase()];
-  headers.authorization = `Bearer ${key}`;
+  if (protocol === 'gemini-live') {
+    headers['x-goog-api-key'] = key;
+  } else {
+    headers.authorization = `Bearer ${key}`;
+  }
   return headers;
 }
 
@@ -204,6 +221,48 @@ const fullCallTools = [
 // GLM lacks call_id tagging and only tolerates a single tool per turn; keep a compact 4-tool set.
 const compactCallTools = [handoff, getChatStateTool, stopChatTool, manageQueueTool] as const;
 
+function toGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof schema.type === 'string') out.type = schema.type.toUpperCase();
+  if (typeof schema.description === 'string') out.description = schema.description;
+  if (Array.isArray(schema.enum)) out.enum = schema.enum;
+  if (Array.isArray(schema.required)) out.required = schema.required;
+  if (schema.properties && typeof schema.properties === 'object') {
+    const props: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(
+      schema.properties as Record<string, Record<string, unknown>>,
+    )) {
+      props[key] = toGeminiSchema(value);
+    }
+    out.properties = props;
+  }
+  return out;
+}
+
+function buildGeminiFunctionDeclarations() {
+  return fullCallTools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: toGeminiSchema(tool.parameters as Record<string, unknown>),
+  }));
+}
+
+function mapGeminiUsage(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...(typeof raw.totalTokenCount === 'number' ? { total_tokens: raw.totalTokenCount } : {}),
+    ...(typeof raw.promptTokenCount === 'number' ? { input_tokens: raw.promptTokenCount } : {}),
+    ...(typeof raw.responseTokenCount === 'number'
+      ? { output_tokens: raw.responseTokenCount }
+      : {}),
+    ...(typeof raw.cachedContentTokenCount === 'number'
+      ? { input_token_details: { cached_tokens: raw.cachedContentTokenCount } }
+      : {}),
+    ...(typeof raw.thoughtsTokenCount === 'number'
+      ? { thoughts_tokens: raw.thoughtsTokenCount }
+      : {}),
+  };
+}
+
 /** Stateful 16 → 24 kHz linear conversion. Fractional positions carry across capture frames. */
 export class RealtimePcmResampler {
   private samples: number[] = [];
@@ -227,7 +286,12 @@ export class RealtimePcmResampler {
   }
 }
 
-type SessionOptions = { model: string; voice: string; speed?: number } & (
+type SessionOptions = {
+  model: string;
+  voice: string;
+  speed?: number;
+  thinkingLevel?: GeminiLiveThinkingLevel;
+} & (
   | {
       kind: 'call';
       instructions: string;
@@ -312,6 +376,32 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
         ...(call && { tools: compactCallTools.map((tool) => ({ type: 'function', ...tool })) }),
       };
       break;
+    case 'gemini-live': {
+      const modelResource = model.startsWith('models/') ? model : `models/${model}`;
+      const thinkingLevel = options.thinkingLevel ?? defaultGeminiLiveThinkingLevel(model);
+      return {
+        setup: {
+          model: modelResource,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: voice },
+              },
+            },
+            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+          },
+          outputAudioTranscription: {},
+          ...(call
+            ? {
+                inputAudioTranscription: {},
+                systemInstruction: { parts: [{ text: options.instructions }] },
+                tools: [{ functionDeclarations: buildGeminiFunctionDeclarations() }],
+              }
+            : {}),
+        },
+      };
+    }
   }
   return { type: 'session.update', session };
 }
@@ -340,11 +430,23 @@ function toolRequest(event: WireEvent, requestKey: string): RealtimeToolRequest 
 // reach the session and playback consumers. Shared conversation semantics live there.
 export class RealtimeProtocolAdapter {
   private readonly resampler?: RealtimePcmResampler;
+  private geminiModel?: string;
+  private geminiSeq = 0;
+  private geminiUserInputSeq = 0;
+  private geminiActiveUserInputId: string | null = null;
+  private geminiActiveUserInputCommitted = false;
+  private geminiUserTranscript = '';
+  private geminiActiveResponseId: string | null = null;
+  private geminiActiveItemId: string | null = null;
+  private geminiAssistantTranscript = '';
+  private geminiExpectingExplicitTurn = false;
+  private geminiPendingUsage: Record<string, unknown> | null = null;
 
   constructor(readonly protocol: RealtimeProtocol) {
     if (protocol === 'openai-realtime') this.resampler = new RealtimePcmResampler();
   }
 
+  get isGeminiLive() { return this.protocol === 'gemini-live'; }
   get untaggedToolResults() { return this.protocol === 'glm-realtime'; }
   get requestsUserResponses() { return this.protocol === 'glm-realtime'; }
   get supportsItemDeletion() { return this.protocol === 'openai-realtime'; }
@@ -366,7 +468,8 @@ export class RealtimeProtocolAdapter {
   }
 
   finishDiscardedItem(id: string) {
-    if (this.protocol !== 'openai-realtime') return { type: 'conversation.item.delete', item_id: id };
+    if (this.protocol === 'qwen-audio-realtime' || this.protocol === 'glm-realtime')
+      return { type: 'conversation.item.delete', item_id: id };
   }
 
   interruptItem(id: string, output: { total: number; index: number; done: boolean }, playedMs: number) {
@@ -377,14 +480,296 @@ export class RealtimeProtocolAdapter {
     if (output.done) return this.finishDiscardedItem(id);
   }
 
-  start(options: SessionOptions) { return sessionUpdate(this.protocol, options); }
+  start(options: SessionOptions) {
+    if (this.protocol === 'gemini-live') {
+      this.geminiModel = options.model.replace(/^models\//, '');
+    }
+    return sessionUpdate(this.protocol, options);
+  }
 
-  encode(event: WireEvent) {
+  encode(event: WireEvent): string | null {
+    if (this.protocol === 'gemini-live') {
+      if (event.setup) return JSON.stringify(event);
+      if (event.type === 'input_audio_buffer.append' && typeof event.audio === 'string') {
+        return JSON.stringify({
+          realtimeInput: {
+            audio: {
+              mimeType: 'audio/pcm;rate=16000',
+              data: event.audio,
+            },
+          },
+        });
+      }
+      if (event.type === 'input_audio_buffer.commit') {
+        return JSON.stringify({ realtimeInput: { audioStreamEnd: true } });
+      }
+      if (event.type === 'gemini.client_content' && typeof event.text === 'string') {
+        if (event.turnComplete) this.geminiExpectingExplicitTurn = true;
+        return JSON.stringify({
+          clientContent: {
+            turns: [{ role: 'user', parts: [{ text: event.text }] }],
+            turnComplete: Boolean(event.turnComplete),
+          },
+        });
+      }
+      if (event.type === 'gemini.tool_response' && Array.isArray(event.functionResponses)) {
+        this.geminiExpectingExplicitTurn = true;
+        return JSON.stringify({
+          toolResponse: { functionResponses: event.functionResponses },
+        });
+      }
+      if (
+        event.type === 'response.cancel' ||
+        event.type === 'conversation.item.truncate' ||
+        event.type === 'conversation.item.delete' ||
+        event.type === 'response.create'
+      ) {
+        return null;
+      }
+      return JSON.stringify(event);
+    }
     return JSON.stringify(this.protocol === 'glm-realtime'
       ? { client_timestamp: Date.now(), ...event } : event);
   }
 
+  decodeEvents(raw: string): WireEvent[] {
+    if (this.protocol === 'gemini-live') {
+      return this.decodeGeminiEvents(raw);
+    }
+    return [this.decode(raw)];
+  }
+
+  private flushGeminiUserInput(out: WireEvent[], synthesizeIfMissing: boolean): void {
+    if (this.geminiActiveUserInputId && !this.geminiActiveUserInputCommitted) {
+      this.geminiActiveUserInputCommitted = true;
+      out.push({ type: 'input_audio_buffer.speech_stopped', item_id: this.geminiActiveUserInputId });
+      out.push({ type: 'input_audio_buffer.committed', item_id: this.geminiActiveUserInputId });
+      if (this.geminiUserTranscript.trim()) {
+        out.push({
+          type: 'conversation.item.input_audio_transcription.completed',
+          item_id: this.geminiActiveUserInputId,
+          transcript: this.geminiUserTranscript.trim(),
+        });
+        this.geminiActiveUserInputId = null;
+        this.geminiActiveUserInputCommitted = false;
+        this.geminiUserTranscript = '';
+      }
+      return;
+    }
+    if (
+      synthesizeIfMissing &&
+      !this.geminiExpectingExplicitTurn &&
+      !this.geminiActiveUserInputId
+    ) {
+      const id = `gusr_${++this.geminiUserInputSeq}`;
+      this.geminiActiveUserInputId = id;
+      this.geminiActiveUserInputCommitted = true;
+      this.geminiUserTranscript = '';
+      out.push({ type: 'input_audio_buffer.committed', item_id: id });
+    }
+  }
+
+  private ensureGeminiResponse(out: WireEvent[]): void {
+    if (this.geminiActiveResponseId) return;
+    this.flushGeminiUserInput(out, true);
+    this.geminiExpectingExplicitTurn = false;
+    this.geminiSeq += 1;
+    this.geminiActiveResponseId = `gemini_resp_${this.geminiSeq}`;
+    this.geminiActiveItemId = `gemini_msg_${this.geminiSeq}`;
+    this.geminiAssistantTranscript = '';
+    out.push({ type: 'response.created', response: { id: this.geminiActiveResponseId } });
+    out.push({
+      type: 'response.output_item.added',
+      response_id: this.geminiActiveResponseId,
+      item: { type: 'message', id: this.geminiActiveItemId },
+    });
+  }
+
+  private decodeGeminiEvents(raw: string): WireEvent[] {
+    const msg = JSON.parse(raw);
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      throw new Error('invalid_event');
+    }
+    const out: WireEvent[] = [];
+    if (msg.setupComplete) {
+      out.push({
+        type: 'session.updated',
+        session: { model: this.geminiModel ?? 'gemini-live' },
+      });
+      return out;
+    }
+    if (msg.goAway) {
+      out.push({ type: 'gemini.go_away', timeLeft: msg.goAway.timeLeft });
+      return out;
+    }
+    if (msg.toolCallCancellation) {
+      out.push({
+        type: 'gemini.tool_call_cancellation',
+        ids: Array.isArray(msg.toolCallCancellation.ids)
+          ? msg.toolCallCancellation.ids.filter((id: unknown): id is string => typeof id === 'string')
+          : [],
+      });
+    }
+    if (msg.usageMetadata && typeof msg.usageMetadata === 'object') {
+      this.geminiPendingUsage = mapGeminiUsage(msg.usageMetadata as Record<string, unknown>);
+    }
+
+    const serverContent =
+      msg.serverContent && typeof msg.serverContent === 'object' ? msg.serverContent : undefined;
+
+    if (serverContent?.interrupted === true) {
+      if (this.geminiActiveResponseId) {
+        out.push({
+          type: 'response.done',
+          response: { id: this.geminiActiveResponseId, status: 'cancelled' },
+        });
+        this.geminiActiveResponseId = null;
+        this.geminiActiveItemId = null;
+        this.geminiAssistantTranscript = '';
+      }
+      out.push({ type: 'gemini.interrupted' });
+    }
+
+    const inputTr = serverContent?.inputTranscription?.text;
+    if (typeof inputTr === 'string' && inputTr.length > 0) {
+      if (!this.geminiActiveUserInputId) {
+        this.geminiActiveUserInputId = `gusr_${++this.geminiUserInputSeq}`;
+        this.geminiActiveUserInputCommitted = false;
+        this.geminiUserTranscript = '';
+        out.push({
+          type: 'input_audio_buffer.speech_started',
+          item_id: this.geminiActiveUserInputId,
+        });
+      }
+      this.geminiUserTranscript += inputTr;
+    }
+
+    const parts = serverContent?.modelTurn?.parts;
+    if (Array.isArray(parts)) {
+      for (const part of parts) {
+        const data = part?.inlineData?.data;
+        if (typeof data === 'string' && data.length > 0) {
+          this.ensureGeminiResponse(out);
+          out.push({
+            type: 'response.audio.delta',
+            response_id: this.geminiActiveResponseId,
+            item_id: this.geminiActiveItemId,
+            content_index: 0,
+            delta: data,
+          });
+        }
+      }
+    }
+
+    const outputTr = serverContent?.outputTranscription?.text;
+    if (typeof outputTr === 'string' && outputTr.length > 0) {
+      this.ensureGeminiResponse(out);
+      this.geminiAssistantTranscript += outputTr;
+      out.push({
+        type: 'response.audio_transcript.delta',
+        response_id: this.geminiActiveResponseId,
+        item_id: this.geminiActiveItemId,
+        content_index: 0,
+        delta: outputTr,
+      });
+    }
+
+    const functionCalls = msg.toolCall?.functionCalls;
+    if (Array.isArray(functionCalls) && functionCalls.length > 0) {
+      this.ensureGeminiResponse(out);
+      if (this.geminiAssistantTranscript.trim()) {
+        out.push({
+          type: 'response.audio_transcript.done',
+          response_id: this.geminiActiveResponseId,
+          item_id: this.geminiActiveItemId,
+          content_index: 0,
+          transcript: this.geminiAssistantTranscript.trim(),
+        });
+        this.geminiAssistantTranscript = '';
+      }
+      const outputArr: Array<Record<string, unknown>> = [];
+      for (const fc of functionCalls) {
+        const callId =
+          typeof fc?.id === 'string' && fc.id.trim() ? fc.id : `gfc_${++this.geminiSeq}`;
+        const name = typeof fc?.name === 'string' ? fc.name : 'invalid';
+        const args = fc?.args && typeof fc.args === 'object' ? fc.args : {};
+        outputArr.push({ type: 'function_call', name, call_id: callId });
+        out.push({
+          type: 'response.function_call_arguments.done',
+          response_id: this.geminiActiveResponseId,
+          call_id: callId,
+          name,
+          arguments: JSON.stringify(args),
+        });
+      }
+      const usage = this.geminiPendingUsage ?? undefined;
+      this.geminiPendingUsage = null;
+      out.push({
+        type: 'response.done',
+        response: {
+          id: this.geminiActiveResponseId,
+          status: 'completed',
+          output: outputArr,
+          ...(usage ? { usage } : {}),
+        },
+      });
+      this.geminiActiveResponseId = null;
+      this.geminiActiveItemId = null;
+      return out;
+    }
+
+    if (serverContent?.turnComplete) {
+      if (this.geminiActiveUserInputId) {
+        if (!this.geminiActiveUserInputCommitted) {
+          this.flushGeminiUserInput(out, false);
+        }
+        if (this.geminiActiveUserInputId && this.geminiUserTranscript.trim()) {
+          out.push({
+            type: 'conversation.item.input_audio_transcription.completed',
+            item_id: this.geminiActiveUserInputId,
+            transcript: this.geminiUserTranscript.trim(),
+          });
+        }
+        this.geminiActiveUserInputId = null;
+        this.geminiActiveUserInputCommitted = false;
+        this.geminiUserTranscript = '';
+      }
+      if (this.geminiActiveResponseId) {
+        if (this.geminiAssistantTranscript.trim()) {
+          out.push({
+            type: 'response.audio_transcript.done',
+            response_id: this.geminiActiveResponseId,
+            item_id: this.geminiActiveItemId,
+            content_index: 0,
+            transcript: this.geminiAssistantTranscript.trim(),
+          });
+        }
+        const usage = this.geminiPendingUsage ?? undefined;
+        this.geminiPendingUsage = null;
+        out.push({
+          type: 'response.done',
+          response: {
+            id: this.geminiActiveResponseId,
+            status: 'completed',
+            ...(usage ? { usage } : {}),
+          },
+        });
+        this.geminiActiveResponseId = null;
+        this.geminiActiveItemId = null;
+        this.geminiAssistantTranscript = '';
+      } else if (this.geminiPendingUsage) {
+        out.push({ type: 'gemini.usage', usage: this.geminiPendingUsage });
+        this.geminiPendingUsage = null;
+      }
+    }
+
+    return out;
+  }
+
   decode(raw: string): WireEvent {
+    if (this.protocol === 'gemini-live') {
+      return this.decodeGeminiEvents(raw)[0] ?? { type: 'gemini.noop' };
+    }
     const event = JSON.parse(raw);
     if (!event || typeof event.type !== 'string') throw new Error('invalid_event');
     switch (event.type) {
