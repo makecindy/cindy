@@ -71,7 +71,7 @@ export function createCodexPickerHarness(input: {
     ...providers, ...efforts, ...routeGuard, ...control, ...axes, ...relink, ...windowGate, ...overflow,
     maker, sessions, eq, log, agentSwitchPending: pending,
     // Active local fixture: no scheduled model override or pending window budget.
-    scheduledModelScope: { restore: asyncNoop },
+    scheduledModelScope: { restoreBeforeSend: asyncNoop },
     updateScheduledPreference: asyncNoop,
     isUserPendingAgentSwitchIntent, restoreArchivedSessionForSend: asyncNoop,
     replayPendingSessionContextWindowBudgetUnderLock: asyncNoop,
