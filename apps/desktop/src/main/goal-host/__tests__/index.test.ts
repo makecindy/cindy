@@ -33,7 +33,7 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../device-link/broadcast-tap.js', () => ({ tapWindowBroadcast: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 vi.mock('../../maker-ipc/register.js', () => ({
-  probeHostOutboundConnectivity: vi.fn(async () => true),
+  probeWaitingHostConnectivity: vi.fn(async () => true),
   hasRestoredCodexQuota: vi.fn(),
   readLocalSubscriptionTaskUsageLimit: async () => undefined,
   acquirePendingAgentSwitchForDirectSend: host.acquireGoalRoute,

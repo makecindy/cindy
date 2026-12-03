@@ -18,7 +18,7 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
-  probeHostOutboundConnectivity,
+  probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
   isSessionInTurn,
@@ -194,7 +194,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     // usageLimited 到点自动续跑时,落一条"用量已恢复,继续目标"提示(渲染成 system card)。
     isSessionShared: (sessionId) => isSessionSharedTaskActive(sessionId),
     tryModelGroupRecovery: (sessionId, signals) => tryGoalModelGroupRecovery(sessionId, signals),
-    probeConnectivity: probeHostOutboundConnectivity,
+    probeConnectivity: probeWaitingHostConnectivity,
     persistGoalNotice: async (sessionId, kind) => {
       await createMessage(sessionId, {
         clientId: randomUUID(),

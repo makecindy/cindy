@@ -262,7 +262,8 @@ export class NetworkRecoveryAutoResume {
   private probeInFlight = false;
   private probeStep = 0;
   private probeRequestedDuringFlight = false;
-  private lastConfirmedOnlineAt = 0;
+  private lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
+  private recoveryProbeSample: { result: Promise<boolean>; validUntil: number } | null = null;
   private disposed = false;
 
   constructor(private readonly deps: NetworkRecoveryAutoResumeDeps) {}
@@ -419,9 +420,7 @@ export class NetworkRecoveryAutoResume {
       onlineAttempts: input.onlineAttempts,
       waitingCount: this.waits.size,
     });
-    // Reset backoff to step 0 when a new task enters wait so we detect quick recovery promptly,
-    // without cancelling an already-soon probe.
-    this.ensureProbeScheduled(false);
+    this.ensureProbeScheduled();
     return true;
   }
 
@@ -475,8 +474,9 @@ export class NetworkRecoveryAutoResume {
   notifyNetworkChanged(source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change'): void {
     if (this.disposed) return;
     this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
-    if (this.waits.size === 0) return;
+    this.recoveryProbeSample = null;
     this.probeStep = 0;
+    if (this.waits.size === 0) return;
     this.deps.log('network-recovery wake signal received', { source, waitingCount: this.waits.size });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
   }
@@ -500,14 +500,40 @@ export class NetworkRecoveryAutoResume {
   notifyConnectivityConfirmed(): void {
     if (this.disposed) return;
     this.lastConfirmedOnlineAt = this.deps.now();
-    if (this.waits.size === 0) return;
+    this.recoveryProbeSample = null;
     this.probeStep = 0;
+    if (this.waits.size === 0) return;
     this.scheduleProbeIn(500);
   }
 
-  private ensureProbeScheduled(resetStep: boolean): void {
+  probeWaitingConnectivity(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    const now = this.deps.now();
+    if (now - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS) {
+      return Promise.resolve(true);
+    }
+    const current = this.recoveryProbeSample;
+    if (current && now < current.validUntil) return current.result;
+    const sample = {
+      validUntil: Number.POSITIVE_INFINITY,
+      result: this.deps.probeConnectivity().catch(() => false).then((online) => {
+        if (this.recoveryProbeSample !== sample) {
+          return this.deps.now() - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
+        }
+        this.probeStep = online ? 0 : Math.min(this.probeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
+        const reuseMs = online
+          ? NETWORK_RECOVERY_STAGGER_MAX_MS + NETWORK_RECOVERY_EVENT_DEBOUNCE_MS
+          : NETWORK_RECOVERY_PROBE_BACKOFF_MS[this.probeStep];
+        sample.validUntil = this.deps.now() + reuseMs;
+        return online;
+      }),
+    };
+    this.recoveryProbeSample = sample;
+    return sample.result;
+  }
+
+  private ensureProbeScheduled(): void {
     if (this.disposed || this.waits.size === 0) return;
-    if (resetStep) this.probeStep = 0;
     if (this.probeTimer !== null || this.probeInFlight) return;
     const baseDelay =
       NETWORK_RECOVERY_PROBE_BACKOFF_MS[
@@ -577,23 +603,15 @@ export class NetworkRecoveryAutoResume {
       }
 
       if (needsNetworkProbe) {
-        const recentlyConfirmed = now - this.lastConfirmedOnlineAt <= RECENT_CONNECTIVITY_GRACE_MS;
-        let online = recentlyConfirmed;
-        if (!online) {
-          online = await this.deps.probeConnectivity().catch(() => false);
-        }
+        const online = await this.probeWaitingConnectivity();
         if (this.disposed) return;
         if (online) {
-          this.lastConfirmedOnlineAt = this.deps.now();
-          this.probeStep = 0;
           for (const [sessionId, wait] of this.waits) {
             if (wait.wakingTimer !== null || wait.firing) continue;
             if (wait.reason === 'network' || !wait.agentDeviceId || !this.deps.isRemoteDeviceReachable) {
               readyToWake.push({ sessionId, wait, countAsOnlineAttempt: true });
             }
           }
-        } else {
-          this.probeStep = Math.min(this.probeStep + 1, NETWORK_RECOVERY_PROBE_BACKOFF_MS.length - 1);
         }
       }
 
@@ -614,7 +632,7 @@ export class NetworkRecoveryAutoResume {
           this.probeRequestedDuringFlight = false;
           this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
         } else {
-          this.ensureProbeScheduled(false);
+          this.ensureProbeScheduled();
         }
       }
     }
@@ -686,7 +704,7 @@ export class NetworkRecoveryAutoResume {
           onlineAttempts: wait.onlineAttempts,
         });
         wait.firing = false;
-        this.ensureProbeScheduled(false);
+        this.ensureProbeScheduled();
         return;
       }
 
@@ -728,6 +746,8 @@ export class NetworkRecoveryAutoResume {
       this.probeTimer = null;
     }
     this.probeStep = 0;
+    this.recoveryProbeSample = null;
+    this.lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
   }
 
   clear(sessionId: string): void {

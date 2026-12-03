@@ -200,6 +200,47 @@ describe('classifyNetworkRecoveryReason', () => {
 });
 
 describe('NetworkRecoveryAutoResume', () => {
+  it('shares completed probe results across staggered Goal and ordinary waits', async () => {
+    let online = false;
+    const probeConnectivity = vi.fn(async () => online);
+    const h = createHarness({ probeConnectivity });
+    const token = h.nextToken();
+    await h.service.onRecoverableError('ordinary', { message: 'ECONNREFUSED' }, token);
+
+    h.service.notifyNetworkChanged();
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    for (let offset = 0; offset < 20; offset += 1) {
+      expect(await h.service.probeWaitingConnectivity()).toBe(false);
+      await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    }
+    expect(probeConnectivity).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+
+    online = true;
+    h.service.notifyNetworkChanged('system-resume');
+    await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
+    expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
+    for (let offset = 0; offset <= 20; offset += 1) {
+      expect(await h.service.probeWaitingConnectivity()).toBe(true);
+      await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    }
+    expect(probeConnectivity).toHaveBeenCalledTimes(3);
+    expect(h.activeTimers()).toHaveLength(0);
+  });
+
+  it('discards a completed probe that started before the network changed', async () => {
+    const oldProbe = Promise.withResolvers<boolean>();
+    const probeConnectivity = vi.fn(async () => true).mockReturnValueOnce(oldProbe.promise);
+    const h = createHarness({ probeConnectivity });
+    const beforeChange = h.service.probeWaitingConnectivity();
+    h.service.notifyNetworkChanged();
+    oldProbe.resolve(true);
+    expect(await beforeChange).toBe(false);
+    expect(await h.service.probeWaitingConnectivity()).toBe(true);
+    expect(probeConnectivity).toHaveBeenCalledTimes(2);
+    expect(h.activeTimers()).toHaveLength(0);
+  });
+
   it('runs a single shared probe with exponential backoff and zero idle probes', async () => {
     let online = false;
     const probeConnectivity = vi.fn(async () => online);

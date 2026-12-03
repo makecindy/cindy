@@ -2280,6 +2280,7 @@ const HARD_OFFLINE_MEMORY_WINDOW_MS = 120_000;
 let lastHardOfflineAt = 0;
 let lastOutboundOnlineAt = 0;
 let activeConnectivityProbe: Promise<boolean> | null = null;
+let activeConnectivityProbeInvalidated = false;
 
 function noteHostHardOfflineFailure(): void {
   lastHardOfflineAt = Date.now();
@@ -2313,14 +2314,18 @@ function resolveConnectivityProbeUrl(): string | null {
  * Single-flight lightweight outbound connectivity probe via outboundFetch (respects Cindy's
  * outbound proxy so a downed local proxy fails locally in ~1ms with zero external traffic).
  */
-export async function probeHostOutboundConnectivity(): Promise<boolean> {
+async function probeHostOutboundConnectivity(): Promise<boolean> {
   if (!net.isOnline()) {
     lastHardOfflineAt = Date.now();
     return false;
   }
-  if (activeConnectivityProbe) return activeConnectivityProbe;
-  let run: Promise<boolean> | null = null;
-  run = (async () => {
+  if (activeConnectivityProbe) {
+    return activeConnectivityProbeInvalidated
+      ? activeConnectivityProbe.then(probeHostOutboundConnectivity)
+      : activeConnectivityProbe;
+  }
+  activeConnectivityProbeInvalidated = false;
+  const run: Promise<boolean> = (async () => {
     const probeUrl = resolveConnectivityProbeUrl();
     if (!probeUrl) {
       lastOutboundOnlineAt = Date.now();
@@ -2340,10 +2345,10 @@ export async function probeHostOutboundConnectivity(): Promise<boolean> {
     } catch {
       lastHardOfflineAt = Date.now();
       return false;
-    } finally {
-      if (activeConnectivityProbe === run) activeConnectivityProbe = null;
     }
-  })();
+  })().finally(() => {
+    if (activeConnectivityProbe === run) activeConnectivityProbe = null;
+  });
   activeConnectivityProbe = run;
   return run;
 }
@@ -2562,6 +2567,7 @@ export function snapshotPendingAutoResumesForQuit(): void {
 export function notifyNetworkRecoveryConnectivityChange(
   source: 'network-change' | 'system-resume' | 'device-link-connected' = 'network-change',
 ): void {
+  activeConnectivityProbeInvalidated = true;
   networkRecoveryAutoResume.notifyNetworkChanged(source);
 }
 
@@ -2572,6 +2578,10 @@ export function notifyNetworkRecoveryRemoteDeviceOnline(agentDeviceId: string): 
 export function notifyNetworkRecoveryConnectivityConfirmed(): void {
   lastOutboundOnlineAt = Date.now();
   networkRecoveryAutoResume.notifyConnectivityConfirmed();
+}
+
+export function probeWaitingHostConnectivity(): Promise<boolean> {
+  return networkRecoverySuspended ? Promise.resolve(false) : networkRecoveryAutoResume.probeWaitingConnectivity();
 }
 
 export function hasSavedOrActiveNetworkRecoveryWait(sessionId: string): boolean {
