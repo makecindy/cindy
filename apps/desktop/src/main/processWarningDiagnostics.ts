@@ -18,6 +18,7 @@
  *      每个输出段均须通过严格安全段字符集与红线复检。
  */
 
+import { builtinModules, isBuiltin } from 'node:module';
 import os from 'node:os';
 import { redact } from './log-upload/redact.js';
 
@@ -65,6 +66,65 @@ const LEADING_DRIVE_PREFIX_RE = /^[/\\]+[A-Za-z](?::|%3a)[/\\]/i;
 const ENCODED_PATH_SEPARATOR_RE = /%(?:2f|5c)/i;
 
 const SAFE_NODE_BUILTIN_RE = /^node:[A-Za-z0-9_./-]{1,120}$/;
+const KNOWN_NODE_BUILTINS = new Set<string>(
+  builtinModules.map((name) => (name.startsWith('node:') ? name : `node:${name}`)),
+);
+/**
+ * 封闭白名单：仅放行真实的 Node.js / Electron 内部模块栈帧标识，
+ * 拒绝把任意 `node://host/path`、`node:custom/secret` 或 `node:internal/PRIVATE` 当作内置模块输出。
+ */
+const KNOWN_NODE_INTERNAL_MODULES = new Set<string>([
+  'node:internal/abort_controller',
+  'node:internal/async_hooks',
+  'node:internal/child_process',
+  'node:internal/crypto/util',
+  'node:internal/dns/promises',
+  'node:internal/electron/asar_init',
+  'node:internal/errors',
+  'node:internal/event_target',
+  'node:internal/events/abort_listener',
+  'node:internal/fs/promises',
+  'node:internal/fs/streams',
+  'node:internal/fs/watchers',
+  'node:internal/http2/compat',
+  'node:internal/http2/core',
+  'node:internal/modules/cjs/loader',
+  'node:internal/modules/esm/loader',
+  'node:internal/modules/esm/module_job',
+  'node:internal/modules/esm/resolve',
+  'node:internal/modules/esm/translators',
+  'node:internal/modules/helpers',
+  'node:internal/modules/run_main',
+  'node:internal/net',
+  'node:internal/process/execution',
+  'node:internal/process/per_thread',
+  'node:internal/process/promises',
+  'node:internal/process/task_queues',
+  'node:internal/process/warning',
+  'node:internal/readline/interface',
+  'node:internal/streams/add-abort-signal',
+  'node:internal/streams/compose',
+  'node:internal/streams/destroy',
+  'node:internal/streams/duplex',
+  'node:internal/streams/end-of-stream',
+  'node:internal/streams/legacy',
+  'node:internal/streams/pipeline',
+  'node:internal/streams/readable',
+  'node:internal/streams/state',
+  'node:internal/streams/transform',
+  'node:internal/streams/writable',
+  'node:internal/timers',
+  'node:internal/tls/common',
+  'node:internal/util',
+  'node:internal/webstreams/readablestream',
+  'node:internal/webstreams/transformstream',
+  'node:internal/webstreams/writablestream',
+  'node:internal/worker',
+  'node:internal/worker/io',
+  'node:electron/js2c/asar_bundle',
+  'node:electron/js2c/browser_init',
+  'node:electron/js2c/node_init',
+]);
 const SAFE_CODE_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,80}$/;
 const SAFE_SCOPED_PKG_SEGMENT_RE = /^@?[A-Za-z0-9_.-]{1,80}$/;
 const SAFE_STANDALONE_FILENAME_RE = /^[A-Za-z0-9_.-]{1,64}\.(?:[cm]?[jt]sx?|json|node)$/;
@@ -636,6 +696,21 @@ function sanitizeLocalPath(rawSource: string, isFileUrl: boolean, homeDir?: stri
   return '<redacted>';
 }
 
+function isVerifiedNodeBuiltin(source: string): boolean {
+  if (
+    !source.startsWith('node:') ||
+    source.includes('//') ||
+    source.includes('..') ||
+    !SAFE_NODE_BUILTIN_RE.test(source)
+  ) {
+    return false;
+  }
+  if (KNOWN_NODE_BUILTINS.has(source) || KNOWN_NODE_INTERNAL_MODULES.has(source)) {
+    return true;
+  }
+  return typeof isBuiltin === 'function' && isBuiltin(source);
+}
+
 function sanitizeSource(source: string, homeDir?: string): string {
   if (source === '<anonymous>') return '<anonymous>';
 
@@ -650,13 +725,10 @@ function sanitizeSource(source: string, homeDir?: string): string {
       return sanitizeLocalPath(source, false, homeDir);
     }
 
-    // Node / Electron 内置模块（严格字符集白名单，杜绝参数/路径注入）。
+    // Node / Electron 内置模块（封闭白名单：仅放行经 node:module 确认的内置模块与已知内部模块，
+    // 拒绝 node://host/path 或任意未确认的 node:... 虚拟路径）。
     if (schemeLower === 'node') {
-      if (
-        SAFE_NODE_BUILTIN_RE.test(source) &&
-        !source.includes('..') &&
-        redact(source, homeDir) === source
-      ) {
+      if (isVerifiedNodeBuiltin(source) && redact(source, homeDir) === source) {
         return source;
       }
       return '<redacted>';

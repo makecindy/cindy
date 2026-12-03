@@ -569,6 +569,38 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(uncRec?.msg).not.toContain('apps/desktop/Al');
       expect(uncRec?.msg).not.toContain('Al');
       expect(uncRec?.msg).not.toContain('corp');
+
+      // 回归(伪造 node:// 虚拟脚本)：VM filename 为 node://private.example.test/PRIVATE_PATH/worker.js 时，
+      // 经 INFO 落盘与 collectLogs 后必须整体折叠为 <redacted>，不得当作 Node 内置模块透出域名或私有路径。
+      class VmFakeNodeUrlEmitter extends EventEmitter {}
+      vm.runInNewContext(
+        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
+        { TargetEmitter: VmFakeNodeUrlEmitter },
+        { filename: 'node://private.example.test/PRIVATE_PATH/worker.js' },
+      );
+      const fakeNodeContent = await readMainLogContaining(
+        'MaxListenersExceededWarning emitter=VmFakeNodeUrlEmitter',
+      );
+      const fakeNodeDiskLine = fakeNodeContent.slice(
+        fakeNodeContent.indexOf('MaxListenersExceededWarning emitter=VmFakeNodeUrlEmitter'),
+      );
+      expect(fakeNodeDiskLine).toContain('<redacted>:1:');
+      expect(fakeNodeDiskLine).not.toContain('private.example.test');
+      expect(fakeNodeDiskLine).not.toContain('PRIVATE_PATH');
+      expect(fakeNodeDiskLine).not.toContain('worker.js');
+
+      const fakeNodeCollected = await collectTestMainLogs('\\\\corp\\apps\\desktop\\Al');
+      const fakeNodeRec = fakeNodeCollected.records.find(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=VmFakeNodeUrlEmitter'),
+      );
+      expect(fakeNodeRec?.msg).toContain('emitter=VmFakeNodeUrlEmitter event=closed count=11');
+      expect(fakeNodeRec?.msg).toContain('<redacted>:1:');
+      expect(fakeNodeRec?.msg).not.toContain('private.example.test');
+      expect(fakeNodeRec?.msg).not.toContain('PRIVATE_PATH');
+      expect(fakeNodeRec?.msg).not.toContain('worker.js');
     } finally {
       homedirSpy.mockRestore();
       setLogLevel(prevLevel);
@@ -808,10 +840,31 @@ describe('main 日志的记录边界（写侧）', () => {
       },
       {
         label: '伪造 node: 模块带查询参数或路径穿越时 fail-closed',
-        homeDir: '/Users/alice',
+        homeDir: 'C:\\Users\\alice',
         frame: '    at run (node:events?token=PRIVATE_FAKE_NODE:1:2)',
         expected: '  at run (<redacted>:1:2)',
         forbidden: ['PRIVATE_FAKE_NODE', 'node:events'],
+      },
+      {
+        label: '带主机部分的 node:// URL 不得当作 Node 内置模块放行',
+        homeDir: 'C:\\Users\\alice',
+        frame: '    at run (node://private.example.test/PRIVATE_PATH/worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['private.example.test', 'PRIVATE_PATH', 'worker.js', 'node://'],
+      },
+      {
+        label: '未确认的自定义 node: 与伪造 node:internal 路径均 fail-closed',
+        homeDir: 'C:\\Users\\alice',
+        frame: '    at run (node:internal/PRIVATE_ORG/secret.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_ORG', 'secret.js', 'node:internal'],
+      },
+      {
+        label: '非内置单冒号 node:private.example.test 路径同样 fail-closed',
+        homeDir: 'C:\\Users\\alice',
+        frame: '    at run (node:private.example.test/PRIVATE_PATH/worker.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['private.example.test', 'PRIVATE_PATH', 'worker.js'],
       },
       {
         label: '未知自定义协议与 blob/ws 协议均不泄露载荷',
