@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { Writable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
@@ -15,6 +15,8 @@ configurePreRunNodeScriptSpawner((script, cwd) => {
       stdio: ['ignore', 'pipe', 'pipe'], serviceName: 'cindy-schedule-hook' });
   const worker = adaptPluginNodeProcess(child, true);
   const events = new EventEmitter();
+  let spawned = false;
+  child.once('spawn', () => { spawned = true; });
   let ready = false;
   const waiting: Array<() => void> = [];
   const whenReady = (fn: () => void) => { if (ready) fn(); else waiting.push(fn); };
@@ -33,15 +35,37 @@ configurePreRunNodeScriptSpawner((script, cwd) => {
   let signalCode: string | null = null;
   let exited = false;
   let streams = 2;
-  const close = () => { if (exited && streams === 0) events.emit('close', exitCode, signalCode); };
+  let closed = false;
+  let drainTimer: NodeJS.Timeout | undefined;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(drainTimer);
+    if (streams !== 0) {
+      for (const pipe of [child.stdout, child.stderr]) {
+        if (pipe instanceof Readable) pipe.destroy();
+      }
+    }
+    events.emit('close', exitCode, signalCode);
+  };
   for (const stream of [worker.stdout, worker.stderr]) {
-    (stream as NodeJS.ReadableStream).once('end', () => { streams--; close(); });
+    (stream as NodeJS.ReadableStream).once('end', () => {
+      streams--;
+      if (exited && streams === 0) close();
+    });
   }
   worker.once('spawn', () => { ready = true; for (const fn of waiting.splice(0)) fn(); });
   worker.on('error', error => { stdin.destroy(error); events.emit('error', error); });
   worker.on('exit', (code, signal) => {
-    exitCode = code; signalCode = signal; exited = true;
-    events.emit('exit', code, signal); close();
+    // A short-lived hook can exit before its stdin-ready message arrives.
+    exitCode = spawned || ready ? code : null;
+    signalCode = signal;
+    exited = true;
+    events.emit('exit', exitCode, signal);
+    // Windows may omit EOF on an unused pipe. Give pending output a bounded
+    // opportunity to arrive after the native exit notification.
+    if (streams === 0) close();
+    else drainTimer = setTimeout(close, 100);
   });
   Object.defineProperties(events, {
     pid: { get: () => worker.pid }, exitCode: { get: () => exitCode }, signalCode: { get: () => signalCode },

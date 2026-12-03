@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "Current {{version}}. It updates automatically during the update hours.",
       "badgeScheduled": "Scheduled",
       "sleepAfterUpdate": "Can sleep after the update",
-      "wakeAfterUpdate": "Can wake after the update"
+      "wakeAfterUpdate": "Can wake after the update",
+      "retiredBadge": "No longer issued"
     },
     "onboarding": {
       "subtitle": "Claim and manage your cloud Cindy",
