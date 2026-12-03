@@ -295,7 +295,7 @@ describe('main 日志的记录边界（写侧）', () => {
     setLogLevel('info');
     try {
       class BrowserWindow extends EventEmitter {
-        token = 'PRIVATE_EMITTER_TOKEN';
+        token = 'PRIVATE_FAKE_EMITTER_TOKEN';
         title = 'PRIVATE_WINDOW_TITLE';
         userMessage = 'PRIVATE_USER_MESSAGE';
         email = 'alice.secret@example.com';
@@ -324,8 +324,8 @@ describe('main 日志的记录边界（写侧）', () => {
           '    at customHomePath (D:\\Work\\John Smith\\cindy\\custom.ts:7:1)',
           '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
           '    at pathQueryHook (https://example.test/hook?q=/home/alice/PRIVATE_PATH_QUERY_SUFFIX/app.js&p=/Users/John Smith/PRIVATE_SPACED_QUERY/x.js:1:2)',
-          "    at quotedCredHook (https://example.test/hook?token='PRIVATE_CREDENTIAL/home/alice'&redirect=/entry.js:1:2)",
-          '    at leakTrace (https://example.com/trace?token=sk-ant-PRIVATE_SK_KEY_1234567890:8:1)',
+          "    at quotedCredHook (https://example.test/hook?token='PRIVATE_FAKE_CREDENTIAL/home/alice'&redirect=/entry.js:1:2)",
+          '    at leakTrace (https://example.com/trace?token=PRIVATE_FAKE_TRACE_TOKEN:8:1)',
           '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
         ].join('\n'),
       });
@@ -334,7 +334,7 @@ describe('main 日志的记录边界（写侧）', () => {
 
       const content = await readMainLogContaining('MaxListenersExceededWarning emitter=BrowserWindow');
       // 写盘阶段就必须已完成脱敏与边界清洗（含带空格的 Windows/POSIX 用户名），而非仅靠 collectLogs 二次脱敏兜底。
-      expect(content).not.toContain('PRIVATE_EMITTER_TOKEN');
+      expect(content).not.toContain('PRIVATE_FAKE_EMITTER_TOKEN');
       expect(content).not.toContain('PRIVATE_WINDOW_TITLE');
       expect(content).not.toContain('PRIVATE_USER_MESSAGE');
       expect(content).not.toContain('PRIVATE_MSG_BEARER');
@@ -343,8 +343,8 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(content).not.toContain('PRIVATE_QUERY_SECRET');
       expect(content).not.toContain('PRIVATE_PATH_QUERY_SUFFIX');
       expect(content).not.toContain('PRIVATE_SPACED_QUERY');
-      expect(content).not.toContain('PRIVATE_CREDENTIAL');
-      expect(content).not.toContain('PRIVATE_SK_KEY_1234567890');
+      expect(content).not.toContain('PRIVATE_FAKE_CREDENTIAL');
+      expect(content).not.toContain('PRIVATE_FAKE_TRACE_TOKEN');
       expect(content).not.toContain('PRIVATE_STACK_FORGED_HEADER');
       expect(content).not.toContain('John');
       expect(content).not.toContain('Smith');
@@ -395,6 +395,7 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(record).toContain('D:\\Work\\<user>\\cindy\\custom.ts:7:1');
       expect(record).toContain('at pathQueryHook (https://example.test/hook?q=<redacted:url-query-value>&p=<redacted:url-query-value>');
       expect(record).toContain('at quotedCredHook (https://example.test/hook?token=<redacted:sensitive-field>&redirect=<redacted:url-query-value>');
+      expect(record).toContain('at leakTrace (https://example.com/trace?token=<redacted:sensitive-field>');
       expect(record).not.toContain('PRIVATE_');
       expect(record).not.toContain('forgedFromMsg');
       expect(record).not.toContain('John');
@@ -536,9 +537,9 @@ describe('main 日志的记录边界（写侧）', () => {
           '    at queryEnd (https://example.test/hook?p=/Users/John Smith&next=/PRIVATE_NEXT.js:1:2)',
           '    at fileQuery (file:///Users/John Smith?token=PRIVATE_FILE_TOKEN:1:2)',
           "    at quotedSpaced (https://example.test/hook?token='PRIVATE_CRED/Users/John Smith/sub'&redirect=/PRIVATE_REDIR.js:1:2)",
-          "    at quotedAlphaSuffix (https://example.test/hook?token='PRIVATE_CRED_SUFFIX/home/alice'suffix/app.js:1:2)",
-          "    at quotedAfterUnclosed (https://example.test/hook?a='x&b=\"y&token='PRIVATE_CRED_UNCLOSED/home/alice'suffix/app.js:1:2)",
-          "    at quotedAfterApos (https://example.test/hook?a=it's&token='PRIVATE_CRED_AFTER_APOS/home/alice'suffix/app.js:1:2)",
+          "    at quotedAlphaSuffix (https://example.test/hook?token='PRIVATE_FAKE_CRED_SUFFIX/home/alice'suffix/app.js:1:2)",
+          "    at quotedAfterUnclosed (https://example.test/hook?a='x&b=\"y&token='PRIVATE_FAKE_CRED_UNCLOSED/home/alice'suffix/app.js:1:2)",
+          "    at quotedAfterApos (https://example.test/hook?a=it's&token='PRIVATE_FAKE_CRED_AFTER_APOS/home/alice'suffix/app.js:1:2)",
           "    at aposAfterClosed (https://example.test/hook?a='x'&p=C:\\Users\\Alice O'Connor\\PRIVATE_AFTER_CLOSED\\x.js:1:2)",
           "    at apostrophePath (C:\\Users\\Alice O'Connor\\app.js:1:2)",
           '    at parenPath (C:\\Users\\Alice (Dev)\\app.js:1:2)',
@@ -590,7 +591,7 @@ describe('main 日志的记录边界（写侧）', () => {
         count: 11,
         stack: [
           'MaxListenersExceededWarning: leak',
-          "    at quotedKnown (https://example.test/hook?token='PRIVATE_KNOWN_APOS/home/alice'suffix/app.js:1:2)",
+          "    at quotedKnown (https://example.test/hook?token='PRIVATE_FAKE_KNOWN_APOS/home/alice'suffix/app.js:1:2)",
         ].join('\n'),
       },
       { homeDir: "/home/alice'suffix" },
@@ -598,7 +599,7 @@ describe('main 日志的记录边界（写侧）', () => {
     expect(knownAposInQuoted).toContain(
       'at quotedKnown (https://example.test/hook?token=<redacted:sensitive-field>',
     );
-    expect(knownAposInQuoted).not.toContain('PRIVATE_KNOWN_APOS');
+    expect(knownAposInQuoted).not.toContain('PRIVATE_FAKE_KNOWN_APOS');
     expect(knownAposInQuoted).not.toContain('alice');
 
     // 回归：当系统真实 homeDir 本身含撇号/括号/`&` 时（如 C:\Users\Alice O'Connor、C:\Users\Alice (Dev)、C:\Users\Alice & Bob），
