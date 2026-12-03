@@ -170,6 +170,8 @@ function providerRecoveryHarness() {
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
+    peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
     flushMakerEventBatchesOnReconnect: () => {}, snapshotSubscriptions: () => [], flushRemoteInvokeResultOutboxOnReconnect: () => {},
   });
   routeOfflineRegistration.runInContext(context);
@@ -532,6 +534,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       sharedHostSourceEpoch: 1,
       presenceOnlineByDevice: new Map(),
       presenceAvailableByDevice: new Map(),
+      peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
+    primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
       broadcast, DEVICE_LINK_PUSH,
     });
     expect(callbacks).toHaveLength(1);
@@ -718,11 +722,16 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
     const presenceHandler = deviceLinkHost.indexOf('client.onPresenceChanged');
     const applyPresenceName = deviceLinkHost.indexOf(
-      'applyControllerDisplayNamePresence({',
+      'noteControllerDisplayName(snap.deviceId, snap.deviceName,',
       presenceHandler,
     );
     expect(presenceHandler).toBeGreaterThanOrEqual(0);
     expect(applyPresenceName).toBeGreaterThan(presenceHandler);
+    const nameUpdater = deviceLinkHost.slice(
+      deviceLinkHost.indexOf('export function noteControllerDisplayName('),
+      deviceLinkHost.indexOf('async function readSshAccessDeviceDirectory('),
+    );
+    expect(nameUpdater).toContain('applyControllerDisplayNamePresence({');
 
     // guard 不写缓存时，dispatch 继续按「数据库名 → 自报名 → 短 ID」回退。
     expect(dispatch).toContain(

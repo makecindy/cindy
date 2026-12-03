@@ -7,6 +7,7 @@ import {
 } from '../../shared/worktreeWorkspaceClutter';
 import { getDbClient } from '../localDb/client/current';
 import { gitExec } from './gitExec';
+import { estimateDirectoryDiskBytes } from './idleWorktreeCleanup';
 import { listRecycleRecords } from './recycleJournal';
 
 export interface WorkspaceClutterDeps {
@@ -14,6 +15,7 @@ export interface WorkspaceClutterDeps {
   readActiveWorktreePaths?: () => Promise<string[]>;
   listFailedRecyclePaths?: () => Promise<string[]>;
   realpath?: (p: string) => Promise<string>;
+  estimateDiskBytes?: (p: string) => Promise<{ bytes: number; approximate: boolean } | null>;
 }
 
 const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
@@ -152,6 +154,7 @@ export async function readWorkspaceClutterSummary(
   );
 
   const protectedWorktreePaths: string[] = [];
+  const idleWorktreePaths: string[] = [];
   let activeWorktreeCount = 0;
   for (const wt of linkedWorktrees) {
     if (
@@ -161,11 +164,28 @@ export async function readWorkspaceClutterSummary(
       if (protectedWorktreePaths.length < MAX_PROTECTED_PATHS_IN_SUMMARY) {
         protectedWorktreePaths.push(wt.physical);
       }
+    } else {
+      idleWorktreePaths.push(wt.physical);
     }
   }
 
   const worktreeCount = linkedWorktrees.length;
   const idleWorktreeCount = Math.max(0, worktreeCount - activeWorktreeCount);
+
+  // Best-effort cached disk size for idle worktrees (skip default disk IO when tests mock gitExec).
+  const estimateFn = deps?.estimateDiskBytes ?? (!deps?.gitExec ? estimateDirectoryDiskBytes : undefined);
+  let estimatedIdleBytes: number | undefined;
+  if (estimateFn && idleWorktreePaths.length > 0) {
+    const sizes = await mapBounded(idleWorktreePaths.slice(0, 20), 4, async (wtPath) => {
+      try {
+        return (await estimateFn(wtPath))?.bytes ?? 0;
+      } catch {
+        return 0;
+      }
+    });
+    const sum = sizes.reduce((acc, n) => acc + n, 0);
+    if (sum > 0) estimatedIdleBytes = sum;
+  }
 
   const cindyManagedPrefix =
     normalizePathKey(path.join(physicalRepo, '.cindy-worktrees')) + path.sep;
@@ -203,6 +223,7 @@ export async function readWorkspaceClutterSummary(
     activeWorktreeCount,
     failedCleanupCount,
     protectedWorktreePaths,
+    ...(estimatedIdleBytes !== undefined ? { estimatedIdleBytes } : {}),
     tier,
   };
 }

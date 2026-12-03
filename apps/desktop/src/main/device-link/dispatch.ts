@@ -613,7 +613,6 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
   const {
     readUsageWidgetSnapshot = unavailable('readUsageWidgetSnapshot'),
     configureStandbyGuestCleanup,
-    prepareShareAvailability = unavailable('prepareShareAvailability'),
     readZhipuCodingPlanAccountUsage,
     isRemoteProviderInvocationAllowed,
     readKimiCodingAccountUsage = unavailable('readKimiCodingAccountUsage'),
@@ -624,7 +623,6 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     stopFilePeers,
     requestTaskMigration = unavailable('requestTaskMigration'),
     delegatedProviderShareGuestAccess,
-    locallyProvenProviderShareDelegation,
     delegatedProviderShareLeases,
     invalidateProviderShareDelegation,
     app,
@@ -1418,17 +1416,22 @@ function projectInvokeResultForTunnel(
     }
     // A display-only capability survives route redaction. Never forward a stored hint.
     delete rest.zhipuCodingPlanUsage;
+    delete rest.zhipuCodingPlanUsageAgents;
+    const runtimeAgents = ['claude-code', 'codex', 'pi'] as const;
     const view = p as unknown as import('@cindy/model-providers').ProviderView;
     if (sameAccountController && readZhipuCodingPlanAccountUsage && view.remoteInvocationEnabled === true
-      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey'
-      && Object.values(view.routing ?? {}).some(isZhipuCodingPlanRoute)) rest.zhipuCodingPlanUsage = true;
+      && view.connected && !view.suspended && !view.removed && view.auth?.method === 'apiKey') {
+      const zhipuAgents = runtimeAgents.filter(agent => isZhipuCodingPlanRoute(view.routing?.[agent]));
+      if (zhipuAgents.length > 0) {
+        rest.zhipuCodingPlanUsage = true;
+        rest.zhipuCodingPlanUsageAgents = zhipuAgents;
+      }
+    }
     delete rest.kimiCodingUsageAgents;
-    const kimiAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isKimiCodingProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const kimiAgents = runtimeAgents.filter(agent => isKimiCodingProvider(view, agent));
     if (kimiAgents.length) rest.kimiCodingUsageAgents = kimiAgents;
     delete rest.opencodeGoUsageAgents;
-    const opencodeGoAgents = (['claude-code', 'codex', 'pi'] as const)
-      .filter(agent => isOpenCodeGoProvider(p as unknown as import('@cindy/model-providers').Provider, agent));
+    const opencodeGoAgents = runtimeAgents.filter(agent => isOpenCodeGoProvider(view, agent));
     if (opencodeGoAgents.length) rest.opencodeGoUsageAgents = opencodeGoAgents;
     rest.routing = projectRoutingForDisplay(p.routing);
     return rest;
@@ -3500,11 +3503,27 @@ function syncForwarding(): void {
   );
 }
 
+/** Best-effort cap on synchronous `link-close('shutdown')` frames during app quit so a busy hub cannot burst or stall exit. */
+const MAX_SHUTDOWN_LINK_CLOSE_PEERS = 64;
+
 /** 把所有订阅控制端踢掉(被控开关关闭 / 用户一键断开 / 退出时调用) */
 function dropAllControllers(
   client: PeerLinks,
   reason: 'user' | 'toggle-off' | 'shutdown',
+  priorityControllers?: Iterable<string>,
 ): void {
+  // Capture active remote-agent controllers before abortAll() marks runs as closing,
+  // so shutdown can send a best-effort point-to-point `link-close('shutdown')` to
+  // currently active shared/remote-agent peers without broadcasting to idle peers.
+  const activeRemoteAgentControllers = reason === 'shutdown'
+    ? (() => {
+        try {
+          return remoteAgentHandler?.activeControllers?.() ?? [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
   stopFilePeers?.();
   remoteAgentHandler?.abortAll(reason === 'shutdown' ? 'app-quit' : 'navigation');
   remoteDesktop?.stop(
@@ -3515,17 +3534,23 @@ function dropAllControllers(
   remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
+    ...(reason === 'shutdown' && priorityControllers ? priorityControllers : []),
+    ...activeRemoteAgentControllers,
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
     ...acceptedLinkControllers.keys(),
     ...reportedControllerNameByDevice.keys(),
   ]);
+  let shutdownNotified = 0;
   for (const dst of controllerIds) {
-    try {
-      client.closeLink(dst, reason, 'inbound');
-    } catch (err) {
-      // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
-      log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+    if (reason !== 'shutdown' || shutdownNotified < MAX_SHUTDOWN_LINK_CLOSE_PEERS) {
+      try {
+        client.closeLink(dst, reason, 'inbound');
+      } catch (err) {
+        // 本地授权/订阅清理不能依赖弱网下 link-close 真正写进 socket。
+        log.warn(`closeLink to ${shortId(dst)} failed during ${reason}: ${String(err)}`);
+      }
+      if (reason === 'shutdown') shutdownNotified += 1;
     }
     clearReportedControllerName(dst);
   }
@@ -5992,12 +6017,6 @@ function projectProviderListForShare(
 async function runProviderShareInvoke(
   src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
-  if (payload?.channel === REMOTE_AGENT_CHANNEL && Array.isArray(payload.args)) {
-    const request = payload.args[0] as { op?: unknown } | undefined;
-    if (request?.op === 'open' && delegatedProviderShareGuestAccess?.(src) && !locallyProvenProviderShareDelegation?.(src)) {
-      try { await prepareShareAvailability(src); } catch { /* Normal O-issued grants do not require this endpoint. */ }
-    }
-  }
   const access = providerShareGuestAccess(src);
   if (!access) {
     logProviderShareDenial(src, `invoke ${typeof payload?.channel === 'string' ? payload.channel : '?'}`);
@@ -6345,31 +6364,44 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
         : null;
       const failure = providerShareDelegationErrorKind(error);
-      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+      const rawRequest = payload.args?.[0];
+      const delegateRequest = rawRequest && typeof rawRequest === 'object'
+        && (rawRequest as { op?: unknown }).op === 'delegate'
+        ? rawRequest as { action?: unknown }
+        : null;
+      const wireMessage = bracketed
+        ? message
+        : failure === 'denied'
+          ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+          : failure === 'invalid'
+            ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+            : failure === 'rate'
+              ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+              : message === 'REMOTE_AGENT_INVALID'
+                ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed';
+      if ((!bracketed && message !== 'REMOTE_AGENT_INVALID') || delegateRequest) {
+        const delegateAction = delegateRequest
+          ? (delegateRequest.action === 'grant' || delegateRequest.action === 'revoke'
+            || delegateRequest.action === 'disarm-standby' ? delegateRequest.action : 'other')
+          : undefined;
+        const wireCode = /^\[([A-Z_]+)\]/.exec(wireMessage)?.[1];
         log.warn('remote agent handler failed', {
-          op: diagnosticOperation(payload),
+          op: delegateRequest ? 'delegate' : diagnosticOperation(payload),
+          ...(delegateAction ? { action: delegateAction } : {}),
           from: shortId(src),
           errorName: typeof record?.name === 'string' ? record.name : typeof error,
           ...(typeof record?.code === 'string' ? { code: record.code } : {}),
           ...(typeof record?.status === 'number' ? { status: record.status } : {}),
           ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+          ...(delegateRequest ? { failure, ...(wireCode ? { wireCode } : {}) } : {}),
         });
       }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: failure === 'denied'
-            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
-            : failure === 'invalid'
-              ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : failure === 'rate'
-                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
-                : bracketed
-                  ? message
-                  : message === 'REMOTE_AGENT_INVALID'
-                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+          message: wireMessage,
         },
       };
     }

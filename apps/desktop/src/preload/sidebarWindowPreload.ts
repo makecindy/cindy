@@ -56,6 +56,8 @@ import {
   SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL,
   SIDEBAR_TAB_WINDOW_PRESENTATION_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL,
+  SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
   SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL,
 } from '../shared/sidebarTabWindow';
 import type {
@@ -130,6 +132,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
+  onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
+    onPayload('window-maximized-change', cb),
+  getWindowMaximizedState: (): Promise<boolean> =>
+    ipcRenderer.invoke('get-window-maximized-state'),
   windowClose: (): void => ipcRenderer.send('window-close'),
   logToMain: (
     level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',
@@ -386,6 +392,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : instanceId === undefined
         ? ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose)
         : ipcRenderer.invoke('ghosts:resolve-panel-media', uri, purpose, instanceId),
+    acquirePanelSlot: (
+      instanceKey: string,
+      requestId?: string,
+      scope?: string,
+    ): Promise<{ acquired: boolean; token: string | null }> =>
+      scope !== undefined
+        ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId, scope)
+        : requestId === undefined
+          ? ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey)
+          : ipcRenderer.invoke('ghosts:acquire-panel-slot', instanceKey, requestId),
+    releasePanelSlot: (
+      instanceKey: string,
+      token: string,
+      scope?: string,
+    ): Promise<{ released: boolean }> =>
+      scope === undefined
+        ? ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token)
+        : ipcRenderer.invoke('ghosts:release-panel-slot', instanceKey, token, scope),
     runtimeStates: (): Promise<{ states: Record<string, string> }> =>
       ipcRenderer.invoke('ghosts:runtime-states'),
     onChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('ghosts:changed', cb),
@@ -486,6 +510,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL, request),
     onCloseRequested: (cb: () => void): (() => void) =>
       onPayload(SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL, cb),
+    onTeardown: (cb: () => void): (() => void) =>
+      onPayload(SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL, cb),
+    teardownDone: (): Promise<void> =>
+      ipcRenderer.invoke(SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL),
     onVisibilityChanged: (cb: (payload: { visible: boolean }) => void): (() => void) =>
       onPayload(SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL, cb),
     onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
