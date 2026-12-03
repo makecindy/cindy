@@ -465,11 +465,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
   });
 
   it('MachineSwitcherMenu 展开菜单无标题行、无 trigger tooltip', () => {
-    // 「远程机器」标题行已移除(2026-07 用户定稿);有远程时菜单从「所有」开始,
-    // 无远程时从远程连接设置开始。trigger 也不包 <Tip>。
+    // 2026-08-13 定稿：段头触发按钮不包 Tip；菜单内的行级动作仍可有提示。
     expect(menuSource).not.toContain('py-1.5 text-xs font-medium');
-    expect(menuSource).not.toMatch(/<Tip\b/);
-    expect(menuSource).not.toContain("from '@/components/ui/tooltip'");
+    expect(menuSource).toMatch(/<DropdownMenu\s[^>]*>\s*<DropdownMenuTrigger asChild>\s*<button\b/);
   });
 
   it('菜单项默认单选(整体替换选择),多选走行尾 hover 浮现的多选框', () => {
