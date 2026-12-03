@@ -1364,6 +1364,16 @@ export function createMakerHookSessionRunner(
           sessionProviderId = rowProviderId;
           createOpts.providerId = rowProviderId;
         }
+        if (!req.isNew) {
+          // 自定义提示词保存的软退役意图挂起时：复用路径直发前先关旧运行时
+          // （闲态立即关；后台在跑则 deferred，直发按原样投递、由回合收口
+          // 边界收敛）。随后的 startSession 经 createSessionOnce 重建为最新
+          // 指令运行时。
+          const existing = readImRuntimePorts().maker().getSession(req.sessionId);
+          if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
+            await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+          }
+        }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
               sessionProviderId = admitted.providerId;

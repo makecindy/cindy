@@ -2148,7 +2148,19 @@ export function createTurnRunner(
         }
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
       } else {
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
+        // 自定义提示词保存的软退役意图挂起时：直发不再复用旧指令运行时。
+        // 闲态先关（栅栏同参幂等），随后的重建把运行时换绑为最新指令实例
+        // （rebind 保观察者；旧实例由发布点栅栏延迟退役，后台在跑不中断）。
+        // 有在途回合则维持原样，由回合收口边界收敛。
+        const softPending = state.makerSession.hasPendingSoftRetirement?.() ?? false;
+        if (softPending && !state.makerSession.isTurnRunning()) {
+          await state.makerSession.closeAfterCurrentTurn({ soft: true }).catch(() => {});
+        }
+        await refreshSessionAfterPendingAgentSwitch(
+          state, rowId, userId,
+          softPending && !state.makerSession.isTurnRunning()
+            ? { forceRefresh: true } : undefined,
+        );
       }
       // 重建/换绑期间 state 仍可能被别的路径清掉（用户关任务、账号边界…）。新运行时若没有
       // 观察者，继续 send 只会把这一轮的输出丢在没人收的地方；宁可明确失败并留下 code。

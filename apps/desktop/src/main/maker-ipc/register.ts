@@ -22,7 +22,10 @@ import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolPr
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
-import { invalidateLocalUserPromptRuntimes } from '../maker-host/user-prompt-runtime-invalidation.js';
+import {
+  invalidateLocalUserPromptRuntimes,
+  whenColdCodexMarkerSweepSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
@@ -10032,6 +10035,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 维持请求快照原语义。
     if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
       try {
+        // 保存 IPC 先推进代数、再做关闭等待：冷恢复可能排在清扫落定之前。
+        // admit 边界先等最近一次冷标记清扫落定再读行值，读取/清扫的先后就
+        // 不再决定本次启动用旧还是新指令。
+        await whenColdCodexMarkerSweepSettled();
         const rowMarker = await readCodexHistoryHasProductPrompt(o.id);
         // 行值 false：保存时清扫已把「线程历史含旧提示词」的标记清掉，快照
         // 里的 true 已过期，显式传 false 让 resume 重投最新 developerInstructions

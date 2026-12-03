@@ -59,7 +59,20 @@ const STARTUP_PROMPT_AGENT_KINDS: ReadonlySet<Session['agentKind']> = new Set([
  * 在发布后检测代数落后并延迟退役（不拒绝在途启动）；本函数负责已发布的存量实例。
  * 已发布且捕获后仍存活的实例由 closeSessionIfCurrent 精确绑定；保存后才启动
  * 的会话自带最新值，栅栏不会误伤。跨进程 IPC 单轮完成，无需 generation 持久化。
+ *
+ * 冷 Codex 清扫排在关闭等待之前，并用 whenColdCodexMarkerSweepSettled 暴露
+ * 完成信号：admit 边界的标记读取（register.ts）先等它落定，避免「保存先推进
+ * 代数、清扫还在等关闭」的窗口里，冷恢复读到旧的 true 而沿用旧指令。
  */
+
+/** 最近一次冷 Codex 标记清扫的落定信号（保存 IPC 串行到达，单 Promise 足够）。 */
+let lastColdMarkerSweep: Promise<void> = Promise.resolve();
+
+/** 等「最近一次保存」的冷标记清扫落定；admit 边界读取行标记前必须先 await。 */
+export function whenColdCodexMarkerSweepSettled(): Promise<void> {
+  return lastColdMarkerSweep;
+}
+
 export async function invalidateLocalUserPromptRuntimes(
   maker: UserPromptInvalidationMaker,
 ): Promise<UserPromptRuntimeInvalidationResult> {
@@ -108,23 +121,27 @@ export async function invalidateLocalUserPromptRuntimes(
   });
   // 冷 Codex 会话（无活运行时）：DB 的 product-prompt 标记仍为 true，原生
   // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型 ——
-  // 保存时同批清标记（活运行时由上方退役路径清，同值幂等；跳过 live 集
-  // 避免与在途退役写竞争）。
+  // 保存时先清标记再做关闭等待（活运行时由下方退役路径清，同值幂等；跳过
+  // live 集避免与在途退役写竞争），保证恢复窗口里行值已落定。
+  const liveIds = new Set(requestedSessionIds);
   let coldMarkersCleared = 0;
-  try {
-    const liveIds = new Set(requestedSessionIds);
-    const candidates = await listCodexSessionsWithProductPromptMarker();
-    for (const id of candidates) {
-      if (liveIds.has(id)) continue;
-      try {
-        const meta = await maker.getSessionMeta(id);
-        if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
-          await writeCodexHistoryHasProductPrompt(id, false);
-          coldMarkersCleared += 1;
-        }
-      } catch { /* 边界未知不越界 */ }
-    }
-  } catch { /* 标记清扫失败不阻塞退役结果 */ }
+  const markerSweep = (async () => {
+    try {
+      const markerCandidates = await listCodexSessionsWithProductPromptMarker();
+      for (const id of markerCandidates) {
+        if (liveIds.has(id)) continue;
+        try {
+          const meta = await maker.getSessionMeta(id);
+          if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
+            await writeCodexHistoryHasProductPrompt(id, false);
+            coldMarkersCleared += 1;
+          }
+        } catch { /* 边界未知不越界 */ }
+      }
+    } catch { /* 标记清扫失败不阻塞退役结果 */ }
+  })();
+  lastColdMarkerSweep = markerSweep;
+  await markerSweep;
   return {
     requestedSessionIds,
     deferredSessionIds: outcomes.flatMap((outcome, index) =>

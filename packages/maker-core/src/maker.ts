@@ -1550,11 +1550,19 @@ export class Maker {
    * 保存只会造成一次多余的发布后退役，不会漏接。由 main 在预检完成后、
    * 建会话前调用，保证「重建必读新值」对预检窗口成立。
    */
+  /**
+   * 同边界读取最新启动提示词并捕获启动代数：先取代数再读值（中间的保存只会
+   * 触发发布后退役，不会漏接）。读取器失败不 reject —— 返回 undefined 值并
+   * 保留已捕获的代数，调用方保留自己的快照兜底，发布点栅栏仍会在「读取期间
+   * 有保存推进代数」时命中（makerSendTransaction / hook / IM 直发共用该语义）。
+   */
   readLatestStartupUserPrompt(
     read: () => string | undefined | Promise<string | undefined>,
   ): Promise<{ userPrompt: string | undefined; generation: number }> {
     const generation = this.localUserPromptRuntimeGeneration;
-    return Promise.resolve(read()).then((userPrompt) => ({ userPrompt, generation }));
+    return Promise.resolve(read())
+      .then((userPrompt) => ({ userPrompt, generation }))
+      .catch(() => ({ userPrompt: undefined, generation }));
   }
 
   /** 列出所有当前激活的 session */
