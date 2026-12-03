@@ -967,4 +967,34 @@ describe('shared computers that refuse or stay offline', () => {
     expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
     expect(await directory.probe('share:s7', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
   });
+
+  // Regression (R6-B #1): same-account remote built-in tasks may omit `providerId` (`null`/`''`),
+  // resolving their default source from the remote device's catalog by `agentKind` + `model`.
+  it('probes default source for same-account remote built-in tasks when providerId is empty', async () => {
+    let online = false;
+    let remoteControlEnabled = true;
+    const codexView = view('openai', 'OpenAI', {
+      agents: ['codex'],
+      models: { codex: [{ id: 'gpt-5.4', name: 'GPT-5.4' }] as ProviderView['models']['codex'] },
+      routing: { codex: {} } as ProviderView['routing'],
+    });
+    const readDeviceProviders = vi.fn()
+      .mockResolvedValueOnce([codexView as unknown as ProviderView])
+      .mockResolvedValueOnce([view('anthropic', 'Claude')]);
+    const directory = createProviderGroupDirectory(deps({
+      listDevices: async () => [device('mini', { online, remoteControlEnabled })],
+      readDeviceProviders,
+    }));
+
+    // Offline device -> 'offline' (bounded wait keeps waiting).
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('offline');
+    // Online with matching default source -> 'ok'.
+    online = true;
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('ok');
+    // Online with only an unrelated connected provider (no codex / gpt-5.4) -> 'unavailable'.
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
+    // Online with remote control disabled -> 'unavailable'.
+    remoteControlEnabled = false;
+    expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
+  });
 });

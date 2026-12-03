@@ -6,8 +6,9 @@
  * 分享来的读收到的分享 + `share:<id>` 的目录(新版分享者带上本账号在那台正在运行的任务数 `guestRunning`)。
  * 目录短时缓存，避免设置页刷新与连续分配时反复读远端。
  */
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { readProviderRunningTurns, readProviderShareGuestRunning, type ProviderMetadataContinuity, type ProviderShareReceived } from '@cindy/device-link';
+import { resolveRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
 
 import {
   PROVIDER_SHARE_AGENT_DEVICE_PREFIX,
@@ -153,7 +154,11 @@ export interface ProviderGroupDirectory {
    * 本机现在连不连得上那台电脑上的这个供应商：不用缓存，现读设备列表与那台的目录(同账号电脑、分享来的电脑；
    * `agentDeviceId` 用任务记录里的写法)。自动换电脑前等那台恢复时用。
    */
-  probe(agentDeviceId: string, providerId: string, options?: { agentKind?: string }): Promise<ResolvedMemberState>;
+  probe(
+    agentDeviceId: string,
+    providerId: string,
+    options?: { agentKind?: string; model?: string },
+  ): Promise<ResolvedMemberState>;
   /**
    * 组员给人看的名字(换电脑的活动记录用)：分享来的电脑只用分享者的昵称，不用电脑名
    * (provider-sharing.md §6)，读不到这条分享时为空；其余沿用加入时的快照。
@@ -588,6 +593,36 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
             return 'unavailable';
           }
           return 'offline';
+        }
+      }
+      // Unbound same-account remote built-in tasks may leave `providerId` unset (`null`/`''`)
+      // and resolve their default source from the remote device's authorized catalog by
+      // `(agentKind, model)` using the exact `deviceCatalog.ts:resolveRemoteProviderRoute` rule.
+      if (!share && !providerId && options?.agentKind && options?.model) {
+        devices = null;
+        const deviceList = await readDevices().catch(() => null);
+        const device = deviceList?.find((d) => d.deviceId === agentDeviceId);
+        if (device?.online && !isControllable(device)) return 'unavailable';
+        if (!device || !isControllable(device)) return 'offline';
+        let catalog: ProviderGroupCatalogRead;
+        try {
+          catalog = await readCatalogState(agentDeviceId, true);
+        } catch {
+          return 'offline';
+        }
+        try {
+          resolveRemoteProviderRoute(
+            {
+              agentDeviceId,
+              agentKind: options.agentKind as AgentKind,
+              providerId: null,
+              model: options.model,
+            },
+            { views: catalog.views, stale: catalog.stale },
+          );
+          return 'ok';
+        } catch {
+          return 'unavailable';
         }
       }
       const member: ProviderGroupMember = {

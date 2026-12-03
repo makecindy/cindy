@@ -269,6 +269,7 @@ export interface ProviderGroupServiceDeps {
   /** A live G→M handle may ask O for a bounded switch token after a run failure. */
   directGuestSession?(sessionId: string): {
     ownerRoute: string;
+    target?: string;
     requestSwitch(): Promise<string | undefined>;
     /** A failed turn may outlive its runtime handle, but never its original authorization. */
     captureRecovery?(): DirectGuestRecovery | null;
@@ -721,24 +722,36 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       signal?: AbortSignal;
       /** 已经确认这台用不了(组的状态里冷却中、离线已久)：不等，直接 `gone`。只在确实连不上、要开始等时问。 */
       knownDown?: () => Promise<boolean>;
-      /** 用于探测插件引擎(`acp`)或其他引擎目录。 */
+      /** 用于探测插件引擎(`acp`)或未指定来源时的默认来源目录。 */
       agentKind?: string;
+      /** 未指定来源(`providerId = null`)时按执行端目录解析默认来源所需的模型名。 */
+      model?: string;
+      /** 已知 pinned 执行机 peer 时优先订阅具体 peer 的上线唤醒。 */
+      wakeDeviceId?: string;
       /** 覆盖最大重试次数（如收到优雅重启通知时）。 */
       maxAttempts?: number;
     },
   ): Promise<ReturnOutcome> {
     const { agentDeviceId, providerId } = route;
-    if (!agentDeviceId || (!providerId && options?.agentKind !== 'acp' && !options?.probe)) return 'gone';
+    const canProbeDefaultSource = Boolean(options?.agentKind && options?.model);
+    if (!agentDeviceId || (!providerId && options?.agentKind !== 'acp' && !options?.probe && !canProbeDefaultSource)) return 'gone';
     const maxAttempts = options?.maxAttempts ?? PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS;
     const signal = options?.signal;
+    const wakeKey = options?.wakeDeviceId ?? agentDeviceId;
     const current = () => isCurrent() && signal?.aborted !== true;
+    const probeOptions = options?.agentKind || options?.model
+      ? {
+          ...(options?.agentKind ? { agentKind: options.agentKind } : {}),
+          ...(options?.model ? { model: options.model } : {}),
+        }
+      : undefined;
     const probe = async () =>
       (await untilAborted(
         withTimeout(
           options?.probe
             ? options.probe()
-            : options?.agentKind
-              ? deps.directory.probe(agentDeviceId, providerId ?? '', { agentKind: options.agentKind })
+            : probeOptions
+              ? deps.directory.probe(agentDeviceId, providerId ?? '', probeOptions)
               : deps.directory.probe(agentDeviceId, providerId ?? ''),
           PROVIDER_GROUP_PROBE_TIMEOUT_MS,
         ),
@@ -776,7 +789,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         return 'gone';
       }
       onAttempt?.(attempt, maxAttempts);
-      await sleepWithRecoveryWake(interruptedTurnResumeDelayMs(attempt), agentDeviceId, signal);
+      await sleepWithRecoveryWake(interruptedTurnResumeDelayMs(attempt), wakeKey, signal);
       if (!current()) return 'stopped';
       const state = await probe();
       if (!current()) return 'stopped';
@@ -1478,7 +1491,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         const row: ProviderGroupRemoteSessionRow | null = await (
           deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
         );
-        if (!row?.agentDeviceId || (!row.providerId && row.agentKind !== 'acp') || row.remoteHostId) return false;
+        if (!row?.agentDeviceId || (!row.providerId && row.agentKind !== 'acp' && !row.model) || row.remoteHostId) return false;
         if (!restartEligible) {
           // Shared tasks only opt into recovery inside their selected, enabled
           // group. A stale binding alone cannot grant the restart exception.
@@ -1499,7 +1512,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           const restartCandidateCurrent = () => deps.leaseRecovery(sessionId, token) === lease
             && (!direct || deps.directGuestSession?.(sessionId) === direct);
           const restartIsCurrent = () => isCurrent() && restartCandidateCurrent();
-          const noticedRestart = deps.isPeerRestarting?.(row.agentDeviceId!) === true;
+          const wakeDeviceId = direct?.target ?? row.agentDeviceId!;
+          const noticedRestart = deps.isPeerRestarting?.(wakeDeviceId) === true;
           const maxAttempts = noticedRestart
             ? PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS
             : PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS;
@@ -1511,6 +1525,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             connectionLost: true,
             retryUnavailable: true,
             agentKind: row.agentKind,
+            ...(!row.providerId && row.agentKind !== 'acp' && row.model ? { model: row.model } : {}),
+            ...(direct?.target ? { wakeDeviceId: direct.target } : {}),
             maxAttempts,
             ...(direct?.probeReconnect ? { probe: () => direct.probeReconnect!(restartIsCurrent) } : {}),
           }).catch((error: unknown) => {
@@ -1766,9 +1782,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     knownOffline: boolean,
     options: ProviderGroupBeforeSendOptions | undefined,
     isKnownDown: () => Promise<boolean>,
-    extra?: { agentKind?: string; probe?: () => Promise<'ok' | 'offline' | 'unavailable'> },
+    extra?: { agentKind?: string; model?: string; wakeDeviceId?: string; probe?: () => Promise<'ok' | 'offline' | 'unavailable'> },
   ): Promise<ReturnOutcome> {
-    const restarting = Boolean(route.agentDeviceId && deps.isPeerRestarting?.(route.agentDeviceId));
+    const wakeKey = extra?.wakeDeviceId ?? route.agentDeviceId;
+    const restarting = Boolean(wakeKey && deps.isPeerRestarting?.(wakeKey));
     const maxAttempts = restarting
       ? PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS
       : PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS;
@@ -1781,6 +1798,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         knownDown: isKnownDown,
         maxAttempts,
         ...(extra?.agentKind ? { agentKind: extra.agentKind } : {}),
+        ...(extra?.model ? { model: extra.model } : {}),
+        ...(extra?.wakeDeviceId ? { wakeDeviceId: extra.wakeDeviceId } : {}),
         ...(extra?.probe ? { probe: extra.probe } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
       });
@@ -1806,13 +1825,14 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
     ).catch(() => null);
     if (!row?.agentDeviceId || row.remoteHostId) return;
-    const restarting = deps.isPeerRestarting?.(row.agentDeviceId) === true;
-    const locallyOffline = deps.isPeerLocallyOffline?.(row.agentDeviceId) === true;
+    const direct = deps.directGuestSession?.(sessionId);
+    const peerKey = direct?.target ?? row.agentDeviceId;
+    const restarting = deps.isPeerRestarting?.(peerKey) === true;
+    const locallyOffline = deps.isPeerLocallyOffline?.(peerKey) === true;
     if (!restarting && !locallyOffline) return;
     if (!restarting && deps.hasLiveSession?.(sessionId) === true) return;
     if (!(await deps.isFailoverEligible(sessionId, { kind: 'reconnect' }))) return;
     if (options?.signal?.aborted) return;
-    const direct = deps.directGuestSession?.(sessionId);
     const route: ProviderGroupRoute = { agentDeviceId: row.agentDeviceId, providerId: row.providerId };
     await waitBeforeSend(
       sessionId,
@@ -1827,6 +1847,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       },
       {
         agentKind: row.agentKind,
+        ...(!row.providerId && row.agentKind !== 'acp' && row.model ? { model: row.model } : {}),
+        ...(direct?.target ? { wakeDeviceId: direct.target } : {}),
         ...(direct?.probeReconnect
           ? { probe: () => direct.probeReconnect!(() => options?.signal?.aborted !== true) }
           : {}),

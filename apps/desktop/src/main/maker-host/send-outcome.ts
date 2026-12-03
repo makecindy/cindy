@@ -40,6 +40,8 @@ export type HostSendOutcome = {
   busySessionIds?: string[];
   /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */
   startupAdmission?: 'subscription-account-limited';
+  /** Main-only structured replayability verdict from startup bootstrap (never replays uncertain non-idempotent writes). */
+  startupReplayScope?: 'full-bootstrap' | 'none';
   /** Local Codex admission stopped before dispatch. Shared account snapshot expiry. */
   accountReadRetryAt?: number;
 };
@@ -89,7 +91,7 @@ export interface SanitizedSendOutcomeError {
 export function createHostSendFailure(
   code: HostSendFailureCode,
   message: string,
-  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'accountReadRetryAt'>,
+  extra?: Pick<HostSendOutcome, 'busySessionIds' | 'startupAdmission' | 'startupReplayScope' | 'accountReadRetryAt'>,
 ): HostSendOutcome {
   return {
     kind: 'host-send',
@@ -98,6 +100,7 @@ export function createHostSendFailure(
     message,
     ...(extra?.accountReadRetryAt !== undefined ? { accountReadRetryAt: extra.accountReadRetryAt } : {}),
     ...(extra?.startupAdmission ? { startupAdmission: extra.startupAdmission } : {}),
+    ...(extra?.startupReplayScope ? { startupReplayScope: extra.startupReplayScope } : {}),
     ...(extra?.busySessionIds ? { busySessionIds: [...extra.busySessionIds] } : {}),
   };
 }

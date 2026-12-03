@@ -122,6 +122,34 @@ export function canRetrySharedTaskRecovery(error: unknown): boolean {
   return ['timeout', 'relay'].includes(sharedTaskFailureReason(error));
 }
 
+export type StartupBootstrapReplayScope = 'full-bootstrap' | 'none';
+
+const STARTUP_REPLAY_SCOPE_KEY = Symbol.for('cindy.startupBootstrapReplayScope');
+
+/**
+ * Attach a structured replayability verdict to a startup/bootstrap error so outer
+ * queue-head recovery knows whether full bootstrap may be re-entered safely without
+ * guessing from opaque error strings or replaying non-idempotent writes (e.g. `allocate`).
+ */
+export function attachStartupReplayScope<T extends Error>(
+  error: T,
+  scope: StartupBootstrapReplayScope,
+): T {
+  (error as T & { [STARTUP_REPLAY_SCOPE_KEY]?: StartupBootstrapReplayScope })[STARTUP_REPLAY_SCOPE_KEY] = scope;
+  return error;
+}
+
+/** Read the structured startup replayability verdict from an error or its cause chain. */
+export function readStartupReplayScope(error: unknown): StartupBootstrapReplayScope | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth += 1) {
+    const scope = (current as { [STARTUP_REPLAY_SCOPE_KEY]?: unknown })[STARTUP_REPLAY_SCOPE_KEY];
+    if (scope === 'full-bootstrap' || scope === 'none') return scope;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
 const REMOTE_STARTUP_TERMINAL_CODE = /\[(?:ACCESS_REVOKED|PERMISSION_DENIED|REMOTE_DISABLED|UNAUTHORIZED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_ACCOUNT_CHANGED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)|REMOTE_AGENT_BUSY|REMOTE_AGENT_PEER_TOO_OLD|PEER_TOO_OLD|VERSION_MISMATCH|PRECONDITION_FAILED|SUBSCRIPTION_ACCOUNT_(?:UNAVAILABLE|LOGIN_REQUIRED|LIMITED)|REMOTE_AGENT_RESUME_UNAVAILABLE|REMOTE_AGENT_GROUP_USAGE_LIMIT|REMOTE_AGENT_MEMBER_BUDGET_PAUSED|REMOTE_AGENT_INVALID)\]/;
 
 const REMOTE_STARTUP_TRANSIENT_CODE = /\[(?:DEVICE_OFFLINE|LINK_CLOSED|LINK_NOT_OPEN|NOT_CONNECTED|NOT_SENT|PEER_RESET|TIMEOUT|INVOKE_TIMEOUT|LINK_TIMEOUT|DEVICE_UNRESPONSIVE|REMOTE_AGENT_OFFLINE|REMOTE_AGENT_TIMEOUT|REMOTE_AGENT_UNRESPONSIVE|REMOTE_AGENT_SHARE_UNAVAILABLE|AGENT_NET_SOCKET_CLOSED|AGENT_NET_SESSION_CLOSED|NATIVE_CONNECTION_CLOSED|NATIVE_CONNECT_TIMEOUT)\]/;
@@ -129,12 +157,24 @@ const REMOTE_STARTUP_TRANSIENT_CODE = /\[(?:DEVICE_OFFLINE|LINK_CLOSED|LINK_NOT_
 /**
  * Pure classification for pre-dispatch `LAZY_CREATE_FAILED` errors on remote
  * sessions: true only for strictly transient link/offline/timeout errors that
- * can occur while a provider computer is restarting. Never matches denials,
- * quota/budget/model errors, share pause/removal, or history mismatches.
+ * can occur while a provider computer is restarting and where re-running full
+ * bootstrap is safe (never replays uncertain non-idempotent `allocate` or
+ * post-allocate steps, denials, quota/budget/model errors, share pause/removal,
+ * or history mismatches).
  */
-export function isRemoteStartupRestartRecoverableError(message: string): boolean {
+export function isRemoteStartupRestartRecoverableError(
+  message: string,
+  replayScope?: StartupBootstrapReplayScope,
+): boolean {
+  if (replayScope === 'none') return false;
   if (!message || isProviderSafetyRefusalError(message) || isQuotaExhaustedErrorMessage(message)) return false;
   if (REMOTE_STARTUP_TERMINAL_CODE.test(message)) return false;
+  const stage = sharedTaskRecoveryStage(message);
+  // Allocation / executor / capability / authorization failures may follow an
+  // already-sent or committed non-idempotent write (`op: 'allocate'`). Only the
+  // read-only `owner` stage (or an explicit `'full-bootstrap'` proof that the
+  // write never entered flight) may re-enter full bootstrap.
+  if (stage && stage !== 'owner' && replayScope !== 'full-bootstrap') return false;
   const recovery = sharedTaskRecoveryReason(message);
   if (recovery) return recovery === 'offline' || recovery === 'timeout' || recovery === 'relay';
   return REMOTE_STARTUP_TRANSIENT_CODE.test(message);
@@ -147,6 +187,8 @@ export interface ProbeSharedTaskOptions {
   onRecovered?: (wake: () => void) => () => void;
   /** Bounded offline retry window (ms) when `isRestarting()` is true. Default 120_000ms. */
   restartingOfflineBudgetMs?: number;
+  /** Optional parent monotonic deadline (`performance.now()` ms); nested probes never start new requests past it. */
+  deadlineAt?: number;
   /** Optional hook to reject retrying a specific error even if its reason is normally retryable. */
   shouldRetryError?: (error: unknown, reason: SharedTaskRecoveryReason) => boolean;
 }
@@ -185,7 +227,10 @@ export async function probeSharedTask<T>(
   const outageToleranceMs = observationGraceMs;
   const windowMs = outageToleranceMs + observationGraceMs;
   const startedAt = performance.now();
-  const deadline = startedAt + windowMs;
+  const baseDeadline = startedAt + windowMs;
+  const deadline = options?.deadlineAt !== undefined
+    ? Math.min(baseDeadline, options.deadlineAt)
+    : baseDeadline;
   const maxDelayMs = 20_000;
   const minJitter = 0.75;
   // One immediate and five ramp retries, then the shortest capped delay.
@@ -194,6 +239,9 @@ export async function probeSharedTask<T>(
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
     assertCurrent();
+    if (attempt > 0 && performance.now() > deadline) {
+      throw sharedTaskRecoveryError(stage, 'timeout');
+    }
     try {
       const value = await probe();
       signal?.throwIfAborted();

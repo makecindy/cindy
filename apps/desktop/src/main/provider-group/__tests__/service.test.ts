@@ -2625,4 +2625,60 @@ describe('unbound remote & plugin-engine provider restart silent wait', () => {
     expect(reconnecting).toHaveBeenCalledWith(1, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS, { providerRestarting: true });
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
   });
+
+  // Regression (R6-B #1): an unbound same-account remote built-in Codex task with `providerId: null`
+  // (resolved via the remote device's default source for its agentKind + model) must wait on
+  // `beforeSend` and auto-recover on mid-turn `remote_agent_restarted` after receiving shutdown,
+  // instead of returning `gone` before the first probe or bailing out at `:1450`.
+  it('waits on beforeSend and auto-recovers mid-turn for unbound same-account remote Codex tasks with providerId=null', async () => {
+    const h = harness();
+    let restarting = true;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const codexRow = {
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: null,
+      agentDeviceId: 'dev-remote-codex',
+      remoteHostId: null,
+      sdkSessionId: 'sdk-codex-1',
+    };
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => codexRow,
+      readRemoteSessionRow: async () => codexRow,
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // 1) beforeSend: waits while remote Codex computer is restarting, then wakes and proceeds.
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pendingSend = service.beforeSend('s-codex-default', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    wakeCb!();
+    await pendingSend;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+
+    // 2) mid-turn `remote_agent_restarted`: probes default source on the same device and continues.
+    h.probe.mockClear();
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const reconnecting = vi.fn();
+    const pendingTurn = service.onTurnError('s-codex-default-turn', { reason: 'remote_agent_restarted' }, 2, { reconnecting });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    expect(reconnecting).toHaveBeenCalledWith(1, 6, { providerRestarting: true });
+    wakeCb!();
+    await pendingTurn;
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    restarting = false;
+  });
 });

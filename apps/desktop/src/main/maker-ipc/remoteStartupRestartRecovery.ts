@@ -1,5 +1,8 @@
 import type { AutoResumeInfo } from '../../shared/agentInputQueue.js';
-import { isRemoteStartupRestartRecoverableError } from '../../shared/sharedTaskRecovery.js';
+import {
+  isRemoteStartupRestartRecoverableError,
+  type StartupBootstrapReplayScope,
+} from '../../shared/sharedTaskRecovery.js';
 import { REMOTE_STARTUP_RESTART_RECOVERY_REASON } from './botCandidateRecovery.js';
 import { interruptedTurnResumeDelayMs } from './interruptedTurnAutoResume.js';
 
@@ -60,7 +63,11 @@ export interface RemoteStartupRestartRecovery {
    * automatic retry. Returns the `AutoResumeInfo` takeover to place in
    * `autoResumePending`, or `null` when the error should surface immediately.
    */
-  schedule(sessionId: string, message: string): AutoResumeInfo | null;
+  schedule(
+    sessionId: string,
+    message: string,
+    options?: { replayScope?: StartupBootstrapReplayScope },
+  ): AutoResumeInfo | null;
   /** Cancel any in-flight wait and clear attempt counters (on Stop, user input, success, close). */
   reset(sessionId: string): void;
   /** Cancel all pending waits on shutdown/account boundary. */
@@ -95,8 +102,8 @@ export function createRemoteStartupRestartRecovery(
   };
 
   return {
-    schedule(sessionId, message) {
-      if (!isRemoteStartupRestartRecoverableError(message)) return null;
+    schedule(sessionId, message, options) {
+      if (!isRemoteStartupRestartRecoverableError(message, options?.replayScope)) return null;
       const agentDeviceId = deps.getRemoteAgentDeviceId(sessionId);
       if (!agentDeviceId) return null;
 

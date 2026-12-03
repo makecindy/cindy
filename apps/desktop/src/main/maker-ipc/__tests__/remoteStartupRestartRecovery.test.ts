@@ -419,4 +419,41 @@ describe('remoteStartupRestartRecovery', () => {
     recoveryC.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // Regression (Contract 3): non-idempotent shared-task `allocation` or post-allocate
+  // (`executor` / `capability`) transient failures must NEVER cause outer queue-head recovery
+  // to re-enter full bootstrap and replay `op: 'allocate'`, whereas read-only `owner` stage
+  // transient failures remain safely retryable.
+  it('refuses outer full-bootstrap replay on uncertain allocation or post-allocate failures, while retrying read-only owner stage', () => {
+    const recovery = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => true,
+      onPeerRecovered: () => () => {},
+      isEligible: async () => true,
+      retry: async () => 'resumed',
+      abandon: () => {},
+    });
+
+    // Non-idempotent allocate timeout/relay and post-allocate failures: MUST NOT replay full bootstrap.
+    expect(recovery.schedule(
+      'sess-alloc',
+      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_allocation] timed out',
+    )).toBeNull();
+    expect(recovery.schedule(
+      'sess-alloc-relay',
+      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_allocation] link closed',
+    )).toBeNull();
+    expect(recovery.schedule(
+      'sess-post-alloc',
+      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_executor] link open timed out',
+    )).toBeNull();
+
+    // Read-only owner stage (locate / pre-allocate caps) transient failure: safe to retry.
+    const ownerRetry = recovery.schedule(
+      'sess-owner',
+      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner] owner restarting',
+    );
+    expect(ownerRetry).toMatchObject({ attempt: 1, providerRestarting: true });
+    recovery.dispose();
+  });
 });

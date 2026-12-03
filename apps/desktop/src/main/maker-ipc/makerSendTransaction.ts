@@ -32,6 +32,7 @@ import {
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { readStartupReplayScope } from '../../shared/sharedTaskRecovery.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnosticId, type WorkdirDiagnosticLogger } from '../workdirDiagnostics.js';
 
@@ -1048,12 +1049,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const replayScope = readStartupReplayScope(startupError);
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'REHYDRATE_FAILED',
             err instanceof Error ? err.message : 'rehydrate failed',
+            replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
       };
@@ -1185,12 +1188,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const replayScope = readStartupReplayScope(startupError);
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
             err instanceof Error ? err.message : 'lazy create failed',
+            replayScope ? { startupReplayScope: replayScope } : undefined,
           ),
         ),
       };
