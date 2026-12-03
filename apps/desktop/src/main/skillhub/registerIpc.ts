@@ -179,8 +179,8 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const physicalIdentity = (source: string): string => {
-    const st = fs.statSync(source);
-    return JSON.stringify([fs.realpathSync.native(source), st.dev, st.ino]);
+    const st = fs.statSync(source, { bigint: true });
+    return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
   };
   const broadcastLocalChange = () => {
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());

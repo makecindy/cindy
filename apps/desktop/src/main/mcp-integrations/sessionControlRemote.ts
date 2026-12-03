@@ -6,6 +6,7 @@ import {
 import type {
   AgentKind,
   Effort,
+  EngineKind,
   PermissionMode,
 } from '@cindy/maker-core';
 import type {
@@ -75,6 +76,8 @@ const WRITE_TARGET_REJECTIONS = new Set([
   'DELIVERY_FAILED',
   'QUEUED_MESSAGE_NOT_FOUND',
   'MESSAGE_CONSUMING',
+  'MESSAGE_HELD',
+  'QUEUE_HELD_BOUNDARY',
   'NOT_AUTHORIZED',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
 ]);
@@ -496,13 +499,13 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
 
   return {
     getSessionRuntime(deviceId: string, sessionId: string) {
-      return invokeRead<{ ok: true; runtime: SessionRuntimeSnapshot }>(
+      return invokeRead<{ ok: true; runtime: SessionRuntimeSnapshot<EngineKind> }>(
         deviceId,
         sessionId,
         { action: 'get-runtime', sessionId },
         (raw) =>
           raw.ok === true && raw.runtime && typeof raw.runtime === 'object' && !Array.isArray(raw.runtime)
-            ? { ok: true, runtime: raw.runtime as SessionRuntimeSnapshot }
+            ? { ok: true, runtime: raw.runtime as SessionRuntimeSnapshot<EngineKind> }
             : null,
       );
     },
@@ -896,6 +899,37 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         validateResult: (raw) =>
           raw.ok === true && typeof raw.queuedMessageId === 'string' && typeof raw.position === 'number'
             ? { ok: true, queuedMessageId: raw.queuedMessageId, position: raw.position }
+            : null,
+      });
+    },
+    async holdQueuedMessage(params: {
+      deviceId: string;
+      sessionId: string;
+      callerSessionId?: string;
+      queuedMessageId: string;
+    }) {
+      let sender: RemoteSessionHandoffRequest['sender'];
+      try {
+        sender = await deps.resolveSender(params.callerSessionId);
+      } catch {
+        return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，停点未设置。' };
+      }
+      return invokeWrite<{ ok: true; queuedMessageId: string }>({
+        deviceId: params.deviceId,
+        sessionId: params.sessionId,
+        requirePluginCaller: 'pluginId' in sender,
+        buildPayload: async () => ({
+          ok: true,
+          wire: {
+            action: 'queue-hold',
+            sessionId: params.sessionId,
+            queuedMessageId: params.queuedMessageId,
+            sender,
+          },
+        }),
+        validateResult: (raw) =>
+          raw.ok === true && typeof raw.queuedMessageId === 'string'
+            ? { ok: true as const, queuedMessageId: raw.queuedMessageId }
             : null,
       });
     },

@@ -10,6 +10,33 @@ export interface RuntimePluginTarget {
 }
 export type RuntimePluginSettings = Partial<Record<RuntimePluginPoint, RuntimePluginTarget[]>>;
 
+/** 已装、已启用且用户在确认里同意过的默认生效插件,及其中的优化节点。 */
+export interface RuntimePluginDefaultTarget {
+  pluginId: string;
+  points: readonly string[];
+}
+
+/**
+ * 派发用的生效选择:默认生效的纯优化插件排在该节点任务选择之后,失败动作固定原样放行;
+ * 任务已选同一插件时不重复。其余节点维持「装上能力本身从不选中提供者」。
+ */
+export function withRuntimePluginDefaults(
+  settings: RuntimePluginSettings | undefined,
+  defaults: readonly RuntimePluginDefaultTarget[],
+): RuntimePluginSettings | undefined {
+  if (!defaults.length) return settings;
+  const next: RuntimePluginSettings = { ...settings };
+  for (const point of ['will-model-request', 'did-tool-result'] as const) {
+    const targets = [...(next[point] ?? [])];
+    for (const item of defaults) {
+      if (!item.points.includes(point) || targets.some((target) => target.pluginId === item.pluginId)) continue;
+      targets.push({ pluginId: item.pluginId, onFailure: 'skip-optimization' });
+    }
+    if (targets.length) next[point] = targets;
+  }
+  return next;
+}
+
 /** Validate the request envelope, leaving provider-specific parameters extensible. */
 export function assertRuntimeRequestShape(original: Record<string, unknown>, next: Record<string, unknown>): void {
   if (typeof original.model === 'string' && (typeof next.model !== 'string' || !next.model.trim())) {

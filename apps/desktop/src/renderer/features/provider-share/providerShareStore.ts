@@ -609,6 +609,7 @@ export function ensureProviderShareReceivedStarted(): void {
       void refreshRemoteCatalogSnapshot(push.deviceId, push.payload).catch(() => undefined);
     }
   });
+  if (!api?.command || typeof api.onReceivedChanged !== 'function') return;
   api.onReceivedChanged((list) => {
     const pushed = Array.isArray(list) ? list : [];
     receivedPushSeq += 1;

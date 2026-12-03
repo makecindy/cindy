@@ -7,6 +7,28 @@ export interface DelegationCheckResult {
 }
 interface Scope { key: string; isCurrent(): boolean }
 
+/** A late directory entry or a different executor cannot undo an authority's
+ * refusal. Share the bounded classification at local recovery and wire exit. */
+export function providerShareDelegationErrorKind(error: unknown): 'denied' | 'invalid' | 'rate' | 'transient' | 'unknown' {
+  const row = error && typeof error === 'object'
+    ? error as { code?: unknown; statusCode?: unknown; status?: unknown; message?: unknown } : {};
+  const message = typeof error === 'string' ? error : row.message;
+  const code = typeof row.code === 'string' && row.code !== 'IPC_ERROR' ? row.code
+    : typeof message === 'string' ? /^\[([A-Z][A-Z_]+)\]/.exec(message)?.[1] : undefined;
+  const status = typeof row.statusCode === 'number' ? row.statusCode : row.status;
+  if (['PERMISSION_DENIED', 'ACCESS_REVOKED', 'UNAUTHORIZED', 'UNAUTHENTICATED', 'FORBIDDEN',
+    'NOT_FOUND', 'REMOTE_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED', 'REMOTE_AGENT_ACCESS_DENIED'].includes(code ?? '')
+    || status === 401 || status === 403 || status === 404) return 'denied';
+  if (['INVALID_PARAMS', 'BAD_REQUEST', 'REMOTE_AGENT_INVALID'].includes(code ?? '')
+    || status === 400 || status === 422) return 'invalid';
+  if (status === 429 || ['RATE_LIMITED', 'BACKPRESSURE', 'REMOTE_AGENT_RATE_LIMITED'].includes(code ?? '')) return 'rate';
+  if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408) return 'denied';
+  if (status === 0 || status === 408 || typeof status === 'number' && status >= 500 && status < 600
+    || ['NETWORK_ERROR', 'TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE',
+      'NOT_CONNECTED', 'LINK_NOT_OPEN', 'LINK_CLOSED', 'PEER_RESET'].includes(code ?? '')) return 'transient';
+  return 'unknown';
+}
+
 export class DelegationCheckDeferredError extends Error {
   readonly code = 'RATE_LIMITED';
   readonly statusCode = 429;
@@ -50,7 +72,8 @@ function gatewaySpacingMs(failures: number, random: () => number): number {
 export function createProviderShareDelegationChecks(deps: {
   captureScope(): Scope;
   scopeChanged(): Error;
-  request(input: DelegationCheckInput, scope: Scope, timeoutMs: number, signal: AbortSignal): Promise<DelegationCheckResult>;
+  request(input: DelegationCheckInput, scope: Scope, timeoutMs: number, signal: AbortSignal,
+    generation?: string, background?: boolean): Promise<DelegationCheckResult>;
   random?: () => number;
 }) {
   const random = deps.random ?? Math.random;
@@ -115,9 +138,14 @@ export function createProviderShareDelegationChecks(deps: {
       } catch (error) {
         // A late 429 is still evidence about the old account's budget, even
         // though its result cannot be delivered after cancellation/switching.
-        if (!(error instanceof DelegationCheckDeferredError) && error && typeof error === 'object'
-          && 'statusCode' in error && typeof error.statusCode === 'number') {
-          if (error.statusCode === 429) {
+        // ServerApiError uses `statusCode` while AgentNetSharingError uses `status`.
+        if (!(error instanceof DelegationCheckDeferredError) && error && typeof error === 'object') {
+          const status = 'statusCode' in error && typeof error.statusCode === 'number'
+            ? error.statusCode
+            : 'status' in error && typeof error.status === 'number'
+              ? error.status
+              : undefined;
+          if (status === 429) {
             state.gatewayFailures = 0;
             state.failures = Math.min(state.failures + 1, 4);
             const supplied = 'retryAt' in error ? error.retryAt : undefined;
@@ -133,10 +161,10 @@ export function createProviderShareDelegationChecks(deps: {
               queued.reject(new DelegationCheckDeferredError(state.retryAt));
             }
             state.waiting.length = 0;
-          } else if (isTransientGatewayStatus(error.statusCode)) {
+          } else if (status !== undefined && isTransientGatewayStatus(status)) {
             state.gatewayFailures = Math.min(state.gatewayFailures + 1, 4);
             gatewayFailure = true;
-          } else {
+          } else if (status !== undefined) {
             state.gatewayFailures = 0;
           }
         }
@@ -250,7 +278,8 @@ export function createProviderShareDelegationChecks(deps: {
       options: { background?: boolean; signal?: AbortSignal } = {}): Promise<DelegationCheckResult> {
       const captured = { ...input };
       return run(JSON.stringify(['check', input.shareId, input.memberId, input.guestDeviceId, input.executorDeviceId, generation]),
-        (scope, timeoutMs, signal) => deps.request(captured, scope, timeoutMs, signal), options);
+        (scope, timeoutMs, signal) => deps.request(captured, scope, timeoutMs, signal,
+          generation, options.background === true), options);
     },
     clear,
   };

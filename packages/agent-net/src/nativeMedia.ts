@@ -6,7 +6,7 @@ export interface NativeMediaApi {
   request<T>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T>;
   /** Starts an upload, offering direct transfer to the relay's storage when the client supports it. */
   createMedia?(recipient: string, size: number, signal?: AbortSignal): Promise<{ id: string; chunkBytes: number }>;
-  putMediaChunk(id: string, offset: number, bytes: Uint8Array, signal?: AbortSignal): Promise<{ received: number; complete: boolean }>;
+  putMediaChunk(id: string, offset: number, bytes: Uint8Array, signal?: AbortSignal, assertCurrent?: () => void): Promise<{ received: number; complete: boolean }>;
   /** Keep cancellation through body consumption; report newly read bytes to renew the idle deadline. */
   withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T>;
 }
@@ -44,7 +44,7 @@ export async function uploadNativeMedia(api: NativeMediaApi, engine: NativeEngin
     let batch = [fromBase64Url(session.header)], batchBytes = HEADER, written = 0;
     const flush = async () => {
       check(options, engine);
-      const response = await api.putMediaChunk(id!, written, concatBytes(batch), options.signal); check(options, engine);
+      const response = await api.putMediaChunk(id!, written, concatBytes(batch), options.signal, () => check(options, engine)); check(options, engine);
       written += batchBytes;
       if (response.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
       batch = []; batchBytes = 0;

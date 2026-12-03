@@ -86,4 +86,24 @@ describe('owned scroll container write observation', () => {
     expect(element.scrollTop).toBe(20);
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  // Unit regression: internal virtualizer scrollTop adjustments must not fire
+  // the owner's external-write callback, while external writes still notify.
+  it('suppresses notifications for ignored internal writes while observing external writes', async () => {
+    const element = document.createElement('div');
+    const onChange = vi.fn();
+    let ignored = false;
+    const stop = observeProgrammaticScroll(element, onChange, () => ignored);
+    ignored = true;
+    element.scrollTop = 120;
+    ignored = false;
+    await checkpoint();
+    expect(element.scrollTop).toBe(120);
+    expect(onChange).not.toHaveBeenCalled();
+
+    element.scrollTop = 240;
+    await checkpoint();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    stop();
+  });
 });

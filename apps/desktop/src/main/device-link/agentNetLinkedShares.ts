@@ -36,8 +36,10 @@ import {
   PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL, parseProviderShareAgentNetLinkRequest, parseProviderShareAgentNetLinkResponse,
   type ProviderShareAgentNetLinkResponse, type ProviderShareAgentNetLinkRoute,
 } from '../../shared/providerShareAgentNetLink.js';
+import * as agentNetRuntime from './agentNetRuntime.js';
 import { agentNetRequiresEncryption, currentAgentNetClient, currentAgentNetExecutorCertificate,
-  currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket, supportsLinkedProviderShares } from './agentNetRuntime.js';
+  currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
+  supportsLinkedProviderShares } from './agentNetRuntime.js';
 import { officialAgentNetBase } from './agentNetOfficial.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
 import { relayDataPath, secureStorageAvailable } from './selfHostedRelayConfig.js';
@@ -69,7 +71,10 @@ const RELINK_ON_HOST_UNAVAILABLE_STREAK = 3;
 const RELINK_MIN_INTERVAL_MS = 5 * 60_000;
 /** 多条待迁移分享串行收敛间隔，避免等待下一轮 60s 列表轮询。 */
 const LINK_NEXT_SHARE_PACING_MS = 100;
-const EXECUTOR_PROOF_WAIT_MS = 3_000;
+const EXECUTOR_PROOF_WAIT_MS = 4_000;
+const EXECUTOR_PROOF_REFRESH_DELAY_MS = 400;
+const MAX_EXECUTOR_CAS_RETRIES = 4;
+const MAX_HOST_DELEGATION_CACHE = 1024;
 const MAX_NOTED_EXECUTORS = 512;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
 const MAX_SERVER_RETRY_AFTER_MS = 30 * 60_000;
@@ -267,6 +272,7 @@ function retire(s: State): void {
   for (const live of s.live.values()) stopLive(live);
   for (const client of s.business.values()) client.close();
   s.live.clear(); s.business.clear();
+  hostDelegationCache.clear();
 }
 /** 当前账号的记录；账号、作用域或登录服务变了就换一份（旧连接全部关掉）。 */
 function owner(): State {
@@ -548,6 +554,7 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
     return { unavailable: 'link-failed' };
   }
   save(s, fitted.vault, fitted.encrypted);
+  invalidateHostDelegationForGuest(peer.shareId, peer.memberId, peer.deviceId);
   if (evicted.length > 0) {
     const oldest = evicted[0];
     log.warn('linked share guest limit reached; evicted least recently active guests', {
@@ -607,6 +614,7 @@ export function revokeLinkedProviderShareGuests(match: (controller: string) => b
     return !hit;
   }) }));
   if (!removed.length) return;
+  for (const target of removed) invalidateHostDelegationForGuest(target.shareId, target.memberId, target.deviceId);
   try { save(s, { ...s.vault, hosted }); } catch (error) { log.warn(`could not save linked share revocation: ${String(error)}`); }
   void withdrawGrants(s, removed).catch((error: unknown) => log.warn(`withdrawing linked share grants failed: ${String(error)}`));
 }
@@ -625,8 +633,139 @@ async function withdrawGrants(s: State, targets: Array<{ shareId: string; member
 const UNLINK_RETRY_MS = 10 * 60_000;
 const unlinkRetryAt = new Map<string, number>();
 const executorWrites = new Map<string, Promise<unknown>>();
+const hostDelegationCache = new Map<string, { shareId: string; memberId: string; guestDeviceId: string; delegation: Delegation }>();
+
+function guestDelegationKey(api: AgentNetClient, input: Pick<SharingExecutorInput, 'shareId' | 'memberId' | 'guestDeviceId'>): string {
+  return JSON.stringify([api.base, api.certificate.networkId, api.identity.deviceId, input.shareId, input.memberId, input.guestDeviceId]);
+}
+function rememberHostDelegation(
+  key: string,
+  input: Pick<SharingExecutorInput, 'shareId' | 'memberId' | 'guestDeviceId'>,
+  delegation: Delegation,
+): void {
+  hostDelegationCache.delete(key);
+  if (hostDelegationCache.size >= MAX_HOST_DELEGATION_CACHE) {
+    hostDelegationCache.delete(hostDelegationCache.keys().next().value!);
+  }
+  hostDelegationCache.set(key, {
+    shareId: input.shareId,
+    memberId: input.memberId,
+    guestDeviceId: input.guestDeviceId,
+    delegation,
+  });
+}
+function invalidateHostDelegationForGuest(shareId: string, memberId: string, guestDeviceId: string): void {
+  for (const [key, entry] of hostDelegationCache) {
+    if (entry.shareId === shareId && entry.memberId === memberId && entry.guestDeviceId === guestDeviceId) {
+      hostDelegationCache.delete(key);
+    }
+  }
+}
+function invalidateHostDelegationsForShare(shareId: string): void {
+  for (const [key, entry] of hostDelegationCache) {
+    if (entry.shareId === shareId) hostDelegationCache.delete(key);
+  }
+}
+
+type ExecutorFallbackReason =
+  | 'owner_unavailable'
+  | 'share_not_hosted'
+  | 'host_agent_net_unavailable'
+  | 'guest_unregistered'
+  | 'executor_cert_missing'
+  | 'grant_missing'
+  | 'delegation_expiring';
+
+function logExecutorFallback(input: SharingExecutorInput, reason: ExecutorFallbackReason): void {
+  log.warn(`linked executor Agent-Net grant skipped share=${short(input.shareId)} executor=${short(input.executorDeviceId)} reason=${reason}; falling back to Device Link`);
+}
+
+function matchesGuestDelegation(
+  d: Delegation | null | undefined,
+  api: AgentNetClient,
+  input: Pick<SharingExecutorInput, 'shareId' | 'memberId' | 'guestDeviceId'>,
+  guest: Pick<HostedGuest, 'signingKey' | 'transportKey'>,
+  now = Date.now(),
+): d is Delegation {
+  return !!d && d.kind === 'provider-share'
+    && d.resourceId === input.shareId
+    && d.hostDeviceId === api.identity.deviceId
+    && d.networkId === api.certificate.networkId
+    && d.scope?.memberId === input.memberId
+    && d.guestDeviceId === input.guestDeviceId
+    && d.guestSigningKey === guest.signingKey
+    && d.guestTransportKey === guest.transportKey
+    && verifyDelegation(api.rootPublicKey, d)
+    && d.expiresAt > now;
+}
+
+function matchesRevokeDelegation(
+  d: Delegation | null | undefined,
+  api: AgentNetClient,
+  input: SharingExecutorInput & { generation: string },
+  now = Date.now(),
+): d is Delegation {
+  return !!d && d.kind === 'provider-share'
+    && d.resourceId === input.shareId
+    && d.hostDeviceId === api.identity.deviceId
+    && d.networkId === api.certificate.networkId
+    && d.scope?.memberId === input.memberId
+    && d.guestDeviceId === input.guestDeviceId
+    && verifyDelegation(api.rootPublicKey, d)
+    && d.expiresAt > now
+    && (d.executors?.some(e => e.certificate.deviceId === input.executorDeviceId && e.generation === input.generation) ?? false);
+}
+
+function newerDelegation(a: Delegation | null, b: Delegation | null): Delegation | null {
+  if (!a) return b;
+  if (!b) return a;
+  if (b.expiresAt !== a.expiresAt) return b.expiresAt > a.expiresAt ? b : a;
+  return b.issuedAt > a.issuedAt ? b : a;
+}
+
+function pickLocalGuestDelegation(
+  cacheKey: string,
+  api: AgentNetClient,
+  input: Pick<SharingExecutorInput, 'shareId' | 'memberId' | 'guestDeviceId'>,
+  guest: Pick<HostedGuest, 'signingKey' | 'transportKey'>,
+  now = Date.now(),
+): Delegation | null {
+  const entry = hostDelegationCache.get(cacheKey);
+  const cached = entry && matchesGuestDelegation(entry.delegation, api, input, guest, now) ? entry.delegation : null;
+  if (entry && !cached) hostDelegationCache.delete(cacheKey);
+  const scoped = currentAgentNetScopedTarget(providerShareGuestPeer(input.shareId, input.memberId, input.guestDeviceId))?.delegation;
+  const live = matchesGuestDelegation(scoped, api, input, guest, now) ? scoped : null;
+  return newerDelegation(cached, live);
+}
+
+async function fetchGuestDelegationFromServer(
+  api: AgentNetClient,
+  input: Pick<SharingExecutorInput, 'shareId' | 'memberId' | 'guestDeviceId'>,
+  guest: Pick<HostedGuest, 'signingKey' | 'transportKey'>,
+  preferredGrantId: string | undefined,
+  guard: () => void,
+  signal?: AbortSignal,
+): Promise<Delegation | null> {
+  if (preferredGrantId) {
+    try {
+      const result = await api.request<{ delegation: Delegation }>(
+        'GET', '/grants/' + encodeURIComponent(preferredGrantId), undefined, { signal });
+      guard();
+      if (matchesGuestDelegation(result?.delegation, api, input, guest)) return result.delegation;
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status;
+      if (status !== 404) throw error;
+    }
+  }
+  const { grants } = await api.request<{ grants: Delegation[] }>('GET', '/grants', undefined, { signal });
+  guard();
+  return (Array.isArray(grants) ? grants : [])
+    .filter(d => matchesGuestDelegation(d, api, input, guest))
+    .sort((a, b) => (b.expiresAt - a.expiresAt) || (b.issuedAt - a.issuedAt))[0] ?? null;
+}
+
 function orderedExecutorWrite<T>(api: AgentNetClient, input: SharingExecutorInput, guard: () => void, work: () => Promise<T>): Promise<T> {
-  const key = JSON.stringify([api.base, api.certificate.networkId, api.identity.deviceId, input.shareId, input.memberId, input.guestDeviceId]);
+  const key = guestDelegationKey(api, input);
   const result = (executorWrites.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => { guard(); return work(); });
   executorWrites.set(key, result);
   void result.finally(() => { if (executorWrites.get(key) === result) executorWrites.delete(key); }).catch(() => undefined);
@@ -639,37 +778,113 @@ export function hasHostedLinkedProviderShare(shareId: string): boolean {
 }
 /**
  * 供应商组主机为已迁移到 Agent-Net 的旧分享受邀者授权组内同账号执行机：只在该受邀者当前持有有效 Agent-Net 放行证、
- * 且目标执行机此刻在本账号 Agent-Net 上在线时签入 `Delegation.executors`；否则返回 null，照旧走 Device Link 委托。
+ * 且目标执行机此刻在本账号 Agent-Net 上在线时签入 `Delegation.executors`；否则记录脱敏告警并返回 null，照旧走 Device Link 委托。
+ * 稳态下直接基于本机已确认的放行证缓存或实时目录放行证做 CAS 写入，避免每次分配全量 `GET /grants`；冲突时先定向
+ * `GET /grants/<id>`，仅在冷启动、404 或代次替换时回退全量 `GET /grants`。
  */
 export async function grantLinkedProviderShareExecutor(input: SharingExecutorInput, signal?: AbortSignal): Promise<{
   generation: string; expiresAt: number; linkedShareAgentNet: true;
 } | null> {
   let s: State;
-  try { s = owner(); } catch { return null; }
-  const hosted = s.vault.hosted.find(h => h.shareId === input.shareId);
-  if (!hosted || hosted.pendingUnlink) return null;
+  try { s = owner(); } catch { logExecutorFallback(input, 'owner_unavailable'); return null; }
+  const initialHosted = s.vault.hosted.find(h => h.shareId === input.shareId);
+  if (!initialHosted || initialHosted.pendingUnlink) { logExecutorFallback(input, 'share_not_hosted'); return null; }
   const api = hostAgentNetClient();
-  if (!api || hosted.route.networkId !== api.certificate.networkId || hosted.route.rootPublicKey !== api.rootPublicKey
-    || hosted.route.hostDeviceId !== api.identity.deviceId) return null;
-  const guest = hosted.guests.find(g => g.memberId === input.memberId && g.deviceId === input.guestDeviceId);
-  if (!guest || !currentAgentNetExecutorCertificate(input.executorDeviceId)) return null;
+  if (!api || initialHosted.route.networkId !== api.certificate.networkId || initialHosted.route.rootPublicKey !== api.rootPublicKey
+    || initialHosted.route.hostDeviceId !== api.identity.deviceId) { logExecutorFallback(input, 'host_agent_net_unavailable'); return null; }
+  if (!initialHosted.guests.some(g => g.memberId === input.memberId && g.deviceId === input.guestDeviceId)) {
+    logExecutorFallback(input, 'guest_unregistered');
+    return null;
+  }
+  if (!currentAgentNetExecutorCertificate(input.executorDeviceId)) {
+    logExecutorFallback(input, 'executor_cert_missing');
+    return null;
+  }
+  const cacheKey = guestDelegationKey(api, input);
   return orderedExecutorWrite(api, input, s.guard, async () => {
+    let forceServerFetch = false;
+    let retryGrantId: string | undefined;
+    const currentHostedGuest = (): { ok: false; reason: ExecutorFallbackReason } | { ok: true; hosted: HostedLink; guest: HostedGuest } => {
+      const hosted = s.vault.hosted.find(h => h.shareId === input.shareId);
+      if (!hosted || hosted.pendingUnlink) return { ok: false, reason: 'share_not_hosted' };
+      const liveApi = hostAgentNetClient();
+      if (!liveApi || liveApi.base !== api.base || liveApi.certificate.networkId !== api.certificate.networkId
+        || liveApi.rootPublicKey !== api.rootPublicKey || liveApi.identity.deviceId !== api.identity.deviceId
+        || hosted.route.networkId !== liveApi.certificate.networkId || hosted.route.rootPublicKey !== liveApi.rootPublicKey
+        || hosted.route.hostDeviceId !== liveApi.identity.deviceId) {
+        return { ok: false, reason: 'host_agent_net_unavailable' };
+      }
+      const guest = hosted.guests.find(g => g.memberId === input.memberId && g.deviceId === input.guestDeviceId);
+      if (!guest) return { ok: false, reason: 'guest_unregistered' };
+      return { ok: true, hosted, guest };
+    };
     for (let attempt = 0; ; attempt++) {
-      const { grants } = await api.request<{ grants: Delegation[] }>('GET', '/grants', undefined, { signal }); s.guard();
-      const delegation = (Array.isArray(grants) ? grants : []).filter(d => d?.kind === 'provider-share'
-        && d.resourceId === input.shareId && d.hostDeviceId === api.identity.deviceId && d.networkId === api.certificate.networkId
-        && d.scope?.memberId === input.memberId && d.guestDeviceId === input.guestDeviceId
-        && d.guestSigningKey === guest.signingKey && d.guestTransportKey === guest.transportKey
-        && verifyDelegation(api.rootPublicKey, d) && d.expiresAt > Date.now()).sort((a, b) => b.expiresAt - a.expiresAt)[0];
+      s.guard();
+      const preCheck = currentHostedGuest();
+      if (!preCheck.ok) {
+        hostDelegationCache.delete(cacheKey);
+        logExecutorFallback(input, preCheck.reason);
+        return null;
+      }
+      const preCert = currentAgentNetExecutorCertificate(input.executorDeviceId);
+      if (!preCert) {
+        logExecutorFallback(input, 'executor_cert_missing');
+        return null;
+      }
+      let delegation: Delegation | null = null;
+      let fromServer = false;
+      if (!forceServerFetch) {
+        const local = pickLocalGuestDelegation(cacheKey, api, input, preCheck.guest);
+        if (local) {
+          const now = Date.now();
+          if (Math.min(now + MAX_GRANT_LIFETIME_MS, local.expiresAt, preCert.expiresAt) - now >= 5000) {
+            delegation = local;
+          } else {
+            // 缓存里的放行证临近过期：先查一次服务端，受邀端可能已完成续签。
+            retryGrantId = local.id;
+          }
+        }
+      }
+      if (!delegation) {
+        delegation = await fetchGuestDelegationFromServer(api, input, preCheck.guest, retryGrantId, s.guard, signal);
+        fromServer = true;
+      }
+      // 跨 await 后复验成员资格与执行机证书，防止并发撤销或换证绕过边界。
+      const postCheck = currentHostedGuest();
+      if (!postCheck.ok) {
+        hostDelegationCache.delete(cacheKey);
+        logExecutorFallback(input, postCheck.reason);
+        return null;
+      }
+      if (postCheck.guest.signingKey !== preCheck.guest.signingKey || postCheck.guest.transportKey !== preCheck.guest.transportKey) {
+        hostDelegationCache.delete(cacheKey);
+        if (attempt < MAX_EXECUTOR_CAS_RETRIES) { forceServerFetch = true; retryGrantId = undefined; continue; }
+        logExecutorFallback(input, 'grant_missing');
+        return null;
+      }
       const executorCertificate = currentAgentNetExecutorCertificate(input.executorDeviceId);
-      if (!delegation || !executorCertificate) return null;
-      const liveGuest = s.vault.hosted.find(h => h.shareId === input.shareId)?.guests.find(
-        g => g.memberId === input.memberId && g.deviceId === input.guestDeviceId
-          && g.signingKey === guest.signingKey && g.transportKey === guest.transportKey,
-      );
-      if (liveGuest) touchHostedGuest(s, input.shareId, liveGuest);
+      if (!executorCertificate) {
+        logExecutorFallback(input, 'executor_cert_missing');
+        return null;
+      }
+      if (!delegation || !matchesGuestDelegation(delegation, api, input, postCheck.guest)) {
+        hostDelegationCache.delete(cacheKey);
+        logExecutorFallback(input, 'grant_missing');
+        return null;
+      }
+      touchHostedGuest(s, input.shareId, postCheck.guest);
       const at = Date.now(), expiresAt = Math.min(at + MAX_GRANT_LIFETIME_MS, delegation.expiresAt, executorCertificate.expiresAt);
-      if (expiresAt - at < 5000) return null;
+      if (expiresAt - at < 5000) {
+        if (!fromServer && attempt < MAX_EXECUTOR_CAS_RETRIES) {
+          hostDelegationCache.delete(cacheKey);
+          forceServerFetch = true;
+          retryGrantId = delegation.id;
+          continue;
+        }
+        hostDelegationCache.delete(cacheKey);
+        logExecutorFallback(input, 'delegation_expiring');
+        return null;
+      }
       const generation = randomUUID(), executors = (delegation.executors ?? [])
         .filter(e => e.expiresAt > at && e.certificate.deviceId !== input.executorDeviceId);
       if (executors.length >= 32) throw new Error('AGENT_NET_EXECUTOR_LIMIT');
@@ -682,9 +897,29 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
           { delegation: updated, previousSignature: delegation.signature }, { signal });
         s.guard();
         if (result.delegation.signature !== updated.signature) throw new Error('UNCONFIRMED_AGENT_NET_EXECUTOR_GRANT');
+        const stillValid = currentHostedGuest();
+        if (stillValid.ok
+          && stillValid.guest.signingKey === postCheck.guest.signingKey
+          && stillValid.guest.transportKey === postCheck.guest.transportKey) {
+          rememberHostDelegation(cacheKey, input, result.delegation);
+        } else {
+          hostDelegationCache.delete(cacheKey);
+        }
         return { generation, expiresAt, linkedShareAgentNet: true as const };
       } catch (error) {
-        if ((error as { code?: string }).code !== 'GRANT_CHANGED' || attempt >= 2) throw error;
+        hostDelegationCache.delete(cacheKey);
+        const code = (error as { code?: string } | null)?.code;
+        if (code === 'GRANT_CHANGED' && attempt < MAX_EXECUTOR_CAS_RETRIES) {
+          forceServerFetch = true;
+          retryGrantId = delegation.id;
+          continue;
+        }
+        if (code === 'GRANT_EXISTS' && attempt < MAX_EXECUTOR_CAS_RETRIES) {
+          forceServerFetch = true;
+          retryGrantId = undefined;
+          continue;
+        }
+        throw error;
       }
     }
   });
@@ -699,12 +934,39 @@ export async function revokeLinkedProviderShareExecutor(
   const hosted = s.vault.hosted.find(h => h.shareId === input.shareId), api = hostAgentNetClient();
   if (!hosted || !api || hosted.route.networkId !== api.certificate.networkId || hosted.route.rootPublicKey !== api.rootPublicKey
     || hosted.route.hostDeviceId !== api.identity.deviceId) return true;
+  const cacheKey = guestDelegationKey(api, input);
   await orderedExecutorWrite(api, input, s.guard, async () => {
+    let forceServerFetch = false;
+    let retryGrantId: string | undefined;
     for (let attempt = 0; ; attempt++) {
-      const { grants } = await api.request<{ grants: Delegation[] }>('GET', '/grants', undefined, { signal }); s.guard();
-      const delegation = (Array.isArray(grants) ? grants : []).find(d => d?.kind === 'provider-share'
-        && d.resourceId === input.shareId && d.scope?.memberId === input.memberId && d.guestDeviceId === input.guestDeviceId
-        && d.executors?.some(e => e.certificate.deviceId === input.executorDeviceId && e.generation === input.generation));
+      s.guard();
+      let delegation: Delegation | null = null;
+      if (!forceServerFetch) {
+        const entry = hostDelegationCache.get(cacheKey);
+        const cached = entry && matchesRevokeDelegation(entry.delegation, api, input) ? entry.delegation : null;
+        const scoped = currentAgentNetScopedTarget(providerShareGuestPeer(input.shareId, input.memberId, input.guestDeviceId))?.delegation;
+        const live = matchesRevokeDelegation(scoped, api, input) ? scoped : null;
+        delegation = newerDelegation(cached, live);
+        if (!delegation) retryGrantId = entry?.delegation.id ?? scoped?.id;
+      }
+      if (!delegation) {
+        if (retryGrantId) {
+          try {
+            const result = await api.request<{ delegation: Delegation }>(
+              'GET', '/grants/' + encodeURIComponent(retryGrantId), undefined, { signal });
+            s.guard();
+            if (matchesRevokeDelegation(result?.delegation, api, input)) delegation = result.delegation;
+          } catch (error) {
+            const status = (error as { status?: number } | null)?.status;
+            if (status !== 404) throw error;
+          }
+        }
+        if (!delegation) {
+          const { grants } = await api.request<{ grants: Delegation[] }>('GET', '/grants', undefined, { signal });
+          s.guard();
+          delegation = (Array.isArray(grants) ? grants : []).find(d => matchesRevokeDelegation(d, api, input)) ?? null;
+        }
+      }
       if (!delegation) return;
       const executors = (delegation.executors ?? []).filter(e => e.expiresAt > Date.now()
         && !(e.certificate.deviceId === input.executorDeviceId && e.generation === input.generation));
@@ -712,10 +974,33 @@ export async function revokeLinkedProviderShareExecutor(
       const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
       if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
       try {
-        await api.request('POST', '/grants', { delegation: updated, previousSignature: delegation.signature }, { signal });
-        s.guard(); return;
+        const result = await api.request<{ delegation?: Delegation }>('POST', '/grants',
+          { delegation: updated, previousSignature: delegation.signature }, { signal });
+        s.guard();
+        const confirmed = result?.delegation?.signature === updated.signature ? result.delegation : null;
+        const currentHosted = s.vault.hosted.find(h => h.shareId === input.shareId);
+        const currentGuest = currentHosted && !currentHosted.pendingUnlink
+          ? currentHosted.guests.find(g => g.memberId === input.memberId && g.deviceId === input.guestDeviceId) : null;
+        if (confirmed && currentGuest && matchesGuestDelegation(confirmed, api, input, currentGuest)) {
+          rememberHostDelegation(cacheKey, input, confirmed);
+        } else {
+          hostDelegationCache.delete(cacheKey);
+        }
+        return;
       } catch (error) {
-        if ((error as { code?: string }).code !== 'GRANT_CHANGED' || attempt >= 2) throw error;
+        hostDelegationCache.delete(cacheKey);
+        const code = (error as { code?: string } | null)?.code;
+        if (code === 'GRANT_CHANGED' && attempt < MAX_EXECUTOR_CAS_RETRIES) {
+          forceServerFetch = true;
+          retryGrantId = delegation.id;
+          continue;
+        }
+        if (code === 'GRANT_EXISTS' && attempt < MAX_EXECUTOR_CAS_RETRIES) {
+          forceServerFetch = true;
+          retryGrantId = undefined;
+          continue;
+        }
+        throw error;
       }
     }
   });
@@ -744,22 +1029,67 @@ export function linkedProviderShareExecutorProof(input: SharingExecutorInput, ge
   return { delegation: verified.proof, generation: verified.executor.generation, expiresAt: verified.executor.expiresAt,
     ownerDeviceId: verified.proof.hostDeviceId, active: true as const };
 }
+function subscribeRuntimeDelegations(listener: () => void): (() => void) | null {
+  try {
+    const fn = agentNetRuntime.onAgentNetDelegationsChange;
+    return typeof fn === 'function' ? fn(listener) : null;
+  } catch { return null; }
+}
+function triggerRuntimeDirectoryRefresh(): void {
+  try {
+    const fn = agentNetRuntime.refreshCurrentAgentNetDirectory;
+    if (typeof fn === 'function') fn();
+  } catch { /* Best-effort bounded refresh. */ }
+}
+
 export async function waitLinkedProviderShareExecutorProof(input: SharingExecutorInput,
   generation: string | undefined, signal?: AbortSignal) {
   const immediate = linkedProviderShareExecutorProof(input, generation);
   if (immediate) return { active: true as const, ownerDeviceId: immediate.ownerDeviceId,
     generation: immediate.generation, expiresAt: immediate.expiresAt, proofId: immediate.delegation.id };
-  const deadline = performance.now() + EXECUTOR_PROOF_WAIT_MS;
-  while (performance.now() < deadline && !signal?.aborted && hostAgentNetClient()) {
-    await new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 25); t.unref?.();
-      signal?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-    });
-    const found = linkedProviderShareExecutorProof(input, generation);
-    if (found) return { active: true as const, ownerDeviceId: found.ownerDeviceId,
-      generation: found.generation, expiresAt: found.expiresAt, proofId: found.delegation.id };
-  }
   signal?.throwIfAborted();
+  if (!hostAgentNetClient()) return { active: false as const };
+  const result = await new Promise<ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted'>((resolve) => {
+    let done = false;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let fallbackPoll: ReturnType<typeof setInterval> | undefined;
+    let offDelegations: (() => void) | null = null;
+    const finish = (value: ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted') => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadlineTimer);
+      clearTimeout(refreshTimer);
+      clearInterval(fallbackPoll);
+      offDelegations?.();
+      signal?.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => finish('aborted');
+    const check = () => {
+      const found = linkedProviderShareExecutorProof(input, generation);
+      if (found) { finish(found); return; }
+      if (!hostAgentNetClient()) finish(null);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    offDelegations = subscribeRuntimeDelegations(check);
+    refreshTimer = setTimeout(() => {
+      if (done || linkedProviderShareExecutorProof(input, generation) || !hostAgentNetClient()) return;
+      triggerRuntimeDirectoryRefresh();
+    }, EXECUTOR_PROOF_REFRESH_DELAY_MS);
+    refreshTimer.unref?.();
+    // 生产环境完全由 onAgentNetDelegationsChange 零延迟唤醒；保留低频兜底仅防止测试桩未触发事件时挂满超时。
+    fallbackPoll = setInterval(check, offDelegations ? 250 : 25);
+    fallbackPoll.unref?.();
+    deadlineTimer = setTimeout(() => finish(linkedProviderShareExecutorProof(input, generation)), EXECUTOR_PROOF_WAIT_MS);
+    deadlineTimer.unref?.();
+    check();
+  });
+  if (result === 'aborted' || signal?.aborted) signal?.throwIfAborted();
+  if (result && result !== 'aborted') {
+    return { active: true as const, ownerDeviceId: result.ownerDeviceId,
+      generation: result.generation, expiresAt: result.expiresAt, proofId: result.delegation.id };
+  }
   return { active: false as const };
 }
 /**
@@ -770,6 +1100,7 @@ export function reconcileLinkedProviderShares(owned: ReadonlyMap<string, Readonl
   let s: State;
   try { s = owner(); } catch { return; }
   if (s.vault.hosted.some(h => !owned.has(h.shareId) && !h.pendingUnlink)) {
+    for (const h of s.vault.hosted) if (!owned.has(h.shareId)) invalidateHostDelegationsForShare(h.shareId);
     try { save(s, { ...s.vault, hosted: s.vault.hosted.map(h => owned.has(h.shareId) || h.pendingUnlink ? h : { ...h, guests: [], pendingUnlink: true as const }) }); }
     catch (error) { log.warn(`could not save linked share cleanup: ${String(error)}`); return; }
   }
@@ -1090,10 +1421,14 @@ function noteHostPresence(s: State, shareId: string, online: boolean): boolean {
   return true;
 }
 
-/** 受邀者这台此刻是否已为该旧分享建起可用的 Agent-Net 连接（供组分配声明支持执行机换线）。 */
+/**
+ * 受邀者这台是否已将该旧分享加入 Agent-Net 路线且当前满足 Agent-Net 条件（供组分配声明支持执行机换线）。
+ * 刻意区分「已加入 Agent-Net 路线」与「此刻 live.socket 恰好在线」：启动期或毫秒级重连窗口不再漏传
+ * linkedShareExecutor 而把整段 25–30 分钟租约锁死在老 Device Link 上；纯老版或关开关受邀者仍返回 false。
+ */
 export function hasLinkedProviderShareGuest(shareId: string): boolean {
   const s = currentState();
-  return !!s && guestEligible() && !!s.live.get(shareId)?.socket;
+  return !!s && guestEligible() && s.vault.joined.some(j => j.shareId === shareId);
 }
 
 /** 该已迁移分享的受邀端 Agent-Net 连接此刻是否正在积极建连中（用于启动/主机重启时短等防老 DL 抢跑，退避中或未迁移时不等待）。 */
@@ -1148,6 +1483,7 @@ export function noteLinkedProviderShareExecutor(shareId: string, executorDeviceI
   for (const [k, until] of s.notedExecutors) if (until <= now) s.notedExecutors.delete(k);
   if (s.notedExecutors.size >= MAX_NOTED_EXECUTORS) s.notedExecutors.delete(s.notedExecutors.keys().next().value!);
   s.notedExecutors.set(JSON.stringify([shareId, executorDeviceId]), expiresAt);
+  if (bound && guestEligible() && !s.live.has(shareId)) install(s, link);
 }
 
 function scheduleNextLinkDrive(s: State, delayMs: number): void {
@@ -1488,7 +1824,7 @@ export const __testing = {
   reset(): void {
     bound?.offPresence?.();
     if (state) retire(state);
-    state = null; bound = null; vaultFileWrites.clear(); unlinkRetryAt.clear(); executorWrites.clear();
+    state = null; bound = null; vaultFileWrites.clear(); unlinkRetryAt.clear(); executorWrites.clear(); hostDelegationCache.clear();
     controlOnSession = () => false; socketStateListeners.clear();
   },
   mediaSlot,

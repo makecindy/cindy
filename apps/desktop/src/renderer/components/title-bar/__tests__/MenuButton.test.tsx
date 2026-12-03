@@ -129,4 +129,32 @@ describe('MenuButton tooltip and dropdown interaction', () => {
     expect(screen.getByRole('menu')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
   });
+
+  // Unit: app menu surfaces Command Palette and Shortcut Cheatsheet with live shortcuts
+  // and dispatches the desktop shortcut commands when selected.
+  it('exposes command palette and shortcut cheatsheet entries with dynamic shortcuts', async () => {
+    const { subscribeDesktopShortcutCommand } = await import('@/lib/desktopShortcutCommands');
+    const dispatched: string[] = [];
+    const unsub = subscribeDesktopShortcutCommand((cmd) => {
+      dispatched.push(cmd.type);
+      return true;
+    });
+    try {
+      const user = userEvent.setup();
+      render(<MenuButton />);
+      await user.click(screen.getByRole('button', { name: 'titleBar.menu' }));
+      const paletteItem = screen.getByRole('menuitem', {
+        name: 'settings.shortcuts.items.command-palette.label',
+      });
+      const cheatItem = screen.getByRole('menuitem', {
+        name: 'settings.shortcuts.items.shortcut-cheatsheet.label',
+      });
+      expect(paletteItem.textContent).toMatch(/K$/);
+      expect(cheatItem.textContent).toMatch(/\/$/);
+      await user.click(paletteItem);
+      expect(dispatched).toEqual(['open-command-palette']);
+    } finally {
+      unsub();
+    }
+  });
 });
