@@ -196,10 +196,28 @@ it.each(['connection', 'presence', 'subscription'] as const)(
     expect(mock.native.markStale).toHaveBeenCalledTimes(1);
     expect(mock.native.setState).not.toHaveBeenCalled();
 
+    // Unit regression for #13216: presence churn used to remount the bridge
+    // and force a native write on every short recovery, even at the same clock tick.
+    const available = mock.link.getConnectionState.getMockImplementation()!;
+    const presence = mock.link.getPresenceAvailability.getMockImplementation()!;
+    const subscription = mock.link.getSubscriptionIdentity.getMockImplementation()!;
+    for (let i = 0; i < 6; i++) {
+      mock.link.getConnectionState.mockImplementation(i % 2 ? available : () => ({ status: 'online' }));
+      mock.link.getPresenceAvailability.mockImplementation(i % 2 ? presence : () => true);
+      mock.link.getSubscriptionIdentity.mockImplementation(i % 2 ? subscription : () => 'acknowledged');
+      mock.link.presenceVersion++;
+      await act(() => root.render(createElement(AgentActivityBridge)));
+    }
+    expect(mock.native.setState).toHaveBeenCalledTimes(1);
+    mock.native.setState.mockClear();
+    await act(() => vi.advanceTimersByTime(1_000));
+
     // A displayable live peer still supersedes stale content from A.
     remoteSessionStore.applyRemotePush('b', SESSION_ACTIVITY_CHANNEL, {
       sessionId: 'task-b', phase: 'running', attention: false,
     });
+    // Running step pushes reach subscribers within the store's 200ms coalescing window.
+    await act(() => vi.advanceTimersByTime(200));
     expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.title).toBe('Task B');
 
     // Both hosts now attest to no remaining activity: end immediately.
@@ -395,4 +413,38 @@ it('updates the registered island from complete foreground host reports and rele
   });
   expect(reads).toHaveBeenCalledTimes(5);
   expect(write).toHaveBeenCalledTimes(3);
+});
+
+// Unit (real bridge, protocol): the host snapshot's optional companion reaches ContentState so the
+// iPhone island shows the companion like macOS. A malformed companion must not discard the
+// otherwise valid host summary, and an older host without the field keeps the mascot.
+it('passes a valid waiting companion from the host report into the foreground island', async () => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  const report = (revision: number, companion?: unknown) => ({
+    schemaVersion: 1, revision, runningCount: 0, waitingCount: 1, unreadCount: 0,
+    selected: { sessionId: 'wait', title: 'Lizi', status: 'attention', ...(companion ? { companion } : {}) },
+  });
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({ devices: [{ deviceId: 'a', online: true, platform: 'darwin', remoteControlEnabled: true }] }),
+    invoke: vi.fn(async () => report(1, { hue: 'teal', glyph: 'L', glyphIsInitial: true, imageJpeg: 'AAAA' })),
+    subscribe: async () => {}, unsubscribe: async () => {},
+  });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({
+    title: 'Lizi', companion: { hue: 'teal', glyph: 'L', glyphIsInitial: true, imageJpeg: 'AAAA' },
+  });
+  receiveHostTaskActivity('a', report(2, { hue: 'teal', glyph: 'L', glyphIsInitial: 'yes' }));
+  const malformed = JSON.parse(write.mock.calls.at(-1)![1]);
+  expect(malformed).toMatchObject({ title: 'Lizi', attentionCount: 1 });
+  expect(malformed).not.toHaveProperty('companion');
+  receiveHostTaskActivity('a', report(3, { hue: 'teal', glyph: 'L', glyphIsInitial: true, imageJpeg: 'A'.repeat(2052) }));
+  expect(JSON.parse(write.mock.calls.at(-1)![1]).companion).toEqual({ hue: 'teal', glyph: 'L', glyphIsInitial: true });
 });

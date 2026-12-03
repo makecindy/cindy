@@ -5,10 +5,10 @@
 > 或决定开发中得到的知识该写到哪里、新增规则文档、整理与迁移规则文档之前
 > **适用路径**：`AGENTS.md`、`{apps,packages}/**/AGENTS.md`、`REVIEW.md`、`CONTRIBUTING*.md`、
 > `docs/dev-rules/**`、`docs/product-rules/**`、`docs/design-rules/**`、`scripts/rule-index.mjs`、
-> `scripts/check-dco.mjs`、`.githooks/**`、`.github/PULL_REQUEST_TEMPLATE.md`
+> `scripts/check-dco.mjs`、`scripts/repo-worktrees.mjs`、`.githooks/**`、`.github/PULL_REQUEST_TEMPLATE.md`
 
 本文是仓库交付约定的正本，维护 worktree 会话契约、DCO、提交验证、直推 `main` 的
-额外门禁、review 严重度口径、项目知识归属与文档整理原则；根 [AGENTS.md](../../AGENTS.md)
+额外门禁、合并方式、review 严重度口径、项目知识归属与文档整理原则；根 [AGENTS.md](../../AGENTS.md)
 保留关键约束与阅读入口。提交、push 和 PR 的时机由用户或宿主工作流决定，本文不额外授权外部写操作。
 自动审阅是建议性检查，口径与修改入口见 [REVIEW.md](../../REVIEW.md)，不替代人工 review
 或 CI 门禁。
@@ -16,7 +16,9 @@
 ## 1. Dogfooding：在本仓 worktree 会话里工作
 
 托管 worktree 从刚拉取的远端默认分支切出；拉取失败时 `create_task_worktree` 返回
-`base_fetched: false`，说明起点可能不是最新，要告诉用户。
+`base_fetched: false`，说明起点可能不是最新，要告诉用户。要从别的分支切出时传 `base_ref`
+（`create_task_worktree` 与 `send_to_session` 新建任务同名同义）：`origin/<分支>` 会先拉取这一条
+远端分支，本地分支和提交按本机现状使用；解析不了直接失败，不回退默认分支。
 
 Cindy 创建或重建托管 worktree 时，会尽力向 Git 本地 `info/exclude` 追加所用托管目录的
 根级排除规则，避免基础仓库的未跟踪扫描进入这些目录。保留已有规则，不修改项目
@@ -30,14 +32,17 @@ Cindy 创建或重建托管 worktree 时，会尽力向 Git 本地 `info/exclude
 匹配的文件只补缺、不覆盖 Multibox 已克隆的副本；删除带 `--wait`，不带 `-f` 时同样拒绝删除
 有改动的工作区。两个条件缺一就走原生 `git worktree`，普通仓库不额外启动探测进程。按是否
 启用选择，不按失败回退：Multibox 报错原样显示给用户，不改用 `git worktree add` 重试。
-同一次创建中途失败的回滚不再逐字节比较 ignored 文件：此时它们全是本次刚从 base 克隆的
-引擎缓存（常见十万级文件、数十 GB），比较只会长时间占住该仓库的创建队列。
+同一次创建中途失败的回滚，以及预创建放弃与创建失败补偿（`preserveDirty` 路径）均不再逐字节比较
+ignored 文件：Multibox 仓库中这些文件是刚从 base 克隆的引擎缓存（常见十万级文件、数十 GB），
+比较只会长时间占住队列或因主仓库缓存变化而误判保留。
 Multibox 建完才返回（2026-11-16 实测 Unity 项目 67–88 秒），所以远程创建（另一台电脑或
 手机发起）的等待上限是 5 分钟（`packages/device-link/src/allowlist.ts` 的 `worktree:create`），
-期间控制端一直显示创建中，建好后才建任务，Agent 不会进入半成品目录；未更新的控制端仍按
-60 秒超时。Desktop 的创建中卡片（`WorktreeCreatingOverlay`）超过 3 秒后显示已等待时长：本机
-内置引擎新建在任务页替代输入框；远程创建与普通本机插件引擎在新建页输入框下方显示，
-Goal 创建在目标弹窗内显示。普通本机插件引擎完整检出后才建任务并送出首条消息。
+被控端建好目录才建任务，Agent 不会进入半成品目录；未更新的控制端仍按
+60 秒超时。Desktop 普通新建任务先进入任务页显示首条消息。工作区准备期间可以切走或继续写草稿，
+目录就绪并交接首条消息后才能发送补充内容。本机插件引擎的任务预览只存在于界面，完成分段检出
+（含规则与 Skill 文件）后即创建真实任务，全量检出在后台并行执行——本机 ACP 在首轮 prompt 前、
+远程／共享 ACP 在首次访问工作树工具前等待就绪；准备失败可从预览回到编辑，恢复原文、附件及补写内容。
+Goal 仍在目标弹窗内显示创建进度，超过 3 秒显示已等待时长。
 手机新建页暂无同款卡片与计时。
 
 正常回收后的完整 Git 快照恢复也使用 Multibox：直接在最终目录检出快照 commit 并携带缓存，
@@ -49,12 +54,9 @@ Goal 创建在目标弹窗内显示。普通本机插件引擎完整检出后才
 现状缺口：
 - `git multibox add` 报告的环境变量（如 `UNITY_PROJECT_PATH`）不会注入任务的 Agent 进程
   （Codex 多个任务共用一个后台进程），需要的工具在工作区内运行 `eval "$(git multibox env)"`。
-- 预创建放弃与创建失败补偿（`preserveDirty` 路径）仍逐字节比较 ignored 文件；在 Multibox
-  的 Unity 仓库上会很慢，且主仓库编辑器改动缓存后通常判为保留，未回收的远程预创建账本会
-  阻止该设备再次远程创建 worktree。
 
-实现见 `apps/desktop/src/main/worktree/multibox.ts`、`restoreRecovery.ts`，回归见
-`apps/desktop/src/main/__tests__/worktreeManagerCreate.test.ts`、`worktreeRestore.test.ts` 与
+实现见 `apps/desktop/src/main/worktree/multibox.ts`、`WorktreeManager.ts`、`restoreRecovery.ts`，回归见
+`apps/desktop/src/main/__tests__/worktreeManagerCreate.test.ts`、`worktreeManagerRemove.test.ts`、`worktreeRestore.test.ts` 与
 `worktreeRecovery.git-integration.test.ts` 的 Multibox 用例。
 
 如果你是 Cindy 内嵌的 agent，且 cwd 位于 `<baseRepo>/.cindy-worktrees/<name>`（或迁移前的
@@ -103,9 +105,15 @@ owner 的目录；旧 owner 的缺失路径沿用目录不可用结果，不自�
 worktree 建成空目录或自动切到项目根继续修改代码。
 
 恢复说明随本轮消息传给 Agent，明确原路径、文件未恢复和当前运行位置；消息被接受
-之后才消费说明。SSH 不使用本机备用目录；设备互联和手机沿用被控 Desktop 的发送链。
-实现见 `apps/desktop/src/main/maker-ipc/workingDirectoryRecovery.ts` 与 `register.ts`，
-回归见 `workingDirectoryRecovery.test.ts` 和 `makerSendTransaction.test.ts`。
+之后才消费说明。绑定到该任务的定时触发（含前置检查脚本 cwd 与会话启动）共用同一套
+恢复登记与回落边界：`gone` 时在备用目录继续运行并遵循同一运行期不自动切回，`retry`
+仍保持阻断；仅脚本自动化自身 `workingDir` 落在缺失 worktree 内时保持失败，不在空
+备用目录里跑仓库脚本。SSH 不使用本机备用目录；设备互联和手机沿用被控 Desktop 的发送链。
+实现见 `apps/desktop/src/main/maker-ipc/workingDirectoryRecovery.ts`、
+`workingDirectoryRecovery.desktop.ts`、`register.ts` 与
+`apps/desktop/src/main/scheduler-host/{restore-target,runner,script-runner}.ts`，
+回归见 `workingDirectoryRecovery.test.ts`、`makerSendTransaction.test.ts`、
+`runnerPreRunHookCwd.test.ts` 和 `scriptRunner.test.ts`。
 
 ### 提交门禁
 
@@ -132,8 +140,11 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     改这个脚本时不要放宽 name／邮箱比对，否则会出现「本地绿、PR 红」。
   - 自动 review 沙箱中的平台合成 HEAD 不属于真实 PR 提交；对它运行本地 DCO 检查的失败
     不构成缺签证据。以 PR 的 DCO App check 与真实提交范围（`origin/main..PR head`）为准。
-  - 漏签不要重新造一份提交：用 `git commit --amend -s --no-edit` 或
-    `git rebase --signoff <base>` 补签后 `git push --force-with-lease`。
+  - 漏签时优先追加 remediation commit 补签（格式见 `CONTRIBUTING.md`），不改写历史，PR 上
+    已有的 review 讨论保持有效；这时本地 `pnpm check:dco` 仍会报缺签，以 PR 的 DCO App
+    check 为准。不要为补签重新造一份同内容的提交。只有没有其他人基于它工作、尚未进入
+    review 的分支，才用 `git commit --amend -s --no-edit` 或 `git rebase --signoff <base>`
+    改写后 `git push --force-with-lease`；强推仍需用户对该分支的明确授权。
 - **提交前验证**：提交前完成与改动影响面匹配的测试，并对涉及的每个 package 运行
   `pnpm --filter <包名> run --if-present typecheck`。默认可用仓库根
   `pnpm test:unit:related` 选测；已经完成等效的定向测试与类型检查时，无须为每次 commit
@@ -181,6 +192,31 @@ worktree 建成空目录或自动切到项目根继续修改代码。
   `docs/` 下规则找实际问题；发现 P0／P1 必须先修复并重新 review，直到没有 P0／P1。commit
   可以先创建，但 push 的必须是 review 通过的最终 commit。
 
+### 合并方式
+
+- **普通 PR 以 squash 合入 `main`**：主线一条记录对应一个 PR。仓库设置让这条记录的标题
+  固定取 PR 标题（带 `(#N)`），正文保留各提交信息与 `Signed-off-by`；分支内的过程提交和
+  同步 `main` 的 merge 留在 PR 页面。PR 标题会原样成为主线记录，按 PR 模板写清楚。
+- **例外只有两种**：维护者给 PR 加 `merge:keep-commits` 标签时用 merge commit，保留分支内
+  逐条提交，用于长期分支合回、上游同步或刻意分步的大改动；维护者在主干侧代为解决冲突时也用
+  merge commit，因为只有 PR head 进入主线历史，GitHub 才会自动把 PR 标记为已合并。不使用
+  rebase merge。
+- **由合并流程执行，不由单次调用选择**：维护者的自动审查合并流程（review-pr）按同一策略
+  决定合并方式；调用方传入与策略不一致的方式会被拒绝，标签不是维护者添加的会停止合并。
+- **旧历史不改写**：2026-11-26 之前主线以 merge commit 为主（近 7 天 664 个合入 PR 中 615 个），
+  原因是没有写明策略、由每次合并自行选择，不是有意的约定。
+
+squash 后分支里的提交不会出现在 `main` 的历史中，对日常开发有这些影响：
+
+- 判断分支是否已合入看 PR 状态，不看 Git 祖先关系：`git branch --merged`、
+  `git merge-base --is-ancestor` 对 squash 合入的分支都显示未合入，`git branch -d` 会拒绝删除；
+  确认 PR 已合入后用 `git branch -D`。`pnpm repo:worktrees` 已按 PR 识别，base 列显示
+  `pr-merged`（实现与回归见 `scripts/repo-worktrees.mjs`、`scripts/__tests__/repo-worktrees.test.mjs`）。
+- 合入后的新工作从最新 `main` 新开分支，不在已合入的分支上接着提交：新 PR 会重复显示已合入
+  的改动，还可能与 `main` 冲突。
+- 以另一个 PR 分支为 base 的叠放 PR：下层合入后，上层先 rebase 到最新 `main`
+  （`git rebase --onto origin/main <下层分支合入前的 head>`）再继续，否则会带着下层的旧提交。
+
 ## 3. Review 严重度口径
 
 对照 `docs/` 下各规则与 `.github/PULL_REQUEST_TEMPLATE.md`（以现行内容为准，不凭记忆）：
@@ -190,6 +226,8 @@ worktree 建成空目录或自动切到项目根继续修改代码。
   变化的 PR 无需修改文档，也无需另写经验总结。
 - **经验回写到已有依据**：纠正和排障发现说明错误或不完整时修原文；说明正确但入口遗漏时
   补入口或触发条件；能自动验证的问题优先补回归测试。一次环境故障不默认升级为长期规则。
+- **新增或改写测试**：按 [通用工程规范](engineering-conventions.md#32-新增测试的价值门槛) §3
+  核对价值门槛、性能预算、跨平台路径与防抖确定性（§3.4）。
 
 - **P0**（不改不能合）：红线／崩溃／数据丢失／跨平台失效／安全。
 - **P1**（本次必须修但不阻断流程）：明显 bug／规范违反／影响面没处理干净。
@@ -208,7 +246,7 @@ worktree 建成空目录或自动切到项目根继续修改代码。
 | 实现约束、固定输入、自动判定 | 代码、配置与测试；能机判的同时落到 lint、测试或契约脚本 |
 | 工程规则、环境与工具链的坑、排错结论 | `docs/dev-rules/` 对应专题；单模块的放嵌套 `AGENTS.md`；何时要读写在专题自己的开头（见下），不往根 `AGENTS.md` 登记 |
 | 产品行为裁决与理由 | `docs/product-rules/` 对应专题；跨专题的放 `core-product-principles.md` |
-| 视觉、交互裁决与理由 | `docs/design-rules/`；带日期的取舍记进 `design-decision-log.md` |
+| 视觉、交互裁决与理由 | `docs/design-rules/`：全局规则写 `DESIGN.md`，单个功能的界面规格写对应专题文件，`DESIGN.md` 只留一行入口；新例外写进 `docs/design-rules/exceptions/` 下对应领域的登记文件；新标题和新规则不写日期与来源括号，带日期的取舍记进 `design-decision-log.md`（细则见 [设计专题](../design-rules/README.md)「往哪里写」） |
 | 已发生的回归、复现与验证证据 | 对应测试；任务体验类归 `docs/dev-rules/session-regressions.md`；大图和录屏挂到 issue 或 PR |
 | 未完成的改进 | issue 或计划文档，写明缺口与验收条件，不只记在个人待办 |
 | 个人目录、设备标识、账号偏好、凭据、私聊原文 | 本地；仓库只放脱敏后的结论 |
@@ -247,12 +285,12 @@ worktree 建成空目录或自动切到项目根继续修改代码。
 
 ## 5. 文档的信息与组织
 
-文档只保留 Cindy 特有、无法从通用知识得知的信息：选择及其原因、实现约定、具体行为与参数、
-边界、例外、历史裁决和现状差距。精确契约必须写出，不能只写成哲学。
+**代码为主，文档为辅**。文档聚焦代码与测试无法充分说明的 Cindy 特有信息，包括产品要求、方向
+裁决及理由、硬边界和现状差距。实现细节和参数以代码与测试为准。
 
-整理只改排列、索引和位置，不丢失、不弱化信息：原则解释取舍，专题保存细则，索引写清场景；
-每项信息一个正本，动手前必须知道的约束在入口提醒。迁移时核对去向，保留条件、例外、强度
-和读取时机，并更新引用。代码和测试验证契约，不替代说明。
+整理只改排列、索引和位置，不丢失、不弱化 Cindy 特有的信息。原则解释取舍，专题保留适用条件、
+例外和无法从代码与测试直接看出的细则，索引写清场景。每项信息一个正本，动手前必须知道的约束
+在入口提醒。迁移时核对去向，保留规则强度和读取时机，并更新引用。
 
 常识可以省略，重复可以合并。排障得出的产品特有知识要保留，不因只发生过一次就删，也不
 自动扩大为通用规则。信息过时或矛盾时，核实并注明被哪项决定取代；目标与现状的差距明确

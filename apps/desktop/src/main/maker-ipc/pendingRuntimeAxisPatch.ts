@@ -6,23 +6,26 @@
  * The provider service (createDesktopProviderService.ts loads Electron) and the logger come in as
  * ports. A lookup that fails, or a pending model the catalog no longer has, drops the patch.
  */
-import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import type { Logger } from '../logger.js';
 import {
   getPendingSessionRuntimeMutation,
   resolveCompatibleSessionRuntimeAxisPatch,
   type SessionRuntimeAxisPatch,
+  type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
 
 export interface PendingRuntimeAxisPatchPorts {
   getDesktopProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;
+  readAgentDeviceProviders?: (deviceId: string, agent: SessionRuntimeProfile['agentKind'],
+    model: string, providerId: string | null) => Promise<ProviderView[]>;
   log: Logger;
 }
 
 /** resolvePendingRuntimeAxisPatch, as register.ts declared it. */
 export function createResolvePendingRuntimeAxisPatch(ports: PendingRuntimeAxisPatchPorts) {
-  const { getDesktopProviderService, log } = ports;
+  const { getDesktopProviderService, readAgentDeviceProviders, log } = ports;
 
   const resolvePendingRuntimeAxisPatch = async (
     sessionId: string,
@@ -31,10 +34,13 @@ export function createResolvePendingRuntimeAxisPatch(ports: PendingRuntimeAxisPa
     const pending = getPendingSessionRuntimeMutation(sessionId);
     if (!pending) return patch;
     try {
-      const providers = await getDesktopProviderService().listProviders({
-        allowSideEffects: false,
-        catalog: getActiveCatalog(),
-      });
+      const providers = pending.profile.agentDeviceId
+        ? await readAgentDeviceProviders?.(pending.profile.agentDeviceId, pending.profile.agentKind,
+            pending.profile.model, pending.profile.providerId) ?? []
+        : await getDesktopProviderService().listProviders({
+            allowSideEffects: false,
+            catalog: getActiveCatalog(),
+          });
       const pendingProviderId =
         pending.profile.providerId ??
         effectiveSourceIdForModel(

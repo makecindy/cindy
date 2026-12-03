@@ -63,6 +63,8 @@ const STUDIO = member('share', 'share:s1', 'anthropic');
 
 function harness(options: {
   members?: ProviderGroupMember[];
+  /** 组的选法；默认「按顺序」。 */
+  strategy?: ProviderGroupConfig['strategy'];
   row?: Partial<ProviderGroupSessionRow>;
   offline?: string[];
   autoSwitch?: boolean;
@@ -76,7 +78,7 @@ function harness(options: {
 } = {}) {
   let now = 1_000_000;
   const config: ProviderGroupConfig = {
-    strategy: 'order',
+    strategy: options.strategy ?? 'order',
     autoSwitch: options.autoSwitch ?? true,
     members: options.members ?? [LOCAL, MINI, STUDIO],
   };
@@ -119,7 +121,6 @@ function harness(options: {
     listBindings: () => Object.fromEntries(bindings),
     isTurnRunning: () => false,
     now: () => now,
-    random: () => 0,
   });
   const row: ProviderGroupSessionRow = {
     agentKind: 'claude-code',
@@ -687,13 +688,11 @@ describe('onTurnError (automatic switch)', () => {
       agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause },
     }));
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    // 限额按模型冷却，过载按账号短暂冷却；其他任务不会立即回到这台。
+    // 限额与过载均按模型冷却（过载为短冷却），避免单个模型容量紧张误伤同机其他可用模型。
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
       1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
     );
-    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBe(
-      cause === 'overload' ? 1_000_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS : null,
-    );
+    expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
   });
 
   it('switches back to this computer with its provider when a remote member fails', async () => {
@@ -1562,6 +1561,7 @@ describe('beforeSend', () => {
 // 2026-10-21 用户裁决(provider-groups.md §6.2「任务进行中换号」)：上一轮结束后用户发下一条消息前，另一个账号的配额明显
 // 更该先用时提议换号；用户确认才换(可选这个任务以后自动换)，定时任务的消息不换。确认、等待与失败都在这里决定，
 // 客户端只问与转达选择，所以从服务入口验证。
+// 为了先用另一台的配额而换号只属于「快作废的先用」(2026-11-26)：这一段都按这个选法建组。
 describe('switching accounts between messages to balance quota', () => {
   // 本机：周配额才用 10%，快一周后才重置；mini：一天后重置，还剩 80%(明显更该先用)。时间单位与 harness 的 now 一致。
   const paceUsage = (updatedAt: number): Record<string, ClaudeSubscriptionUsageSnapshot> => ({
@@ -1570,17 +1570,24 @@ describe('switching accounts between messages to balance quota', () => {
   });
   function paced() {
     const usage = paceUsage(1_000_000);
-    const h = harness({ members: [LOCAL, MINI], usage });
+    const h = harness({ members: [LOCAL, MINI], usage, strategy: 'expiring' });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });
     return { ...h, usage };
   }
+
+  // 2026-11-26 用户裁决：选了别的选法就完全按那个选法，不再为了配额劝换(回归：「按顺序」的组仍被劝着换到更急的那台)。
+  it('does not suggest moving for quota unless the group picks by expiring quota', async () => {
+    const h = harness({ members: [LOCAL, MINI], usage: paceUsage(1_000_000), strategy: 'order' });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1_000_000 });
+    expect(await h.service.rebalanceSuggestion('s1')).toBeNull();
+  })
 
   // #10893: physical-device equality must not hide a more urgent independent
   // account. The accepted message must retain that exact connection binding.
   it('balances quota between two independent connections on the same computer', async () => {
     const second = member('device', 'mini', 'anthropic-second');
     const usage = paceUsage(1_000_000);
-    const h = harness({ members: [MINI, second],
+    const h = harness({ members: [MINI, second], strategy: 'expiring',
       row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
       usage: { [MINI.key]: usage.local, [second.key]: usage[MINI.key] },
     });
@@ -1598,7 +1605,7 @@ describe('switching accounts between messages to balance quota', () => {
   const backup = member('device', 'backup', 'anthropic-backup');
   function remotePaced(stale: string[]) {
     const usage = paceUsage(1_000_000);
-    const h = harness({ members: [MINI, backup, LOCAL], stale,
+    const h = harness({ members: [MINI, backup, LOCAL], stale, strategy: 'expiring',
       row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
       usage: { [MINI.key]: usage.local, [backup.key]: usage[MINI.key] },
     });
@@ -1858,7 +1865,7 @@ describe('onTurnError for a shared user (the sharer’s group picks the computer
       model: MODEL,
       providerId: 'alice-anthropic',
       agentDeviceId: SHARE_ROUTE,
-    }, { isCurrent: expect.any(Function), relocate: true });
+    }, { isCurrent: expect.any(Function), relocate: true, recoveryToken: 7 });
     // 交接时重新打开带上凭证(这里交接是假的，凭证仍在等打开)。
     expect(h.guestSwitch.takeForOpen('s1')).toBe('token-aaaaaaaaaaaaaaaa');
     expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({
@@ -2378,5 +2385,85 @@ describe('supplier process restart', () => {
     if (outcome === 'offline') expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
     if (outcome !== 'stop' && outcome !== 'close' && outcome !== 'close-probe-rejected') expect(h.deps.fallback).toHaveBeenCalledOnce();
     else expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+});
+
+describe('local multi-account pool overload failover', () => {
+  // 测试价值：依据 subscription-account-pools.md「账号间自动换号」与本次 #14052 过载修复，本机多账号池
+  // （含混合 OpenAI 池与纯订阅多账号池）遇到 upstream-overload 时，有可用兄弟账号应立即换号续跑；
+  // 若无兄弟账号或任务归智能路由托管（readAccountSwitch 返回 null），必须通过 notHandled 交回智能路由/中断自愈，
+  // 绝不能落入 usageLimitAutoResume 而静默丢掉恢复。
+  // 生产入口 createProviderGroupService (mayHandleTurnError / onTurnError)；最小失败输入为 upstream-overload；tier: unit。
+  it.each(['mixed', 'pure-subscription'] as const)(
+    'immediately switches sibling account on overload in a %s local pool',
+    async poolKind => {
+      const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
+      const readAccountSwitch = vi.fn(async () => 'local#openai:sub-1');
+      const commitExternalAutomaticRecovery = vi.fn();
+      const notHandled = vi.fn(() => true);
+      const fallback = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => poolKind === 'mixed',
+        isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
+        commitExternalAutomaticRecovery,
+      });
+      const signals = { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
+      expect(service.mayHandleTurnError('s1', signals)).toBe(true);
+      await service.onTurnError('s1', signals, 7, { notHandled, fallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(h.deps.continueSession).toHaveBeenCalledWith(
+        's1',
+        99,
+        expect.objectContaining({ attempt: 1 }),
+        ...(poolKind === 'mixed' ? [true] : []),
+      );
+      expect(notHandled).not.toHaveBeenCalled();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(commitExternalAutomaticRecovery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['mixed', 'pure-subscription'] as const)(
+    'declines via notHandled on overload when no sibling account is available or Smart Routing owns the %s task',
+    async poolKind => {
+      const h = harness({ row: { providerId: 'openai', agentKind: 'codex', model: 'gpt-6' } });
+      const readAccountSwitch = vi.fn(async () => null);
+      const notHandled = vi.fn(() => true);
+      const fallback = vi.fn();
+      const beforeFallback = vi.fn();
+      const releaseExternalAutomaticRecovery = vi.fn();
+      const service = createProviderGroupService({
+        ...h.deps,
+        readAccountSwitch,
+        isLocalAccountPoolTurn: () => poolKind === 'mixed',
+        isLocalSubscriptionMultiAccountTurn: () => poolKind === 'pure-subscription',
+        releaseExternalAutomaticRecovery,
+      });
+      const signals = { reason: 'upstream-overload', errorStatus: 529 };
+      await service.onTurnError('s1', signals, 7, { notHandled, fallback, beforeFallback });
+      expect(readAccountSwitch).toHaveBeenCalledWith('s1');
+      expect(notHandled).toHaveBeenCalledOnce();
+      expect(releaseExternalAutomaticRecovery).toHaveBeenCalledOnce();
+      expect(fallback).not.toHaveBeenCalled();
+      expect(beforeFallback).not.toHaveBeenCalled();
+      expect(h.deps.fallback).not.toHaveBeenCalled();
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a computer-group member uncooled on overload when another local account on that computer can take over', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const service = createProviderGroupService({
+      ...h.deps,
+      readAccountSwitch: vi.fn(async () => 'local#anthropic:acc-1'),
+    });
+    await service.onTurnError('s1', { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
   });
 });

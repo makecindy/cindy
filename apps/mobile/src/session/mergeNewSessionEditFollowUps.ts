@@ -1,7 +1,7 @@
 import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { i18n } from '@/i18n';
-import { categorizeMobileAttachment, extractRemoteFileExt, mergeAttachmentsWithinLimit, mimeTypeForMobileAttachment } from './attachments';
+import { categorizeMobileAttachment, extractRemoteFileExt, MOBILE_MAX_ATTACHMENTS, mimeTypeForMobileAttachment } from './attachments';
 import { isDurableCreationDraft, isDurableOutboxUnsent, type DurableOutboxRecord } from './durableOutbox';
 import { discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox } from './mobileDurableOutbox';
 import type { RemoteSerializedAttachment } from './types';
@@ -56,8 +56,7 @@ export async function mergeNewSessionEditFollowUps(sessionId: string, deviceId: 
         } : null);
         if (!attachment) { omitted++; continue; }
         if (attachments.some(a => a?.id === attachment.id)) continue;
-        const { dropped } = mergeAttachmentsWithinLimit(attachments.filter((a): a is RemoteSerializedAttachment => a !== null), [attachment]);
-        if (dropped.length) { omitted++; continue; }
+        if (attachments.length >= MOBILE_MAX_ATTACHMENTS) { omitted++; continue; }
         guard();
         if (upload) {
           const retained = await retainOutboxFile(first, attachments.length, {

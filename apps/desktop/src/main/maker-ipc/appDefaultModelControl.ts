@@ -1,4 +1,4 @@
-import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import { randomUUID } from 'node:crypto';
 import { effectiveSourceIdForModel, isModelVisible, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import type { resolveNewMakerDefaultTuple } from '../../shared/newMakerDefaultTuple.js';
@@ -17,6 +17,13 @@ import { getNewMakerModelTuning, getSelectedNewMakerRoute, subscribeNewMakerDefa
 let dispatchSelection: ((selection: AppDefaultModelSelection) => void) | null = null;
 export function configureAppDefaultModelSelection(dispatch: typeof dispatchSelection): void {
   dispatchSelection = dispatch;
+}
+
+/** Dry-run resolver for a model group's current pick (model-groups.md §6.2), injected by registerMakerIpc. */
+type TaskModelGroupPreview = (groupId: string) => Promise<BotModelRoute | null>;
+let previewTaskModelGroup: TaskModelGroupPreview | null = null;
+export function configureTaskModelGroupPreview(preview: TaskModelGroupPreview | null): void {
+  previewTaskModelGroup = preview;
 }
 
 /** Validate exactly the requested model; recommendations belong to default
@@ -154,10 +161,11 @@ export async function resolveTaskModelSelection(selection: TaskModelSelection): 
 /** Resolve legacy implicit sources using the ordinary default policy, without persisting changes. */
 export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[]): Promise<Array<BotModelRoute | null>> {
   const owner = activeOwnerScopeKey();
-  const local = routes.some(route => route.harness !== 'acp' && !route.agentDeviceId) ? await readSelection() : null;
   const assertOwner = () => {
     if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('Account changed during model lookup');
   };
+  let localPromise: Promise<Awaited<ReturnType<typeof readSelection>>> | null = null;
+  const readLocal = () => (localPromise ??= readSelection());
   const localEngines = routes.some(route => route.harness === 'acp' && !route.agentDeviceId) ? listPluginEngineViews() : [];
   const remoteEngineCatalogs = new Map<string, Promise<typeof localEngines>>();
   const readEngines = (deviceId: string) => {
@@ -169,8 +177,27 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
     }
     return pending;
   };
+  const groupPreviews = new Map<string, Promise<BotModelRoute | null>>();
+  const previewGroup = (groupId: string) => {
+    let pending = groupPreviews.get(groupId);
+    if (!pending) {
+      assertOwner();
+      pending = previewTaskModelGroup
+        ? previewTaskModelGroup(groupId).catch(() => { assertOwner(); return null; })
+        : Promise.resolve(null);
+      groupPreviews.set(groupId, pending);
+    }
+    return pending;
+  };
   assertOwner();
   return Promise.all(routes.map(async route => {
+    // A route carrying a usable model group passes admission on the group's current pick
+    // even when its saved fallback model is stale or hidden in its individual provider (model-groups.md §6.2).
+    if (route.modelGroup) {
+      const picked = await previewGroup(route.modelGroup);
+      assertOwner();
+      if (picked) return { ...picked, modelGroup: route.modelGroup };
+    }
     if (route.harness === 'acp') {
       if (route.fastMode) return null;
       const engines = route.agentDeviceId ? await readEngines(route.agentDeviceId) : localEngines;
@@ -183,7 +210,7 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
       return route;
     }
     if (route.agentDeviceId) {
-      const { readRemoteProviderRoute } = await import('../remote-agent/controller/deviceCatalog.js');
+      const { readRemoteProviderRoute } = await import('../remote-agent/controller/deviceCatalog.desktop.js');
       // An unavailable saved source must leave the form open for reselection.
       // Owner changes still invalidate the whole read, including failed requests.
       const assertOwner = () => {
@@ -200,7 +227,8 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
       if ((route.effort && !model.efforts.some(effort => effort === route.effort)) || (route.fastMode && !model.supportsFastMode)) return null;
       return { ...route, providerId: provider.id };
     }
-    if (!local) return null;
+    const local = await readLocal();
+    assertOwner();
     const { available, inputs } = local;
     const resolved = resolveAvailableLocalRoute({ providers: inputs.providers, providersLoading: false,
       availableAgents: inputs.availableAgents, availableAgentsLoaded: true,

@@ -18,12 +18,15 @@ import {
   type RemoteAgentErrorInfo,
   type RemoteAgentPollResult,
 } from '@cindy/device-link';
+import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
 /** 经设备互联调用对方；失败时抛出带 `code` 的错误(与 remoteBackgroundInvoke 一致)。 */
 export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void }) => Promise<unknown>;
 
 /** 对方不可达时持续重拉的最长时间。 */
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
+/** 对方仍在持续回传其它业务帧(慢网大回包堵住 poll)时,重拉的最长总上限。 */
+export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
 const RETRY_BASE_MS = 500;
 const RETRY_MAX_MS = 5_000;
 /** 同时在途的 poll 上限：一个长等待 + 一个覆盖新任务的。 */
@@ -76,12 +79,15 @@ export function isRetryableLinkError(error: unknown): boolean {
   const code = (error as { code?: unknown })?.code;
   const message = error instanceof Error ? error.message : String(error);
   if (typeof code === 'string' && [
-    'PEER_RESET', 'TIMEOUT', 'INVOKE_TIMEOUT', 'BACKPRESSURE', 'DEVICE_OFFLINE', 'LINK_CLOSED', 'LINK_NOT_OPEN', 'NOT_CONNECTED',
-    'DEVICE_UNRESPONSIVE',
+    'PEER_RESET', 'TIMEOUT', 'INVOKE_TIMEOUT', 'LINK_TIMEOUT', 'BACKPRESSURE', 'DEVICE_OFFLINE', 'SESSION_REPLACED',
+    'LINK_CLOSED', 'LINK_NOT_OPEN', 'NOT_CONNECTED', 'DEVICE_UNRESPONSIVE',
+    'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_SESSION_CLOSED', 'AGENT_NET_TRANSPORT_BACKPRESSURE',
+    'NATIVE_CONNECTION_CLOSED', 'NATIVE_CONNECT_TIMEOUT', 'NATIVE_TRANSPORT_BACKPRESSURE',
+    'ECONNRESET', 'ETIMEDOUT',
   ].includes(code)) {
     return true;
   }
-  return /PEER_RESET|TIMEOUT|BACKPRESSURE|OFFLINE|NOT_CONNECTED|LINK_CLOSED|timed out/i.test(message)
+  return /PEER_RESET|TIMEOUT|BACKPRESSURE|OFFLINE|NOT_CONNECTED|LINK_CLOSED|SESSION_REPLACED|AGENT_NET_SOCKET_CLOSED|AGENT_NET_SESSION_CLOSED|NATIVE_CONNECTION_CLOSED|ECONNRESET|ETIMEDOUT|timed out/i.test(message)
     && !/REMOTE_AGENT_(NOT_FOUND|INVALID|UNSUPPORTED|ACCOUNT_CHANGED)/.test(message);
 }
 
@@ -106,6 +112,7 @@ export class RemoteAgentPoller {
   /** 有任务还没被任何在途 poll 覆盖。 */
   private needFresh = false;
   private unreachableSince: number | null = null;
+  private congestedSince: number | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -120,6 +127,7 @@ export class RemoteAgentPoller {
     readonly invoke: RemoteAgentInvoke,
     private readonly log?: { warn(message: string, meta?: Record<string, unknown>): void },
     private readonly now: () => number = Date.now,
+    private readonly isPeerDelivering?: () => boolean,
   ) {}
 
   /** 开始拉取一个任务(游标从 0 开始)。 */
@@ -136,6 +144,7 @@ export class RemoteAgentPoller {
       if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = null;
       this.unreachableSince = null;
+      this.congestedSince = null;
       this.attempt = 0;
     }
   }
@@ -150,7 +159,9 @@ export class RemoteAgentPoller {
     const limit = this.hasUncoveredRun() ? MAX_INFLIGHT_POLLS + FRESH_RUN_EXTRA_POLLS : MAX_INFLIGHT_POLLS;
     if (this.inflight >= limit) return;
     this.needFresh = false;
-    void this.pollOnce();
+    // 共享拉取循环服务该对端上的全部远程任务：清除触发 register() 的调用方任务动作上下文，
+    // 避免 send_to_session 等已过期授权经共享 poll 泄漏到其它会话的事件、反向请求与后台唤醒中。
+    void runTaskActionRequest(() => this.pollOnce());
   }
 
   private snapshot(): Array<{ runId: string; cursor: number; hold?: true }> {
@@ -216,6 +227,7 @@ export class RemoteAgentPoller {
         this.retryTimer = null;
       }
       this.unreachableSince = null;
+      this.congestedSince = null;
       this.attempt = 0;
       const delivered = this.apply(wanted, result);
       if (!delivered && this.now() - startedAt < EMPTY_FAST_MS) this.emptyFastStreak += 1;
@@ -311,30 +323,64 @@ export class RemoteAgentPoller {
       this.ensureAfterReturn();
       return;
     }
-    // A restarting share can briefly look revoked while its route is being restored.
-    // Only an established outage gets this grace; never bypass the owner or reset its deadline.
+    // An unconfirmed share list can be the first sign of a temporary outage.
+    // Unlike an explicit denial, UNAVAILABLE alone may start the existing read grace.
+    // A restarting executor's ACCESS_REVOKED still needs an established outage;
+    // never bypass the owner or reset the original deadline.
     // remoteAgentInvoker may prefix a rejection with UNAVAILABLE while preserving
     // the authoritative transport code on the Error, so check both.
     const shareRefusal = (code: unknown) => code === 'ACCESS_REVOKED' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE';
-    const shareRefused = shareRefusal(remoteAgentErrorFrom(error).code) || shareRefusal((error as { code?: unknown })?.code);
-    if (shareRefused ? this.unreachableSince === null : !isRetryableLinkError(error)) {
+    const code = (error as { code?: unknown })?.code;
+    const reportedCode = remoteAgentErrorFrom(error).code;
+    const ownerRefused = code === 'REMOTE_DISABLED'
+      || /\[REMOTE_AGENT_PROVIDER_NOT_ALLOWED\]/.test(error instanceof Error ? error.message : String(error));
+    const shareRefused = shareRefusal(reportedCode) || shareRefusal(code);
+    const temporaryShareUnavailable = (reportedCode === 'REMOTE_AGENT_SHARE_UNAVAILABLE' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE')
+      && (code === undefined || code === 'IPC_ERROR' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE');
+    if (ownerRefused || (shareRefused ? this.unreachableSince === null && !temporaryShareUnavailable : !isRetryableLinkError(error))) {
       // 对方拒绝整个 poll(远程控制已关、版本不支持等)：涉及的任务都无法继续。
       const info = remoteAgentErrorFrom(error);
-      for (const { runId } of wanted) {
+      const affected = wanted.filter(({ runId }) => this.entries.has(runId));
+      this.log?.warn('remote agent poller terminating runs after non-retryable poll failure', {
+        reason: 'read-failed',
+        code: info.code,
+        runCount: affected.length,
+      });
+      for (const { runId } of affected) {
         const entry = this.entries.get(runId);
         if (entry) this.lose(entry, 'read-failed', info);
       }
       this.ensureAfterReturn();
       return;
     }
-    this.unreachableSince ??= this.now();
-    if (this.now() - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS) {
+    const now = this.now();
+    this.congestedSince ??= now;
+    if (!shareRefused && this.isPeerDelivering?.() === true) {
+      this.unreachableSince = now;
+    } else {
+      this.unreachableSince ??= now;
+    }
+    if (
+      now - this.unreachableSince > REMOTE_AGENT_READ_GIVE_UP_MS
+      || now - this.congestedSince > REMOTE_AGENT_CONGESTED_GIVE_UP_MS
+    ) {
+      const unreachableMs = now - this.unreachableSince;
+      const congestedMs = now - this.congestedSince;
       this.unreachableSince = null;
+      this.congestedSince = null;
       this.attempt = 0;
       // The outage deadline does not prove the peer is offline. Keep the final
       // timeout/backpressure/breaker cause for both live and persisted errors.
       const info = remoteAgentErrorFrom(error);
-      for (const entry of [...this.entries.values()]) {
+      const affected = [...this.entries.values()];
+      this.log?.warn('remote agent poller giving up after prolonged outage', {
+        reason: 'unreachable',
+        code: info.code,
+        runCount: affected.length,
+        unreachableMs,
+        congestedMs,
+      });
+      for (const entry of affected) {
         this.lose(entry, 'unreachable', info);
       }
       return;

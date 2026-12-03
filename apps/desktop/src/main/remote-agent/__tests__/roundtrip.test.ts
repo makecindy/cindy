@@ -20,19 +20,28 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
+import { AcpAgent, AcpAuthRequiredError, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
-import { isProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
+import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy/maker-shared/device-responsiveness';
+import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { RemoteConnectionPool } from '../controller/connectionPool';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient } from '../controller/runClient';
-import { RemoteExecutor } from '../executor/executor';
+import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { createDeviceAgentStarter, liveDirectGuestSession } from '../controller/service';
 import { credentialGrantFor, forgetCredentialGrants } from '../executor/credentialGrants';
-import { cancelPendingRemoteStart, startRemoteAgentSession, type StartRemoteAgentDeps } from '../controller/startRemote';
+import {
+  cancelPendingRemoteStart,
+  startRemoteAgentSession,
+  takeStoppedSharedReconnectOffer,
+  withSharedReconnectOfferCapture,
+  type StartRemoteAgentDeps,
+} from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput, type PluginEngineHostedStartInput } from '../host/runHost';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
@@ -44,13 +53,17 @@ import { createProviderGroupGuestSwitch } from '../../provider-group/guestSwitch
 import { createPendingAgentSwitchRegistry, registerMakerSessionAgentSwitchHandler, relocateForFreshStart,
   type MakerSessionAgentSwitchHandlerDeps } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
+import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator';
 import { IpcHarness } from '../../maker-ipc/__tests__/helpers/ipcHarness';
 import { MAKER_INVOKE } from '../../maker-ipc/channels';
+import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../../maker-ipc/orcaSessionStartOptions';
 import { createGroupFastPolicyStore } from '../../provider-group/fastPolicyStore';
+import { sharedTurnReceipt } from '../sharedTurnValue.js';
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
-import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, liveSharedTaskTarget,
+import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
+import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, hasActiveSharedTaskTarget, liveSharedTaskTarget,
   forgetSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://continuity.test.invalid' }));
 
@@ -79,6 +92,7 @@ vi.mock('../../device-link/index.js', () => ({
   remoteBackgroundInvoke: (...args: unknown[]) => historyInvoke(...args),
   openRemoteLink: (...args: unknown[]) => historyOpenLink(...args),
   getRemoteLinkCloseEpoch: (peer: string) => historyCloseEpoch(peer),
+  isPeerDeliveringBusinessTraffic: vi.fn(() => false),
   onRemoteLinkClosed: (peer: string, listener: () => void) => {
     const notify = (closedPeer: string) => { if (closedPeer === peer) listener(); };
     historyCloseListeners.add(notify);
@@ -1727,6 +1741,9 @@ describe('remote agent round trip', () => {
     };
     const pr = skill('pr');
     const learn = skill('learn');
+    const { collectGroupCollaborationSkillMount } = await import('../../maker-ipc/groupCollaborationSkill');
+    const groupMount = await collectGroupCollaborationSkillMount(root);
+    const groupSkill = { ...pr, name: groupMount.name, path: groupMount.filePath, claudeCommandName: `cindy-group:${groupMount.name}` };
     // 收集器本身见 mirror.test.ts：这里按收到的托管 Skill 原样产出同步内容(两个伙伴任务 + 一个普通任务)。
     const syncReceived = async (...args: unknown[]) => {
       const { managedSkills = [] } = args[2] as { managedSkills?: Array<{ command: string; dir: string }> };
@@ -1745,7 +1762,7 @@ describe('remote agent round trip', () => {
       const start = createDeviceAgentStarter({
         remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
         rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
-        managedSkills: async () => [pr, learn], disabledSkillPaths: () => [learn.path],
+        managedSkills: async id => id === 'group-cindy' ? [groupSkill, pr, learn] : [pr, learn], disabledSkillPaths: () => [learn.path],
         captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
       });
       // V2 伙伴在自己项目里的对话与普通任务一样带全部启用的托管 Skill：它的伙伴授权为空，本机引擎也不套用。
@@ -1777,6 +1794,21 @@ describe('remote agent round trip', () => {
       expect(JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8')).name).toBe('cindy');
       expect(fs.existsSync(path.join(input.shadowDir, '.claude', 'skills', 'cindy-pr'))).toBe(false);
       await handle.close({ reason: 'navigation' });
+
+      // #14436: the group's own Skill must reach the remote engine through the standard mirror.
+      const files = await vi.importActual<typeof import('../controller/projectFiles')>('../controller/projectFiles');
+      collectPersonalConfig.mockImplementationOnce((kind, projectFiles, options) => files.collectPersonalConfig(
+        kind as Parameters<typeof files.collectPersonalConfig>[0], projectFiles as Parameters<typeof files.collectPersonalConfig>[1],
+        { ...options as Parameters<typeof files.collectPersonalConfig>[2], env: {}, home: root },
+      ));
+      const group = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'group-cindy', workingDir: project, model: 'm',
+      } });
+      const groupInput = hostInputs.at(-1)!;
+      const groupRoot = path.join(groupInput.shadowDir, '.cindy', 'managed-skills', 'cindy-group');
+      expect(groupInput.controllerManagedSkills?.claudePluginRoots).toContain(groupRoot);
+      expect(fs.readFileSync(path.join(groupRoot, 'skills', 'group-collaboration', 'SKILL.md'), 'utf8')).toBe(fs.readFileSync(groupMount.filePath, 'utf8'));
+      await group.close({ reason: 'navigation' });
     } finally { await host.dispose(); }
   });
 
@@ -1850,7 +1882,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -1860,7 +1892,7 @@ describe('a plugin engine of another computer', () => {
       },
       ...(options.supported === false ? {} : {
         pluginEngines: {
-          isOffered: (providerId: string) => providerId === ENGINE && (options.offered?.() ?? true),
+          isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
             return {
@@ -1883,6 +1915,48 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  // #14126: a stateless tools/list through the real reverse tunnel must fit the agy catalog
+  // budget. Other ACP engines share this endpoint and still need the full field guidance.
+  it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
+    'serves the session-specific cindy_exec catalog for %s', async (provider, compact) => {
+      const { host, started } = createPluginEngineHost({ provider });
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'catalog-task', workingDir: project, model: 'default', providerId: provider,
+      }, makeDeps(host));
+      try {
+        const { url, token } = started[0].tunnel;
+        const response = await fetch(`${url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        });
+        const { result: { tools } } = await response.json() as { result: { tools: ReturnType<typeof executorCcToolDefinitions> } };
+        const full = executorCcToolDefinitions();
+        if (!compact) {
+          expect(tools).toEqual(full);
+          return;
+        }
+        expect(tools.map(t => t.name)).toEqual(['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit']);
+        // Remove only schema annotations; properties.description is a real Bash argument.
+        const constraints = (schema: (typeof full)[number]['inputSchema']) => ({
+          ...schema,
+          properties: Object.fromEntries(Object.entries(schema.properties)
+            .map(([name, { description: _help, ...rest }]) => [name, rest])),
+        });
+        for (const [i, tool] of tools.entries()) {
+          expect(constraints(tool.inputSchema)).toEqual(constraints(full[i].inputSchema));
+          expect(Buffer.byteLength(JSON.stringify(tool))).toBeLessThanOrEqual(450);
+        }
+        expect(Buffer.byteLength(JSON.stringify(tools))).toBeLessThanOrEqual(2200);
+        expect(tools.find(t => t.name === 'Bash')?.description).toMatch(/timeout in ms/i);
+        expect(tools.find(t => t.name === 'Edit')?.description).toMatch(/omit Read line numbers/i);
+      } finally {
+        await handle.close({ reason: 'navigation' });
+        host.dispose();
+      }
+    },
+  );
 
   it('runs through the engine\'s own entry with files staying here, until the owner closes it', async () => {
     let offered = true;
@@ -1915,6 +1989,192 @@ describe('a plugin engine of another computer', () => {
     await expect(handle.setModel!('deepseek-v4')).rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
 
     await handle.close({ reason: 'navigation' });
+    host.dispose();
+  });
+
+  it('propagates runtime capability updates (e.g. steering revocation) to the controller handle', async () => {
+    const listeners = new Set<(capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void>();
+    let currentCapabilities = {
+      ...ENGINE_CAPABILITIES,
+      sameTurnSteer: { supported: true },
+    } as unknown as NonNullable<AgentSessionHandle['negotiatedCapabilities']>;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === ENGINE,
+        start: async (input) => ({
+          ...fakeHostedAgent({ ...input, kind: 'pi' }),
+          agentKind: 'acp' as const,
+          get negotiatedCapabilities() {
+            return currentCapabilities;
+          },
+          onCapabilitiesChange(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+          },
+        }),
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const handle = await start(host);
+    expect(handle.negotiatedCapabilities?.sameTurnSteer.supported).toBe(true);
+    const observed: boolean[] = [];
+    const unsubscribe = handle.onCapabilitiesChange?.((caps) => observed.push(caps.sameTurnSteer.supported));
+
+    currentCapabilities = {
+      ...ENGINE_CAPABILITIES,
+      sameTurnSteer: { supported: false, reason: 'sdk-missing' },
+    } as unknown as NonNullable<AgentSessionHandle['negotiatedCapabilities']>;
+    for (const listener of listeners) listener(currentCapabilities);
+
+    await vi.waitFor(() => {
+      expect(handle.negotiatedCapabilities?.sameTurnSteer.supported).toBe(false);
+    });
+    expect(observed).toEqual([false]);
+    unsubscribe?.();
+
+    await handle.close({ reason: 'navigation' });
+    expect(listeners.size).toBe(0);
+    host.dispose();
+  });
+
+  // 回归测试：远端 ACP 引擎的 requiresRuntimeRecycleForExtraDirs 必须从宿主透传到控制端句柄，
+  // 以便控制端 applyDirectoryGrants 在协商原生 additionalDirectories 时照常回收重建，否则跳过无谓重启。
+  // 最小失败输入：宿主机返回 requiresRuntimeRecycleForExtraDirs=true / false 的 ACP 句柄并调用 setExtraDirs。tier: integration。
+  it.each([
+    { label: 'native additionalDirectories negotiated', recycle: true },
+    { label: 'no native additionalDirectories', recycle: false },
+  ])('propagates requiresRuntimeRecycleForExtraDirs ($label) across remote ACP host and controller', async ({ recycle }) => {
+    const hostExtraDirs: string[][] = [];
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId) => providerId === ENGINE,
+        start: async (input) => ({
+          ...fakeHostedAgent({ ...input, kind: 'pi' }),
+          agentKind: 'acp' as const,
+          negotiatedCapabilities: {
+            ...ENGINE_CAPABILITIES,
+            extraDirs: recycle ? { supported: true } : { supported: false, reason: 'not-implemented' },
+          } as unknown as AgentSessionHandle['negotiatedCapabilities'],
+          setExtraDirs: async (dirs) => {
+            hostExtraDirs.push([...dirs]);
+          },
+          requiresRuntimeRecycleForExtraDirs: () => recycle,
+        }),
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const handle = await start(host);
+    expect(handle.requiresRuntimeRecycleForExtraDirs?.()).toBe(recycle);
+    const refDir = path.join(root, 'ref-dir');
+    fs.mkdirSync(refDir, { recursive: true });
+    await handle.setExtraDirs?.([refDir], null);
+    expect(hostExtraDirs).toHaveLength(1);
+
+    await handle.close({ reason: 'navigation' });
+    host.dispose();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost 真实往返；此前归属供应商组的任务
+  //   切到远程插件引擎时，即使残留组绑定或换机凭证，也不应带 groupAssigned / groupSwitch 打开插件引擎，
+  //   避免被远端 runHost 以 [REMOTE_AGENT_UNSUPPORTED] 拒绝；同 starter 开内置引擎仍照常携带。
+  // - Bug／规则依据：2026-11-28 实机反馈（供应商组任务切到远程 Antigravity 报 LAZY_CREATE_FAILED:
+  //   [REMOTE_AGENT_UNSUPPORTED] plugin engines only run ordinary tasks of your own computers or direct shares）；
+  //   docs/dev-rules/acp-plugin-harness.md。
+  // - 现有覆盖缺口：本文件其余插件引擎用例直接调 startRemoteAgentSession，未经过 createDeviceAgentStarter
+  //   的 isGroupAssigned / groupSwitch 装配。
+  // - 最小失败输入：isGroupAssigned=()=>true 且带 groupSwitch 凭证时，通过 createDeviceAgentStarter 打开 'acp'。
+  // - tier：unit（进程内 fake Agent，与本 describe 其余往返用例同一隔离方式）。
+  it('omits stale provider-group assignment and switch flags when opening a remote plugin engine, while keeping them for built-in engines', async () => {
+    const { host, started } = createPluginEngineHost();
+    const openPayloads: Array<{ agentKind?: string; groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string }> = [];
+    const starter = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => {
+        const req = JSON.parse(JSON.stringify(args[0])) as {
+          op?: string;
+          agentKind?: string;
+          payload?: { json?: { groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string } };
+        };
+        if (req.op === 'open') {
+          openPayloads.push({
+            agentKind: req.agentKind,
+            groupAssigned: req.payload?.json?.groupAssigned,
+            acceptsGroupSwitch: req.payload?.json?.acceptsGroupSwitch,
+            groupSwitchToken: req.payload?.json?.groupSwitchToken,
+          });
+        }
+        try {
+          const result = await host.handle(CONTROLLER, req);
+          return { ok: true, result: JSON.parse(JSON.stringify(result ?? null)) };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { ok: false, error: { code: 'IPC_ERROR', message } };
+        }
+      },
+      rgPath: () => RG,
+      codexPath: () => 'fixture-never-spawned',
+      mcpProviders: () => [],
+      prepareMcpBridge: async () => ({
+        mcpBridge: { servers: [] },
+        disposeSessionCtx: async () => {},
+        closeSessionInstance: () => {},
+      }) as never,
+      makerMemory: () => undefined,
+      captureKnownFileBefore: async () => undefined,
+      noteOpaqueTurnChange() {},
+      isGroupAssigned: () => true,
+      groupSwitch: { takeForOpen: () => 'stale-group-switch-token', offer: vi.fn() },
+      logger: historyLogger,
+    });
+
+    const acpHandle = await starter({
+      agentKind: 'acp',
+      deviceId: 'studio-mac',
+      options: {
+        sessionId: 'stale-group-plugin-task',
+        workingDir: project,
+        model: 'default',
+        providerId: ENGINE,
+        permissionMode: 'default',
+      },
+    });
+    expect(acpHandle.agentKind).toBe('acp');
+    expect(started).toHaveLength(1);
+    expect(openPayloads[0]).toEqual({
+      agentKind: 'acp',
+      groupAssigned: undefined,
+      acceptsGroupSwitch: undefined,
+      groupSwitchToken: undefined,
+    });
+    await acpHandle.close({ reason: 'navigation' });
+
+    const builtinHandle = await starter({
+      agentKind: 'pi',
+      deviceId: 'studio-mac',
+      options: {
+        sessionId: 'still-group-builtin-task',
+        workingDir: project,
+        model: 'm',
+        permissionMode: 'default',
+      },
+    });
+    expect(openPayloads[1]).toEqual({
+      agentKind: 'pi',
+      groupAssigned: true,
+      acceptsGroupSwitch: true,
+      groupSwitchToken: 'stale-group-switch-token',
+    });
+    await builtinHandle.close({ reason: 'navigation' });
     host.dispose();
   });
 
@@ -2061,6 +2321,860 @@ describe('a plugin engine of another computer', () => {
     await handle.close({ reason: 'navigation' });
     host.dispose();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost + createProviderGroupGuestSwitch
+  //   + relocateForFreshStart 真实往返；分享的插件引擎旧账号被移除/重登替换或 ACP 要求重登后，续接失败时宿主只读探测到健康替代账号，
+  //   下发一次性交接重开凭证，控制端清空旧 sdkSessionId 并带上下文交接重开新会话（且不带 groupAssigned、同轮不无限循环）；
+  //   新会话正常跑完一轮后重置轮次预算，宿主机闲置收回后热句柄 send() 重连遇账号不可用时把凭证留在 stoppedReconnectOffers 供确认接管；
+  //   无替代账号或旧控制端未声明 acceptsGroupSwitch 时保持原报错与历史不动。
+  // - Bug／规则依据：实机反馈分享 Antigravity 对方重登换号后旧任务报 LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]
+  //   且重试死循环；docs/dev-rules/protocol-compatibility/plugin-harnesses.md。
+  // - 现有覆盖缺口：本文件其余插件引擎用例未覆盖分享任务 resume/热重连账号失效后的交接重开闭环、AcpAuthRequiredError 与轮次重置。
+  // - 最小失败输入与 tier：unit（实测耗时：< 1s），guest 分享插件引擎 resume 抛 AgentStartupStoppedError([SUBSCRIPTION_ACCOUNT_UNAVAILABLE] / AcpAuthRequiredError)。
+  it.each(['available', 'acp-auth-required', 'no-spare', 'old-controller'] as const)(
+    'hands off a shared plugin engine task to a fresh session when its bound account is unavailable: %s',
+    async (mode) => {
+      let accountRemoved = false;
+      let reclaimRunId: string | null = null;
+      const started: PluginEngineHostedStartInput[] = [];
+      const openPayloads: Array<{ groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string; resumeSessionId?: string }> = [];
+      const probe = vi.fn(async () => mode !== 'no-spare');
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        controllerTrust: () => 'guest',
+        startHosted: async (input) => {
+          hostInputs.push(input);
+          return fakeHostedAgent(input);
+        },
+        pluginEngines: {
+          canUse: () => true,
+          isOffered: (providerId) => providerId === ENGINE,
+          start: async (input) => {
+            started.push(input);
+            if (accountRemoved && input.options.resumeSessionId) {
+              throw new AgentStartupStoppedError(
+                mode === 'acp-auth-required'
+                  ? new AcpAuthRequiredError([])
+                  : new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'),
+              );
+            }
+            const nativeId = input.options.resumeSessionId ?? `acp-native-${started.length}`;
+            const events = queue();
+            const base = fakeHostedAgent({ ...input, kind: 'pi' });
+            return {
+              ...base,
+              id: nativeId,
+              agentKind: 'acp' as const,
+              negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
+              events: () => events,
+              send: async () => {
+                events.push({ type: 'done', data: {} });
+              },
+              close: async () => {
+                events.end();
+              },
+            };
+          },
+        },
+        canSwitchLocalAccount: probe,
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+
+      const guestSwitch = createProviderGroupGuestSwitch(() => Date.now());
+      let lastOpenedRunId: string | null = null;
+      const starter = createDeviceAgentStarter({
+        remoteInvoke: async (_deviceId, _channel, args) => {
+          const req = JSON.parse(JSON.stringify(args[0])) as {
+            op?: string;
+            runId?: string;
+            runs?: Array<{ runId: string; cursor: number }>;
+            payload?: { json?: { groupAssigned?: boolean; acceptsGroupSwitch?: boolean; groupSwitchToken?: string; options?: { resumeSessionId?: string } } };
+          };
+          if (req.op === 'open') {
+            lastOpenedRunId = req.runId ?? null;
+            openPayloads.push({
+              groupAssigned: req.payload?.json?.groupAssigned,
+              acceptsGroupSwitch: req.payload?.json?.acceptsGroupSwitch,
+              groupSwitchToken: req.payload?.json?.groupSwitchToken,
+              resumeSessionId: req.payload?.json?.options?.resumeSessionId,
+            });
+          }
+          try {
+            const result = await host.handle(CONTROLLER, req);
+            const cloned = JSON.parse(JSON.stringify(result ?? null));
+            if (req.op === 'poll' && reclaimRunId && cloned && Array.isArray(cloned.runs)) {
+              for (const entry of cloned.runs as Array<{ runId?: string; cursor?: number; data?: string; done?: boolean }>) {
+                if (entry.runId === reclaimRunId && entry.done && typeof entry.data === 'string') {
+                  const oldBuf = Buffer.from(entry.data, 'base64');
+                  const patched = oldBuf.toString('utf8').replace(
+                    /\{"t":"closed"[^\n]*\}/,
+                    JSON.stringify({ t: 'closed', reason: 'ended', idleReclaimed: true }),
+                  );
+                  const newBuf = Buffer.from(patched, 'utf8');
+                  entry.data = newBuf.toString('base64');
+                  if (typeof entry.cursor === 'number') entry.cursor += newBuf.length - oldBuf.length;
+                  reclaimRunId = null;
+                }
+              }
+            }
+            return { ok: true, result: cloned };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { ok: false, error: { code: 'IPC_ERROR', message } };
+          }
+        },
+        rgPath: () => RG,
+        codexPath: () => 'fixture-never-spawned',
+        mcpProviders: () => [],
+        prepareMcpBridge: async () => ({
+          mcpBridge: { servers: [] },
+          disposeSessionCtx: async () => {},
+          closeSessionInstance: () => {},
+        }) as never,
+        makerMemory: () => undefined,
+        captureKnownFileBefore: async () => undefined,
+        noteOpaqueTurnChange() {},
+        isGroupAssigned: () => true,
+        ...(mode === 'old-controller' ? {} : { groupSwitch: guestSwitch }),
+        logger: historyLogger,
+      });
+
+      const sessionId = `shared-plugin-recovery-${mode}`;
+      const shareDevice = 'share:s-plugin-agy';
+      try {
+        const first = await starter({
+          agentKind: 'acp',
+          deviceId: shareDevice,
+          options: {
+            sessionId,
+            workingDir: project,
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            permissionMode: 'default',
+          },
+        });
+        const oldNativeId = first.id;
+        expect(openPayloads[0]).toEqual({
+          groupAssigned: undefined,
+          acceptsGroupSwitch: mode === 'old-controller' ? undefined : true,
+          groupSwitchToken: undefined,
+          resumeSessionId: undefined,
+        });
+        await first.close({ reason: 'navigation' });
+
+        // Sharer removed/re-logged-in the bound account; next resume fails before starting the engine.
+        accountRemoved = true;
+        await expect(starter({
+          agentKind: 'acp',
+          deviceId: shareDevice,
+          options: {
+            sessionId,
+            workingDir: project,
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            permissionMode: 'default',
+            resumeSessionId: oldNativeId,
+          },
+        })).rejects.toThrow(mode === 'acp-auth-required' ? /sign in/i : /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+
+        if (mode === 'old-controller') {
+          expect(probe).not.toHaveBeenCalled();
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          return;
+        }
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(probe).toHaveBeenCalledWith({
+          providerId: ENGINE,
+          hostSessionId: expect.any(String),
+          model: 'deepseek-v4',
+          nativeSessionId: oldNativeId,
+        });
+        const canRecover = mode === 'available' || mode === 'acp-auth-required';
+        expect(guestSwitch.hasOffer(sessionId)).toBe(canRecover);
+        if (!canRecover) return;
+
+        // Controller claims the token, hands off context + clears sdkSessionId, and reopens fresh.
+        expect(guestSwitch.claim(sessionId)).toBe(true);
+        let savedSdkId: string | null = oldNativeId;
+        const relocated = await relocateForFreshStart({
+          getSessionRow: async () => ({
+            id: sessionId,
+            agentKind: 'acp',
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            status: 'active',
+            remoteHostId: null,
+            orcaRole: null,
+            sdkSessionId: savedSdkId,
+            agentDeviceId: shareDevice,
+          }),
+          listMessagesForHandoff: async () => [{ role: 'user', content: 'earlier question', createdAt: 1 }],
+          applyAgentSwitchToDb: async (_id, patch) => { savedSdkId = patch.sdkSessionId ?? null; },
+          applyResumeFallbackAtomically: async () => {},
+          setSessionProvider: () => {},
+          insertBoundaryMessage: async () => 'b-1',
+          setPendingHandoff: () => {},
+          describePluginEngine: () => 'Antigravity',
+          log: historyLogger,
+        }, {
+          sessionId,
+          agentDeviceId: shareDevice,
+          providerId: ENGINE,
+          sharedRelocation: true,
+        });
+        expect(relocated.nativeId).toBeNull();
+        expect(savedSdkId).toBeNull();
+
+        const fresh = await starter({
+          agentKind: 'acp',
+          deviceId: shareDevice,
+          options: {
+            sessionId,
+            workingDir: project,
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            permissionMode: 'default',
+          },
+        });
+        expect(fresh.id).not.toBe(oldNativeId);
+        expect(openPayloads[2]).toMatchObject({
+          groupAssigned: undefined,
+          acceptsGroupSwitch: true,
+          resumeSessionId: undefined,
+        });
+        expect(openPayloads[2]?.groupSwitchToken).toBeTruthy();
+        await fresh.close({ reason: 'navigation' });
+
+        // Round budget prevents looping on the same host pool before a turn succeeds.
+        await expect(starter({
+          agentKind: 'acp',
+          deviceId: shareDevice,
+          options: {
+            sessionId,
+            workingDir: project,
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            permissionMode: 'default',
+            resumeSessionId: oldNativeId,
+          },
+        })).rejects.toThrow(mode === 'acp-auth-required' ? /sign in/i : /SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+        expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+        expect(probe).toHaveBeenCalledTimes(1);
+
+        if (mode === 'available') {
+          // Completing a turn resets the round budget, and an idle-reclaimed live handle
+          // captures the stopped reconnect offer for confirmed send recovery.
+          const live = await starter({
+            agentKind: 'acp',
+            deviceId: shareDevice,
+            options: {
+              sessionId,
+              workingDir: project,
+              model: 'deepseek-v4',
+              providerId: ENGINE,
+              permissionMode: 'default',
+            },
+          });
+          const liveRunId = lastOpenedRunId;
+          const turnDone = (async () => {
+            for await (const event of live.events()) {
+              if (event.type === 'done') return;
+            }
+          })();
+          await live.send({ type: 'user', content: 'turn on replacement account' });
+          await turnDone;
+
+          reclaimRunId = liveRunId;
+          await host.handle(CONTROLLER, { op: 'close', runId: liveRunId!, mode: 'close', reason: 'navigation' });
+          await vi.waitFor(() => expect(live.hasReclaimedSharedRun?.()).toBe(true), { timeout: 5_000, interval: 10 });
+
+          let reconnectError: unknown;
+          try {
+            await withSharedReconnectOfferCapture(sessionId, () =>
+              live.send({ type: 'user', content: 'reconnect after idle reclaim' }),
+            );
+          } catch (error) {
+            reconnectError = error;
+          }
+          expect(reconnectError).toBeInstanceOf(Error);
+          expect((reconnectError as Error).message).toContain('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+          expect(probe).toHaveBeenCalledTimes(2);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          const takeOffer = takeStoppedSharedReconnectOffer(reconnectError);
+          expect(takeOffer).toBeTypeOf('function');
+          takeOffer!();
+          expect(guestSwitch.hasOffer(sessionId)).toBe(true);
+          await live.close({ reason: 'navigation' });
+        }
+      } finally {
+        host.dispose();
+      }
+    },
+  );
+
+  // 测试价值
+  // - 生产入口与可观察结果：createDeviceAgentStarter ↔ createRemoteAgentHost；验证活跃的分享插件引擎会话在
+  //   运行中收到账号认证终态错误（stream-auth）或 send() 派发前报账号不可用（send-unavailable）时，宿主机都经
+  //   deliverAccountFailure 携带活会话 nativeSessionId 探测并下发一次性 providerGroupSwitch 凭证，在终态错误/RPC 拒绝前送达控制端。
+  // - Bug／规则依据：PR #14853 Codex P1 审阅发现活会话运行中与 send 阶段漏走 deliverAccountFailure。
+  // - 现有覆盖缺口：上述往返用例只测冷启动 resume 与 idleReclaimed 热重连，未覆盖活跃运行中与 send 阶段账号失效。
+  // - 最小失败输入与 tier：unit（实测耗时：< 500ms），活跃分享 ACP 会话触发终态 acp-auth-required 事件或 send 抛 [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]。
+  it.each(['stream-auth', 'send-unavailable'] as const)(
+    'delivers a handoff switch offer for a live shared plugin engine on %s failure',
+    async (mode) => {
+      const probe = vi.fn(async () => true);
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        controllerTrust: () => 'guest',
+        startHosted: async (input) => {
+          hostInputs.push(input);
+          return fakeHostedAgent(input);
+        },
+        pluginEngines: {
+          canUse: () => true,
+          isOffered: (providerId) => providerId === ENGINE,
+          start: async (input) => {
+            const events = queue();
+            const base = fakeHostedAgent({ ...input, kind: 'pi' });
+            return {
+              ...base,
+              id: 'acp-live-native-1',
+              agentKind: 'acp' as const,
+              negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
+              events: () => events,
+              send: async () => {
+                if (mode === 'send-unavailable') {
+                  throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                }
+                events.push({
+                  type: 'error',
+                  data: { isTerminal: true, reason: 'acp-auth-required', message: 'The agent needs you to sign in before it can start a session' },
+                });
+              },
+              close: async () => {
+                events.end();
+              },
+            };
+          },
+        },
+        canSwitchLocalAccount: probe,
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+
+      const guestSwitch = createProviderGroupGuestSwitch(() => Date.now());
+      const starter = createDeviceAgentStarter({
+        remoteInvoke: async (_deviceId, _channel, args) => {
+          const req = JSON.parse(JSON.stringify(args[0]));
+          try {
+            const result = await host.handle(CONTROLLER, req);
+            return { ok: true, result: JSON.parse(JSON.stringify(result ?? null)) };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { ok: false, error: { code: 'IPC_ERROR', message } };
+          }
+        },
+        rgPath: () => RG,
+        codexPath: () => 'fixture-never-spawned',
+        mcpProviders: () => [],
+        prepareMcpBridge: async () => ({
+          mcpBridge: { servers: [] },
+          disposeSessionCtx: async () => {},
+          closeSessionInstance: () => {},
+        }) as never,
+        makerMemory: () => undefined,
+        captureKnownFileBefore: async () => undefined,
+        noteOpaqueTurnChange() {},
+        isGroupAssigned: () => true,
+        groupSwitch: guestSwitch,
+        logger: historyLogger,
+      });
+
+      const sessionId = `shared-plugin-live-${mode}`;
+      try {
+        const live = await starter({
+          agentKind: 'acp',
+          deviceId: 'share:s-plugin-agy',
+          options: {
+            sessionId,
+            workingDir: project,
+            model: 'deepseek-v4',
+            providerId: ENGINE,
+            permissionMode: 'default',
+          },
+        });
+        const terminalError = (async () => {
+          for await (const event of live.events()) {
+            if (event.type === 'error') return event;
+          }
+          return null;
+        })();
+
+        if (mode === 'send-unavailable') {
+          await expect(live.send({ type: 'user', content: 'send after live account removal' }))
+            .rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+        } else {
+          await live.send({ type: 'user', content: 'turn hitting auth error' });
+        }
+
+        const errEvent = await terminalError;
+        expect(errEvent?.type).toBe('error');
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(probe).toHaveBeenCalledWith({
+          providerId: ENGINE,
+          hostSessionId: expect.any(String),
+          model: 'deepseek-v4',
+          nativeSessionId: 'acp-live-native-1',
+        });
+        expect(guestSwitch.hasOffer(sessionId)).toBe(true);
+        await live.close({ reason: 'navigation' });
+      } finally {
+        host.dispose();
+      }
+    },
+  );
+
+  // 测试价值
+  // - 生产入口与可观察结果：startRemoteAgentSession('acp') 传 ensureWorktreeReady；验证远程 ACP 的
+  //   open/session/new 与 send(session/prompt) 不被未完成的后台 checkout 阻塞，直到远端执行首次工作树读取才等待。
+  // - 规则依据：远程 ACP 延迟 worktree 全量检出到首次 cindy_exec/executor 工具调用前。
+  // - 现有覆盖缺口：上述往返用例未验证 ensureWorktreeReady 在 open/send 与首次工具访问之间的时序。
+  // - 最小失败输入：ensureWorktreeReady 在 open/send 期间保持 pending，只有远端发起工作树读取后才 resolve。
+  // - tier：unit（进程内 fake ACP host + 真实 startRemoteAgentSession 往返）。
+  it('starts remote ACP without waiting for background checkout and gates only the first worktree tool call', async () => {
+    let releaseCheckout!: () => void;
+    let gateEntered!: () => void;
+    const checkoutReady = new Promise<void>((resolve) => { releaseCheckout = resolve; });
+    const enteredGate = new Promise<void>((resolve) => { gateEntered = resolve; });
+    const ensureWorktreeReady = vi.fn(async () => {
+      gateEntered();
+      await checkoutReady;
+    });
+    const { host } = createPluginEngineHost();
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: 'plugin-deferred-wt', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+    }, { ...makeDeps(host), ensureWorktreeReady });
+    // Session open (session/new) completed while checkout is still running.
+    expect(ensureWorktreeReady).not.toHaveBeenCalled();
+
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+    const texts: string[] = [];
+    const reader = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'text') texts.push((event.data as { text: string }).text);
+        if (event.type === 'done') break;
+      }
+    })();
+    const sending = handle.send({ type: 'user', content: [{ type: 'text', text: 'hi' }] }, { messageUuid: 'deferred-1' });
+    await enteredGate;
+    expect(ensureWorktreeReady).toHaveBeenCalledWith('plugin-deferred-wt', expect.any(AbortSignal));
+    releaseCheckout();
+    await sending;
+    await reader;
+    expect(texts[0]).toBe('read:from-controller');
+
+    await handle.close({ reason: 'navigation' });
+    host.dispose();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：startRemoteAgentSession('acp') ↔ createRemoteAgentHost + createRunTunnel；
+  //   验证远端插件引擎启动期间 cindy_exec 握手失败（超时取消或 502）时不会被静默放行为 0-MCP 裸会话，
+  //   而是关闭半残进程并自动有界重试一次；旧版远端主机漏放时控制端同样拦截并重建；重连两次都失败仍保持 released。
+  // - Bug／规则依据：2026-12-02 线上事故 ec7cc30f（device-link 熔断期间远端 agy 的 MCP 初始化超时，
+  //   agy 静默返回 session/load 成功，导致 cindy_exec 返回 unknown tool 且不自动重建）。
+  // - 现有覆盖缺口：本文件其余 ACP 用例未在启动期触发 /mcp/cindy_exec 握手失败或旧主机漏放。
+  // - 最小失败输入：ACP 启动期 POST /mcp/cindy_exec initialize 或 tools/list 收到非 200 / 中途取消后引擎仍返回 handle。
+  // - tier：unit（进程内 fake ACP host + 真实 loopback 隧道与 startRemoteAgentSession 往返，无外部进程/真时钟等待）。
+  it('rejects a remote ACP run whose cindy_exec MCP handshake fails during startup and auto-retries once', async () => {
+    const postExec = (url: string, token: string, body: unknown, signal?: AbortSignal) => fetch(`${url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    let starts = 0;
+    let closedHandles = 0;
+    let failNextExecReply = true;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === ENGINE,
+        start: async (input) => {
+          starts += 1;
+          const { url, token } = input.tunnel;
+          // Standard Streamable HTTP MCP clients probe GET first and expect 405; never count it as failure.
+          const probe = await fetch(`${url}/mcp/cindy_exec`, { headers: { authorization: `Bearer ${token}` } });
+          expect(probe.status).toBe(405);
+          const initRes = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+          if (initRes.status === 200) {
+            const listRes = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+            expect(listRes.status).toBe(200);
+          }
+          // Even when initialize failed on attempt 1, simulate agy silently degrading and resolving session/load.
+          const inner = fakeHostedAgent({ ...input, kind: 'pi' });
+          return {
+            ...inner,
+            agentKind: 'acp' as const,
+            async close(opts?: Parameters<AgentSessionHandle['close']>[0]) {
+              closedHandles += 1;
+              await inner.close(opts);
+            },
+          };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const baseDeps = makeDeps(host);
+    const deps = {
+      ...baseDeps,
+      invoke: async (args: unknown[]) => {
+        const req = args[0] as { op?: string; payload?: { json?: { type?: string; status?: number; body?: string } } };
+        if (req.op === 'reply' && failNextExecReply && req.payload?.json?.type === 'http') {
+          const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
+          if (decoded.includes('"cindy_exec"')) {
+            failNextExecReply = false;
+            return baseDeps.invoke([{
+              ...req,
+              payload: { json: { type: 'http', status: 502, headers: [['content-type', 'application/json']] } },
+            }]);
+          }
+        }
+        return baseDeps.invoke(args);
+      },
+    };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-mcp-retry', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, deps);
+      expect(starts).toBe(2);
+      expect(closedHandles).toBe(1);
+      handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+      const texts: string[] = [];
+      const reader = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'text') texts.push((event.data as { text: string }).text);
+          if (event.type === 'done') break;
+        }
+      })();
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'hi' }] }, { messageUuid: 'mcp-retry-1' });
+      await reader;
+      expect(texts[0]).toBe('read:from-controller');
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
+  it('bounds cindy_exec startup retries to one and allows internal client recovery on the same attempt', async () => {
+    const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    // Sub-case 1: client hits one 502 on initialize, retries internally, and succeeds initialize + tools/list -> accepted in 1 open.
+    {
+      let starts = 0;
+      let failFirstReply = true;
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        startHosted: async (input) => fakeHostedAgent(input),
+        pluginEngines: {
+          isOffered: (providerId: string) => providerId === ENGINE,
+          start: async (input) => {
+            starts += 1;
+            const { url, token } = input.tunnel;
+            const first = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+            expect(first.status).toBe(502);
+            const second = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'initialize', params: {} });
+            expect(second.status).toBe(200);
+            const list = await postExec(url, token, { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} });
+            expect(list.status).toBe(200);
+            return { ...fakeHostedAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+          },
+        },
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+      const baseDeps = makeDeps(host);
+      let handle: AgentSessionHandle | undefined;
+      try {
+        handle = await startRemoteAgentSession('acp', {
+          sessionId: 'plugin-mcp-self-recover', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+        }, {
+          ...baseDeps,
+          invoke: async (args) => {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
+            if (req.op === 'reply' && failFirstReply && req.payload?.json?.type === 'http') {
+              failFirstReply = false;
+              return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+            }
+            return baseDeps.invoke(args);
+          },
+        });
+        expect(starts).toBe(1);
+      } finally {
+        await handle?.close({ reason: 'navigation' });
+        await host.dispose();
+      }
+    }
+
+    // Sub-case 2: attempt 1 fails tools/list, attempt 2 fails initialize -> stops after 1 retry, closes both handles.
+    {
+      let starts = 0;
+      let closedHandles = 0;
+      const host = createRemoteAgentHost({
+        isAgentAvailable: () => true,
+        startHosted: async (input) => fakeHostedAgent(input),
+        pluginEngines: {
+          isOffered: (providerId: string) => providerId === ENGINE,
+          start: async (input) => {
+            starts += 1;
+            const { url, token } = input.tunnel;
+            if (starts === 1) {
+              const init = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+              expect(init.status).toBe(200);
+              const list = await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+              expect(list.status).toBe(502);
+            } else {
+              const init = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+              expect(init.status).toBe(502);
+            }
+            const inner = fakeHostedAgent({ ...input, kind: 'pi' });
+            return {
+              ...inner,
+              agentKind: 'acp' as const,
+              async close(opts?: Parameters<AgentSessionHandle['close']>[0]) {
+                closedHandles += 1;
+                await inner.close(opts);
+              },
+            };
+          },
+        },
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: hostRoot,
+      });
+      const baseDeps = makeDeps(host);
+      try {
+        await expect(startRemoteAgentSession('acp', {
+          sessionId: 'plugin-mcp-bounded-fail', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+        }, {
+          ...baseDeps,
+          invoke: async (args) => {
+            const req = args[0] as { op?: string; payload?: { json?: { type?: string; body?: string } } };
+            if (req.op === 'reply' && req.payload?.json?.type === 'http') {
+              const decoded = req.payload.json.body ? Buffer.from(req.payload.json.body, 'base64').toString('utf8') : '';
+              // Fail tools/list on attempt 1, and fail initialize on attempt 2.
+              if (decoded.includes('"inputSchema"') || starts >= 2) {
+                return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+              }
+            }
+            return baseDeps.invoke(args);
+          },
+        })).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        expect(starts).toBe(2);
+        expect(closedHandles).toBe(2);
+      } finally {
+        await host.dispose();
+      }
+    }
+  });
+
+  it('rejects an old host that emits started after cancelled cindy_exec handshake, closes it, and recovers on retry', async () => {
+    const openedRuns: string[] = [];
+    const closedRuns: string[] = [];
+    const streams = new Map<string, string[]>();
+    const cursors = new Map<string, number>();
+    const pendingReplies = new Map<string, () => void>();
+    const rInit1 = randomUUID();
+    const rInit2 = randomUUID();
+    const rList2 = randomUUID();
+    const initBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64');
+    const listBody = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })).toString('base64');
+    const startedFrame = (id: string) => JSON.stringify({
+      t: 'started',
+      handle: { id, agentKind: 'acp', model: 'default', shadowDir: '', methods: ['send'], state: {} },
+    });
+
+    const invoke = async (args: unknown[]) => {
+      const req = args[0] as { op: string; runId?: string; requestId?: string; runs?: Array<{ runId: string; cursor: number }> };
+      if (req.op === 'caps') {
+        return { version: 1, agents: [], maxRuns: 4, uploadChunkBytes: 65536, maxPayloadBytes: 1024 * 1024, virtualWorkspace: true, pluginEngines: true };
+      }
+      if (req.op === 'open' && req.runId) {
+        openedRuns.push(req.runId);
+        const attempt = openedRuns.length;
+        if (attempt === 1) {
+          // Simulate an old host where agy aborted initialize during a link outage and still emitted started.
+          streams.set(req.runId, [
+            JSON.stringify({ t: 'request', requestId: rInit1, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
+            JSON.stringify({ t: 'cancel', requestId: rInit1 }),
+            startedFrame('native-broken-1'),
+          ]);
+        } else {
+          // Attempt 2 completes initialize -> tools/list -> started cleanly.
+          streams.set(req.runId, [
+            JSON.stringify({ t: 'request', requestId: rInit2, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
+          ]);
+        }
+        cursors.set(req.runId, 0);
+        return { ok: true };
+      }
+      if (req.op === 'reply' && req.runId && req.requestId) {
+        if (req.requestId === rInit2) {
+          streams.get(req.runId)?.push(
+            JSON.stringify({ t: 'request', requestId: rList2, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: listBody } }),
+          );
+          pendingReplies.get(req.runId)?.();
+        } else if (req.requestId === rList2) {
+          streams.get(req.runId)?.push(startedFrame('native-healthy-2'));
+          pendingReplies.get(req.runId)?.();
+        }
+        return { ok: true };
+      }
+      if (req.op === 'close' && req.runId) {
+        closedRuns.push(req.runId);
+        streams.get(req.runId)?.push(JSON.stringify({ t: 'closed', reason: 'closed' }));
+        pendingReplies.get(req.runId)?.();
+        return { ok: true };
+      }
+      if (req.op === 'poll' && req.runs) {
+        const readOnce = () => req.runs!.map(({ runId, cursor }) => {
+          const all = Buffer.from((streams.get(runId) ?? []).map(line => `${line}\n`).join(''), 'utf8');
+          const done = (streams.get(runId) ?? []).some(line => line.includes('"t":"closed"'));
+          const slice = all.subarray(cursor);
+          return {
+            runId,
+            from: cursor,
+            cursor: all.length,
+            ...(slice.length ? { data: slice.toString('base64') } : {}),
+            ...(done ? { done: true } : {}),
+          };
+        });
+        let items = readOnce();
+        if (items.every(item => !item.data && !item.done)) {
+          await new Promise<void>((resolve) => {
+            const first = req.runs![0]?.runId;
+            if (first) pendingReplies.set(first, resolve);
+          });
+          items = readOnce();
+        }
+        return { runs: items };
+      }
+      return { ok: true };
+    };
+
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: 'plugin-old-host-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+    }, {
+      invoke,
+      rgPath: RG,
+      prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+      collectProjectFiles: async () => [],
+      isGitRepo: async () => false,
+      newId: () => randomUUID(),
+    });
+    try {
+      expect(openedRuns).toHaveLength(2);
+      expect(closedRuns).toEqual([openedRuns[0]]);
+      expect(handle.id).toBe('native-healthy-2');
+    } finally {
+      await handle.close({ reason: 'navigation' });
+    }
+  });
+
+  it('keeps a released ACP handle reconnectable when reconnect fails both cindy_exec handshake attempts', async () => {
+    const postExec = (url: string, token: string, body: unknown) => fetch(`${url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    let starts = 0;
+    let failHandshake = false;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (input) => fakeHostedAgent(input),
+      pluginEngines: {
+        isOffered: (providerId: string) => providerId === ENGINE,
+        start: async (input) => {
+          starts += 1;
+          const { url, token } = input.tunnel;
+          const init = await postExec(url, token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+          if (init.status === 200) {
+            await postExec(url, token, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+          }
+          return { ...fakeHostedAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+    });
+    const baseDeps = makeDeps(host);
+    let clock = Date.now();
+    const pool = new RemoteConnectionPool({ idleMinutes: () => 1, now: () => clock });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await startRemoteAgentSession('acp', {
+        sessionId: 'plugin-reconnect-mcp-guard', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, {
+        ...baseDeps,
+        pool,
+        invoke: async (args) => {
+          const req = args[0] as { op?: string; payload?: { json?: { type?: string } } };
+          if (failHandshake && req.op === 'reply' && req.payload?.json?.type === 'http') {
+            return baseDeps.invoke([{ ...req, payload: { json: { type: 'http', status: 502, headers: [] } } }]);
+          }
+          return baseDeps.invoke(args);
+        },
+      });
+      expect(starts).toBe(1);
+      // Advance virtual pool clock past idleMinutes so releaseForRetry releases the idle remote run deterministically.
+      clock += 120_000;
+      const other = { occupiesSlot: () => false, isIdle: () => false, lastActivityAt: () => clock, release: async () => false };
+      expect(await pool.releaseForRetry(other)).toBe(true);
+
+      // Both reconnect attempts fail cindy_exec handshake -> send rejects and handle remains released (not stuck connected).
+      failHandshake = true;
+      await expect(handle.send({ type: 'user', content: [{ type: 'text', text: 'while-outage' }] }, { messageUuid: 'r-fail' }))
+        .rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+      expect(starts).toBe(3);
+
+      // Once link recovers, the next send reconnects cleanly without manual restart.
+      failHandshake = false;
+      handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+      const texts: string[] = [];
+      const reader = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'text') texts.push((event.data as { text: string }).text);
+          if (event.type === 'done') break;
+        }
+      })();
+      await handle.send({ type: 'user', content: [{ type: 'text', text: 'after-recovery' }] }, { messageUuid: 'r-ok' });
+      await reader;
+      expect(starts).toBe(4);
+      expect(texts[0]).toBe('read:from-controller');
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
 });
 
 // Unit: provider-sharing direct-execution lease boundary (runtime review F1/F2).
@@ -2080,6 +3194,7 @@ describe('shared startup lease budget', () => {
     const target = providerShareHostPeer('startup-budget', 'executor-m');
     const generation = '11111111-1111-4111-8111-111111111111';
     const calls: Array<{ device: string; op: string; method?: string; model?: string; callId?: string; sessionId?: string; generation?: string; runId?: string }> = [];
+    const wireCalls: Array<{ method?: string; args: unknown }> = [];
     const runs = new Map<string, Run>();
     const sessions = new Map<string, string>();
     const disposed: string[] = [];
@@ -2091,7 +3206,7 @@ describe('shared startup lease budget', () => {
     let allocations = 0;
     const renewals = new Map<string, number>();
     const guestSwitch = createProviderGroupGuestSwitch(() => Date.now());
-    const state = { device: 'executor-m' as unknown, duration: 2000 as unknown, delayCaps: 0, ready: false, holdSend: false, holdModel: false,
+    const state = { pluginEngine: false, device: 'executor-m' as unknown, duration: 2000 as unknown, delayCaps: 0, ready: false, holdSend: false, holdModel: false,
       startFailure: '', startFailureName: 'AgentStartupStoppedError', startedId: undefined as string | undefined, localFailure: '',
       startupEnd: undefined as { reason: string; idleReclaimed?: true } | undefined,
       switchAvailable: true, pauseSwitch: false, legacySwitch: false, closeLinkOnFailure: false,
@@ -2101,7 +3216,7 @@ describe('shared startup lease budget', () => {
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
     const started = (run: Run) => {
-      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: ['setModel'], state: {} } };
+      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel'], state: {} } };
       const end = state.startupEnd;
       if (end && end.reason !== 'missing') {
         run.onData(Buffer.from(`${JSON.stringify(item)}\n${JSON.stringify({ t: 'closed', ...end })}\n`), true);
@@ -2153,8 +3268,8 @@ describe('shared startup lease budget', () => {
         }
         if (state.delayCaps) { const ms = state.delayCaps; state.delayCaps = 0; await vi.advanceTimersByTimeAsync(ms); }
         return { ok: true, result: { version: 1, maxRuns: state.maxRuns, idleReclaimMinutes: state.idleReclaimMinutes, uploadChunkBytes: 65536, maxPayloadBytes: 1000000,
-          virtualWorkspace: true, directGuestExecution: true, ...(state.agentNetStandby ? { directGuestStandby: true } : {}),
-          agents: [{ kind: 'codex', available: true }] } };
+          virtualWorkspace: true, directGuestExecution: true, ...(state.pluginEngine ? { pluginEngines: true, localApplication: true } : {}), ...(state.agentNetStandby ? { directGuestStandby: true } : {}),
+          agents: [{ kind: 'codex', available: true }, ...(state.pluginEngine ? [{ kind: 'acp', available: true, providerId: 'acp-plugin:fixture:engine' }] : [])] } };
       }
       if (request.op === 'open') {
         if (state.rejectHandoff && request.payload?.json?.requireGroupSwitchToken) return { ok: false,
@@ -2175,6 +3290,7 @@ describe('shared startup lease budget', () => {
         if (run) emit(run, { t: 'closed', reason: 'closed' });
       }
       if (request.op === 'call') {
+        wireCalls.push({ method: request.method, args: request.payload?.json });
         const run = runs.get(request.runId!);
         if (run && !(state.holdSend && request.method === 'send') && !(state.holdModel && request.method === 'setModel')) {
           emit(run, { t: 'result', callId: request.callId, ok: true, value: null });
@@ -2207,13 +3323,14 @@ describe('shared startup lease budget', () => {
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { owner, target, generation, state, calls, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { owner, target, generation, state, calls, wireCalls, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string) => start({ agentKind: 'codex', deviceId,
         options: { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) } }) };
   }
   beforeEach(() => {
-    for (const id of ['pending', 'history', 'legacy', 'historical', 'sibling', 'history-renew', 'history-transient',
+    for (const id of ['pending', 'history', 'legacy', 'historical', 'historical-local-close', 'fresh-after-circuit-open',
+      'sibling', 'history-renew', 'history-transient',
       'history-renew-model', 'history-send-old', 'history-lost', 'placement-task', 'placement-switch']) {
       forgetSharedTaskAuthorization('share:startup-budget', id);
     }
@@ -2620,6 +3737,119 @@ describe('shared startup lease budget', () => {
     },
   );
 
+  // Unit, direct-execution §7: when restoring a historical direct task fails
+  // before open (e.g. original M offline or authorization stage fails after
+  // lease expiry), G asks O for an in-group switch token and hands off context
+  // silently instead of looping on the broken executor.
+  it.each(['authorization-unknown', 'capability-offline', 'owner-offline', 'allocation-denied', 'no-spare', 'revoked', 'cancelled', 'takeover'] as const)(
+    'switches a historical direct task in-group after pre-open restore failure: %s', async mode => {
+      const f = fixture(); f.state.duration = 60_000;
+      const restoreError = mode === 'authorization-unknown'
+        ? sharedTaskRecoveryError('authorization', 'unknown')
+        : mode === 'capability-offline'
+          ? sharedTaskRecoveryError('capability', 'offline', { code: 'DEVICE_OFFLINE' })
+          : mode === 'owner-offline'
+            ? sharedTaskRecoveryError('owner', 'offline', { code: 'DEVICE_OFFLINE' })
+            : mode === 'allocation-denied'
+              ? sharedTaskRecoveryError('allocation', 'denied')
+              : sharedTaskRecoveryError('authorization', 'unknown');
+      historyInvoke.mockImplementation(async (device: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { op: string };
+        if (req.op === 'direct-locate') {
+          if (mode === 'owner-offline') throw Object.assign(new Error('owner offline'), { code: 'DEVICE_OFFLINE' });
+          return { ok: true, result: { deviceId: 'executor-m', agentKind: 'codex' } };
+        }
+        if (req.op === 'allocate') throw restoreError;
+        return { ok: true, result: {} };
+      });
+      const row = { agentKind: 'codex', model: 'm', providerId: 'openai', agentDeviceId: f.owner,
+        sdkSessionId: 'native-only-on-m' as string | null, remoteHostId: null, status: 'active', workingDir: project };
+      const service = createProviderGroupService({
+        guestSwitch: f.guestSwitch, directGuestSession: liveDirectGuestSession,
+        readSessionRow: async () => row, readBinding: () => null, now: () => Date.now(), log: historyLogger,
+        router: { resetTurn() {} },
+      } as unknown as ProviderGroupServiceDeps);
+      await expect(f.open('historical-restore', f.owner, 'm', row.sdkSessionId!)).rejects.toThrow(restoreError.message);
+      const eligible = !['owner-offline', 'allocation-denied'].includes(mode);
+      expect(liveDirectGuestSession('historical-restore') !== null).toBe(eligible);
+      f.state.switchAvailable = mode !== 'no-spare';
+      f.state.pauseSwitch = ['revoked', 'cancelled', 'takeover'].includes(mode);
+      const pending = service.prepareGuestStartSwitch('historical-restore');
+      await flush();
+      if (mode === 'revoked') guestPermission.epoch++;
+      if (mode === 'cancelled') cancelPendingRemoteStart('historical-restore');
+      if (mode === 'takeover') service.noteUserAction('historical-restore');
+      f.allocation.resolve();
+      const recovery = await pending;
+      const canRecover = ['authorization-unknown', 'capability-offline'].includes(mode);
+      expect(!!recovery).toBe(canRecover);
+      if (eligible) {
+        expect(f.calls.filter(call => call.op === 'direct-switch')).toEqual([
+          expect.objectContaining({ device: f.owner, sessionId: 'historical-restore' }),
+        ]);
+      } else {
+        expect(f.calls.some(call => call.op === 'direct-switch')).toBe(false);
+      }
+      if (recovery) {
+        expect(recovery.isCurrent()).toBe(true);
+        let handoff = '';
+        await relocateForFreshStart({
+          getSessionRow: async () => ({ ...row }) as never,
+          listMessagesForHandoff: async () => [{ role: 'user', content: 'preserve cleanup context', createdAt: 1 }],
+          applyAgentSwitchToDb: async (_id, patch) => { Object.assign(row, patch); },
+          setSessionProvider() {}, insertBoundaryMessage: vi.fn(async () => 'boundary'),
+          setPendingHandoff: (_id, text) => { handoff = text; },
+          applyResumeFallbackAtomically: async () => {}, log: historyLogger,
+        }, { sessionId: 'historical-restore', agentDeviceId: f.owner, providerId: 'openai', sharedRelocation: true,
+          assertCurrent: () => { if (!recovery.isCurrent()) throw new Error('recovery superseded'); } });
+        expect(row.sdkSessionId).toBeNull();
+        expect(handoff).toContain('preserve cleanup context');
+        recovery.dispose();
+        f.state.ready = true;
+        const handle = await f.open('historical-restore');
+        expect(f.calls.filter(call => call.op === 'open').at(-1)).toMatchObject({
+          device: f.owner,
+          payload: { json: { groupSwitchToken: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', options: { model: 'm' } } },
+        });
+        await handle.close();
+      } else {
+        expect(f.guestSwitch.takeForOpen('historical-restore')).toBeUndefined();
+      }
+      expect(liveDirectGuestSession('historical-restore')).toBeNull();
+    },
+  );
+
+  // Unit, direct-execution §7: switching away from a cached M1 grant must clear
+  // the process-local retained authorization so a later reopen cannot send M2's
+  // native history back to old M1.
+  it('clears a retained historical grant when a switched open hands off through O', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    const first = await f.open('retained-switch');
+    await first.close({ reason: 'navigation' });
+    historyInvoke.mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }));
+    const row = { agentKind: 'codex', model: 'm', providerId: 'openai', agentDeviceId: f.owner,
+      sdkSessionId: 'native-only-on-m' as string | null, remoteHostId: null, status: 'active', workingDir: project };
+    const service = createProviderGroupService({
+      guestSwitch: f.guestSwitch, directGuestSession: liveDirectGuestSession,
+      readSessionRow: async () => row, readBinding: () => null, now: () => Date.now(), log: historyLogger,
+      router: { resetTurn() {} },
+    } as unknown as ProviderGroupServiceDeps);
+    await expect(f.open('retained-switch', f.owner, 'm', row.sdkSessionId!))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_offline] [SHARED_TASK_STAGE_capability]');
+    f.state.switchAvailable = true;
+    const recovery = await service.prepareGuestStartSwitch('retained-switch');
+    expect(recovery).not.toBeNull();
+    recovery!.dispose();
+    const switched = await f.open('retained-switch');
+    await switched.close({ reason: 'navigation' });
+    // After switching away from M1, O's direct-locate returns null (relayed task);
+    // reopening must NOT reuse M1's old in-memory retained grant.
+    historyInvoke.mockResolvedValueOnce({ ok: true, result: null });
+    const reopened = await f.open('retained-switch', f.owner, 'm', 'native-on-m2');
+    expect(f.calls.filter(call => call.op === 'open').at(-1)?.device).toBe(f.owner);
+    await reopened.close();
+  });
+
   it('does not turn a local preparation error into executor failure evidence', async () => {
     const f = fixture();
     f.state.localFailure = 'The task subscription account requires login or quota reset';
@@ -2757,19 +3987,26 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // Unit: a real restarted M rejects the scoped link before it can answer caps.
+  // Unit: a real restarted M rejects the scoped link before it can answer caps,
+  // either by timing out or by fast LINK_NOT_OPEN when M closes unleased link-open with 'user'.
   // The old fixture only lost the task grant after caps had already succeeded.
-  it.each(['INVOKE_TIMEOUT', 'TIMEOUT', 'DEVICE_UNRESPONSIVE'])(
+  it.each(['INVOKE_TIMEOUT', 'TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'])(
     'reauthorizes the original historical executor after a %s caps failure without extending retention', async code => {
       const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
       const first = await f.open('historical'); await first.close({ reason: 'navigation' });
       await vi.advanceTimersByTimeAsync(2 * 60_000);
       f.state.duration = 30 * 60_000;
-      historyInvoke.mockRejectedValueOnce(Object.assign(new Error('no link-accept within 30000ms'), { code }));
+      historyInvoke.mockRejectedValueOnce(Object.assign(
+        new Error(code === 'LINK_NOT_OPEN' ? 'control link closed by peer' : 'no link-accept within 30000ms'),
+        { code },
+      ));
       // The failed caps RPC already started recovery before O installed the
       // new grant. The first explicit open joins that pre-grant flight.
       const opensBefore = historyOpenLink.mock.calls.length;
-      historyOpenLink.mockRejectedValueOnce(Object.assign(new Error('pre-grant handshake timed out'), { code: 'TIMEOUT' }));
+      historyOpenLink.mockRejectedValueOnce(Object.assign(
+        new Error(code === 'LINK_NOT_OPEN' ? 'control link closed by peer' : 'pre-grant handshake timed out'),
+        { code: code === 'LINK_NOT_OPEN' ? 'LINK_NOT_OPEN' : 'TIMEOUT' },
+      ));
       const resumed = await f.open('historical', f.owner, 'm', 'native-only-on-m');
       expect(historyOpenLink.mock.calls.length - opensBefore).toBe(2);
       expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
@@ -2786,6 +4023,90 @@ describe('shared startup lease budget', () => {
       await resumed.close();
     },
   );
+
+  // Unit regression (2026-11-30): local closeRemoteLink bumps closeEpoch, so LINK_NOT_OPEN
+  // caused by an explicit local close must still invalidate retention rather than reauthorizing.
+  it('does not reauthorize LINK_NOT_OPEN when local close invalidated the retained grant', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
+    const first = await f.open('historical-local-close'); await first.close({ reason: 'navigation' });
+    historyInvoke.mockImplementationOnce(async () => {
+      historyCloseEpoch.mockReturnValue(1);
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed locally');
+    });
+    await expect(f.open('historical-local-close', f.owner, 'm', 'native-only-on-m'))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_capability] [SHARED_TASK_CODE_LINK_NOT_OPEN]');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
+  });
+
+  // Unit regression (2026-11-30): an idle circuit-open delegated executor is skipped by
+  // background probeTick, but a fresh task allocation must recover direct execution once
+  // backoff has elapsed via an on-demand probeDevice() inside its active probe window.
+  it('recovers a circuit-open idle delegated executor on demand for a fresh task allocation', async () => {
+    const f = fixture(); f.state.ready = true;
+    const rawInvoke = historyInvoke.getMockImplementation()!;
+    let trackerNow = 1_000_000;
+    const probeInvoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+      const res = await rawInvoke(deviceId, channel, args);
+      if (!res.ok) throw new DeviceLinkError((res.error?.code ?? 'IPC_ERROR') as never, res.error?.message ?? 'failed');
+      return res.result;
+    });
+    const tracker = createResponsivenessTracker({
+      probeInvoke,
+      onUnresponsiveChanged: () => undefined,
+      isProbeEligible: (deviceId) => isProviderShareHostProbeEligible(deviceId, {
+        findActiveShare: () => ({ status: 'active', hostDeviceId: 'owner-o' }),
+        hasActiveDirectTarget: hasActiveSharedTaskTarget,
+      }),
+      now: () => trackerNow,
+    });
+    // Trip the breaker on the delegated executor while no tasks are active.
+    for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) {
+      await expect(tracker.guardInvoke(f.target, REMOTE_AGENT_CHANNEL, async () => {
+        throw new DeviceLinkError('INVOKE_TIMEOUT', 'executor timed out');
+      })).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      trackerNow += 1_100;
+    }
+    expect(tracker.isUnresponsive(f.target)).toBe(true);
+    trackerNow += BREAKER_PROBE_BACKOFF_BASE_MS;
+
+    // Idle background probeTick skips the unleased delegated executor.
+    tracker.probeTick();
+    expect(probeInvoke).not.toHaveBeenCalled();
+
+    // Mirror production openRemoteLink + remoteInvoke through the real tracker.
+    historyOpenLink.mockImplementation(async (peer: string) => {
+      if (tracker.isUnresponsive(peer)) await tracker.probeDevice(peer);
+      await tracker.guardInvoke(peer, OPEN_LINK_OBSERVATION_CHANNEL, async () => undefined);
+    });
+    const guardedInvoke = vi.fn((device: string, channel: string, args: unknown[], options?: unknown) =>
+      device === f.target
+        ? tracker.guardInvoke(device, channel, () => rawInvoke(device, channel, args, options))
+        : rawInvoke(device, channel, args, options));
+    const start = createDeviceAgentStarter({
+      remoteInvoke: guardedInvoke,
+      renewSharedProviderLink: peer => historyOpenLink(peer),
+      rgPath: () => 'rg', codexPath: () => 'fixture-never-spawned', mcpProviders: () => [],
+      prepareMcpBridge: async () => ({
+        mcpBridge: { servers: [{ name: 'fixture', url: 'http://fixture.invalid/' }] },
+        disposeSessionCtx: async () => undefined,
+        closeSessionInstance: () => undefined,
+      } as never),
+      makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+      logger: historyLogger,
+    });
+
+    const handle = await start({
+      deviceId: f.owner,
+      agentKind: 'codex',
+      options: { sessionId: 'fresh-after-circuit-open', workingDir: project, model: 'm' },
+    });
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    expect(probeInvoke).toHaveBeenCalledWith(f.target, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }]);
+    expect(tracker.isUnresponsive(f.target)).toBe(false);
+    expect(f.calls.filter(call => call.op === 'open').map(call => call.device)).toEqual([f.target]);
+    await handle.close({ reason: 'navigation' });
+  });
 
   it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'])('does not reauthorize historical caps denial %s', async code => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
@@ -3051,7 +4372,40 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  it('reconnects after a queued done and idle reclaim arrive in one poll', async () => {
+  // #6777, unit: the same JSON terminal goes through the real starter, poll decoder
+  // and projection. A received share with a current grant is required to bind its amount.
+  it.each(['shared', 'ordinary', 'old sender', 'access changed'])('admits an executor estimate from a live run (%s)', async mode => {
+    const f = fixture();
+    f.state.ready = true;
+    const device = mode === 'ordinary' ? 'ordinary-peer' : f.owner;
+    const handle = await f.open('historical', device);
+    const epoch = guestPermission.epoch;
+    try {
+      await handle.send({ type: 'user', content: 'hello' });
+      if (mode === 'access changed') guestPermission.epoch++;
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {
+        usage: { promptTokens: 10 }, ...(mode !== 'old sender' && { sharedTurnValue: { amount: 0.12, currency: 'CNY' } }),
+      } } });
+      for await (const event of handle.events()) {
+        if (event.type !== 'done') continue;
+        expect(sharedTurnReceipt(event, 'historical', device)?.money).toEqual(mode === 'shared'
+          ? { amount: 0.12, currency: 'CNY', kind: 'value-estimate', approximate: true } : undefined);
+        return;
+      }
+      throw new Error('Missing Codex terminal');
+    } finally {
+      guestPermission.epoch = epoch;
+      await handle.close();
+    }
+  });
+
+  // Unit: real starter -> runClient -> proxy -> Session. The provider's reclaim
+  // sweep reads live activity and cancels its state timer without a final idle
+  // snapshot. Existing coverage started from {}, hiding a stale busy snapshot.
+  // Minimal input: busy snapshot -> done -> confirmed idle reclaim. Cover both
+  // terminal-consumption orders; Session must admit exactly one new send.
+  it.each([false, true])('reconnects after idle reclaim with a stale busy snapshot (done drained=%s)', async drained => {
     const f = fixture(); f.state.ready = true;
     const handle = await f.open('historical');
     const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
@@ -3059,17 +4413,94 @@ describe('shared startup lease budget', () => {
     try {
       expect(await session.send('first')).toMatchObject({ accepted: true });
       const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: true, preparing: true } });
+      if (drained) {
+        f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+        await flush();
+      }
       run.onData(Buffer.from([
-        JSON.stringify({ t: 'event', event: { type: 'done', source: 'codex', data: {} } }),
+        ...(!drained ? [JSON.stringify({ t: 'event', event: { type: 'done', source: 'codex', data: {} } })] : []),
         JSON.stringify({ t: 'closed', reason: 'closed', idleReclaimed: true }), '',
       ].join('\n')), false);
       await flush();
       expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done', generation: 1 });
+      expect(session.isTurnRunning()).toBe(false);
       expect(f.disposed).toEqual([]);
       expect(await session.send('second')).toMatchObject({ accepted: true });
       expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
       expect(f.disposed).toEqual([]);
     } finally { await session.close(); }
+  });
+
+  // Unit: real input coordinator + shared starter + Session. Prior tests sent
+  // directly to the handle and could not see queued inputs trapped behind its
+  // stale busy state. Two session-origin inputs cover FIFO and one dispatch per
+  // clientId; Stop must still require the existing explicit resume entrance.
+  it.each([false, true])('drains session messages after idle reclaim without releasing Stop (stopped=%s)', async stopped => {
+    const f = fixture(); f.state.ready = true;
+    const handle = await f.open('historical');
+    const session = new Session({ id: 'historical', agentKind: 'codex', workDir: project,
+      handle, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const accepted = vi.fn();
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: async (_id, message, _create, options) => {
+        options.persistUserMessage?.onPersisting?.();
+        await options.persistUserMessage?.onPersisted?.();
+        const content = typeof message === 'string' ? message : message.content;
+        if (typeof content !== 'string') throw new Error('Expected text fixture input');
+        await session.send(content, options);
+        return { kind: 'session-dispatch', source: 'fixture', dispatched: true };
+      },
+      steerToAgent: async () => {}, abortSession: () => session.abort(),
+      isTurnRunning: () => session.isTurnRunning(),
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => handle.id,
+      createUserMessage: async () => ({} as never), touchUserSend: async () => {},
+      onDispatchedUserTurn: accepted, emitProjection: () => {},
+    });
+    session.onEvent(event => {
+      if (event.type === 'done') coordinator.onTurnEvent(session.id, 'done');
+    });
+    try {
+      await session.send('first');
+      const run = [...f.runs.values()].at(-1)!;
+      f.emit(run, { t: 'state', state: { turnRunning: true, preparing: true } });
+      const inputs = ['reply-1', 'reply-2'].map(clientId => ({
+        clientId, text: clientId, persistedContent: clientId,
+        model: 'm', effort: 'medium', permissionMode: 'default', workingDir: project,
+        chatMessage: { clientId, role: 'user' as const, content: clientId, isStreaming: false, createdAt: new Date().toISOString() },
+        createOpts: { agentKind: 'codex' as const, workingDir: project, model: 'm' },
+        origin: { kind: 'session' as const, senderSessionId: 'sender', displayText: clientId },
+      }));
+      for (const item of inputs) coordinator.enqueue(session.id, item);
+      if (stopped) coordinator.stop(session.id, { keepQueue: true, pauseQueue: true });
+      f.emit(run, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      await flush();
+      f.emit(run, { t: 'closed', reason: 'ended', idleReclaimed: true });
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+      expect(coordinator.getProjection(session.id).error).toBeNull();
+      if (stopped) {
+        expect(accepted).not.toHaveBeenCalled();
+        expect(coordinator.getProjection(session.id)).toMatchObject({ queuePaused: true, pendingQueue: inputs });
+        coordinator.resume(session.id);
+        await flush();
+      }
+      await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item.clientId)).toEqual(['reply-1']));
+      const resumedRun = [...f.runs.values()].at(-1)!;
+      f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      await flush();
+      await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item)).toMatchObject(inputs));
+      f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(coordinator.getProjection(session.id).pendingQueue).toEqual([]);
+      expect(accepted).toHaveBeenCalledTimes(2);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(3);
+      expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
+    } finally {
+      coordinator.onSessionClosed(session.id);
+      await session.close();
+    }
   });
 
   // 测试价值
@@ -3097,6 +4528,72 @@ describe('shared startup lease budget', () => {
         await flush();
       }
     } finally { await handle.close(); }
+  });
+
+  // Integration: the real same-account proxy replays the cached briefing alongside
+  // revocation, whether promotion came before or after reclaim. In both cases the
+  // team is revoked before reconnect; an active team's replay is outside this test.
+  it.each([true, false])('keeps the replayed briefing out of the prompt after team revocation (promotion before reclaim=%s)', async beforeReclaim => {
+    const f = fixture();
+    Object.assign(f.state, { ready: true, pluginEngine: true });
+    const providerId = 'acp-plugin:fixture:engine';
+    const handle = await f.start({ agentKind: 'acp', deviceId: 'executor-m', options: {
+      sessionId: 'role-replay', workingDir: project, providerId, model: 'm',
+    } });
+    let target: AgentSessionHandle | undefined;
+    try {
+      const first = [...f.runs.values()].at(-1)!;
+      const reclaim = async () => {
+        f.emit(first, { t: 'closed', reason: 'ended', idleReclaimed: true });
+        await flush();
+      };
+      const handoff = createAcpLeadBriefingHandoff({ currentOwner: () => 'owner',
+        readActiveTeamId: async () => 'team', readRole: async () => 'lead' });
+      if (!beforeReclaim) await reclaim();
+      await applyLeadVendorOptions(handoff, { leadSessionId: 'role-replay', teamId: 'team', newTeam: true }, {
+        agentKind: 'acp', agentDeviceId: 'executor-m', workDir: project, setVendorOptions: handle.setVendorOptions!,
+      }, () => { throw new Error('remote promotion must not request local hydration'); });
+      expect(handoff.hasPending('role-replay')).toBe(false);
+      if (beforeReclaim) await reclaim();
+      await handle.setVendorOptions!({ orcaRole: null, orcaWorkflowId: null, orcaLeadSessionId: null });
+      await handle.send({ type: 'user', content: 'continue without the team' });
+      expect([...f.runs.values()].at(-1)!.runId).not.toBe(first.runId);
+      const patches = f.wireCalls.filter(call => call.method === 'setVendorOptions').map(call => (call.args as Record<string, unknown>[])[0]!);
+      expect(patches).toHaveLength(beforeReclaim ? 2 : 1);
+      const replay = patches.at(-1)!;
+      expect(replay).toEqual({ orcaRole: null, orcaWorkflowId: null, orcaLeadSessionId: null, pluginEngineRoleBriefing: expect.any(String) });
+      if (beforeReclaim) expect(patches[0]).toEqual({ orcaRole: 'lead', orcaWorkflowId: 'team', orcaLeadSessionId: 'role-replay', pluginEngineRoleBriefing: replay.pluginEngineRoleBriefing });
+      const sends = f.wireCalls.filter(call => call.method === 'send');
+      expect(sends).toHaveLength(1);
+      const message = (sends[0]!.args as UserMessage[])[0]!;
+      expect(message.content).toBe('continue without the team');
+
+      const prompts: unknown[] = [];
+      const engine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: {}, binaryPath: '', logger: historyLogger, clientInfo: { name: 'test', version: '1' },
+        endpoints: { connect: async () => {
+          let onLine: ((line: string) => void) | undefined;
+          const transport: AcpLineTransport = {
+            write(line) {
+              const { id, method, params } = JSON.parse(line);
+              const result = method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+                : method === 'session/new' ? { sessionId: 'legacy-replay' } : { stopReason: 'end_turn' };
+              if (method === 'session/prompt') prompts.push(params.prompt);
+              queueMicrotask(() => onLine?.(JSON.stringify({ jsonrpc: '2.0', id, result })));
+            },
+            onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+            onClose: () => () => {}, close: async () => {},
+          };
+          return transport;
+        } },
+      });
+      target = await engine.startSession({ workingDir: project, model: '', providerId });
+      await target.setVendorOptions!(replay);
+      await target.send(message);
+      expect(prompts).toEqual([[{ type: 'text', text: 'continue without the team' }]]);
+    } finally { await target?.close(); await handle.close(); }
   });
 
   // MCP heap regression: exercise the controller's real pool via a one-slot

@@ -1,17 +1,21 @@
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
-import { createLiziMcpProviders, type ToolCallAuthorizer } from '@cindy/mcps';
+import type { createHostSessionControl } from './session-control.js';
+import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
-import { createProjectToolCallbacks } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
+import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
+import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
+import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
-import { renameProject, removeProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { readCurrentSessionProject, renameProject, removeProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
 import { updateProjectInfo } from '../../../desktop/src/main/projectInfoCore.js';
 import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { DeviceLinkError } from '@cindy/device-link';
@@ -43,11 +47,21 @@ interface Options {
   getGhost(id: string): InstalledGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
+  getPluginPendingCallLookup?: () => {
+    pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
+    pendingCallSessionIdsFor(ghostId: string): readonly string[];
+  } | null;
   terminal?: HostTerminalService;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
+  sessionControl?: ReturnType<typeof createHostSessionControl>;
+  hostDiagnostics?: HostDiagnosticsToolCallbacks;
+  groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
+  groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   t(key: string): string;
 }
 
@@ -66,9 +80,10 @@ export function createHostToolService(options: Options) {
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
   const authorizeCall: ToolCallAuthorizer = async call => {
-    const projectWrite = call.server === 'cindy_helper' && PROJECT_WRITE_TOOLS.has(call.tool);
-    const projectHold = () => projectWrite ? options.profileHold?.() : null;
-    let held = projectHold();
+    const writesProfile = call.server === 'cindy_scheduler' ||
+      (call.server === 'cindy_helper' && PROJECT_WRITE_TOOLS.has(call.tool));
+    const profileHold = () => writesProfile ? options.profileHold?.() : null;
+    let held = profileHold();
     if (held) {
       const { code: errorCode, ...detail } = holdRefusal(held);
       return { ok: false, errorCode, ...detail };
@@ -78,7 +93,7 @@ export function createHostToolService(options: Options) {
     const decision = await authorizeTaskCall(call);
     if (!decision.ok) return decision;
     // Task authorization can wait for a confirmation while the desktop takes the profile.
-    held = projectHold();
+    held = profileHold();
     if (held) {
       const { code: errorCode, ...detail } = holdRefusal(held);
       return { ok: false, errorCode, ...detail };
@@ -91,7 +106,7 @@ export function createHostToolService(options: Options) {
     return { ok: true, run: operation => {
       const run = async () => {
         assertCurrent();
-        const occupied = projectHold();
+        const occupied = profileHold();
         if (occupied) throw holdError(occupied);
         const result = await operation();
         assertCurrent();
@@ -101,24 +116,30 @@ export function createHostToolService(options: Options) {
     } };
   };
   const services = new HostServiceCatalog();
+  const withAccountDataAccess: ProjectToolPorts['withAccountDataAccess'] = async (sessionId, operation) => {
+    const database = current() ? getCurrentDbClientSnapshot() : null;
+    const plugin = sessionId ? undefined : getPluginHostToolCaller();
+    const assertCurrentSync = () => {
+      plugin?.assertCurrent();
+      if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+    };
+    const assertCurrent = async () => {
+      assertCurrentSync();
+      const db = tryGetDbClient();
+      if (!db || (!sessionId && !plugin) || (sessionId && await resolveHelperSurface(db, sessionId) === 'restricted'))
+        throw new Error('Account data is unavailable for this task');
+      assertCurrentSync();
+    };
+    await assertCurrent();
+    const result = await operation(assertCurrent, assertCurrentSync);
+    await assertCurrent();
+    return result;
+  };
   const projectTools = createProjectToolCallbacks({
     deviceId: () => options.deviceId?.() ?? 'local',
-    withAccountDataAccess: async (sessionId, operation) => {
-      const database = current() ? getCurrentDbClientSnapshot() : null;
-      const assertCurrent = async () => {
-        if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
-        const db = tryGetDbClient();
-        if (!db || !sessionId || await resolveHelperSurface(db, sessionId) === 'restricted')
-          throw new Error('Account data is unavailable for this task');
-        if (!current() || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
-      };
-      await assertCurrent();
-      const result = await operation(assertCurrent);
-      await assertCurrent();
-      return result;
-    },
+    withAccountDataAccess,
     invokeRemote: async (device, channel, args, request) => {
-      await request?.preSend?.();
+      request?.preSend?.();
       if (!options.invokeRemote) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
       return options.invokeRemote(device, channel, args);
     },
@@ -169,8 +190,48 @@ export function createHostToolService(options: Options) {
   // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
+    ...(options.scheduler ? { scheduler: {
+      ...options.scheduler,
+      ...(options.getPluginPendingCallLookup ? {
+        getPluginPendingCallSessionIds: (pluginId: string) => {
+          const lookup = options.getPluginPendingCallLookup!();
+          if (!lookup) return [];
+          return resolvePendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId, lookup);
+        },
+      } : {}),
+      getLocalDeviceId: options.deviceId,
+      describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
+      authorizeCall,
+      withAccountDataAccess,
+      getSessionProject: readCurrentSessionProject,
+    } } : {}),
+    ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, ...projectTools,
+      ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
+      ...(options.groupChat
+        ? {
+            groupChat: createGroupChatToolCallbacks(
+              'getService' in options.groupChat
+                ? { ...options.groupChat, withAccountDataAccess }
+                : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess },
+            ),
+          }
+        : {}),
+      ...(options.sessionControl ? { sessionControl: options.sessionControl,
+        sessionQueue: {
+          listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
+          listSessionQueuedCounts: async (ids: string[]) => {
+            const counts: Record<string, number> = {};
+            for (const id of ids) {
+              const result = await options.sessionControl!.listSessionQueue(id);
+              if (result.ok) counts[id] = result.messages.length;
+            }
+            return { ok: true as const, counts };
+          },
+        },
+      } : {}),
       hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
+      ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
       // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {

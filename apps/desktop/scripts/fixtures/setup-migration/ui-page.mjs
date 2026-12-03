@@ -45,21 +45,27 @@ const plan = {
   skills: [
     { key: 'skill:release-notes', state: 'ready', name: 'release-notes', version: '1.2.0', catalogScope: 'market', enabledOnSource: true },
     { key: 'skill:team-review', state: 'ready', name: 'team-review', version: '0.4.0', catalogScope: 'team', enabledOnSource: true },
-    { key: 'skill:my-notes', state: 'unavailable', reason: 'local-only', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true },
+    { key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true },
   ],
   settings: [
     { key: 'settings:appearance', id: 'appearance', changeCount: 3, keptCount: 0, state: 'ready' },
+    { key: 'settings:appShortcuts', id: 'appShortcuts', changeCount: 2, keptCount: 0, state: 'ready' },
     { key: 'settings:collaboration', id: 'collaboration', changeCount: 2, keptCount: 1, state: 'ready' },
     { key: 'settings:gitSafety', id: 'gitSafety', changeCount: 0, keptCount: 1, state: 'kept' },
     { key: 'settings:memory', id: 'memory', changeCount: 0, keptCount: 0, state: 'present' },
   ],
-  rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark', language: 'zh-CN' } },
+  rendererPrefs: {
+    key: 'renderer-prefs',
+    state: 'ready',
+    values: { theme: 'dark', language: 'zh-CN', 'chat.sendShortcutPreference': 'cmdEnter' },
+  },
   providers: [
     { key: 'provider:openrouter', state: 'ready', provider: { id: 'openrouter', name: 'OpenRouter', auth: 'apiKey', config: { id: 'openrouter', name: 'OpenRouter', runtimes: {} } } },
     { key: 'provider:ollama', state: 'unavailable', reason: 'local-only', provider: { id: 'ollama', name: 'Ollama (local)', auth: 'none', config: { id: 'ollama', runtimes: {} } } },
   ],
   mcpServers: [
     { key: 'mcp:docs', state: 'ready', server: { id: 'docs', name: 'Team Docs', transport: 'http', url: 'https://mcp.example.com/docs', headers: {}, hasToken: true } },
+    { key: 'mcp:local-tool', state: 'unavailable', reason: 'local-only', server: { id: 'local-tool', name: 'Local Tool MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: false } },
   ],
   builtinTools: [{ key: 'builtin-tool:browser', id: 'browser', enabled: true, state: 'ready' }],
   access: [
@@ -84,8 +90,10 @@ const plan = {
   checklist: [
     { id: 'provider-key:openrouter', kind: 'provider-key', label: 'OpenRouter', ref: 'openrouter' },
     { id: 'provider-connection:openrouter', kind: 'provider-connection', label: 'OpenRouter', ref: 'openrouter' },
+    { id: 'local-mcp:local-tool', kind: 'local-mcp', label: 'Local Tool MCP', ref: 'local-tool' },
     { id: 'mcp-token:docs', kind: 'mcp-token', label: 'Team Docs', ref: 'docs' },
     { id: 'im-channel:telegram', kind: 'im-channel', label: 'telegram', ref: 'telegram' },
+    { id: 'im-channel:slack', kind: 'im-channel', label: 'slack', ref: 'slack' },
     { id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' },
   ],
   unavailable: [],
@@ -105,7 +113,9 @@ const applyResponse = {
     { key: 'plugin:_root:design-kit', outcome: 'failed', code: 'MUTATION_CANCELLED' },
     { key: 'skill:release-notes', outcome: 'done' },
     { key: 'skill:team-review', outcome: 'done' },
+    { key: 'skill:my-notes', outcome: 'done' },
     { key: 'settings:appearance', outcome: 'done' },
+    { key: 'settings:appShortcuts', outcome: 'done' },
     { key: 'settings:collaboration', outcome: 'done' },
     { key: 'secrets', outcome: 'done' },
     { key: 'provider:openrouter', outcome: 'done' },

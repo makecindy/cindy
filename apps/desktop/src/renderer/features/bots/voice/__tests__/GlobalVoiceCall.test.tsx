@@ -385,3 +385,85 @@ it('forwards operations from a window that only shows the call', async () => {
   });
   expect(start).not.toHaveBeenCalled();
 });
+
+it('highlights reconnecting and disconnected error states with distinct status, styling, and reconnect action', async () => {
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <RemoteVoiceCallSurface />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  const baseStatus = {
+    open: true,
+    bot: { id: 'bot-a', name: 'Cindy' },
+    sessionId: 'a',
+    callId: 'call-1',
+    loading: false,
+    blocked: false,
+    configurationError: false,
+    questionPending: false,
+    questionElsewhere: false,
+  };
+
+  // Reconnecting state shows warning bar state and reconnecting status.
+  await act(async () => {
+    receive({
+      status: {
+        ...baseStatus,
+        state: {
+          phase: 'connecting',
+          transcript: '',
+          unsent: '',
+          level: 0,
+          error: null,
+          reconnecting: { attempt: 2, maxAttempts: 3 },
+          muted: false,
+          microphonePending: false,
+          microphoneError: false,
+          speakerFiltered: false,
+          exitCountdown: null,
+        },
+      },
+    });
+  });
+  expect(document.querySelector('.companion-voice-bar')?.getAttribute('data-state')).toBe(
+    'reconnecting',
+  );
+  expect(phase()).toBe('bots.voiceMode.status.reconnecting');
+
+  // Exhausted error state highlights error bar, renders alert banner, and offers Reconnect button.
+  await act(async () => {
+    receive({
+      status: {
+        ...baseStatus,
+        state: {
+          phase: 'error',
+          transcript: '',
+          unsent: '',
+          level: 0,
+          error: 'connection',
+          reconnecting: null,
+          muted: false,
+          microphonePending: false,
+          microphoneError: false,
+          speakerFiltered: false,
+          exitCountdown: null,
+        },
+      },
+    });
+  });
+  expect(document.querySelector('.companion-voice-bar')?.getAttribute('data-state')).toBe('error');
+  expect(phase()).toBe('bots.voiceMode.status.error');
+  expect(screen.getByRole('alert').textContent).toContain('bots.voiceMode.errors.connection');
+  fireEvent.click(screen.getByRole('button', { name: /bots.voiceMode.reconnect/ }));
+  expect(window.electronAPI.voiceConversation.callCommand).toHaveBeenCalledWith({
+    type: 'resume',
+    sessionId: 'a',
+  });
+});

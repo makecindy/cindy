@@ -83,11 +83,19 @@ export interface PluginEngineDescriptor {
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }
 
+/** 本机可用的智能路由 / 模型组摘要，供 send_to_session / create_worker / set_worker_runtime 传 model_group。 */
+export interface AvailableModelGroupSummary {
+  id: string;
+  name: string;
+  strategy: string;
+  sources: number;
+}
+
 export interface ListAvailableModelsDeps {
   /** 调用方任务(可选)：它的 Agent 在另一台电脑运行时，按那台的模型目录列出。 */
   getSessionContext?: () => { sessionId?: string };
   listAvailableModels: (params: {
-    agent?: 'claude-code' | 'codex' | 'pi';
+    agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
     callerSessionId?: string;
     executionDeviceId?: string;
     /** 列哪里的模型：省略 = Lead 所在位置；null = 任务所在电脑；string = 那台电脑或分享。 */
@@ -95,13 +103,20 @@ export interface ListAvailableModelsDeps {
   }) => Promise<ControlResult<{
     /** 本次列出的位置(null = 任务所在电脑)；旧 host 不带。 */
     agentDeviceId?: string | null;
+    /** Device Link evidence metadata. Kept outside the tool result shown to the Agent. */
+    modelCatalogInvalidations?: true;
+    backgroundCatalogInvalidations?: true;
     /** 还能放 Worker Agent 的其他位置；旧 host 不带。 */
     locations?: Array<{ agentDeviceId: string; name: string }>;
     codex?: ModelDescriptor[];
     claude_code?: ModelDescriptor[];
     pi?: ModelDescriptor[];
-    /** Plugin engines on the task computer; listed only when no `agent` filter is given. */
+    /** A failed plugin catalog read is not a successful empty catalog. */
+    pluginEngineCatalogUnavailable?: true;
+    /** Plugin engines offered at the queried location; listed when `agent` is omitted or `'acp'`. */
     pluginEngines?: PluginEngineDescriptor[];
+    /** Local model groups (smart routing) available when listing the host's own catalog. */
+    modelGroups?: AvailableModelGroupSummary[];
   }, string>>;
 }
 
@@ -116,7 +131,7 @@ const DESCRIPTION = [
   '',
   '普通任务使用 device 选择任务电脑、provider_device_id 选择供应商位置；execution_device_id / agent_device_id 是兼容旧名。位置参数同时给新旧名时必须一致。',
   '参数:',
-  '- agent: 可选, codex / claude-code / pi; 不传返三者',
+  '- agent: 可选, codex / claude-code / pi / acp; 不传返全部(含 plugin_engines)',
   '- device: 可选，任务和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；local 为本机。旧名 execution_device_id 继续支持。',
   '- provider_device_id: 可选，模型供应商位置，取 locations[].provider_device_id；local 相对 device 指定的任务电脑。不传 device 时保留当前任务的模型位置。旧名 agent_device_id 继续支持。',
   '',
@@ -125,9 +140,11 @@ const DESCRIPTION = [
   '- codex: Codex agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
   '- claude_code: Claude Code agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
   '- pi: Pi agent 的可用 model 列表 [{id, label, tier, providers, default_provider_id}]',
-  '- plugin_engines: 仅在任务电脑本机、且不传 agent 时出现：插件提供的执行引擎 [{provider_id, name, available, message?, models:[{id, label, efforts?}]}]。available=false 的引擎当前不能用(message 是插件给的原因)。用它创建 Worker 时 agent 传 acp、provider_id 传该项 provider_id、model 传 models[].id(default = 由引擎自己选)。插件引擎只在本机运行，不能配 execution_device_id / agent_device_id。',
+  '- plugin_engines: 不传 agent 或 agent="acp" 时列出所查位置开放的插件执行引擎 [{provider_id, name, available, message?, models:[{id, label, efforts?}]}]。available=false 的引擎当前不能用。新建普通任务时 agent_kind 传 acp，沿用同一 device 与 provider_device_id；创建 Worker 时 agent 传 acp，沿用同一 execution_device_id 与 agent_device_id。跨电脑工作设备须为同账号电脑；模型来源按工作电脑可用且获授权的目录选择。两者均从同一次查询选 provider_id、model 和 effort；model 省略或为 default 时由引擎选择。',
+  '- plugin_engine_catalog_unavailable: true 表示未能取得插件目录，不等于没有插件引擎，已返回的内置模型仍有效。',
   '- providers: 当前已连接且实际提供该模型的来源 [{provider_id, provider_name}]。本机新建普通任务可用 send_to_session 的可选 provider_id 指定本机连接；需要指定连接时先确认工具声明该参数。省略时沿用原选路。创建 Worker 可传给 create_worker/create_workers。',
   '- default_provider_id: 未显式选择来源时 host 当前解析出的默认来源；providers 只有一项时直接使用该项。',
+  '- model_groups: 列本机目录时返回本机可用的智能路由 / 模型组 [{id, name, strategy, sources}]；send_to_session(create)、create_worker / create_workers 与 set_worker_runtime 可传 model_group: id 按组选路并持续托管。',
   '',
   'tier 字段 (用于精准选型, 不要靠 label 推断):',
   "- tier='budget': openai-codex/ 或 codex/ 前缀的 gateway 折扣路由 (如 openai-codex/gpt-5.5、codex/gpt-5.5)",
@@ -150,9 +167,9 @@ export function registerListAvailableModelsTool(
       device: z.string().trim().min(1).max(128).optional().describe('任务所在电脑，取 list_machines 的 machines.computers[].deviceId；查询在这台电脑创建任务可用的模型。省略保持当前任务的位置。'),
       provider_device_id: z.string().trim().min(1).max(128).optional().describe('模型供应商所在电脑；local 相对 device 指定的任务电脑。agent_device_id 为兼容旧名。'),
       agent: z
-        .enum(['codex', 'claude-code', 'pi'])
+        .enum(['codex', 'claude-code', 'pi', 'acp'])
         .optional()
-        .describe('可选, 只查某一 agent 的 model 列表; 不传返三者'),
+        .describe('可选, 只查某一 agent 的 model 列表(acp = 插件引擎); 不传返全部'),
       agent_device_id: z
         .string()
         .trim()
@@ -203,9 +220,10 @@ export function registerListAvailableModelsTool(
         codex: tagTier(result.codex),
         claude_code: tagTier(result.claude_code),
         pi: tagTier(result.pi),
-        ...(result.pluginEngines?.length
+        ...(result.pluginEngineCatalogUnavailable ? { plugin_engine_catalog_unavailable: true } : {}),
+        ...(!result.pluginEngineCatalogUnavailable && (agent === 'acp' || result.pluginEngines?.length)
           ? {
-              plugin_engines: result.pluginEngines.map((engine) => ({
+              plugin_engines: (result.pluginEngines ?? []).map((engine) => ({
                 provider_id: engine.providerId,
                 name: engine.name,
                 available: engine.available,
@@ -214,6 +232,7 @@ export function registerListAvailableModelsTool(
               })),
             }
           : {}),
+        ...(result.modelGroups?.length ? { model_groups: result.modelGroups } : {}),
       });
     },
   });

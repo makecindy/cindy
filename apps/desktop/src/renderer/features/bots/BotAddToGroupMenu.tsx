@@ -15,6 +15,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { Tip } from '@/components/ui/tooltip';
+import '@/components/ui/button.css';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { BotGroupCreateDialog, isSelectable } from './BotGroupCreateDialog';
@@ -79,19 +81,18 @@ export function BotAddToGroupMenu({ botId }: { botId: string }) {
         if (open) refreshBotGroups();
         setMenuOpen(open);
       }}>
-        <DropdownMenuTrigger asChild>
+        <DropdownMenuTrigger asChild><Tip text={label}>
           <button
             ref={trigger}
             type="button"
             aria-label={label}
-            title={label}
             disabled={busy}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="cindy-button-frame flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:[--button-face-bg:var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]"
             style={WINDOW_NO_DRAG_STYLE}
           >
-            <UserPlus size={15} />
+            <UserPlus size={15} aria-hidden />
           </button>
-        </DropdownMenuTrigger>
+        </Tip></DropdownMenuTrigger>
         <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (creating) event.preventDefault(); }}>
           <DropdownMenuItem onSelect={() => setCreating(true)}>
             <Users size={14} className="mr-2" />

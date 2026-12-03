@@ -43,7 +43,10 @@ export const LABEL_HOLD_MS = 15_000;
 /** 消息流向:out 本机发给它,in 它发给本机,both 双向都有。 */
 export type TopologyFlow = 'out' | 'in' | 'both';
 
-/** 本机到某台设备数据面的实际传输协议:Agent-Net 直连走 UDP,经中转随中转走 UDP 或 WS;Device Link 直连走 WebRTC,经中转走 WS。 */
+/**
+ * 一段链路的实际传输协议:Agent-Net 直连走 UDP,经中转时每台设备到中转各自走 UDP 或 WS;Device Link 直连走 WebRTC,
+ * 经中转走 WS。
+ */
 export type LinkTransport = 'udp' | 'websocket' | 'webrtc';
 
 export interface TopologyNode {
@@ -57,7 +60,10 @@ export interface TopologyNode {
   status: TopologyStatus;
   /** 本机到它的数据路径，尚未连通时为 null。 */
   path: 'direct' | 'relay' | null;
-  /** 本机到它的实际底层传输协议;未建链、离线或尚无法确定时为 null。 */
+  /**
+   * 它那一段的实际底层传输协议:直连时就是本机到它这一条;经中转时是它自己到中转那一段(Agent-Net 由它经控制流告诉本机，
+   * 本机到中转那段见 TopologyRelay.transport)。未建链、离线、或对方是旧版没说时为 null。
+   */
   transport?: LinkTransport | null;
   /** 远程控制链路的协商状态，供需要控制链路的操作使用。 */
   controlLinkOpen: boolean;
@@ -83,13 +89,15 @@ export interface TopologyNode {
 
 export interface TopologyGroup {
   key: TopologyGroupKey;
-  /** 对半分时第二半是 `<key>#2`。 */
+  /** 对半分时第二半是 `<key>#2`；不经过配置中转站的 WebRTC TURN 组为 `relay#webrtc`。 */
   id: string;
   side: TopologySide;
   ids: string[];
   /** 实际画出来的行;离线折叠时只有 OFFLINE_FOLD_ID。 */
   rows: string[];
   collapsed: boolean;
+  /** 明确为 false 时不经配置的 Cindy 中转圆点与干线绘制（例如经 WebRTC TURN 中继）。 */
+  viaRelay?: boolean;
 }
 
 export interface TopologyRelay {
@@ -114,7 +122,7 @@ export interface TopologyStats {
 }
 
 export interface TopologyModel {
-  self: { name: string; platform: string | null } | null;
+  self: { name: string; platform: string | null; appVersion?: string | null } | null;
   nodes: TopologyNode[];
   byId: Map<string, TopologyNode>;
   groups: TopologyGroup[];
@@ -137,29 +145,31 @@ export interface BuildTopologyInput {
   showOffline: boolean;
 }
 
+/**
+ * 经中转的 Agent-Net 链路写对方到中转那一段(对方说的),不再跟着本机那段(2026-11-27 用户要求：两台电脑各写自己那段，
+ * 对照起来像是对不上)。对方没说时不写，不拿本机那段冒充。
+ */
 function deriveTransport(
   status: TopologyStatus,
   path: 'direct' | 'relay' | null,
   encrypted: boolean | undefined,
-  relayProtocol: DeviceLinkPeerLinksSnapshot['relayProtocol'],
-  relayTransport: DeviceLinkPeerLinksSnapshot['relayTransport'],
+  peerRelayVia: DeviceLinkAgentNetPeerRouteView['peerRelayVia'],
+  directTransport: DeviceLinkAgentNetPeerRouteView['directTransport'],
 ): LinkTransport | null {
   if (!path || status === 'offline' || encrypted === undefined) return null;
   if (encrypted) {
-    if (path === 'direct') return 'udp';
-    return relayProtocol === 'agent-net' ? relayTransport ?? null : null;
+    if (path === 'direct') return directTransport ?? 'udp';
+    return peerRelayVia ?? null;
   }
   return path === 'direct' ? 'webrtc' : 'websocket';
 }
 
-function deriveNode(
+export function derivePeerNode(
   d: DeviceLinkDeviceView,
   link: DeviceLinkPeerLinkView | undefined,
   route: DeviceLinkAgentNetPeerRouteView | undefined,
-  relayProtocol: DeviceLinkPeerLinksSnapshot['relayProtocol'],
-  relayTransport: DeviceLinkPeerLinksSnapshot['relayTransport'],
-  controlledBy: ReadonlySet<string>,
-  unresponsive: ReadonlySet<string>,
+  controlling: boolean,
+  unresponsive: boolean,
 ): TopologyNode {
   const isMobile = isMobilePlatform(d.platform);
   const control = link?.open ? link : undefined;
@@ -167,7 +177,7 @@ function deriveNode(
   const path = control?.path ?? agentNetPath;
   const online = d.online || route !== undefined;
   let attention: AttentionReason | null = null;
-  if (online && unresponsive.has(d.deviceId)) attention = 'unresponsive';
+  if (online && unresponsive) attention = 'unresponsive';
   // 手机 / 平板是控制端,没有被控能力,不算「没开被控」。
   else if (online && isCindyApp(d.app) && !isMobile && !d.remoteControlEnabled) attention = 'peer-control-off';
   const status: TopologyStatus = !online
@@ -185,7 +195,7 @@ function deriveNode(
     isMobile,
     status,
     path,
-    transport: deriveTransport(status, path, encrypted, relayProtocol, relayTransport),
+    transport: deriveTransport(status, path, encrypted, route?.peerRelayVia, route?.directTransport),
     controlLinkOpen: control !== undefined,
     encrypted,
     rttMs: control ? control.rttMs : route?.rttMs ?? null,
@@ -196,7 +206,7 @@ function deriveNode(
     flowText: control && (status === 'direct' || status === 'relay') ? flowTextOf(control) : null,
     busy: d.busy,
     lastSeenAt: d.lastSeenAt,
-    controlling: controlledBy.has(d.deviceId),
+    controlling,
     attention,
     remoteControlEnabled: d.remoteControlEnabled,
     controlEnabled: d.controlEnabled,
@@ -263,14 +273,12 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
   const unresponsive = new Set(input.unresponsive);
   const nodes = others
     .map((d) =>
-      deriveNode(
+      derivePeerNode(
         d,
         linkById.get(d.deviceId),
         routeById.get(d.deviceId),
-        input.relayProtocol,
-        input.relayTransport,
-        controlledBy,
-        unresponsive,
+        controlledBy.has(d.deviceId),
+        unresponsive.has(d.deviceId),
       ),
     )
     .sort(compareNodes);
@@ -291,8 +299,24 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
       raw.push({ key, id: key, ids, rows: [OFFLINE_FOLD_ID], collapsed: true });
       continue;
     }
-    // 经中转的一组共用一个中转站,不拆;其它组太多就对半分到两边。
-    if (key !== 'relay' && ids.length > SPLIT_THRESHOLD) {
+    // 经配置中转的一组共用一个中转站,不拆；经 WebRTC TURN 中继的设备不走 Cindy 中转干线，单独成组。
+    if (key === 'relay') {
+      const sharedRelayIds = ids.filter((id) => byId.get(id)?.transport !== 'webrtc');
+      const turnRelayIds = ids.filter((id) => byId.get(id)?.transport === 'webrtc');
+      if (sharedRelayIds.length) {
+        raw.push({ key, id: key, ids: sharedRelayIds, rows: sharedRelayIds, collapsed: false });
+      }
+      if (turnRelayIds.length > SPLIT_THRESHOLD) {
+        const half = Math.ceil(turnRelayIds.length / 2);
+        raw.push({ key, id: `${key}#webrtc`, ids: turnRelayIds.slice(0, half), rows: turnRelayIds.slice(0, half), collapsed: false, viaRelay: false });
+        raw.push({ key, id: `${key}#webrtc#2`, ids: turnRelayIds.slice(half), rows: turnRelayIds.slice(half), collapsed: false, viaRelay: false });
+      } else if (turnRelayIds.length) {
+        raw.push({ key, id: `${key}#webrtc`, ids: turnRelayIds, rows: turnRelayIds, collapsed: false, viaRelay: false });
+      }
+      continue;
+    }
+    // 其它组太多就对半分到两边。
+    if (ids.length > SPLIT_THRESHOLD) {
       const half = Math.ceil(ids.length / 2);
       raw.push({ key, id: key, ids: ids.slice(0, half), rows: ids.slice(0, half), collapsed: false });
       raw.push({ key, id: `${key}#2`, ids: ids.slice(half), rows: ids.slice(half), collapsed: false });
@@ -318,6 +342,7 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
     self: self ? {
       name: selfDeviceName(self),
       platform: self.platform,
+      appVersion: self.appVersion ?? null,
     } : null,
     nodes,
     byId,
@@ -328,7 +353,9 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
       transport: input.relayProtocol ? input.relayTransport : undefined,
       selfHosted: input.selfHosted,
       rttMs: input.relayRttMs,
-      flow: mergeFlows(nodes.filter((n) => n.status === 'relay').map((n) => n.flow)),
+      flow: mergeFlows(
+        nodes.filter((n) => n.status === 'relay' && n.transport !== 'webrtc').map((n) => n.flow),
+      ),
     },
     stats,
     dense: nodes.length >= DENSE_MIN,

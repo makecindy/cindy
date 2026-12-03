@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PiAgent } from '../index.js';
-import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT } from '@cindy/maker-shared/rich-answer-guide';
+import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
@@ -354,6 +354,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   }> = [];
   // 权限测试用的脚本化响应队列:非空时按序出队,空了回落默认 pong 文本。
   const scriptedResponses: Array<string | { status: number }> = [];
+  let validateRequest: ((body: any) => string | undefined) | undefined;
 
   beforeAll(async () => {
     agentHome = mkdtempSync(path.join(tmpdir(), 'pi-agent-int-'));
@@ -369,6 +370,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           providerId: req.headers['x-cindy-pi-provider-id'] as string | undefined,
           body,
         });
+        const invalid = validateRequest?.(JSON.parse(body));
+        if (invalid) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: invalid, type: 'invalid_request_error' } }));
+          return;
+        }
         const scripted = scriptedResponses.shift();
         if (scripted && typeof scripted !== 'string') {
           res.writeHead(scripted.status, { 'content-type': 'application/json' });
@@ -792,6 +799,48 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect((await done)?.data).toMatchObject({ status: 'cancelled' });
       expect(events.filter(event => event.type === 'error')).toHaveLength(0);
       expect(seenRequests.length).toBe(before);
+    } finally {
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  // #11302, integration: command-discovery tests do not inspect what the
+  // provider receives when Pi includes the bundled Learn catalog on a normal turn.
+  it('keeps Learn commands out of the native catalog while preserving user input and explicit invocation', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-learn-catalog-'));
+    const skill = path.join(REPO_ROOT, 'apps/desktop/resources/system-skills/learn/SKILL.md');
+    const deps = buildDeps();
+    deps.getManagedSkills = async () => [{
+      kind: 'agent-skill', name: 'learn', source: 'skill', path: skill, claudeCommandName: 'cindy:learn',
+    }];
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'learn-catalog', workingDir, model: 'pi-test-model' });
+      for (const input of ['Explain the text /learn in this sentence.', '/skill:learn release workflow']) {
+        const before = seenRequests.length;
+        await handle.send({ type: 'user', content: input });
+        for await (const event of handle.events()) {
+          if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+          if (event.type === 'done') break;
+        }
+        const body = JSON.parse(seenRequests[before]!.body);
+        const system = typeof body.system === 'string' ? body.system
+          : body.system.map((block: { text: string }) => block.text).join('\n');
+        const learnDescription = system.match(/<name>learn<\/name>\s*<description>(.*?)<\/description>/s)?.[1];
+        expect(learnDescription).toBeTruthy();
+        expect(learnDescription).not.toMatch(/\/(?:skill:|cindy:)?learn\b/i);
+        const message = body.messages.at(-1);
+        expect(message.role).toBe('user');
+        const text = typeof message.content === 'string' ? message.content
+          : message.content.map((block: { text: string }) => block.text).join('');
+        if (input.startsWith('/skill:')) {
+          expect(text).toContain('start_skill_learning');
+          expect(text).toContain('release workflow');
+        } else {
+          expect(text).toBe(input);
+        }
+      }
     } finally {
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });
@@ -1262,6 +1311,159 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  // #14523, integration: real PiAgent/official Pi → strict loopback Chat SSE →
+  // native JSONL → resume/send. Existing signed-ID tests did not cover a call
+  // ending without id/name. Keep a normal sibling and late metadata as controls.
+  it.each(['empty identity', 'empty name', 'late identity', 'duplicate identity history', 'duplicate identity history reversed'])(
+    'continues strict Chat after %s without rewriting history or rerunning tools',
+    { timeout: 60_000 }, async scenario => {
+      const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-incomplete-history-'));
+      const fixture = path.join(workingDir, 'fixture.txt');
+      writeFileSync(fixture, 'INCOMPLETE_HISTORY_FIXTURE');
+      const deps = buildDeps();
+      deps.resolvePiAgentHome = () => path.join(workingDir, 'agent');
+      deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: workingDir, USERPROFILE: workingDir, PI_OFFLINE: '1' } });
+      deps.resolvePiNativeProviders = async () => ({
+        providers: [{ id: 'strict-chat', name: 'Strict Chat', baseUrl: endpoint,
+          api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_HISTORY_TEST_KEY',
+          models: [{ id: 'history-test', name: 'History test', reasoning: false,
+            contextWindow: 200_000, compat: { supportsStore: false } }],
+        }], env: { CINDY_PI_HISTORY_TEST_KEY: 'test-only-key' },
+      });
+      validateRequest = request => {
+        const calls = new Map<string, number>();
+        for (const message of request.messages ?? []) {
+          for (const call of message.tool_calls ?? []) {
+            if (!call.id?.trim() || !call.function?.name?.trim()) return 'empty tool call identity';
+            calls.set(call.id, (calls.get(call.id) ?? 0) + 1);
+          }
+          if (message.role === 'tool') {
+            const count = calls.get(message.tool_call_id) ?? 0;
+            if (!message.tool_call_id?.trim() || !count) return 'missing or unmatched tool_call_id';
+            if (count === 1) calls.delete(message.tool_call_id);
+            else calls.set(message.tool_call_id, count - 1);
+          }
+        }
+        return calls.size ? 'missing tool result' : undefined;
+      };
+      const stream = (deltas: any[]) => deltas.map(delta => `data: ${JSON.stringify({
+        id: 'history-stream', object: 'chat.completion.chunk', created: 1, model: 'history-test',
+        choices: [{ index: 0, delta, finish_reason: null }],
+      })}\n\n`).join('') + `data: ${JSON.stringify({
+        id: 'history-stream', object: 'chat.completion.chunk', created: 1, model: 'history-test',
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+      })}\n\ndata: [DONE]\n\n`;
+      const duplicate = scenario.startsWith('duplicate identity');
+      const firstId = duplicate || scenario === 'empty name' ? 'call_name14523' : '';
+      const toolStream = stream([
+        { role: 'assistant', content: 'preserve assistant text', tool_calls: [{ index: 0, id: firstId, type: 'function',
+          function: { name: '', arguments: JSON.stringify({ path: fixture }) } }] },
+        { tool_calls: [
+          ...(scenario === 'late identity' ? [{ index: 0, id: 'call_late14523', function: { name: 'read', arguments: '' } }] : []),
+          { index: 1, id: 'call_valid14523', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } },
+        ] },
+      ]);
+      let handle: AgentSessionHandle | undefined;
+      const offset = seenRequests.length;
+      try {
+        const agent = new PiAgent(deps);
+        const options = { sessionId: 'incomplete-history', workingDir, model: 'history-test',
+          providerId: 'strict-chat', permissionMode: 'bypassPermissions' as const };
+        handle = await agent.startSession(options);
+        const send = async (content: string) => {
+          const events: AgentEvent[] = [];
+          const done = (async () => { for await (const event of handle!.events()) {
+            events.push(event);
+            if (event.type === 'done') return;
+          } })();
+          await handle!.send({ type: 'user', content });
+          await done;
+          expect(events.filter(event => event.type === 'error')).toEqual([]);
+          expect(events.some(event => event.type === 'text')).toBe(true);
+        };
+        scriptedResponses.push(toolStream, chatCompletionsStreamBody('ok', 'history-test'));
+        await send('Read the safe fixture.');
+        await send('Ordinary follow-up, no tools.');
+        let nativeId = handle.id;
+        let original = readFileSync(nativeId, 'utf8');
+        const messages = (text: string) => text.trim().split('\n').map(line => JSON.parse(line))
+          .filter(entry => entry.type === 'message').map(entry => entry.message);
+        const native = messages(original);
+        const nativeCalls = native.flatMap(message => message.role === 'assistant'
+          ? message.content.filter((block: any) => block.type === 'toolCall') : []);
+        expect(nativeCalls).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: scenario === 'late identity' ? 'call_late14523' : firstId,
+            name: scenario === 'late identity' ? 'read' : '' }),
+          expect.objectContaining({ id: 'call_valid14523', name: 'read' }),
+        ]));
+        expect(native.filter(message => message.role === 'toolResult')).toHaveLength(2);
+        await handle.close();
+        if (duplicate) {
+          // Chat SSE coalesces equal IDs before persistence. Resume a separate
+          // synthetic legacy-history fixture instead; never rewrite Pi's file.
+          const sourceId = nativeId;
+          const source = original;
+          const entries = original.trim().split('\n').map(line => JSON.parse(line));
+          for (const entry of entries) {
+            const message = entry.message;
+            if (message?.role === 'assistant') {
+              for (const block of message.content) {
+                if (block.type === 'toolCall' && block.id === firstId) block.id = 'call_valid14523';
+              }
+            } else if (message?.role === 'toolResult' && message.toolCallId === firstId) {
+              message.toolCallId = 'call_valid14523';
+            }
+          }
+          if (scenario.endsWith('reversed')) {
+            for (const entry of entries) {
+              if (entry.message?.role !== 'assistant') continue;
+              const calls = entry.message.content.filter((block: any) => block.type === 'toolCall').reverse();
+              entry.message.content = entry.message.content.map((block: any) => block.type === 'toolCall' ? calls.shift() : block);
+            }
+            const results = entries.filter(entry => entry.message?.role === 'toolResult');
+            [results[0].message, results[1].message] = [results[1].message, results[0].message];
+          }
+          nativeId = path.join(workingDir, 'synthetic-duplicates.jsonl');
+          original = entries.map(entry => JSON.stringify(entry)).join('\n') + '\n';
+          writeFileSync(nativeId, original);
+          expect(readFileSync(sourceId, 'utf8')).toBe(source);
+        }
+        handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
+        await send('Ordinary resumed follow-up, no tools.');
+        expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
+        expect(messages(readFileSync(nativeId, 'utf8')).filter(message => message.role === 'toolResult')).toHaveLength(2);
+
+        // New valid calls still execute after recovering the old history.
+        scriptedResponses.push(stream([{ role: 'assistant', tool_calls: [{ index: 0, id: 'call_new14523', type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } }] }]),
+        chatCompletionsStreamBody('new read complete', 'history-test'));
+        await send('Read the safe fixture again as a new call.');
+        const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+        expect(requests).toHaveLength(6);
+        for (const [index, request] of requests.slice(1).entries()) {
+          expect(validateRequest(request)).toBeUndefined();
+          const ids = request.messages.flatMap((message: any) => (message.tool_calls ?? []).map((call: any) => call.id));
+          expect(ids).toContain('call_valid14523');
+          if (duplicate && index >= 2) {
+            const results = request.messages.filter((message: any) => message.role === 'tool' && message.tool_call_id === 'call_valid14523');
+            expect(results).toHaveLength(1);
+            expect(results[0].content).toContain('INCOMPLETE_HISTORY_FIXTURE');
+          }
+          expect(ids.includes('call_late14523')).toBe(scenario === 'late identity');
+          expect(request.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'preserve assistant text' }));
+        }
+        expect(requests[5].messages).toContainEqual(expect.objectContaining({ role: 'tool',
+          tool_call_id: 'call_new14523', content: expect.stringContaining('INCOMPLETE_HISTORY_FIXTURE') }));
+        expect(messages(readFileSync(nativeId, 'utf8')).filter(message => message.role === 'toolResult')).toHaveLength(3);
+      } finally {
+        await handle?.close();
+        validateRequest = undefined;
+        scriptedResponses.length = 0;
+        rmSync(workingDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   // #11102: existing subagent routing coverage uses Anthropic, which cannot prove
   // Chat compat survives --no-extensions and the durable resume snapshot.
   it('inherits supportsStore false in real Chat subagents and resumed children', { timeout: 60_000 }, async () => {
@@ -1449,7 +1651,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const systemText = (request: typeof requests[number]) => request.system.map(block => block.text).join('\n');
       expect(systemText(requests[1])).toContain('Project context verification marker.');
       expect(systemText(requests[1])).toContain('rich-answers');
-      expect(systemText(requests[0]).length - systemText(requests[1]).length).toBeGreaterThan(5_000);
+      // Both engines carry only the short delivery prompt; the full guide is read on demand.
+      for (const request of requests) expect(systemText(request)).not.toContain(RICH_ANSWER_GUIDE);
+      expect(Math.abs(systemText(requests[0]).length - systemText(requests[1]).length)).toBeLessThan(1_000);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
@@ -1935,49 +2139,146 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  // #14457, integration: the one-shot offline fork process only copies session
+  // history, so it must not implicitly discover skills or prompt templates.
+  // Existing coverage only checked that a file was cloned. Minimal failing
+  // input: one user skill under HOME (~/.agents/skills); a test-only get_commands
+  // probe inside the real fork process listed it before the fix. The project
+  // skill/prompt fixtures prove ordinary and resumed sessions still load their
+  // resources; full clone, tail-drop and the untouched source keep their behavior.
   it(
-    'forkSdkSession clones a live session into a new session file (offline, no gateway)',
+    'forkSdkSession copies history offline without discovering skills or prompt templates',
     { timeout: 60_000 },
     async () => {
       const agent = new PiAgent(buildDeps());
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-fork-cwd-'));
+      const userHome = mkdtempSync(path.join(tmpdir(), 'pi-fork-home-'));
+      const writeSkill = (root: string, name: string) => {
+        mkdirSync(path.join(root, name), { recursive: true });
+        writeFileSync(path.join(root, name, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: Synthetic fork discovery fixture.\n---\nFixture body.\n`);
+      };
+      writeSkill(path.join(userHome, '.agents', 'skills'), 'fork-fixture-user-skill');
+      writeSkill(path.join(workingDir, '.pi', 'skills'), 'fork-fixture-project-skill');
+      mkdirSync(path.join(workingDir, '.pi', 'prompts'), { recursive: true });
+      writeFileSync(path.join(workingDir, '.pi', 'prompts', 'fork-fixture-prompt.md'),
+        '---\ndescription: Synthetic fork prompt fixture.\n---\nFixture prompt.\n');
+      const fixtureNames = ['skill:fork-fixture-user-skill', 'skill:fork-fixture-project-skill', 'fork-fixture-prompt'];
+      const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+      process.env.HOME = userHome;
+      process.env.USERPROFILE = userHome;
+      const messageEntries = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; message?: { role?: string } })
+        .filter((entry) => entry.type === 'message')
+        .map((entry) => entry.message);
+      const commandNames = (data: unknown) =>
+        ((data as { commands?: Array<{ name?: string }> } | undefined)?.commands ?? []).map((command) => command.name);
+      // Probe the real fork process once before its history mutation; production
+      // forkSdkSession itself never sends get_commands.
+      const forkCommands: Array<Array<string | undefined>> = [];
+      const probed = new WeakSet<PiRpcProcess>();
+      const request = PiRpcProcess.prototype.request;
+      const forkProbe = () => vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+        if (!probed.has(this) && ['clone', 'fork', 'get_fork_messages'].includes(String(command.type))) {
+          probed.add(this);
+          const listed = await request.call(this, { type: 'get_commands' });
+          expect(listed.success).toBe(true);
+          forkCommands.push(commandNames(listed.data));
+        }
+        return request.call(this, command, options);
+      });
       let handle: AgentSessionHandle | null = null;
+      let resumed: AgentSessionHandle | null = null;
+      const sendAndWait = async (target: AgentSessionHandle, text: string) => {
+        const done = (async () => {
+          for await (const event of target.events()) if (event.type === 'done') break;
+        })();
+        await target.send({ type: 'user', content: text });
+        await done;
+      };
       try {
         handle = await agent.startSession({
           sessionId: 'fork-src-session',
           workingDir,
           model: 'pi-test-model',
         });
-        // 跑一轮让源 session 落盘内容(fork 读的是持久化的 jsonl)。
-        const done = (async () => {
-          for await (const ev of handle!.events()) {
-            if (ev.type === 'done') break;
-          }
-        })();
-        await handle.send({ type: 'user', content: 'seed message for fork' });
-        await done;
+        // 跑两轮让源 session 落盘内容(fork 读的是持久化的 jsonl)。
+        await sendAndWait(handle, 'seed message for fork');
+        await sendAndWait(handle, 'second message for fork');
+        // The ordinary root session still sees every fixture it saw before.
+        await vi.waitFor(() => {
+          expect(handle!.getRuntimeCapabilities?.()?.commands.map((command) => command.name))
+            .toEqual(expect.arrayContaining(fixtureNames));
+        });
 
         const sourceId = handle.id;
         expect(sourceId.length).toBeGreaterThan(0);
+        const sourceBytes = readFileSync(sourceId, 'utf8');
+        const sourceMessages = messageEntries(sourceId);
+        const lastUser = sourceMessages.findLastIndex((message) => message?.role === 'user');
+        expect(sourceMessages.filter((message) => message?.role === 'user')).toHaveLength(2);
+        expect(lastUser).toBeGreaterThan(0);
 
-        // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)。fork 进程 --offline,不打网关。
+        // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)与丢尾 fork。fork 进程 --offline,不打网关。
         const seenBefore = seenRequests.length;
-        const forked = await agent.forkSdkSession({
-          sourceSdkSessionId: sourceId,
-          upToMessageId: undefined,
-          title: 'forked branch',
-        });
+        const probe = forkProbe();
+        let forked: Awaited<ReturnType<PiAgent['forkSdkSession']>>;
+        let tailForked: Awaited<ReturnType<PiAgent['forkSdkSession']>>;
+        try {
+          forked = await agent.forkSdkSession({
+            sourceSdkSessionId: sourceId,
+            upToMessageId: undefined,
+            workingDir,
+            title: 'forked branch',
+          });
+          tailForked = await agent.forkSdkSession({
+            sourceSdkSessionId: sourceId,
+            upToMessageId: undefined,
+            workingDir,
+            tailTurnsToDrop: 1,
+          });
+        } finally {
+          probe.mockRestore();
+        }
 
+        expect(forkCommands).toHaveLength(2);
+        for (const names of forkCommands) {
+          expect(names.filter((name) => fixtureNames.includes(name ?? ''))).toEqual([]);
+        }
         expect(forked.newSdkSessionId.length).toBeGreaterThan(0);
         expect(forked.newSdkSessionId).not.toBe(sourceId);
         expect(existsSync(forked.newSdkSessionId)).toBe(true);
         // 与 Codex 一致:pi 不落 SDK message uuid,uuidMap 为空。
         expect(forked.uuidMap.size).toBe(0);
+        expect(messageEntries(forked.newSdkSessionId)).toEqual(sourceMessages);
+        expect(tailForked.newSdkSessionId).not.toBe(sourceId);
+        expect(messageEntries(tailForked.newSdkSessionId)).toEqual(sourceMessages.slice(0, lastUser));
+        expect(readFileSync(sourceId, 'utf8')).toBe(sourceBytes);
         // fork 是纯本地文件操作,不应产生任何网关请求。
         expect(seenRequests.length).toBe(seenBefore);
+
+        // Resuming the forked branch is a normal root session and loads resources again.
+        await handle.close();
+        handle = null;
+        resumed = await agent.startSession({
+          sessionId: 'fork-resume-session',
+          workingDir,
+          model: 'pi-test-model',
+          resumeSessionId: forked.newSdkSessionId,
+        });
+        await vi.waitFor(() => {
+          expect(resumed!.getRuntimeCapabilities?.()?.commands.map((command) => command.name))
+            .toEqual(expect.arrayContaining(fixtureNames));
+        });
       } finally {
         await handle?.close();
+        await resumed?.close();
+        for (const [key, value] of Object.entries(savedHome)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
         rmSync(workingDir, { recursive: true, force: true });
+        rmSync(userHome, { recursive: true, force: true });
       }
     },
   );

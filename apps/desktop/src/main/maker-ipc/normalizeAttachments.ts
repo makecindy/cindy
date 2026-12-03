@@ -27,6 +27,7 @@ import { randomUUID } from 'node:crypto';
 import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment.js';
 import { extractChatFolder } from '../file-browser/chat-folder-transfer.js';
 import { createLogger } from '../logger.js';
+import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import { LEGACY_ATTACH_OSS_SCHEME, type AttachmentIntegrity, type AttachmentOssRef } from '../../shared/attachmentOssRef.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety.js';
@@ -39,7 +40,7 @@ import {
 
 type MaterializedCleanup = () => void | Promise<void>;
 /** One materialised attachment: its host-managed URL/path and the cleanup that releases only it. */
-export type MaterializedAttachmentPart = { refs: string[]; cleanup: MaterializedCleanup };
+export type MaterializedAttachmentPart = { refs: string[]; cleanup: MaterializedCleanup; receipt?: QueuedAttachmentReceipt };
 
 export interface AttachmentNormalizerIO {
   imageCacheStore: Pick<ReturnType<typeof import('../imageCacheStore.js').createImageCacheStore>,
@@ -740,11 +741,12 @@ async function materializeQueuedOssAttachmentsInternal(
     for (const key of ossKeys) void removeRemote(key);
   };
   const localParts: MaterializedAttachmentPart[] = [];
-  const addLocalPart = (refs: string[], cleanup: MaterializedCleanup): void => {
+  const addLocalPart = (refs: string[], receipt: QueuedAttachmentReceipt, cleanup: MaterializedCleanup): void => {
     // Each part runs at most once whether released alone (queue edit) or with the whole item.
     let run: Promise<void> | null = null;
     localParts.push({
       refs,
+      receipt,
       cleanup: () => (run ??= Promise.resolve().then(cleanup)),
     });
   };
@@ -792,7 +794,7 @@ async function materializeQueuedOssAttachmentsInternal(
     const refs = [written.url];
     const refId = written.refIds[0];
     if (refId) {
-      addLocalPart(refs, async () => {
+      addLocalPart(refs, { kind: 'media', url: written.url, refId }, async () => {
         await cindyMediaLedger.removeRefById(refId);
         const removed = await cindyMediaLedger.deleteZeroRefBlobRecord(
           written.hash,
@@ -877,7 +879,7 @@ async function materializeQueuedOssAttachmentsInternal(
           lifecycle: 'committed',
         });
         const refs = [url];
-        addLocalPart(refs, () => imageCacheStore.removeFile(url));
+        addLocalPart(refs, { kind: 'cache', url }, () => imageCacheStore.removeFile(url));
         entry = { url, absPath: imageCacheStore.resolveSafe(url).absPath };
         refs.push(entry.absPath);
         if (mime === CHAT_FOLDER_MIME) {
@@ -1188,6 +1190,24 @@ async function cleanupSessionTempAttachments(sessionId: string): Promise<void> {
   }
 }
 
+/** Rebind only materializations named by a trusted queue snapshot. Arbitrary
+ * paths and attachment refs supplied by a composer never grant cleanup. */
+function restoreQueuedAttachmentParts(
+  sessionId: string, receipts: readonly QueuedAttachmentReceipt[], assertOwner: () => void,
+): MaterializedAttachmentPart[] {
+  const io = ports.captureIO?.(sessionId) ?? legacyIO;
+  return receipts.map(receipt => {
+    const refs = [receipt.url];
+    const asset = receipt.kind === 'cache' ? io.imageCacheStore : io.cindyMediaBlobStore;
+    try { refs.push(asset.resolveSafe(receipt.url).absPath); } catch { /* stale managed URL */ }
+    return { refs, receipt, cleanup: async () => {
+      assertOwner();
+      if (receipt.kind === 'cache') await io.imageCacheStore.removeFile(receipt.url);
+      else await io.cindyMediaLedger.removeRefById(receipt.refId);
+    } };
+  });
+}
+
 /**
  * Reclaim attachment roots left by a crashed Main process. Only versioned,
  * PID-scoped roots with a same-user owner record enter this cleanup boundary;
@@ -1252,6 +1272,7 @@ async function cleanupOrphanedTempAttachments(options: {
 return {
   configureTempAttachmentOwner, tempAttachmentRootPath, writeTempFile, normalizeUserMessage,
   materializeQueuedOssAttachmentsDeferred, collectQueuedAttachmentRefs, materializeDirectSendOssAttachments,
+  restoreQueuedAttachmentParts,
   cleanupSessionTempAttachments, cleanupOrphanedTempAttachments,
 };
 }

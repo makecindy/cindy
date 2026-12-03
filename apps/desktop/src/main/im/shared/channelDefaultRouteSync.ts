@@ -6,6 +6,8 @@
  * 任何失败都只记日志、保持原路由, 绝不挡住用户这条消息。判定规则见
  * channelDefaultRoute.ts。
  */
+
+import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind } from '@cindy/maker-core';
 import {
@@ -14,23 +16,19 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 
+import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import type { ImDefaultSettingsChannel } from '../../../shared/imDefaultSettings.js';
 import { getDbClient } from '../../localDb/client/current';
 import { sessions } from '../../localDb/schema';
+import { parseSessionModelChoice } from '../../localDb/sessionModelChoice.js';
 import { createLogger } from '../../logger';
-import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
-import {
-  acquirePendingAgentSwitchForImSend,
-  applySessionRouteUnderSendLock,
-  cancelPendingAgentSwitchForSession,
-  readPendingAgentSwitchRoute,
-} from '../../maker-ipc/register';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import {
   readImDefaultSettingsFingerprint,
   readImRawDefaultRoute,
   resolveImSessionDefaults,
 } from '../defaultSessionSettings';
+import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import {
   buildImDefaultRouteRecord,
   decideImDefaultRoute,
@@ -84,12 +82,14 @@ export interface SessionRouteRow {
   /** Fast 不属于路由; 只有跟随切换用得到(保留任务自己的开关), 回填选择不带它。 */
   fastMode?: boolean | 'ultrafast' | null;
   imDefaultRoute: string | null;
+  pendingModelChoice?: string | null;
   feishuBotAppId: string | null;
   /** 飞书任务的路由键(私聊 open_id 或群 lane `g/{chatId}[/{threadId}]`)。 */
   feishuOpenId?: string | null;
   /** 任务当前的工作目录; 只有仍在路由键绑定的项目里时才跟随那个项目的设置。 */
   workingDir?: string | null;
   imBotContextId: string | null;
+  imUserId?: string | null;
 }
 
 async function readSessionRouteRow(sessionId: string): Promise<SessionRouteRow | null> {
@@ -106,10 +106,12 @@ async function readSessionRouteRow(sessionId: string): Promise<SessionRouteRow |
       effort: sessions.effort,
       fastMode: sessions.fastMode,
       imDefaultRoute: sessions.imDefaultRoute,
+      pendingModelChoice: sessions.pendingModelChoice,
       feishuBotAppId: sessions.feishuBotAppId,
       feishuOpenId: sessions.feishuOpenId,
       workingDir: sessions.workingDir,
       imBotContextId: sessions.imBotContextId,
+      imUserId: sessions.imUserId,
     })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
@@ -133,11 +135,11 @@ function isChannelOwnedRow(
 
 function currentRouteOf(row: SessionRouteRow): ImDefaultRoute {
   return {
-    agentKind: toCoreAgentKind(row.agentKind),
+    agentKind: dbToMakerEngineKind(row.agentKind),
     model: row.model ?? '',
     providerId: row.providerId?.trim() || null,
     ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
-    effort: row.effort ?? null,
+    effort: row.effort || null,
   };
 }
 
@@ -149,7 +151,7 @@ function currentRouteOf(row: SessionRouteRow): ImDefaultRoute {
  */
 function providerNormalizer(providers: ProviderView[]) {
   return (route: ImDefaultRoute): string | null => {
-    if (route.agentDeviceId) return route.providerId;
+    if (route.agentDeviceId || route.agentKind === 'acp') return route.providerId;
     const agent = route.agentKind as AgentKind;
     return (
       movedCindyAutoSourceId(providers, {
@@ -165,7 +167,7 @@ function providerNormalizer(providers: ProviderView[]) {
 
 async function listProviders(): Promise<ProviderView[] | null> {
   try {
-    return await getDesktopProviderService().listProviders({ allowSideEffects: true });
+    return await listImProviders();
   } catch {
     return null;
   }
@@ -177,6 +179,7 @@ interface Evaluation {
   current: ImDefaultRoute;
   target: ImDefaultRoute;
   targetFingerprint: string;
+  modelGroupStart?: string;
   providers: ProviderView[];
   /**
    * 任务当前的 Fast 开关。渠道默认不存 Fast, 跟随切换只管 Agent/模型/来源/档位,
@@ -193,12 +196,14 @@ export function createImChannelDefaultRouteSync(deps: {
   routeOverrideFor?: (botContextId: string, userId: string) => ImLaneRouteOverride | null;
   /** 路由键绑定项目的设置(ImSessionNamespace.laneProjectDefaultsFor); 缺省 = 只看渠道设置。 */
   laneProjectDefaultsFor?: (botContextId: string, userId: string, workingDir: string) => ImLaneProjectDefaults | null;
+  /** 任务落在平台默认项目里时这个项目的设置(个人各平台的「项目」); 缺省 = 不看平台默认项目。 */
+  channelProjectDefaultsFor?: (workingDir: string) => ImLaneProjectDefaults | null;
 }): ImChannelDefaultRouteSync {
   const { source, config } = deps;
-  // 只有飞书行带得出路由键; 其他渠道没有实现这两个钩子。
+  // 复用建任务时保存的渠道路由键；飞书保留自己的历史列。
   const laneOf = (row: SessionRouteRow): { botContextId: string; userId: string } | null => {
-    const botContextId = source === 'feishu' ? row.feishuBotAppId : null;
-    const userId = source === 'feishu' ? row.feishuOpenId ?? null : null;
+    const botContextId = source === 'feishu' ? row.feishuBotAppId : row.imBotContextId;
+    const userId = source === 'feishu' ? row.feishuOpenId : row.imUserId;
     return botContextId && userId ? { botContextId, userId } : null;
   };
   // 这条任务此刻跟随什么: 路由键固定的路由 > 任务所在的绑定项目 > 渠道「新对话配置」。
@@ -206,13 +211,17 @@ export function createImChannelDefaultRouteSync(deps: {
     | { kind: 'channel'; override: ImLaneRouteOverride | null }
     | { kind: 'project'; project: ImLaneProjectDefaults } => {
     const lane = laneOf(row);
-    if (!lane) return { kind: 'channel', override: null };
-    const override = deps.routeOverrideFor?.(lane.botContextId, lane.userId) ?? null;
-    if (override) return { kind: 'channel', override };
-    const project = row.workingDir
-      ? deps.laneProjectDefaultsFor?.(lane.botContextId, lane.userId, row.workingDir) ?? null
-      : null;
-    return project ? { kind: 'project', project } : { kind: 'channel', override: null };
+    if (lane) {
+      const override = deps.routeOverrideFor?.(lane.botContextId, lane.userId) ?? null;
+      if (override) return { kind: 'channel', override };
+      const project = row.workingDir
+        ? deps.laneProjectDefaultsFor?.(lane.botContextId, lane.userId, row.workingDir) ?? null
+        : null;
+      if (project) return { kind: 'project', project };
+    }
+    // 路由键自己没指定时, 落在平台默认项目里的任务跟随这个项目。
+    const channelProject = row.workingDir ? deps.channelProjectDefaultsFor?.(row.workingDir) ?? null : null;
+    return channelProject ? { kind: 'project', project: channelProject } : { kind: 'channel', override: null };
   };
   return createDefaultRouteFollower({
     label: source,
@@ -223,11 +232,11 @@ export function createImChannelDefaultRouteSync(deps: {
         ? follow.project.fingerprint
         : readImDefaultSettingsFingerprint(source, follow.override);
     },
-    resolveTarget: (providers, row) => {
+    resolveTarget: (providers, row, options) => {
       const follow = followOf(row);
       return follow.kind === 'project'
-        ? follow.project.resolve(providers)
-        : resolveImSessionDefaults(config, providers, source, follow.override);
+        ? follow.project.resolve(providers, options)
+        : resolveImSessionDefaults(config, providers, source, follow.override, options);
     },
     isRouteUsable: deps.isRouteUsable,
   });
@@ -239,14 +248,21 @@ export function createDefaultRouteFollower(deps: {
   ownsRow(row: SessionRouteRow): boolean;
   /** 这条任务此刻应跟随的设置指纹; `row` 供按路由键覆写的渠道使用。 */
   fingerprint(row: SessionRouteRow): string;
-  resolveTarget(providers: ProviderView[], row: SessionRouteRow): Promise<ImDefaultRoute & { fingerprint: string }>;
+  resolveTarget(
+    providers: ProviderView[],
+    row: SessionRouteRow,
+    options?: { dryRun?: boolean },
+  ): Promise<ImDefaultRoute & { fingerprint: string; modelGroupStart?: string }>;
   isRouteUsable: RouteAuthCheck;
 }): ImChannelDefaultRouteSync {
   const source = deps.label;
 
-  async function evaluate(sessionId: string): Promise<Evaluation | 'defer-unknown' | null> {
+  async function evaluate(sessionId: string, options?: { dryRun?: boolean }): Promise<Evaluation | 'defer-unknown' | null> {
     const row = await readSessionRouteRow(sessionId);
     if (!row || !deps.ownsRow(row)) return null;
+    // The ensuing send owns this choice. A channel default must not stage a
+    // competing switch, including during pre-wiring or after a host restart.
+    if (parseSessionModelChoice(row.pendingModelChoice ?? null)) return null;
     const record = parseImDefaultRouteRecord(row.imDefaultRoute);
     // 用户单独改过路由(墓碑): 永不跟随, 不必解析新默认。
     if (record?.manual) return null;
@@ -255,7 +271,7 @@ export function createDefaultRouteFollower(deps: {
     // 目录拿不到就无法可靠比对来源, 本条消息先按原路由走 —— 但若记录仍认领着在世
     // 的系统意图, 调用方必须暂缓通用意图应用(PR #5155 review P2)。
     if (!providers) return 'defer-unknown';
-    const defaults = await deps.resolveTarget(providers, row);
+    const defaults = await deps.resolveTarget(providers, row, options);
     // Automatic settings are stable while their catalog-resolved route may change.
     // Skip writes when re-resolution confirms the last adopted route is still current.
     if (defaults.fingerprint === record.fp && !record.pendingRoute) return null;
@@ -267,7 +283,7 @@ export function createDefaultRouteFollower(deps: {
       effort: defaults.effort,
     };
     const current = currentRouteOf(row);
-    const pending = readPendingAgentSwitchRoute(sessionId);
+    const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
     const decision = decideImDefaultRoute({
       record,
       current,
@@ -291,6 +307,7 @@ export function createDefaultRouteFollower(deps: {
       current,
       target,
       targetFingerprint: defaults.fingerprint,
+      ...(defaults.modelGroupStart ? { modelGroupStart: defaults.modelGroupStart } : {}),
       providers,
       currentFastMode: row.fastMode ?? false,
     };
@@ -321,11 +338,12 @@ export function createDefaultRouteFollower(deps: {
     await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target)));
     let outcome: 'applied' | 'staged';
     try {
-      outcome = await applySessionRouteUnderSendLock(
+      outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(
         sessionId,
         // Fast 不属于渠道默认: 保留任务自己的开关, 不拿新任务的固定默认覆盖。
         { ...e.target, agentDeviceId: e.target.agentDeviceId ?? null, fastMode: e.currentFastMode },
         e.current.agentKind,
+        e.current.providerId,
       );
     } catch (err) {
       await writeRecord(sessionId, serializeImDefaultRouteRecord(e.record));
@@ -337,7 +355,7 @@ export function createDefaultRouteFollower(deps: {
       // 这次写失败也不能丢「暂缓」结论: 否则外层会继续通用意图应用, 把刚登记的
       // 意图应用到仍在承载后台工作的会话上(PR #5155 review P1)。
       try {
-        const intent = readPendingAgentSwitchRoute(sessionId);
+        const intent = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
         if (intent) {
           await writeRecord(
             sessionId,
@@ -367,7 +385,7 @@ export function createDefaultRouteFollower(deps: {
           `default route staged claim write failed; withdrawing intent session=...${sessionId.slice(-8)}: ` +
             (err instanceof Error ? err.message : String(err)),
         );
-        cancelPendingAgentSwitchForSession(sessionId);
+        readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
         try {
           await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
         } catch (restoreErr) {
@@ -391,7 +409,7 @@ export function createDefaultRouteFollower(deps: {
   async function applyStaged(sessionId: string, e: Evaluation): Promise<boolean> {
     let outcome: 'applied' | 'staged';
     try {
-      outcome = await applySessionRouteUnderSendLock(sessionId, null, e.current.agentKind);
+      outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(sessionId, null, e.current.agentKind);
     } catch (err) {
       await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
       throw err;
@@ -415,6 +433,9 @@ export function createDefaultRouteFollower(deps: {
       );
     }
     await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, applied));
+    if (e.modelGroupStart) {
+      getModelGroupStartBridge()?.attach(sessionId, e.modelGroupStart);
+    }
     log.info(
       `default route followed session=...${sessionId.slice(-8)} ` +
         `${e.current.agentKind}/${e.current.model} -> ${applied.agentKind}/${applied.model}`,
@@ -423,7 +444,7 @@ export function createDefaultRouteFollower(deps: {
 
   async function previewSwitchTarget(sessionId: string): Promise<ImDefaultRoute | null> {
     try {
-      const e = await evaluate(sessionId);
+      const e = await evaluate(sessionId, { dryRun: true });
       if (!e || e === 'defer-unknown') return null;
       if (e.decision.kind !== 'switch' && e.decision.kind !== 'staged') return null;
       return (await deps.isRouteUsable(e.target)) ? e.target : null;
@@ -442,7 +463,7 @@ export function createDefaultRouteFollower(deps: {
     try {
       const row = await readSessionRouteRow(sessionId);
       if (!row || !deps.ownsRow(row)) return false;
-      const pending = readPendingAgentSwitchRoute(sessionId);
+      const pending = readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId);
       return recordClaimsPendingIntent(
         parseImDefaultRouteRecord(row.imDefaultRoute),
         pending
@@ -472,7 +493,7 @@ export function createDefaultRouteFollower(deps: {
       if (!e) return false;
       switch (e.decision.kind) {
         case 'adopt':
-          if (e.decision.cancelPendingIntent) cancelPendingAgentSwitchForSession(sessionId);
+          if (e.decision.cancelPendingIntent) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
           await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, e.current));
           return false;
         case 'switch':
@@ -497,7 +518,7 @@ export function createDefaultRouteFollower(deps: {
 
   async function syncBeforeWiring(sessionId: string): Promise<void> {
     try {
-      const release = await acquirePendingAgentSwitchForImSend(sessionId, () => syncUnderLock(sessionId));
+      const release = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForImSend(sessionId, () => syncUnderLock(sessionId));
       release();
     } catch (err) {
       log.warn(
@@ -581,7 +602,7 @@ export async function backfillLegacyImDefaultRoutes(
   const fingerprint = readImDefaultSettingsFingerprint(source);
   let resolvedDefault: ImDefaultRoute | null = null;
   try {
-    const defaults = await resolveImSessionDefaults(config, providers, source);
+    const defaults = await resolveImSessionDefaults(config, providers, source, undefined, { dryRun: true });
     resolvedDefault = {
       agentKind: defaults.agentKind,
       model: defaults.model,
@@ -600,6 +621,7 @@ export async function backfillLegacyImDefaultRoutes(
   const normalize = providerNormalizer(providers);
   let count = 0;
   for (const row of legacyRows) {
+    if (row.agentKind === 'acp') continue;
     const current = currentRouteOf(row);
     // 匹配只认整条路由相等: 隐式默认的历史钉住与用户手动钉住无法区分(断开的来源
     // 证明不了出身), 无法区分时保守不认领(PR #5155 review P2 后续裁决)。
@@ -656,6 +678,6 @@ export async function resetImSessionToChannelDefaults(
 ): Promise<void> {
   await withSendToSessionLock(sessionId, async () => {
     await resetSessionToDefaults(sessionId, config, prepared, channel);
-    if (readPendingAgentSwitchRoute(sessionId)) cancelPendingAgentSwitchForSession(sessionId);
+    if (readImRuntimePorts().sessionControl.readPendingAgentSwitchRoute(sessionId)) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
   });
 }

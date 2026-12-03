@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "컴퓨터 연결 상태",
+    "connecting": "연결 중",
+    "waiting": "사용 가능한 컴퓨터를 기다리는 중",
+    "connected": "컴퓨터에 연결됨",
+    "offline": "연결 끊김"
+  },
   "cachedHistory": {
     "title": "컴퓨터 연결 안 됨",
     "hint": "저장된 내용을 볼 수 있습니다. 더 불러오려면 컴퓨터를 연결하세요."
@@ -74,12 +81,17 @@
     "noOauth": "{{agent}}을(를) 사용할 수 없습니다. 컴퓨터에서 계정 인증이 완료되지 않았습니다. 컴퓨터의 {{appName}}에서 ‘설정 → 모델 제공자’를 열어 계정을 다시 연결한 뒤 다시 시도하세요.",
     "noCredentials": "{{agent}}을(를) 사용할 수 없습니다. 컴퓨터에서 로그인되지 않았습니다. 컴퓨터의 {{appName}}에서 ‘설정 → 모델 제공자’를 열어 로그인한 뒤 다시 시도하세요.",
     "noEncryption": "{{agent}}을(를) 사용할 수 없습니다. 컴퓨터의 보안 시스템 저장소를 사용할 수 없습니다. macOS 키체인 또는 Windows 계정 암호화를 확인한 후 컴퓨터의 {{appName}}을(를) 다시 시작하세요.",
+    "engineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
+    "engineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
+    "piSelectionInvalid": "원격 컴퓨터에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요. 클라우드 컴퓨터의 경우 해당 컴퓨터의 Pi 버전 관리 카드를 여세요.",
+    "piSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요. 클라우드 컴퓨터의 경우 해당 컴퓨터의 Pi 버전 관리 카드를 여세요.",
     "proxyNotReady": "{{agent}}이(가) 컴퓨터에서 아직 준비되지 않았습니다. 잠시 후 다시 시도하고, 계속되면 컴퓨터의 {{appName}}을(를) 다시 시작하세요.",
     "sharedLinkUnavailable": "{{agent}}을(를) 사용할 수 없습니다. 컴퓨터에서 Codex에 로그인되어 있지만 {{appName}}이 해당 로그인을 읽을 수 없습니다(그 로그인으로 가는 링크를 만들 수 없기 때문입니다. Windows 표준 계정에서는 보통 만들 수 없습니다). 컴퓨터의 {{appName}}이 링크를 만들 수 있는 권한이 있는지 확인해 주세요(Windows에서는 관리자 권한으로 한 번 실행하거나 개발자 모드를 켜면 됩니다). 이후 다시 시도하세요.",
     "default": "{{agent}}을(를) 사용할 수 없습니다. 컴퓨터의 로그인 정보가 유효하지 않습니다. 컴퓨터의 {{appName}}에서 ‘설정 → 모델 제공자’를 열어 다시 로그인하세요. ({{reason}})"
   },
   "remoteError": {
     "remoteDisabled": "원격 컴퓨터에서 원격 제어를 껐습니다.",
+    "capabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
     "channelNotAllowed": "현재 데스크톱 버전은 이 원격 기능을 지원하지 않습니다.",
     "accessRevoked": "이 컴퓨터가 모바일 접근 권한을 취소했습니다.",
     "deviceUnresponsive": "아직 응답을 받지 못했습니다. 자동으로 다시 시도하고 있습니다.",
@@ -95,5 +107,24 @@
     "callFailed": "원격 호출이 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.",
     "unclassified": "이 작업이 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.",
     "notFound": "작업하려는 항목이 더 이상 없습니다. 목록으로 돌아가 새로고침한 뒤 다시 시도하세요."
+  },
+  "piKernel": {
+    "title": "Pi 버전 관리",
+    "statusTitle": "Pi 버전 관리",
+    "selectionInvalid": "선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요.",
+    "current": "현재 버전: {{version}}",
+    "notInstalled": "설치된 Pi 버전이 없습니다",
+    "restartRequired": "설치 후 Cindy 백그라운드 서비스를 다시 시작하세요.",
+    "check": "업데이트 확인",
+    "source": "소스",
+    "official": "공식",
+    "upstream": "업스트림",
+    "version": "버전",
+    "versionPlaceholder": "예: 0.1.2",
+    "install": "설치",
+    "readFailed": "Pi 버전 관리를 읽을 수 없습니다.",
+    "installFailed": "설치에 실패했습니다.",
+    "checkFailed": "확인에 실패했습니다.",
+    "offline": "이 컴퓨터가 오프라인입니다."
   }
 }

@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -23,7 +24,8 @@ function connect(): void {
     loaded = false;
     owner = getDataOwnerGeneration();
   }
-  if (unsubscribe || typeof window === 'undefined' || !window.electronAPI) return;
+  if (!CINDY_MAKE_ENABLED || unsubscribe || typeof window === 'undefined' || !window.electronAPI)
+    return;
   const generation = owner;
   const connectionId = ++connection;
   const previous = state;
@@ -69,6 +71,7 @@ export const cindyMakeState = {
     for (const listener of listeners) listener();
   },
   async refresh(): Promise<void> {
+    if (!CINDY_MAKE_ENABLED) return;
     const generation = getDataOwnerGeneration();
     const previous = state;
     const next = await window.electronAPI.getCindyMakeState?.();

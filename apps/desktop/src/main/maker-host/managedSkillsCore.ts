@@ -99,23 +99,28 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
     skills: readonly T[], remoteHostId?: string,
   ): Promise<Array<T & { cindyOfficial: boolean; enabled?: boolean }>> {
     // SSH paths belong to that machine; local installations cannot attest them.
-    const officialPaths = new Set(remoteHostId ? [] :
-      (await listCindyManagedSkills()).filter(skill => skill.cindyOfficial).map(skill => skill.path));
-    const disabled = new Set(remoteHostId ? [] : readDisabledSkillPathsForListing());
-    return skills.map(skill => {
-      let cindyOfficial = false;
-      // Attest by the resolved file, but keep the discovered path as the Skill's identity:
-      // a task frozen with the lexical (symlink) path must still match it on resume.
-      if (!remoteHostId && skill.path) {
-        try {
-          cindyOfficial = officialPaths.has(fs.realpathSync.native(skill.path));
-        } catch { /* Missing source. */ }
-      }
-      return { ...skill, cindyOfficial,
-        ...(!remoteHostId && skill.path && disabled.has(skillActivationKey(skill.path)) ? { enabled: false } : {}),
-      };
-    });
+    return attestCindyOfficialSkills(skills, remoteHostId ? [] : await listCindyManagedSkills(), remoteHostId);
   }
 
   return { cindyManagedSkillRoots, listCindyManagedSkills, markCindyOfficialSkills };
+}
+
+export function attestCindyOfficialSkills<T extends { path?: string }>(skills: readonly T[],
+  managed: readonly { cindyOfficial?: boolean; path?: string }[], remoteHostId?: string) {
+  const officialPaths = new Set(remoteHostId ? [] :
+    managed.filter(skill => skill.cindyOfficial).map(skill => skill.path));
+  const disabled = new Set(remoteHostId ? [] : readDisabledSkillPathsForListing());
+  return skills.map(skill => {
+    let cindyOfficial = false;
+    // Attest by the resolved file, but keep the discovered path as the Skill's identity:
+    // a task frozen with the lexical (symlink) path must still match it on resume.
+    if (!remoteHostId && skill.path) {
+      try {
+        cindyOfficial = officialPaths.has(fs.realpathSync.native(skill.path));
+      } catch { /* Missing source. */ }
+    }
+    return { ...skill, cindyOfficial,
+      ...(!remoteHostId && skill.path && disabled.has(skillActivationKey(skill.path)) ? { enabled: false } : {}),
+    };
+  });
 }

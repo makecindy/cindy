@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import ts from 'typescript';
-import { confirmedAutoTools, confirmedCindyModelActions, confirmedFileOpenerExtensions, confirmedHarnesses } from '../ghostInstallConsent.js';
+import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
@@ -8,9 +8,12 @@ import { ghostInstallTargetContext, resolveForgeInstallTarget } from '../ghostIn
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
 import { isReusableSavedSecret } from '../../../shared/pluginAccountReuse.js';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
+import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstallationKey.js';
 import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
@@ -37,13 +40,13 @@ const productionIdentityDeps = {
   setPluginEnabled,
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
-  confirmedAutoTools,
-  confirmedFileOpenerExtensions,
-  confirmedCindyModelActions,
-  confirmedHarnesses,
+  assertGhostEngineInterruptionConsent,
+  verifyGhostPackageApproval,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,
   installedGhostPhysicalRelId,
@@ -57,6 +60,12 @@ const productionIdentityDeps = {
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
   libraryRestartRequiredReason: (): string | null => null,
+  clearStalePluginPageActivityOnKeyChange,
+  getPluginSessionCleanupKey: (): string | undefined => undefined,
+  getPluginSessionInstallationKey: (): string | undefined => undefined,
+  pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
+  // Broadcast refreshes the default-on snapshot the request path reads.
+  setRuntimePluginDefaultsFrom: (): void => {},
 };
 
 /**

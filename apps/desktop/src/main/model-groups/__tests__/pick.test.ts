@@ -26,7 +26,9 @@ import {
   modelGroupResolveResultForRemote,
   modelGroupResolveResultFromRemote,
   modelGroupsConfigForRemote,
+  modelGroupUniformEffort,
   normalizeModelGroupsConfig,
+  resolveModelGroupCandidateEffort,
   sanitizeModelGroupSelection,
   type ModelGroupRoute,
   type ModelGroupResolveResult,
@@ -36,6 +38,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
+import { createSshModelGroupSupport } from '../sshFilter.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -133,7 +136,8 @@ describe('createModelGroupResolver', () => {
     models: { codex: [{ id: 'gpt', name: 'GPT-5.6', mode: 'chat', efforts: ['low', 'high'], supportsImageInput }] },
   }) as unknown as ProviderView;
   const config: ModelGroupsConfig = { routes: [route('rotate')] };
-  const make = (groups: ModelGroupsConfig = config, now = NOW) => createModelGroupResolver({
+  const make = (groups: ModelGroupsConfig = config, now = NOW, billingUnavailable?: (id: string) => boolean) => createModelGroupResolver({
+    billingUnavailable,
     config: () => groups,
     views: async () => [view('a', 'ChatGPT Pro'), view('b', 'ChatGPT Plus', true)],
     agents: () => ['codex'],
@@ -141,6 +145,135 @@ describe('createModelGroupResolver', () => {
     quotaWindows: async () => new Map([['a', [week(26, 100)]], ['b', [week(39, 20)]]]),
     scope: () => 'owner',
     now: () => now,
+  });
+
+  // 用户停用池中的 B 后，存量路由里的旧 B 连接不能成为绕过开关的第二个来源。
+  // §3 候选准入；最小输入：旧连接仍在目录且标记 alias，账号 B 已在路由中关闭。unit，真实 resolver。
+  it.each([true, false])('rejects a merged saved alias in preview and dispatch (dryRun=%s)', async (dryRun) => {
+    const group: ModelGroupRoute = {
+      id: 'saved', name: 'Saved route', strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: 'old-b', model: 'gpt' },
+        { agentKind: 'codex', providerId: 'openai', accountId: 'b', model: 'gpt', off: true },
+        { agentKind: 'codex', providerId: 'openai', accountId: 'a', model: 'gpt' },
+      ],
+    };
+    let merged = true;
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [group] }),
+      views: async () => [
+        { ...view('old-b', 'B'), ...(merged ? { subscriptionPoolAlias: true as const, subscriptionPoolTarget: 'openai' } : {}) },
+        view('openai', 'OpenAI'),
+      ],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      localAccount: (_providerId, accountId) => ({ available: true, label: accountId }),
+      quotaWindows: async () => new Map(),
+      scope: () => 'owner', now: () => NOW,
+    });
+    const request = { selection: { type: 'route', id: group.id } as const, dryRun };
+    expect((await resolver.candidateFacts(group))[0]).toMatchObject({ available: false });
+    const withA = await resolver.resolve(request);
+    expect(withA).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'a' } });
+    expect(withA.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable' });
+    expect(withA.trace[1]).toMatchObject({ state: 'skipped', why: 'off' });
+    group.candidates[2].off = true;
+    expect(await resolver.resolve(request)).toMatchObject({ outcome: 'unavailable' });
+    // 拆出后目录不再标 alias，同一旧配置的真实独立来源可重新使用。
+    merged = false;
+    expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: 'old-b' } });
+  });
+
+  // #12353 / unit: resolve a configured group when a billing hold outlives the failing task.
+  it('routes around a held connection only to selectable members of the configured group', async () => {
+    const group = route('order');
+    const resolver = make({ routes: [group] }, NOW, id => id === 'a');
+    const selection = { type: 'route', id: group.id } as const;
+    const request = { selection, context: { scheduled: true } };
+    expect(await resolver.resolve({ selection })).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
+    expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: 'b' } });
+    group.candidates[1].off = true;
+    expect(await resolver.resolve(request)).toMatchObject({ outcome: 'unavailable' });
+  });
+
+  // 生产入口与可观察结果：createModelGroupResolver.resolve 对本地与远程 acp 插件引擎候选的可用性、努力档、看图与远程调用判定。
+  // 规则依据：2026-11-27 模型组支持 acp 插件引擎，按实时插件目录校验 availability/suspended/disabledModels/defaultModelAllowed/efforts。
+  // 覆盖缺口：此前 ModelGroupCandidate 拒绝 'acp'，解析器没有任何插件引擎候选覆盖。
+  // 最小失败输入与 tier：unit，构造停用与可用本地/远程插件引擎的候选列表并调用 resolver.resolve。
+  it('evaluates local and remote plugin engine (acp) candidates with availability, effort, and disabled-model rules', async () => {
+    const DSH = 'acp-plugin:dsh-acp:dsh';
+    const AGY = 'acp-plugin:agy-acp:agy';
+    const acpGroup: ModelGroupsConfig = {
+      routes: [
+        {
+          id: 'r-acp',
+          name: '插件路线',
+          strategy: 'order',
+          effort: 'high',
+          candidates: [
+            { agentKind: 'acp', providerId: DSH, model: 'deepseek-v4' },
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3-pro', agentDeviceId: 'studio' },
+          ],
+        },
+      ],
+    };
+    const resolver = createModelGroupResolver({
+      config: () => acpGroup,
+      views: async () => [],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      pluginEngines: () => [
+        {
+          key: 'dsh-acp:dsh',
+          providerId: DSH,
+          ghostId: 'dsh-acp',
+          harnessId: 'dsh',
+          name: 'DeepSeek Harness',
+          availability: { state: 'available' },
+          suspended: true,
+          models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4', efforts: ['high'] }],
+          permissionModes: [{ id: 'ask' }],
+          defaultPermissionMode: 'ask',
+        } as never,
+      ],
+      remotePluginEngines: async (deviceId) =>
+        deviceId === 'studio'
+          ? [
+              {
+                key: 'agy-acp:agy',
+                providerId: AGY,
+                ghostId: 'agy-acp',
+                harnessId: 'agy',
+                name: 'Antigravity',
+                availability: { state: 'available' },
+                remoteUse: { supported: true, enabled: true },
+                models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high'] }],
+                reportedModelDetails: [{ modelId: 'gemini-3-pro', imageInput: true }],
+                permissionModes: [{ id: 'ask' }],
+                defaultPermissionMode: 'ask',
+              } as never,
+            ]
+          : [],
+      locations: async () => ({ locations: [{ agentDeviceId: 'studio' }] }),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: 'r-acp' }, context: { hasImages: true } });
+    expect(resolved).toMatchObject({
+      outcome: 'routed',
+      route: {
+        agentKind: 'acp',
+        providerId: AGY,
+        model: 'gemini-3-pro',
+        agentDeviceId: 'studio',
+        effort: 'high',
+      },
+      modelName: 'Gemini 3 Pro',
+      sourceName: 'Antigravity',
+    });
+    expect(resolved.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable' });
   });
 
   it('advances rotation only after adoption, not on cancelled picks or previews (#10240)', async () => {
@@ -160,6 +293,31 @@ describe('createModelGroupResolver', () => {
     const third = await resolver.resolve({ selection });
     expect(third).toMatchObject({ outcome: 'routed', route: { providerId: 'a' }, sourceName: 'ChatGPT Pro', modelName: 'GPT-5.6' });
     expect(third.trace[2]).toMatchObject({ why: 'unavailable' });
+  });
+
+  // model-groups.md §3(2026-11-26，dash 建议)：来源背后是电脑组或几个账号时，外层按内层下一个会接任务的那一个判断。
+  // 此前只看额度总览里本机那一份快照，b 读着最急就选 b，即使组里下一台已经用完或 5 小时快满。
+  it('judges a source by the next member its own computer group or account pool would use', async () => {
+    const selection = { type: 'route', id: 'r1' } as const;
+    const base = {
+      config: () => ({ routes: [route('expiring')] }),
+      views: async () => [view('a', 'ChatGPT Pro'), view('b', 'ChatGPT Plus', true)],
+      agents: () => ['codex'] as const,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map([['a', [week(26, 100)]], ['b', [week(39, 20)]]]),
+      scope: () => 'owner',
+      now: () => NOW,
+    };
+    expect(await createModelGroupResolver(base).resolve({ selection })).toMatchObject({ route: { providerId: 'b' } });
+    const asked: string[] = [];
+    const inner = (b: { limited: boolean; fiveHourTight: boolean }) => createModelGroupResolver({ ...base,
+      innerQuota: async ({ providerId }) => {
+        asked.push(providerId);
+        return providerId === 'b' ? { ...b, urgency: 5, headroom: 10 } : null;
+      } });
+    expect(await inner({ limited: true, fiveHourTight: false }).resolve({ selection })).toMatchObject({ route: { providerId: 'a' } });
+    expect(await inner({ limited: false, fiveHourTight: true }).resolve({ selection })).toMatchObject({ route: { providerId: 'a' } });
+    expect(asked).toEqual(expect.arrayContaining(['a', 'b']));
   });
 
   // #10240: resolve used to record before confirmation. Unit: two resolves without
@@ -261,6 +419,74 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
+  // 2026-11-29 / 2026-12-02 用户裁决：每个来源可单独配推理强度，任务内/新建也能只给这个任务调。
+  // 生效顺序 任务 → 来源 → 路由；用户手动选过的任务档位（taskEffort: true）遇到不支持该精确档位的模型时，
+  // 按就近钳位规则落到该模型支持的最接近档位，不再退回来源 / 路由默认值。
+  /** 20 点不走时段例外，选中 a 的 claude(只支持 low / high)。 */
+  it.each([
+    ['the source effort over the route', 'high', 'low', undefined, 'low'],
+    ['the route when the source effort is unsupported', 'high', 'xhigh', undefined, 'high'],
+    ['the task effort over source and route', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
+    ['nearest supported tier when the task effort exceeds target model max', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'high'],
+    ['nearest supported tier when the task effort is below target model min', 'high', 'high', { effort: 'minimal', taskEffort: true }, 'low'],
+    ['no task effort without the task flag', undefined, undefined, { effort: 'high' }, undefined],
+  ] as const)('prefers %s', async (_name, routeEffort, sourceEffort, context, expected) => {
+    const groups = hoursConfig(toR2(9, 18));
+    const own = groups.routes[0]!;
+    groups.routes[0] = {
+      ...own,
+      ...(routeEffort ? { effort: routeEffort } : {}),
+      candidates: own.candidates.map((candidate, i) => (i === 0 && sourceEffort ? { ...candidate, effort: sourceEffort } : candidate)),
+    };
+    const result = await make(groups, at(20)).resolve({
+      selection: { type: 'route', id: 'r1' },
+      ...(context ? { context: { ...context } } : {}),
+    });
+    expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
+    expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
+  });
+
+  // 2026-12-02 回归：任务手动选了跨厂商高档（如 xhigh / max / medium），切到支持不同档位集合的目标模型时：
+  // 1) xhigh 在仅支持 [low, medium, high, max] 的模型上就近等价为 max；
+  // 2) max 在仅支持 [low, medium, high, xhigh] 的模型上就近等价为 xhigh；
+  // 3) 目标模型不支持任何思考强度（efforts: []）时返回 undefined，不胡乱带档位。
+  it('clamps task effort across vendor equivalents and drops when target model supports no efforts', () => {
+    const baseRoute = { effort: 'low' };
+    const baseCandidate = { effort: 'low' };
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'max'], { effort: 'xhigh', taskEffort: true })).toBe('max');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'xhigh'], { effort: 'max', taskEffort: true })).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'high'], { effort: 'medium', taskEffort: true })).toBe('low');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, [], { effort: 'xhigh', taskEffort: true })).toBeUndefined();
+  });
+
+  // 按钮与说明只在所有开着的来源想用同一档时写一档；来源之间不同时不写，免得写「高」却按「低」跑。
+  it.each([
+    ['route only', 'high', [undefined, undefined], 'high'],
+    ['a source differs', 'high', ['low', undefined], null],
+    ['every source agrees', undefined, ['low', 'low'], 'low'],
+    ['the differing source is off', 'high', ['low!', undefined], 'high'],
+  ] as const)('writes one effort for a route when %s', (_name, routeEffort, sources, expected) => {
+    expect(modelGroupUniformEffort({
+      ...(routeEffort ? { effort: routeEffort } : {}),
+      candidates: sources.map((effort, i) => ({
+        agentKind: 'codex' as const, providerId: `p${i}`, model: 'gpt',
+        ...(effort ? { effort: effort.replace('!', '') } : {}),
+        ...(effort?.endsWith('!') ? { off: true } : {}),
+      })),
+    })).toBe(expected);
+  });
+
+  // 保存、读盘、远程读取都过 normalizeModelGroupsConfig：旧白名单会把来源的推理强度悄悄丢掉。
+  it('keeps a source effort through normalisation', () => {
+    const saved = normalizeModelGroupsConfig({
+      routes: [{ ...route('order'), candidates: [
+        { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'low' },
+        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: '' },
+      ] }],
+    });
+    expect(saved.routes[0]!.candidates.map((candidate) => candidate.effort)).toEqual(['low', undefined]);
+  });
+
   it('reads a config and a selection saved before modes were merged into routes', async () => {
     const saved = normalizeModelGroupsConfig({
       routes: [{ ...route('order'), effort: 'high' }],
@@ -340,6 +566,27 @@ describe('createModelGroupResolver with sources on other computers', () => {
     return { deps, resolver: createModelGroupResolver(deps) };
   };
   const selection = { type: 'route', id: 'r1' } as const;
+
+  // §3.1；目录透传 alias 时，若另一台电脑只开放旧连接，仍须按该位置的真实授权判断。
+  // unit，真实 resolver；最小输入：仅旧连接出现在远程可调用目录中。
+  it.each([true, false])('preserves the remotely granted saved alias (dryRun=%s)', async (dryRun) => {
+    const alias = { ...view('a', 'Old connection'), subscriptionPoolAlias: true as const,
+      subscriptionPoolTarget: 'pool', remoteInvocationEnabled: true };
+    const { resolver } = make(groups('order', [REMOTE]), {
+      remoteViews: async () => ({ views: [alias], stale: false }),
+    });
+    expect(await resolver.resolve({ selection, dryRun })).toMatchObject({
+      outcome: 'routed', route: REMOTE,
+    });
+    // 同账号控制端选执行电脑本机保存的路由：仍只读开放的入口，不借用未开放的池。
+    const { resolver: executor } = make(groups('order', [{ agentKind: 'codex', providerId: 'a', model: 'gpt' }]), {
+      views: async () => [alias, view('pool', 'Pool')],
+      remoteInvocable: (id) => id === alias.id,
+    });
+    expect(await executor.resolve({ selection, dryRun, remoteInvocableOnly: true })).toMatchObject({
+      outcome: 'routed', route: { providerId: 'a' },
+    });
+  });
 
   it('runs the task where the picked source is, judged by that computer\'s catalog rather than local installs', async () => {
     // 本机没装 Codex 也不影响另一台电脑上的来源；推理强度按那台的目录看支不支持。
@@ -620,5 +867,356 @@ describe('auto switch setting', () => {
     expect(modelGroupAutoSwitchFor(config, { type: 'route', id: 'r1' })).toBe(true);
     expect(modelGroupAutoSwitchFor(config, { type: 'route', id: 'r2' })).toBe(false);
     expect(modelGroupAutoSwitchFor(config, { type: 'route', id: 'gone' })).toBe(false);
+  });
+});
+
+// 2026-11-25 用户反馈(打开设置页，余量要晚两秒才出现) / unit：界面显示余量时请求带 cachedQuota，读额度那一步要被告知
+// 「用手头的读数，不等新的」；真正给任务选来源(不带)时不能带上它。真实入口：createModelGroupResolver().resolve。
+// 失效后果：显示每次都等满上限，或真选路改按旧读数选。最小输入：一条路由、一个来源。
+it('asks for the quota readings on hand only when the request is for display', async () => {
+  const groups = { routes: [{ id: 'r1', name: 'R', strategy: 'order', candidates: [{ agentKind: 'codex', providerId: 'a', model: 'gpt' }] }] } as ModelGroupsConfig;
+  const view = {
+    id: 'a', name: 'a', source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+  } as unknown as ProviderView;
+  const quotaWindows = vi.fn(async (options?: { cached?: boolean; passive?: boolean }) => {
+    void options;
+    return new Map<string, ModelGroupTraceQuota[]>();
+  });
+  const resolver = createModelGroupResolver({
+    config: () => groups, views: async () => [view], agents: () => ['codex'],
+    harnessInstalled: async () => true, quotaWindows, scope: () => 'owner', now: () => NOW,
+  });
+  const selection = { type: 'route', id: 'r1' } as const;
+  await resolver.resolve({ selection, dryRun: true, cachedQuota: true });
+  await resolver.resolve({ selection, dryRun: true, cachedQuota: true, passiveQuota: true });
+  await resolver.resolve({ selection, dryRun: true });
+  await resolver.resolve({ selection });
+  expect(quotaWindows.mock.calls.map(([options]) => [options?.cached === true, options?.passive === true])).toEqual([
+    [true, false], [true, true], [false, false], [false, false],
+  ]);
+});
+
+it('resolves SSH native Codex candidates from the SSH host catalog without local openai login or local codex install', async () => {
+  const sshCodexProvider = {
+    id: 'openai',
+    name: 'Codex',
+    source: 'builtin',
+    connected: true,
+    agents: ['codex'],
+    routing: { codex: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', mode: 'chat', efforts: ['high'] }] },
+  } as unknown as ProviderView;
+  const groups = {
+    routes: [{
+      id: 'r-ssh',
+      name: 'SSH Route',
+      strategy: 'order',
+      effort: 'high',
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5' }],
+    }],
+  } as ModelGroupsConfig;
+  const { sshFilter, sshCodexViews } = createSshModelGroupSupport({
+    listSshCodexProviders: async (hostId) => (hostId === 'ssh-1' ? [sshCodexProvider] : []),
+    now: () => NOW,
+  });
+  const resolver = createModelGroupResolver({
+    config: () => groups,
+    views: async () => [],
+    agents: () => [],
+    harnessInstalled: async () => false,
+    quotaWindows: async () => new Map(),
+    scope: () => 'owner',
+    now: () => NOW,
+    sshFilter,
+    sshCodexViews,
+  });
+  const routed = await resolver.resolve({ selection: { type: 'route', id: 'r-ssh' }, sshHostId: 'ssh-1' });
+  expect(routed).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', effort: 'high' },
+  });
+  const missing = await resolver.resolve({ selection: { type: 'route', id: 'r-ssh' }, sshHostId: 'ssh-empty' });
+  expect(missing).toMatchObject({ outcome: 'unavailable' });
+});
+
+// 2026-11-28 用户裁决：拆平后的单账号候选直接按各自独立配额窗口解析，不走 innerQuota 二次包裹，
+// 预览 trace 逐个展示账号名与余量，并把选中的 accountId 带回 route。
+// 失效后果：试一下出来被包裹的 auto 或两个账号读成同一份配额。
+// 最小输入：一条带 parent 的展开路由，包含本机 openai 的 default 与 second 两个账号及一个 BYOK 来源。
+it('resolves flattened per-account candidates with individual quotas without invoking innerQuota', async () => {
+  const innerQuota = vi.fn(async () => ({ limited: true, urgency: null, fiveHourTight: false, headroom: 0 }));
+  const view = (id: string, name: string) => ({
+    id, name, source: 'builtin', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2', mode: 'chat', efforts: ['high'] }] },
+  }) as unknown as ProviderView;
+  const route: ModelGroupRoute = {
+    id: 'src:test-flat',
+    name: 'GPT-6.2',
+    strategy: 'expiring',
+    parent: { id: 'auto:openai', name: 'OpenAI' },
+    candidates: [
+      { agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6.2' },
+      { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
+      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2' },
+    ],
+  };
+  const resolver = createModelGroupResolver({
+    config: () => ({ routes: [route] }),
+    views: async () => [view('openai', 'OpenAI'), view('byok-1', 'OpenAI-Codex')],
+    agents: () => ['codex'],
+    harnessInstalled: async () => true,
+    localAccount: (_providerId, accountId) => (
+      accountId === 'default'
+        ? { available: true, label: 'first@example.com' }
+        : accountId === 'second'
+          ? { available: true, label: 'second@example.com' }
+          : null
+    ),
+    quotaWindows: async () => new Map([
+      // default 已满额，second 还剩 80%：应直接选中 second，不调用 innerQuota。
+      [modelGroupQuotaKey(undefined, 'openai', 'default'), [{ usedPercent: 100, resetAtMs: NOW + HOUR, windowMs: 5 * HOUR }]],
+      [modelGroupQuotaKey(undefined, 'openai', 'second'), [{ usedPercent: 20, resetAtMs: NOW + 2 * HOUR, windowMs: 5 * HOUR }]],
+    ]),
+    innerQuota,
+    scope: () => 'owner',
+    now: () => NOW,
+  });
+
+  const result = await resolver.resolve({ selection: { type: 'route', id: 'src:test-flat' }, dryRun: true });
+  expect(innerQuota).not.toHaveBeenCalled();
+  expect(result).toMatchObject({
+    outcome: 'routed',
+    route: { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
+    sourceName: 'OpenAI · second@example.com',
+  });
+  expect(result.trace.map((entry) => [entry.accountId ?? null, entry.sourceName, entry.state, entry.why])).toEqual([
+    ['default', 'OpenAI · first@example.com', 'skipped', 'limited'],
+    ['second', 'OpenAI · second@example.com', 'picked', 'expiring'],
+    [null, 'OpenAI-Codex', 'standby', 'standby'],
+  ]);
+});
+
+// Unit through actual resolver/preview: a held standalone Key or individual
+// pool member is not a selectable automatic assignment for the chosen engine.
+it('skips held standalone and account-qualified Keys before preview or dispatch', async () => {
+  const providers = ['openai', 'key'].map(id => ({ id, name: id, source: 'builtin', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+  })) as unknown as ProviderView[];
+  const group: ModelGroupRoute = { id: 'r-preserved', name: 'Saved', strategy: 'order', candidates: [
+    { agentKind: 'codex', providerId: 'key', model: 'gpt' },
+    { agentKind: 'codex', providerId: 'openai', accountId: 'held-key', model: 'gpt' }, { agentKind: 'codex', providerId: 'openai', accountId: 'native', model: 'gpt', weight: 5 },
+  ] };
+  let held = true;
+  const localAccount = vi.fn((_providerId: string, accountId: string, _model: string, agent: string) => ({ available: accountId !== 'held-key' || !held || agent !== 'codex', label: accountId }));
+  const resolver = createModelGroupResolver({ config: () => ({ routes: [group] }), views: async () => providers, agents: () => ['codex'], harnessInstalled: async () => true,
+    quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW, localCandidateAvailable: provider => provider.id !== 'key' || !held, localAccount });
+  const selection = { type: 'route', id: group.id } as const;
+  for (const dryRun of [true, false]) expect(await resolver.resolve({ selection, dryRun })).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'native' } });
+  expect(localAccount).toHaveBeenCalledWith('openai', 'held-key', 'gpt', 'codex');
+  group.candidates[2].off = true;
+  expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ outcome: 'unavailable' });
+  held = false;
+  expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ outcome: 'routed', route: { providerId: 'key' } });
+});
+
+// 2026-12-01 用户裁决(model-groups.md §合并的供应商当来源)：自定义路由里的一行可以引用合并的供应商的一个模型。
+// 生产入口：createModelGroupResolver().resolve(经 modelGroupRouteFor 展开)；可观察结果：任务落在哪个真实成员上、说明里各成员的状态。
+// 现有覆盖缺口：此前路由的每一行就是一个来源，没有「一行背后是几个成员、分两层挑」的分支。
+// 最小失败输入：一行引用合并了 a、b 的供应商(自动)，后面跟一个普通来源，路由按顺序——修复前这一行只当成存着的那个成员 a，
+// b 的额度明天作废也不会用。tier：unit，真实 resolver 与注入依赖。
+describe('a source that refers to a combined provider', () => {
+  const view = (id: string) => ({
+    id, name: id.toUpperCase(), source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+    models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+  }) as unknown as ProviderView;
+  const plain = (providerId: string) => ({ agentKind: 'codex' as const, providerId, model: 'gpt' });
+  const merged = { ...plain('a'), merged: { id: 'auto:openai', model: 'gpt' } };
+  const groups = (
+    strategy: ModelGroupRoute['strategy'],
+    candidates: ModelGroupRoute['candidates'],
+    members: ModelGroupRoute['candidates'] = [plain('a'), plain('b')],
+    innerStrategy: ModelGroupRoute['strategy'] = 'expiring',
+  ): ModelGroupsConfig => ({
+    sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
+    routes: [
+      { id: 'r1', name: 'Mine', strategy, candidates },
+      ...(members.length > 0 ? [{ id: 'src:gpt', name: 'GPT', strategy: innerStrategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt' }, candidates: members }] : []),
+    ],
+  });
+  const make = (config: ModelGroupsConfig) => createModelGroupResolver({
+    config: () => config, views: async () => [view('a'), view('b'), view('api')], agents: () => ['codex'], harnessInstalled: async () => true,
+    // a 的周额度周日才重置，b 的明天重置：合并的供应商自己(自动)会先用 b。
+    quotaWindows: async () => new Map([['a', [week(26, 100)]], ['b', [week(39, 20)]]]), scope: () => 'owner', now: () => NOW,
+  });
+  const selection = { type: 'route', id: 'r1' } as const;
+  const states = (result: ModelGroupResolveResult) => result.trace.map((entry) => `${entry.providerId}:${entry.state}`);
+
+  it('lets the combined provider choose the member and the route choose the row', async () => {
+    const result = await make(groups('order', [merged, plain('api')])).resolve({ selection, dryRun: true });
+    expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'b' }, why: 'order' });
+    expect(result.outcome === 'routed' && 'via' in result.route).toBe(false);
+    expect(states(result)).toEqual(['a:standby', 'b:picked', 'api:standby']);
+    // 这条路由里只有这一行时，原因写它在行里是怎么挑出来的，不写「只有这一个」。
+    const alone = await make(groups('order', [merged])).resolve({ selection, dryRun: true });
+    expect(alone).toMatchObject({ route: { providerId: 'b' }, why: 'expiring' });
+  });
+
+  // §3.3, PR #14167 (unit): resolving and adopting a mixed route must advance by row.
+  // The flat weighted-route cases do not exercise the expanded signature at commit time.
+  it.each(['rotate', 'weighted'] as const)('%s advances between rows after adoption', async (strategy) => {
+    const resolver = make(groups(strategy, [merged, plain('api')]));
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const adopted = await resolver.resolve({ selection });
+      resolver.commit(adopted.decisionId!);
+      if (adopted.outcome === 'routed') picks.push(adopted.route.providerId);
+    }
+    expect(picks).toEqual(['b', 'api', 'b', 'api']);
+  });
+
+  // §3.3, PR #14167 (unit): the inner rotation changes the representative from a to b.
+  // With equally healthy rows the outer automatic rotation must still advance to api.
+  it('advances the automatic rotation when the previous row now has a different representative', () => {
+    const outer = route('expiring');
+    outer.candidates = outer.candidates.map((candidate, index) => index < 2
+      ? { ...candidate, via: { key: 'combined', name: 'Combined', strategy: 'rotate' } }
+      : candidate);
+    const picked = pickModelGroupCandidate(outer, [fact(null), fact(null), fact(null)], {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(plain('a')),
+    });
+    expect(picked.trace[picked.index!]).toMatchObject({ providerId: 'api', state: 'picked' });
+  });
+
+  // §3.3, PR #14167 (unit): outer order must supply the inner cheapest picker with real prices.
+  // Flat cheapest tests never use a non-cheapest outer route.
+  it('reads listed prices for the combined provider inside an ordered route', async () => {
+    const quote = (providerId: string, outputPerMtok: number) => ({
+      providerId, modelId: 'gpt', outputPerMtok, inputPerMtok: 1,
+      currency: 'USD' as const, source: 'user-override' as const, approximate: false,
+    });
+    const config = groups('order', [merged], undefined, 'cheapest');
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [view('a'), view('b')], agents: () => ['codex'],
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+      pricing: async () => ({ gateway: null, reference: { a: { gpt: quote('a', 10) }, b: { gpt: quote('b', 2) } } }),
+    });
+    expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { providerId: 'b' }, why: 'cheapest' });
+  });
+
+  // §3.3, PR #14167 (unit): during reevaluation a nested headroom picker uses the same
+  // 20-point retention threshold as a flat route, even under outer order.
+  it.each([
+    ['order', 80, 1],
+    ['order', 10, 0],
+    ['rotate', 80, 2],
+  ] as const)('re-evaluates inner headroom under outer %s with a %i-point lead', (strategy, lead, index) => {
+    const combined = [plain('a'), plain('b')].map((candidate) => ({
+      ...candidate, via: { key: 'combined', name: 'Combined', strategy: 'headroom' as const },
+    }));
+    const members = [fact([week(90, 100)]), fact([week(90 - lead, 100)])];
+    const [candidates, facts] = strategy === 'order'
+      ? [combined, members]
+      : [[plain('api'), ...combined], [fact(null), ...members]];
+    expect(pickModelGroupCandidate({ ...route(strategy), candidates }, facts, {
+      now: NOW, keepKey: modelGroupCandidateKey(plain('a')),
+    }).index).toBe(index);
+  });
+
+  // §3.3, PR #14167 (unit): the resolver must count an overlapping unsplit pool once in
+  // either order. The exact-key duplicate test below has no account-slot suffix.
+  it.each([false, true])('only counts the first appearance of a local pool (combined first: %s)', async (combinedFirst) => {
+    const candidates = combinedFirst ? [merged, plain('a')] : [plain('a'), merged];
+    const config = groups('order', candidates, [
+      { ...plain('a'), accountId: 'slot-1' }, { ...plain('a'), accountId: 'slot-2' },
+    ]);
+    const result = await make(config).resolve({ selection, dryRun: true });
+    expect(result.trace.map((entry) => entry.accountId ?? null)).toEqual(combinedFirst ? ['slot-1', 'slot-2'] : [null]);
+    expect(result).toMatchObject({ route: combinedFirst ? { accountId: 'slot-1' } : { providerId: 'a' } });
+  });
+
+  it('counts a source once, follows the row switch, and skips a row whose combined provider is gone', async () => {
+    // a 既单独列在前面、又在合并的那一行里：只算前面那一次，按顺序就是它。
+    const twice = await make(groups('order', [plain('a'), merged, plain('api')])).resolve({ selection, dryRun: true });
+    expect(states(twice)).toEqual(['a:picked', 'b:standby', 'api:standby']);
+    const off = await make(groups('order', [{ ...merged, off: true }, plain('api')])).resolve({ selection, dryRun: true });
+    expect(states(off)).toEqual(['a:skipped', 'b:skipped', 'api:picked']);
+    // 这个模型上已经没有成员：这一行按关掉算，不退回去用存着的那个成员 a。
+    const gone = await make(groups('order', [merged, plain('api')], [])).resolve({ selection, dryRun: true });
+    expect(states(gone)).toEqual(['a:skipped', 'api:picked']);
+  });
+
+  it('keeps the reference when the configuration is saved and never stores the expansion', () => {
+    const saved = normalizeModelGroupsConfig({ routes: [{ id: 'r1', name: 'Mine', strategy: 'order',
+      candidates: [{ ...merged, via: { key: 'k', strategy: 'order', name: 'OpenAI' } }] }] });
+    expect(saved.routes[0].candidates).toEqual([merged]);
+    expect(modelGroupCandidateKey(merged)).not.toBe(modelGroupCandidateKey(plain('a')));
+  });
+});
+
+describe('flattened multi-account plugin engine candidates', () => {
+  // 2026-12-02 用户裁决（PR #14390）：拆平后的插件引擎多账号候选（agentKind: 'acp' + accountId）
+  // 各自读取对应账号的可用性、标签与独立配额，挑出余量更优的账号。Tier: unit。
+  it('resolves per-account availability, labels, and quotas for acp candidates with accountId', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyRoute: ModelGroupRoute = {
+      id: 'auto:antigravity:gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      strategy: 'headroom',
+      parent: { id: 'auto:antigravity', name: 'Antigravity' },
+      candidates: [
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+      ],
+    };
+    const accountFacts: Record<string, { available: boolean; label: string; running: number }> = {
+      a1: { available: false, label: 'a1@example.test', running: 0 },
+      a2: { available: true, label: 'a2@example.test', running: 0 },
+      a3: { available: true, label: 'a3@example.test', running: 0 },
+    };
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [agyRoute] }),
+      views: async () => [],
+      pluginEngines: () => [{
+        key: '_root__cindy-antigravity-acp:agy',
+        ghostId: '_root__cindy-antigravity-acp',
+        harnessId: 'agy',
+        providerId: agyProviderId,
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['medium', 'high'] }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+        defaultModelAllowed: true,
+      }],
+      localAccount: (providerId, accountId, _model, agent) => {
+        expect(providerId).toBe(agyProviderId);
+        expect(agent).toBe('acp');
+        return accountFacts[accountId] ?? null;
+      },
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map([
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a2'), [week(80, 100)]],
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a3'), [
+          { ...week(20, 100), models: ['gemini-4-neon'] },
+          // #14336：不支持候选模型的用尽窗口不应淘汰有余量的账号。
+          { ...week(100, 100), models: ['claude-opus-5'] },
+        ]],
+      ]),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: agyRoute.id }, dryRun: true });
+    expect(resolved).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+    });
+    expect(resolved.trace.map((entry) => ({ accountId: entry.accountId, sourceName: entry.sourceName, state: entry.state }))).toEqual([
+      { accountId: 'a1', sourceName: 'Antigravity · a1@example.test', state: 'skipped' },
+      { accountId: 'a2', sourceName: 'Antigravity · a2@example.test', state: 'standby' },
+      { accountId: 'a3', sourceName: 'Antigravity · a3@example.test', state: 'picked' },
+    ]);
   });
 });
