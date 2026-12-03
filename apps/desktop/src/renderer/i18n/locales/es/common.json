@@ -1245,6 +1245,7 @@
     "directConnection": "Directo a la computadora",
     "videoRelay": "Retransmisión de vídeo del servidor",
     "screenshotRelay": "Retransmisión de captura de pantalla del servidor",
+    "packetLoss": "Pérdida {{value}}",
     "shortcut": {
       "open": "Abrir escritorio remoto",
       "checking": "Comprobando el escritorio remoto…",
@@ -1267,6 +1268,7 @@
       "controlMode": "Control",
       "settings": "Controles",
       "sound": "Sonido",
+      "showConnectionInfo": "Mostrar información de conexión sobre la imagen",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
       "fps": "Velocidad de fotogramas",

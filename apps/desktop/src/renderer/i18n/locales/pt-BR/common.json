@@ -1245,6 +1245,7 @@
     "directConnection": "Direto ao computador",
     "videoRelay": "Retransmissão de vídeo pelo servidor",
     "screenshotRelay": "Retransmissão de capturas de tela pelo servidor",
+    "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir área de trabalho remota",
       "checking": "Verificando área de trabalho remota…",
@@ -1267,6 +1268,7 @@
       "controlMode": "Controle",
       "settings": "Controles",
       "sound": "Som",
+      "showConnectionInfo": "Mostrar informações da conexão sobre a imagem",
       "fullscreen": "Tela cheia",
       "exitFullscreen": "Sair da tela cheia",
       "fps": "Taxa de quadros",
