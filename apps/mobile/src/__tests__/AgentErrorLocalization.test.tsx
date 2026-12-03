@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
-import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -616,7 +616,10 @@ it.each([
     isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
     interruptAcked: false, hiddenErrorClientIds: new Set(),
   });
-  const onRecoverHistory = expectsHistoryRecovery ? vi.fn() : undefined;
+  const recoveryError = surface === 'live' ? error : (state?.kind === 'error-tail' ? state.rawError ?? state.text : '');
+  const onRecoverHistory = canOfferCodexHistoryRecovery({ message: recoveryError, agentKind: 'codex' })
+    ? vi.fn()
+    : undefined;
   await act(async () => root.render(surface === 'live'
     ? <InlineQueueSection projection={{ error, errorRetryText: 'original' } as InputProjection}
         onRecoverHistory={onRecoverHistory} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
@@ -625,6 +628,7 @@ it.each([
     i18n.t(surface === 'live' ? 'session.tail.streamInterrupted' : 'session.tail.streamInterruptedRetry'),
   );
   expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
+  expect(Boolean(host.querySelector('[data-testid="session.readableHistoryRecovery"]'))).toBe(expectsHistoryRecovery);
   if (expectsHistoryRecovery) {
     expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
   } else {
