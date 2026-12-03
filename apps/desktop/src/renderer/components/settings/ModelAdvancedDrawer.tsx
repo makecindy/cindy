@@ -1394,6 +1394,7 @@ export function ModelAdvancedDrawer({
                         {DECLARABLE_EFFORTS.map((effort) => (
                           <Row key={effort} label={t(`effortLevels.${effort}`)}>
                             <Checkbox
+                              data-settings-search-action="Declare whether the custom model supports this reasoning level"
                               checked={reasoningDraft.includes(effort)}
                               onChange={(event) => toggleReasoningEffort(effort, event.currentTarget.checked)}
                               disabled={configSaving || paymentRequired || !selectionAvailable}
@@ -1403,6 +1404,7 @@ export function ModelAdvancedDrawer({
                         ))}
                         <Row label={t('settings.providers.custom.fields.modelReasoningDefault')}>
                           <Select
+                            data-settings-search-action="Choose the default reasoning level for the custom model declaration"
                             label={t('settings.providers.custom.fields.modelReasoningDefault')}
                             size="compact"
                             width="sm"
@@ -1420,6 +1422,7 @@ export function ModelAdvancedDrawer({
                         </p>
                         <div className="flex justify-end pt-1">
                           <Button
+                            data-settings-search-action="Save the declared reasoning levels for this custom model"
                             variant="secondary"
                             size="sm"
                             compact
