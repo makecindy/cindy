@@ -1825,6 +1825,7 @@ describe('cross-region identity request owner boundary', () => {
         lastObserved,
         getReceivedShares(),
         getReceivedShares({ retainUnavailable: true }),
+        getConfirmedReceivedShareIds(),
       );
     });
     try {

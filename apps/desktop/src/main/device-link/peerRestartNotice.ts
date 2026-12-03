@@ -59,17 +59,93 @@ function directKeys(peerId: string, aliases?: readonly string[]): string[] {
   return [...keys];
 }
 
+export interface PeerRestartObservationEvent {
+  type: 'restarting' | 'recovered' | 'terminally-closed';
+  peer: string;
+}
+
+export interface PeerRestartClientObserver {
+  onPeerStreamAccepted(peer: string | null | undefined): void;
+  onLinkClose(peer: string | null | undefined, reason: unknown): void;
+  onFrame(frame: { kind: string; src?: string; payload?: unknown }): boolean;
+}
+
+/**
+ * Map a `link-close` reason to a peer restart observation hint.
+ * Restart hints only accelerate wakeups/backoff/UI — never an authorization gate.
+ */
+export function classifyPeerRestartLinkCloseReason(reason: unknown): 'restarting' | 'terminally-closed' | null {
+  if (reason === 'shutdown') return 'restarting';
+  if (reason === 'revoked' || reason === 'toggle-off' || reason === 'user') return 'terminally-closed';
+  return null;
+}
+
+/**
+ * Unified `DeviceLinkClient` observation adapter shared by primary-region and
+ * cross-region clients so both emit identical scoped-peer restart/recovery hints.
+ */
+export function createPeerRestartClientObserver(
+  emit: (event: PeerRestartObservationEvent) => void,
+  isCurrent: () => boolean = () => true,
+): PeerRestartClientObserver {
+  const onLinkClose = (peer: string | null | undefined, reason: unknown): void => {
+    if (!peer || !isCurrent()) return;
+    const type = classifyPeerRestartLinkCloseReason(reason);
+    if (type) emit({ type, peer });
+  };
+  return {
+    onPeerStreamAccepted(peer) {
+      if (!peer || !isCurrent()) return;
+      emit({ type: 'recovered', peer });
+    },
+    onLinkClose,
+    onFrame(frame) {
+      if (frame.kind !== 'link-close') return false;
+      const reason = (frame.payload as { reason?: unknown } | undefined)?.reason;
+      onLinkClose(frame.src, reason);
+      return true;
+    },
+  };
+}
+
+export function applyPeerRestartObservation(
+  tracker: Pick<PeerRestartNoticeTracker, 'noteRestarting' | 'noteRecovered' | 'noteTerminallyClosed'>,
+  event: PeerRestartObservationEvent,
+): void {
+  if (event.type === 'restarting') {
+    tracker.noteRestarting(event.peer);
+  } else if (event.type === 'recovered') {
+    tracker.noteRecovered(event.peer);
+  } else {
+    tracker.noteTerminallyClosed(event.peer);
+  }
+}
+
 export function createPeerRestartNoticeTracker(options?: {
   now?: () => number;
   ttlMs?: number;
   maxEntries?: number;
+  /** Optional account/endpoint scope fence; changing scope clears all tracked entries & listeners. */
+  getScope?: () => string;
 }): PeerRestartNoticeTracker {
   const now = options?.now ?? (() => performance.now());
   const ttlMs = Math.max(1_000, options?.ttlMs ?? PEER_RESTART_NOTICE_TTL_MS);
   const maxEntries = Math.max(16, options?.maxEntries ?? MAX_TRACKED_RESTARTING_PEERS);
+  const getScope = options?.getScope;
 
   const restarting = new Map<string, RestartEntry>();
   const recoveryListeners = new Map<string, Set<() => void>>();
+  let trackedScope: string | undefined;
+
+  const syncScope = (): void => {
+    if (!getScope) return;
+    const next = getScope();
+    if (trackedScope !== undefined && next !== trackedScope) {
+      restarting.clear();
+      recoveryListeners.clear();
+    }
+    trackedScope = next;
+  };
 
   const pruneExpired = (current: number): void => {
     for (const [key, entry] of restarting) {
@@ -88,14 +164,16 @@ export function createPeerRestartNoticeTracker(options?: {
     }
   };
 
-  const markRecoveredKey = (key: string, current: number): void => {
+  const markRecoveredKey = (key: string, current: number): boolean => {
     const entry = restarting.get(key);
-    if (!entry) return;
+    if (!entry) return false;
     if (entry.expiresAt <= current) {
       restarting.delete(key);
-      return;
+      return false;
     }
+    if (entry.recovered) return false;
     entry.recovered = true;
+    return true;
   };
 
   const deleteKeyAndSharePeers = (key: string): void => {
@@ -152,6 +230,7 @@ export function createPeerRestartNoticeTracker(options?: {
 
   return {
     noteRestarting(peerId, aliases) {
+      syncScope();
       const current = now();
       pruneExpired(current);
       const expiresAt = current + ttlMs;
@@ -161,58 +240,77 @@ export function createPeerRestartNoticeTracker(options?: {
     },
 
     noteRecovered(peerId, aliases) {
+      syncScope();
       const current = now();
       const keys = directKeys(peerId, aliases);
       const fired = new Set<string>();
+      const candidateShares = new Set<string>();
+      const explicitShares: string[] = [];
+
+      // Process concrete peers first so `hasEntry(shareKey, false)` reflects
+      // whether any sibling executor under the same share is still restarting.
       for (const key of keys) {
-        markRecoveredKey(key, current);
+        if (key.startsWith('share:')) {
+          explicitShares.push(key);
+          continue;
+        }
+        const transitioned = markRecoveredKey(key, current);
         fired.add(key);
         fireRecoveredKey(key);
         const parsed = parseProviderSharePeer(key);
-        if (parsed?.role === 'host') {
-          const shareKey = `share:${parsed.shareId}`;
-          if (!fired.has(shareKey)) {
-            fired.add(shareKey);
-            fireRecoveredKey(shareKey);
-          }
+        if (parsed?.role === 'host' && transitioned) {
+          candidateShares.add(`share:${parsed.shareId}`);
         }
       }
+
       // If a raw deviceId recovered, also mark/wake any scoped share-host peer
-      // whose underlying host deviceId matches, plus notify listeners on `share:<shareId>`.
+      // whose underlying host deviceId matches. Only queue `share:<shareId>` when
+      // a previously-restarting host peer actually transitioned to recovered.
       if (peerId && !parseProviderSharePeer(peerId) && !peerId.startsWith('share:')) {
         const matchedPeers = new Set<string>();
-        const shareListeners = new Set<string>();
         for (const existing of restarting.keys()) {
           const parsed = parseProviderSharePeer(existing);
           if (parsed?.role === 'host' && parsed.deviceId === peerId) {
             matchedPeers.add(existing);
-            shareListeners.add(`share:${parsed.shareId}`);
           }
         }
         for (const listened of recoveryListeners.keys()) {
           const parsed = parseProviderSharePeer(listened);
           if (parsed?.role === 'host' && parsed.deviceId === peerId) {
             matchedPeers.add(listened);
-            shareListeners.add(`share:${parsed.shareId}`);
           }
         }
         for (const key of matchedPeers) {
-          markRecoveredKey(key, current);
+          const transitioned = markRecoveredKey(key, current);
           if (!fired.has(key)) {
             fired.add(key);
             fireRecoveredKey(key);
           }
-        }
-        for (const shareKey of shareListeners) {
-          if (!fired.has(shareKey)) {
-            fired.add(shareKey);
-            fireRecoveredKey(shareKey);
+          const parsed = parseProviderSharePeer(key);
+          if (parsed?.role === 'host' && transitioned) {
+            candidateShares.add(`share:${parsed.shareId}`);
           }
+        }
+      }
+
+      for (const shareKey of explicitShares) {
+        markRecoveredKey(shareKey, current);
+        candidateShares.add(shareKey);
+      }
+
+      // `share:S` is an aggregate hint: never wake `share:S` listeners while another
+      // executor under the same share is still unrecovered, so healthy sibling activity
+      // cannot prematurely burn an offline executor's startup retry budget.
+      for (const shareKey of candidateShares) {
+        if (!fired.has(shareKey) && !hasEntry(shareKey, false)) {
+          fired.add(shareKey);
+          fireRecoveredKey(shareKey);
         }
       }
     },
 
     noteAuthorized(peerId, aliases) {
+      syncScope();
       // Clear only the concrete peer(s) that succeeded poll/caps; sibling
       // executors serving the same logical share keep their own restart state.
       for (const key of directKeys(peerId, aliases)) {
@@ -221,6 +319,7 @@ export function createPeerRestartNoticeTracker(options?: {
     },
 
     noteTerminallyClosed(peerId, aliases) {
+      syncScope();
       for (const key of directKeys(peerId, aliases)) {
         if (key.startsWith('share:')) {
           deleteKeyAndSharePeers(key);
@@ -231,14 +330,17 @@ export function createPeerRestartNoticeTracker(options?: {
     },
 
     isRestarting(key) {
+      syncScope();
       return hasEntry(key, false);
     },
 
     wasRecentlyRestarted(key) {
+      syncScope();
       return hasEntry(key, true);
     },
 
     onRecovered(key, listener) {
+      syncScope();
       if (!key) return () => {};
       let set = recoveryListeners.get(key);
       if (!set) {
@@ -255,6 +357,7 @@ export function createPeerRestartNoticeTracker(options?: {
     },
 
     reset() {
+      trackedScope = getScope?.();
       restarting.clear();
       recoveryListeners.clear();
     },
@@ -272,16 +375,19 @@ export interface ReceivedShareRestartRow {
 /**
  * Reconcile received-share online/removal observations into `PeerRestartNoticeTracker`.
  *
- * Uses both the usable view (`getReceivedShares()`) and the retained view
- * (`getReceivedShares({ retainUnavailable: true })`) so a transient directory REST
- * outage (`listUnavailable`) never mimics an authoritative share removal and clears
- * an active executor's restart recovery grace.
+ * Uses the usable view (`getReceivedShares()`), the retained view
+ * (`getReceivedShares({ retainUnavailable: true })`), and the authoritative
+ * membership set (`getConfirmedReceivedShareIds()`). Missing rows clear a share's
+ * restart grace ONLY when membership is authoritatively confirmed (never when a
+ * partial source failure omits rows). Explicit `status !== 'active'` (paused)
+ * still clears immediately.
  */
 export function reconcileReceivedShareRestartState(
   tracker: Pick<PeerRestartNoticeTracker, 'noteRecovered' | 'noteTerminallyClosed'>,
   lastObservedShareOnline: Map<string, boolean>,
   usableShares: readonly ReceivedShareRestartRow[],
   retainedShares: readonly ReceivedShareRestartRow[],
+  confirmedShareIds: ReadonlySet<string> | null = null,
 ): void {
   const retainedIds = new Set<string>();
   const usableIds = new Set<string>();
@@ -308,10 +414,12 @@ export function reconcileReceivedShareRestartState(
     }
   }
 
-  for (const shareId of [...lastObservedShareOnline.keys()]) {
-    if (!retainedIds.has(shareId)) {
-      lastObservedShareOnline.delete(shareId);
-      tracker.noteTerminallyClosed(`share:${shareId}`);
+  if (confirmedShareIds !== null) {
+    for (const shareId of [...lastObservedShareOnline.keys()]) {
+      if (!retainedIds.has(shareId) && !confirmedShareIds.has(shareId)) {
+        lastObservedShareOnline.delete(shareId);
+        tracker.noteTerminallyClosed(`share:${shareId}`);
+      }
     }
   }
 }

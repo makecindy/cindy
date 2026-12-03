@@ -219,6 +219,7 @@ import {
   isProviderShareRefusal,
   findReceivedShare,
   findReceivedShareForExecution,
+  getConfirmedReceivedShareIds,
   getReceivedShares,
   onProviderSharePeerRestart,
   onProviderShareReceivedChanged,
@@ -229,7 +230,12 @@ import {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
-import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from './peerRestartNotice.js';
+import {
+  applyPeerRestartObservation,
+  createPeerRestartClientObserver,
+  createPeerRestartNoticeTracker,
+  reconcileReceivedShareRestartState,
+} from './peerRestartNotice.js';
 import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
@@ -795,7 +801,21 @@ const CONTROLLER_CAPABILITIES = [
 ] as const;
 
 const presenceOnlineByDevice = new Map<string, boolean>();
-const peerRestartTracker = createPeerRestartNoticeTracker();
+const peerRestartTracker = createPeerRestartNoticeTracker({
+  getScope: () => {
+    let endpointScope = '';
+    try {
+      endpointScope = agentNetSelectionKey();
+    } catch {
+      endpointScope = '';
+    }
+    return `${activeOwnerScopeKey()}\0${endpointScope}`;
+  },
+});
+const primaryPeerRestartObserver = createPeerRestartClientObserver(
+  (event) => applyPeerRestartObservation(peerRestartTracker, event),
+  () => !linkTornDown,
+);
 const lastObservedShareOnline = new Map<string, boolean>();
 
 onProviderShareReceivedChanged(() => {
@@ -804,17 +824,12 @@ onProviderShareReceivedChanged(() => {
     lastObservedShareOnline,
     getReceivedShares(),
     getReceivedShares({ retainUnavailable: true }),
+    getConfirmedReceivedShareIds(),
   );
 });
 
 onProviderSharePeerRestart((event) => {
-  if (event.type === 'restarting') {
-    peerRestartTracker.noteRestarting(event.peer);
-  } else if (event.type === 'recovered') {
-    peerRestartTracker.noteRecovered(event.peer);
-  } else if (event.type === 'terminally-closed') {
-    peerRestartTracker.noteTerminallyClosed(event.peer);
-  }
+  applyPeerRestartObservation(peerRestartTracker, event);
 });
 
 /**
@@ -1812,7 +1827,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   startBusyReporting();
 
   client.onPeerStreamAccepted((peer, streamId) => {
-    peerRestartTracker.noteRecovered(peer);
+    primaryPeerRestartObserver.onPeerStreamAccepted(peer);
     // A fresh authorized provider-share handshake supersedes this route's old
     // offline verdict. Do not close the breaker: only its bounded live caps
     // probe can establish application health. Other peers and grants stay intact.
@@ -1855,11 +1870,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // shutdown/revoked/未知新值)都是永久关闭——必须终止已在进行的重开
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
-      if (reason === 'shutdown') {
-        peerRestartTracker.noteRestarting(env.src);
-      } else if (reason === 'revoked' || reason === 'toggle-off' || reason === 'user') {
-        peerRestartTracker.noteTerminallyClosed(env.src);
-      }
+      primaryPeerRestartObserver.onLinkClose(env.src, reason);
       if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并

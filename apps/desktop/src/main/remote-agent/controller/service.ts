@@ -158,6 +158,8 @@ export interface DirectGuestRecovery {
 
 interface DirectGuestSession {
   ownerRoute: string;
+  /** Pinned scoped executor peer (`ps:<shareId>:<executorDeviceId>`) when known. */
+  target?: string;
   requestSwitch(): Promise<string | undefined>;
   captureRecovery?(): DirectGuestRecovery | null;
   probeReconnect?(isCurrent?: () => boolean): Promise<'ok' | 'offline' | 'unavailable'>;
@@ -192,12 +194,16 @@ export function remoteAgentPollerFor(
   }
   let poller = byDevice.get(deviceId);
   if (!poller) {
+    // Only scoped direct-share executor routes (`ps:<share>:<device>`) can lose an
+    // in-memory per-task grant on restart and have O reinstall it. Same-account
+    // devices must never exempt explicit `ACCESS_REVOKED` via restart grace.
+    const canReauthorizeSharedPeerAfterRestart = isProviderSharePeer(deviceId);
     poller = new RemoteAgentPoller(
       remoteAgentInvoker(deviceId, remoteInvoke),
       log,
       Date.now,
       () => isPeerDeliveringBusinessTraffic(deviceId),
-      () => wasPeerRecentlyRestarted(deviceId),
+      canReauthorizeSharedPeerAfterRestart ? () => wasPeerRecentlyRestarted(deviceId) : undefined,
       (listener) => onPeerRestartRecovered(deviceId, listener),
       () => notePeerRestartAuthorized(deviceId),
     );
@@ -728,10 +734,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const poller = pollerFor(target);
     const directIdentity = {};
     let reconnectAuthorization: ((isCurrent: () => boolean, options?: { force?: boolean }) => Promise<void>) | undefined;
+    let canRecoverAuthorization: (() => boolean) | undefined;
     if (shareId && sessionId && target !== input.deviceId) {
       liveDirectGuestSessions.set(sessionId, {
         identity: directIdentity,
         ownerRoute: input.deviceId,
+        target,
         async requestSwitch() {
           const result = await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{ op: 'direct-switch', sessionId }]);
           const token = result && typeof result === 'object' ? (result as { token?: unknown }).token : undefined;
@@ -795,6 +803,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(preparedAdmission ? { onStartupOpenRequest: () => { standbyOpenRequested = true; } } : {}),
       nativeHistoryBackup: !shared && !isProviderSharePeer(target) && !opts[LOCAL_AGENT_CLIENT],
       recoverSharedReconnect: shared && target === input.deviceId,
+      canRecoverAuthorization: () => canRecoverAuthorization?.() ?? false,
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
       onTaskGrantRenewable: (renewable) => { grantRenewable = renewable; },
       readImageDeliveryEpoch: deps.readImageDeliveryEpoch,
@@ -1266,6 +1275,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       };
       reconnectAuthorization = (isCurrent, options) => changingModel ? Promise.resolve()
         : confirmExistingExecutor(() => !changingModel && isCurrent(), options?.force === true);
+      canRecoverAuthorization = () => !stopped && !changingModel
+        && Date.now() < authorizedUntil && performance.now() < leaseDeadline
+        && findReceivedShareForExecution(shareId, { existingLease: true })?.status === 'active';
       const direct = liveDirectGuestSessions.get(sessionId);
       if (direct?.identity === directIdentity) direct.captureRecovery = () => {
         const isCurrent = captureSharedTaskAuthorizationCheck(input.deviceId, sessionId,

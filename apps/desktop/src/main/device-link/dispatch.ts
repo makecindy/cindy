@@ -3510,6 +3510,7 @@ const MAX_SHUTDOWN_LINK_CLOSE_PEERS = 64;
 function dropAllControllers(
   client: PeerLinks,
   reason: 'user' | 'toggle-off' | 'shutdown',
+  priorityControllers?: Iterable<string>,
 ): void {
   // Capture active remote-agent controllers before abortAll() marks runs as closing,
   // so shutdown can send a best-effort point-to-point `link-close('shutdown')` to
@@ -3533,6 +3534,7 @@ function dropAllControllers(
   remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
+    ...(reason === 'shutdown' && priorityControllers ? priorityControllers : []),
     ...activeRemoteAgentControllers,
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,

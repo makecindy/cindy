@@ -120,6 +120,7 @@ export interface RemoteAgentRunHandlers {
   holdsRemote?(): boolean;
   onSend?(): void;
   recoverAuthorization?(): Promise<void>;
+  canRecoverAuthorization?(): boolean;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -198,6 +199,10 @@ export class RemoteAgentRunClient implements PolledRun {
 
   async recoverAuthorization(): Promise<void> {
     if (!this.closed) await this.handlers.recoverAuthorization?.();
+  }
+
+  canRecoverAuthorization(): boolean {
+    return !this.closed && (this.handlers.canRecoverAuthorization?.() ?? Boolean(this.handlers.recoverAuthorization));
   }
 
   static async caps(invoke: RemoteAgentInvoke): Promise<RemoteAgentCaps> {

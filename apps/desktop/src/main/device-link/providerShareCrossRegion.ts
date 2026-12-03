@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import { app } from 'electron';
 
+import { createPeerRestartClientObserver } from './peerRestartNotice.js';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_METADATA_TRUST_MS,
@@ -562,21 +563,16 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     },
     timing: { pingIntervalMs: 15_000 },
   });
+  const restartObserver = createPeerRestartClientObserver(
+    (event) => rt.events.peerRestart?.(event),
+    () => current(rt) && state.client === client,
+  );
   client.onPeerStreamAccepted?.((peer) => {
-    if (!current(rt) || state.client !== client || !peer) return;
-    rt.events.peerRestart?.({ type: 'recovered', peer });
+    restartObserver.onPeerStreamAccepted(peer);
   });
   client.onFrame?.(frame => {
     if (!current(rt) || state.client !== client || !frame.src) return;
-    if (frame.kind === 'link-close') {
-      const reason = (frame.payload as { reason?: unknown } | undefined)?.reason;
-      if (reason === 'shutdown') {
-        rt.events.peerRestart?.({ type: 'restarting', peer: frame.src });
-      } else if (reason === 'revoked' || reason === 'toggle-off' || reason === 'user') {
-        rt.events.peerRestart?.({ type: 'terminally-closed', peer: frame.src });
-      }
-      return;
-    }
+    if (restartObserver.onFrame(frame)) return;
     if (frame.kind !== 'push') return;
     noteHostOnline(rt, state, client, frame.src, true);
     const peer = parseProviderSharePeer(frame.src);

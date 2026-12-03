@@ -933,4 +933,48 @@ describe('link errors', () => {
     expect(poller.size).toBe(0);
     expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
   });
+
+  // Regression (R6-B #3): after a same-account peer sends `link-close('shutdown')` and
+  // restarts, an explicit controller revocation/blacklist (`ACCESS_REVOKED`) on a run without
+  // shared-task reauthorization must terminate immediately instead of entering the shared-grant
+  // recovery branch and spinning for 2 minutes on `unreachableSince`.
+  it('terminates immediately on post-restart ACCESS_REVOKED for non-share / non-reauthorizable runs', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const ownDeviceId = 'own-device-revoked';
+    tracker.noteRestarting(ownDeviceId);
+    tracker.noteRecovered(ownDeviceId);
+    expect(tracker.wasRecentlyRestarted(ownDeviceId)).toBe(true);
+
+    const sink = collector(randomUUID());
+    // Same-account run has no share reauthorization (`canRecoverAuthorization: () => false` / no handler).
+    sink.run.recoverAuthorization = vi.fn(async () => undefined);
+    sink.run.canRecoverAuthorization = () => false;
+
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+    });
+    const poller = new RemoteAgentPoller(
+      invoke,
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(ownDeviceId),
+      (cb) => tracker.onRecovered(ownDeviceId, cb),
+      () => tracker.noteAuthorized(ownDeviceId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(sink.lost).toEqual({
+      reason: 'read-failed',
+      error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' },
+    });
+    expect(poller.size).toBe(0);
+    // Must not keep polling for 2 minutes.
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
 });

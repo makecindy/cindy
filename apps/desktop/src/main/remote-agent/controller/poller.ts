@@ -63,6 +63,8 @@ export interface PolledRun {
   holdsRemote?(): boolean;
   /** Revalidate a direct-share grant through its owner, only during an existing outage. */
   recoverAuthorization?(): Promise<void>;
+  /** True only when this run can genuinely reinstall a direct-share grant (active share + same executor + unexpired lease). */
+  canRecoverAuthorization?(): boolean;
 }
 
 interface Entry {
@@ -365,13 +367,24 @@ export class RemoteAgentPoller {
       && (code === undefined || code === 'IPC_ERROR' || code === 'REMOTE_AGENT_SHARE_UNAVAILABLE');
     // A peer that sent `link-close('shutdown')` can restart fast enough that the
     // first poll hits the new process (which lost its in-memory task grant) before
-    // any offline/timeout error occurred. Treat that as an established restart outage
-    // so `recoverAuthorization()` can reinstall the grant within the same 2m budget.
+    // any offline/timeout error occurred. Restrict that ACCESS_REVOKED reauthorization
+    // exemption strictly to runs that can actually reinstall a direct-share grant;
+    // explicit revocation on a same-account device must terminate immediately instead
+    // of spinning for 2 minutes on `unreachableSince`.
+    const affected = wanted.filter(({ runId }) => this.entries.has(runId));
+    const hasRecoverableShareRun = affected.some(({ runId }) => {
+      const run = this.entries.get(runId)?.run;
+      if (!run?.recoverAuthorization) return false;
+      return run.canRecoverAuthorization ? run.canRecoverAuthorization() : true;
+    });
     const peerRestarting = this.isPeerRestarting?.() === true;
-    if (ownerRefused || (shareRefused ? this.unreachableSince === null && !temporaryShareUnavailable && !peerRestarting : !isRetryableLinkError(error))) {
+    const accessRevoked = (reportedCode === 'ACCESS_REVOKED' || code === 'ACCESS_REVOKED') && !temporaryShareUnavailable;
+    const nonRetryableShareRefusal = accessRevoked
+      ? (!hasRecoverableShareRun || (this.unreachableSince === null && !peerRestarting))
+      : (this.unreachableSince === null && !temporaryShareUnavailable && !peerRestarting);
+    if (ownerRefused || (shareRefused ? nonRetryableShareRefusal : !isRetryableLinkError(error))) {
       // 对方拒绝整个 poll(远程控制已关、版本不支持等)：涉及的任务都无法继续。
       const info = remoteAgentErrorFrom(error);
-      const affected = wanted.filter(({ runId }) => this.entries.has(runId));
       this.log?.warn('remote agent poller terminating runs after non-retryable poll failure', {
         reason: 'read-failed',
         code: info.code,

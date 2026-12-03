@@ -158,6 +158,8 @@ export interface StartRemoteAgentDeps {
   onStartupOpenRequest?(): void;
   /** A direct share must renew the original executor's grant before reopening. */
   reconnectAuthorization?(isCurrent: () => boolean, options?: { force?: boolean }): Promise<void>;
+  /** True only when this session holds an active direct-share lease eligible for post-restart grant re-issuance. */
+  canRecoverAuthorization?(): boolean;
   /** Background renewal is allowed only while M has confirmed the current grant. */
   onTaskGrantRenewable?(renewable: boolean): void;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
@@ -1107,6 +1109,7 @@ async function prepareAndStartRemoteAgentSession(
       },
       // Codex 经执行环境在本机起的进程还在跑(对方看不到)：拉取时告诉对方，免得被当成闲置收回。
       holdsRemote: () => isCurrent() && relay?.busy() === true,
+      canRecoverAuthorization: () => isCurrent() && opened && (deps.canRecoverAuthorization?.() ?? false),
       recoverAuthorization: async () => {
         const current = () => isCurrent() && opened;
         if (current()) await deps.reconnectAuthorization?.(current);

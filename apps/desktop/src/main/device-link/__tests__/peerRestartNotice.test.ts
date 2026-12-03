@@ -173,12 +173,71 @@ describe('peerRestartNotice', () => {
     expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
     expect(lastObserved.has('share-rest')).toBe(false);
 
-    // Re-observe active + M1 shutdown, then authoritative removal (absent from retained view) clears M1.
-    reconcileReceivedShareRestartState(tracker, lastObserved, [activeShare], [activeShare]);
+    // Re-observe active + M1 shutdown, then authoritative removal (both regions confirmed) clears M1.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [activeShare], [activeShare], new Set(['share-rest']));
     tracker.noteRestarting(m1);
     expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
-    reconcileReceivedShareRestartState(tracker, lastObserved, [], []);
+    reconcileReceivedShareRestartState(tracker, lastObserved, [], [], new Set());
     expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
     expect(lastObserved.has('share-rest')).toBe(false);
+  });
+
+  // Regression (R6-A #1): when a partial source failure (`authorityIncomplete`) omits a share row
+  // from both usable and retained snapshots (`confirmedShareIds === null`), reconciliation must NOT
+  // misclassify the omission as authoritative removal or clear M1's restart notice.
+  it('preserves restart notice when partial source failure omits rows without authoritative confirmation', () => {
+    const tracker = createPeerRestartNoticeTracker({ now: () => 0 });
+    const lastObserved = new Map<string, boolean>();
+    const activeShare = { shareId: 'share-partial', status: 'active', hostDeviceId: 'owner-pc', hostDeviceOnline: true };
+    const m1 = providerShareHostPeer('share-partial', 'exec-m1');
+
+    reconcileReceivedShareRestartState(tracker, lastObserved, [activeShare], [activeShare], new Set(['share-partial']));
+    tracker.noteRestarting(m1);
+    expect(tracker.isRestarting(m1)).toBe(true);
+
+    // Partial source failure omits `share-partial` from both arrays while confirmedShareIds is null.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [], [], null);
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+    expect(lastObserved.get('share-partial')).toBe(true);
+
+    // Only once membership is authoritatively confirmed absent does reconciliation clear M1.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [], [], new Set());
+    expect(tracker.isRestarting(m1)).toBe(false);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
+    expect(lastObserved.has('share-partial')).toBe(false);
+  });
+
+  // Regression (R6-A #2): while executor M1 under share S is restarting/offline, repeated
+  // `stream accepted` / recovery events from healthy sibling executor M2 under the same share S
+  // must NOT wake `share:S` listeners or burn M1's startup retry budget.
+  it('does not wake share:S listeners on healthy sibling M2 recovery while M1 is still restarting', () => {
+    const tracker = createPeerRestartNoticeTracker({ now: () => 0 });
+    const m1 = providerShareHostPeer('share-sibling', 'exec-m1');
+    const m2 = providerShareHostPeer('share-sibling', 'exec-m2');
+
+    tracker.noteRestarting(m1);
+    const wakeShare = vi.fn();
+    const wakeM1 = vi.fn();
+    const wakeM2 = vi.fn();
+    tracker.onRecovered('share:share-sibling', wakeShare);
+    tracker.onRecovered(m1, wakeM1);
+    tracker.onRecovered(m2, wakeM2);
+
+    // Healthy sibling M2 accepts multiple streams while M1 is still down.
+    for (let i = 0; i < 6; i += 1) {
+      tracker.noteRecovered(m2);
+    }
+    expect(wakeM2).toHaveBeenCalledTimes(6);
+    expect(wakeM1).not.toHaveBeenCalled();
+    expect(wakeShare).not.toHaveBeenCalled();
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.isRestarting('share:share-sibling')).toBe(true);
+
+    // Only when M1 itself recovers does `share:S` wake.
+    tracker.noteRecovered(m1);
+    expect(wakeM1).toHaveBeenCalledOnce();
+    expect(wakeShare).toHaveBeenCalledOnce();
+    expect(tracker.isRestarting(m1)).toBe(false);
   });
 });
