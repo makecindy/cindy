@@ -34,7 +34,9 @@ export async function prepareTaskFileHandoff(input: {
     await input.assertCurrent();
     const name = sanitizeInboundFileName(path.basename(file));
     const id = createHash('sha256').update(JSON.stringify([input.sourceSessionId, root, file, name])).update(bytes).digest('hex');
-    const destination = path.join(target, id + '-' + name);
+    // Reserve the full digest prefix within the filesystem's 255-byte component limit.
+    const diskName = sanitizeInboundFileName(name, 255 - id.length - 1);
+    const destination = path.join(target, id + '-' + diskName);
     await fs.mkdir(target, { recursive: true });
     // Host-owned recipient directory: do not accept a retargeted directory or overwrite a prior artifact.
     if (await fs.realpath(target) !== path.resolve(target)) throw new Error('FILE_HANDOFF_PATH_DENIED');

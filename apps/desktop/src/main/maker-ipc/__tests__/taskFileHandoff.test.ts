@@ -14,6 +14,24 @@ afterEach(async () => { for (const dir of dirs.splice(0)) await fs.rm(dir, { rec
 // Integration: real cross-project report paths cannot inherit the buddy's filesystem authority.
 // Existing message tests cover text only; source deletion, repeat completion and escaped paths expose the gap.
 describe('authorized task artifact handoff', () => {
+  // Integration, #14217: short-name coverage missed digest + name exceeding 255 UTF-8 bytes.
+  // Production handoff must retain readable bytes, extension and repeat identity for long ASCII/Unicode names.
+  it.each(['a'.repeat(196) + '.txt', '界'.repeat(65) + '.txt'])('hands off long filename %s', async (name) => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-handoff-')));
+    dirs.push(dir); host.root = path.join(dir, 'host');
+    const project = path.join(dir, 'project');
+    await fs.mkdir(project);
+    const source = path.join(project, name);
+    await fs.writeFile(source, 'long filename artifact');
+    const args = { sourceSessionId: 'source', sourceRoot: project, targetSessionId: 'target', paths: [source], assertCurrent: async () => {} };
+    const [file] = await prepareTaskFileHandoff(args);
+    expect(Buffer.byteLength(path.basename(file.path), 'utf8')).toBeLessThanOrEqual(255);
+    expect(path.extname(file.path)).toBe('.txt');
+    expect(file.name).toBe(name);
+    expect(await fs.readFile(file.path, 'utf8')).toBe('long filename artifact');
+    expect((await prepareTaskFileHandoff(args))[0].path).toBe(file.path);
+  });
+
   it('copies a separate project artifact to only the recipient and reuses the same snapshot', async () => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-handoff-')));
     dirs.push(dir); host.root = path.join(dir, 'host');
