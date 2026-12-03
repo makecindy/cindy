@@ -60,6 +60,7 @@ export interface CloudSettingsCapabilities {
   deviceId: string;
   runtimeId: string;
   ownerGeneration: number;
+  runtimeKind?: 'desktop' | 'host';
   providerAuthorization?: 1;
   botAuthorization?: 1;
   mcpAuthorization?: 1;

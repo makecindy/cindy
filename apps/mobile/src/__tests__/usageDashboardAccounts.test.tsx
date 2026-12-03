@@ -38,8 +38,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
 vi.mock('react-native', () => ({
   // Chart segments carry their series color as an inline background.
-  View: ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } }) =>
-    <div data-fill={style?.backgroundColor}>{children}</div>,
+  View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
+    <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
@@ -110,7 +110,9 @@ describe('widget quota countdowns', () => {
   });
   it('uses the reset deadline in both layouts and rounds compact durations to the largest unit', () => {
     const source = { ...subscription, when: 'old time', resetsAtMs: Date.now() + 36 * 3_600_000 + 30_000 };
-    expect(columns(source)).toContain('Resets in 1d 12h');
+    const full = columns(source);
+    expect(full).toContain('>1d 12h<');
+    expect(full).toContain('Resets in 1d 12h');
     expect(columns(source, true)).toContain('>1d<');
   });
   it('keeps the offline reading age and waits for a fresh reading after a reset', () => {

@@ -1,7 +1,13 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
 
-import { captureUsagePricing, createUsagePricingObserver } from './model-usage-pricing.js';
+import {
+  captureUsagePricing,
+  createStreamingDecompressor,
+  createUsagePricingObserver,
+  decompressBufferSync,
+  parseContentEncoding,
+} from './model-usage-pricing.js';
 import { rewriteFastModel } from './model-fast-mode.js';
 import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, isCodexTextOnly } from './codex-text-only-policy.js';
 import {
@@ -105,7 +111,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
-import { createCodexCollaborationMarkerTransform } from './codex-collaboration-marker.js';
+import { createCodexCollaborationMarkerTransform, prepareCodexPlaintextCollaborationRequest } from './codex-collaboration-marker.js';
 import {
   getActiveCatalog,
   getCatalogModelContextWindow,
@@ -300,10 +306,11 @@ export function shouldCompactCodexWebSocketFrame(message: Buffer, limitBytes = C
   }
 }
 
-const CODEX_CAPACITY_MESSAGE_RE = /\bat capacity\b|\bcurrently overloaded\b/i;
+const CODEX_CAPACITY_MESSAGE_RE = /\bat capacity\b|\bcurrently overloaded\b|\bserver overloaded\b/i;
 const CODEX_CAPACITY_MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
 const CODEX_CAPACITY_WS_INSPECT_MAX_BYTES = 64 * 1024;
 const CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES = 16 * 1024;
+const CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
 
 function parseBoundedRetryAfterMs(
   retryAfterHeader: string | string[] | undefined,
@@ -367,7 +374,7 @@ export function extractCodexUpstreamCapacitySignal(
   for (const candidate of candidates) {
     const code = typeof candidate.code === 'string' ? candidate.code
       : typeof candidate.type === 'string' ? candidate.type : '';
-    if (code === 'server_is_overloaded' || code === 'slow_down') {
+    if (code === 'server_is_overloaded' || code === 'server_overloaded' || code === 'slow_down') {
       matchedCode = code;
       break;
     }
@@ -509,6 +516,7 @@ function observeInboundWebSocketCapacity(threadId: string, message: Buffer): voi
     !message.includes('"error"')
     && !message.includes('"response.failed"')
     && !message.includes('server_is_overloaded')
+    && !message.includes('server_overloaded')
     && !message.includes('slow_down')
   ) {
     return;
@@ -529,6 +537,9 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
     // Any fresh HTTP /responses attempt supersedes a prior turn's capacity signal.
     upstreamCapacityByThread.delete(threadId);
 
+    const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
+    if (encoding === 'unsupported') return null;
+
     const contentType = (ctx.responseHeaders['content-type'] ?? '').toLowerCase();
     const isSse = contentType.includes('text/event-stream');
     if (ctx.status === 503 || ctx.status === 529) {
@@ -548,7 +559,10 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
         },
         onEnd: () => {
           if (truncated || chunks.length === 0) return;
-          const text = Buffer.concat(chunks).toString('utf8');
+          const raw = Buffer.concat(chunks);
+          const decoded = encoding === 'identity' ? raw : decompressBufferSync(encoding, raw);
+          if (!decoded) return;
+          const text = decoded.toString('utf8');
           const parsed = parseJsonObject(text);
           const signal = parsed
             ? extractCodexUpstreamCapacitySignal(parsed, {
@@ -571,6 +585,7 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
     }
 
     if (ctx.status < 200 || ctx.status >= 300 || !isSse) return null;
+    const utf8Decoder = new StringDecoder('utf8');
     let done = false;
     let pending = '';
     const processFrame = (frame: string) => {
@@ -579,13 +594,16 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
         !frame.includes('error')
         && !frame.includes('response.failed')
         && !frame.includes('server_is_overloaded')
+        && !frame.includes('server_overloaded')
         && !frame.includes('slow_down')
       ) {
         return;
       }
       const evt = tryReadSseEvent(frame);
       if (!evt?.data) return;
-      const signal = extractCodexUpstreamCapacitySignal(evt.data);
+      const signal = extractCodexUpstreamCapacitySignal(evt.data, {
+        retryAfterHeader: ctx.responseHeaders['retry-after'],
+      });
       if (signal) {
         done = true;
         recordObservedUpstreamCapacity(threadId, signal);
@@ -606,14 +624,64 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
         pending = pending.slice(-CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES);
       }
     };
+    if (encoding === 'identity') {
+      return {
+        onData: (chunk: Buffer) => {
+          if (done) return;
+          pending += utf8Decoder.write(chunk);
+          drain(false);
+        },
+        onEnd: () => {
+          if (done) return;
+          pending += utf8Decoder.end();
+          drain(true);
+        },
+      };
+    }
+    const decompressor = createStreamingDecompressor(encoding);
+    let failed = false;
+    const stopDecompressor = () => {
+      if (failed) return;
+      failed = true;
+      decompressor.destroy();
+    };
+    decompressor.on('data', (chunk: Buffer) => {
+      if (done || failed) return;
+      pending += utf8Decoder.write(chunk);
+      drain(false);
+      if (done) stopDecompressor();
+    });
+    decompressor.on('end', () => {
+      if (done || failed) return;
+      pending += utf8Decoder.end();
+      drain(true);
+    });
+    decompressor.on('error', () => {
+      failed = true;
+    });
     return {
       onData: (chunk: Buffer) => {
-        if (done) return;
-        pending += chunk.toString('utf8');
-        drain(false);
+        if (done || failed) return;
+        if (decompressor.writableLength + chunk.length > CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES) {
+          stopDecompressor();
+          return;
+        }
+        try {
+          decompressor.write(chunk);
+        } catch {
+          stopDecompressor();
+        }
       },
       onEnd: () => {
-        if (!done) drain(true);
+        if (done || failed) return;
+        try {
+          decompressor.end();
+        } catch {
+          stopDecompressor();
+        }
+      },
+      onError: () => {
+        stopDecompressor();
       },
     };
   };
@@ -1910,7 +1978,10 @@ function prepareLocalBridgeBody(opts: PrepareLocalBridgeBodyOptions): unknown {
     });
     body = historySafe;
   }
-  return body;
+  // Runs inside the bridge, after runtime request policies and immediately
+  // before Chat/Anthropic/Pi serialization. Do not request backend encryption
+  // when reconstructing the reply as plaintext Responses tool calls.
+  return prepareCodexPlaintextCollaborationRequest(body);
 }
 
 function rewriteAnthropicBridgeModel(model: string, stripPrefix: string | undefined): string {
@@ -3078,7 +3149,17 @@ function tryReadSseEvent(line: string): { event: string | null; data: Record<str
   return { event: frame.event, data: frame.data };
 }
 
+function sanitizeUpstreamOriginForLog(upstreamBase: string): string {
+  try {
+    const origin = new URL(upstreamBase).origin;
+    return origin && origin !== 'null' ? origin : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function createCodexResponseObserver(): ResponseObserver {
+  const loggedCompressedEncodings = new Set<string>();
   return (ctx) => {
     try { maybeRecordXaiRateLimit(ctx); } catch { /* Display-only; preserve successful responses. */ }
     if (ctx.method !== 'POST') return null;
@@ -3091,7 +3172,18 @@ function createCodexResponseObserver(): ResponseObserver {
     if (!isSse && !isJson) return null;
     // 压缩响应无法按明文 UTF-8 扫描 SSE 帧或 JSON；直接跳过，避免产生误报的提前闭流告警。
     const contentEncoding = headerValue(ctx.responseHeaders, 'content-encoding').toLowerCase();
-    if (contentEncoding !== '' && contentEncoding !== 'identity') return null;
+    if (contentEncoding !== '' && contentEncoding !== 'identity') {
+      const upstreamOrigin = sanitizeUpstreamOriginForLog(ctx.upstreamBase);
+      const skipKey = `${upstreamOrigin}\0${contentEncoding}`;
+      if (!loggedCompressedEncodings.has(skipKey) && loggedCompressedEncodings.size < 32) {
+        loggedCompressedEncodings.add(skipKey);
+        log.info('codex response observer skipped compressed response', {
+          upstreamOrigin,
+          contentEncoding,
+        });
+      }
+      return null;
+    }
 
     const startedAt = Date.now();
     const utf8Decoder = new StringDecoder('utf8');
@@ -4005,6 +4097,7 @@ function createTransformRequestChain(
   pricing: XaiRequestPricing = new Map(),
   /** 是否是供应商分享受邀者的 proxy，沿用分享来源隔离与请求转换规则。 */
   guest = false,
+  onPlaintextResponse?: (ctx: RequestTransformCtx) => void,
 ): RequestTransform[] {
   const execFunctionAdapterTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body)) return null;
@@ -4023,8 +4116,13 @@ function createTransformRequestChain(
     const requestModel = String(body.model ?? '');
     const gatewayDialect = providerId === 'xd' && isXdGatewayUpstream(upstreamBase) &&
       (isXdGrokWireModel(requestModel) || /^(?:deepseek\/|bytedance-seed\/|doubao-seed-)/.test(requestModel));
-    return execAdapter.adaptRequest(body, ctx.reqId,
-      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, knownEndpoint || gatewayDialect);
+    const lowerNamespaces = knownEndpoint || gatewayDialect;
+    const adapted = execAdapter.adaptRequest(lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body, ctx.reqId,
+      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, lowerNamespaces);
+    // This selected compatibility path lowers private namespaces to public
+    // function tools. Its replies carry plaintext, unlike native Responses.
+    if (adapted && lowerNamespaces) onPlaintextResponse?.(ctx);
+    return adapted;
   };
   const providerRequestTransform: RequestTransform = (body, ctx) => {
     if (!isPlainObject(body) || !ctx.upstreamBase) return null;
@@ -4221,6 +4319,7 @@ async function createCodexProxyHandle(
   // identity marker cannot be forged by header values or leak into the next request;
   // it also needs no settlement bookkeeping for cancelled/local-handler requests.
   const crossProviderRequests = new WeakSet<Readonly<Record<string, string>>>();
+  const plaintextCollaborationResponses = new WeakSet<Readonly<Record<string, string>>>();
   const activateCallIdRecovery = createArmedHttpRecoveryStripTransform(true, responsesCallIdLengthRule.id);
   const applyConfirmedCallIdLimit = createActiveStripTransform({
     controller: responsesCallIdLengthStripController,
@@ -4301,6 +4400,9 @@ async function createCodexProxyHandle(
       }
       if (!decision?.localHandler && guestProviderId && (isOpenAiSubscriptionProviderId(guestProviderId) || guestAccount?.sharedProviderId === guestProviderId))
         return { ...decision, headerOverride: { ...decision?.headerOverride, 'accept-encoding': 'identity' } };
+      // These handlers construct Responses items from Chat/Anthropic/Pi tool
+      // calls. Native Responses forwarding never establishes this proof.
+      if (decision?.localHandler) plaintextCollaborationResponses.add(ctx.headers);
       if (decision?.localHandler || ctx.method !== 'POST' || !ctx.url.split('?', 1)[0]?.endsWith('/responses')) return decision;
       if (!isXaiUpstream(decision?.upstreamOverride ?? '') && !localCustomResponses.has(ctx.headers)) return decision;
       // Response observers receive raw wire bytes. Negotiate plaintext for every routed
@@ -4384,7 +4486,8 @@ async function createCodexProxyHandle(
     // 默认上游 = gateway(含 /v1)；普通模型 + oauth 由 routingTransform 覆盖到 ChatGPT。
     upstream: () => buildCodexGatewayBaseUrl(),
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined).map(
+    transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
+      ctx => { plaintextCollaborationResponses.add(ctx.headers); }).map(
       (transform): RequestTransform => {
         // Namespaced Responses use a frozen Provider route. Preserve its native
         // fields and model. The dedicated transform below reconciles effort
@@ -4435,6 +4538,7 @@ async function createCodexProxyHandle(
           createCodexCollaborationMarkerTransform({
             contentType: String(headers['content-type'] ?? ''),
             contentEncoding: String(headers['content-encoding'] ?? ''),
+            plaintext: plaintextCollaborationResponses.has(ctx.headers),
           }),
         ) ?? new PassThrough(),
       };

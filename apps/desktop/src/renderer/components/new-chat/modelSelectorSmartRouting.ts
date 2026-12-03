@@ -53,6 +53,8 @@ export interface ModelSelectorRoutingModeInput {
   currentProviderId?: string | null;
   modelId: string;
   remoteAgentDeviceId: string | null;
+  /** 草稿/面板当前选中的插件引擎：生效时隐式供应商路由改按插件引擎判定，不误查底下隐藏的内置模型。 */
+  activePluginEngine?: { providerId: string; modelId: string; deviceId?: string | null } | null;
   catalogHostDeviceId?: string;
   homeDeviceId?: string;
   deviceIdProp?: string;
@@ -91,6 +93,7 @@ export function resolveModelSelectorRoutingMode(
     currentProviderId,
     modelId,
     remoteAgentDeviceId,
+    activePluginEngine,
     catalogHostDeviceId,
     homeDeviceId,
     deviceIdProp,
@@ -109,11 +112,17 @@ export function resolveModelSelectorRoutingMode(
   const effectiveActive: ModelGroupSelection | null = modelGroups?.active ?? (
     modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && currentProviderId)
     && !modelGroups.memberPinned
-      ? implicitSourceRouteSelection(modelGroups.config, {
-          providerId: currentProviderId,
-          model: modelId,
-          agentDeviceId: remoteAgentDeviceId,
-        })
+      ? implicitSourceRouteSelection(modelGroups.config, activePluginEngine
+          ? {
+              providerId: activePluginEngine.providerId,
+              model: activePluginEngine.modelId,
+              agentDeviceId: activePluginEngine.deviceId ?? null,
+            }
+          : {
+              providerId: currentProviderId,
+              model: modelId,
+              agentDeviceId: remoteAgentDeviceId,
+            })
       : null
   );
 
@@ -298,6 +307,7 @@ export interface ModelSelectorTriggerRoutingInput {
   activeSourceId?: string | null;
   modelId: string;
   agentDeviceId: string | null;
+  activePluginEngine?: { providerId: string; modelId: string; deviceId?: string | null } | null;
   t: TFunction;
 }
 
@@ -327,6 +337,7 @@ export function resolveModelSelectorTriggerRouting(
     activeSourceId,
     modelId,
     agentDeviceId,
+    activePluginEngine,
     t,
   } = input;
 
@@ -338,6 +349,7 @@ export function resolveModelSelectorTriggerRouting(
     currentProviderId: currentProviderId ?? activeSourceId,
     modelId,
     remoteAgentDeviceId: agentDeviceId,
+    activePluginEngine,
     checkSavedSource,
   });
 
@@ -660,6 +672,10 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
           : pluginEngines.onSelect;
       const hit = sourceRoutePluginEngines.hit(selection.providerId, selection.modelId);
       if (!hit) {
+        // 在智能路由生效时于具体成员格内调档 = 显式拉出该成员单用，走 onSelect 解绑并钉选。
+        if (mode !== 'pick' && (activeSourceRoute || customRouteActive || !!pendingSourceRoute)) {
+          return pluginEngines.onSelect(selection);
+        }
         return delegate(selection);
       }
       if (pickMerged) {
@@ -709,6 +725,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     pickMerged,
     attachSourceRoute,
     customRouteActive,
+    activeSourceRoute,
   ]);
 
   const resolveStoredProviderAlias = useCallback(
