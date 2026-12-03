@@ -8,6 +8,7 @@ import {
   isByokProviderId,
   isOpenAiSubscriptionProvider,
   isOrganizationManagedProvider,
+  type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
 
@@ -58,6 +59,25 @@ export function isPayAsYouGoProvider(provider: Pick<ProviderView, 'id' | 'access
   return provider?.access?.kind === 'api' || provider?.id === 'xd';
 }
 
+type RoutingProviderView = ProviderView & {
+  zhipuCodingPlanUsage?: boolean;
+  zhipuCodingPlanUsageAgents?: unknown;
+};
+
+function isZhipuCodingPlanProviderView(view: RoutingProviderView, agent?: AgentKind): boolean {
+  if (view.auth?.method !== 'apiKey') return false;
+  const routing = view.routing ?? {};
+  const agents = view.zhipuCodingPlanUsageAgents;
+  if (Array.isArray(agents) && agents.length > 0 && agents.every(value => ['claude-code', 'codex', 'pi'].includes(value))) {
+    return agent ? agents.includes(agent) : true;
+  }
+  if (!agent) return view.zhipuCodingPlanUsage === true || Object.values(routing).some(isZhipuCodingPlanRoute);
+  if (isZhipuCodingPlanRoute(routing[agent])) return true;
+  if (view.zhipuCodingPlanUsage !== true) return false;
+  const enabled = Object.entries(routing).filter(([, route]) => route && !route.disabled);
+  return enabled.length === 1 && enabled[0]?.[0] === agent && !routing[agent]?.upstream;
+}
+
 /**
  * 智能路由「自动」选法下每个来源的默认优先级档位(2026-12-03 用户裁决，前后端共用同一口径)：
  * - primary（主力）：本机/自有电脑的订阅来源（含 OAuth、编码套餐、本地免认证模型）及插件执行引擎；
@@ -69,7 +89,7 @@ export function defaultModelGroupSourceTier(input: {
   agentKind?: ModelGroupAgentKind;
   providerId: string;
   agentDeviceId?: string | null;
-  provider?: (ProviderView & { zhipuCodingPlanUsage?: boolean }) | null;
+  provider?: RoutingProviderView | null;
   accountPayAsYouGo?: boolean;
 }): ModelGroupTier {
   if (input.accountPayAsYouGo) return 'fallback';
@@ -78,9 +98,8 @@ export function defaultModelGroupSourceTier(input: {
   if ((view && isOrganizationManagedProvider(view)) || isByokProviderId(input.providerId)) return 'secondary';
   if (input.agentKind === 'acp' || pluginEngineKeyFromProviderId(input.providerId) !== null) return 'primary';
   if (view) {
-    const isZhipuCodingPlan = view.zhipuCodingPlanUsage === true
-      || (view.auth?.method === 'apiKey' && Object.values(view.routing ?? {}).some((route) => isZhipuCodingPlanRoute(route)));
-    if (isKimiCodingProviderView(view) || isOpenCodeGoProviderView(view) || isZhipuCodingPlan) {
+    const agent = input.agentKind === 'cc' ? 'claude-code' : input.agentKind;
+    if (isKimiCodingProviderView(view, agent) || isOpenCodeGoProviderView(view, agent) || isZhipuCodingPlanProviderView(view, agent)) {
       return 'primary';
     }
     if (view.auth?.method === 'none') return 'primary';

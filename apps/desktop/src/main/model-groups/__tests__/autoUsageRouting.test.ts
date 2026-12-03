@@ -466,6 +466,57 @@ describe('modelGroupWhyText & remote privacy/protocol compatibility', () => {
 
   // 回归(独立审查 P1 #1 / P2 #4)：本地 Zhipu/Z.AI 编码套餐、Kimi/OpenCode Go、本地 Ollama(auth=none)均属默认主力，
   // 即使被用户手动移到兜底档也标 tierReserve(而非 paygReserve)；只有真正的个人按量 API Key / 账号池按量 Key / Cindy AI 默认兜底。
+  it.each([
+    ['Kimi Coding', 'https://api.kimi.com/coding/v1'],
+    ['OpenCode Go', 'https://opencode.ai/zen/go/v1'],
+    ['GLM Coding Plan', 'https://open.bigmodel.cn/api/coding/paas/v4'],
+  ])('uses the candidate engine rather than the provider-wide %s tier when routing', async (name, upstream) => {
+    const model = { id: 'test-model', name: 'Test Model', mode: 'chat' };
+    const mixed = {
+      id: 'mixed', name, source: 'user', connected: true,
+      auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['claude-code', 'pi'],
+      models: { 'claude-code': [model], pi: [model] },
+      routing: { 'claude-code': { upstream }, pi: { upstream: 'https://payg.example/v1' } },
+    } as unknown as ProviderView;
+    const byok = { ...mixed, id: 'byok-backup', source: 'organization', access: { kind: 'managed' } } as ProviderView;
+    const candidate = { agentKind: 'pi', providerId: mixed.id, model: model.id } as const;
+    let route = autoRoute([candidate, { ...candidate, providerId: byok.id }]);
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }),
+      views: async () => [mixed, byok],
+      agents: () => ['claude-code', 'pi'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolve = () => resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+
+    expect(defaultModelGroupSourceTier({ providerId: mixed.id, provider: mixed })).toBe('primary');
+    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: byok.id } });
+    route = { ...route, candidates: [...route.candidates, { ...candidate, agentKind: 'cc' }] };
+    expect(await resolve()).toMatchObject({ outcome: 'routed', route: { providerId: mixed.id, agentKind: 'cc' } });
+  });
+
+  it('uses the redacted GLM hints without assuming a legacy mixed provider offers a plan on every engine', () => {
+    const legacy = {
+      id: 'glm', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': { wireProtocol: 'anthropic-messages' }, pi: { wireProtocol: 'openai-chat' } },
+      zhipuCodingPlanUsage: true,
+    } as unknown as ProviderView & { zhipuCodingPlanUsage: boolean };
+    const current = { ...legacy, zhipuCodingPlanUsageAgents: ['claude-code'] };
+    const single = { ...legacy, routing: { 'claude-code': legacy.routing['claude-code'] } };
+    const tier = (provider: typeof legacy, agentKind?: 'cc' | 'pi') =>
+      defaultModelGroupSourceTier({ providerId: provider.id, provider, agentKind });
+
+    expect(tier(legacy)).toBe('primary');
+    expect(tier(legacy, 'pi')).toBe('fallback');
+    expect(tier(single, 'cc')).toBe('primary');
+    expect(tier(current, 'cc')).toBe('primary');
+    expect(tier(current, 'pi')).toBe('fallback');
+  });
+
   it('classifies default tiers across coding plans, local no-auth models, shares, BYOK, plugin engines, and PAYG sources', async () => {
     const zhipuLocal = {
       id: 'zhipu-coding',
