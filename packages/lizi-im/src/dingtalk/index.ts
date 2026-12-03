@@ -1109,7 +1109,8 @@ function formatMarkdownChunk(
     0,
     remainder.length - trailingWhitespace.length,
   );
-  const blockPrefix = continuationPrefix ? "" : markdownBlockPrefix(formattedText);
+  let blockPrefix = continuationPrefix ? "" : markdownBlockPrefix(formattedText);
+  if (blockPrefix) blockPrefix += formattedText.slice(blockPrefix.length).match(/^[ \t]*/)?.[0] ?? "";
   const hasFormattedText = formattedText.length > blockPrefix.length;
   return (
     continuationPrefix + leadingWhitespace +
@@ -1257,8 +1258,13 @@ function findMarkdownChunkSpans(text: string): {
       const previousPrefix = markdownBlockPrefix(text.slice(previousLineStart, index));
       const nextPrefix = markdownBlockPrefix(text.slice(index + 1));
       const quotePrefix = /^(?: {0,3}>[ \t]?)+$/;
-      const continuesQuote = quotePrefix.test(previousPrefix) && quotePrefix.test(nextPrefix) &&
-        previousPrefix.replace(/[^>]/g, "") === nextPrefix.replace(/[^>]/g, "");
+      const previousQuote = previousPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+      const previousBlock = previousPrefix.slice(previousQuote.length);
+      const nextIndent = text.slice(index + 1 + nextPrefix.length).match(/^[ \t]*/)?.[0].length ?? 0;
+      const continuesQuote = previousQuote && quotePrefix.test(nextPrefix) &&
+        previousQuote.replace(/[^>]/g, "") === nextPrefix.replace(/[^>]/g, "") &&
+        !/^ {0,3}#{1,6}[ \t]+/.test(previousBlock) &&
+        (!previousBlock || nextIndent >= previousBlock.length);
       if (/^[ \t]*\r?\n/.test(text.slice(index + 1)) ||
         (nextPrefix && !continuesQuote) ||
         /^ {0,3}#{1,6}[ \t]+/.test(text.slice(previousLineStart, index))) {
