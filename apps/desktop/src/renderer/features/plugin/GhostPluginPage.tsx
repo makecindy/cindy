@@ -1474,6 +1474,8 @@ function LocalPluginCatalogSource({
   // 打开插件详情并滚到「配置」区(就绪弹窗的「去配置」动作)。详情视图
   // 可能尚未挂载,滚动排到渲染之后的下一帧;减弱动效时改即时定位。
   const openGhostConfiguration = useCallback((id: string) => {
+    marketDetailRequestRef.current += 1;
+    setMarketDetail(null);
     setSelectedId(id);
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     requestAnimationFrame(() => {
@@ -1490,6 +1492,10 @@ function LocalPluginCatalogSource({
       const ghost = findInstalledGhostByInstanceId(ghosts, id) ?? null;
       if (!ghost) return;
       if (!ghost.manifest.command || ghost.retirement) return;
+      const owner = contributionOwnerRef.current;
+      const view = contributionView.current.token;
+      const stillHere = () => contributionMounted.current && contributionOwnerRef.current === owner &&
+        contributionView.current.token === view;
       // 使用前置门:点击时现查配置就绪度(main 侧确定性判定),未就绪先
       // 弹窗引导去配置。查询失败不拦——运行期 networkSlot 仍会兜底报错,
       // 这里拦不住只是少了一次前置提醒,不能因此把能用的插件挡在门外。
@@ -1500,6 +1506,7 @@ function LocalPluginCatalogSource({
         setupStatus = null;
       }
       if (setupStatus && !setupStatus.ready) {
+        if (!stillHere()) return;
         const goConfigure = await confirm({
           title: t('settings.ghosts.setupGate.title', { name: displayName }),
           description: formatSetupGateDescription(setupStatus, t),
@@ -1508,7 +1515,7 @@ function LocalPluginCatalogSource({
           // 主操作「去配置」非破坏性,默认焦点落主按钮(弹窗契约的适用场景)。
           autoFocusConfirm: true,
         });
-        if (goConfigure) openGhostConfiguration(id);
+        if (goConfigure && stillHere()) openGhostConfiguration(id);
         return;
       }
       const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);

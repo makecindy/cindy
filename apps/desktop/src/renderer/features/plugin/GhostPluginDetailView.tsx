@@ -505,7 +505,7 @@ export function GhostPluginDetailView({
         } : undefined} />
 
         {remote ? remoteConfiguration : hasConfiguration ? (
-          <PluginDetailSection title={t('settings.ghosts.detail.configurationTitle')}>
+          <PluginDetailSection title={t('settings.ghosts.detail.configurationTitle')} titleId="ghost-configuration-title">
             <div className="min-w-0 space-y-3">
               {ghost?.manifest.browserExtension ? (
                 <div className="flex flex-wrap items-center gap-3">

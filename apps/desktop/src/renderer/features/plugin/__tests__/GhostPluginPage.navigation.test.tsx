@@ -27,9 +27,10 @@ import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationFor
 import { toast } from '@/lib/toast';
 import { getDraft as getWorkspaceDraft, patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
-const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders } = vi.hoisted(() => ({
+const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders, confirmDialog } = vi.hoisted(() => ({
   readmeRenders: vi.fn(),
   detailRenders: vi.fn(),
+  confirmDialog: vi.fn(),
   catalog: { device: null as { deviceId: string; name: string } | null },
   pickAndUpdateGhost: vi.fn(),
   auth: {
@@ -78,7 +79,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => translation,
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn() }),
+  useConfirmDialog: () => ({ confirm: confirmDialog }),
 }));
 
 const detail: PluginMarketDetail = {
@@ -164,6 +165,7 @@ beforeEach(() => {
   auth.dataOwnerGeneration += 1;
   detailRenders.mockClear();
   readmeRenders.mockClear();
+  confirmDialog.mockReset();
   catalog.device = null;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
@@ -806,6 +808,49 @@ async function openFromCatalog() {
 }
 
 describe('plugin page return navigation', () => {
+  // Unit: real market detail and installed detail. An installed command plugin needs a setting.
+  it('opens the installed configuration from the market conversation action', async () => {
+    const manifest: PluginMarketDetail['manifest'] = {
+      ...detail.manifest, command: detail.ghostId, settingsHtml: 'settings.html',
+      setup: { requires: [{ anyOf: [{ kind: 'kv', key: 'mode', label: 'Mode' }] }] },
+    };
+    const market: PluginMarketDetail = { ...detail, manifest, namespace: null, installState: 'installed' };
+    const installed: InstalledGhost = {
+      manifest, dir: path.join('plugins', detail.ghostId), namespace: null, namespaceState: 'confirmed', enabled: true,
+      publishingSource: { kind: 'public-market', pluginId: detail.pluginId },
+      approval: { state: 'approved', revision: 'configuration-test' },
+    };
+    let ghosts: InstalledGhost[] = [];
+    const changed = new Set<Parameters<typeof window.electronAPI.ghosts.onChanged>[0]>();
+    window.electronAPI.ghosts.listSync = () => ({ ghosts });
+    window.electronAPI.ghosts.onChanged = callback => { changed.add(callback); return () => { changed.delete(callback); }; };
+    window.electronAPI.ghosts.setupStatus = vi.fn().mockResolvedValue({
+      ready: false, missingGroups: [[{ ref: 'kv:mode', label: 'Mode', kind: 'kv' }]], reauth: [],
+    });
+    let completeDetail!: (value: PluginMarketDetail) => void;
+    loadDetail.mockImplementationOnce(() => new Promise(resolve => { completeDetail = resolve; }));
+    confirmDialog.mockResolvedValueOnce(true);
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+
+    render(page('/plugins'));
+    await openFromCatalog();
+    // A local install can become visible while the market detail is loading.
+    await act(async () => {
+      ghosts = [installed];
+      changed.forEach(callback => callback({ ghosts }));
+      completeDetail(market);
+    });
+    const action = await screen.findByRole('button', { name: 'settings.ghosts.detail.chatAction' });
+    expect(detailRenders).toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' })).toBeNull();
+    fireEvent.click(action);
+    await waitFor(() => expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
+      confirmText: 'settings.ghosts.setupGate.configure',
+    })));
+    const configuration = await screen.findByRole('heading', { name: 'settings.ghosts.detail.configurationTitle' });
+    await waitFor(() => expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(configuration));
+  });
+
   it('shows the first three official catalog icons on the empty installed tab', async () => {
     const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
     const catalogItem = (id: string, publisherKind: 'official' | 'personal' = 'official') => ({
