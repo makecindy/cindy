@@ -141,10 +141,10 @@ function UnifiedLineRow({
   return (
     <div className={cn('flex min-h-[20px] w-full', lineClass(line.type))}>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        {line.oldLineNumber ?? ''}
+        <span className="text-11">{line.oldLineNumber ?? ''}</span>
       </span>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        {line.newLineNumber ?? ''}
+        <span className="text-11">{line.newLineNumber ?? ''}</span>
       </span>
       <span className="w-5 shrink-0 select-none text-center">{prefix(line.type)}</span>
       <CodeContent line={line} html={html} inlineRanges={inlineRanges} noNewlineLabel={noNewlineLabel} wordWrap={wordWrap} />
@@ -214,7 +214,7 @@ function SplitCell({
   return (
     <div className={cn('flex min-w-0 overflow-hidden border-r border-[var(--border-default)]', className)}>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        {line ? side === 'left' ? line.oldLineNumber ?? '' : line.newLineNumber ?? '' : ''}
+        <span className="text-11">{line ? side === 'left' ? line.oldLineNumber ?? '' : line.newLineNumber ?? '' : ''}</span>
       </span>
       <span className="w-5 shrink-0 select-none text-center">{line ? prefix(line.type) : ''}</span>
       {line ? (
