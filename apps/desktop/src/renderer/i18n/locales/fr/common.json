@@ -9537,7 +9537,7 @@
         "subscribeStartTask": "Peut choisir le modèle des nouvelles tâches",
         "subscribeStartTaskDetail": "Lorsqu’une nouvelle tâche utilise un modèle qu’il propose, il lit le premier message et choisit l’un de vos modèles connectés. Ce point intervient uniquement avant le premier message.",
         "card": "Affiche des cartes de message",
-        "cardExternalLink": "Les cartes peuvent déclarer des liens externes qui ouvrent votre navigateur après confirmation",
+        "cardExternalLink": "Cliquer sur un lien externe dans une carte l’ouvre directement dans le navigateur",
         "cardExternalLinkDetail": "Cliquer sur un lien de carte ouvre directement l'URL dans le navigateur du système. Seules les adresses http/https sont autorisées.",
         "notify": "Peut afficher des bannières système (bandeau discret en haut de l'écran)",
         "notifyDetail": "Le texte des bannières est fourni par ce plugin et porte son nom ; elles disparaissent automatiquement et ne bloquent jamais votre travail.",
