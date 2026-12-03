@@ -61,23 +61,37 @@ export type ClaudeCliLongLivedTokenResult =
  * 一个独立的控制台窗口:提示与输入都在官方 CLI 里完成,Cindy 不读取、不中转授权码;
  * `/wait` 让 cmd 等 CLI 退出,结论照旧以随后的 `auth status --json` 为准。
  *
- * cmd 取 `%SystemRoot%\System32` 下的固定路径,不信 PATH / ComSpec。CLI 路径来自 userData,
- * 可能含 `%NAME%` 或 `!`:双引号挡不住 cmd 的变量展开,所以路径只经专用环境变量传入,
- * 命令文本里只有字面量与 `%VAR%` 引用(展开结果不会再被展开),并以 `/v:off` 关闭延迟展开;
+ * cmd 取 `%SystemRoot%\System32` 下的固定路径,不信 PATH / ComSpec。不变量:任何动态值都不进
+ * cmd 命令文本。CLI 路径来自 userData(可能含 `%NAME%` 或 `!`),实参里有续签时的 `--email`
+ * (可能含 `&`、`|` 等 cmd 元字符):双引号挡不住 cmd 的变量展开,所以路径与每个实参都只经
+ * 专用环境变量传入,命令文本里只有字面量与带引号的 `"%VAR%"` 引用(展开结果不会再被展开,
+ * 引号内的元字符按字面处理),值里的 `"` 写成 `""` 以保持引号配对,并以 `/v:off` 关闭延迟展开;
  * 与 scripts/shared/pnpm-invocation.mjs 的 cmd 转发同一做法。
  */
 export const CLAUDE_LOGIN_CLI_ENV = 'CINDY_CLAUDE_LOGIN_CLI';
+export const CLAUDE_LOGIN_ARG_ENV_PREFIX = 'CINDY_CLAUDE_LOGIN_ARG_';
 
 export function buildWindowsVisibleConsoleSpawn(
   binary: string,
   args: string[],
   systemRoot: string = process.env.SystemRoot ?? 'C:\\Windows',
 ): { file: string; args: string[]; env: Record<string, string> } {
-  const command = ['start', '"Claude Code"', '/wait', `"%${CLAUDE_LOGIN_CLI_ENV}%"`, ...args].join(' ');
+  const env: Record<string, string> = {};
+  const viaEnv = (name: string, value: string) => {
+    env[name] = value.replace(/"/g, '""');
+    return `"%${name}%"`;
+  };
+  const command = [
+    'start',
+    '"Claude Code"',
+    '/wait',
+    viaEnv(CLAUDE_LOGIN_CLI_ENV, binary),
+    ...args.map((arg, index) => viaEnv(`${CLAUDE_LOGIN_ARG_ENV_PREFIX}${index}`, arg)),
+  ].join(' ');
   return {
     file: path.win32.join(systemRoot, 'System32', 'cmd.exe'),
     args: ['/d', '/s', '/v:off', '/c', `"${command}"`],
-    env: { [CLAUDE_LOGIN_CLI_ENV]: binary },
+    env,
   };
 }
 

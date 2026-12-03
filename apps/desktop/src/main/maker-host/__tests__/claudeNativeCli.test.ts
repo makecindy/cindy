@@ -60,6 +60,7 @@ vi.mock('node:worker_threads', () => ({
 
 import {
   buildWindowsVisibleConsoleSpawn,
+  CLAUDE_LOGIN_ARG_ENV_PREFIX,
   CLAUDE_LOGIN_CLI_ENV,
   claudeCliNetworkEnv,
   parseClaudeCliLoginStatus,
@@ -419,7 +420,8 @@ describe('runClaudeCliLogin', () => {
       expect(h.spawn.mock.calls[0]![0]).toBe(h.binary);
       const [file, args, options] = h.spawn.mock.calls[1]!;
       expect(file).toMatch(/System32[\\/]cmd\.exe$/i);
-      expect(args).toEqual(['/d', '/s', '/v:off', '/c', `"start "Claude Code" /wait "%${CLAUDE_LOGIN_CLI_ENV}%" auth login --claudeai"`]);
+      const arg = (index: number) => `"%${CLAUDE_LOGIN_ARG_ENV_PREFIX}${index}%"`;
+      expect(args).toEqual(['/d', '/s', '/v:off', '/c', `"start "Claude Code" /wait "%${CLAUDE_LOGIN_CLI_ENV}%" ${arg(0)} ${arg(1)} ${arg(2)}"`]);
       // 含 %OS% / ! 的路径不进命令文本,避免 cmd 展开改写可执行路径。
       expect((args as string[]).join(' ')).not.toContain('%OS%');
       expect((args as string[]).join(' ')).not.toContain('!');
@@ -429,7 +431,31 @@ describe('runClaudeCliLogin', () => {
         windowsVerbatimArguments: true,
         env: expect.objectContaining({ [CLAUDE_LOGIN_CLI_ENV]: h.binary }),
       });
-      expect(buildWindowsVisibleConsoleSpawn(h.binary!, ['auth', 'login', '--claudeai']).env).toEqual({ [CLAUDE_LOGIN_CLI_ENV]: h.binary });
+      expect(buildWindowsVisibleConsoleSpawn(h.binary!, ['auth', 'login', '--claudeai']).env).toEqual({
+        [CLAUDE_LOGIN_CLI_ENV]: h.binary,
+        [`${CLAUDE_LOGIN_ARG_ENV_PREFIX}0`]: 'auth',
+        [`${CLAUDE_LOGIN_ARG_ENV_PREFIX}1`]: 'login',
+        [`${CLAUDE_LOGIN_ARG_ENV_PREFIX}2`]: '--claudeai',
+      });
+    });
+
+    it('续签时的 --email 也只经环境变量传入:含 cmd 元字符或引号的邮箱不进命令文本', async () => {
+      const email = 'a&calc|b^c"d%OS%@example.com';
+      h.spawn
+        .mockImplementationOnce(() => fakeChild({ stdout: LOGGED_OUT }))
+        .mockImplementationOnce(() => fakeChild({ code: 0 }))
+        .mockImplementationOnce(() => fakeChild({ stdout: SUBSCRIPTION }));
+      await runClaudeCliLogin(new AbortController().signal, undefined, { expectedEmail: email });
+      const [, args, options] = h.spawn.mock.calls[1]!;
+      const text = (args as string[]).join(' ');
+      for (const fragment of ['example.com', '&', '|', '^', '%OS%']) expect(text).not.toContain(fragment);
+      // 命令文本只剩字面量与 "%VAR%" 引用。
+      expect(text.replace(/"%[A-Z_0-9]+%"/g, '')).toMatch(/^[\w/: "-]*$/);
+      expect((options as { env: Record<string, string> }).env).toMatchObject({
+        [`${CLAUDE_LOGIN_ARG_ENV_PREFIX}3`]: '--email',
+        // 值里的引号写成 "" 保持 cmd 的引号配对,元字符留在引号内按字面处理。
+        [`${CLAUDE_LOGIN_ARG_ENV_PREFIX}4`]: 'a&calc|b^c""d%OS%@example.com',
+      });
     });
 
     it('取消时只经进程句柄结束根 cmd,不按 PID 结束进程树(不波及 CLI 拉起的浏览器)', async () => {
