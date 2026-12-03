@@ -21,6 +21,7 @@ import { BotAvatar } from '@/features/bots/BotAvatar';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 import { Kbd } from '@/components/ui/kbd';
@@ -85,9 +86,13 @@ export function PermissionPrompt({
   permission,
   onRespond,
   companion,
-  keyboardShortcutsEnabled = true,
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PermissionPromptProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
   const { toolName, input, description, suggestions, autoReviewUnavailable,
     autoReviewReason, submitting, submissionFailed } = permission;

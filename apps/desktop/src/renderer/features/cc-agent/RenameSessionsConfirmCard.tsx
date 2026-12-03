@@ -13,6 +13,7 @@ import { Check, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { useSplitPaneFocus } from './splitPaneFocus';
 import type { PendingRenameSessionsConfirm } from '@/lib/makerChatStore';
 
 interface RenameSessionsConfirmCardProps {
@@ -23,11 +24,15 @@ interface RenameSessionsConfirmCardProps {
 }
 
 export function RenameSessionsConfirmCard({
-  keyboardShortcutsEnabled = true,
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   pending,
   onRespond,
 }: RenameSessionsConfirmCardProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
 
   const handleSubmit = useCallback(() => {
     onRespond({ confirmed: true });

@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
 
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
@@ -57,9 +58,13 @@ interface PlanActionCardProps {
 // ---------------------------------------------------------------------------
 
 export function PlanActionCard({
-  requestId, onRespond, onCancel, keyboardShortcutsEnabled = true,
+  requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const [feedback, setFeedback] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   // Important #3: once the user triggers Approve or Feedback, freeze the card

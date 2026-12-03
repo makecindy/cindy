@@ -46,6 +46,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useAutoResize } from '@/hooks/useAutoResize';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { shouldCardShortcutYield } from '@/lib/editableKeyboardTarget';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { cn } from '@/lib/utils';
 import type { AskUserDraft, AskUserViewerState, PendingAskUser } from '@/lib/makerChatStore';
@@ -246,7 +247,7 @@ export function AskUserQuestionPrompt({
 }
 
 function AskUserQuestionForm({
-  keyboardShortcutsEnabled = true,
+  keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
   sessionId,
   allowImageAttachments = false,
   pending,
@@ -264,6 +265,10 @@ function AskUserQuestionForm({
   hostVisible = true,
 }: AskUserQuestionPromptProps) {
   const { t } = useTranslation();
+  // A companion split pane (e.g. a group chat) reports whether it owns the route;
+  // callers that already pass task ownership are unaffected outside such panes.
+  const paneFocused = useSplitPaneFocus();
+  const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const fileContext = useChatSessionFile();
   const { requestId, questions } = pending;
   const totalQuestions = questions.length;

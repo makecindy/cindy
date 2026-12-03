@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SyntheticInteraction, interactionKinds, windowShortcutKinds, type InteractionKind,
 } from '../../../scripts/fixtures/permission-focus/interaction-cards';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   // Question file references load the shared i18n initializer transitively.
@@ -74,5 +75,34 @@ describe.each(interactionKinds)('%s primary action', (kind) => {
     await user.click(within(f.card('A')).getByRole('button', { name: new RegExp(names[kind]) }));
     await waitFor(() => expect(f.respond).toHaveBeenCalledTimes(1));
     expect(f.respond.mock.calls[0].slice(0, 2)).toEqual(['A', 'request-A']);
+  });
+});
+
+// Group chats reuse these cards inside a companion split pane without passing
+// task ownership; the pane's focus context alone must keep them out of B's keys.
+describe.each(windowShortcutKinds)('%s inside a companion split pane', (kind) => {
+  function renderPane(paneOwnsRoute: boolean, reversed: boolean) {
+    const respond = vi.fn();
+    const pane = <SplitPaneFocusContext.Provider key="A" value={paneOwnsRoute}>
+      <SyntheticInteraction kind={kind} session="A" enabled onRespond={respond} />
+    </SplitPaneFocusContext.Provider>;
+    const task = <SyntheticInteraction key="B" kind={kind} session="B" enabled={!paneOwnsRoute}
+      onRespond={respond} />;
+    render(<>{reversed ? [task, pane] : [pane, task]}</>);
+    return respond;
+  }
+
+  it.each([false, true])('leaves Escape to the focused task (reverse registration: %s)', async (reversed) => {
+    const respond = renderPane(false, reversed);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+    expect(respond.mock.calls[0].slice(0, 2)).toEqual(['B', 'request-B']);
+  });
+
+  it('handles Escape itself once the pane owns the route', async () => {
+    const respond = renderPane(true, false);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+    expect(respond.mock.calls[0].slice(0, 2)).toEqual(['A', 'request-A']);
   });
 });
