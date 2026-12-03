@@ -8,7 +8,10 @@ import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
-import type { VoiceInputDataSnapshot } from '../shared/voiceInputData';
+import {
+  readVoiceGlobalShortcutSupportedFromArgv,
+  type VoiceInputDataSnapshot,
+} from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -1555,12 +1558,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // 应用级快捷键 (shared/appShortcuts registry 的用户 override 通道)。
-  // renderer 只拿 overrides + platform, 生效值合并在 renderer 侧用同一份
+  // renderer 拿 overrides 与平台能力, 生效值合并在 renderer 侧用同一份
   // shared 代码完成 —— 与 main 消费端判定不漂移。
   appShortcuts: {
     getState: (): {
       overrides: Record<string, unknown>;
       platform: string;
+      linuxX11?: boolean;
       globalFailures?: unknown;
     } => ipcRenderer.sendSync('app-shortcuts:get'),
     setOverride: (id: string, combo: unknown): Promise<{ overrides: Record<string, unknown> }> =>
@@ -2165,6 +2169,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   } satisfies VoiceConversationApi,
   voiceInput: {
+    supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
+      process.argv,
+      process.platform,
+    ),
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;

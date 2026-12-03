@@ -2195,6 +2195,18 @@
         "trust": "信新密钥并重连",
         "updateFailed": "无法更新主机信任之录。连接信息或已存密钥或已变，抑或记录卷不可写。请重连以更新指纹，并查卷之权柄"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": "（IdentityFile：{{identities}}）",
+        "cause": "ssh：{{cause}}",
+        "agentNotLoaded": "{{target}} 验身未成：所设之身{{identitySet}}皆未载于 ssh-agent，故无钥可呈。请以 `ssh-add` 载之，或以已载之身重添此主机。",
+        "agentSignFailed": "{{target}} 验身未成：ssh-agent 不能以所设之身{{identitySet}}署名（代理已锁、硬件钥之确认见拒，或署名程序有误）。请解代理之锁，或重确其钥，然后再试。",
+        "agentSignedNotAccepted": "{{target}} 验身未成：远端愿纳所设诸身{{identitySet}}中之一钥，ssh-agent 亦已以之署名，然验身终未竟。服务器或需他法验身，或已拒其署名；请查服务器之 sshd 日志。",
+        "agentPinned": "以所设诸身{{identitySet}}连 {{target}}，验身未成。请确此身之公钥已置于远端，或以正身重添此主机；若相应私钥不在 ssh-agent，请以 `ssh-add` 载之。",
+        "agentUnpinned": "ssh-agent 中无远端所纳之钥。请于终端执行 `{{command}}` 以置公钥，或改以「私钥卷」验身重添此主机。",
+        "keyRejected": "所设私钥卷{{identitySet}}为远端所拒。请确其为 {{target}} 之钥，或以相配之公钥执行 `{{command}}`。",
+        "generic": "以 {{target}} 连接，验身未成。"
+      },
       "fromMyDevice": "出自吾之设备",
       "fromMyDeviceKeyPinned": "出自吾之设备 · 主机指纹已核",
       "deviceUnavailable": "暂不可用"
@@ -3251,7 +3263,7 @@
       "shortcut": {
         "label": "快捷键",
         "hint": "支持组合键、F1-F24 单键，亦可按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Linux 首版暂不支持全域语音输入快捷键。请改用应用内之语音输入钮。",
+        "linuxUnsupported": "Wayland 会话暂不支持全域语音输入快捷键。可于登录时择 X11（Xorg）会话，或改用应用内之语音输入钮。",
         "ariaLabel": "设快捷键",
         "recording": "按新快捷键",
         "none": "未设",
@@ -21970,6 +21982,7 @@
       "registrationFailed": "立之未成，请稍后再试",
       "silentStopExhausted": "察得空答，自动续行已暂止。",
       "executionResultUnavailable": "未得行之结果，自动接续已止。可请助手察既有之结果。",
+      "malformedToolMarkup": "模型所返工具之召，格式有误，本轮诸器未行。请复发此讯以重试",
       "unexecutedToolMarkup": "模型以文字述工具之调用，未能核其执行结果，此轮未竟。",
       "outputLimit": "模型已达输出之限，此答或有不全。可遣新讯以续；若屡至此限，宜减思之深浅，或先压缩言谈录。",
       "outputLimitReasoning": "思考已耗本次输出预算之大半，此答或有不全。宜减思之深浅，或先压缩言谈录，而后续之。",
