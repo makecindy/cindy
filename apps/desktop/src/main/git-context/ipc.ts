@@ -46,8 +46,7 @@ import { prStatusKey, isPrHost, parseSessionPrUrl, sessionPrUrl } from '@cindy/m
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime';
 import { GITHUB_EVENT_CACHE_TTL_MS, type GithubPrRefresh } from '../scheduler-host/webhook/github';
 import { cachedGithubPrHeads, refreshGithubPrEvents } from './githubPrEvents';
-import { and, eq, gte, inArray, isNull, lt, ne, or } from 'drizzle-orm';
-import { MANAGED_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
+import { eq, inArray } from 'drizzle-orm';
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { getMakerIfReady } from '../maker-host/index.js';
@@ -78,6 +77,7 @@ import {
   resolveReadyRemoteGitHost,
   resolveRemoteSessionGitDir,
 } from './remoteSessionDirResolver.js';
+import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
@@ -542,39 +542,8 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       return await readSshDraftGitHead(payload, {
         isCurrentOwner: () =>
           !isAppSessionBoundaryPending() && owner === getCurrentDbClientSnapshot(),
-        findProjects: async (hostId, workingDir) => {
-          const eligible = and(
-            eq(sessions.remoteHostId, hostId),
-            eq(sessions.workspaceKind, 'project'),
-            ne(sessions.status, 'deleted'),
-            isNull(sessions.hiddenAt),
-          );
-          const columns = {
-            remoteHostId: sessions.remoteHostId,
-            workingDir: sessions.workingDir,
-            projectDir: sessions.projectDir,
-          };
-          const [direct] = await owner.client.drizzle
-            .select(columns)
-            .from(sessions)
-            .where(and(eligible, eq(sessions.workingDir, workingDir)))
-            .limit(1);
-          if (direct) return [direct];
-          const prefix = workingDir.endsWith('/') ? workingDir : `${workingDir}/`;
-          const worktreeDirs = [...MANAGED_WORKTREE_DIR_NAMES, '.worktrees', '.claude/worktrees'];
-          return owner.client.drizzle
-            .selectDistinct(columns)
-            .from(sessions)
-            .where(and(eligible, or(
-              eq(sessions.projectDir, workingDir),
-              and(isNull(sessions.projectDir), or(...worktreeDirs.map((container) => {
-                const base = prefix + container;
-                // The binary range tests a literal slash prefix using the cwd index.
-                return and(gte(sessions.workingDir, `${base}/`), lt(sessions.workingDir, `${base}0`));
-              }))),
-            )))
-            .limit(8);
-        },
+        findProjects: (hostId, workingDir) =>
+          findSshDraftProjectRows(owner.client.drizzle, hostId, workingDir),
         getHost: (hostId) => getRemoteSshPool().get(hostId),
       });
     } catch {
