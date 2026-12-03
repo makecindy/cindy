@@ -62,6 +62,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import type { UseAttachmentsReturn } from '@/hooks/useAttachments';
 import { resolveComposerEnterIntent, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import {
   areAttachedFileSnapshotsEqual,
   captureDraftDiscardToken,
@@ -766,6 +767,7 @@ export function BotGroupComposer({
       // Group delivery already owns interruption; it has no separate queue/steer shortcut.
       turnRunning: false,
       platform: window.electronAPI?.platform,
+      multiline: isMultilineComposerText(text),
     });
     if (enterIntent === 'ignore') {
       event.preventDefault();

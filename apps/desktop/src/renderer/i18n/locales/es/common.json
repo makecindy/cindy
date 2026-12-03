@@ -5888,10 +5888,16 @@
     "composer": {
       "title": "Entrada de mensaje",
       "sendShortcut": {
-        "label": "Usar {{shortcut}} para enviar",
+        "label": "Atajo para enviar",
         "hint": "Enter envía. Shift+Enter inserta un salto de línea.",
-        "ariaLabel": "Usar {{shortcut}} para enviar mensajes",
-        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea."
+        "hintSmart": "Enter envía mensajes de una línea. {{shortcut}} envía mensajes de varias líneas; Enter inserta un salto de línea.",
+        "ariaLabel": "Atajo para enviar mensajes",
+        "hintModifierEnter": "{{shortcut}} envía. Enter inserta un salto de línea.",
+        "options": {
+          "enter": "Enter",
+          "smart": "Inteligente",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "Envío mientras la tarea se ejecuta",

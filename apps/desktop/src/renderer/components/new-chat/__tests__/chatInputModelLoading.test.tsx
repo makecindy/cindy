@@ -1380,6 +1380,8 @@ it('keeps save/cancel when editing a queued companion message', async () => {
 describe.each([
   { followUp: 'queue', sendShortcut: 'enter', plain: 'queue', modifier: 'steer' },
   { followUp: 'steer', sendShortcut: 'enter', plain: 'steer', modifier: 'queue' },
+  { followUp: 'queue', sendShortcut: 'smart', plain: 'queue', modifier: 'queue' },
+  { followUp: 'steer', sendShortcut: 'smart', plain: 'steer', modifier: 'steer' },
   { followUp: 'queue', sendShortcut: 'modifier-enter', plain: null, modifier: 'queue' },
   { followUp: 'steer', sendShortcut: 'modifier-enter', plain: null, modifier: 'steer' },
 ] as const)('running follow-up delivery: $followUp default, $sendShortcut send key', ({ followUp, sendShortcut, plain, modifier }) => {
@@ -1388,7 +1390,7 @@ describe.each([
     _resetComposerFollowUpPreferenceForTests();
     _resetComposerSendShortcutPreferenceForTests();
     if (followUp === 'steer') localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
-    if (sendShortcut === 'modifier-enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'modifier-enter');
+    if (sendShortcut !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, sendShortcut);
     const onSend = vi.fn().mockResolvedValue(true);
     render(<ChatInput {...companionProps()} sessionId="follow-up-delivery" isStreaming onSend={onSend} onQueueSteer={vi.fn()} />);
     await act(async () => { h.editor!.commands.setContent('<p>Next step</p>'); });
@@ -1466,17 +1468,18 @@ it.each([
 // - 生产入口与可观察结果：真实 ChatInput 的发送按钮 tooltip 显示当前发送键和换行键。
 // - Bug／规则依据：issue #14105；DESIGN.md §11.4 要求快捷键提示准确说明实际行为。
 // - 现有覆盖缺口：设置页测试只验证设置说明，ChatInput 测试此前没有检查主发送按钮提示。
-// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用两种发送键偏好并悬停发送按钮。
+// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用三种发送键偏好并悬停发送按钮。
 // - tier：unit/jsdom。
 it.each([
   { preference: 'enter', hint: 'settings.composer.sendShortcut.hint' },
+  { preference: 'smart', hint: 'settings.composer.sendShortcut.hintSmart Ctrl+Enter' },
   { preference: 'modifier-enter', hint: 'settings.composer.sendShortcut.hintModifierEnter Ctrl+Enter' },
 ] as const)('shows the current send and newline shortcuts for $preference mode', async ({ preference, hint }) => {
   localStorage.clear();
   _resetComposerSendShortcutPreferenceForTests();
   h.platform = 'win32';
   h.t = (key, options) => options?.shortcut ? `${key} ${options.shortcut}` : key;
-  if (preference === 'modifier-enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, preference);
+  if (preference !== 'enter') localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, preference);
   vi.useFakeTimers();
   render(<ChatInput {...companionProps()} sessionId={`send-shortcut-hint-${preference}`} onSend={vi.fn()} />);
   await act(async () => { h.editor!.commands.setContent('<p>Draft</p>'); });
@@ -1486,6 +1489,31 @@ it.each([
     await vi.advanceTimersByTimeAsync(600);
   });
   expect(screen.getByRole('tooltip').textContent).toContain(hint);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式下单行 Enter 直接发送，多行草稿 Enter 不发送而 Cmd+Enter 发送。
+// - Bug／规则依据：智能发送模式必须在真实编辑器文档与键盘事件路径上按单行/多行切换发送键。
+// - 现有覆盖缺口：单测仅覆盖纯函数 resolver，此前未通过真实 ChatInput 验证多行草稿在 smart 模式下阻止 plain Enter 发送。
+// - 最小失败输入：smart 模式下分别置入单段与双段内容后派发 Enter / Cmd+Enter。
+// - tier：unit/jsdom。
+it('smart send mode sends single-line drafts on Enter and requires modifier+Enter for multiline drafts', async () => {
+  localStorage.clear();
+  _resetComposerSendShortcutPreferenceForTests();
+  localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<ChatInput {...companionProps()} sessionId="smart-send-multiline" onSend={onSend} />);
+
+  await act(async () => { h.editor!.commands.setContent('<p>Single line</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter' }); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+
+  await act(async () => { h.editor!.commands.setContent('<p>Line 1</p><p>Line 2</p>'); });
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter' }); });
+  expect(onSend).toHaveBeenCalledTimes(1);
+
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', metaKey: true }); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
 });
 
 it('sends idle messages normally under the steer default', async () => {

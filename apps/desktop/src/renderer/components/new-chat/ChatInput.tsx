@@ -266,7 +266,11 @@ import {
   pastedProjectChipAttrs,
 } from './pastePipeline';
 import { upgradePastedPathsToChips, type PendingPathRange } from './pathPaste';
-import { composerDocIsEmpty } from './composerDocState';
+import {
+  composerDocIsEmpty,
+  composerDocIsMultiline,
+  isMultilineComposerText,
+} from './composerDocState';
 import { canUseLocalAttachmentPicker } from './localAttachmentPicker';
 import {
   isComposerBlankPointerTarget,
@@ -346,6 +350,7 @@ import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { getNextPermissionMode } from '@/lib/permissionModeCycle';
 import { matchesKeyboardEvent } from '../../../shared/appShortcuts';
 import {
+  getComposerModifierShortcutLabel,
   getComposerSendShortcutPreference,
   getComposerSendShortcutLabel,
   hasComposerModifier,
@@ -3042,9 +3047,11 @@ export function ChatInput({
           return true;
         }
 
+        const isMultiline = composerDocIsMultiline(view.state.doc);
+
         // Newline keys follow the send preference for both structured lists
         // and plain Markdown restored from old drafts or pasted text.
-        if (handleComposerListEnter(view, event, getComposerSendShortcutPreference())) {
+        if (handleComposerListEnter(view, event, getComposerSendShortcutPreference(), isMultiline)) {
           event.preventDefault();
           return true;
         }
@@ -3058,6 +3065,7 @@ export function ChatInput({
           platform: window.electronAPI?.platform,
           followUpBehavior: getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
+          multiline: isMultiline,
         });
         if (enterIntent === 'native') return false;
         if (enterIntent === 'ignore') {
@@ -3801,11 +3809,18 @@ export function ChatInput({
         }
       }
 
+      const editorForEnter = editorRef.current;
       const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
         turnRunning: showStopButtonRef.current,
         platform,
         followUpBehavior: getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
+        multiline:
+          Boolean(
+            editorForEnter &&
+              !editorForEnter.isDestroyed &&
+              composerDocIsMultiline(editorForEnter.state.doc),
+          ) || isMultilineComposerText(voiceDraftTextRef.current),
       });
       const isModifiedEnter = hasComposerModifier(event, platform);
       if (
@@ -10712,7 +10727,13 @@ export function ChatInput({
                                     ? t('settings.composer.sendShortcut.hintModifierEnter', {
                                         shortcut: composerSendShortcutLabel,
                                       })
-                                    : t('settings.composer.sendShortcut.hint')
+                                    : composerSendShortcutPreference === 'smart'
+                                      ? t('settings.composer.sendShortcut.hintSmart', {
+                                          shortcut: getComposerModifierShortcutLabel(
+                                            window.electronAPI?.platform,
+                                          ),
+                                        })
+                                      : t('settings.composer.sendShortcut.hint')
                                   : selectedSourceDisconnected && modeBlocked(defaultDeliveryMode)
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it

@@ -44,6 +44,7 @@ import {
   resolveComposerEnterIntent,
   useComposerSendShortcutPreference,
 } from '@/hooks/useComposerSendShortcutPreference';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import { cn } from '@/lib/utils';
 import { ConversationStream } from './ConversationStream';
 import {
@@ -747,6 +748,7 @@ function TranscriptDetailView({
                     {
                       turnRunning: detail.status === 'running',
                       platform: window.electronAPI?.platform,
+                      multiline: isMultilineComposerText(controlVoice.displayText),
                     },
                   );
                   if (intent === 'native' || intent === null) return;
