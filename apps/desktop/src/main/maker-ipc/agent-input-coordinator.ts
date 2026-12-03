@@ -4476,9 +4476,9 @@ export class AgentInputCoordinator {
     const reconnectNote = this.reconnectRecoveryNotes.get(recovery) ??
       ((state.errorReason ?? state.autoResumePending?.reason) === 'codex_reconnect_stalled'
         ? codexReconnectRecoveryNote({}) : undefined);
-    const continuationOnly = opts?.forceContinuationOnly || providerRestart || reconnectNote !== undefined || Boolean(
-      opts?.auto && isContinuationOnlyAutoResumeReason(previousAutoResumeInfo?.reason),
-    );
+    const recoveryReason = previousAutoResumeInfo?.reason ?? (networkWait ? state.errorReason : undefined);
+    const continuationOnly = opts?.forceContinuationOnly || providerRestart || reconnectNote !== undefined ||
+      isContinuationOnlyAutoResumeReason(recoveryReason);
     // Group inputs are hidden in the transcript and omitted by engine handoff.
     // Carry the actual interrupted request as context, even on CONTINUE-only
     // recovery; a bare "continue" can otherwise answer an unrelated old turn.
@@ -10314,10 +10314,19 @@ export class AgentInputCoordinator {
 
   snapshotNetworkRecovery(sessionId: string, token: number): NetworkRecoverySnapshot | null {
     const state = this.states.get(sessionId);
-    if (!state || !isNetworkRecoveryCandidateCurrent(state, token) || !state.error || !state.recovery) {
+    if (!state || !isNetworkRecoveryCandidateCurrent(state, token) || !state.error) {
       return null;
     }
+    return this.buildNetworkRecoverySnapshot(state, state.error, state.errorReason);
+  }
+
+  private buildNetworkRecoverySnapshot(
+    state: SessionInputState,
+    error: string,
+    errorReason: string | null,
+  ): NetworkRecoverySnapshot | null {
     const recovery = state.recovery;
+    if (!recovery) return null;
     const item = recovery.kind === 'active-turn'
       ? recovery.item
       : state.pendingQueue.find((queued) => queued.clientId === recovery.clientId);
@@ -10328,7 +10337,8 @@ export class AgentInputCoordinator {
             ...item,
             origin: item.origin ?? this.quotaScheduleOrigins.get(item),
           }),
-          error: state.error,
+          error,
+          ...(errorReason ? { errorReason } : {}),
         }
       : null;
   }
@@ -10369,6 +10379,7 @@ export class AgentInputCoordinator {
       state.recovery = { kind: 'active-turn', item };
     }
     state.error = snapshot.error;
+    state.errorReason = snapshot.errorReason ?? null;
     const token = ++this.networkRecoveryWaitSeq;
     state.networkRecoveryWait = { token, expiresAt: null, reason: null, recovery: state.recovery };
     this.restoredUsageLimitRecoveries.add(state.recovery);
@@ -10440,12 +10451,10 @@ export class AgentInputCoordinator {
   listPendingAutoResumeSnapshots(): Array<{
     sessionId: string;
     snapshot: NetworkRecoverySnapshot;
-    errorReason?: string;
   }> {
     const result: Array<{
       sessionId: string;
       snapshot: NetworkRecoverySnapshot;
-      errorReason?: string;
     }> = [];
     for (const [sessionId, state] of this.states) {
       if (state.activeTurn !== null || !state.recovery) continue;
@@ -10453,31 +10462,16 @@ export class AgentInputCoordinator {
       const inGroupHold = isProviderGroupSwitchHoldLive(state);
       if (!inShortBackoff && !inGroupHold) continue;
       if (isUsageLimitWaitLive(state) || isNetworkRecoveryWaitLive(state)) continue;
-      const item = state.recovery.kind === 'active-turn'
-        ? state.recovery.item
-        : state.pendingQueue.find(
-            (queued) => queued.clientId === (state.recovery?.kind === 'queue-head' ? state.recovery.clientId : undefined),
-          );
-      if (!item || item.sharedTaskAuthor) continue;
       const errorText =
         state.autoResumePending?.error ??
         state.providerGroupSwitchHold?.info.error ??
         state.error ??
         '';
       if (!errorText) continue;
-      const errorReason = state.autoResumePending?.reason ?? state.errorReason ?? undefined;
-      result.push({
-        sessionId,
-        snapshot: {
-          kind: state.recovery.kind,
-          item: sanitizeQueuedMessageForPersistence({
-            ...item,
-            origin: item.origin ?? this.quotaScheduleOrigins.get(item),
-          }),
-          error: errorText,
-        },
-        ...(errorReason ? { errorReason } : {}),
-      });
+      const snapshot = this.buildNetworkRecoverySnapshot(
+        state, errorText, state.autoResumePending?.reason ?? state.errorReason,
+      );
+      if (snapshot) result.push({ sessionId, snapshot });
     }
     return result;
   }

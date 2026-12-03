@@ -761,8 +761,15 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     ]);
   });
 
-  it('snapshots in-flight short auto-resume backoff for quit persistence via listPendingAutoResumeSnapshots', async () => {
+  it.each([
+    { reason: 'turn_no_event_timeout', shortBackoff: true, continueOnly: true },
+    { reason: 'upstream_response_idle_timeout', shortBackoff: true, continueOnly: true },
+    { reason: 'upstream_response_idle_timeout', shortBackoff: false, continueOnly: true },
+    { reason: 'acp-request-failed', shortBackoff: true, continueOnly: false },
+  ])('keeps the dispatch policy across restart for $reason (short backoff: $shortBackoff)', async ({ reason, shortBackoff, continueOnly }) => {
     let dispatched = false;
+    const message = continueOnly ? 'no response before deadline' : 'fetch failed: ECONNREFUSED';
+    const onNetworkRecoverableError = vi.fn();
     const coordinator = new AgentInputCoordinator(
       createCoordinatorDeps({
         sendToAgent: async (_sid, _wireMsg, _createOpts, sendOpts) => {
@@ -770,37 +777,75 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           dispatched = true;
           return { kind: 'session-dispatch', source: 'test', dispatched: true };
         },
-        isResumableTurnErrorCandidate: () => true,
-        onResumableTurnError: () => ({
-          error: 'fetch failed: ECONNREFUSED',
-          reason: 'acp-request-failed',
+        isResumableTurnErrorCandidate: () => shortBackoff,
+        onNetworkRecoverableError,
+        onResumableTurnError: () => shortBackoff ? ({
+          error: message,
+          reason,
           attempt: 1,
           maxAttempts: 5,
           sessionTotal: 1,
-        }),
+        }) : null,
       }),
     );
 
-    await coordinator.enqueue('s-backoff', makeQueuedItem('c-backoff', 'long task'));
+    const sessionId = 's-backoff';
+    const original = makeQueuedItem('c-backoff', 'long task');
+    await coordinator.enqueue(sessionId, original);
     await vi.waitFor(() => expect(dispatched).toBe(true));
     // Flush drain continuation after sendToAgent resolves so dispatchLifecycle reaches 'dispatched'.
     await Promise.resolve();
     await Promise.resolve();
 
-    coordinator.onTurnEvent('s-backoff', 'error', 'fetch failed: ECONNREFUSED', {
-      reason: 'acp-request-failed',
-    });
+    coordinator.onTurnEvent(sessionId, 'error', message, { reason });
+    if (!shortBackoff) {
+      coordinator.resumeModelGroupNetworkWait(sessionId, original, { message, reason });
+      expect(onNetworkRecoverableError).toHaveBeenCalledOnce();
+    }
 
-    const snapshots = coordinator.listPendingAutoResumeSnapshots();
-    expect(snapshots).toHaveLength(1);
-    expect(snapshots[0]).toMatchObject({
-      sessionId: 's-backoff',
-      errorReason: 'acp-request-failed',
-      snapshot: {
-        kind: 'active-turn',
-        error: 'fetch failed: ECONNREFUSED',
-      },
+    const snapshot = shortBackoff
+      ? coordinator.listPendingAutoResumeSnapshots()[0]?.snapshot
+      : coordinator.snapshotNetworkRecovery(sessionId, onNetworkRecoverableError.mock.calls[0]?.[3]);
+    if (!snapshot) throw new Error('Expected a network recovery snapshot');
+
+    const root = mkdtempSync(join(tmpdir(), 'cindy-net-continue-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'),
+      scopeKey: () => 'owner',
+      log: { info() {}, warn() {} },
     });
+    const now = Date.now();
+    await makeStore().save({
+      ...snapshot,
+      id: 'wait', sessionId, reason: 'network', route: 'route',
+      firstFailedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, savedAt: now,
+    });
+    const store = makeStore();
+    const [restored] = store.readAll();
+    const sent: string[] = [];
+    const restarted = new AgentInputCoordinator(createCoordinatorDeps({
+      hasAssistantProgressAfter: async () => false,
+      sendToAgent: async (_sid, wireMsg, _createOpts, sendOpts) => {
+        await sendOpts?.persistUserMessage?.onPersisted?.(sendOpts.signal);
+        sent.push(JSON.stringify(wireMsg));
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const token = restarted.restoreNetworkRecovery(sessionId, restored, restarted.getGeneration(sessionId))!;
+    expect(restarted.armNetworkRecoveryWait(sessionId, token, restored.expiresAt, 'network')).toBe(true);
+    expect(await store.take(sessionId, restored.id)).toBe(true);
+    expect(await restarted.continueAfterNetworkRecovery(sessionId, token, {
+      reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 3, sessionTotal: 0,
+    })).toBe('resumed');
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    if (continueOnly) {
+      expect(sent[0]).toContain('[UI_ACTION_TRIGGER]');
+      expect(sent[0]).not.toContain('long task');
+    } else {
+      expect(sent[0]).toContain('long task');
+      expect(sent[0]).not.toContain('[UI_ACTION_TRIGGER]');
+    }
   });
 
   it('still arms pre-accept network recovery after a prior non-network error left a stale usageLimitWait', async () => {

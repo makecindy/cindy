@@ -10,6 +10,7 @@ export interface NetworkRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
+  errorReason?: string;
 }
 
 export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
@@ -61,6 +62,7 @@ export function createNetworkRecoveryStore(options: {
             !v.id ||
             !['active-turn', 'queue-head'].includes(v.kind) ||
             typeof v.error !== 'string' ||
+            (v.errorReason !== undefined && typeof v.errorReason !== 'string') ||
             typeof v.route !== 'string' ||
             (v.reason !== 'network' && v.reason !== 'remote-device') ||
             !Number.isFinite(v.firstFailedAt) ||

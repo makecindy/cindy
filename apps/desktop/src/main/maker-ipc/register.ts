@@ -2530,7 +2530,7 @@ export function snapshotPendingAutoResumesForQuit(): void {
     if (savedNetworkRecoveryWaits.has(entry.sessionId)) continue;
     const reason = classifyNetworkRecoveryReason({
       message: entry.snapshot.error,
-      reason: entry.errorReason,
+      reason: entry.snapshot.errorReason,
       isOffline: true,
     });
     if (!reason) continue;
