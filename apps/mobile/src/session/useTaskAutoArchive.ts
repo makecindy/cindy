@@ -139,8 +139,8 @@ async function worktreeConfirmedClean(invoke: RemoteInvoke, deviceId: string, se
     const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown }>(deviceId, 'worktree:removal-preview', [sessionId]);
     if (!preview || typeof preview !== 'object') return false;
     if (preview.hasWorktree === false) return true;
-    if (preview.hasWorktree !== true) return false;
-    if (preview.state !== undefined) return preview.state === 'clean';
+    if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return false;
+    if (preview.state !== undefined) return preview.state === 'clean' && preview.dirty === false;
     return preview.dirty === false;
   } catch {
     return false;

@@ -128,6 +128,9 @@ describe('fetchDirtyWorktreeForRemoval', () => {
     ['undefined', undefined],
     ['empty object', {}],
     ['missing dirty/state', { hasWorktree: true }],
+    ['partial clean state missing dirty', { hasWorktree: true, state: 'clean' }],
+    ['non-boolean dirty with clean state', { hasWorktree: true, dirty: 'false', state: 'clean' }],
+    ['contradictory dirty:true with clean state', { hasWorktree: true, dirty: true, state: 'clean' }],
     ['unrecognized state', { hasWorktree: true, dirty: false, state: 'future-state' }],
   ])('fails closed to unknown when preview is %s', async (_label, malformed) => {
     remoteInvoke.mockResolvedValueOnce(malformed);
@@ -137,8 +140,11 @@ describe('fetchDirtyWorktreeForRemoval', () => {
     await expect(resolveWorktreeRemovalPreflight('s-malformed-local')).resolves.toBe('unknown');
   });
 
-  it('returns clean only when hasWorktree is explicitly false', async () => {
+  it('returns clean when hasWorktree is explicitly false or legacy peer reports dirty:false', async () => {
     remoteInvoke.mockResolvedValueOnce({ hasWorktree: false, dirty: false });
     await expect(resolveWorktreeRemovalPreflight('s-no-wt', 'device-1')).resolves.toBe('clean');
+
+    remoteInvoke.mockResolvedValueOnce({ hasWorktree: true, dirty: false });
+    await expect(resolveWorktreeRemovalPreflight('s-legacy-clean', 'device-1')).resolves.toBe('clean');
   });
 });

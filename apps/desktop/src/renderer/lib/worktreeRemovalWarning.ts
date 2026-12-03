@@ -80,8 +80,8 @@ async function queryWorktreeRemovalPreflight(
       : await window.electronAPI.worktreeRemovalPreview(sessionId);
     if (!preview || typeof preview !== 'object') return 'unknown';
     if (preview.hasWorktree === false) return 'clean';
-    if (preview.hasWorktree !== true) return 'unknown';
-    if (preview.state === 'clean') return 'clean';
+    if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return 'unknown';
+    if (preview.state === 'clean') return preview.dirty === false ? 'clean' : 'unknown';
     if (preview.state === 'timed-out') return 'timed-out';
     if (preview.state === 'check-failed') return 'unknown';
     if (preview.state === 'git-operation') {
@@ -93,7 +93,6 @@ async function queryWorktreeRemovalPreflight(
     if (preview.state !== undefined) return 'unknown';
     // Legacy peer fallback (no `state` field): honor `{ dirty, unmerged, canDiscardChanges }`.
     if (preview.dirty === false) return 'clean';
-    if (preview.dirty !== true) return 'unknown';
     if (preview.unmerged === true) {
       return preview.canDiscardChanges === true ? 'unmerged-discardable' : 'unmerged';
     }
