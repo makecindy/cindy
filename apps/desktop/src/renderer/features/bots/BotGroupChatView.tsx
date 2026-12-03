@@ -1,5 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -64,7 +64,6 @@ import {
 } from '@/lib/fileDrop';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { toast } from '@/lib/toast';
-import { ControlledBanner, useControlledBy, useComposerCollapsed } from '@/features/remote-device/ControlledBanner';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
   BotGroupAttachment,
@@ -251,11 +250,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const controlledBy = useControlledBy();
-  const hasControlledBanner = controlledBy.length > 0;
   // Groups have no single task session; namespace their existing composer UI state.
-  const controlledBannerKey = `bot-group:${groupId}`;
-  const shareScope = controlledBannerKey;
+  const shareScope = `bot-group:${groupId}`;
   const focused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
   useEffect(() => {
@@ -263,7 +259,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     shareSelectionStore.exitIfNotSession(shareScope);
     return () => { if (shareSelectionStore.isActive(shareScope)) shareSelectionStore.exit(); };
   }, [focused, shareScope]);
-  const controlledBannerCollapsed = useComposerCollapsed(controlledBannerKey);
   const navigate = useNavigate();
   const location = useLocation();
   const paneNavigationType = useNavigationType();
@@ -756,10 +751,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (state.kind === 'ready' ? projectBotGroupExecutionFailures(mergeBotGroupMessages(state.older, state.group.messages), state.group.executionFailures) : []),
     [state],
   );
-  const recentMentionedAt = useMemo(
-    () => extractOwnRecentBotGroupMentions(realMessages, members),
-    [realMessages, members],
-  );
   /** Thread replies already in the loaded main chat, with the share to reveal. */
   const sharedReplies = useMemo(() => {
     const shares = new Map<string, { messageId: string; bySelf: boolean }>();
@@ -1225,7 +1216,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!element || prependAnchorRef.current) return;
     if (stickToBottomRef.current) pinToBottom(element);
     setNearBottom(element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX);
-  }, [lastRowKey, speakingKey, rows.length, hasControlledBanner, controlledBannerCollapsed, pinToBottom]);
+  }, [lastRowKey, speakingKey, rows.length, pinToBottom]);
 
   // Markdown, code blocks and avatars finish layout after the first paint, and the composer or
   // progress strip may grow: keep a reader who is at the bottom pinned there.
@@ -1904,14 +1895,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               </div>
             </div>
           ) : null}
-          {hasControlledBanner && (
-            // Like teammate chats, keep the collapsed breathing light above the composer.
-            <div className="shrink-0 pt-2">
-              <div className="mx-auto flex w-full max-w-[var(--cindy-message-width)] justify-center px-2">
-                <ControlledBanner placement="composer" sessionId={controlledBannerKey} />
-              </div>
-            </div>
-          )}
         </div>
         {!sharing && <div className="relative h-0">
           <div inert={nearBottom || newMessageCount <= 0}>
@@ -1933,7 +1916,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             conversationKind={direct ? 'direct' : undefined}
             draftKey={attachmentScope}
             members={group.members}
-            recentMentionedAt={recentMentionedAt}
             running={running} canStop={group.round.canStop !== false && (!group.serverBacked || allSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })))}
             planState={group.independentReplies ? null : botGroupComposerPlanState(openPlan, group.replyMode)}
             divisionSteps={!!group.singleSpeaker}
@@ -1963,7 +1945,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     </BotGroupChatMain>
     {group.serverBacked && !direct && threadRootId ? (
       <ChatThreadPanel key={`${group.id}:${threadRootId}`} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
-        mainMentionRecency={recentMentionedAt}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : group.serverBacked && !direct && threadListOpen ? (

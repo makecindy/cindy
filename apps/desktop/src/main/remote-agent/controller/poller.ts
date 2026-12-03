@@ -18,6 +18,7 @@ import {
   type RemoteAgentErrorInfo,
   type RemoteAgentPollResult,
 } from '@cindy/device-link';
+import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
 /** 经设备互联调用对方；失败时抛出带 `code` 的错误(与 remoteBackgroundInvoke 一致)。 */
 export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void }) => Promise<unknown>;
@@ -158,7 +159,9 @@ export class RemoteAgentPoller {
     const limit = this.hasUncoveredRun() ? MAX_INFLIGHT_POLLS + FRESH_RUN_EXTRA_POLLS : MAX_INFLIGHT_POLLS;
     if (this.inflight >= limit) return;
     this.needFresh = false;
-    void this.pollOnce();
+    // 共享拉取循环服务该对端上的全部远程任务：清除触发 register() 的调用方任务动作上下文，
+    // 避免 send_to_session 等已过期授权经共享 poll 泄漏到其它会话的事件、反向请求与后台唤醒中。
+    void runTaskActionRequest(() => this.pollOnce());
   }
 
   private snapshot(): Array<{ runId: string; cursor: number; hold?: true }> {

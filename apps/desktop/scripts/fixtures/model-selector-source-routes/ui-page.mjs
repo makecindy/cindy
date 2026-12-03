@@ -57,6 +57,14 @@ export default {
       assert.deepEqual(done.unified, []);
       assert.deepEqual(done.picked[0].route, { type: 'route', id: 'src:luna' });
       assert.equal(typeof done.picked[0].context, 'object');
+      // #14535: host acceptance changes the pending binding only; the current model stays GPT-5.5.
+      // The actual trigger must already name the selected model, without dispatching a model change.
+      await page.getByRole('listbox').waitFor({ state: 'hidden' });
+      assert.match(await trigger.innerText(), /GPT-6-LUNA/);
+      const title = await trigger.getAttribute('title');
+      assert.match(title, /GPT-5\.5/);
+      assert.match(title, /GPT-6-LUNA/);
+      assert.equal(await trigger.getAttribute('aria-label'), title);
       await ui.capture('running-merged-entry');
       return;
     }

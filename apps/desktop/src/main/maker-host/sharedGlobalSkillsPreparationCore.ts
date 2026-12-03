@@ -60,16 +60,18 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
     const scope = ports.preparationScope();
     // The opt-in setting and root listings are part of the key so a cached completion
     // never hides a crossAgentSyncEnabled toggle or an added/removed global skill.
-    const key = JSON.stringify([scope.key, await sharedGlobalSkillLinksFingerprint()]);
-    await sharedSkillsPreparation.ensure(key, async () => {
-      const verifiedFingerprint = await runEnsureSharedGlobalSkills(scope.ownerId);
-      return verifiedFingerprint !== null && scope.current()
-        ? { verifiedKey: JSON.stringify([scope.key, verifiedFingerprint]) }
-        : false;
+    const fingerprint = await sharedGlobalSkillLinksFingerprint();
+    const keyFor = (value: string) => JSON.stringify([scope.key, value]);
+    await sharedSkillsPreparation.ensure(keyFor(fingerprint), async () => {
+      const verified = await runEnsureSharedGlobalSkills(scope, fingerprint);
+      return verified !== null && scope.current() ? keyFor(verified) : false;
     });
   }
 
-  async function runEnsureSharedGlobalSkills(ownerId: string | null): Promise<string | null> {
+  async function runEnsureSharedGlobalSkills(
+    scope: ReturnType<typeof preparationScope>, initialFingerprint: string,
+  ): Promise<string | null> {
+    const { ownerId } = scope;
     try {
       const result = await withSharedGlobalSkillProjectionMutation(ownerId, async () => {
         // Bundle publication keeps every managed Agent link on one stable
@@ -80,42 +82,31 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           userDataDir: ports.userDataDir(),
           appDataDir: ports.appDataDir(),
         });
-        const migrationWarnings: string[] = [];
-        const projectionWarnings: string[] = [];
-        const persistentWarnings = [...(preparedBuiltIns.persistentWarnings ?? [])];
-        let verifiedFingerprint: string | null = null;
-        // Creating the shared root or migrating old links changes the input key.
-        // Recheck both consumers against stable inputs before caching that key;
-        // reading a post-write key alone could hide a concurrent external edit.
-        // Continuous changes get no completion cache, not an unbounded retry.
-        for (let pass = 0; pass < 2; pass++) {
-          const before = await sharedGlobalSkillLinksFingerprint();
-          if (preparedBuiltIns.projectionSafe) {
-            migrationWarnings.push(...await migrateBuiltInGlobalSkillLinks({
-              userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir(),
-            }));
-          }
+        let before = initialFingerprint;
+        for (let pass = 0; ; pass++) {
+          const migrationWarnings = preparedBuiltIns.projectionSafe
+            ? await migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() })
+            : [];
           const sharedProjection = await prepareSharedGlobalSkillLinks({
             assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
           });
-          projectionWarnings.push(...sharedProjection.warnings);
-          persistentWarnings.push(...sharedProjection.persistentWarnings);
-          const after = await sharedGlobalSkillLinksFingerprint();
-          if (before === after) {
-            verifiedFingerprint = after;
-            break;
-          }
-        }
-        const persistent = new Set(persistentWarnings);
-        return {
-          warnings: [
+          const persistentWarnings = [
+            ...(preparedBuiltIns.persistentWarnings ?? []),
+            ...sharedProjection.persistentWarnings,
+          ];
+          const persistent = new Set(persistentWarnings);
+          const warnings = [
             ...preparedBuiltIns.warnings.filter((warning) => !persistent.has(warning)),
             ...migrationWarnings,
-            ...projectionWarnings.filter((warning) => !persistent.has(warning)),
-          ],
-          persistentWarnings: [...persistent],
-          verifiedFingerprint,
-        };
+            ...sharedProjection.warnings.filter((warning) => !persistent.has(warning)),
+          ];
+          if (warnings.length || !scope.current()) return { warnings, persistentWarnings, verified: null };
+          const after = await sharedGlobalSkillLinksFingerprint();
+          if (before === after) return { warnings, persistentWarnings, verified: after };
+          // Recheck migration and links against the changed roots once, under the same lease.
+          if (pass === 1 || !scope.current()) return { warnings, persistentWarnings, verified: null };
+          before = after;
+        }
       });
       for (const warning of result.warnings) {
         assetPrepLog.warn('shared global skill warning', { warning });
@@ -133,7 +124,7 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           }
         }
       }
-      return result.warnings.length === 0 ? result.verifiedFingerprint : null;
+      return result.verified;
     } catch (error) {
       assetPrepLog.warn('prepare shared global skills failed', {
         error: error instanceof Error ? error.message : String(error),

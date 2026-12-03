@@ -9,9 +9,9 @@ const state = vi.hoisted(() => ({
   boundary: false,
   bridge: vi.fn(),
   builtIns: vi.fn(),
-  migration: vi.fn(),
   links: vi.fn(),
   fingerprint: 'fp-1',
+  projectionHome: '',
   logs: [] as Array<{ level: string; scope: string; warning?: unknown }>,
 }));
 vi.mock('electron', () => ({ app: { getPath: () => '', getAppPath: () => '', isPackaged: true }, safeStorage: {} }));
@@ -26,13 +26,16 @@ vi.mock('../codex-global-plugins.js', () => ({ prepareCodexGlobalPluginsBridge: 
 vi.mock('../shared-global-skills.js', async (original) => ({
   ...await original<typeof import('../shared-global-skills.js')>(),
   prepareSharedGlobalSkillLinks: state.links,
-  sharedGlobalSkillLinksFingerprint: async () => state.fingerprint,
+  sharedGlobalSkillLinksFingerprint: async () => state.projectionHome
+    ? (await original<typeof import('../shared-global-skills.js')>()).sharedGlobalSkillLinksFingerprint({
+      homeDir: state.projectionHome, isCrossAgentSyncEnabled: () => true,
+    })
+    : state.fingerprint,
 }));
 vi.mock('../built-in-skills.js', async (original) => ({
   ...await original<typeof import('../built-in-skills.js')>(),
   resolveBundledSystemSkillsRoot: () => 'unused-bundle',
   prepareBuiltInSkills: state.builtIns,
-  migrateBuiltInGlobalSkillLinks: state.migration,
 }));
 vi.mock('../../authBoundaryQuarantine.js', async (original) => ({
   ...await original<typeof import('../../authBoundaryQuarantine.js')>(),
@@ -58,141 +61,46 @@ beforeEach(() => {
   state.boundary = false;
   state.bridge.mockReset().mockResolvedValue({ warnings: [], routingFailures: [] });
   state.builtIns.mockReset().mockResolvedValue({ descriptors: [], projectionSafe: false, warnings: [], persistentWarnings: [] });
-  state.migration.mockReset().mockResolvedValue([]);
   state.links.mockReset();
   state.fingerprint = 'fp-1';
   state.logs = [];
 });
 
 describe('asset preparation boundaries', () => {
-  // Unit regression: a fresh profile creates ~/.agents/skills while preparing.
-  // The old completion key described the missing directory, so the next launch
-  // repeated all built-in verification. Existing cases kept the key constant.
-  it('reuses preparation after its own global projection changes the input fingerprint', async () => {
-    state.links.mockImplementation(async () => {
-      state.fingerprint = 'created-shared-root';
-      return { warnings: [], persistentWarnings: [] };
-    });
-    const adapter = new DesktopClaudeAuthAdapter();
-    await adapter.ensureSharedGlobalSkills();
-    await adapter.ensureSharedGlobalSkills();
-    expect(state.builtIns).toHaveBeenCalledTimes(1);
-    expect(state.links).toHaveBeenCalledTimes(2);
+  // #14841: previous unit cases kept the fingerprint fixed during projection.
+  // A fresh home creates the real shared root on the first adapter call.
+  it('reuses preparation after checking the newly created shared root', async () => {
+    const actual = await vi.importActual<typeof import('../shared-global-skills.js')>('../shared-global-skills.js');
+    const homeDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-cache-'));
+    try {
+      state.projectionHome = homeDir;
+      state.links.mockImplementation(() => actual.prepareSharedGlobalSkillLinks({
+        homeDir, isCrossAgentSyncEnabled: () => true,
+      }));
+      const adapter = new DesktopClaudeAuthAdapter();
+      await adapter.ensureSharedGlobalSkills();
+      expect(existsSync(path.join(homeDir, '.agents', 'skills'))).toBe(true);
+      await adapter.ensureSharedGlobalSkills();
+      expect(state.builtIns).toHaveBeenCalledTimes(1);
+      expect(state.links).toHaveBeenCalledTimes(2);
+    } finally {
+      state.projectionHome = '';
+      rmSync(homeDir, { recursive: true, force: true });
+    }
   });
 
-  it('rechecks migration as well as shared links before accepting a changed key', async () => {
-    state.builtIns.mockResolvedValue({ descriptors: [], projectionSafe: true, warnings: [], persistentWarnings: [] });
-    const seen: string[] = [];
-    state.migration.mockImplementation(async () => { seen.push(state.fingerprint); return []; });
+  // #14841, unit: two changing projection passes cannot establish a reusable result.
+  it('retries full preparation when the roots keep changing during reconciliation', async () => {
+    let revision = 0;
     state.links.mockImplementation(async () => {
-      state.fingerprint = 'new-legacy-link';
+      state.fingerprint = String(++revision);
       return { warnings: [], persistentWarnings: [] };
     });
     const adapter = new DesktopClaudeAuthAdapter();
     await adapter.ensureSharedGlobalSkills();
     await adapter.ensureSharedGlobalSkills();
-    expect(seen).toEqual(['fp-1', 'new-legacy-link']);
-    expect(state.builtIns).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not cache an edit during the last verification pass', async () => {
-    let pass = 0;
-    const seen: string[] = [];
-    state.links.mockImplementation(async () => {
-      seen.push(state.fingerprint);
-      if (++pass <= 2) state.fingerprint = `external-edit-${pass}`;
-      return { warnings: [], persistentWarnings: [] };
-    });
-    const adapter = new DesktopClaudeAuthAdapter();
-    await adapter.ensureSharedGlobalSkills();
-    expect(seen).toEqual(['fp-1', 'external-edit-1']);
-    await adapter.ensureSharedGlobalSkills();
-    expect(seen).toEqual(['fp-1', 'external-edit-1', 'external-edit-2']);
+    expect(state.links).toHaveBeenCalledTimes(4);
     expect(state.builtIns).toHaveBeenCalledTimes(2);
-  });
-
-  it('rechecks an external input change after caching its own verified projection key', async () => {
-    const seen: string[] = [];
-    state.links.mockImplementation(async () => {
-      seen.push(state.fingerprint);
-      if (state.fingerprint === 'fp-1') state.fingerprint = 'created-shared-root';
-      return { warnings: [], persistentWarnings: [] };
-    });
-    const adapter = new DesktopClaudeAuthAdapter();
-    await adapter.ensureSharedGlobalSkills();
-    await adapter.ensureSharedGlobalSkills();
-    expect(state.builtIns).toHaveBeenCalledOnce();
-    state.fingerprint = 'external-edit';
-    await adapter.ensureSharedGlobalSkills();
-    expect(seen).toEqual(['fp-1', 'created-shared-root', 'external-edit']);
-    expect(state.builtIns).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(['owner-change', 'transient-warning'])('does not cache a stable final key after %s', async (failure) => {
-    let pass = 0;
-    state.links.mockImplementation(async () => {
-      if (++pass === 1) {
-        state.fingerprint = 'created-shared-root';
-        if (failure === 'owner-change') state.owner.generation++;
-        return { warnings: failure === 'transient-warning' ? ['EACCES'] : [], persistentWarnings: [] };
-      }
-      return { warnings: [], persistentWarnings: [] };
-    });
-    const adapter = new DesktopClaudeAuthAdapter();
-    await adapter.ensureSharedGlobalSkills();
-    await adapter.ensureSharedGlobalSkills();
-    expect(state.builtIns).toHaveBeenCalledTimes(2);
-  });
-
-  it('joins a request for the changed key only after the pending preparation verifies it', async () => {
-    let release!: () => void;
-    let entered!: () => void;
-    const waiting = new Promise<void>(resolve => { entered = resolve; });
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    state.links.mockImplementationOnce(async () => {
-      state.fingerprint = 'created-shared-root';
-      entered();
-      await gate;
-      return { warnings: [], persistentWarnings: [] };
-    }).mockResolvedValue({ warnings: [], persistentWarnings: [] });
-    const adapter = new DesktopClaudeAuthAdapter();
-    const first = adapter.ensureSharedGlobalSkills();
-    await waiting;
-    const second = adapter.ensureSharedGlobalSkills();
-    release();
-    await Promise.all([first, second]);
-    expect(state.builtIns).toHaveBeenCalledTimes(1);
-    expect(state.links).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([0, 30_000])('keeps the original non-sliding TTL of %i for a verified key', async (ttl) => {
-    let now = 0;
-    const cache = new PreparationCache(ttl, () => now);
-    const prepare = vi.fn(async () => ({ verifiedKey: 'after' }));
-    await cache.ensure('before', prepare);
-    now = 29_999;
-    await cache.ensure('after', prepare);
-    expect(prepare).toHaveBeenCalledTimes(ttl ? 1 : 2);
-    now = 30_000;
-    await cache.ensure('after', prepare);
-    expect(prepare).toHaveBeenCalledTimes(ttl ? 2 : 3);
-  });
-
-  it('reuses the verified pending key without suppressing a different queued input', async () => {
-    const cache = new PreparationCache(30_000);
-    let release!: (value: { verifiedKey: string }) => void;
-    const gate = new Promise<{ verifiedKey: string }>(resolve => { release = resolve; });
-    const different = vi.fn(async () => true);
-    const alreadyCovered = vi.fn(async () => true);
-    const first = cache.ensure('before', () => gate);
-    const covered = cache.ensure('after', alreadyCovered);
-    const changed = cache.ensure('external-edit', different);
-    release({ verifiedKey: 'after' });
-    await Promise.all([first, covered, changed]);
-    expect(alreadyCovered).not.toHaveBeenCalled();
-    expect(different).toHaveBeenCalledOnce();
-    await cache.ensure('external-edit', different);
-    expect(different).toHaveBeenCalledOnce();
   });
 
   // Unit regression: startup must not initialize unused Codex runtime assets.

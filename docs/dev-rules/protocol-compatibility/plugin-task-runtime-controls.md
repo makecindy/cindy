@@ -9,7 +9,7 @@
 残留读到即忽略，不迁移、不改写原数据；旧三个控制点的名单判定不变。
 
 新增本机任务设置 IPC `maker:runtime-plugins`，任务选择保存在账号独立的
-`runtime-plugin-prefs.json`，不改数据库 schema。未选择时无插件调用；选择不写入新任务草稿、
+`runtime-plugin-prefs.json`，不改数据库 schema。未选择、也没有默认生效的插件时无插件调用；选择不写入新任务草稿、
 不自动继承到分叉任务，不进 device-link allowlist。手机／另一台电脑的设置入口暂不支持，
 执行电脑仍在统一发送入口应用其已保存的选择。官方及自建中转无新帧、relay 或服务端改动。
 现有任务列表／更新投影附带可选 `runtimePluginsSelected` 布尔值，由同一设置缓存派生，
@@ -59,3 +59,13 @@ allow-on-failure。一个 App 轮的插件总等待不包含记忆，每次额�
 命中也带同名可选标记。旧消费者忽略该字段，原有 Cindy 命中形状和总 limit 不变。
 普通附带资料装配（包括来源 JSON 与分隔符）合计不超过 32768 字符，静态系统片段装配
 沿用同一 32768 字符预算；正文处理返回的请求 JSON 序列化后上限仍为 1048576 字符。
+
+## 默认生效的优化插件（未发布）
+
+`manifest.subscribe` 新增可选布尔字段 `defaultOn`。两份 manifest 实现（`packages/plugin-protocol` 与 Desktop 镜像）同步解析：`defaultOn: true` 且 `subscribe.hooks` 只含 `will-model-request`、`did-tool-result` 时合法；含其它节点、缺 `hooks` 或值不是布尔时解析报错。不认识该字段的旧 Host 按未知声明保留为数据，不授予能力、不阻止安装。
+
+运行时在任务没有为某优化节点选插件时回落：已安装、已启用、整包安装批准有效、`manifest.subscribe.defaultOn` 为真且该次安装确认同意过（回执字段 `approvedRuntimeDefaultOn`）的插件按 `runtimePlugins`（见下）进入调用集合，排在任务显式选择的插件之后；同一插件不重复（任务已选同一插件时不追加）。默认生效的插件固定按 `skip-optimization` 运行，忽略任务设置里的 `onFailure`，因此不可能阻塞或改坏请求。`will-model-request` 的 `select` 阶段不回落（它选模型，属于提供者）。
+
+同意与回执：安装／更新确认的权限清单单列一项 `runtime-default-on`；同意后写入回执 `approvedRuntimeDefaultOn`，后续无提示更新沿用。Host 认识该字段之前写下的声明按新增权限复核：已装记录没有 `approvedRuntimeDefaultOn` 时，更新差异把 `defaultOn` 当新增项。**这一项只能由用户本人在确认里同意**：服务端默认安装与随包种子不代批（其余控制节点与执行引擎仍按发行方声明视为已批准），因为它们拿不到用户对「读取、改写本机每个任务请求」的知情同意。停用、卸载或安装批准失效即退出回落集合。
+
+存量插件影响：无。现有已装插件的 manifest 都不含 `defaultOn`，读取路径与派发结果不变；字段缺省时行为与此前逐位相同。无新远程帧、relay、服务端接口或迁移要求。

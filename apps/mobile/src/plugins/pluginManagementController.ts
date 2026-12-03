@@ -677,7 +677,8 @@ export function createPluginManagementController(client: PluginManagementClient,
       sentAt = ++receiptClock;
       answerSentAt.set(requestId, sentAt);
       const reply = await tracked(() => client.answer(receipt.operationId, requestId, confirmed,
-        () => current(token) && state.online && opGuard() && (!confirmed || (!!facts && receiverCurrent(facts)))), true);
+        () => current(token) && state.online && opGuard() && (!confirmed || (!!facts && receiverCurrent(facts))),
+        receipt.consent?.runningEngineTurnCount !== undefined), true);
       answers.set(requestId, 'written'); answerWrittenEver = true;
       // The answer's own reply describes the Host after it took this answer.
       await acceptReceipt(reply, token, holder, ++receiptClock);

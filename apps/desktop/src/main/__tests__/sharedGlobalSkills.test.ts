@@ -64,9 +64,9 @@ afterEach(async () => {
 afterAll(() => nodeFs.rmSync(lockRoot, { recursive: true, force: true }));
 
 describe('shared Skill projection mutations', () => {
-  // Unit regression for PR #14842: a real source lease blocks both immediate
-  // projection passes without changing the directory fingerprint. Earlier tests
-  // released the lease and called the projector directly, bypassing its cache.
+  // Unit regression for PR #14842: incomplete projection could be cached while
+  // the directory fingerprint stayed stable. Earlier tests released the lease
+  // and called the projector directly, bypassing its preparation cache.
   it.each(['held', 'unavailable-directory', 'source-read'] as const)('retries preparation after %s recovers', async (blocked) => {
     const root = await makeTmpDir();
     const paths = sharedGlobalSkillsPaths(root);

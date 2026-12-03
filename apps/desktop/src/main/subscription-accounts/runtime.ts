@@ -2378,8 +2378,10 @@ export function readSubscriptionAccountBlockReason(
   if (!pool || disconnectedFor(pool, provider, accountId)) return null;
   if (!pool.accounts.some((account) => account.id === accountId && !account.paused)) return null;
   const state = currentRuntime();
-  const siblings = accountSiblings(provider, pool.accounts, accountId);
-  const keys = provider === 'openai' ? apiKeyPoolMembers(accountProviderId(provider, accountId)) : [];
+  const siblings = accountSiblings(provider, pool.accounts, accountId).filter((account) => !account.paused);
+  const keys = provider === 'openai'
+    ? apiKeyPoolMembers(accountProviderId(provider, accountId)).filter((member) => !member.paused)
+    : [];
   // The allocator separately confirms the replacement's grants and admission.
   if (accountProfileGroups(state, provider, [...siblings, ...keys]).length < 2) return null;
   if (accountCooling(state, provider, accountId, model)) return 'unusable';
@@ -3402,7 +3404,9 @@ export async function acquireSubscriptionAccount(
     const latest = readPool(provider);
     if (!latest || (latest.disconnected && selectionProvider === provider)) throw new Error('Subscription accounts changed');
     const group = accountsFor(latest.accounts, selectionProvider);
-    const distinctAccounts = accountProfileGroups(state, provider, group).length;
+    // Paused siblings cannot take over a cooled account; count only unpaused distinct accounts
+    // so pausing every sibling never lets cooling lock out the sole active account.
+    const distinctAccounts = accountProfileGroups(state, provider, group.filter((a) => !a.paused)).length;
     expirePendingStarts(state);
     const pendingKey = !control ? keys.map(key => keyOf(provider, key)).find(key => state.pendingStarts.has(key)) : undefined;
     const pending = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
