@@ -567,7 +567,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     id: string,
     patch: Partial<Schedule>,
     expected?: Schedule,
-    mode?: 'replan' | 'preserve-claim' | 'reclaim-stale-claim' | 'pr-follow-expiry',
+    mode?:
+      | 'replan'
+      | 'preserve-claim'
+      | 'reclaim-stale-claim'
+      | 'reclaim-stale-claim-no-run'
+      | 'expire-without-executed-claim'
+      | 'pr-follow-expiry',
   ): Promise<Schedule | null> {
     const db = this.getDb();
     // All ordinary scheduling writes advance scheduleRevision and clear claimedRevision so
@@ -612,8 +618,38 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       expected ? and(
         eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
         sql`${schedules.claimedRevision} IS ${expected.claimedRevision ?? null}`,
-        mode === 'reclaim-stale-claim'
+        mode === 'reclaim-stale-claim' || mode === 'reclaim-stale-claim-no-run'
           ? sql`${schedules.claimedAt} IS ${expected.claimedAt ?? null}`
+          : undefined,
+        mode === 'reclaim-stale-claim' && expected.claimedRevision !== undefined
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                AND ${scheduleRuns.status} IN ('running', 'success', 'failed', 'skipped')
+            )`
+          : undefined,
+        mode === 'reclaim-stale-claim-no-run' && expected.claimedRevision !== undefined
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+            )`
+          : undefined,
+        mode === 'expire-without-executed-claim' && expected.claimedRevision !== undefined
+          ? expected.recurring
+            ? sql`NOT EXISTS (
+                SELECT 1 FROM ${scheduleRuns}
+                WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                  AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                  AND ${scheduleRuns.status} IN ('success', 'failed', 'skipped')
+              )`
+            : sql`NOT EXISTS (
+                SELECT 1 FROM ${scheduleRuns}
+                WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                  AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                  AND ${scheduleRuns.status} IN ('running', 'success', 'failed', 'skipped')
+              )`
           : undefined,
         sql`${schedules.lastFiredAt} IS ${expected.lastFiredAt ?? null}`,
         sql`${schedules.nextFireAt} IS ${expected.nextFireAt ?? null}`,
@@ -1791,6 +1827,37 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         )
         .run();
     }
+  }
+
+  async confirmClaimDispatch(
+    scheduleId: string,
+    runId: string,
+    claimedRevision: number,
+    heartbeatAt: number,
+  ): Promise<boolean> {
+    const db = this.getDb();
+    const [confirmed] = await db
+      .update(schedules)
+      .set({ claimedAt: heartbeatAt })
+      .where(
+        and(
+          eq(schedules.id, scheduleId),
+          eq(schedules.status, 'active'),
+          eq(schedules.manual, false),
+          isNull(schedules.nextFireAt),
+          eq(schedules.claimedRevision, claimedRevision),
+          eq(schedules.scheduleRevision, claimedRevision),
+          sql`EXISTS (
+            SELECT 1 FROM ${scheduleRuns}
+            WHERE ${scheduleRuns.id} = ${runId}
+              AND ${scheduleRuns.scheduleId} = ${schedules.id}
+              AND ${scheduleRuns.claimedRevision} = ${claimedRevision}
+              AND ${scheduleRuns.status} = 'running'
+          )`,
+        ),
+      )
+      .returning({ id: schedules.id });
+    return Boolean(confirmed);
   }
 
   // ---------- 未读 run 统计 / 标记（sidebar badge 用） ----------

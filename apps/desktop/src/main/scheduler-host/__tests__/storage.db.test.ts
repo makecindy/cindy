@@ -1611,6 +1611,8 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         claimedRevision: claimed!.claimedRevision! + 99,
       })).rejects.toThrow(/Automatic claim lost/);
       expect((await storage.findRunByClaimRevision('sch-proxy', claimed!.claimedRevision!))?.id).toBe('run-proxy-ok');
+      expect(await storage.confirmClaimDispatch('sch-proxy', 'run-proxy-ok', claimed!.claimedRevision!, due + 500)).toBe(true);
+      expect(await storage.confirmClaimDispatch('sch-proxy', 'run-proxy-ok', claimed!.claimedRevision! + 1, due + 600)).toBe(false);
 
       // 二次认领 → 判负
       expect(await storage.claimDueFire('sch-proxy', due)).toBeNull();
@@ -3964,11 +3966,13 @@ it('persists claimed_revision across pre-run/post-run gaps and keeps manual runN
         await reachedFinish;
 
         // Run row is already terminal 'success' (hasRunningRuns === false), yet schedule settlement hasn't run.
+        // Non-rescheduling update settles the completed one-shot first so it stays expired with lastFiredAt set.
         expect(await h.storage.hasRunningRuns(created.id)).toBe(false);
         const extended = now + 3_600_000;
         const edited = await schedulerB.update(created.id, { expireAt: extended });
-        expect(edited.status).toBe('active');
+        expect(edited.status).toBe('expired');
         expect(edited.nextFireAt).toBeUndefined();
+        expect(edited.lastFiredAt).toBeDefined();
         expect(edited.expireAt).toBe(extended);
 
         releaseBeforeFinish();
@@ -4946,5 +4950,451 @@ it('recovers expired run-less claims on tick and prevents double-dispatch across
     }
   } finally {
     h.close();
+  }
+});
+
+// PR #11999 review (08:57Z, db tier): eliminate remaining reclaim-vs-dispatch races and
+// deadline/expiry/startup-query-error revocations of already-completed one-shots:
+// (1) B reads expired run-less claim -> pauses before reclaim UPDATE -> A inserts run & enters runner.fire -> B's reclaim must fail atomically via NOT EXISTS run check,
+// (2) A finishes insertRun -> pauses before dispatch confirmation -> B sweeps & reclaims -> A's conditional write confirmClaimDispatch must reject and never call runner.fire,
+// (3) A persists success -> pauses before finishRunSchedule -> 65s later B extends expireAt -> settles one-shot as expired instead of rescheduling,
+// (4) A persists success -> old expireAt passes -> B ticks (expires with lastFiredAt) -> B extends expireAt -> one-shot stays expired (does not resurrect),
+// (5) A persists success -> 65s later B.start() hits transient findRunByClaimRevision error -> must preserve claim (not quarantine/clear) -> later B.update(expireAt) settles as expired with 1 total dispatch.
+it('linearizes reclaim vs dispatch and settles completed one-shots across deadline edits, expiry sweeps, and startup lookup errors on SQLite', async () => {
+  const baseOneShot = {
+    name: 'linearized-claim-once',
+    prompt: 'once-only',
+    kind: 'cron' as const,
+    cronExpr: '* * * * *',
+    timezone: 'UTC',
+    recurring: false,
+    manual: false,
+    agentKind: 'claude-code' as const,
+    workspaceKind: 'project' as const,
+    workingDir: '/tmp/linearized-claim',
+    useWorktree: false,
+    persistentSession: false,
+    notify: { desktop: false, feishu: false },
+  };
+
+  // Scenario 1 (P1 #1a): B reads expired run-less claim and pauses before reclaim UPDATE;
+  // A inserts the run for that revision and enters runner.fire BEFORE B's reclaim UPDATE runs.
+  // B's reclaim UPDATE must atomically verify NOT EXISTS (run for claimed_revision) and fail CAS.
+  {
+    const h = createStorageHarness();
+    let now = Date.UTC(2026, 5, 1, 9, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const storageB = new DrizzleScheduleStorage(() => h.db);
+    let releaseAInsert!: () => void;
+    const aInsertGate = new Promise<void>((r) => { releaseAInsert = r; });
+    let aAtInsert!: () => void;
+    const reachedAInsert = new Promise<void>((r) => { aAtInsert = r; });
+    let pausedA = false;
+    const origInsertA = storageA.insertRun.bind(storageA);
+    storageA.insertRun = async (run) => {
+      if (!pausedA) {
+        pausedA = true;
+        aAtInsert();
+        await aInsertGate;
+      }
+      return origInsertA(run);
+    };
+
+    let releaseAConfirm!: () => void;
+    const aConfirmGate = new Promise<void>((r) => { releaseAConfirm = r; });
+    let aAtConfirm!: () => void;
+    const reachedAConfirm = new Promise<void>((r) => { aAtConfirm = r; });
+    let pausedAConfirm = false;
+    const origConfirmA = storageA.confirmClaimDispatch.bind(storageA);
+    storageA.confirmClaimDispatch = async (scheduleId, runId, claimedRevision, heartbeatAt) => {
+      if (!pausedAConfirm) {
+        pausedAConfirm = true;
+        aAtConfirm();
+        await aConfirmGate;
+      }
+      return origConfirmA(scheduleId, runId, claimedRevision, heartbeatAt);
+    };
+
+    let releaseBReclaim!: () => void;
+    const bReclaimGate = new Promise<void>((r) => { releaseBReclaim = r; });
+    let bAtReclaim!: () => void;
+    const reachedBReclaim = new Promise<void>((r) => { bAtReclaim = r; });
+    let pausedB = false;
+    const origUpdateB = storageB.update.bind(storageB);
+    storageB.update = async (id, patch, expected, mode) => {
+      if (!pausedB && expected && expected.claimedRevision !== undefined) {
+        pausedB = true;
+        bAtReclaim();
+        await bReclaimGate;
+      }
+      return origUpdateB(id, patch, expected, mode);
+    };
+
+    let aInFire!: () => void;
+    const reachedAFire = new Promise<void>((r) => { aInFire = r; });
+    let releaseAFire!: () => void;
+    const aFireGate = new Promise<void>((r) => { releaseAFire = r; });
+    const aRuns: string[] = [];
+    const bRuns: string[] = [];
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      runner: {
+        fire: async (sch) => {
+          aRuns.push(sch.prompt);
+          aInFire();
+          await aFireGate;
+          return { sessionId: '' };
+        },
+      },
+    });
+    const schedulerB = new Scheduler({
+      storage: storageB,
+      clock,
+      runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    try {
+      await schedulerA.start();
+      const created = await schedulerA.create({
+        ...baseOneShot,
+        expireAt: Date.UTC(2026, 5, 1, 9, 10, 0),
+      });
+      now = created.nextFireAt! + 1_000; // 09:01:01
+      const tickA = schedulerA.tick();
+      await reachedAInsert;
+
+      // 65s later B starts, sees expired run-less claim, pauses right before reclaim UPDATE.
+      now = Date.UTC(2026, 5, 1, 9, 2, 6);
+      const startB = schedulerB.start();
+      await reachedBReclaim;
+
+      // Release A to insertRun ONLY, pausing right before confirmClaimDispatch (so claimed_at
+      // is still unchanged!): B's reclaim UPDATE must STILL match 0 rows via SQL NOT EXISTS.
+      releaseAInsert();
+      await reachedAConfirm;
+
+      // Now let B execute its stale reclaim UPDATE: must match 0 rows!
+      releaseBReclaim();
+      await startB;
+      const midRow = await h.storage.get(created.id);
+      expect(midRow?.claimedRevision).toBe(1);
+      expect(midRow?.nextFireAt).toBeUndefined();
+
+      // Release A to confirm dispatch and finish -> consumes one-shot once; B dispatches 0 times.
+      releaseAConfirm();
+      await reachedAFire;
+      releaseAFire();
+      await tickA;
+      expect(aRuns).toEqual(['once-only']);
+      expect((await h.storage.get(created.id))?.status).toBe('expired');
+
+      now = Date.UTC(2026, 5, 1, 9, 3, 1);
+      await schedulerB.tick();
+      expect(bRuns).toEqual([]);
+      expect((await h.storage.listRuns(created.id, 10)).filter((r) => r.status === 'success')).toHaveLength(1);
+    } finally {
+      await schedulerA.stop();
+      await schedulerB.stop();
+      h.close();
+    }
+  }
+
+  // Scenario 2 (P1 #1b): A inserts run, then pauses right before dispatch confirmation (e.g. during
+  // validateTargetSession / pre-dispatch check); meanwhile >60s passes and B sweeps the stale running
+  // run and reclaims the schedule. A's pre-dispatch confirmation must be an atomic conditional write
+  // (not a stale read) that rejects and prevents A from calling runner.fire().
+  {
+    const h = createStorageHarness();
+    let now = Date.UTC(2026, 5, 1, 10, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const storageB = new DrizzleScheduleStorage(() => h.db);
+    const confirmSpyA = vi.spyOn(storageA, 'confirmClaimDispatch');
+    let releaseAValidate!: () => void;
+    const aValidateGate = new Promise<void>((r) => { releaseAValidate = r; });
+    let aInValidate!: () => void;
+    const reachedAValidate = new Promise<void>((r) => { aInValidate = r; });
+    let pausedValidate = false;
+    const aRuns: string[] = [];
+    const bRuns: string[] = [];
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      validateTargetSession: async (_sessionId, phase) => {
+        if (phase === 'fire' && !pausedValidate) {
+          pausedValidate = true;
+          aInValidate();
+          await aValidateGate;
+        }
+      },
+      runner: { fire: async (sch) => { aRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    const schedulerB = new Scheduler({
+      storage: storageB,
+      clock,
+      runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    try {
+      // Seed a real session row so targetSessionId FK is valid.
+      h.sqlite.prepare(`INSERT INTO sessions (id, title, agent_kind, status, workspace_kind, created_at, updated_at)
+        VALUES ('sess-pre-dispatch', 't', 'claude-code', 'active', 'project', 1, 1)`).run();
+      await schedulerA.start();
+      const created = await schedulerA.create({
+        ...baseOneShot,
+        targetSessionId: 'sess-pre-dispatch',
+        expireAt: Date.UTC(2026, 5, 1, 10, 10, 0),
+      });
+      now = created.nextFireAt! + 1_000; // 10:01:01
+      const tickA = schedulerA.tick();
+      await reachedAValidate;
+
+      // 65s later B starts -> sweeps A's stale running run to interrupted and reclaims the schedule.
+      now = Date.UTC(2026, 5, 1, 10, 2, 6);
+      await schedulerB.start();
+      const afterBReclaim = await h.storage.get(created.id);
+      expect(afterBReclaim?.claimedRevision).toBeUndefined();
+      expect(afterBReclaim?.nextFireAt).toBe(Date.UTC(2026, 5, 1, 10, 3, 0));
+
+      // Release A -> A's conditional write dispatch check must fail and NEVER call runner.fire().
+      releaseAValidate();
+      await tickA;
+      expect(confirmSpyA).toHaveBeenCalledTimes(1);
+      expect(aRuns).toEqual([]);
+
+      // B dispatches once at 10:03:01.
+      now = Date.UTC(2026, 5, 1, 10, 3, 1);
+      await schedulerB.tick();
+      expect(bRuns).toEqual(['once-only']);
+      expect((await h.storage.get(created.id))?.status).toBe('expired');
+      expect((await h.storage.listRuns(created.id, 10)).filter((r) => r.status === 'success')).toHaveLength(1);
+    } finally {
+      await schedulerA.stop();
+      await schedulerB.stop();
+      h.close();
+    }
+  }
+
+  // Scenario 3 (P1 #2a): A persists success and pauses before finishRunSchedule; 65s later B ONLY
+  // extends expireAt via update(). B must settle the completed one-shot first (status='expired',
+  // lastFiredAt set) instead of clearing the claim and scheduling a second run.
+  {
+    const h = createStorageHarness();
+    let now = Date.UTC(2026, 5, 1, 11, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const storageB = new DrizzleScheduleStorage(() => h.db);
+    let releaseAFinish!: () => void;
+    const aFinishGate = new Promise<void>((r) => { releaseAFinish = r; });
+    let aAtFinish!: () => void;
+    const reachedAFinish = new Promise<void>((r) => { aAtFinish = r; });
+    let pausedA = false;
+    const origUpdateA = storageA.update.bind(storageA);
+    storageA.update = async (id, patch, expected, mode) => {
+      if (!pausedA && patch.lastFinishedAt !== undefined) {
+        pausedA = true;
+        aAtFinish();
+        await aFinishGate;
+      }
+      return origUpdateA(id, patch, expected, mode);
+    };
+    const aRuns: string[] = [];
+    const bRuns: string[] = [];
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      runner: { fire: async (sch) => { aRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    const schedulerB = new Scheduler({
+      storage: storageB,
+      clock,
+      runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    try {
+      await schedulerA.start();
+      await schedulerB.start();
+      const created = await schedulerA.create({
+        ...baseOneShot,
+        expireAt: Date.UTC(2026, 5, 1, 11, 10, 0),
+      });
+      now = created.nextFireAt! + 1_000; // 11:01:01
+      const tickA = schedulerA.tick();
+      await reachedAFinish;
+
+      // 65s later B only extends expireAt (still before old expireAt).
+      now = Date.UTC(2026, 5, 1, 11, 2, 6);
+      const edited = await schedulerB.update(created.id, { expireAt: Date.UTC(2026, 5, 1, 11, 30, 0) });
+      expect(edited.status).toBe('expired');
+      expect(edited.nextFireAt).toBeUndefined();
+      expect(edited.lastFiredAt).toBe(Date.UTC(2026, 5, 1, 11, 1, 1));
+
+      releaseAFinish();
+      await tickA;
+
+      now = Date.UTC(2026, 5, 1, 11, 3, 1);
+      await schedulerB.tick();
+      expect(aRuns).toEqual(['once-only']);
+      expect(bRuns).toEqual([]);
+      expect((await h.storage.listRuns(created.id, 10)).filter((r) => r.status === 'success')).toHaveLength(1);
+    } finally {
+      await schedulerA.stop();
+      await schedulerB.stop();
+      h.close();
+    }
+  }
+
+  // Scenario 4 (P1 #2b): A persists success and pauses before finishRunSchedule; old expireAt passes;
+  // B ticks (expiring the schedule -> must settle lastFiredAt from A's success run); B then extends
+  // expireAt -> consumed one-shot must stay expired and NOT resurrect.
+  {
+    const h = createStorageHarness();
+    let now = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const storageB = new DrizzleScheduleStorage(() => h.db);
+    let releaseAFinish!: () => void;
+    const aFinishGate = new Promise<void>((r) => { releaseAFinish = r; });
+    let aAtFinish!: () => void;
+    const reachedAFinish = new Promise<void>((r) => { aAtFinish = r; });
+    let pausedA = false;
+    const origUpdateA = storageA.update.bind(storageA);
+    storageA.update = async (id, patch, expected, mode) => {
+      if (!pausedA && patch.lastFinishedAt !== undefined) {
+        pausedA = true;
+        aAtFinish();
+        await aFinishGate;
+      }
+      return origUpdateA(id, patch, expected, mode);
+    };
+    const aRuns: string[] = [];
+    const bRuns: string[] = [];
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      runner: { fire: async (sch) => { aRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    const schedulerB = new Scheduler({
+      storage: storageB,
+      clock,
+      runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    try {
+      await schedulerA.start();
+      await schedulerB.start();
+      const created = await schedulerA.create({
+        ...baseOneShot,
+        expireAt: Date.UTC(2026, 5, 1, 12, 1, 15),
+      });
+      now = created.nextFireAt! + 1_000; // 12:01:01
+      const tickA = schedulerA.tick();
+      await reachedAFinish;
+
+      // Old expireAt (12:01:15) passes; B ticks and expires the schedule (must preserve lastFiredAt).
+      now = Date.UTC(2026, 5, 1, 12, 1, 35);
+      await schedulerB.tick();
+      const expiredRow = await h.storage.get(created.id);
+      expect(expiredRow?.status).toBe('expired');
+      expect(expiredRow?.lastFiredAt).toBe(Date.UTC(2026, 5, 1, 12, 1, 1));
+
+      // Extending expireAt after expiry must NOT resurrect the already-consumed one-shot.
+      const extended = await schedulerB.update(created.id, { expireAt: Date.UTC(2026, 5, 1, 12, 30, 0) });
+      expect(extended.status).toBe('expired');
+      expect(extended.nextFireAt).toBeUndefined();
+
+      releaseAFinish();
+      await tickA;
+
+      now = Date.UTC(2026, 5, 1, 12, 3, 1);
+      await schedulerB.tick();
+      expect(aRuns).toEqual(['once-only']);
+      expect(bRuns).toEqual([]);
+      expect((await h.storage.listRuns(created.id, 10)).filter((r) => r.status === 'success')).toHaveLength(1);
+    } finally {
+      await schedulerA.stop();
+      await schedulerB.stop();
+      h.close();
+    }
+  }
+
+  // Scenario 5 (P1 #2c): A persists success and pauses before finishRunSchedule; 65s later B.start()
+  // hits a transient findRunByClaimRevision error -> B must preserve the claim untouched (NOT enter
+  // invalid-cron clear branch). When DB recovers and B extends expireAt, B settles one-shot as expired.
+  {
+    const h = createStorageHarness();
+    let now = Date.UTC(2026, 5, 1, 13, 0, 0);
+    const clock = { now: () => now };
+    const storageA = new DrizzleScheduleStorage(() => h.db);
+    const storageB = new DrizzleScheduleStorage(() => h.db);
+    let releaseAFinish!: () => void;
+    const aFinishGate = new Promise<void>((r) => { releaseAFinish = r; });
+    let aAtFinish!: () => void;
+    const reachedAFinish = new Promise<void>((r) => { aAtFinish = r; });
+    let pausedA = false;
+    const origUpdateA = storageA.update.bind(storageA);
+    storageA.update = async (id, patch, expected, mode) => {
+      if (!pausedA && patch.lastFinishedAt !== undefined) {
+        pausedA = true;
+        aAtFinish();
+        await aFinishGate;
+      }
+      return origUpdateA(id, patch, expected, mode);
+    };
+    let failLookupOnce = true;
+    const origFindB = storageB.findRunByClaimRevision.bind(storageB);
+    storageB.findRunByClaimRevision = async (scheduleId, rev) => {
+      if (failLookupOnce) {
+        failLookupOnce = false;
+        throw new Error('SQLITE_BUSY: transient read error');
+      }
+      return origFindB(scheduleId, rev);
+    };
+    const aRuns: string[] = [];
+    const bRuns: string[] = [];
+    const schedulerA = new Scheduler({
+      storage: storageA,
+      clock,
+      runner: { fire: async (sch) => { aRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    const schedulerB = new Scheduler({
+      storage: storageB,
+      clock,
+      runner: { fire: async (sch) => { bRuns.push(sch.prompt); return { sessionId: '' }; } },
+    });
+    try {
+      await schedulerA.start();
+      const created = await schedulerA.create({
+        ...baseOneShot,
+        expireAt: Date.UTC(2026, 5, 1, 13, 10, 0),
+      });
+      now = created.nextFireAt! + 1_000; // 13:01:01
+      const tickA = schedulerA.tick();
+      await reachedAFinish;
+
+      // 65s later B starts and hits transient findRunByClaimRevision error -> must keep claimedRevision!
+      now = Date.UTC(2026, 5, 1, 13, 2, 6);
+      await schedulerB.start();
+      const afterFailedStart = await h.storage.get(created.id);
+      expect(afterFailedStart?.claimedRevision).toBe(1);
+      expect(afterFailedStart?.nextFireAt).toBeUndefined();
+
+      // DB recovers; B extends expireAt -> settles one-shot as expired (no second dispatch).
+      const extended = await schedulerB.update(created.id, { expireAt: Date.UTC(2026, 5, 1, 13, 30, 0) });
+      expect(extended.status).toBe('expired');
+      expect(extended.nextFireAt).toBeUndefined();
+      expect(extended.lastFiredAt).toBe(Date.UTC(2026, 5, 1, 13, 1, 1));
+
+      releaseAFinish();
+      await tickA;
+
+      now = Date.UTC(2026, 5, 1, 13, 3, 1);
+      await schedulerB.tick();
+      expect(aRuns).toEqual(['once-only']);
+      expect(bRuns).toEqual([]);
+      expect((await h.storage.listRuns(created.id, 10)).filter((r) => r.status === 'success')).toHaveLength(1);
+    } finally {
+      await schedulerA.stop();
+      await schedulerB.stop();
+      h.close();
+    }
   }
 });

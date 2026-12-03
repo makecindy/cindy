@@ -34,13 +34,24 @@ export interface ScheduleStorage {
    * claimedRevision=scheduleRevision) so mid-run metadata/deadline/recurring edits
    * or concurrent manual runNow do not revoke that claim's completion ownership.
    * With mode === 'reclaim-stale-claim', persistent stores additionally require
-   * `claimedAt IS expected.claimedAt` so a recovery write fails atomically if the
-   * owning instance renewed its lease before the reclaim committed. */
+   * `claimedAt IS expected.claimedAt` and `NOT EXISTS` any `'running'`, `'success'`,
+   * `'failed'`, or `'skipped'` run for `(id, expected.claimedRevision)`.
+   * With mode === 'reclaim-stale-claim-no-run', persistent stores additionally require
+   * `claimedAt IS expected.claimedAt` and `NOT EXISTS` any run row at all for
+   * `(id, expected.claimedRevision)` so a concurrent `insertRun` linearizes against reclaim.
+   * With mode === 'expire-without-executed-claim', persistent stores atomically verify
+   * `NOT EXISTS` an executed terminal run (`'success'`, `'failed'`, `'skipped'`) — and for
+   * one-shots (`!expected.recurring`), also no `'running'` run — for `(id, expected.claimedRevision)`. */
   update(
     id: string,
     patch: Partial<Schedule>,
     expected?: Schedule,
-    mode?: 'replan' | 'preserve-claim' | 'reclaim-stale-claim',
+    mode?:
+      | 'replan'
+      | 'preserve-claim'
+      | 'reclaim-stale-claim'
+      | 'reclaim-stale-claim-no-run'
+      | 'expire-without-executed-claim',
   ): Promise<Schedule | null>;
   delete(id: string): Promise<void>;
   latestClosureFailure?(scheduleId: string, sessionId: string): Promise<ScheduleClosureFailure | undefined>;
@@ -70,6 +81,17 @@ export interface ScheduleStorage {
     leases: readonly { scheduleId: string; claimedRevision: number }[],
     heartbeatAt: number,
   ): Promise<void>;
+
+  /** Atomically confirm before invoking `runner.fire()` that this automatic claim still owns
+   * the schedule row AND its `'running'` run row for `claimedRevision`, while refreshing
+   * `claimedAt = heartbeatAt`. Linearizes pre-dispatch confirmation against concurrent stale-claim
+   * reclaim on the same SQLite write lock. Returns `true` iff the conditional write matched. */
+  confirmClaimDispatch?(
+    scheduleId: string,
+    runId: string,
+    claimedRevision: number,
+    heartbeatAt: number,
+  ): Promise<boolean>;
 
   /** Persist a run row. When `run.claimedRevision !== undefined` (automatic claim),
    * persistent stores atomically verify that the schedule row still holds that exact

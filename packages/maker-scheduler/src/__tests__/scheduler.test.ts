@@ -10073,15 +10073,50 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         id: string,
         patch: Partial<Schedule>,
         expected?: Schedule,
-        mode?: 'replan' | 'preserve-claim' | 'reclaim-stale-claim',
+        mode?:
+          | 'replan'
+          | 'preserve-claim'
+          | 'reclaim-stale-claim'
+          | 'reclaim-stale-claim-no-run'
+          | 'expire-without-executed-claim',
       ): Promise<Schedule | null> {
         const ex = this.schedules.get(id);
         if (!ex) return null;
         if (expected) {
           if ((ex.scheduleRevision ?? 0) !== (expected.scheduleRevision ?? 0)) return null;
           if ((ex.claimedRevision ?? undefined) !== (expected.claimedRevision ?? undefined)) return null;
-          if (mode === 'reclaim-stale-claim' && (ex.claimedAt ?? undefined) !== (expected.claimedAt ?? undefined)) {
+          if (
+            (mode === 'reclaim-stale-claim' || mode === 'reclaim-stale-claim-no-run') &&
+            (ex.claimedAt ?? undefined) !== (expected.claimedAt ?? undefined)
+          ) {
             return null;
+          }
+          if (mode === 'reclaim-stale-claim' && expected.claimedRevision !== undefined) {
+            const hasBlockingRun = [...this.runs.values()].some(
+              (r) =>
+                r.scheduleId === id &&
+                r.claimedRevision === expected.claimedRevision &&
+                (r.status === 'running' || r.status === 'success' || r.status === 'failed' || r.status === 'skipped'),
+            );
+            if (hasBlockingRun) return null;
+          }
+          if (mode === 'reclaim-stale-claim-no-run' && expected.claimedRevision !== undefined) {
+            const hasAnyRun = [...this.runs.values()].some(
+              (r) => r.scheduleId === id && r.claimedRevision === expected.claimedRevision,
+            );
+            if (hasAnyRun) return null;
+          }
+          if (mode === 'expire-without-executed-claim' && expected.claimedRevision !== undefined) {
+            const hasBlockingRun = [...this.runs.values()].some(
+              (r) =>
+                r.scheduleId === id &&
+                r.claimedRevision === expected.claimedRevision &&
+                (r.status === 'success' ||
+                  r.status === 'failed' ||
+                  r.status === 'skipped' ||
+                  (!expected.recurring && r.status === 'running')),
+            );
+            if (hasBlockingRun) return null;
           }
           if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
         }
@@ -10167,6 +10202,31 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
           .filter((r) => r.scheduleId === scheduleId && r.claimedRevision === claimedRevision)
           .sort((a, b) => b.firedAt - a.firedAt);
         return matches[0] ? { ...matches[0] } : null;
+      }
+      async confirmClaimDispatch(
+        scheduleId: string,
+        runId: string,
+        claimedRevision: number,
+        heartbeatAt: number,
+      ): Promise<boolean> {
+        const ex = this.schedules.get(scheduleId);
+        const run = this.runs.get(runId);
+        if (
+          !ex ||
+          ex.status !== 'active' ||
+          ex.manual ||
+          ex.nextFireAt !== undefined ||
+          ex.claimedRevision !== claimedRevision ||
+          ex.scheduleRevision !== claimedRevision ||
+          !run ||
+          run.scheduleId !== scheduleId ||
+          run.claimedRevision !== claimedRevision ||
+          run.status !== 'running'
+        ) {
+          return false;
+        }
+        ex.claimedAt = heartbeatAt;
+        return true;
       }
     }
 
