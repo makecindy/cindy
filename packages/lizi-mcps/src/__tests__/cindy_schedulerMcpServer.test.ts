@@ -1193,6 +1193,7 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     resolveInflightRunForSession: (sessionId: string) => string | undefined;
     notifyRun: (runId: string) => boolean;
     notifiedArg?: string;
+    notifiedArgs: string[];
   }
 
   function setup(opts: {
@@ -1202,9 +1203,11 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     vendorRunId?: string;
   }) {
     const fake: FakeScheduler = {
+      notifiedArgs: [],
       resolveInflightRunForSession: () => opts.inflightRunForSession,
       notifyRun: (runId: string) => {
         fake.notifiedArg = runId;
+        fake.notifiedArgs.push(runId);
         return typeof opts.notifyReturns === 'function'
           ? opts.notifyReturns(runId)
           : (opts.notifyReturns ?? true);
@@ -1289,6 +1292,69 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     expect(env.ok).toBe(true);
     expect(env.data).toMatchObject({ notified: true, runId: 'run-fallback' });
     expect(fake.notifiedArg).toBe('run-fallback');
+  });
+
+  it('expectedRunId 严格模式: A 已过期 + B 活跃 → 只尝试 A，返回 NOT_FOUND 且绝不通知 B', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      inflightRunForSession: 'run-B',
+      notifyReturns: (runId) => runId === 'run-B',
+    });
+    const env = await callNotify(registry, { expectedRunId: 'run-A' });
+    expect(env.ok).toBe(false);
+    expect(env.code).toBe('NOT_FOUND');
+    expect(fake.notifiedArgs).toEqual(['run-A']);
+  });
+
+  it('expectedRunId 严格模式: A 仍活跃且 B 已映射 → expected B 零调用拒绝，expected A 精确成功', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      inflightRunForSession: 'run-B',
+      notifyReturns: true,
+    });
+    const wrong = await callNotify(registry, { expectedRunId: 'run-B' });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.code).toBe('NOT_FOUND');
+    expect(fake.notifiedArgs).toEqual([]);
+
+    const ok = await callNotify(registry, { expectedRunId: 'run-A' });
+    expect(ok.ok).toBe(true);
+    expect(ok.data).toMatchObject({ notified: true, runId: 'run-A' });
+    expect(fake.notifiedArgs).toEqual(['run-A']);
+  });
+
+  it('expectedRunId 严格模式: 缺 sessionId 或缺 hostOwnedRunId(含跨会话) → 零调用返回 NOT_FOUND', async () => {
+    for (const cfg of [
+      { sessionId: undefined, vendorRunId: 'run-A', inflightRunForSession: 'run-A' },
+      { sessionId: 'sess-1', vendorRunId: undefined, inflightRunForSession: 'run-A' },
+      { sessionId: 'sess-2', vendorRunId: 'run-other', inflightRunForSession: 'run-other' },
+    ]) {
+      const { fake, registry } = setup({ ...cfg, notifyReturns: true });
+      const env = await callNotify(registry, { expectedRunId: 'run-A' });
+      expect(env.ok).toBe(false);
+      expect(env.code).toBe('NOT_FOUND');
+      expect(fake.notifiedArgs).toEqual([]);
+    }
+  });
+
+  it('expectedRunId 与 runId 同时传入且不一致(含易误分类字符串) → 零调用返回 INVALID_PARAMS', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      notifyReturns: true,
+    });
+    for (const [r, e] of [
+      ['run-B', 'run-A'],
+      ['not found', 'run-A'],
+      ['run-A', 'not found'],
+    ]) {
+      const env = await callNotify(registry, { runId: r, expectedRunId: e });
+      expect(env.ok).toBe(false);
+      expect(env.code).toBe('INVALID_PARAMS');
+    }
+    expect(fake.notifiedArgs).toEqual([]);
   });
 });
 
