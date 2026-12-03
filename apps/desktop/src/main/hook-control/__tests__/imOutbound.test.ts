@@ -8,14 +8,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   HOOK_FEATURE_IM_OUTBOUND,
+  HOOK_FEATURE_IM_OUTBOUND_V2,
   HOOK_FEATURE_PROVIDER_BIND,
   HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER,
+  IM_OUTBOUND_TOOL_EDIT_MESSAGE,
   IM_OUTBOUND_TOOL_LIST_TARGETS,
+  IM_OUTBOUND_TOOL_READ_MESSAGES,
   IM_OUTBOUND_TOOL_SEND_MESSAGE,
+  IM_OUTBOUND_TOOL_SEND_POLL,
   makeProviderBindState,
   makeToolResponse,
   type HookMessage,
@@ -155,8 +159,11 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     const dc = byUrl.get('wss://discord.test')!;
 
     expect(tg.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND);
+    expect(tg.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND_V2);
     expect(fsLane.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND);
+    expect(fsLane.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND_V2);
     expect(dc.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND);
+    expect(dc.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND_V2);
 
     // Old Telegram server (no im-outbound-v1) still passes base handshake, but outbound returns SERVER_TOO_OLD.
     tg.opts.onWelcome?.({
@@ -192,6 +199,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       connected: true,
       bound: true,
       serverSupportsOutbound: false,
+      serverSupportsOutboundV2: false,
     });
     const oldRes = await manager.callOfficialImTool('telegram', IM_OUTBOUND_TOOL_LIST_TARGETS);
     expect(oldRes.ok).toBe(false);
@@ -229,6 +237,18 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       () => true,
     );
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutbound).toBe(true);
+    expect(manager.getOfficialImAvailability().feishu.serverSupportsOutboundV2).toBe(false);
+
+    // v1-only server rejects v2-only tools locally with SERVER_TOO_OLD without sending a frame.
+    const v2TooOld = await manager.callOfficialImTool('feishu', IM_OUTBOUND_TOOL_EDIT_MESSAGE, {
+      bindingId: 'fs-b1',
+      chatId: 'oc_1',
+      messageId: 'om_1',
+      text: 'updated',
+    });
+    expect(v2TooOld.ok).toBe(false);
+    expect(!v2TooOld.ok && v2TooOld.error.code).toBe('SERVER_TOO_OLD');
+    expect(fsLane.frames.filter((f) => f.type === 'tool.request')).toHaveLength(0);
 
     const pending = manager.callOfficialImTool('feishu', IM_OUTBOUND_TOOL_LIST_TARGETS, { query: '产品' });
     const reqFrame = fsLane.frames.find((f) => f.type === 'tool.request');
@@ -249,7 +269,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       result: { targets: [{ chatId: 'oc_1', kind: 'group', name: '产品群' }] },
     });
 
-    // Discord disconnect mid-flight resolves write as DELIVERY_UNKNOWN and read as HOOK_NOT_CONNECTED.
+    // Discord with im-outbound-v2 routes v2 tools; disconnect resolves read as HOOK_NOT_CONNECTED and mutations as DELIVERY_UNKNOWN.
     dc.opts.onWelcome?.({
       serverName: 'discord-new',
       features: [
@@ -257,6 +277,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
         HOOK_FEATURE_PROVIDER_PREFS,
         HOOK_FEATURE_PROVIDER_DISCORD,
         HOOK_FEATURE_IM_OUTBOUND,
+        HOOK_FEATURE_IM_OUTBOUND_V2,
       ],
     });
     dc.opts.onStatus('connected', null);
@@ -279,16 +300,30 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       }),
       () => true,
     );
-    const readP = manager.callOfficialImTool('discord', IM_OUTBOUND_TOOL_LIST_TARGETS);
+    expect(manager.getOfficialImAvailability().discord.serverSupportsOutboundV2).toBe(true);
+    const readP = manager.callOfficialImTool('discord', IM_OUTBOUND_TOOL_READ_MESSAGES, {
+      bindingId: 'dc-b1',
+      chatId: '100001',
+      kind: 'dm',
+      limit: 10,
+    });
     const writeP = manager.callOfficialImTool('discord', IM_OUTBOUND_TOOL_SEND_MESSAGE, {
       chatId: '100001',
       kind: 'dm',
       text: 'hi',
     });
+    const pollP = manager.callOfficialImTool('discord', IM_OUTBOUND_TOOL_SEND_POLL, {
+      bindingId: 'dc-b1',
+      chatId: '100001',
+      kind: 'dm',
+      question: 'Q?',
+      options: ['A', 'B'],
+    });
     dc.opts.onStatus('connecting', 'socket closed');
 
-    const [readRes, writeRes] = await Promise.all([readP, writeP]);
+    const [readRes, writeRes, pollRes] = await Promise.all([readP, writeP, pollP]);
     expect(!readRes.ok && readRes.error.code).toBe('HOOK_NOT_CONNECTED');
     expect(!writeRes.ok && writeRes.error.code).toBe('DELIVERY_UNKNOWN');
+    expect(!pollRes.ok && pollRes.error.code).toBe('DELIVERY_UNKNOWN');
   });
 });

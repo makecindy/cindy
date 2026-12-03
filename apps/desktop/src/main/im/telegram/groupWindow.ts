@@ -150,3 +150,22 @@ export async function listTelegramKnownGroups(
 ): Promise<Array<{ chatId: string; chatName: string | null }>> {
   return telegramWindow.listKnownGroups(botId);
 }
+
+/** 读取个人 Telegram 群窗口的本地缓存最近消息(供 cindy_im read_messages 使用)。 */
+export async function readTelegramLocalMessages(args: {
+  botId: string;
+  chatId: string;
+  threadId?: string | null;
+  limit?: number;
+}) {
+  return telegramWindow.readRecentMessages(args);
+}
+
+/** 核验某条群消息在本地窗口中是否记录为当前个人 Telegram bot 发出。 */
+export async function isTelegramLocalBotMessage(args: {
+  botId: string;
+  chatId: string;
+  messageId: string;
+}): Promise<boolean> {
+  return telegramWindow.isKnownBotMessage(args);
+}

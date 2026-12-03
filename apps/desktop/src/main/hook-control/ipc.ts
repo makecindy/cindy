@@ -139,6 +139,7 @@ import {
   listTelegramKnownGroups,
   listTelegramKnownGroupsForStableBinding,
   mergeTelegramGroupActivationViews,
+  readOfficialTelegramLocalMessages,
   resetGroupContextCursorsSafely,
 } from './groupWindow.js';
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
@@ -973,9 +974,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         hookControlAvailable()
           ? m.getOfficialImAvailability()
           : {
-              telegram: { provider: 'telegram', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, bindings: [] },
-              feishu: { provider: 'feishu', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, bindings: [] },
-              discord: { provider: 'discord', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, bindings: [] },
+              telegram: { provider: 'telegram', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              feishu: { provider: 'feishu', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              discord: { provider: 'discord', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
             },
       callTool: (provider, tool, args) =>
         hookControlAvailable()
@@ -991,6 +992,14 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         if (!hookControlAvailable()) return [];
         try {
           return await listTelegramKnownGroups(principalId);
+        } catch {
+          return [];
+        }
+      },
+      readOfficialTelegramLocalMessages: async (args) => {
+        if (!hookControlAvailable()) return [];
+        try {
+          return await readOfficialTelegramLocalMessages(args);
         } catch {
           return [];
         }

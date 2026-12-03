@@ -2359,7 +2359,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     name: 'cindy_im',
     capability: {
       title: 'IM Messaging',
-      description: 'List targets and send text/files through connected personal and official IM bots (Telegram, Feishu/Lark, Discord, WeCom, DingTalk, WeChat).',
+      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat): list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
       source: 'builtin',
     },
     // Stable across all harnesses; caller and target authorization are enforced on every invocation.
@@ -2416,7 +2416,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                   requesterIsOwner: initialScope.requesterIsOwner,
                 }
               : null,
-            hasGroupHistoryAccess: readGroupHistoryAccess(context) !== null,
+            hasGroupHistoryAccess: readGroupHistoryAccess(context)?.access === 'lane',
             hookExternalKeys: getImOutboundBridge()?.findSessionExternalKeys(sessionId) ?? [],
           });
           if (!decision.allowed) {

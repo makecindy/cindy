@@ -64,11 +64,13 @@ import {
   type TelegramGroupWindowEntry,
 } from './inbound.js';
 import { removeTelegramSecret, TelegramGroupAdmission, TelegramGroupAdmissionStorageError } from './groupAdmission.js';
-import { markdownToTelegramHtml } from './markdown.js';
+import { markdownToTelegramHtml, stripTelegramHtmlTags } from './markdown.js';
 import { TELEGRAM_PERSONAL_CAPABILITIES } from './presentationCapabilities.js';
 import {
   callWithTelegramRateLimitRetry,
   editTelegramHtmlWithFallback,
+  isTelegramBadRequest,
+  isTelegramMessageNotModified,
   sendTelegramHtmlWithFallback,
 } from './outboundPolicy.js';
 import {
@@ -220,6 +222,19 @@ type TelegramReplyParams =
 
 /** 回挂目标 id → 出站请求参数; null/空 = 不挂回。 */
 /** 编码 messageId(`chatId|msgId`)或原生数字 id → 原生数字 id 字符串; 解不出返回 null。 */
+function nativeMessageIdForChat(expectedChatId: string, value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  try {
+    const decoded = decodeMessageId(trimmed);
+    if (decoded.chatId !== expectedChatId) return null;
+    return /^\d+$/.test(decoded.messageId) ? decoded.messageId : null;
+  } catch {
+    return null;
+  }
+}
+
 function nativeMessageIdOf(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -420,6 +435,8 @@ export interface TelegramOutboundMedia {
   caption?: string;
   /** 回复哪条消息(编码 messageId `chatId|msgId` 或原生数字 id)。 */
   replyToMessageId?: string;
+  /** 静默发送(不触发接收方通知声)。 */
+  disableNotification?: boolean;
 }
 
 /** `telegramBot:get-status` / `set-config` 的返回形状(设置卡与伙伴连接页共用)。 */
@@ -488,6 +505,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private disposing = false;
   /** sendRichMessage 方法不可用(404)后的永久 latch(本实例生命周期内)。 */
   private richSendDisabled = false;
+  /** 本进程内当前 bot 发出过的消息 id(按 `${botId}:${chatId}|${nativeId}` 记账, FIFO 上限 2000)。 */
+  private readonly ownOutboundMessageIds = new Set<string>();
   /** 相册聚合缓冲 — key `${chatId}:${mediaGroupId}`。 */
   private readonly pendingAlbums = new Map<string, PendingAlbum>();
   /**
@@ -715,6 +734,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     // bot 身份是上一个账号的连接期产物: 登出/换账号后必须清干净, 否则下一个
     // 账号在 offline 等拿不到 getMe 的状态下会继承旧账号的 bot 名字。
     this.botId = 0;
+    this.ownOutboundMessageIds.clear();
     this.botUsername = '';
     this.botDisplayName = '';
     this.setStatus({ kind: 'idle' });
@@ -955,15 +975,300 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const chunks = chunkTelegramSource(markdown);
     let firstMessageId = '';
     const allImageUrls: string[] = [];
-    for (const chunk of chunks) {
-      const { messageId, imageUrls } = await this.sendRenderedChunk(userId, chunk);
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const chunk = chunks[idx]!;
+      const { imageUrls } = markdownToTelegramHtml(chunk);
+      const reuseReplyTargetId = idx === 0 ? undefined : null;
+      if (imageUrls.length === 0 && !this.richSendDisabled && chunk.trim()) {
+        const richId = await this.sendRichFinal(userId, chunk, reuseReplyTargetId);
+        if (richId) {
+          if (!firstMessageId) firstMessageId = richId;
+          continue;
+        }
+      }
+      const { messageId, imageUrls: extracted } = await this.sendRenderedChunk(
+        userId,
+        chunk,
+        reuseReplyTargetId,
+      );
       if (!firstMessageId) firstMessageId = messageId;
-      allImageUrls.push(...imageUrls);
+      allImageUrls.push(...extracted);
     }
     if (allImageUrls.length > 0 && firstMessageId) {
       await this.uploadImages(firstMessageId, allImageUrls);
     }
     return { messageId: firstMessageId };
+  }
+
+  /**
+   * 主动外发专用 Markdown 发送(供 `cindy_im` 使用):
+   * - 不消费/干扰入站回合的 reply target 队列;
+   * - 优先走 Telegram Bot API 10.1+ `sendRichMessage` 渲染原生 GFM 表格与 Markdown,
+   *   4xx 优雅降级到带对齐等宽表格的 HTML, 再 400 回落纯文本;
+   * - 返回完整 `messageIds` 与 `renderedMode`, 支持批量撤回与端到端诊断。
+   */
+  async sendOutboundMarkdown(
+    userId: string,
+    markdown: string,
+    opts?: {
+      replyToMessageId?: string;
+      disableNotification?: boolean;
+      format?: 'auto' | 'plain';
+    },
+  ): Promise<{
+    messageId: string;
+    messageIds: string[];
+    renderedMode: 'rich_markdown' | 'html_fallback' | 'plain_text';
+  }> {
+    const target = this.targetOf(userId);
+    const chunks = chunkTelegramSource(markdown);
+    const messageIds: string[] = [];
+    const allImageUrls: string[] = [];
+    const modes: Array<'rich_markdown' | 'html_fallback' | 'plain_text'> = [];
+    const replyNativeId = opts?.replyToMessageId ? nativeMessageIdOf(opts.replyToMessageId) : null;
+    const silentParams = opts?.disableNotification ? { disable_notification: true } : {};
+
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const chunk = chunks[idx]!;
+      const replyParams = idx === 0 && replyNativeId ? replyParamsFor(replyNativeId) : {};
+      let sent: TgMessage | null = null;
+      let chunkMode: 'rich_markdown' | 'html_fallback' | 'plain_text' = 'plain_text';
+
+      try {
+        if (opts?.format === 'plain') {
+          sent = await this.callSend<TgMessage>('sendMessage', {
+            ...target,
+            ...replyParams,
+            ...silentParams,
+            text: chunk || '…',
+            link_preview_options: LINK_PREVIEW_OPTIONS,
+          });
+          chunkMode = 'plain_text';
+        } else {
+          const { html, imageUrls } = markdownToTelegramHtml(chunk);
+          allImageUrls.push(...imageUrls);
+          if (imageUrls.length === 0 && !this.richSendDisabled && chunk.trim()) {
+            try {
+              sent = await this.callSend<TgMessage>('sendRichMessage', {
+                ...target,
+                ...replyParams,
+                ...silentParams,
+                rich_message: { markdown: chunk },
+              });
+              chunkMode = 'rich_markdown';
+            } catch (err) {
+              if (err instanceof TelegramApiError && err.errorCode >= 400 && err.errorCode < 500) {
+                if (err.errorCode === 404) this.richSendDisabled = true;
+              } else {
+                throw err;
+              }
+            }
+          }
+          if (!sent) {
+            try {
+              sent = await this.callSend<TgMessage>('sendMessage', {
+                ...target,
+                ...replyParams,
+                ...silentParams,
+                text: html || '…',
+                parse_mode: 'HTML',
+                link_preview_options: LINK_PREVIEW_OPTIONS,
+              });
+              chunkMode = 'html_fallback';
+            } catch (err) {
+              if (!isTelegramBadRequest(err)) throw err;
+              sent = await this.callSend<TgMessage>('sendMessage', {
+                ...target,
+                ...replyParams,
+                ...silentParams,
+                text: chunk || '…',
+                link_preview_options: LINK_PREVIEW_OPTIONS,
+              });
+              chunkMode = 'plain_text';
+            }
+          }
+        }
+      } catch (err) {
+        if (messageIds.length > 0) {
+          throw Object.assign(
+            new Error('Telegram message delivery was partially interrupted; check the chat before retrying.'),
+            { code: 'DELIVERY_UNKNOWN', cause: err },
+          );
+        }
+        throw err;
+      }
+
+      this.recordOwnEcho(userId, chunk, sent);
+      messageIds.push(encodeMessageId(String(sent.chat.id), String(sent.message_id)));
+      modes.push(chunkMode);
+    }
+
+    if (allImageUrls.length > 0 && messageIds[0]) {
+      await this.uploadImages(messageIds[0], allImageUrls);
+    }
+
+    const renderedMode: 'rich_markdown' | 'html_fallback' | 'plain_text' =
+      modes.every((m) => m === 'rich_markdown')
+        ? 'rich_markdown'
+        : modes.every((m) => m === 'plain_text')
+          ? 'plain_text'
+          : 'html_fallback';
+
+    return {
+      messageId: messageIds[0] ?? '',
+      messageIds,
+      renderedMode,
+    };
+  }
+
+  /** 原地编辑 bot 自己发出的消息(HTML 渲染支持对齐表格, 400 回落纯文本)。 */
+  async editOutboundMessage(
+    chatId: string,
+    messageId: string,
+    text: string,
+    opts?: { format?: 'auto' | 'plain' },
+  ): Promise<{ renderedMode: 'html_fallback' | 'plain_text' }> {
+    const nativeId = nativeMessageIdForChat(chatId, messageId);
+    if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
+    if (opts?.format === 'plain') {
+      try {
+        await this.callSend('editMessageText', {
+          chat_id: chatId,
+          message_id: Number(nativeId),
+          text: text || '…',
+          link_preview_options: LINK_PREVIEW_OPTIONS,
+        });
+      } catch (err) {
+        if (!isTelegramMessageNotModified(err)) throw err;
+      }
+      return { renderedMode: 'plain_text' };
+    }
+    const { html } = markdownToTelegramHtml(text);
+    try {
+      await this.callSend('editMessageText', {
+        chat_id: chatId,
+        message_id: Number(nativeId),
+        text: html || '…',
+        parse_mode: 'HTML',
+        link_preview_options: LINK_PREVIEW_OPTIONS,
+      });
+      return { renderedMode: 'html_fallback' };
+    } catch (err) {
+      if (isTelegramMessageNotModified(err)) return { renderedMode: 'html_fallback' };
+      if (!isTelegramBadRequest(err)) throw err;
+      try {
+        await this.callSend('editMessageText', {
+          chat_id: chatId,
+          message_id: Number(nativeId),
+          text: stripTelegramHtmlTags(html) || text || '…',
+          link_preview_options: LINK_PREVIEW_OPTIONS,
+        });
+      } catch (fallbackErr) {
+        if (!isTelegramMessageNotModified(fallbackErr)) throw fallbackErr;
+      }
+      return { renderedMode: 'plain_text' };
+    }
+  }
+
+  /** 撤回/删除指定消息(调用方须先完成 bot 归属校验)。 */
+  async deleteOutboundMessage(chatId: string, messageId: string): Promise<void> {
+    const nativeId = nativeMessageIdForChat(chatId, messageId);
+    if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
+    await this.callSend('deleteMessage', {
+      chat_id: chatId,
+      message_id: Number(nativeId),
+    });
+  }
+
+  /** 显式给消息贴/移除表情回应(出错直接抛出, 不吞错)。 */
+  async setOutboundReaction(
+    chatId: string,
+    messageId: string,
+    emoji: string | null,
+  ): Promise<void> {
+    const nativeId = nativeMessageIdForChat(chatId, messageId);
+    if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
+    await this.callSend('setMessageReaction', {
+      chat_id: chatId,
+      message_id: Number(nativeId),
+      reaction: emoji ? [{ type: 'emoji', emoji }] : [],
+    });
+  }
+
+  /** 置顶或取消置顶消息。 */
+  async pinOutboundMessage(
+    chatId: string,
+    messageId: string,
+    unpin = false,
+    disableNotification = false,
+  ): Promise<void> {
+    const nativeId = nativeMessageIdForChat(chatId, messageId);
+    if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
+    if (unpin) {
+      await this.callSend('unpinChatMessage', {
+        chat_id: chatId,
+        message_id: Number(nativeId),
+      });
+      return;
+    }
+    await this.callSend('pinChatMessage', {
+      chat_id: chatId,
+      message_id: Number(nativeId),
+      ...(disableNotification ? { disable_notification: true } : {}),
+    });
+  }
+
+  /** 发送 Telegram 原生投票。 */
+  async sendOutboundPoll(
+    userId: string,
+    opts: {
+      question: string;
+      options: string[];
+      allowsMultipleAnswers?: boolean;
+      isAnonymous?: boolean;
+      disableNotification?: boolean;
+      replyToMessageId?: string;
+    },
+  ): Promise<{ messageId: string; pollId?: string }> {
+    const target = this.targetOf(userId);
+    const replyNativeId = opts.replyToMessageId ? nativeMessageIdOf(opts.replyToMessageId) : null;
+    const reply = replyNativeId ? replyParamsFor(replyNativeId) : {};
+    const sent = await this.callSend<TgMessage & { poll?: { id?: string } }>('sendPoll', {
+      ...target,
+      ...reply,
+      ...(opts.disableNotification ? { disable_notification: true } : {}),
+      question: opts.question,
+      options: opts.options.map((text) => ({ text })),
+      ...(opts.allowsMultipleAnswers !== undefined
+        ? { allows_multiple_answers: opts.allowsMultipleAnswers }
+        : {}),
+      ...(opts.isAnonymous !== undefined ? { is_anonymous: opts.isAnonymous } : {}),
+    });
+    this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
+    return {
+      messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)),
+      ...(sent.poll?.id ? { pollId: String(sent.poll.id) } : {}),
+    };
+  }
+
+  /** 本进程内是否记录过由当前 bot 发出的该消息 id。 */
+  isKnownOwnMessage(chatId: string, messageId: string): boolean {
+    if (!this.botId) return false;
+    const nativeId = nativeMessageIdForChat(chatId, messageId);
+    if (!nativeId) return false;
+    return this.ownOutboundMessageIds.has(`${this.botId}:${chatId}|${nativeId}`);
+  }
+
+  private trackOwnMessageId(chatId: string, nativeMessageId: string): void {
+    if (!this.botId || !chatId || !nativeMessageId) return;
+    const key = `${this.botId}:${chatId}|${nativeMessageId}`;
+    this.ownOutboundMessageIds.delete(key);
+    this.ownOutboundMessageIds.add(key);
+    while (this.ownOutboundMessageIds.size > 2000) {
+      const oldest = this.ownOutboundMessageIds.values().next().value;
+      if (oldest === undefined) break;
+      this.ownOutboundMessageIds.delete(oldest);
+    }
   }
 
   async sendInteractiveCard(
@@ -1267,6 +1572,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         form.set('message_thread_id', String(target.message_thread_id));
       }
       if (reply.reply_parameters) form.set('reply_parameters', JSON.stringify(reply.reply_parameters));
+      if (input.disableNotification) form.set('disable_notification', 'true');
       if (caption && captionAllowed) form.set('caption', caption);
       form.set(spec.field, new Blob([fs.readFileSync(input.absPath)]), path.basename(input.absPath));
       sent = await api.callForm<TgMessage>(spec.method, form);
@@ -1276,6 +1582,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       sent = await this.callSend<TgMessage>(spec.method, {
         ...target,
         ...reply,
+        ...(input.disableNotification ? { disable_notification: true } : {}),
         [spec.field]: source,
         ...(caption && captionAllowed ? { caption } : {}),
       });
@@ -3112,6 +3419,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     sent: TgMessage,
     fileNames?: string[],
   ): void {
+    this.trackOwnMessageId(String(sent.chat.id), String(sent.message_id));
     const lane = decodeLaneUserId(userId);
     if (!lane) return;
     this.emitGroupWindow({

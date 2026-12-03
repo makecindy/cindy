@@ -272,8 +272,9 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
   }
-  // Unified IM outbound multiplexes target discovery and cross-channel external sends.
-  // Discovery auto-approves; every message/file write (and Codex calls omitting toolName) prompts each time.
+  // Unified IM outbound multiplexes target discovery, cross-channel reads, and external writes.
+  // Target discovery auto-approves; every mutation (send/edit/delete/react/pin/poll), cross-channel
+  // history read (read_messages), and Codex call omitting toolName prompts each time.
   if (serverName === 'cindy_im') {
     return toolName === 'list_targets' ? 'auto-approve' : 'prompt-each-time';
   }

@@ -1,0 +1,224 @@
+/**
+ * unit: tests personal TelegramIM v2 outbound methods (sendOutboundMarkdown with native
+ * sendRichMessage + 4xx HTML table fallback + 404 latch + plain mode, edit/delete/react/pin/poll,
+ * and strict own-message & cross-chat ID checks). Existing telegramIM.test.ts covers inbound/stream
+ * turn flows, not explicit cross-channel outbound v2 operations.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import type { IMHost } from '../../types.js';
+import { TelegramApiError, type TelegramApiClient } from '../api.js';
+import { TelegramIM } from '../index.js';
+
+const BOT = { id: 999, is_bot: true, first_name: 'Cindy', username: 'my_cindy_bot' };
+
+function createMockHost(tmpDir: string): IMHost {
+  const secrets = new Map<string, string>([
+    ['telegram-bot-token', '999:secret'],
+    ['telegram-owner-user-id', '111'],
+  ]);
+  return {
+    secrets: {
+      isAvailable: () => true,
+      read: (k) => secrets.get(k) ?? null,
+      readResult: (k) =>
+        secrets.has(k) ? { kind: 'value', value: secrets.get(k)! } : { kind: 'missing' },
+      write: (k, v) => {
+        secrets.set(k, v);
+        return true;
+      },
+      remove: (k) => {
+        secrets.delete(k);
+      },
+    },
+    ipc: {
+      throwIpcError: (_code, message) => {
+        throw new Error(message);
+      },
+      handle: () => {},
+      broadcast: () => {},
+    },
+    paths: {
+      feishuMediaDir: tmpDir,
+      telegramMediaDir: tmpDir,
+    },
+    httpPostForm: async () => ({ status: 200, body: {} }),
+  };
+}
+
+function createFakeApi() {
+  let seq = 200;
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const failures = new Map<string, Error[]>();
+
+  const api: TelegramApiClient = {
+    fileUrl: (p) => `https://files.local/${p}`,
+    async callForm(method) {
+      calls.push({ method, params: {} });
+      seq += 1;
+      return { message_id: seq, chat: { id: -1001, type: 'supergroup' }, date: 1 } as never;
+    },
+    async call(method, params = {}, signal) {
+      calls.push({ method, params });
+      const queue = failures.get(method);
+      if (queue && queue.length > 0) {
+        throw queue.shift()!;
+      }
+      if (method === 'getMe') return BOT as never;
+      if (method === 'getWebhookInfo') return { url: '' } as never;
+      if (method === 'getUpdates') {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      }
+      if (method === 'sendPoll') {
+        seq += 1;
+        return {
+          message_id: seq,
+          chat: { id: Number(params.chat_id), type: 'supergroup' },
+          date: 1,
+          poll: { id: `poll-${seq}` },
+        } as never;
+      }
+      if (method === 'sendMessage' || method === 'sendRichMessage') {
+        seq += 1;
+        return {
+          message_id: seq,
+          chat: { id: Number(params.chat_id), type: Number(params.chat_id) < 0 ? 'supergroup' : 'private' },
+          date: 1,
+        } as never;
+      }
+      return true as never;
+    },
+  };
+
+  return {
+    api,
+    calls,
+    queueFailure(method: string, err: Error) {
+      const list = failures.get(method) ?? [];
+      list.push(err);
+      failures.set(method, list);
+    },
+  };
+}
+
+describe('TelegramIM outbound v2', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+  afterEach(async () => {
+    for (const fn of cleanups.splice(0).reverse()) await fn();
+  });
+
+  async function setup() {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-out-v2-'));
+    const fake = createFakeApi();
+    const im = new TelegramIM(createMockHost(tmpDir), {
+      ipc: false,
+      apiFactory: () => fake.api,
+    });
+    cleanups.push(async () => {
+      await im.dispose();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    await im.init();
+    return { im, fake };
+  }
+
+  it('prefers sendRichMessage for GFM tables, falls back to aligned HTML pre on 4xx, and latches on 404', async () => {
+    const { im, fake } = await setup();
+    const tableMd = '| Metric | Value |\n| --- | ---: |\n| Users | 42 |';
+
+    const rich = await im.sendOutboundMarkdown('g/-1001', tableMd, {
+      replyToMessageId: '-1001|55',
+      disableNotification: true,
+    });
+    expect(rich.renderedMode).toBe('rich_markdown');
+    expect(rich.messageIds).toHaveLength(1);
+    expect(im.isKnownOwnMessage('-1001', rich.messageId)).toBe(true);
+    // Cross-chat encoded ID must never pass ownership check for another chat.
+    expect(im.isKnownOwnMessage('-9999', rich.messageId)).toBe(false);
+
+    const richCall = fake.calls.find((c) => c.method === 'sendRichMessage');
+    expect(richCall?.params).toMatchObject({
+      chat_id: '-1001',
+      disable_notification: true,
+      rich_message: { markdown: tableMd },
+    });
+
+    // 404 on sendRichMessage falls back to HTML <pre> table and latches richSendDisabled.
+    fake.queueFailure('sendRichMessage', new TelegramApiError('sendRichMessage', 404, 'Not Found'));
+    const fallback = await im.sendOutboundMarkdown('g/-1001', tableMd);
+    expect(fallback.renderedMode).toBe('html_fallback');
+    const htmlCall = fake.calls.filter((c) => c.method === 'sendMessage').at(-1);
+    expect(htmlCall?.params.parse_mode).toBe('HTML');
+    expect(String(htmlCall?.params.text)).toContain('<pre>');
+
+    // Subsequent call skips sendRichMessage directly after 404 latch.
+    const richCountBefore = fake.calls.filter((c) => c.method === 'sendRichMessage').length;
+    const afterLatch = await im.sendOutboundMarkdown('111', '**hello**');
+    expect(afterLatch.renderedMode).toBe('html_fallback');
+    expect(fake.calls.filter((c) => c.method === 'sendRichMessage').length).toBe(richCountBefore);
+
+    // Explicit plain format sends literal text without parse_mode.
+    const plain = await im.sendOutboundMarkdown('111', '**literal**', { format: 'plain' });
+    expect(plain.renderedMode).toBe('plain_text');
+    const plainCall = fake.calls.filter((c) => c.method === 'sendMessage').at(-1);
+    expect(plainCall?.params.parse_mode).toBeUndefined();
+    expect(plainCall?.params.text).toBe('**literal**');
+  });
+
+  it('supports edit, delete, reaction, pin/unpin, poll, and rejects cross-chat encoded IDs', async () => {
+    const { im, fake } = await setup();
+
+    const edited = await im.editOutboundMessage('-1001', '-1001|201', '| A | B |\n| --- | --- |\n| 1 | 2 |');
+    expect(edited.renderedMode).toBe('html_fallback');
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: 'editMessageText',
+      params: { chat_id: '-1001', message_id: 201, parse_mode: 'HTML' },
+    });
+
+    await expect(im.editOutboundMessage('-1001', '-9999|201', 'wrong chat')).rejects.toThrow('INVALID_MESSAGE_ID');
+
+    await im.deleteOutboundMessage('-1001', '-1001|201');
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: 'deleteMessage',
+      params: { chat_id: '-1001', message_id: 201 },
+    });
+
+    await im.setOutboundReaction('-1001', '201', '👍');
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: 'setMessageReaction',
+      params: { chat_id: '-1001', message_id: 201, reaction: [{ type: 'emoji', emoji: '👍' }] },
+    });
+    await im.setOutboundReaction('-1001', '201', null);
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: 'setMessageReaction',
+      params: { chat_id: '-1001', message_id: 201, reaction: [] },
+    });
+
+    await im.pinOutboundMessage('-1001', '201', false, true);
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: 'pinChatMessage',
+      params: { chat_id: '-1001', message_id: 201, disable_notification: true },
+    });
+    await im.pinOutboundMessage('-1001', '201', true);
+    expect(fake.calls.at(-1)).toMatchObject({
+      method: 'unpinChatMessage',
+      params: { chat_id: '-1001', message_id: 201 },
+    });
+
+    const poll = await im.sendOutboundPoll('g/-1001', {
+      question: 'Lunch?',
+      options: ['Ramen', 'Sushi'],
+      allowsMultipleAnswers: true,
+      isAnonymous: false,
+      disableNotification: true,
+    });
+    expect(poll.pollId).toMatch(/^poll-/);
+    expect(im.isKnownOwnMessage('-1001', poll.messageId)).toBe(true);
+  });
+});

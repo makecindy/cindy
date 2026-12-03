@@ -836,7 +836,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.updateInteractive(messageId, spec);
   }
 
-  sendFile(userId: string, absPath: string, displayName?: string, opts?: { threadTs?: string }): Promise<SendFileResult> {
+  sendFile(
+    userId: string,
+    absPath: string,
+    displayName?: string,
+    opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean },
+  ): Promise<SendFileResult> {
     return outbound.sendFile(userId, absPath, displayName, opts);
   }
 
@@ -965,6 +970,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   unpinMessage(messageId: string): Promise<void> {
     return outbound.unpinMessage(messageId);
+  }
+
+  /** 显式给消息贴表情回应(不吞错, 返回 reaction_id)。 */
+  addReactionStrict(messageId: string, emojiType: string): Promise<string> {
+    return outbound.addReactionStrict(messageId, emojiType);
   }
 
   /** 撤回消息(飞书只允许撤回 bot 自己发的); 失败抛 FeishuApiError。 */

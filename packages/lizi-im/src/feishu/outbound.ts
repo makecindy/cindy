@@ -1394,10 +1394,21 @@ export async function sendFile(
   userId: string,
   absPath: string,
   displayName?: string,
-  opts?: { threadTs?: string },
+  opts?: { threadTs?: string; replyToMessageId?: string; asDocument?: boolean },
 ): Promise<FeishuSendFileResult> {
   try {
-    return await withSendTarget(userId, opts, (target) => sendFileToTarget(target, absPath, displayName));
+    if (opts?.replyToMessageId) {
+      return await sendFileToTarget(
+        { kind: 'reply', messageId: opts.replyToMessageId },
+        absPath,
+        displayName,
+        undefined,
+        opts.asDocument === true,
+      );
+    }
+    return await withSendTarget(userId, opts, (target) =>
+      sendFileToTarget(target, absPath, displayName, undefined, opts?.asDocument === true),
+    );
   } catch {
     getLog().error('[feishu/outbound] sendFile: target or delivery unavailable');
     return { ok: false, reason: 'SEND_FAIL' };
@@ -1733,6 +1744,7 @@ async function sendFileToTarget(
   absPath: string,
   displayName?: string,
   uuid?: string,
+  asDocument = false,
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
 
@@ -1757,6 +1769,7 @@ async function sendFileToTarget(
       },
       displayName,
       uuid,
+      asDocument,
     );
     if (result.ok) {
       result.uploadedSource = {
@@ -1777,6 +1790,7 @@ async function sendFileSourceToTarget(
   source: OutboundFileSource,
   displayName?: string,
   uuid?: string,
+  asDocument = false,
 ): Promise<FeishuSendFileResult> {
   const log = getLog();
   const baseName = path.basename(source.absPath);
@@ -1787,7 +1801,7 @@ async function sendFileSourceToTarget(
 
   // Image fast-path: if the file is a feishu-supported image type and within
   // the image-msg size cap, send as msg_type:image so it previews inline.
-  if (isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
+  if (!asDocument && isFeishuImageExt(source.absPath) && source.size <= FEISHU_IMAGE_MAX_BYTES) {
     return sendImageMessage(c, target, source.createReadStream, uuid);
   }
 
@@ -2248,6 +2262,20 @@ export async function pinMessage(messageId: string): Promise<void> {
 
 export async function unpinMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/pins/${encodeURIComponent(messageId)}` });
+}
+
+/** 显式添加飞书表情回应(失败直接抛 FeishuApiError, 返回 reaction_id)。 */
+export async function addReactionStrict(messageId: string, emojiType: string): Promise<string> {
+  const res = await callApi({
+    method: 'POST',
+    path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+    data: { reaction_type: { emoji_type: emojiType } },
+  });
+  const data = (res.data ?? {}) as { reaction_id?: string };
+  if (typeof data.reaction_id !== 'string' || !data.reaction_id) {
+    throw new FeishuApiError({ msg: 'missing reaction_id in response' });
+  }
+  return data.reaction_id;
 }
 
 /** 撤回一条消息; 与 recallOwnMessage 不同, 失败抛 FeishuApiError 让调用方看到原因。 */

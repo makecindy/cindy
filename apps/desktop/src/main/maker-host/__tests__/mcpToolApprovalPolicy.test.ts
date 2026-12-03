@@ -32,10 +32,20 @@ describe('desktop Claude read-only allowlist', () => {
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
   });
 
-  // unit: unified cindy_im must auto-approve target discovery and prompt each time on external message/file writes (including Codex calls without toolName).
-  it('keeps cindy_im list_targets quiet and prompts each time for sends and unnamed envelopes', () => {
+  // unit: unified cindy_im must auto-approve target discovery and prompt each time on all 8 mutations/history reads (including Codex calls without toolName).
+  it('keeps cindy_im list_targets quiet and prompts each time for writes, read_messages, and unnamed envelopes', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
-    for (const toolName of ['send_message', 'send_file', undefined]) {
+    for (const toolName of [
+      'send_message',
+      'send_file',
+      'edit_message',
+      'delete_message',
+      'set_reaction',
+      'pin_message',
+      'read_messages',
+      'send_poll',
+      undefined,
+    ]) {
       expect(getDesktopMcpToolApprovalPolicy({
         serverName: 'cindy_im',
         toolName,

@@ -21,6 +21,14 @@ import {
   HOOK_FEATURE_GROUP_RELAY,
   DEFAULT_TELEGRAM_BEHAVIOR,
   HOOK_FEATURE_IM_OUTBOUND,
+  HOOK_FEATURE_IM_OUTBOUND_V2,
+  IM_OUTBOUND_TOOL_DELETE_MESSAGE,
+  IM_OUTBOUND_TOOL_EDIT_MESSAGE,
+  IM_OUTBOUND_TOOL_LIST_TARGETS,
+  IM_OUTBOUND_TOOL_PIN_MESSAGE,
+  IM_OUTBOUND_TOOL_READ_MESSAGES,
+  IM_OUTBOUND_TOOL_SEND_POLL,
+  IM_OUTBOUND_TOOL_SET_REACTION,
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
   HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT,
@@ -427,6 +435,8 @@ export interface OfficialImProviderAvailability {
   bound: boolean;
   /** server 在本连接 welcome.features 中宣告了 im-outbound-v1。 */
   serverSupportsOutbound: boolean;
+  /** server 在本连接 welcome.features 中宣告了 im-outbound-v2(编辑/撤回/表情/置顶/读历史/投票)。 */
+  serverSupportsOutboundV2: boolean;
   bindings: Array<{
     bindingId: string;
     principalId: string;
@@ -793,6 +803,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_TELEGRAM_COMMANDS,
       HOOK_FEATURE_SESSION_NEW,
       HOOK_FEATURE_IM_OUTBOUND,
+      HOOK_FEATURE_IM_OUTBOUND_V2,
     ],
     isEnabled: () => store.get().telegramEnabled,
     setEnabled: (enabled) => {
@@ -947,6 +958,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_FEISHU_FINAL_OPS,
       HOOK_FEATURE_IM_QUESTIONS,
       HOOK_FEATURE_IM_OUTBOUND,
+      HOOK_FEATURE_IM_OUTBOUND_V2,
     ],
 
     isEnabled: () => store.get().feishuEnabled,
@@ -1036,8 +1048,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     notConfiguredError: 'Discord service endpoint is not configured',
     requiredFeatures: discordProviderFeatures,
     // 与 Telegram / 飞书相同: 服务端按 hello.features 判定协商结果, 客户端要求的基础能力必须全部自报。
-    // im-outbound-v1 为可选增量能力, 不影响旧服务端基础握手。
-    helloFeatures: [...discordProviderFeatures, HOOK_FEATURE_IM_OUTBOUND],
+    // im-outbound-v1 / v2 为可选增量能力, 不影响旧服务端基础握手。
+    helloFeatures: [...discordProviderFeatures, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
     isEnabled: () => store.get().discordEnabled,
     setEnabled: (enabled) => {
       store.setProviderEnabled('discord', enabled);
@@ -3789,8 +3801,18 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (!lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND)) {
         return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持主动外发（im-outbound-v1）`);
       }
+      const isV2OnlyTool =
+        tool === IM_OUTBOUND_TOOL_EDIT_MESSAGE ||
+        tool === IM_OUTBOUND_TOOL_DELETE_MESSAGE ||
+        tool === IM_OUTBOUND_TOOL_SET_REACTION ||
+        tool === IM_OUTBOUND_TOOL_PIN_MESSAGE ||
+        tool === IM_OUTBOUND_TOOL_READ_MESSAGES ||
+        tool === IM_OUTBOUND_TOOL_SEND_POLL;
+      if (isV2OnlyTool && !lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND_V2)) {
+        return fail('SERVER_TOO_OLD', `官方 ${lane.config.label} 服务端尚未升级支持此操作（需要 im-outbound-v2）`);
+      }
       const requestId = randomUUID();
-      const isWrite = tool === 'im.send_message' || tool === 'im.send_file';
+      const isWrite = tool !== IM_OUTBOUND_TOOL_LIST_TARGETS && tool !== IM_OUTBOUND_TOOL_READ_MESSAGES;
       return new Promise<HookSlackToolResult>((resolve) => {
         if (
           !t.send(
@@ -3848,6 +3870,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           connected,
           bound: enabled && bindings.length > 0,
           serverSupportsOutbound: connected && lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND),
+          serverSupportsOutboundV2: connected && lane.serverFeatures.includes(HOOK_FEATURE_IM_OUTBOUND_V2),
           bindings,
         };
       };

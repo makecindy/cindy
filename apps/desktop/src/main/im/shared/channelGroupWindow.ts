@@ -14,7 +14,7 @@
  * 复用同一张表、同一套游标语义, 只是 provider 前缀不同(见下方两个实例)。
  */
 
-import { eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../../localDb/client/current';
 import { hookGroupMessages } from '../../localDb/schema';
@@ -63,6 +63,17 @@ export interface ChannelGroupContextArgs {
   historyMediaToolsAvailable?: boolean;
 }
 
+/** 本地群窗口最近消息的只读投影(供 cindy_im read_messages 使用)。 */
+export interface ChannelGroupRecentMessage {
+  messageId: string;
+  author: string;
+  isBot: boolean;
+  text: string;
+  fileNames: string[];
+  sentAt: number;
+  threadId: string;
+}
+
 export interface ChannelGroupWindow {
   /** provider 列值的渠道前缀(不含冒号)。 */
   readonly providerPrefix: string;
@@ -79,6 +90,19 @@ export interface ChannelGroupWindow {
   resetCursors(options?: { clearPersisted?: boolean }): Promise<void>;
   /** 该 bot 见过的群(窗口表 distinct chat), 按最近活跃排序。 */
   listKnownGroups(botId: string): Promise<Array<{ chatId: string; chatName: string | null }>>;
+  /** 读取某群(可选 topic)本地缓存的最近 N 条消息, 按时间升序返回。 */
+  readRecentMessages(args: {
+    botId: string;
+    chatId: string;
+    threadId?: string | null;
+    limit?: number;
+  }): Promise<ChannelGroupRecentMessage[]>;
+  /** 本地窗口是否记录过该消息是当前 bot 自己发出的(用于撤回归属核验)。 */
+  isKnownBotMessage(args: {
+    botId: string;
+    chatId: string;
+    messageId: string;
+  }): Promise<boolean>;
 }
 
 /** 中和正文/署名里出现的栅栏标签, 消息内容不能自行闭合上下文边界。 */
@@ -161,6 +185,71 @@ export function createChannelGroupWindow(options: {
         .orderBy(sql`max(${hookGroupMessages.sentAt}) desc`)
         .limit(50);
       return rows.map((r) => ({ chatId: r.chatId, chatName: r.chatName }));
+    },
+    async readRecentMessages(args) {
+      if (!args.botId || !args.chatId) return [];
+      const limit = Math.min(50, Math.max(1, Math.floor(args.limit ?? 20)));
+      const db = getDbClient().drizzle;
+      const filters = [
+        eq(hookGroupMessages.provider, providerOf(args.botId)),
+        eq(hookGroupMessages.chatId, args.chatId),
+      ];
+      if (args.threadId && args.threadId.trim().length > 0) {
+        filters.push(eq(hookGroupMessages.threadId, args.threadId.trim()));
+      }
+      const rows = await db
+        .select({
+          messageId: hookGroupMessages.messageId,
+          author: hookGroupMessages.author,
+          isBot: hookGroupMessages.isBot,
+          text: hookGroupMessages.text,
+          fileNames: hookGroupMessages.fileNames,
+          sentAt: hookGroupMessages.sentAt,
+          threadId: hookGroupMessages.threadId,
+        })
+        .from(hookGroupMessages)
+        .where(and(...filters))
+        .orderBy(desc(hookGroupMessages.sentAt), desc(hookGroupMessages.id))
+        .limit(limit);
+      return rows.reverse().map((row) => {
+        let parsedFiles: string[] = [];
+        if (row.fileNames) {
+          try {
+            const raw = JSON.parse(row.fileNames) as unknown;
+            if (Array.isArray(raw)) {
+              parsedFiles = raw.filter((item): item is string => typeof item === 'string');
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+        return {
+          messageId: row.messageId,
+          author: row.author,
+          isBot: row.isBot === 1,
+          text: row.text,
+          fileNames: parsedFiles,
+          sentAt: row.sentAt,
+          threadId: row.threadId,
+        };
+      });
+    },
+    async isKnownBotMessage(args) {
+      if (!args.botId || !args.chatId || !args.messageId) return false;
+      const db = getDbClient().drizzle;
+      const rows = await db
+        .select({ id: hookGroupMessages.id })
+        .from(hookGroupMessages)
+        .where(
+          and(
+            eq(hookGroupMessages.provider, providerOf(args.botId)),
+            eq(hookGroupMessages.chatId, args.chatId),
+            eq(hookGroupMessages.messageId, args.messageId),
+            eq(hookGroupMessages.isBot, 1),
+          ),
+        )
+        .limit(1);
+      return rows.length > 0;
     },
   };
 }
