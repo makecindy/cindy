@@ -34,6 +34,7 @@ vi.mock('@cindy/device-link', async () => {
     import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
   ]);
   return {
+    CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
     MetadataContinuityReader: metadata.MetadataContinuityReader,
     readProviderMetadataContinuity: metadata.readProviderMetadataContinuity,
     isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,

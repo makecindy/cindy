@@ -211,6 +211,7 @@ function buildSubagentGroup(
     type: 'subagent_group',
     sourceClientId: agent.source.clientId,
     key: `subagent-${id ?? agent.key}`,
+    runAlias: id ?? undefined,
     header: { description, subagentType },
     childItems,
     summary,

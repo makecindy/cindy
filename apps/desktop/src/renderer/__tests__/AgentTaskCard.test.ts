@@ -536,7 +536,7 @@ describe('AgentTaskCard', () => {
   it.each([
     ['claude-code', 'Agent'],
     ['codex', 'collab:spawnAgent'],
-  ] as const)('keeps %s Subagent cards inline without a sidebar jump', (provider, toolName) => {
+  ] as const)('keeps inline details and opens the supported %s run', (provider, toolName) => {
     openSubagentsTabMock.mockClear();
     const { container } = render(
       withPanelHost(
@@ -558,7 +558,13 @@ describe('AgentTaskCard', () => {
         }),
       ),
     );
-    expect(container.querySelector('[data-agent-task-open-subagents="true"]')).toBeNull();
+    const detailButton = container.querySelector<HTMLButtonElement>('[data-agent-task-open-subagents="true"]');
+    expect(detailButton).toBeTruthy();
+    act(() => detailButton!.click());
+    expect(openSubagentsTabMock).toHaveBeenCalledWith(`session-${provider}`, {
+      focusRunId: `${provider}-task`, focusProvider: provider,
+    });
+    openSubagentsTabMock.mockClear();
     const inlineToggle = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
     expect(inlineToggle).not.toBeNull();
     act(() => inlineToggle!.click());

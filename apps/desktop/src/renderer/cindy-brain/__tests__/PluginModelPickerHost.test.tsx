@@ -4,11 +4,29 @@
  * Host dismissal and a remote view. Protects plugin-security §3 and DESIGN §4; tier: unit.
  * Standalone wall time: 2.18s (2026-10-28). */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { PluginModelPickerHost } from '../PluginModelPickerHost';
 import type { PluginModelPickerPresentation } from '../../../shared/pluginModelPicker';
+import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../shared/modelGroups';
+import { ModelGroupsPickerSection } from '@/components/new-chat/ModelGroupsPickerSection';
 import zh from '../../i18n/locales/zh-CN/common.json';
+
+const modelGroupMocks = vi.hoisted(() => ({
+  resolveModelGroup: vi.fn<typeof import('@/features/model-groups/modelGroupsClient').resolveModelGroup>(),
+  config: {
+    routes: [
+      { id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidates: [] },
+      { id: 'mr-follow', name: 'MR跟进', strategy: 'order', candidates: [] },
+    ],
+  } as unknown as ModelGroupsConfig,
+}));
+
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  resolveModelGroup: modelGroupMocks.resolveModelGroup,
+  useModelGroups: () => ({ config: modelGroupMocks.config }),
+}));
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -22,17 +40,15 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => ['codex'] }));
-const { resolveGroup } = vi.hoisted(() => ({ resolveGroup: vi.fn() }));
-vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>()),
-  resolveModelGroup: (...args: unknown[]) => resolveGroup(...args),
-}));
+const resolveGroup = modelGroupMocks.resolveModelGroup;
 vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
   ModelRouteSelectorContent: (
     props: ComponentProps<
       typeof import('@/components/new-chat/ModelSelector').ModelSelectorContent
     >,
-  ) => (
+  ) => {
+    const [groupsOnly, showGroupsOnly] = useState(false);
+    return (
     <>
       <button
         onClick={() =>
@@ -73,16 +89,31 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
       >
         Adjust plugin engine effort
       </button>
+      {props.modelGroups ? (
+        <>
+          <button type="button" onClick={() => showGroupsOnly(true)}>Model groups</button>
+          <ModelGroupsPickerSection
+            key={groupsOnly ? 'groups' : 'all'}
+            picker={props.modelGroups}
+            query=""
+            onPicked={() => props.onDismiss?.()}
+            variant={groupsOnly ? undefined : 'all'}
+          />
+          {props.modelGroups.onPickMerged ? (
+            <button
+              onClick={() =>
+                void props.modelGroups?.onPickMerged?.(
+                  { type: 'route', id: 'src:openai' },
+                  { effort: 'xhigh', fastMode: 'ultrafast' },
+                )
+              }
+            >
+              Pick merged route
+            </button>
+          ) : null}
+        </>
+      ) : null}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
-      {/* A smart route row: selects, then asks the selector to dismiss in the same click. */}
-      <button
-        onClick={() => {
-          props.modelGroups?.onSelect({ type: 'route', id: 'r-fast' });
-          props.onDismiss?.();
-        }}
-      >
-        Choose smart route
-      </button>
       {/* A model row under a merged provider route; the selector dismisses only after success. */}
       <button
         onClick={async () => {
@@ -93,7 +124,8 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
         Choose merged route model
       </button>
     </>
-  ),
+    );
+  },
 }));
 let selectedLocation: string | undefined;
 let push: (request: PluginModelPickerPresentation) => void;
@@ -334,36 +366,180 @@ it('keeps ACP effort adjustments in popover draft until dismiss and cancels on E
   }));
 });
 
+// Bug(2026-12-01): ModelGroupsPickerSection called onPicked->close->answer(null) synchronously
+// before resolveModelGroup completed, cancelling the popover picker instead of submitting the group.
+it('waits for model group resolution in popover instead of cancelling on synchronous dismiss', async () => {
+  let finishResolve!: (value: ModelGroupResolveResult) => void;
+  modelGroupMocks.resolveModelGroup.mockImplementationOnce(
+    () => new Promise((done) => { finishResolve = done; }),
+  );
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
+  }));
+
+  fireEvent.click(screen.getByText('PR跟进'));
+  expect(resolve).not.toHaveBeenCalled();
+
+  await act(async () => {
+    finishResolve({
+      outcome: 'routed',
+      groupName: 'PR跟进',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+      },
+      modelName: 'GPT-6.2-Sol',
+      sourceName: 'OpenAI',
+      why: 'order',
+      quota: null,
+      trace: [],
+    });
+  });
+
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'openai-a',
+    model: 'gpt-6.2-sol',
+    agentKind: 'codex',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'pr-follow',
+  }));
+});
+
+it.each(['popover', 'dialog'])('uses the latest model group across categories in the %s', async (surface) => {
+  let finishFirst!: (value: ModelGroupResolveResult) => void;
+  let finishSecond!: (value: ModelGroupResolveResult) => void;
+  modelGroupMocks.resolveModelGroup
+    .mockImplementationOnce(() => new Promise((done) => { finishFirst = done; }))
+    .mockImplementationOnce(() => new Promise((done) => { finishSecond = done; }));
+  const routed: ModelGroupResolveResult = {
+    outcome: 'routed',
+    groupName: 'PR跟进',
+    route: { agentKind: 'codex', providerId: 'openai-a', model: 'first-model' },
+    modelName: 'First model',
+    sourceName: 'OpenAI',
+    why: 'order',
+    quota: null,
+    trace: [],
+  };
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    initial: { agentKind: 'codex', providerId: 'openai-a', model: 'old-model', effort: '', fastMode: false },
+    ...(surface === 'popover' ? { pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } } : {}),
+  }));
+
+  fireEvent.click(screen.getByText('PR跟进'));
+  fireEvent.click(screen.getByText('Model groups'));
+  fireEvent.click(screen.getByText('MR跟进'));
+  await act(async () => finishFirst(routed));
+  expect(resolve).not.toHaveBeenCalled();
+  if (surface === 'dialog') {
+    fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
+    expect(resolve).not.toHaveBeenCalled();
+  }
+
+  await act(async () => finishSecond({
+    ...routed,
+    groupName: 'MR跟进',
+    route: { ...routed.route, model: 'second-model' },
+  }));
+  if (surface === 'dialog') {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
+    });
+  }
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', expect.objectContaining({
+    modelGroup: 'mr-follow',
+    model: 'second-model',
+  }));
+});
+
+it('renders optional clearOption in popover and resolves an explicit clear reply', async () => {
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
+    clearOption: { label: '跟随当前任务', selected: false },
+  }));
+
+  fireEvent.click(screen.getByRole('button', { name: '跟随当前任务' }));
+  await waitFor(() =>
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null, { cleared: true }),
+  );
+});
+
+it('resolves merged provider selection in popover with modelGroup, effort, and fastMode atomically', async () => {
+  modelGroupMocks.resolveModelGroup.mockResolvedValueOnce({
+    outcome: 'routed',
+    groupName: 'OpenAI',
+    route: {
+      agentKind: 'codex',
+      providerId: 'openai-sub-1',
+      model: 'gpt-6.2-sol',
+      effort: 'xhigh',
+      fastMode: 'ultrafast',
+    },
+    modelName: 'GPT-6.2-Sol',
+    sourceName: 'OpenAI',
+    why: 'order',
+    quota: null,
+    trace: [],
+  });
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
+  }));
+
+  fireEvent.click(screen.getByText('Pick merged route'));
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'openai-sub-1',
+    model: 'gpt-6.2-sol',
+    agentKind: 'codex',
+    effort: 'xhigh',
+    fastMode: 'ultrafast',
+    modelGroup: 'src:openai',
+  }));
+  expect(resolveGroup).toHaveBeenCalledWith(
+    { type: 'route', id: 'src:openai' },
+    { effort: 'xhigh', fastMode: 'ultrafast' },
+    { agentDeviceId: null },
+  );
+});
 // Bug 2026-12-01 (WeChat plugin): smart routes could not be chosen from a plugin's picker. A smart
 // route row dismissed the popover before its source was picked, cancelling the choice; a merged
 // provider row answered its representative model before the route was attached, dropping it.
 // Existing tests only choose concrete models. Minimal inputs: one routed resolution per row kind,
 // then an unroutable one. Tier: unit.
-const routed = (route: Record<string, unknown>) => ({
-  outcome: 'routed', groupName: 'Fast', route, modelName: 'm', sourceName: 's', why: {}, quota: null, trace: [],
+const routed = (route: Extract<ModelGroupResolveResult, { outcome: 'routed' }>['route']): ModelGroupResolveResult => ({
+  outcome: 'routed', groupName: 'Fast', route, modelName: 'm', sourceName: 's', why: 'order', quota: null, trace: [],
 });
 const popover = { ...request, allowRemote: true, pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } };
 
 it('returns a smart route chosen in the popover with its picked source instead of cancelling', async () => {
-  let finishRoute!: (value: unknown) => void;
+  let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
   render(<PluginModelPickerHost />);
   act(() => push(popover));
-  fireEvent.click(screen.getByText('Choose smart route'));
-  // The dismissal in the same click waits for the route instead of returning cancellation.
+  fireEvent.click(screen.getByText('PR跟进'));
   expect(resolve).not.toHaveBeenCalled();
   await act(async () => {
     finishRoute(routed({ agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: '', effort: 'high', agentDeviceId: 'mac-mini' }));
   });
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
     agentDeviceId: 'mac-mini', providerId: 'acp-plugin:antigravity:agy', model: 'default',
-    agentKind: 'acp', effort: 'high', fastMode: false, modelGroup: 'r-fast',
+    agentKind: 'acp', effort: 'high', fastMode: false, modelGroup: 'pr-follow',
   }));
-  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'r-fast' }, undefined, undefined);
+  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'pr-follow' }, undefined, undefined);
 });
 
 it('lets a merged provider route pick the source with the row effort and keeps the route', async () => {
-  resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max', fastMode: false, agentDeviceId: 'share:team' }));
+  resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max', agentDeviceId: 'share:team' }));
   render(<PluginModelPickerHost />);
   act(() => push(popover));
   fireEvent.click(screen.getByText('Choose merged route model'));
@@ -378,11 +554,11 @@ it('keeps the popover open and reports it when a smart route has no usable sourc
   resolveGroup.mockResolvedValueOnce({ outcome: 'unavailable', groupName: 'Fast', trace: [] });
   render(<PluginModelPickerHost />);
   act(() => push({ ...popover, allowRemote: false }));
-  fireEvent.click(screen.getByText('Choose smart route'));
+  fireEvent.click(screen.getByText('PR跟进'));
   await screen.findByText(zh.settings.ghosts.modelPicker.unavailable);
   expect(resolve).not.toHaveBeenCalled();
   // A plugin that cannot run remotely only gets local sources from the route.
-  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'r-fast' }, undefined, { agentDeviceId: null });
+  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'pr-follow' }, undefined, { agentDeviceId: null });
   fireEvent.click(screen.getByText('Dismiss popover'));
   await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
 });
@@ -404,7 +580,7 @@ it('keeps a merged provider route on the dialog draft until the user confirms', 
 // source, confirmation still sent the previous draft, and a late pick replaced a model chosen in
 // the meantime. Minimal input: one unresolved route pick, a concrete choice, then the late pick.
 it('waits for a route pick before confirming and ignores a pick overtaken by a newer choice', async () => {
-  let finishRoute!: (value: unknown) => void;
+  let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
   render(<PluginModelPickerHost />);
   act(() => push({
@@ -427,13 +603,13 @@ it('waits for a route pick before confirming and ignores a pick overtaken by a n
 });
 
 it('does not answer with a popover route pick overtaken by a newer choice', async () => {
-  let finishRoute!: (value: unknown) => void;
+  let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
   // The newer concrete choice is rejected, so the popover stays open when the old pick returns.
   resolve.mockResolvedValue({ handled: true, accepted: false });
   render(<PluginModelPickerHost />);
   act(() => push(popover));
-  fireEvent.click(screen.getByText('Choose smart route'));
+  fireEvent.click(screen.getByText('PR跟进'));
   fireEvent.click(screen.getByText('Choose model'));
   await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
   await act(async () => {

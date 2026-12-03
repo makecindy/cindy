@@ -1,6 +1,6 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { normalizeSchedulerEvent } from '@cindy/maker-shared/schedule-events';
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -34,6 +34,7 @@ import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
 import { CindyMergeSetting } from './CindyMergeSetting';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 import {
   readRemoteBotSettings,
   readRemoteBotModelChain,
@@ -51,6 +52,7 @@ interface Props {
   bot: RemoteBot;
   beforeCloseRef: MutableRefObject<(() => Promise<boolean>) | null>;
   onDeleted(): void;
+  wallpaperEntry?: ReactNode;
 }
 /** Same drawer and controls as local settings, with every read/write bound to the selected host. */
 export function RemoteBotSettings(props: Props) {
@@ -62,7 +64,7 @@ export function RemoteBotSettings(props: Props) {
     />
   );
 }
-function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home' }: Props) {
+function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage = 'home', wallpaperEntry }: Props) {
   const { t, i18n } = useTranslation();
   // The main computer can be changed from here too (it is asked to hand the companion over).
   const homeActor = cloudCompanionAt(useCompanionCloud(), bot.deviceId, bot.id);
@@ -275,6 +277,9 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
         setError('unsupported');
         return false;
       }
+      const cleanWallpaper = target.id === 'delete' && mutation
+        ? prepareRemoteCompanionWallpaperCleanup(bot.deviceId, bot.id)
+        : undefined;
       const response = (await window.electronAPI.deviceLink.invoke(
         bot.deviceId,
         REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -291,6 +296,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
           },
         ],
       )) as RemoteActionInvokeResponse;
+      if (cleanWallpaper) await cleanWallpaper();
       if (!current()) return false;
       // A successful receipt remains success if the subsequent refresh fails.
       setError(null);
@@ -648,6 +654,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
           {t('bots.settingsBack')}
         </Button>
       ) : null}
+      {!page && resourceId === bot.id ? wallpaperEntry : null}
       {!bot.online ? (
         <p role="status" className="mb-4 text-13">
           {t('bots.remote.offlineDescription', { name: bot.name, device: bot.deviceName })}

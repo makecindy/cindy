@@ -30,7 +30,7 @@ import type { BotGroupMemberView, BotGroupThreadCodeRef, BotGroupThreadSummary }
 import {
   PR_STATUS_ICON,
   prStatusIconColor,
-  shouldShowPrUnresolvedDot,
+  shouldShowPrAttentionDot,
 } from '../cc-agent/gitContextPrVisuals';
 import { BotAvatar } from './BotAvatar';
 import { chatErrorKey } from './ChatServerControls';
@@ -67,7 +67,8 @@ function ThreadCodeRefChip({
   const isPr = codeRef.kind === 'pr';
   const kind = isPr && prStatus?.ok ? prStatus.status : null;
   const unresolvedCount = isPr && prStatus?.ok ? prStatus.unresolvedCount : null;
-  const showDot = isPr && shouldShowPrUnresolvedDot(kind, unresolvedCount);
+  const failedChecksCount = isPr && prStatus?.ok ? (prStatus.checks?.failed ?? null) : null;
+  const showDot = isPr && shouldShowPrAttentionDot(kind, unresolvedCount, failedChecksCount);
   const Icon = isPr ? (kind ? PR_STATUS_ICON[kind] : GitPullRequest) : CircleDot;
   const iconColor = isPr
     ? prStatusIconColor(kind, isDark ? 'dark' : 'light', prStatus?.ok ? prStatus.conflicts : null)
@@ -78,7 +79,10 @@ function ThreadCodeRefChip({
   const unresolvedSuffix = showDot && unresolvedCount
     ? ` · ${t('ccAgent.gitContext.pr.unresolved', { count: unresolvedCount })}`
     : '';
-  const tip = `${repoLabel}${statusSuffix}${titleSuffix}${unresolvedSuffix}`;
+  const failedChecksSuffix = showDot && failedChecksCount
+    ? ` · ${t('ccAgent.gitContext.pr.checksFailed', { count: failedChecksCount })}`
+    : '';
+  const tip = `${repoLabel}${statusSuffix}${titleSuffix}${unresolvedSuffix}${failedChecksSuffix}`;
 
   return (
     <Tip text={tip}>

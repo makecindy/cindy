@@ -705,6 +705,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     const cancelQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const steerQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', delivery: 'steered' as const }));
     const moveQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', position: 0 }));
+    const holdQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const validate = vi.fn(async () => true);
 
     registerSessionHandoffIpc({
@@ -712,7 +713,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       validate,
       sessionControl: {
         getSessionRuntime, setSessionRuntime, stopSessionTurn, controlSession, listSessionQueue,
-        steerSession, updateQueuedMessage, cancelQueuedMessage, steerQueuedMessage, moveQueuedMessage,
+        steerSession, updateQueuedMessage, cancelQueuedMessage, steerQueuedMessage, moveQueuedMessage, holdQueuedMessage,
         isSelfDeviceId: (id) => id === 'this-studio',
       },
     });

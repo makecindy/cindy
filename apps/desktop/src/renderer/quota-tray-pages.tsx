@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight } from 'lucide-react';
 import type { MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
@@ -11,8 +11,10 @@ export function text(view: MenubarView, key: string, values: Record<string, stri
 }
 
 export function money(view: MenubarView, value: number, symbol = view.moneySymbol): string {
-  return symbol + (value >= 10_000 ? (value / 1000).toFixed(1) + 'k' :
-    new Intl.NumberFormat(view.locale, { maximumFractionDigits: value < 100 ? 2 : 0 }).format(value));
+  return new Intl.NumberFormat(view.locale, {
+    style: 'currency',
+    currency: symbol === '¥' ? 'CNY' : 'USD',
+  }).format(value);
 }
 
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {
@@ -111,21 +113,52 @@ const RING_START_MS = 250;
 
 export function Detail({ view, id }: { view: MenubarView; id: string }) {
   const detail = view.details[id];
+  const [selectedBySource, setSelectedBySource] = useState<Record<string, string>>({});
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!detail) return null;
+  const groups = detail.groups && detail.groups.length >= 2 ? detail.groups : null;
+  const requestedId = selectedBySource[detail.id] ?? detail.defaultGroupId;
+  const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
+  const active = activeGroup ?? detail;
+  const ringPadding = Math.min(54, 18 + active.rings.length * 10);
+  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
+  const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!groups) return;
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = (index + 1) % groups.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + groups.length) % groups.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = groups.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    selectGroup(groups[next]!.id);
+    tabRefs.current[next]?.focus();
+  };
   return <div className="detail">
     <Logo svg={detail.logoSvg}/><h1>{detail.title}</h1><p className="secondary">{detail.plan}</p>
+    {groups && activeGroup && <div className="detail-segments" role="tablist">{groups.map((group, index) => {
+      const selected = group.id === activeGroup.id;
+      const pctColor = group.level === 'error' ? 'var(--error)' : group.level === 'warn' ? 'var(--warn)' : undefined;
+      return <button key={group.id} ref={node => { tabRefs.current[index] = node; }} type="button" role="tab"
+        aria-selected={selected} tabIndex={selected ? 0 : -1}
+        onClick={() => selectGroup(group.id)} onKeyDown={event => onSegmentKeyDown(index, event)}>
+        <span className="detail-segment-label">{group.label}</span>
+        <span className="detail-segment-value" style={pctColor ? { color: pctColor } : undefined}>{group.value}</span>
+      </button>;
+    })}</div>}
     <div className="rings">
-      <svg viewBox="0 0 200 200" aria-hidden="true">{detail.rings.map((ring, i) =>
+      <svg key={activeGroup?.id ?? 'default'} viewBox="0 0 200 200" aria-hidden="true">{active.rings.map((ring, i) =>
         <g key={i}><circle cx="100" cy="100" r={90 - i * 12} className="ring-track"/>
           <circle cx="100" cy="100" r={90 - i * 12} pathLength="1" strokeDasharray={`${ring.fraction} 1`}
             transform="rotate(-90 100 100)" style={{ stroke: `var(--${ring.color})`, animationDelay: (RING_START_MS + i * 60) + 'ms' }}/></g>)}</svg>
-      <div><b className="metric" style={{ color: detail.bigColor ? `var(--${detail.bigColor})` : undefined }}>{detail.bigValue}<small>{detail.bigUnit}</small></b><small>{detail.bigCaption}</small></div>
+      <div style={{ padding: `${ringPadding}px` }}><b className="metric" style={{ color: active.bigColor ? `var(--${active.bigColor})` : undefined }}>{active.bigValue}<small>{active.bigUnit}</small></b><small>{active.bigCaption}</small></div>
     </div>
-    <div className="legend">{detail.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
-    <h2>{detail.sayPrimary}</h2><p className="secondary">{detail.saySecondary}</p>
-    <div className="facts">{detail.facts.map((fact, i) => <div className="tile" key={i}>
+    <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
+    <h2>{active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
+    <div className="facts">{active.facts.map((fact, i) => <div className="tile" key={i}>
       <small>{fact.label}</small><strong>{fact.value}</strong><small>{fact.sub}</small>
     </div>)}</div>
+    {detail.footnote && <p className="detail-footnote"><small>{detail.footnote}</small></p>}
     {detail.action.kind !== 'none' && <button className="primary" onClick={() => window.quotaTray.detailAction(id)}>{detail.actionLabel}</button>}
   </div>;
 }

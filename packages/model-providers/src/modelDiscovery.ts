@@ -1,3 +1,4 @@
+import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import {
   pickModelMetadata,
@@ -6,13 +7,20 @@ import {
 
 /** The official Copilot account endpoints share one models discovery contract. */
 export function copilotModelsUrl(value: string): URL | undefined {
-  let url: URL;
-  try { url = new URL(value); } catch { return undefined; }
-  if (url.protocol !== 'https:' || url.port || url.username || url.password
-    || !/^api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com$/.test(url.hostname)
-    || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/.test(url.pathname)) return undefined;
+  const url = parseCopilotAccountUrl(value);
+  if (!url || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/.test(url.pathname)) return undefined;
   url.pathname = '/models';
   return url;
+}
+
+function copilotEndpointApi(endpoints: unknown) {
+  if (!Array.isArray(endpoints)) return undefined;
+  if (endpoints.includes('/responses')) return 'openai-responses';
+  if (endpoints.length === 1) {
+    if (endpoints[0] === '/chat/completions') return 'openai-completions';
+    if (endpoints[0] === '/v1/messages') return 'anthropic-messages';
+  }
+  return null;
 }
 
 /** OpenRouter exposes one unpaginated catalog; Anthropic headers select a rewritten CLI view. */
@@ -263,9 +271,7 @@ export function parseModelsListResponse(
     const openRouterSpeech = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
       && Array.isArray(architecture?.output_modalities)
       && architecture.output_modalities.includes('speech');
-    const endpoints = record.supported_endpoints;
-    const copilotApi = copilot && Array.isArray(endpoints)
-      ? (endpoints.includes('/responses') ? 'openai-responses' : null) : undefined;
+    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi

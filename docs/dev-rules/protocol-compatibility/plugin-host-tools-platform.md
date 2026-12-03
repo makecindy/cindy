@@ -2,6 +2,19 @@
 
 > 通用规则与 Review 清单见[跨端协议兼容](../protocol-compatibility.md)；本文件记录对应能力的增量协议与旧端降级。
 
+`github` 复用 `cindy_helper` registry 和原有整包批准，清单新增声明通过既有安装/更新确认展示。
+Desktop 插件和 Agent 使用原来的三类 PR 读取，以及 `manage_session_prs` 和 `find_pr_sessions`。
+插件管理关联须指定 `session_id`。本机与同账号跨电脑的反查读取目标 owner 数据库，沿用原任务可见性和 PR 选择器。
+当前 Node Host 未装配这组。旧执行宿主保留未知的清单组，调用者按不支持处理。
+
+跨电脑沿用 [GitHub 读取通道](github-public-read.md)及 `github-read-v1` 协商。
+插件写入使用 `{method:'manage_plugin_session_prs', args, pluginId}`，`pluginId` 由发起宿主从真实执行上下文取得，
+通用 Renderer 转发入口拒绝此方法。接收端只接受原同账号控制链路的 `link-open` 声明过 `github-plugin-origin-v1` 的请求，
+订阅 metadata 不授予此能力。接收端在写入前复核链路与目标 owner，记录 `associationOrigin` 为 `plugin:<id>`。
+反查使用 `{method:'find_pr_sessions', args}`，由目标电脑生成任务链接。对于不认识新增方法或原通道的目标，返回
+`GITHUB_READ_UNSUPPORTED`。插件写入不降级到不保留来源的旧方法，Agent 原有方法继续使用原路径。
+未新增 IPC channel、relay 消息、数据库结构或批准记录，官方及自建中转继续透传现有 invoke 和 invoke-result。
+
 `usage` 增量注册 `get_session_quota({sessionId})`，复用已有安装批准、同账号订阅账户读取和收到的分享额度通道。
 宿主在当前账号任务库解析实际执行路线。响应仅投影额度和来源类别，时间统一为 Unix 毫秒；缺少明确归属或权限时返回
 `unavailable`。旧端不支持时不回退其它任务或电脑。沿用原 Device Link 通道、请求字段和分享授权；
@@ -47,6 +60,14 @@ Node Host 与桌面控制端沿用上述工具签名、manifest 和 receipt。lo
 拒绝本次确认；不排队、不重试、不关闭其它客户端，原任务事件流不变。
 Node Host 的本机 `history` 查询增量接入相同回调和 owner 数据库，沿用原工具参数、分页、
 错误与来源范围。任务动作的输入快照与确认复用共享实现，不新增身份字段、任务副本或批准记录。
+
+`control` 项目工具走同一 Desktop／Node Host 项目回调，使用网关核验的 owner 和安装身份。
+同账号跨电脑查询、创建和编辑继续使用既有项目目录及设置通道，目标端的 v6／v7 能力判断保留。
+Desktop 的移动、批量改名、标签与应用默认模型继续使用各自既有的本机处理器。任务特定的标签接口
+缺少 `session_ids` 时报 `INVALID_ARGS`，标签范围标记仅在执行宿主的数据库事务传递。
+当前任务专用的标题、工作树、共享状态与邀请对插件返回 `UNSUPPORTED_CAPABILITY`。
+宿主升级沿用已声明组的有效安装批准和原参数，不要求存量插件重新安装或确认。旧宿主保留原回执。
+
 Node Host 未装配的服务返回 MCP `UNSUPPORTED_CAPABILITY`，附当前执行环境不支持的说明；当前包括生产调度器。
 Desktop 原有暂未就绪场景仍返回 `HOST_NOT_READY`。不新增调用字段，也不改变旧宿主返回值。
 Node Host 的 browser 平台 provider 同时供 Agent 与插件使用，保留原后端与客户端门禁。

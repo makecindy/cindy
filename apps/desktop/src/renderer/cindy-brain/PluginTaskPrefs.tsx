@@ -249,9 +249,7 @@ export function PluginTaskPrefs({
       disabled={saving || disabled}
       className={cn(
         'ghost-errand-prefs min-w-0 max-w-full flex flex-col gap-3 rounded-xl border px-5 py-4',
-        appearance === 'plugin'
-          ? 'border-[color-mix(in_srgb,var(--border-default)_72%,transparent)] bg-[color-mix(in_srgb,var(--surface-elevated)_82%,var(--surface))]'
-          : 'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
+        'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
       )}
     >
       <div className="flex flex-col gap-1">

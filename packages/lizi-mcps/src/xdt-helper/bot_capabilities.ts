@@ -54,13 +54,14 @@ export interface BotCapabilityCallbacks {
   voice?(input: { callerSessionId: string; request: TeammateVoiceRequest }): Promise<ControlResult<{ result: unknown }, string>>;
   iMessageGroup?(input: { callerSessionId: string; request: TeammateGroupRequest | { action: "applyFromProject"; revision: string } }): Promise<
     ControlResult<{ groups: TeammateGroupBinding[] }, string>>;
-  models?(params: { callerSessionId: string }): Promise<ControlResult<{
+  /** Plugins omit callerSessionId; the Host then applies the ordinary-task default. */
+  models?(params: { callerSessionId?: string }): Promise<ControlResult<{
     current: AppDefaultModelRoute | null;
     available: { id: string; route: AppDefaultModelRoute; efforts: string[]; supportsFastMode?: boolean; supportsUltrafastMode?: boolean;
       /** A plugin engine on this computer: valid only in the teammate's own model chain, never as the application default. */
       teammateOnly?: true; engine?: string; displayName?: string }[];
   }, string>>;
-  setDefaultModel?(params: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
+  setDefaultModel?(params: { callerSessionId?: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
     current: AppDefaultModelRoute;
   }, string>>;
   /** Host resolves the caller; tools never accept another Bot's id or raw config. */
@@ -300,8 +301,9 @@ export function registerAppDefaultModelTools(
     description: '读取当前用户在应用中选择的默认模型，以及已连接、已启用且引擎可用的型号。修改默认模型前先读此表；查询不会更改设置。available 中的 id 同时绑定型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。伙伴调用时还会列出这台电脑的插件引擎（teammateOnly: true），只能用于伙伴自己的 modelChain，不能设为应用默认。',
     inputShape: {},
     handler: async () => {
-      const callerSessionId = deps.getSessionContext().sessionId;
-      if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
+      const context = deps.getSessionContext();
+      const callerSessionId = context.sessionId;
+      if (!callerSessionId && context.hostCaller?.kind !== 'plugin') return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
       const result = await deps.callbacks.models!({ callerSessionId });
       return result.ok ? okPayload({ current: result.current, available: result.available }) : errorPayload(result.errorCode, result.message);
     },
@@ -312,8 +314,9 @@ export function registerAppDefaultModelTools(
     inputShape: { id: z.string().min(1).max(2048), effort: z.string().max(64).optional(),
       fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启；省略保留该型号偏好。') },
     handler: async (input) => {
-      const callerSessionId = deps.getSessionContext().sessionId;
-      if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
+      const context = deps.getSessionContext();
+      const callerSessionId = context.sessionId;
+      if (!callerSessionId && context.hostCaller?.kind !== 'plugin') return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
       const result = await deps.callbacks.setDefaultModel!({ ...input, callerSessionId });
       return result.ok ? okPayload({ current: result.current, effective: 'new-tasks-and-following-bots', overridesPreserved: true }) : errorPayload(result.errorCode, result.message);
     },

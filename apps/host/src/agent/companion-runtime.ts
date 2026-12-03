@@ -19,6 +19,7 @@ type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompa
 type RoomMedia = ReturnType<typeof createChatMediaCore>;
 
 const REGISTRY_REFRESH_MS = 45_000;
+const REFRESH_TIMEOUT_MS = 30_000;
 const RETIREMENT_RETRY_MS = 60_000;
 // The mobile controller waits 15 seconds for the whole invoke, including the retirement writes.
 const DELETE_CLEANUP_WAIT_MS = 2_000;
@@ -28,6 +29,34 @@ const RECONNECT_MAX_MS = 60_000;
 const isIdentityFailure = (code: unknown) => code === 'IDENTITY_MISMATCH';
 const identityReadFailed = (error: unknown) =>
   error instanceof CompanionDeviceIdentityMismatch || (error instanceof Error && isIdentityFailure(error.message));
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const abort = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(signal.reason ?? new DOMException('This operation was aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(value => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
+  });
+}
 
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
@@ -63,6 +92,7 @@ export function startHostCompanionRuntime(ports: {
   let registeredHuman: string | undefined;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshFlight: Promise<void> | undefined;
+  let refreshAbort: AbortController | undefined;
   let revision = 0;
   let catchUp = false;
   let roomsSeen = new Set<string>();
@@ -114,6 +144,7 @@ export function startHostCompanionRuntime(ports: {
   async function captureHome(botId: string) {
     if (!current() || identityBlocked) return null;
     if (!registryFresh()) await refreshAndConnect();
+    if (current() && !identityBlocked && !registryFresh() && refreshFlight) await refreshAndConnect();
     if (!canRun(botId)) return null;
     const version = revision;
     const actor = registry?.actors.get(botId);
@@ -207,6 +238,10 @@ export function startHostCompanionRuntime(ports: {
     revision += 1;
     registry = null;
     ports.entry.invalidate();
+    const abort = refreshAbort;
+    refreshAbort = undefined;
+    refreshFlight = undefined;
+    abort?.abort(new Error('COMPANION_INVALIDATED'));
   }
 
   function retiredSnapshot(actor: CompanionRuntimeActor) {
@@ -285,10 +320,18 @@ export function startHostCompanionRuntime(ports: {
     if (refreshFlight) return refreshFlight;
     const version = revision;
     let refreshed = false;
-    refreshFlight = (async () => {
+    const attempt = new AbortController();
+    const onShutdown = () => attempt.abort(shutdown.signal.reason);
+    shutdown.signal.addEventListener('abort', onShutdown, { once: true });
+    const timeout = setTimeout(() => {
+      attempt.abort(new Error('COMPANION_REFRESH_TIMEOUT'));
+    }, REFRESH_TIMEOUT_MS);
+    timeout.unref?.();
+    refreshAbort = attempt;
+    const flight = (async () => {
       gate.check();
-      const next = await ports.entry.readRegistry(maxAgeMs);
-      if (!next?.isFresh() || !current() || version !== revision) return;
+      const next = await raceWithAbort(ports.entry.readRegistry(maxAgeMs, attempt.signal), attempt.signal);
+      if (attempt.signal.aborted || !next?.isFresh() || !current() || version !== revision) return;
       next.assertCurrent();
       if (registeredHuman && next.humanActorId !== registeredHuman) {
         blockIdentity();
@@ -303,7 +346,8 @@ export function startHostCompanionRuntime(ports: {
         publish();
         return;
       }
-      const localProfiles = await ports.readProfiles();
+      const localProfiles = await raceWithAbort(ports.readProfiles(), attempt.signal);
+      if (attempt.signal.aborted) return;
       check();
       next.assertCurrent();
       if (version !== revision) return;
@@ -349,12 +393,17 @@ export function startHostCompanionRuntime(ports: {
         store: { enabled: () => registry?.companionStore === true, transfer: media.companionTransfer },
         log: ports.log,
       });
-      await runtime.reconcile(localProfiles);
-      if (!current() || version !== revision) return;
+      await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
+      if (attempt.signal.aborted || !current() || version !== revision) return;
       refreshed = true;
       publish();
     })().catch(error => {
       if (current() && version === revision) {
+        if (attempt.signal.aborted && error instanceof Error && error.message === 'COMPANION_REFRESH_TIMEOUT') {
+          ports.entry.invalidate();
+          ports.log.warn('Companion identity refresh timed out', { timeoutMs: REFRESH_TIMEOUT_MS });
+          return;
+        }
         gate.observe(error);
         if (identityReadFailed(error)) {
           blockIdentity();
@@ -363,11 +412,18 @@ export function startHostCompanionRuntime(ports: {
         ports.log.warn('Companion identity refresh delayed', { status: (error as { status?: number })?.status ?? 0 });
       }
     }).finally(() => {
-      refreshFlight = undefined;
-      if (current() && version !== revision) void refresh();
-      else scheduleRefresh(refreshed);
+      clearTimeout(timeout);
+      shutdown.signal.removeEventListener('abort', onShutdown);
+      if (refreshAbort === attempt) refreshAbort = undefined;
+      if (refreshFlight === flight) refreshFlight = undefined;
+      if (current() && version !== revision) {
+        if (!refreshFlight) void refresh();
+      } else {
+        scheduleRefresh(refreshed);
+      }
     });
-    return refreshFlight;
+    refreshFlight = flight;
+    return flight;
   }
 
   function scheduleRefresh(refreshed: boolean) {
@@ -388,6 +444,10 @@ export function startHostCompanionRuntime(ports: {
     revision += 1;
     registry = null;
     ports.entry.setIdentityBlocked(true);
+    const abort = refreshAbort;
+    refreshAbort = undefined;
+    refreshFlight = undefined;
+    abort?.abort(new Error('IDENTITY_MISMATCH'));
     work.invalidate();
     runtime?.dispose(); runtime = null;
     publish();
@@ -422,10 +482,12 @@ export function startHostCompanionRuntime(ports: {
       let authorized = false;
       let subscriptionAcknowledged = false;
       let recoveredCursor = false;
+      let unsubscribedPings = 0;
       const ping = setInterval(() => {
         if (socket !== ws || !current()) { ws.terminate(); return; }
         if (ws.readyState !== ws.OPEN) return;
         if (!authorized || awaitingPong) { ws.terminate(); return; }
+        if (!subscriptionAcknowledged && ++unsubscribedPings >= 2) { ws.terminate(); return; }
         awaitingPong = true;
         ws.ping();
       }, SOCKET_PING_MS);
@@ -629,7 +691,12 @@ export function startHostCompanionRuntime(ports: {
     ready: () => current() && registryFresh() && registry?.enabled === true && runtime !== null,
     dispose() {
       shutdown.abort();
-      clearTimeout(retry); clearTimeout(refreshTimer);
+      const abort = refreshAbort;
+      refreshAbort = undefined;
+      refreshFlight = undefined;
+      abort?.abort(shutdown.signal.reason);
+      clearTimeout(retry); retry = undefined;
+      clearTimeout(refreshTimer); refreshTimer = undefined;
       const ws = socket;
       socket = null;
       ws?.terminate();

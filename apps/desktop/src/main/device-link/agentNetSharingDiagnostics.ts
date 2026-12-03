@@ -1,0 +1,101 @@
+import { createHash } from 'node:crypto';
+import type { Delegation, GrantKind } from '@cindy/agent-net-protocol';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('device-link');
+const ref = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
+const ERROR_CODES = new Set([
+  'AGENT_NET_OWNER_CHANGED', 'AGENT_NET_SHARING_CLOSED', 'AGENT_NET_SHARING_HOST_UNAVAILABLE',
+  'AGENT_NET_RENEW_TIMEOUT', 'AGENT_NET_SOCKET_CLOSED', 'AGENT_NET_IDENTITY_CHANGED',
+  'AGENT_NET_HANDSHAKE_TIMEOUT',
+  'AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_TIMEOUT', 'AGENT_NET_REQUEST_FAILED',
+  'AGENT_NET_WORKER_START_TIMEOUT', 'AGENT_NET_WORKER_FAILED', 'AGENT_NET_WORKER_EXITED',
+  'AGENT_NET_CLOSED_4410', 'AGENT_NET_CLOSED_4408',
+  'AGENT_NET_SHARING_ABORTED', 'AGENT_NET_SHARING_REQUEST_CHANGED', 'AGENT_NET_SHARING_FAILED',
+  'UNTRUSTED_AGENT_NET_SHARING_TRANSPORT', 'UNTRUSTED_DELEGATION_REQUEST',
+  'SHARING_AUTHORIZATION_DENIED', 'SHARING_AUTHORIZATION_FAILED', 'INVALID_AGENT_NET_IDENTITY_CARD',
+  'DELEGATION_REQUEST_EXPIRED', 'GRANT_INVALID', 'PERMISSION_DENIED', 'NOT_FOUND',
+  'UNAUTHORIZED', 'NETWORK_ERROR', 'RATE_LIMITED', 'TOO_MANY_REQUESTS',
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',
+  'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+// SDK upgrade failures encode the HTTP status in the code. Accept the whole
+// bounded family, never arbitrary suffixes or a match before a trailing newline.
+function upgradeStatus(value: unknown): number | undefined {
+  const match = typeof value === 'string' ? /^AGENT_NET_UPGRADE_([1-5]\d{2})$/.exec(value) : null;
+  return match && match[0] === value ? Number(match[1]) : undefined;
+}
+
+export interface AgentNetSharingDiagnostic {
+  stage: 'acquire' | 'connect' | 'renew' | 'replace' | 'authorize' | 'issue' | 'relay-close' | 'close';
+  outcome: 'started' | 'ok' | 'denied' | 'failed' | 'closed';
+  grant?: Pick<Delegation, 'id' | 'expiresAt'>;
+  activeGrant?: Pick<Delegation, 'id' | 'expiresAt'>;
+  requestId?: string;
+  requestExpiresAt?: number;
+  memberVersion?: number;
+  startedAt?: number;
+  closeCode?: number;
+  serverReason?: string;
+  retryMs?: number;
+  error?: unknown;
+}
+
+/** Fixed fields only: never log grants, keys, URLs, account identities or exception text.
+ * The existing exact device-link scope retains these records in normal INFO uploads.
+ * A guest connection accumulates repeated failures without another timer.
+ * Host requests report outcomes without retaining cross-request state. */
+export function createAgentNetSharingDiagnostics(context: {
+  kind: GrantKind; resourceId: string; role: 'host' | 'guest';
+}, emit: (message: string) => void = message => log.info(message)) {
+  const resource = ref(context.kind + ':' + context.resourceId);
+  let failures = 0, suppressed = 0, lastFailure = '', lastReportedAt = 0;
+  return (event: AgentNetSharingDiagnostic): void => {
+    const now = Date.now();
+    const error = event.error && typeof event.error === 'object'
+      ? event.error as { code?: unknown; message?: unknown; name?: unknown; status?: unknown } : null;
+    let cause: unknown = error, knownCode: string | undefined;
+    for (let depth = 0; depth < 3 && cause && typeof cause === 'object'; depth++) {
+      const item = cause as { code?: unknown; message?: unknown; cause?: unknown };
+      knownCode = [item.code, item.message].find(value => typeof value === 'string'
+        && (ERROR_CODES.has(value) || upgradeStatus(value) !== undefined)) as string | undefined;
+      if (knownCode) break;
+      cause = item.cause;
+    }
+    const code = knownCode
+      ?? (error?.name === 'AbortError' ? 'ABORTED' : error?.name === 'TimeoutError' ? 'TIMEOUT' : 'OTHER');
+    const status = upgradeStatus(knownCode) ?? (typeof error?.status === 'number' && Number.isInteger(error.status)
+      && error.status >= 100 && error.status <= 599 ? error.status : undefined);
+    if (context.role === 'guest' && event.outcome === 'failed') {
+      failures++;
+      const failure = `${event.stage}:${code}:${status ?? ''}`;
+      if (failure === lastFailure && now >= lastReportedAt && now - lastReportedAt < 60_000) { suppressed++; return; }
+      lastFailure = failure; lastReportedAt = now;
+    } else if (failures && event.outcome !== 'closed'
+      && !(event.outcome === 'ok' && (event.stage === 'replace' || event.stage === 'connect'))) {
+      return;
+    }
+    const fields = {
+      kind: context.kind, role: context.role, resource, stage: event.stage, outcome: event.outcome,
+      ...(event.requestId ? { request: ref(event.requestId) } : {}),
+      ...(event.requestExpiresAt !== undefined ? { requestRemainingMs: Math.round(event.requestExpiresAt - now) } : {}),
+      ...(event.grant ? { grant: ref(event.grant.id), remainingMs: Math.round(event.grant.expiresAt - now) } : {}),
+      ...(event.activeGrant ? { activeGrant: ref(event.activeGrant.id), activeRemainingMs: Math.round(event.activeGrant.expiresAt - now) } : {}),
+      ...(event.memberVersion !== undefined ? { memberVersion: event.memberVersion } : {}),
+      ...(event.startedAt !== undefined ? { elapsedMs: Math.max(0, now - event.startedAt) } : {}),
+      ...(event.closeCode !== undefined ? { closeCode: event.closeCode } : {}),
+      ...(event.serverReason !== undefined ? { serverReason: ['access unavailable', 'access revoked', 'credential expired', 'network moved', 'service restart', 'heartbeat timeout', 'empty'].includes(event.serverReason)
+        ? event.serverReason : 'other' } : {}),
+      ...(event.retryMs !== undefined ? { retryMs: event.retryMs } : {}),
+      ...(event.error !== undefined ? { code, ...(status !== undefined ? { status } : {}) } : {}),
+      ...(failures ? { failures, suppressed } : {}),
+    };
+    emit('agent-net sharing diagnostic ' + JSON.stringify(fields));
+    suppressed = 0;
+    if (event.outcome === 'ok' && (event.stage === 'replace' || event.stage === 'connect')) {
+      failures = 0; lastFailure = '';
+    }
+  };
+}

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { readTeammatesViewMode, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { toast } from '@/lib/toast';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
 
@@ -654,7 +655,7 @@ describe('icon strip mentions', () => {
       group({ id: 'g2', name: '读书会', teammateActivity: { phase: 'idle' }, serverUnread: { count: 1, mentioned: false } }),
     ];
     mocks.islandActivity = new Map([['lane-mimi', { sessionId: 'lane-mimi', phase: 'running' }]]);
-    const view = await renderSidebar();
+    await renderSidebar();
     switchView();
     // Executing inside a group never replaces unread with an orange running point.
     const marked = screen.getByRole('button', { name: new RegExp(`^周末出游 · bots\\.avatarStatus\\.(done|unread) · ${mentionLabel}$`) });
@@ -918,5 +919,130 @@ describe('server group own-agent working status', () => {
     } finally {
       (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
     }
+  });
+});
+
+// Unit: groups share the teammate sidebar's pin/unpin lifecycle in both list and icon
+// modes, stay ordered by pin timestamp alongside pinned bots, sync via storage events,
+// and clear their pin when archived.
+describe('group pinning and unpinning', () => {
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => window.localStorage.clear());
+
+  const visibleOrder = (container: HTMLElement, names: readonly string[]) =>
+    Array.from(container.querySelectorAll('button'))
+      .map((row) => names.find((name) => {
+        const label = row.getAttribute('aria-label');
+        if (label === name) return true;
+        return Array.from(row.querySelectorAll('span')).some((node) => node.textContent === name);
+      }))
+      .filter((name): name is string => Boolean(name));
+
+  it('pins and unpins a group from the context menu, persists across remount, and keeps pin order with bots', async () => {
+    mocks.profiles = [
+      { ...bot('mimi', '咪咪'), lastMessageAt: 500 },
+      { ...bot('xiaoman', '小满'), pinnedAt: 100, lastMessageAt: 10 },
+    ];
+    mocks.groups = [
+      group({ id: 'g1', name: '周末出游', lastMessage: { ...group().lastMessage!, createdAt: 20 } }),
+      group({ id: 'g2', name: '读书会', lastMessage: { ...group().lastMessage!, createdAt: 300 } }),
+    ];
+
+    const view = await renderSidebar();
+    const names = ['咪咪', '小满', '周末出游', '读书会'];
+    expect(visibleOrder(view.container, names)).toEqual(['小满', '咪咪', '读书会', '周末出游']);
+    expect(view.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).toBeNull();
+
+    // Pin the oldest group: it jumps above the earlier-pinned bot and shows the pin icon.
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+
+    expect(visibleOrder(view.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
+    expect(view.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull();
+    expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(100);
+
+    // New activity on the earlier-pinned bot does not displace the more recently pinned group.
+    mocks.profiles = [
+      { ...bot('mimi', '咪咪'), lastMessageAt: 500 },
+      { ...bot('xiaoman', '小满'), pinnedAt: 100, lastMessageAt: 999 },
+    ];
+    view.rerender(<TeammatesSection />);
+    expect(visibleOrder(view.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
+
+    // Remount restores persisted group pin.
+    view.unmount();
+    const remounted = await renderSidebar();
+    expect(visibleOrder(remounted.container, names)).toEqual(['周末出游', '小满', '咪咪', '读书会']);
+    expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).not.toBeNull();
+
+    // Unpin restores natural activity order and removes the pin indicator.
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
+
+    expect(visibleOrder(remounted.container, names)).toEqual(['小满', '咪咪', '读书会', '周末出游']);
+    expect(remounted.container.querySelector('[data-bot-group-id="g1"] [aria-label="bots.list.pinned"]')).toBeNull();
+    expect(readPinnedBotGroups('owner')).toEqual({});
+  });
+
+  it('supports pinning/unpinning groups in icon strip mode and syncs cross-window storage updates', async () => {
+    writeTeammatesViewMode('owner', 'icons');
+    mocks.profiles = [{ ...bot('mimi', '咪咪'), lastMessageAt: 500 }];
+    mocks.groups = [group({ id: 'g1', name: '周末出游', lastMessage: { ...group().lastMessage!, createdAt: 10 } })];
+
+    const view = await renderSidebar();
+    const stripOrder = () => Array.from(view.container.querySelectorAll('button[aria-label]'))
+      .map((btn) => btn.getAttribute('aria-label'))
+      .filter((label): label is string => label === '咪咪' || label === '周末出游');
+
+    expect(stripOrder()).toEqual(['咪咪', '周末出游']);
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(stripOrder()).toEqual(['周末出游', '咪咪']);
+
+    // Another window unpins the group and fires a storage event.
+    act(() => {
+      writePinnedBotGroups('owner', {});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.pinnedBotGroups.v1.owner.owner' }));
+    });
+    expect(stripOrder()).toEqual(['咪咪', '周末出游']);
+  });
+
+  it('keeps the group unpinned and lets the user retry after a failed preference write', async () => {
+    mocks.groups = [group()];
+    const view = await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    const error = vi.spyOn(toast, 'error').mockReturnValue('toast');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(error).toHaveBeenCalledWith('bots.list.pinFailed');
+    expect(view.container.querySelector('[aria-label="bots.list.pinned"]')).toBeNull();
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(0);
+  });
+
+  it('clears a group pin when the group is archived from the context menu', async () => {
+    writePinnedBotGroups('owner', { g1: 200 });
+    mocks.groups = [group({
+      id: 'g1',
+      name: '周末出游',
+      serverBacked: true,
+      archived: false,
+      revision: 3,
+      members: [{ ...group().members[0]!, isOwned: true, role: 'owner' }],
+    })];
+
+    await renderSidebar();
+    expect(readPinnedBotGroups('owner')).toEqual({ g1: 200 });
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.server.settings.archive' }));
+    await waitFor(() => expect(mocks.manage).toHaveBeenCalledOnce());
+    expect(readPinnedBotGroups('owner')).toEqual({});
   });
 });

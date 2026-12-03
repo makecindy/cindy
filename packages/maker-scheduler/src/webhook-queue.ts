@@ -364,7 +364,7 @@ export class ScheduleWebhookQueue {
         this.arm(id, SCHEDULE_WEBHOOK_LIMITS.retryMs);
       });
     }, Math.max(0, dueAt - now));
-    timer.unref?.();
+    (timer as unknown as { unref?: () => void }).unref?.();
     this.timers.set(id, timer);
   }
 

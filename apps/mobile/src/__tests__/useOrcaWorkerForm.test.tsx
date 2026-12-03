@@ -16,7 +16,11 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ subscribeRemoteOrcaWorkerChanged: () => () => undefined }));
+const catalogInvoke = vi.fn();
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  subscribeRemoteOrcaWorkerChanged: () => () => undefined,
+  useDeviceLink: () => ({ invoke: catalogInvoke }),
+}));
 vi.mock('@/session/ContextSheetCollabView', () => ({ canSubmitOrcaWorkerForm: () => true }));
 
 const { useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
@@ -1459,5 +1463,102 @@ it('switches back to a built-in agent and clears the plugin model when choosing 
     clearPluginEngineCache();
     resetHostModelGroupsCacheForTests();
     setMobileAuthOwner(null);
+  }
+});
+
+it('creates a Worker with the selected shared plugin even when the Lead uses another computer', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { clearPluginEngineCache } = await import('@/session/pluginEngines');
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const providerId = 'acp-plugin:dsh:dsh';
+  const deviceId = 'share:worker-engine';
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'worker' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: async () => ({ supportsOrcaWorkerAgentDevice: true, supportsOrcaWorkerPermissionMode: true }),
+    orca: { ...oldComputer(), createWorker },
+    listPluginEngines: async () => [],
+  } as unknown as MobileMakerTransport;
+  catalogInvoke.mockImplementation(async (host, channel, [request]) => {
+    expect(host).toBe('task-pc');
+    expect(channel).toBe('maker:model-catalog:read');
+    if (request.op === 'locations') return { locations: [{ agentDeviceId: deviceId, name: 'Shared DSH',
+      favoriteSource: { shareId: 'worker-engine', memberId: 'alice', providerId, owner: { region: 'global' } } }] };
+    expect(request.agentDeviceId).toBe(deviceId);
+    return [{ key: 'dsh:dsh', providerId, name: 'Shared DSH', availability: { state: 'available' },
+      remoteUse: { supported: true, enabled: true }, models: [{ id: 'deepseek', displayName: 'DeepSeek' }] }];
+  });
+  setMobileAuthOwner('orca-share-owner');
+  try {
+    await act(async () => { root.render(<LocationProbe maker={maker} lead="lead-pc" host="task-pc" selectable />); });
+    await act(async () => { latest!.reset(); });
+    expect(latest!.form.agentDeviceId).toBe('lead-pc');
+    await act(async () => { latest!.modelPicker.openPicker(); });
+    expect(latest!.modelPicker.pluginEngines?.engines).toEqual([expect.objectContaining({ providerId, deviceId })]);
+    await act(async () => { latest!.modelPicker.pluginEngines!.onOpen(); });
+    expect(catalogInvoke.mock.calls.map(([, , [request]]) => request.op)).toEqual(['locations', 'read']);
+    act(() => { latest!.modelPicker.pluginEngines!.onSelect({ providerId, deviceId, modelId: 'deepseek' }); });
+    act(() => { latest!.modelPicker.close(); });
+    await act(async () => { latest!.modelPicker.openPicker(); });
+    expect(latest!.modelPicker.pluginEngines?.active).toMatchObject({ providerId, deviceId, modelId: 'deepseek' });
+    expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerAgent: 'acp', providerId, agentDeviceId: deviceId });
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ agent: 'acp', providerId, model: 'deepseek', agentDeviceId: deviceId }));
+  } finally {
+    act(() => { clearPluginEngineCache(); setMobileAuthOwner(null); });
+    catalogInvoke.mockReset();
+  }
+});
+
+// 回归：Orca Worker 模型选择器透传 sourceRoutesPayload 并通过 onAttach 挂载合并供应商路由，创建时随 modelGroup 提交。tier: unit。
+it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worker creation', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  const { createOrcaWorker } = await import('@/session/orcaTeam');
+  const createWorker = vi.fn(async () => ({ ok: true, workerSessionId: 'worker-sroute' }));
+  const maker = {
+    ...fakeMaker(),
+    getCapabilities: async () => ({ supportsOrcaWorkerModelGroup: true, supportsOrcaWorkerPermissionMode: true }),
+    orca: { ...oldComputer(), createWorker },
+    listPluginEngines: async () => [],
+    listModelGroups: vi.fn(async () => ({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6',
+        name: 'GPT-6',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }],
+      }],
+    })),
+  } as unknown as MobileMakerTransport;
+  setMobileAuthOwner('orca-sroute-owner');
+  resetHostModelGroupsCacheForTests();
+  try {
+    function ModelGroupProbe() {
+      latest = useOrcaWorkerForm({
+        maker,
+        prefsScope: null,
+        taskHostDeviceId: 'task-pc',
+        active: true,
+        setSheetOpen: () => undefined,
+        modelGroupSelectable: true,
+      });
+      return null;
+    }
+    await act(async () => { root.render(<ModelGroupProbe />); await flush(); });
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+    expect(latest!.modelPicker.modelGroups?.sourceRoutesPayload?.sourceRoutes).toHaveLength(1);
+    act(() => {
+      latest!.modelPicker.select({ agent: 'codex', modelId: 'gpt-6', providerId: 'openai', effort: 'high', fast: false });
+      latest!.modelPicker.modelGroups!.onAttach!('auto:openai:gpt-6');
+    });
+    expect(latest!.form.modelGroup).toEqual({ id: 'auto:openai:gpt-6', name: 'GPT-6' });
+    expect(latest!.valid).toBe(true);
+    await createOrcaWorker(maker, 'lead', latest!.submission, []);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ modelGroup: 'auto:openai:gpt-6' }));
+  } finally {
+    resetHostModelGroupsCacheForTests();
+    act(() => { setMobileAuthOwner(null); });
   }
 });

@@ -475,7 +475,8 @@ type TurnControlState = {
   /** 仅保存无用户正文的安全工具标签（短标识符或 ACP kind），供超时诊断使用。 */
   activeToolLabels: Map<string, string>;
   anonymousActiveTools: number;
-  pendingInteractionToolIds: Map<string, number>;
+  // The null bucket counts blocking requests with no associated tool.
+  pendingInteractionToolIds: Map<string | null, number>;
   gracefulStopState: SessionGracefulStopState;
   gracefulStopPromise: Promise<SessionGracefulStopResult> | null;
 };
@@ -783,7 +784,8 @@ export class Session {
       currentOrigin: () => this.currentTurnOrigin,
       isActive: (generation) => this.status === 'active' && !this.terminationStarted
         && generation === this.turnGeneration,
-      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.(),
+      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
+        || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
       deliver: async (text, signal, requestId, displayText, origin, attachments) => {
         if (this.asyncQuestionAnswerDispatcher) {
@@ -2291,7 +2293,7 @@ export class Session {
 
   async setModel(
     model: string,
-    opts?: { providerId?: string | null; effort?: Effort; contextWindowBudget?: number | null; thinkingEnabled?: boolean },
+    opts?: Parameters<NonNullable<AgentSessionHandle['setModel']>>[1],
   ): Promise<void> {
     if (!this.capabilities.switchModel.supported) {
       throw new NotSupportedError('switchModel', this.capabilities.switchModel);
@@ -2311,7 +2313,7 @@ export class Session {
 
   async requiresModelSwitchRebuild(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1],
   ): Promise<boolean> {
     return await this.handle.requiresModelSwitchRebuild?.(model, opts) ?? false;
   }
@@ -2782,7 +2784,9 @@ export class Session {
     if (this.agentKind === 'codex') throw new Error('Codex uses native async questions');
     this.ensureActive();
     if (!this.interactionListener) throw new Error('Question UI is unavailable');
-    if (!this.capabilities.sameTurnSteer.supported) {
+    // A host input queue can admit an answer for the next turn even when the
+    // provider cannot steer. Standalone sessions need their direct delivery path.
+    if (!this.asyncQuestionAnswerDispatcher && !this.capabilities.sameTurnSteer.supported) {
       throw new NotSupportedError('sameTurnSteer', this.capabilities.sameTurnSteer);
     }
     return this.asyncUserQuestions.ask(questions, this.turnGeneration);
@@ -2884,12 +2888,10 @@ export class Session {
     const control = this.turnControlState;
     if (!control || control.generation !== this.turnGeneration) return null;
     const toolUseId = request.toolUseId?.trim() || null;
-    if (toolUseId) {
-      control.pendingInteractionToolIds.set(
-        toolUseId,
-        (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
-      );
-    }
+    control.pendingInteractionToolIds.set(
+      toolUseId,
+      (control.pendingInteractionToolIds.get(toolUseId) ?? 0) + 1,
+    );
     if (
       control.gracefulStopState === 'waiting-for-safe-point' &&
       this.isGracefulStopSafePoint(control)
@@ -2904,11 +2906,9 @@ export class Session {
   ): void {
     if (!observation || this.turnControlState !== observation.control) return;
     const { control, toolUseId } = observation;
-    if (toolUseId) {
-      const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
-      if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
-      else control.pendingInteractionToolIds.delete(toolUseId);
-    }
+    const remaining = (control.pendingInteractionToolIds.get(toolUseId) ?? 0) - 1;
+    if (remaining > 0) control.pendingInteractionToolIds.set(toolUseId, remaining);
+    else control.pendingInteractionToolIds.delete(toolUseId);
   }
 
   private isGracefulStopSafePoint(control: TurnControlState): boolean {
@@ -4146,7 +4146,31 @@ export class Session {
     if (this.terminationStarted || this.status === 'closed' || this.status === 'error') return;
     const unfinishedTurn =
       this.hasUnsettledTurn();
-    this.logger.debug('event loop ended (handle dead), auto-closing session', { unfinishedTurn });
+    let handleDiag: Record<string, string | number | boolean | null> | undefined;
+    try {
+      const rawDiag = this.handle.getCloseDiagnostics?.();
+      if (rawDiag && typeof rawDiag === 'object') {
+        handleDiag = {};
+        for (const [k, v] of Object.entries(rawDiag)) {
+          if (typeof v === 'string') handleDiag[k] = redactSensitiveText(v).slice(0, 128);
+          else if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v === null) handleDiag[k] = v;
+        }
+      }
+    } catch { /* diagnostic collection must never break teardown */ }
+    const loopMeta = {
+      unfinishedTurn,
+      turnGeneration: this.turnGeneration,
+      // Reuse fan-out/watchdog observations; diagnostics add no per-event work.
+      lastEventType: this.lastEventType,
+      lastProductActivityAgoMs: this.lastEventAt > 0 ? Math.max(0, Date.now() - this.lastEventAt) : null,
+      handleTurnRunning: this.isHandleTurnRunning(),
+      ...(handleDiag ? { handle: handleDiag } : {}),
+    };
+    if (unfinishedTurn) {
+      this.logger.warn('event loop ended unexpectedly mid-turn without a terminal event', loopMeta);
+    } else {
+      this.logger.debug('event loop ended (handle dead), auto-closing session', loopMeta);
+    }
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
