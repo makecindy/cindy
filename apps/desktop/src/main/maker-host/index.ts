@@ -3009,6 +3009,12 @@ export function getMaker(): Maker {
         readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
       }),
     });
+    // 自定义提示词栅栏退役陈旧启动后，引擎专属收尾走宿主回调：清 Codex 冷
+    // 恢复标记，保证下一次 resume 重投最新指令（maker-core 不触引擎存储）。
+    _maker.onStaleStartupPromptRetired = (session) => {
+      if (session.agentKind !== 'codex') return;
+      void writeCodexHistoryHasProductPrompt(session.id, false).catch(() => {});
+    };
     botRuntimeResourcePreflight = async (opts) => {
       const preflightOpts = { ...opts };
       return hydrateBotProfileRuntime(preflightOpts, buildBotRuntimeDeps(), {

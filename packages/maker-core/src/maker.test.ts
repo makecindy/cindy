@@ -747,6 +747,31 @@ describe('Maker user prompt generation fence', () => {
     await vi.waitFor(() => expect(maker.listActiveSessions()).toEqual([]));
   });
 
+  it('notifies the host when the fence retires a stale startup so engine cleanup can run', async () => {
+    const handle = createHandle({ id: 'cx-stale-hook', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const onStaleStartupPromptRetired = vi.fn();
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    maker.onStaleStartupPromptRetired = onStaleStartupPromptRetired;
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    const session = await maker.createSession({
+      id: 'local-cx-stale-hook',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      startupUserPromptGeneration: 0,
+    });
+    expect(session.id).toBe('local-cx-stale-hook');
+    // 发布点栅栏退役陈旧启动时，宿主回调同步触发（引擎专属收尾，如清 Codex
+    // 冷恢复标记）；回调抛错不影响退役。
+    await vi.waitFor(() => expect(onStaleStartupPromptRetired).toHaveBeenCalledWith(session));
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+  });
+
   it('keeps prompt-independent bot starts out of the user-prompt fence', async () => {
     const handle = createHandle({ id: 'bot-thread', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);

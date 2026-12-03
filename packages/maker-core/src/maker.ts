@@ -553,6 +553,12 @@ export class Maker {
   private localPiPackageRuntimeGeneration = 0;
   private localUserPromptRuntimeGeneration = 0;
   /**
+   * 宿主可选注入：自定义提示词栅栏退役一次陈旧启动后调用，供宿主做引擎专属
+   * 收尾（如清 Codex 冷恢复标记，保证下一次 resume 重投最新指令）。
+   * 栅栏退役是引擎无关的，maker-core 不触引擎私有存储。
+   */
+  onStaleStartupPromptRetired?: (session: Session) => void;
+  /**
    * startSession 已返回、但 Session 尚未发布时 cleanup 失败的 handle。后续同 id
    * create 必须先把它确认关闭，不能丢失所有权后再 spawn 一个并存进程。
    */
@@ -1381,6 +1387,11 @@ export class Maker {
       && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
       && !isolatedBotProfile(startOpts.botRuntimeProfile)
     ) {
+      try {
+        this.onStaleStartupPromptRetired?.(session);
+      } catch {
+        // 宿主收尾失败不影响退役本身。
+      }
       void this.closeSessionIfCurrent(session, 'runtime-refresh', {
         afterCurrentTurn: true,
         soft: true,

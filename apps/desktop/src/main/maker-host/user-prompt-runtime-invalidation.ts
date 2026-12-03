@@ -94,6 +94,33 @@ export async function invalidateLocalUserPromptRuntimes(
   const eligible = candidates.filter((_, index) => eligibleFlags[index]);
   const requestedSessionIds = eligible.map((session: Session) => session.id);
   const markerFailures = new Set<string>();
+  // 冷 Codex 会话（无活运行时）：DB 的 product-prompt 标记仍为 true，原生
+  // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型。
+  // 先启动清扫并发布 promise，再做关闭等待 —— 与保存并发的冷恢复要等到的
+  // 是「最新」一轮清扫（含本次），而不是关闭批次开始前的旧 promise（评审
+  // Xa26）；活运行时由下方逐会话退役路径清，跳过 live 集避免与在途退役写竞争。
+  const liveIds = new Set(requestedSessionIds);
+  let coldMarkersCleared = 0;
+  const markerSweep = (async () => {
+    try {
+      const markerCandidates = await listCodexSessionsWithProductPromptMarker();
+      for (const id of markerCandidates) {
+        if (liveIds.has(id)) continue;
+        try {
+          const meta = await maker.getSessionMeta(id);
+          if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
+            await writeCodexHistoryHasProductPrompt(id, false);
+            coldMarkersCleared += 1;
+          }
+        } catch {
+          /* 边界未知不越界 */
+        }
+      }
+    } catch {
+      /* 标记清扫失败不阻塞退役结果 */
+    }
+  })();
+  lastColdMarkerSweep = markerSweep;
   const outcomes = await Promise.allSettled(
     eligible.map(async (session: Session) => {
       if (session.agentKind === 'codex') {
@@ -119,28 +146,6 @@ export async function invalidateLocalUserPromptRuntimes(
   outcomes.forEach((outcome, index) => {
     if (outcome.status === 'rejected') failures.add(requestedSessionIds[index]!);
   });
-  // 冷 Codex 会话（无活运行时）：DB 的 product-prompt 标记仍为 true，原生
-  // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型 ——
-  // 保存时先清标记再做关闭等待（活运行时由下方退役路径清，同值幂等；跳过
-  // live 集避免与在途退役写竞争），保证恢复窗口里行值已落定。
-  const liveIds = new Set(requestedSessionIds);
-  let coldMarkersCleared = 0;
-  const markerSweep = (async () => {
-    try {
-      const markerCandidates = await listCodexSessionsWithProductPromptMarker();
-      for (const id of markerCandidates) {
-        if (liveIds.has(id)) continue;
-        try {
-          const meta = await maker.getSessionMeta(id);
-          if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
-            await writeCodexHistoryHasProductPrompt(id, false);
-            coldMarkersCleared += 1;
-          }
-        } catch { /* 边界未知不越界 */ }
-      }
-    } catch { /* 标记清扫失败不阻塞退役结果 */ }
-  })();
-  lastColdMarkerSweep = markerSweep;
   await markerSweep;
   return {
     requestedSessionIds,

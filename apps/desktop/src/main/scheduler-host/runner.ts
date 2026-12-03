@@ -17,6 +17,7 @@ import {
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
+import { manageAppPreferences } from '../app-settings/preferences';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
 import { withScheduleLock } from './scheduleLock';
@@ -2445,7 +2446,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
+    // 自定义提示词：定时任务也是本机普通任务，同边界补读最新指令并捕获启动
+    // 代数（先代数后值，与 IM/hook 直发重建同口径）。读取失败保持原状 ——
+    // 冷恢复标记由保存即退役的清扫处理，栅栏在发布点兜底。
+    let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
+    try {
+      const latest = await this.deps.maker.readLatestStartupUserPrompt(async () => {
+        const prefs = await manageAppPreferences('user-prompt');
+        return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+      });
+      if (typeof latest.userPrompt === 'string') {
+        promptPatch = { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+      }
+    } catch { /* 读取失败保持原状 */ }
     const createSessionOpts = {
+      ...promptPatch,
       ...membership,
       id: sessionId,
       agentKind: effectiveAgentKind,
