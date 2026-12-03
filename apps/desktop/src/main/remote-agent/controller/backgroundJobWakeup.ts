@@ -14,6 +14,7 @@
  */
 
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
 export interface BackgroundJobExitEvent {
   id: string;
@@ -223,8 +224,9 @@ export class RemoteExecBackgroundNotifier {
     this.trackedBatches.set(clientId, batch);
 
     const message = formatBackgroundJobContinuationMessage(jobs);
+    // 后台命令自然退出属于宿主自发续跑，不继承子进程/定时器偶然带入的任务动作授权上下文。
     void Promise.resolve()
-      .then(() => this.opts.continuation.dispatch({
+      .then(() => runTaskActionRequest(() => this.opts.continuation.dispatch({
         sessionId: this.opts.sessionId,
         clientId,
         message,
@@ -233,7 +235,7 @@ export class RemoteExecBackgroundNotifier {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');
           }
         },
-      }))
+      })))
       .then((result) => {
         if (!result.ok) {
           this.trackedBatches.delete(clientId);

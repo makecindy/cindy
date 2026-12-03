@@ -19,7 +19,7 @@ overrides:
   builder-util-runtime: ^9.7.0
 
 patchedDependencies:
-  '@discordjs/ws@1.2.3': c926ccfd87a7d07d5a756b1d1bcebf969a69856ffeea35bc0461dda480224128
+  '@discordjs/ws@1.2.3': f731540319fbe939d0246a95c0fee75540b9a87476f8941c7d7db42470dbbb44
   '@expo/cli@58.1.19': bf44a5f353700b074164286e0005bf9d5f218a067b6639b5c6a6fb8a1e056298
   '@expo/ui@58.0.27': dce49e0cd10d199dc33d24ea09941255f9d3f38d6d6b23cae02afc907a81d943
   '@terrazzo/parser@2.7.1': c79c6d6f1161668e6081ada2140d622114beeede90e0d53883a0661c0e10138e
@@ -13490,7 +13490,7 @@ snapshots:
     dependencies:
       discord-api-types: 0.38.50
 
-  '@discordjs/ws@1.2.3(patch_hash=c926ccfd87a7d07d5a756b1d1bcebf969a69856ffeea35bc0461dda480224128)':
+  '@discordjs/ws@1.2.3(patch_hash=f731540319fbe939d0246a95c0fee75540b9a87476f8941c7d7db42470dbbb44)':
     dependencies:
       '@discordjs/collection': 2.1.1
       '@discordjs/rest': 2.6.2
@@ -18694,7 +18694,7 @@ snapshots:
       '@discordjs/formatters': 0.6.2
       '@discordjs/rest': 2.6.2
       '@discordjs/util': 1.2.0
-      '@discordjs/ws': 1.2.3(patch_hash=c926ccfd87a7d07d5a756b1d1bcebf969a69856ffeea35bc0461dda480224128)
+      '@discordjs/ws': 1.2.3(patch_hash=f731540319fbe939d0246a95c0fee75540b9a87476f8941c7d7db42470dbbb44)
       '@sapphire/snowflake': 3.5.5
       discord-api-types: 0.38.50
       fast-deep-equal: 3.1.3

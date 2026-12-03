@@ -857,7 +857,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
     cool(providerId, memberKey, cause, resetAt, model) {
       if (!isAccountCause(cause)) return;
-      router.markCooling(providerId, memberKey, coolUntil(cause, resetAt), cause === 'usage-limit' ? model : undefined);
+      router.markCooling(providerId, memberKey, coolUntil(cause, resetAt),
+        cause === 'usage-limit' || cause === 'overload' ? model : undefined);
     },
     async isKnownDown(providerId, memberKey, model) {
       return router.coolingUntil(providerId, memberKey, model) !== null;
@@ -947,7 +948,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       cool(providerId, memberKey, cause, resetAt, model) {
         // 连不上、起不来只由发现它的这台电脑自己避开(这一轮已试过)，不替全组判断：可能只是这台连不过去。
         if (!isAccountCause(cause)) return;
-        void remote.cool(ownerDeviceId, { providerId, memberKey, cause, resetAt, ...(cause === 'usage-limit' ? { model } : {}) }).catch((error) => {
+        void remote.cool(ownerDeviceId, {
+          providerId,
+          memberKey,
+          cause,
+          resetAt,
+          ...(cause === 'usage-limit' || cause === 'overload' ? { model } : {}),
+        }).catch((error) => {
           deps.log.warn('provider group: reporting a computer to cool down failed', { error: errorText(error) });
         });
       },
