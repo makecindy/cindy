@@ -8915,7 +8915,8 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
-    return cause === 'overload' || cause === 'usage-limit';
+    return cause === 'overload' || cause === 'usage-limit'
+      || (signals?.reason === 'remote_agent_restarted' && cause !== null);
   }
 
   private notifyResumableTurnError(

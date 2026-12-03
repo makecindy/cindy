@@ -630,6 +630,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
        * 不当成「问题不在连接」直接换。次数照算，那台反复断也只这 5 次。
        */
       connectionLost?: boolean;
+      /**
+       * 远端宿主刚重启时，设备可能已在线但插件引擎/供应商目录仍在预热，首次或短期探测会返回
+       * `unavailable`。开启后同样按退避窗口重试，等预热完成原地恢复；用尽仍不可用再 `gone`。
+       */
+      retryUnavailable?: boolean;
       /** 发送被停止：退避与现读都立刻停下。 */
       signal?: AbortSignal;
       /** 已经确认这台用不了(组的状态里冷却中、离线已久)：不等，直接 `gone`。只在确实连不上、要开始等时问。 */
@@ -648,7 +653,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     if (!options?.knownOffline) {
       const first = await probe();
       if (!current()) return 'stopped';
-      if (first === 'unavailable') return 'gone';
+      if (first === 'unavailable' && !options?.retryUnavailable) {
+        deps.log.info('provider group: the computer is unavailable; not waiting', { sessionId, member: memberKey });
+        return 'gone';
+      }
       if (first === 'ok') {
         if (!options?.connectionLost) return 'reachable';
         const attempt = nextReconnectAttempt(sessionId, memberKey);
@@ -682,7 +690,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         deps.log.info('provider group: the computer came back', { sessionId, member: memberKey, attempt });
         return 'back';
       }
-      if (state === 'unavailable') return 'gone';
+      if (state === 'unavailable' && !options?.retryUnavailable) {
+        deps.log.info('provider group: the computer became unavailable; switching', { sessionId, member: memberKey, attempt });
+        return 'gone';
+      }
     }
   }
 
@@ -1381,7 +1392,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             || !(await deps.isFailoverEligible(sessionId, { kind: 'restart', verifiedGroup: true }))) return false;
         }
         if (!lease) return true;
-        await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack) => {
+        let restartDeclined = false;
+        await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent) => {
           // Unlike a group relocation, this keeps the local Session alive. Its
           // original candidate must still exist: explicit close cancels it even
           // though the reusable recovery lease remains for a manual retry.
@@ -1393,7 +1405,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           // and probe the pinned M, without exposing its identity in the activity row.
           const outcome = await awaitReturn(sessionId, row, row.agentDeviceId!, restartIsCurrent, (attempt) => {
             hooks?.reconnecting?.(attempt, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
-          }, { connectionLost: true, ...(direct?.probeReconnect ? { probe: () => direct.probeReconnect!(restartIsCurrent) } : {}) }).catch((error: unknown) => {
+          }, {
+            connectionLost: true,
+            retryUnavailable: true,
+            ...(direct?.probeReconnect ? { probe: () => direct.probeReconnect!(restartIsCurrent) } : {}),
+          }).catch((error: unknown) => {
             // A pending probe can reject after explicit close. Do not let the
             // group's general fallback rearm a candidate that close cancelled.
             if (!restartIsCurrent()) return 'stopped' as const;
@@ -1416,10 +1432,12 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             hooks?.switching?.();
             const handled = await failoverRun(sessionId, signals, token, hooks,
               { ...decision, connection: null }, lease, run, directRecovery);
-            if (!handled) handBack();
+            if (!handled && isCurrent()) {
+              restartDeclined = true;
+            }
           }
         });
-        return true;
+        return !restartDeclined;
       }
       return await failoverRun(sessionId, signals, token, hooks, decision, lease, run, directRecovery);
     } finally {
