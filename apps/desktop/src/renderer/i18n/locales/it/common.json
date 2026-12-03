@@ -1894,7 +1894,8 @@
   },
   "settings": {
     "newChatDefaults": {
-      "title": "Autorizzazione predefinita per le nuove attività"
+      "title": "Autorizzazione predefinita per le nuove attività",
+      "followLast": "Usa l'ultima selezione"
     },
     "imConnection": {
       "reconnect": "Riconnetti",
