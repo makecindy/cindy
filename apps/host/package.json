@@ -19,6 +19,7 @@
     "test:scheduler": "node --import tsx --import ./src/loaders/register-raw.mjs scripts/scheduler-runtime.e2e.mjs"
   },
   "devDependencies": {
+    "@noble/hashes": "^1.8.0",
     "esbuild": "^0.28.1",
     "tsx": "^4.19.0"
   },

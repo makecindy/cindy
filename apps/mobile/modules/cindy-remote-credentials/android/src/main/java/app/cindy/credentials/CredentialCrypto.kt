@@ -28,13 +28,35 @@ internal fun decode64(value: String): ByteArray = try {
   Base64URL(value).decode().also { requireCredential(url64(it) == value) }
 } catch (_: IllegalArgumentException) { throw CredentialFailure("CREDENTIAL_INVALID_MESSAGE") }
 internal fun digest(bytes: ByteArray): String = url64(MessageDigest.getInstance("SHA-256").digest(bytes))
+/**
+ * The exact string escaping of Swift's JSONEncoder and Python's `ensure_ascii=False`:
+ * only quote, backslash and C0 controls are escaped (lowercase `\u00xx`). Peers hash
+ * these bytes for the session id; org.json escapes differ between Android and the JVM
+ * (for example U+2028 and `/`), which would break the handshake for such identifiers.
+ * Swift's default encoder, used for public descriptors, additionally escapes `/`.
+ */
+internal fun jsonString(value: String, escapeSlash: Boolean = false): String = buildString(value.length + 2) {
+  append('"')
+  for (character in value) when (character) {
+    '"' -> append("\\\"")
+    '\\' -> append("\\\\")
+    '/' -> append(if (escapeSlash) "\\/" else "/")
+    '\b' -> append("\\b")
+    '\u000c' -> append("\\f")
+    '\n' -> append("\\n")
+    '\r' -> append("\\r")
+    '\t' -> append("\\t")
+    else -> if (character < ' ') append("\\u%04x".format(character.code)) else append(character)
+  }
+  append('"')
+}
 internal fun canonical(value: Any?): String = when (value) {
   null, JSONObject.NULL -> "null"
   is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") {
-    "${JSONObject.quote(it)}:${canonical(value.get(it))}"
+    "${jsonString(it)}:${canonical(value.get(it))}"
   }
   is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
-  is String -> JSONObject.quote(value).replace("\\/", "/")
+  is String -> jsonString(value)
   is Number, is Boolean -> value.toString()
   else -> throw CredentialFailure("CREDENTIAL_INVALID_MESSAGE")
 }

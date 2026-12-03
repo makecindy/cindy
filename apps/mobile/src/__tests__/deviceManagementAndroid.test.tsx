@@ -22,6 +22,7 @@ const captured = vi.hoisted(() => ({
   appState: 'active',
   devices: [{ deviceId: 'target', name: 'Test computer', online: true, platform: 'linux', remoteControlEnabled: true }] as DeviceView[],
   revoked: new Set<string>(),
+  push: vi.fn(),
 }));
 
 function flatten(style: unknown): Captured {
@@ -206,7 +207,7 @@ vi.mock("@/session/useRemoteCompanionQuery", () => ({
     return { online: true, error: false, value: { result: { value: { officialTelegram: captured.official } } } };
   },
 }));
-vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => vi.fn() }));
+vi.mock("@/utils/useGuardedPush", () => ({ useGuardedPush: () => captured.push }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("@/platform/chrome", () => ({
   SimpleStackHeader: (props: Captured) => {
@@ -464,6 +465,31 @@ describe("Android device management follows iOS interactions", () => {
     expect(row).toBeDefined();
   });
 
+  // 这台电脑分享出去的供应商(provider-sharing.md §7.6)：能远程打开时设备详情里有入口，进「我分享的供应商」只看这一台；
+  // 打不开(没开远程控制)时不给入口。
+  it('links a computer that can be opened to the providers it shares', () => {
+    captured.official = undefined;
+    renderToStaticMarkup(createElement(DeviceInformationScreen));
+    const entry = captured.pressables.find((p) => p.testID === 'deviceInformation.providerShares');
+    expect(entry).toMatchObject({ label: 'providerShare.manage.list.title' });
+    // 在「管理」分组里，排在「从其他工具导入」之后。
+    const sessionImport = captured.pressables.find((p) => p.testID === 'deviceInformation.sessionImport');
+    expect(sessionImport).toBeDefined();
+    expect(captured.pressables.indexOf(entry!)).toBeGreaterThan(captured.pressables.indexOf(sessionImport!));
+    (entry?.onPress as () => void)();
+    expect(captured.push).toHaveBeenLastCalledWith({ pathname: '/provider-shares', params: { deviceId: 'target' } });
+
+    captured.pressables = [];
+    const previousDevices = captured.devices;
+    captured.devices = previousDevices.map((d) => ({ ...d, remoteControlEnabled: false }));
+    try {
+      renderToStaticMarkup(createElement(DeviceInformationScreen));
+      expect(captured.pressables.find((p) => p.testID === 'deviceInformation.providerShares')).toBeUndefined();
+    } finally {
+      captured.devices = previousDevices;
+    }
+  });
+
   // Unit: a new route/RTT sample must coexist with a live load warning and an independent update action.
   it.each([DeviceManagementList, IOSDeviceManagementList])('keeps connection readings, high-load alerts and update actions on the same list', List => {
     const onRequestPeerUpdate = vi.fn();
@@ -680,6 +706,7 @@ describe("Android device management follows iOS interactions", () => {
 
     captured.listItems.length = 0;
     const onImportSessions = vi.fn();
+    const onOpenProviderShares = vi.fn();
     renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
       glyph: createElement('div'),
       title: 'My Mac',
@@ -687,6 +714,7 @@ describe("Android device management follows iOS interactions", () => {
       statusText: 'Online',
       power: null,
       onImportSessions,
+      onOpenProviderShares,
       update: null,
       liveStatus: null,
       appVersion: {
@@ -708,5 +736,11 @@ describe("Android device management follows iOS interactions", () => {
     expect(iosImport).toMatchObject({ label: 'devices.sessionImport.entry' });
     (iosImport?.onPress as () => void)();
     expect(onImportSessions).toHaveBeenCalledTimes(1);
+    // 这台电脑分享出去的供应商：同在「管理」分组，排在导入之后。
+    const iosShares = captured.listItems.find((item) => item.testID === 'deviceInformation.providerShares');
+    expect(iosShares).toMatchObject({ label: 'providerShare.manage.list.title' });
+    expect(captured.listItems.indexOf(iosShares!)).toBeGreaterThan(captured.listItems.indexOf(iosImport!));
+    (iosShares?.onPress as () => void)();
+    expect(onOpenProviderShares).toHaveBeenCalledTimes(1);
   });
 });
