@@ -169,7 +169,16 @@ export interface RemoteScheduleRun {
   /** Lightweight host projection of preRunHookResult.missingPlugin. */
   missingPlugin?: unknown;
   prCheckDiagnosis?: unknown;
-  preRunHookResult?: { decision?: string; checkSucceeded?: boolean; stderr?: string; prCheckDiagnosis?: unknown; missingPlugin?: unknown };
+  /** Lightweight host projection of preRunHookResult.transientQuiet (24h quiet window). */
+  preRunTransientQuiet?: true;
+  preRunHookResult?: {
+    decision?: string;
+    checkSucceeded?: boolean;
+    transientQuiet?: boolean;
+    stderr?: string;
+    prCheckDiagnosis?: unknown;
+    missingPlugin?: unknown;
+  };
   resultText?: string;
   costUsd?: number;
   estimatedValueUsd?: number;

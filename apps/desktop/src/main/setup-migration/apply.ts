@@ -103,7 +103,9 @@ export async function applySetupPlan(
 ): Promise<{ results: SetupMigrationResult[]; checklist: SetupMigrationChecklistItem[]; handledKeys: string[] }> {
   const { plan, snapshot, keys } = input;
   const plugins = plan.plugins.filter((item) => keys.has(item.key) && item.state === 'ready');
-  const skills = plan.skills.filter((item) => keys.has(item.key) && item.state === 'ready');
+  const skills = plan.skills.filter(
+    (item) => keys.has(item.key) && item.state === 'ready' && item.localTransfer !== true,
+  );
   const settings = plan.settings.filter((item) => keys.has(item.key) && item.state === 'ready');
   const total =
     plugins.length + skills.length + settings.length + (deps.transfer ? setupTransferKeys(plan, keys).length : 0);
@@ -171,7 +173,7 @@ export async function applySetupPlan(
         const { facts } = request;
         const permissions = facts.kind === 'install' ? facts.permissions : facts.added;
         const requiresLocalPageApproval = permissions.some(permission => permission.key === GHOST_LOCAL_SERVICE_PERMISSION);
-        if (!requiresLocalPageApproval && expected && request.purpose === undefined && consentFingerprint(facts) === expected) {
+        if (!requiresLocalPageApproval && expected && request.purpose === undefined && !request.runningEngineTurnCount && consentFingerprint(facts) === expected) {
           return true;
         }
         return deps.windowPrompt(request);
@@ -232,15 +234,33 @@ export async function applySetupPlan(
         deps.transfer,
         (key, task) => run(key, task),
       )
-    : { handledKeys: [], checklist: [], copiedMcpCredentials: [] as string[] };
+    : {
+        handledKeys: [],
+        checklist: [],
+        copiedMcpCredentials: [] as string[],
+        copiedProviderConnections: [] as string[],
+      };
+
+  const mergedChecklist: SetupMigrationChecklistItem[] = [];
+  for (const rawItem of [...buildApplyChecklist(input, deps), ...transfer.checklist]) {
+    if (mergedChecklist.some((existing) => existing.id === rawItem.id)) continue;
+    let item = rawItem;
+    if (item.kind === 'mcp-token' && item.ref && transfer.copiedMcpCredentials.includes(item.ref)) {
+      item = { ...item, mcpCredentialsCopied: true as const };
+    }
+    if (
+      item.kind === 'provider-connection' &&
+      item.ref &&
+      transfer.copiedProviderConnections.includes(item.ref)
+    ) {
+      item = { ...item, providerConnectionCopied: true as const };
+    }
+    mergedChecklist.push(item);
+  }
 
   return {
     results,
-    checklist: [...buildApplyChecklist(input, deps), ...transfer.checklist].map((item) =>
-      item.kind === 'mcp-token' && item.ref && transfer.copiedMcpCredentials.includes(item.ref)
-        ? { ...item, mcpCredentialsCopied: true as const }
-        : item,
-    ),
+    checklist: mergedChecklist,
     handledKeys: transfer.handledKeys,
   };
 }

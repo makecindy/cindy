@@ -126,4 +126,49 @@ describe('listedSourceFolds', () => {
     const others = [{ deviceId: 'rog', providers: [source('openai')] }];
     expect(hidden(listedSourceFolds({ base: [source('openai')], others, baseExempt: id => id === 'openai' }))).toEqual([]);
   });
+
+  // 2026-12-02 用户反馈（PR #14390）：两台电脑登同一个 xAI 账号（即使自定义连接 id 不同，或远端尚未发送 subscriptionAccountKeys）
+  // 应识别为同一账号折叠到本机，不列成第二个远程来源；本机禁用/停用时露出远程，不同邮箱、好友分享与 API Key 保持独立。Tier: unit。
+  it('folds same-account xAI OAuth connections across different ids and older peers while keeping local disabled/different accounts separate', () => {
+    const xai = (id: string, extra: Partial<ProviderView> = {}) => ({
+      id,
+      connected: true,
+      agents: ['pi'],
+      auth: { method: 'oauth', native: 'xai' },
+      models: { pi: [model] },
+      ...extra,
+    } as ProviderView);
+    const local = xai('xai-local', {
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      subscriptionAccountKeys: ['xai:dashhuang@gmail.com'],
+    });
+    const remoteOldPeer = xai('xai-mini', {
+      subscriptionAccount: { source: 'oauth', identity: 'DashHuang@gmail.com' },
+    });
+    const remoteOtherEmail = xai('xai-work', {
+      subscriptionAccount: { source: 'oauth', identity: 'work@xd.com' },
+    });
+    const xaiApiKey = {
+      id: 'xai-api',
+      connected: true,
+      agents: ['pi'],
+      auth: { method: 'apiKey' },
+      models: { pi: [model] },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+    } as ProviderView;
+
+    expect(sameRunLocationProvider(local, remoteOldPeer)).toBe(true);
+    expect(sameRunLocationProvider(local, remoteOtherEmail)).toBe(false);
+    expect(sameRunLocationProvider(local, xaiApiKey)).toBe(false);
+    expect(hidden(listedSourceFolds({
+      base: [local],
+      others: [{ deviceId: 'mini', providers: [remoteOldPeer, remoteOtherEmail, xaiApiKey] }],
+    }))).toEqual(['mini:xai-mini']);
+
+    // 本机禁用（suspended）时不再折叠远端，允许用户转用远端。
+    expect(hidden(listedSourceFolds({
+      base: [{ ...local, suspended: true }],
+      others: [{ deviceId: 'mini', providers: [remoteOldPeer] }],
+    }))).toEqual([]);
+  });
 });

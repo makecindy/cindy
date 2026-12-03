@@ -1,8 +1,8 @@
 /**
- * 备用执行后台同步（policy / publish / usage-read / usage-report）的确定性失败退避。
- * 仅用于内存级节流与抑制重复 WARN 日志；绝不缓存成功授权，也不影响显式禁用／撤销路径。
+ * 备用执行后台同步（policy / publish / prepare / usage-read / usage-report）的确定性失败退避与幂等收敛态。
+ * 仅用于内存级节流、幂等去重与抑制重复 WARN 日志；绝不缓存成功授权，也不影响显式禁用／撤销路径。
  */
-export type StandbySyncFailureKind = 'not_found' | 'bad_request';
+export type StandbySyncFailureKind = 'not_found' | 'bad_request' | 'conflict';
 
 export interface StandbySyncBackoffOptions {
   now?: () => number;
@@ -22,8 +22,11 @@ export interface StandbySyncBackoffFailure {
 export const STANDBY_SYNC_BACKOFF_BASE_MS = 60_000;
 export const STANDBY_SYNC_BACKOFF_MAX_MS = 30 * 60_000;
 const DEFAULT_MAX_ENTRIES = 256;
-// 与 providerShareAvailabilityUsage outbox 上限（20,000 条）对齐，防止积压失败条目相互挤出退避表。
+// 与 providerShareAvailabilityUsage outbox 及 provider-share-standby-members 上限（20,000 条）对齐，防止积压条目相互挤出退避表。
 export const STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES = 20_000;
+export const STANDBY_PREPARE_BACKOFF_MAX_ENTRIES = 20_000;
+const MAX_PUBLISHED_POLICY_ENTRIES = 1024;
+const MAX_CONVERGED_DISABLED_ENTRIES = 2048;
 
 export function classifyStandbySyncFailure(error: unknown): StandbySyncFailureKind | null {
   if (!error || typeof error !== 'object') return null;
@@ -35,11 +38,13 @@ export function classifyStandbySyncFailure(error: unknown): StandbySyncFailureKi
       : undefined;
   if (status === 404 || candidate.code === 'NOT_FOUND' || candidate.code === 'HTTP_404') return 'not_found';
   if (status === 400 || candidate.code === 'HTTP_400' || candidate.code === 'INVALID_PARAMS') return 'bad_request';
+  if (status === 409 || candidate.code === 'CONFLICT' || candidate.code === 'HTTP_409') return 'conflict';
   return null;
 }
 
 interface BackoffEntry {
   kind: StandbySyncFailureKind;
+  disabledRevocation: boolean;
   failures: number;
   recordedAt: number;
   until: number;
@@ -63,10 +68,14 @@ export function createStandbySyncBackoff(options: StandbySyncBackoffOptions = {}
     kind(key: string): StandbySyncFailureKind | undefined {
       return entries.get(key)?.kind;
     },
-    fail(key: string, kind: StandbySyncFailureKind): StandbySyncBackoffFailure {
+    isDisabledRevocation(key: string): boolean {
+      return entries.get(key)?.disabledRevocation === true;
+    },
+    fail(key: string, kind: StandbySyncFailureKind, options: { disabledRevocation?: boolean } = {}): StandbySyncBackoffFailure {
+      const disabledRevocation = options.disabledRevocation === true;
       const prev = entries.get(key);
-      const sameKind = prev?.kind === kind;
-      const failures = sameKind ? prev.failures + 1 : 1;
+      const sameBucket = prev?.kind === kind && prev.disabledRevocation === disabledRevocation;
+      const failures = sameBucket ? prev.failures + 1 : 1;
       const delayMs = Math.min(maxMs, baseMs * 2 ** Math.min(failures - 1, 10));
       const t = now();
       entries.delete(key);
@@ -77,8 +86,8 @@ export function createStandbySyncBackoff(options: StandbySyncBackoffOptions = {}
         }
         if (entries.size >= maxEntries) entries.delete(entries.keys().next().value!);
       }
-      entries.set(key, { kind, failures, recordedAt: t, until: t + delayMs });
-      return { kind, failures, delayMs, firstFailure: !sameKind };
+      entries.set(key, { kind, disabledRevocation, failures, recordedAt: t, until: t + delayMs });
+      return { kind, failures, delayMs, firstFailure: !sameBucket };
     },
     success(key: string): boolean {
       return entries.delete(key);
@@ -97,6 +106,7 @@ export function createStandbySyncBackoff(options: StandbySyncBackoffOptions = {}
 export function expectedErrorsForStandbyProbe(kind: StandbySyncFailureKind | undefined): readonly { status: number }[] | undefined {
   if (kind === 'not_found') return [{ status: 404 }];
   if (kind === 'bad_request') return [{ status: 400 }];
+  if (kind === 'conflict') return [{ status: 409 }];
   return undefined;
 }
 
@@ -110,32 +120,107 @@ function keyMatchesShareId(key: string, shareId: string): boolean {
 }
 
 export const standbyPublishBackoff = createStandbySyncBackoff();
+export const standbyPrepareBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_PREPARE_BACKOFF_MAX_ENTRIES });
 export const standbyUsageImportBackoff = createStandbySyncBackoff();
 export const standbyUsageReportBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES });
+
+/** 记录每个作用域+分享最近一次成功 publish 的服务端 revision 与规范化策略指纹，避免无变更时重复写盘与 CAS 409。 */
+const lastPublishedPolicies = new Map<string, { revision: number; fingerprint: string }>();
+/** 记录本地已关闭备用且服务端已确认无策略（404 或空策略已发布）的分享，避免空转轮询；本地重新启用或重连即清除。 */
+const convergedDisabledShares = new Set<string>();
+/** 记录本地已关闭备用且 usage-read 已明确返回 404 的分享，避免无组分享持续产生 404；本地重新启用或重连即清除。 */
+const convergedUsageAbsentShares = new Set<string>();
+
+export function getStandbyPublishedPolicy(key: string): { revision: number; fingerprint: string } | undefined {
+  return lastPublishedPolicies.get(key);
+}
+
+export function setStandbyPublishedPolicy(key: string, revision: number, fingerprint: string): void {
+  lastPublishedPolicies.delete(key);
+  if (lastPublishedPolicies.size >= MAX_PUBLISHED_POLICY_ENTRIES) {
+    lastPublishedPolicies.delete(lastPublishedPolicies.keys().next().value!);
+  }
+  lastPublishedPolicies.set(key, { revision, fingerprint });
+}
+
+export function clearStandbyPublishedPolicy(key: string): void {
+  lastPublishedPolicies.delete(key);
+}
+
+export function clearStandbyPublishedPolicyForShare(shareId: string): void {
+  for (const key of lastPublishedPolicies.keys()) {
+    if (keyMatchesShareId(key, shareId)) lastPublishedPolicies.delete(key);
+  }
+}
+
+export function isStandbyDisabledConverged(key: string): boolean {
+  return convergedDisabledShares.has(key);
+}
+
+export function markStandbyDisabledConverged(key: string): void {
+  convergedDisabledShares.delete(key);
+  if (convergedDisabledShares.size >= MAX_CONVERGED_DISABLED_ENTRIES) {
+    convergedDisabledShares.delete(convergedDisabledShares.keys().next().value!);
+  }
+  convergedDisabledShares.add(key);
+}
+
+export function clearStandbyDisabledConvergence(key: string): void {
+  convergedDisabledShares.delete(key);
+  convergedUsageAbsentShares.delete(key);
+}
+
+export function isStandbyUsageAbsentConverged(key: string): boolean {
+  return convergedUsageAbsentShares.has(key);
+}
+
+export function markStandbyUsageAbsentConverged(key: string): void {
+  convergedUsageAbsentShares.delete(key);
+  if (convergedUsageAbsentShares.size >= MAX_CONVERGED_DISABLED_ENTRIES) {
+    convergedUsageAbsentShares.delete(convergedUsageAbsentShares.keys().next().value!);
+  }
+  convergedUsageAbsentShares.add(key);
+}
+
+export function clearStandbyUsageAbsentConvergence(key: string): void {
+  convergedUsageAbsentShares.delete(key);
+}
 
 export function resetStandbyPublishBackoff(options: { kind?: StandbySyncFailureKind; shareId?: string } = {}): void {
   if (!options.kind && !options.shareId) {
     standbyPublishBackoff.clear();
+    lastPublishedPolicies.clear();
     return;
   }
   standbyPublishBackoff.clearMatching((key, kind) =>
     (!options.kind || kind === options.kind)
     && (!options.shareId || keyMatchesShareId(key, options.shareId)));
+  if (options.shareId) {
+    clearStandbyPublishedPolicyForShare(options.shareId);
+  }
 }
 
 export function resetStandbyUsageBackoff(options: { shareId?: string } = {}): void {
   if (!options.shareId) {
     standbyUsageImportBackoff.clear();
     standbyUsageReportBackoff.clear();
+    convergedUsageAbsentShares.clear();
     return;
   }
   const shareId = options.shareId;
   standbyUsageImportBackoff.clearMatching(key => keyMatchesShareId(key, shareId));
   standbyUsageReportBackoff.clearMatching(key => keyMatchesShareId(key, shareId));
+  for (const key of convergedUsageAbsentShares) {
+    if (keyMatchesShareId(key, shareId) && !convergedDisabledShares.has(key)) convergedUsageAbsentShares.delete(key);
+  }
 }
 
 export function resetAllStandbySyncBackoff(): void {
   standbyPublishBackoff.clear();
+  standbyPrepareBackoff.clear();
   standbyUsageImportBackoff.clear();
   standbyUsageReportBackoff.clear();
+  lastPublishedPolicies.clear();
+  convergedDisabledShares.clear();
+  convergedUsageAbsentShares.clear();
 }

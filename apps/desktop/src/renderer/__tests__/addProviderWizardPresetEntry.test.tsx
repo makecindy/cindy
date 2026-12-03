@@ -2133,7 +2133,9 @@ it('sets up Sub2API from one site address and retains discovered capabilities in
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const rt = config.runtimes[agent]!;
     expect(rt.baseUrl).toBe('https://relay.example/team/v1');
-    expect(rt.modelsUrl).toBe('https://relay.example/team/v1/models?client_version=0.147.0');
+    expect(rt.modelsUrl).toBeUndefined();
+    expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(
+      expect.objectContaining({ agent, catalogPresetId: 'sub2api', baseUrl: rt.baseUrl }));
     expect(rt.catalogPresetId).toBe('sub2api');
     expect(rt.models[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'],
       contextWindow: 272000, contextWindowMax: 1050000, supportsFastMode: true, supportsImageInput: true });

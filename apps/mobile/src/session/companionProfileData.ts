@@ -53,7 +53,7 @@ export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[]
     if (!string(id, 64) || !id || !string(name, 40) || !name.trim()) return [];
     const candidates = Array.isArray(route?.candidates) ? route.candidates.slice(0, 16) : [];
     const enabled = candidates.flatMap(item => (record(item) && record(item)!.off !== true ? [record(item)!] : []));
-    const first = enabled[0];
+    const first = enabled.find(item => item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi');
     const harness: 'claude' | 'codex' | 'pi' | null = first?.agentKind === 'cc' ? 'claude' : first?.agentKind === 'codex' ? 'codex' : first?.agentKind === 'pi' ? 'pi' : null;
     const fallback = first && harness && string(first.model, 256) && first.model && string(first.providerId, 256) && first.providerId
       ? { harness, model: first.model, providerId: first.providerId,

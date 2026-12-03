@@ -220,6 +220,35 @@ describe('detail content defaults', () => {
   const recordRow = (name: string) => within(screen.getByRole('region', { name: 'settings.ghosts.detail.recordTitle' }))
     .getByText(name).closest('details')!;
 
+  it('opens local plugin storage from the record and reads usage only when expanded', async () => {
+    const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
+    const libraryOverview = vi.fn(async () => ({ state: 'ready', location: 'default', usedBytes: 1024, fileCount: 1, diskFreeBytes: null }));
+    Object.assign(window.electronAPI, { ghosts: { libraryOverview } });
+    const ghost: InstalledGhost = {
+      dir: '/fixture', enabled: true, approval: { state: 'approved', revision: 'storage-fixture' },
+      manifest: { id: local.id, schemaVersion: 3, name: local.name, version: '1.0.0', kind: 'chip', entry: 'main.js', library: true },
+    };
+    const view = (remote: boolean) => (
+      <ConfirmDialogProvider><GhostPluginDetailView {...props} ghost={ghost} remote={remote} /></ConfirmDialogProvider>
+    );
+    const { rerender } = render(view(false));
+    const storage = recordRow('settings.ghosts.library.title');
+    expect(storage.open).toBe(false);
+    expect(libraryOverview).not.toHaveBeenCalled();
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(await within(storage).findByText('settings.ghosts.library.locationDefault')).toBeTruthy();
+    expect(libraryOverview).toHaveBeenCalledExactlyOnceWith(local.id);
+    // Unit / DESIGN.md §14.6: opening storage exposes a keyboard-discoverable refresh action.
+    const refresh = within(storage).getByRole('button', { name: 'settings.ghosts.library.refresh' });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => refresh.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.library.refresh');
+    fireEvent.click(storage.querySelector('summary')!);
+    expect(storage.open).toBe(false);
+    rerender(view(true));
+    expect(screen.queryByText('settings.ghosts.library.title')).toBeNull();
+  });
+
   function geometry(height: number, bottom: (article: HTMLElement) => number, lines = 4) {
     const viewport = { height };
     const getStyle = window.getComputedStyle;

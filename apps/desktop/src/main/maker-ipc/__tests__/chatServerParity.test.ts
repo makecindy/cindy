@@ -13,7 +13,13 @@ vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; 
 vi.mock('node:fs', () => ({ existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null, getDbClient: () => ({ drizzle: {
-  select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
+  select: () => ({ from: () => ({
+    all: () => fixture.profiles,
+    where: () => Object.assign(Promise.resolve(fixture.profiles), {
+      all: () => fixture.profiles,
+      limit: async () => [{ id: 'existing-local-group' }],
+    }),
+  }) }),
   insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
 } }) }));
 vi.mock('node:http', async () => {

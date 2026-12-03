@@ -292,6 +292,76 @@ it('rebuilds a same-engine route when Smart Routing moves the task to another lo
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+// Unit, PR #14279: the local Worker switch uses an async admission guard. The existing
+// successful handoff only covers a caller that stays authorized while reading history.
+it('leaves the old runtime and account binding intact if handoff admission expires during history read', async () => {
+  let authorized = true;
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' })),
+    listMessagesForHandoff: vi.fn(async () => {
+      authorized = false;
+      return [{ role: 'user', content: '继续', createdAt: 1 }];
+    }),
+  });
+  const expired = new Error('Worker control expired');
+  const commit = vi.fn(async () => {});
+
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+    beforeMutation: async () => {
+      if (!authorized) throw expired;
+    },
+  })).rejects.toBe(expired);
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
+// Unit, PR #14279: an explicit account handoff replaces the next-send choice only when it
+// commits. The existing handoff tests had no older picker intent or durable choice to overwrite it.
+it.each(['landed', 'commit-rejected'] as const)('settles an older Worker model choice after an account handoff (%s)', async (outcome) => {
+  const store = testModelChoiceStore(() => 'owner');
+  const pendingSwitches = createPendingAgentSwitchRegistry(store);
+  const olderChoice: PendingAgentSwitchIntent = {
+    targetAgentKind: 'pi',
+    targetAgentDeviceId: 'other-computer',
+    model: 'old-target',
+    providerId: 'old-provider',
+    rememberRemoteSelection: true,
+  };
+  await pendingSwitches.set('s1', olderChoice);
+  const expected = (await store.read('s1'))!.raw;
+  const binding = { selection: { type: 'route' as const, id: 'new-group' }, pickedKey: 'new-candidate' };
+  const commitError = new Error('runtime write failed');
+  const { deps } = makeDeps({
+    pendingSwitches,
+    getSessionRow: async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' }),
+    applyAgentSwitchToDb: async (id, _patch, choice) => {
+      if (outcome === 'commit-rejected') throw commitError;
+      if (choice) store.land(id, choice);
+    },
+  });
+  const switching = performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    supersedePendingSelection: true,
+    modelChoiceCommit: { expected, binding },
+    localSubscriptionAccount: { changes: true, commit: async () => {} },
+  });
+  if (outcome === 'commit-rejected') {
+    await expect(switching).rejects.toBe(commitError);
+    expect(pendingSwitches.get('s1')).toBe(olderChoice);
+    expect((await store.read('s1'))?.raw).toBe(expected);
+    return;
+  }
+
+  await expect(switching).resolves.toMatchObject({ switched: true });
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  await pendingSwitches.restore!('s1');
+  expect(pendingSwitches.get('s1')).toBeUndefined();
+  expect(await store.read('s1')).toMatchObject({ choice: { kind: 'applied', binding } });
+});
+
 it('rejects an unavailable same-device connection before closing or changing the source', async () => {
   const { deps } = makeDeps({
     getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', agentDeviceId: 'mini', providerId: 'openai-sub-aaaaaaaa' })),
@@ -3099,6 +3169,66 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect(boundary.fromAgentDeviceName).toBeNull();
     expect(boundary.toAgentDeviceName).toBeNull();
     expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：relocateForFreshStart 处理分享插件引擎(acp + sharedRelocation: true)时保留
+  //   agentKind='acp'、清空 sdkSessionId、写入含插件引擎名的交接边界并跳过本地窗口查询；非分享跨机仍 fail-closed。
+  // - 规则依据：docs/dev-rules/acp-plugin-harness.md §5.4 与分享插件引擎账号失效自动交接重开。
+  // - 现有覆盖缺口：relocateForFreshStart 原先对所有 acp 一律抛 PRECONDITION_FAILED，无分享重开用例。
+  // - 最小失败输入与 tier：unit（实测耗时：< 50ms），agentKind='acp' 分别以 sharedRelocation=true 和 sharedRelocation=false 调用。
+  it('allows shared fresh-start handoff for a shared plugin engine while keeping non-shared acp relocation rejected', async () => {
+    const shared = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'share:s-agy',
+        sdkSessionId: 'old-agy-native',
+      })),
+      resolveHandoffWindow: vi.fn(async () => 200_000),
+      describePluginEngine: vi.fn(() => 'Antigravity'),
+    });
+    const res = await relocateForFreshStart(shared.deps, {
+      sessionId: 's1',
+      agentDeviceId: 'share:s-agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      sharedRelocation: true,
+    });
+    expect(res.nativeId).toBeNull();
+    expect(shared.deps.resolveHandoffWindow).not.toHaveBeenCalled();
+    expect(shared.deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', {
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      sdkSessionId: null,
+      agentDeviceId: 'share:s-agy',
+    });
+    const boundary = vi.mocked(shared.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({
+      fromAgentKind: 'acp',
+      toAgentKind: 'acp',
+      fromSdkSessionId: 'old-agy-native',
+      fromEngineName: 'Antigravity',
+      toEngineName: 'Antigravity',
+      fromAgentDeviceName: null,
+      toAgentDeviceName: null,
+    });
+    expect(shared.deps.setPendingHandoff).toHaveBeenCalledTimes(1);
+
+    const nonShared = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: 'studio-mac',
+      })),
+    });
+    await expect(relocateForFreshStart(nonShared.deps, {
+      sessionId: 's1',
+      agentDeviceId: 'other-mac',
+      providerId: 'acp-plugin:antigravity:agy',
+    })).rejects.toThrow('plugin engine');
   });
 
   it('still leaves the handoff when the boundary row cannot be written', async () => {

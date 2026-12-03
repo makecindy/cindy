@@ -1218,4 +1218,27 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     await expect(nonZero).rejects.toMatchObject({ exitCode: 128 });
     expect(getGitAvailableEpoch()).toBe(initial + 2);
   });
+
+  it('streams CR/LF-delimited stderr lines via onStderrLine and flushes trailing tail on close', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const lines: string[] = [];
+    const pending = gitExec(['multibox', 'add', '/wt', 'main'], '/repo', {
+      onStderrLine: (line) => {
+        lines.push(line);
+        if (line.includes('throw-test')) throw new Error('listener boom');
+      },
+    });
+    state.child.stderr.emit('data', Buffer.from('multibox: cloning 10 files ...\rmultibox: 50.0%'));
+    state.child.stderr.emit('data', Buffer.from('  5/10 files\nthrow-test\nmultibox: checking out ...'));
+    state.child.stdout.emit('data', Buffer.from('{"ok":true}\n'));
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toMatchObject({ stdout: '{"ok":true}\n' });
+    expect(lines).toEqual([
+      'multibox: cloning 10 files ...',
+      'multibox: 50.0%  5/10 files',
+      'throw-test',
+      'multibox: checking out ...',
+    ]);
+  });
 });

@@ -209,6 +209,30 @@ describe('provider share link admission', () => {
 });
 
 describe('provider share invoke', () => {
+  // Unit / real invoke boundary: metadata must survive as bounded wire causes,
+  // so O cannot turn an owner's refusal into another executor's grant/check.
+  // Previous coverage only exercised admission denials, not handler exceptions.
+  it.each([
+    [{ statusCode: 401 }, 'ACCESS_DENIED'],
+    [{ status: 403 }, 'ACCESS_DENIED'],
+    [{ statusCode: 404 }, 'ACCESS_DENIED'],
+    [{ code: 'PERMISSION_DENIED', statusCode: 503 }, 'ACCESS_DENIED'],
+    [{ code: 'NOT_FOUND' }, 'ACCESS_DENIED'],
+    [{ statusCode: 400 }, 'INVALID'],
+    [{ statusCode: 429 }, 'RATE_LIMITED'],
+    [{ statusCode: 503 }, 'UNAVAILABLE'],
+  ] as const)('keeps handler failure %j as a bounded %s response', async (metadata, expected) => {
+    state.access = ACCESS;
+    const handle = vi.fn(async () => { throw Object.assign(new Error('owner-private-details'), metadata); });
+    setRemoteAgentHandler({ handle, abortAll: vi.fn() });
+    const response = await runInvoke(GUEST, { channel: 'maker:remote-agent:v1', args: [{ op: 'delegate', action: 'grant' }] });
+    expect(response).toMatchObject({ ok: false, error: { code: 'IPC_ERROR', message: expect.stringContaining(`[REMOTE_AGENT_${expected}]`) } });
+    expect(JSON.stringify(response)).not.toContain('owner-private-details');
+    if (expected === 'ACCESS_DENIED' && !response.ok) {
+      expect(sharedTaskFailureReason(Object.assign(new Error(response.error.message), { code: response.error.code }))).toBe('denied');
+    }
+  });
+
   // #10848 unit: real dispatch admission, post-handler and send/outbox gates
   // must retain bounded pending diagnostics without admitting or leaking data.
   it.each(['snapshot-not-loaded', 'member-cleanup-pending'])('keeps %s pending at admission and after the handler', async (denial) => {

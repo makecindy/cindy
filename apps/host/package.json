@@ -8,7 +8,7 @@
     "cindy-host-login": "./src/main.ts"
   },
   "scripts": {
-    "typecheck": "cross-env NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit -p tsconfig.json",
+    "typecheck": "node ../../scripts/run-ts7-typecheck.mjs --mem-limit-mb 8192 --label host -- --noEmit -p tsconfig.json",
     "start": "node --import tsx --import ./src/loaders/register-raw.mjs src/main.ts",
     "test": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test \"src/**/*.test.mjs\"",
     "test:git-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/worktree-lifecycle.git-integration.mjs",
@@ -36,7 +36,7 @@
     "better-sqlite3": "^12.9.0",
     "cindy-tools": "workspace:*",
     "node-machine-id": "^1.1.12",
-    "playwright-core": "1.63.0",
+    "playwright-core": "1.64.0",
     "ws": "^8.18.0"
   }
 }

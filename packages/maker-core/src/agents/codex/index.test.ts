@@ -627,6 +627,47 @@ describe('Codex archive synchronization', () => {
       expect(createdTransports[0].closed).toBe(true);
     } finally { await agent.dispose(); }
   });
+
+  // 运行日志回归：createHost 在鉴权或前置准备失败时未构造/登记 AppServerHost，
+  // 此前提前递增 createHostSeqByKey 导致后续每次重试都误报 ERROR（seq=2..51, hadHost=false）。
+  it('does not poison createHost seq or log ERROR when host creation fails before registration', async () => {
+    MockCodexTransport.onCreate = transport => transport.setMockResponse('thread/read', { result: {
+      thread: { id: 'archived-thread', path: '/history/archived_sessions/rollout.jsonl' },
+    } });
+    let authenticated = false;
+    const deps = createDeps({}, {
+      resolveCodexThreadStorage: async () => ({ historyHome: '/history', sqliteHome: '/state' }),
+    });
+    deps.auth.getState = vi.fn(async () => (
+      authenticated
+        ? { authenticated: true, authSource: 'api-key' as const }
+        : { authenticated: false, errorReason: 'no_credentials' }
+    ));
+    const infoSpy = vi.spyOn(deps.logger, 'info');
+    const errorSpy = vi.spyOn(deps.logger, 'error');
+    const agent = new CodexAgent(deps);
+    try {
+      await expect(
+        agent.syncThreadArchiveState({ threadId: 'archived-1', archived: true, assertCurrent: () => {} }),
+      ).rejects.toThrow(/codex not authenticated/);
+      await expect(
+        agent.syncThreadArchiveState({ threadId: 'archived-2', archived: true, assertCurrent: () => {} }),
+      ).rejects.toThrow(/codex not authenticated/);
+      expect(createdTransports).toHaveLength(0);
+      expect(errorSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+      expect(infoSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+
+      authenticated = true;
+      await agent.syncThreadArchiveState({ threadId: 'archived-thread', archived: true, assertCurrent: () => {} });
+      expect(createdTransports).toHaveLength(1);
+      expect(infoSpy).toHaveBeenCalledWith(
+        'codex createHost: spawning app-server',
+        expect.objectContaining({ seq: 1, hadHost: false }),
+      );
+      expect(errorSpy).not.toHaveBeenCalledWith('codex createHost: spawning app-server', expect.anything());
+      await agent.releaseArchiveHosts();
+    } finally { await agent.dispose(); }
+  });
 });
 
 describe('Codex official OAuth host isolation', () => {
@@ -1901,6 +1942,7 @@ function installFakeHost(
     userAgent?: string;
     codexHome?: string;
     activeThreadIds?: string[];
+    nativeRequestCatalog?: ReturnType<AppServerHost['getNativeRequestCatalog']>;
     buildSessionMcpConfig?: (sessionInstanceId?: string) => Record<string, unknown>;
   } = {},
 ) {
@@ -1909,7 +1951,8 @@ function installFakeHost(
     ...(opts.codexHome ? { codexHome: opts.codexHome } : {}),
   }));
   let threadHandlers: LooseThreadEventHandlers | null = null;
-  const request = vi.fn(async (method: string, params: unknown): Promise<unknown> => {
+  const request = vi.fn(async (method: string, params: unknown, options?: { beforeDispatch?: () => void }): Promise<unknown> => {
+    if (method === Method.ThreadSettingsUpdate) options?.beforeDispatch?.();
     if (requestImpl) {
       const response = await requestImpl(method, params);
       if (response !== undefined) return response;
@@ -1955,6 +1998,7 @@ function installFakeHost(
     return { release: vi.fn() };
   });
   const unsubscribeThread = vi.fn(async () => {});
+  const getNativeRequestCatalog = vi.fn(() => opts.nativeRequestCatalog ?? { kind: 'unconfirmed' });
   const hasThreadSubscription = vi.fn((threadId: string) =>
     opts.activeThreadIds?.includes(threadId) === true,
   );
@@ -2022,6 +2066,7 @@ function installFakeHost(
     request,
     subscribeThread,
     unsubscribeThread,
+    getNativeRequestCatalog,
     hasThreadSubscription,
     captureThreadResumeOwnership: vi.fn((threadId: string) => () => !hasThreadSubscription(threadId)),
     isCodexProxyActive,
@@ -7613,6 +7658,114 @@ describe('CodexAgent fast mode service tier', () => {
   });
 });
 
+describe('hosted Codex native runtime confirmation', () => {
+  // Unit regression for #14827. The production adapter must use the reply to
+  // this particular start/resume, including its model and explicitly disabled Fast.
+  it.each([Method.ThreadStart, Method.ThreadResume])('reports the applied model from %s', async nativeMethod => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = '11111111-1111-4111-8111-111111111111';
+    const host = installFakeHost(agent, (method) => method === nativeMethod ? {
+      thread: { id: threadId }, model: 'gpt-5.4-wire', modelProvider: 'openai',
+      cwd: '/repo', reasoningEffort: 'high', serviceTier: null,
+    } : undefined);
+    const handle = await agent.startSession({
+      workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false,
+      confirmHostedRuntimeSelection: true,
+      ...(nativeMethod === Method.ThreadResume ? { resumeSessionId: threadId } : {}),
+    });
+    try {
+      expect(host.request.mock.calls.find(([method]) => method === nativeMethod)?.[1])
+        .toMatchObject({ model: 'gpt-5.4', config: { model_reasoning_effort: 'high' } });
+      expect(handle.appliedHostedStartupSelection).toEqual({ model: 'gpt-5.4-wire', effort: 'high', fastMode: false });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([false, true])('checks native dispatch capability before confirming cold Fast=%s', async supported => {
+    const readTier = vi.fn(async () => supported);
+    const agent = new CodexAgent({ ...createDeps(), supportsCodexNativeRequestTier: readTier });
+    installFakeHost(agent, (method) => method === Method.ThreadStart ? {
+      thread: { id: 'start-thread-id' }, model: 'fixture-wire-model', modelProvider: 'openai',
+      cwd: '/repo', reasoningEffort: 'high', serviceTier: 'ultrafast',
+    } : undefined, { codexHome: '/repo/route-home', nativeRequestCatalog: { kind: 'default' } });
+    const handle = await agent.startSession({
+      workingDir: '/repo', model: 'fixture-model', effort: 'high', fastMode: 'ultrafast',
+      confirmHostedRuntimeSelection: true,
+    });
+    try {
+      expect(readTier).toHaveBeenCalledExactlyOnceWith({
+        codexHome: '/repo/route-home', model: 'fixture-wire-model', tier: 'ultrafast',
+      });
+      expect(handle.appliedHostedStartupSelection).toEqual(supported
+        ? { model: 'fixture-wire-model', effort: 'high', fastMode: 'ultrafast' }
+        : undefined);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  // Unit regression for #14827. A rejected native Fast mutation used to leave
+  // the optimistic getter enabled. The same update must still work on success.
+  it.each(['refused', 'applied', 'ack only', 'tier omitted', 'tier undeclared', 'different provider', 'unbound catalog'])('checks a hosted Fast update with native result %s', async result => {
+    const readTier = vi.fn(async () => result !== 'tier undeclared');
+    const agent = new CodexAgent({ ...createDeps(), supportsCodexNativeRequestTier: readTier });
+    const settings = { model: 'gpt-5.4', modelProvider: 'openai', effort: 'high', serviceTier: 'priority' };
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ConfigRead) return { config: {
+        model_provider: result === 'different provider' ? 'other-provider' : 'openai',
+        model_catalog_json: '/repo/pinned-catalog.json',
+      } };
+      if (method !== Method.ThreadSettingsUpdate) return undefined;
+      if (result === 'refused') throw new Error('native Fast update refused');
+      if (result === 'ack only') return {};
+      if (result === 'tier omitted') {
+        host.getThreadHandlers()!.warning!({ threadId: 'start-thread-id',
+          message: 'Configured service tier priority is not advertised as supported for model gpt-5.4 and will be omitted from requests.' });
+      }
+      host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'another-thread', threadSettings: { ...settings, serviceTier: null } });
+      host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'start-thread-id', threadSettings: settings });
+      return {};
+    }, {
+      codexHome: '/repo/route-home',
+      nativeRequestCatalog: result === 'unbound catalog'
+        ? { kind: 'unconfirmed' } : { kind: 'pinned', catalogPath: '/repo/pinned-catalog.json', extraArgs: [] },
+    });
+    const handle = await agent.startSession({ workingDir: '/repo', model: 'gpt-5.4', effort: 'high', fastMode: false, confirmHostedRuntimeSelection: true });
+    try {
+      if (result === 'ack only') {
+        // A snapshot seen before dispatch cannot confirm this new write.
+        host.getThreadHandlers()!.threadSettingsUpdated!({ threadId: 'start-thread-id', threadSettings: settings });
+        vi.useFakeTimers();
+      }
+      const operation = handle.applyHostedRuntimeSelection!('gpt-5.4', { providerId: 'fp', effort: 'high', fastMode: true });
+      if (result === 'applied') {
+        await expect(operation).resolves.toEqual({ model: 'gpt-5.4', effort: 'high', fastMode: true });
+      } else if (result === 'refused') {
+        await expect(operation).rejects.toThrow('native Fast update refused');
+        expect(handle.getFastMode?.()).toBe(false);
+      } else {
+        const rejected = expect(operation).rejects.toThrow('Codex did not confirm');
+        if (result === 'ack only') await vi.advanceTimersByTimeAsync(2_000);
+        await rejected;
+      }
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadSettingsUpdate).map(([, params]) => params))
+        .toEqual([{ threadId: 'start-thread-id', model: 'gpt-5.4', effort: 'high', serviceTier: 'fast' }]);
+      if (result === 'applied' || result === 'tier undeclared') {
+        expect(readTier).toHaveBeenCalledExactlyOnceWith({
+          codexHome: '/repo/route-home', model: 'gpt-5.4', pinnedCatalogPath: '/repo/pinned-catalog.json', tier: 'priority',
+        });
+      } else {
+        expect(readTier).not.toHaveBeenCalled();
+      }
+      expect(host.request.mock.calls.every(([method]) => method !== Method.ModelList)).toBe(true);
+    } finally {
+      if (result === 'ack only') vi.useRealTimers();
+      await handle.close();
+    }
+  });
+});
+
 describe('CodexAgent thread/settings/update channel', () => {
   // Unit regression for #6894: use the real adapter + send policy wrapper.
   // Previous tests had no descendant when enforcing a prohibition. V2 rejects
@@ -9571,6 +9724,69 @@ describe('CodexAgent MCP thread context hooks', () => {
       // A route without that account still has to move the writer.
       expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(true);
       await handle.close();
+    } finally { await agent.dispose(); }
+  });
+
+  // Regression (2026-12-01, PR follow-up heartbeat): a fresh session created via thread/start runs on
+  // the un-suffixed host key, then records its rollout location; once resolveCodexThreadStorage
+  // returns that storage, requiresCodexThreadHostTransfer mistook the session's own live host for
+  // another writer and closed/relinked an unchanged route (provider-thread-relink, same provider).
+  it.each(['openai-old', 'openai'] as const)(
+    'does not treat a fresh live %s session host as another writer once its storage is indexed',
+    async (providerId) => {
+      const profile: NativeSubscriptionAccount = {
+        id: 'pooled', configDir: '/fixture/.codex-pooled',
+        assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      };
+      const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
+      const deps = createDeps({}, {
+        isCodexAccountProvider: (id) => id === 'openai-old',
+        resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+      });
+      deps.auth.getAuthEnv = async (options) => ({
+        CODEX_HOME: options?.nativeSubscriptionAccount?.configDir ?? '/fixture/legacy',
+      });
+      const agent = new CodexAgent(deps);
+      try {
+        const handle = await agent.startSession({
+          sessionId: 'fresh-lane', providerId, model: 'gpt-5.4', workingDir: '/repo',
+          [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        });
+        createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [handle.id], nextCursor: null } });
+        // Simulate recordCodexThreadLocation after thread/start materialized the rollout.
+        indexed.set(handle.id, { historyHome: profile.configDir, sqliteHome: profile.configDir });
+        const query = { sessionId: 'fresh-lane', threadId: handle.id, model: 'gpt-5.4', providerId };
+        // Same live route must stay on its host without closing or relinking.
+        expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: profile })).toBe(false);
+        // Switching provider or subscription account still requires writer transfer.
+        expect(await agent.requiresCodexThreadHostTransfer({
+          ...query, providerId: providerId === 'openai' ? 'openai-old' : 'openai', [NATIVE_SUBSCRIPTION_ACCOUNT]: profile,
+        })).toBe(true);
+        const otherProfile = { ...profile, id: 'other-account', configDir: '/fixture/.codex-other' };
+        expect(await agent.requiresCodexThreadHostTransfer({ ...query, [NATIVE_SUBSCRIPTION_ACCOUNT]: otherProfile })).toBe(true);
+        await handle.close();
+      } finally { await agent.dispose(); }
+    },
+  );
+
+  it('still requires writer transfer after a fresh shared-host session closes with its thread retained', async () => {
+    const indexed = new Map<string, { historyHome: string; sqliteHome: string }>();
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadStorage: async (threadId) => indexed.get(threadId),
+    }));
+    try {
+      const source = await agent.startSession({ sessionId: 'source', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo' });
+      const sibling = await agent.startSession({ sessionId: 'unrelated', providerId: 'openai', model: 'gpt-5.4', workingDir: '/repo' });
+      createdTransports[0].setMockResponse('thread/loaded/list', { result: { data: [source.id, sibling.id], nextCursor: null } });
+      indexed.set(source.id, { historyHome: '/fixture/.codex', sqliteHome: '/fixture/.codex' });
+      const query = { sessionId: 'source', threadId: source.id, model: 'gpt-5.4', providerId: 'openai' };
+      // While source is live on the shared host, unchanged route stays in place.
+      expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(false);
+      // Once source closes, its next resume will open a storage-keyed host, so the retained
+      // thread on the un-suffixed shared host must be transferred.
+      await source.close();
+      expect(await agent.requiresCodexThreadHostTransfer(query)).toBe(true);
+      await sibling.close();
     } finally { await agent.dispose(); }
   });
 
@@ -11678,11 +11894,18 @@ describe('CodexAgent MCP thread context hooks', () => {
   it.each([{ resume: false, remote: false }, { resume: true, remote: false }, { resume: false, remote: true }, { resume: true, remote: true }])('registers discovery identity around native startup ($resume, $remote)', async ({ resume, remote }) => {
     const order: string[] = [];
     const deps = createDeps();
+    // #14411: a mounted server can initialize immediately after native startup.
+    // The previous RPC-order check missed the interval with neither binding.
+    let boundInstance: string | undefined;
+    deps.registerCodexMcpThreadContext = (ctx) => { boundInstance = ctx.sessionInstanceId; };
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       expect(ctx.remoteHostId).toBe(remote ? 'remote-bot-host' : undefined);
       order.push('discovery');
-      try { return await run(); } finally { order.push('released'); }
+      const result = await run();
+      order.push('released');
+      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      return result;
     };
     const agent = new CodexAgent(deps);
     const host = installFakeHost(agent);
@@ -34143,6 +34366,50 @@ describe('CodexAgent reconnect-stall watchdog', () => {
           errorStatus: 503,
           isTerminal: true,
         }),
+      }));
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：CodexAgent 收到 willRetry=true 的 serverOverloaded 通知（无 proxy 推送且非 Reconnecting... 文案）时在 30s 内收口为 upstream-overload。
+  // - Bug／规则依据：当 proxy 侧未观察到信号时，旧 observeReconnectStallEvent 仅匹配 Reconnecting... N/M，导致容量重试退化为 120s codex_reconnect_stalled。
+  // - 现有覆盖缺口：相邻用例只覆盖 proxy 推送/拉取或 Reconnecting... 2/5 文案。
+  // - 最小失败输入：error notification(willRetry=true, codexErrorInfo='serverOverloaded', message='Selected model is at capacity.') + 推进假时钟 30s。
+  // - tier：unit；使用 fake timers，毫秒级完成。
+  it('arms 30s capacity stall watchdog on willRetry serverOverloaded notification without Reconnecting text', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps());
+      const { handle, handlers, seen } = await startReconnectTurn(
+        agent,
+        'session-capacity-will-retry-notification',
+      );
+      handlers.error?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        willRetry: true,
+        error: {
+          message: 'Selected model is at capacity. Please try a different model.',
+          codexErrorInfo: 'serverOverloaded',
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'upstream-overload',
+          codexErrorInfo: 'serverOverloaded',
+          isTerminal: true,
+        }),
+      }));
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'codex_reconnect_stalled' }),
       }));
       expect(handle.isTurnRunning?.()).toBe(false);
       await handle.close();

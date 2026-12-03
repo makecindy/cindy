@@ -16,8 +16,12 @@ import { tx as runTx } from '../worker/opHandlers/tx';
 import { navigateAndRehydrateSessionTree, assertSessionTreeOwner } from '../../maker-ipc/sessionTreeNavigation';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../shared/interruptedTurn';
 import { manageSessionPrs } from '../../git-context/manageSessionPrs';
-import { messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
+import { callGithubHelper, handleGithubReadInvoke } from '../../git-context/githubToolRouting';
+import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
+import { botProfiles, botSessionLinks, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
+import { forgetProvisionalSession, markProvisionalSession } from '../provisionalSessions';
 import {
+  listGithubPrSessions,
   managePrRefs,
   listPrRefs,
   listAllPrRefs,
@@ -38,7 +42,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: 
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite);
 h.client = { drizzle: db };
-for (const table of [sessions, messages, sessionPrRefs, migrationMeta] as SQLiteTable[]) {
+for (const table of [sessions, messages, sessionPrRefs, migrationMeta, botProfiles, botSessionLinks] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(
     `CREATE TABLE "${config.name}" (${config.columns.map((c) => `"${c.name}" ${c.getSQLType()}${c.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`,
@@ -59,6 +63,7 @@ beforeEach(() => {
   h.client = { drizzle: db, tx: async (name: string, args: unknown) => runTx(sqlite, { name, args }) };
   h.owner = { client: h.client as DbClient, userId: 'test', clientEpoch: 1 };
   sqlite.exec('DELETE FROM sessions; DELETE FROM messages; DELETE FROM session_pr_refs; DELETE FROM migration_meta;');
+  sqlite.exec('DELETE FROM bot_session_links; DELETE FROM bot_profiles;');
   db.insert(sessions)
     .values({
       id: 's',
@@ -76,6 +81,153 @@ beforeEach(() => {
 afterAll(() => sqlite.close());
 
 describe('manual PR management', () => {
+  // DB / GitHub wire compatibility: exercise the same controller and receiver
+  // routing with a real association store. Older tests only go directly to
+  // the database; one qualified target exposes lossy legacy write fallback.
+  it('keeps plugin attribution across computers and rejects legacy receivers before writing', async () => {
+    const assertCurrent = () => {};
+    const plugin = { plugin: { id: '_ns__example__dashboard', assertCurrent } };
+    const pr = { repo: 'example/repo', number: 1 };
+    const args = { action: 'attach', session_id: 'target::s', pr };
+    const deviceId = 'local';
+    setGithubReadRuntime({
+      read: vi.fn(),
+      manage: (sessionId, input, origin = 'same-account-remote', guard) =>
+        manageSessionPrs(sessionId, input, verify, origin, guard),
+      find: (input, remote) => listGithubPrSessions(input, 'target', remote),
+    });
+    let oldTarget = true;
+    const ports = { deviceId, invokeRemote: async (
+      device: string, payload: { method: string; args: Record<string, unknown> },
+    ) => {
+      expect(device).toBe('target');
+      if (oldTarget && payload.method !== 'manage_session_prs') return {
+        ok: false as const, error: { code: 'IPC_ERROR' as const, message: '[INVALID_PARAMS] Unknown GitHub read method' },
+      };
+      return { ok: true as const, result: await handleGithubReadInvoke(payload, 'same-account', assertCurrent, assertCurrent) };
+    } };
+    await expect(callGithubHelper('manage_session_prs', args, plugin, ports))
+      .resolves.toMatchObject({ ok: false, errorCode: 'GITHUB_READ_UNSUPPORTED' });
+    expect(await listPrRefs('s')).toEqual([]);
+    expect(verify).not.toHaveBeenCalled();
+
+    await expect(callGithubHelper('manage_session_prs', { action: 'attach', pr }, { sessionId: 'target::s' }, ports))
+      .resolves.toMatchObject({ ok: true, associations: [{ associationOrigin: 'same-account-remote' }] });
+    oldTarget = false;
+    const pluginPr = { ...pr, number: 2 };
+    await expect(callGithubHelper('manage_session_prs', { ...args, pr: pluginPr }, plugin, ports))
+      .resolves.toMatchObject({ ok: true, session_id: 's' });
+    expect(await listPrRefs('s')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ prNumber: 2, associationOrigin: 'plugin:_ns__example__dashboard' }),
+    ]));
+    await expect(callGithubHelper('manage_session_prs', { ...args, action: 'detach' }, plugin, ports))
+      .resolves.toMatchObject({ ok: true, associations: expect.arrayContaining([
+        expect.objectContaining({ prNumber: 1, associationOrigin: 'plugin:_ns__example__dashboard', removedAt: expect.any(Number) }),
+      ]) });
+
+    const unattested = { method: 'manage_plugin_session_prs', args: { ...args, session_id: 's' }, pluginId: 'dashboard' };
+    await expect(handleGithubReadInvoke(unattested, 'local', assertCurrent)).rejects.toThrow('PERMISSION_DENIED');
+    await expect(callGithubHelper('manage_session_prs', {
+      ...args, pr: { ...pr, number: 3 }, session_id: 's',
+    }, plugin, { deviceId })).resolves.toMatchObject({ ok: true, associations: expect.arrayContaining([
+      expect.objectContaining({ prNumber: 3, associationOrigin: 'plugin:_ns__example__dashboard' }),
+    ]) });
+  });
+
+  // DB / GitHub association contract: the old UI snapshot is capped and has
+  // no task visibility filter. One selector across mixed associations must
+  // find the visible tasks directly on the database owner device.
+  // Remote visibility (cindy-bots-runtime §3.3): one archived companion's
+  // linked task stays visible locally and must not occupy a remote page.
+  it('looks up only visible tasks for the exact PR and returns links on the selected computer', async () => {
+    const pr = { repo: 'example/repo', number: 7 };
+    const attach = (sessionId: string, selector = pr) =>
+      manageSessionPrs(sessionId, { action: 'attach', pr: selector }, verify, 'agent:s');
+    for (const [id, status, hiddenAt, source] of [
+      ['archived', 'archived', null, 'desktop'],
+      ['companion-task', 'active', null, 'bot'],
+      ['different-repo', 'active', null, 'desktop'],
+      ['removed', 'active', null, 'desktop'],
+      ['deleted', 'deleted', null, 'desktop'],
+      ['hidden', 'active', 2, 'desktop'],
+      ['internal-review', 'active', null, 'review'],
+      ['legacy', 'active', null, 'desktop'],
+      ['draft', 'active', null, 'desktop'],
+    ] as const) {
+      db.insert(sessions).values({ id, title: id, source, status, hiddenAt, workingDir: '/fixture', createdAt: 1, updatedAt: 1 }).run();
+      if (source !== 'review') await attach(id, id === 'different-repo' ? { ...pr, repo: 'example/other' } : pr);
+    }
+    db.insert(botProfiles).values({
+      id: 'archived-companion', displayName: 'Archived companion', status: 'archived', createdAt: 1, updatedAt: 1,
+    }).run();
+    db.insert(botSessionLinks).values({
+      id: 'companion-link', botId: 'archived-companion', sessionId: 'companion-task', role: 'routine', createdAt: 1,
+    }).run();
+    await attach('s');
+    db.insert(sessionPrRefs).values({
+      id: 'review-ref', sessionId: 'internal-review', owner: 'example', repo: 'repo', prNumber: 7,
+      url: 'https://github.com/example/repo/pull/7', firstSeenAt: 1, lastSeenAt: 1, associationSource: 'explicit',
+    }).run();
+    db.update(sessionPrRefs).set({ associationSource: 'legacy' }).where(eq(sessionPrRefs.sessionId, 'legacy')).run();
+    await manageSessionPrs('removed', { action: 'detach', pr }, verify, 'agent:s');
+    markProvisionalSession('draft');
+    verify.mockClear();
+    try {
+      setGithubReadRuntime({
+        read: vi.fn(), manage: vi.fn(),
+        find: (input, remote) => listGithubPrSessions(input, remote ? 'other-device' : 'this-device', remote),
+      });
+      const caller = { sessionId: 's' };
+      const args = { pr: { url: 'https://github.com/Example/Repo/pull/7/files' } };
+      const ports = { deviceId: 'this-device', invokeRemote: async (_device: string, payload: unknown) => ({
+        ok: true as const, result: await handleGithubReadInvoke(payload, 'same-account', () => {}),
+      }) };
+      const local = await callGithubHelper('find_pr_sessions', args, caller, ports);
+      expect(local).toMatchObject({ ok: true, source_device: 'this-device', sessions: [
+        { session_id: 'archived', title: 'archived', status: 'archived', sessionUrl: 'cindy://session/archived?device=this-device' },
+        { session_id: 'companion-task', title: 'companion-task', status: 'active', sessionUrl: 'cindy://session/companion-task?device=this-device' },
+        { session_id: 'draft', title: 'draft', status: 'active', sessionUrl: 'cindy://session/draft?device=this-device' },
+        { session_id: 's', title: 'fixture', status: 'active', sessionUrl: 'cindy://session/s?device=this-device' },
+      ], has_more: false, next_cursor: null });
+      const remote = await callGithubHelper('find_pr_sessions', { ...args, device: 'other-device', limit: 1 }, caller, ports);
+      expect(remote).toMatchObject({ ok: true, source_device: 'other-device', sessions: [
+        { session_id: 'other-device::archived', title: 'archived', status: 'archived',
+          sessionUrl: 'cindy://session/archived?device=other-device' },
+      ], has_more: true });
+      await expect(callGithubHelper('find_pr_sessions', { ...args, device: 'other-device', limit: 1,
+        after: remote.next_cursor }, caller, ports)).resolves.toMatchObject({ sessions: [
+        { session_id: 'other-device::s', title: 'fixture', status: 'active', sessionUrl: 'cindy://session/s?device=other-device' },
+      ], has_more: false, next_cursor: null });
+      await expect(callGithubHelper('find_pr_sessions', { pr: { ...pr, number: 8 } }, caller, ports))
+        .resolves.toMatchObject({ ok: true, sessions: [], has_more: false });
+      expect(verify).not.toHaveBeenCalled();
+    } finally {
+      forgetProvisionalSession('draft');
+    }
+  });
+
+  // DB / wire receipt: an old receiver knowing Github Read v1 returns an
+  // unknown method. The new tool must distinguish this from zero matches.
+  it('reports an unsupported PR lookup on an older computer', async () => {
+    await expect(callGithubHelper('find_pr_sessions', { pr: { repo: 'o/r', number: 1 }, device: 'old' }, { sessionId: 's' }, {
+      deviceId: 'this-device',
+      invokeRemote: async () => ({
+        ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Unknown GitHub read method' },
+      }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'GITHUB_READ_UNSUPPORTED' });
+  });
+
+  // DB / GitHub association contract: an approved plugin can lose consent
+  // during PR verification. A single attach is enough to detect a late write.
+  it('rechecks plugin authority before committing a verified association', async () => {
+    let approved = true;
+    const assertCurrent = () => { if (!approved) throw new Error('PERMISSION_DENIED'); };
+    await expect(manageSessionPrs('s', { action: 'attach', pr: { repo: 'example/repo', number: 1 } },
+      async () => { approved = false; }, 'plugin:dashboard', assertCurrent)).rejects.toThrow('PERMISSION_DENIED');
+    expect(await listPrRefs('s')).toEqual([]);
+    expect(h.changed).not.toHaveBeenCalled();
+  });
+
   // DB regression: notifications caused redundant window reads/status queries.
   // Existing persistence tests miss no-op imports and intermediate timestamp
   // changes during full recomputation; use the public store with real SQLite.

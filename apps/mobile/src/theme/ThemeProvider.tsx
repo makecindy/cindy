@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Appearance, StyleSheet, useColorScheme, type ViewStyle, type TextStyle, type ImageStyle } from 'react-native';
-import { palettes, type ThemeColors, type ThemeMode } from './tokens';
+import { palettes, resolveThemeColors, DEFAULT_READING_SCALE, type ReadingScale, type ThemeColors, type ThemeMode } from './tokens';
+import { ReadingScaleContext } from './ReadingScaleContext';
+import { readReadingAppearance, saveReadingScale, saveColorBlindFriendly } from './readingAppearanceStore';
 import {
   readThemePreference,
   resolveThemeMode,
@@ -20,6 +22,9 @@ interface ThemeValue {
    * 调用方据此提示「未保存」(本次会话仍按新选择显示)。
    */
   setPreference: (next: ThemePreference) => Promise<void>;
+  colorBlindFriendly: boolean;
+  setReadingScale: (next: ReadingScale) => Promise<void>;
+  setColorBlindFriendly: (next: boolean) => Promise<void>;
 }
 
 const ThemeContext = createContext<ThemeValue>({
@@ -28,6 +33,9 @@ const ThemeContext = createContext<ThemeValue>({
   preference: 'system',
   preferenceReady: true,
   setPreference: async () => undefined,
+  colorBlindFriendly: false,
+  setReadingScale: async () => undefined,
+  setColorBlindFriendly: async () => undefined,
 });
 
 /**
@@ -49,16 +57,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>('system');
   const [preferenceReady, setPreferenceReady] = useState(false);
   // 用户已手动选择过时置位:挂载期的异步读回不得覆盖更晚的手动选择。
-  const userChoseRef = useRef(false);
+  const [readingScale, setScale] = useState<ReadingScale>(DEFAULT_READING_SCALE);
+  const [colorBlindFriendly, setFriendly] = useState(false);
+  const chosen = useRef({ mode: false, scale: false, status: false });
 
   useEffect(() => {
     let cancelled = false;
-    void readThemePreference().then((stored) => {
+    void Promise.all([readThemePreference(), readReadingAppearance()]).then(([stored, reading]) => {
       if (cancelled) return;
-      if (!userChoseRef.current && stored !== 'system') {
+      if (!chosen.current.mode && stored !== 'system') {
         applyNativeScheme(stored);
         setPreferenceState(stored);
       }
+      if (!chosen.current.scale) setScale(reading.scale);
+      if (!chosen.current.status) setFriendly(reading.colorBlindFriendly);
       setPreferenceReady(true);
     });
     return () => {
@@ -67,18 +79,31 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setPreference = useCallback((next: ThemePreference) => {
-    userChoseRef.current = true;
+    chosen.current.mode = true;
     applyNativeScheme(next);
     setPreferenceState(next);
     return saveThemePreference(next);
   }, []);
 
+  const setReadingScale = useCallback((next: ReadingScale) => {
+    chosen.current.scale = true;
+    setScale(next);
+    return saveReadingScale(next);
+  }, []);
+  const setColorBlindFriendly = useCallback((next: boolean) => {
+    chosen.current.status = true;
+    setFriendly(next);
+    return saveColorBlindFriendly(next);
+  }, []);
   const mode = resolveThemeMode(preference, systemScheme);
   const value = useMemo<ThemeValue>(
-    () => ({ mode, colors: palettes[mode], preference, preferenceReady, setPreference }),
-    [mode, preference, preferenceReady, setPreference],
+    () => ({ mode, colors: resolveThemeColors(mode, colorBlindFriendly), preference, preferenceReady,
+      setPreference, colorBlindFriendly, setReadingScale, setColorBlindFriendly }),
+    [mode, preference, preferenceReady, setPreference, colorBlindFriendly, setReadingScale, setColorBlindFriendly],
   );
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return <ThemeContext.Provider value={value}>
+    <ReadingScaleContext.Provider value={readingScale}>{children}</ReadingScaleContext.Provider>
+  </ThemeContext.Provider>;
 }
 
 /** 读取当前主题(mode + 色板)。用于 JSX 内联色:lucide `color=`、ActivityIndicator、placeholderTextColor 等。 */
@@ -101,7 +126,7 @@ export function ThemeOverrideProvider({
 }) {
   const parent = useContext(ThemeContext);
   const value = useMemo<ThemeValue>(
-    () => (mode == null ? parent : { ...parent, mode, colors: palettes[mode] }),
+    () => (mode == null ? parent : { ...parent, mode, colors: resolveThemeColors(mode, parent.colorBlindFriendly) }),
     [mode, parent],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
@@ -109,14 +134,8 @@ export function ThemeOverrideProvider({
 
 type StyleFactory<T> = (colors: ThemeColors) => T;
 
-/**
- * 按 scheme 记忆化的 StyleSheet 工厂缓存。
- *
- * 模块级 `WeakMap<makeStyles, { light?, dark? }>` 保证每个 `makeStyles` 工厂**每种模式只编译一次** sheet
- * (整个 app 生命周期),组件 re-render 只做缓存查找——热路径(MessageRenderer 每条消息渲染、长列表)
- * 零 StyleSheet 分配。WeakMap 让热重载 / 卸载模块的工厂可被 GC。
- */
-const sheetCache = new WeakMap<StyleFactory<unknown>, Partial<Record<ThemeMode, unknown>>>();
+/** Each stable palette (mode and status preference) owns its compiled styles. */
+const sheetCache = new WeakMap<StyleFactory<unknown>, WeakMap<ThemeColors, unknown>>();
 
 /**
  * 把"随主题变化的 StyleSheet"接入组件。
@@ -126,17 +145,18 @@ const sheetCache = new WeakMap<StyleFactory<unknown>, Partial<Record<ThemeMode, 
  *   退化成每帧新建 sheet,拖垮热路径。
  */
 export function useThemedStyles<T extends { [K in keyof T]: ViewStyle | TextStyle | ImageStyle }>(make: StyleFactory<T>): T {
-  const { mode, colors } = useTheme();
+  const { colors } = useTheme();
   return useMemo(() => {
     const factory = make as StyleFactory<unknown>;
-    let byMode = sheetCache.get(factory);
-    if (!byMode) {
-      byMode = {};
-      sheetCache.set(factory, byMode);
+    let byPalette = sheetCache.get(factory);
+    if (!byPalette) {
+      byPalette = new WeakMap();
+      sheetCache.set(factory, byPalette);
     }
-    if (!byMode[mode]) {
-      byMode[mode] = StyleSheet.create(make(colors));
-    }
-    return byMode[mode] as T;
-  }, [make, mode, colors]);
+    const cached = byPalette.get(colors);
+    if (cached) return cached as T;
+    const sheet = StyleSheet.create(make(colors));
+    byPalette.set(colors, sheet);
+    return sheet;
+  }, [make, colors]);
 }

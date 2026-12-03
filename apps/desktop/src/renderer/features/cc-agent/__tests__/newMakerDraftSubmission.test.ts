@@ -265,8 +265,9 @@ async function submit(options: {
   };
   branchSaving?: boolean;
   currentBranch?: string | null;
-  displayedBranch?: string;
+  displayedBranch?: string | null;
   detectFailure?: boolean;
+  gitInstalled?: boolean;
   modelNaming?: boolean;
   switchOwnerDuringNaming?: boolean;
   /** 首条 / 目标文案推导出的标题预览；默认算不出预览。 */
@@ -332,8 +333,9 @@ async function submit(options: {
   const hasWorktree = options.worktree?.enabled ?? options.worktreeSkills !== undefined;
   const detectCwd = vi.fn(async () => {
     if (options.detectFailure) throw new Error('fixture probe failed');
-    return { gitInstalled: true, isGitRepo: true, isInsideWorktree: false,
-      repoRoot: baseRepo, currentBranch: options.currentBranch === null ? undefined : options.currentBranch ?? 'main' };
+    const gitInstalled = options.gitInstalled ?? true;
+    return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: false,
+      repoRoot: gitInstalled ? baseRepo : undefined, currentBranch: gitInstalled ? (options.currentBranch === null ? undefined : options.currentBranch ?? 'main') : undefined };
   });
   let worktreeSkills = options.worktreeSkills;
   const listAgentSkills = vi.fn(async (_agent, params) => ({ success: true,
@@ -492,7 +494,7 @@ async function submit(options: {
       ? { enabled: options.worktreeEnabled ?? true, confirmedIneligible: false, baseRepo, name: 'creator', sourceBranch: 'other-branch', branchPreferenceReady: true, supportsRecoveryKeyDiscard: true }
       : { enabled: false, confirmedIneligible: true } },
     wtCheckoutBranchViewRef: { current: { cwd: baseRepo, deviceId: options.deviceId ?? null,
-      displayedBranch: options.displayedBranch ?? 'main', refresh: refreshDisplayedBranch } },
+      displayedBranch: options.displayedBranch !== undefined ? options.displayedBranch : 'main', refresh: refreshDisplayedBranch } },
     wtCheckoutBusyRef: { current: options.checkoutBusy ?? false },
     wtPreferenceSavingRef: { current: false }, wtPreferenceAuthorityUnknownRef: { current: false },
     wtBranchPreferenceSavingRef: { current: options.branchSaving ?? false },
@@ -611,6 +613,22 @@ async function submit(options: {
 }
 
 describe('homepage submission to Main admission and first-message handoff', () => {
+  // #14211, unit: exercise the real ordinary/goal submit callbacks after a confirmed
+  // deletion, even if a catalog later offers the exact same source ID again.
+  // The existing unavailable-source cases only covered missing catalog entries.
+  it.each(['send', 'goal'] as const)('requires explicit reselection before %s even when the source reappears', async entry => {
+    const issue = draftEffort.savedDraftModelIssue({
+      agent: 'pi', model: modelId, providerId, selectionPending: true,
+      engineAvailable: true, enginesLoaded: true, enginesLoading: false,
+      providers: [provider()], providersLoading: false, providersLoadFailed: false,
+    });
+    expect(issue).toBe('source');
+    const result = await submit({ entry, localModelIssueText: issue ? `savedModel.${issue}` : undefined });
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+  });
   it.each(['send', 'goal'] as const)('keeps the draft when the saved route blocks %s', async (entry) => {
     const result = await submit({ entry, localModelIssueText: 'Saved engine unavailable' });
     expect(result.ipcCreate).not.toHaveBeenCalled();
@@ -864,6 +882,46 @@ describe('homepage submission to Main admission and first-message handoff', () =
       expect(result.refreshDisplayedBranch).toHaveBeenCalledOnce();
     }
     else expect(String(result.errors[0])).toContain('ccAgent.draft.branchCheckFailed');
+  });
+
+  // 回归: worktree 关闭且页面未确认 Git 仓库/未展示分支(初始探测失败 displayedBranch=null
+  // 或无 Git 环境 gitInstalled=false)时，不得用 branchCheckFailed 阻断普通项目任务创建；
+  // 已确认 Git 仓库(baseRepo 非空)但复检发现 git 消失仍保持 branchCheckFailed。
+  // 生产入口: NewMakerDraftRoute send/goal -> checkDraftBranchBeforeStart; tier: unit。
+  it.each(['send', 'goal'] as const)('allows %s when worktree is OFF and initial detectCwd failed with no displayed branch', async entry => {
+    const result = await submit({
+      entry,
+      detectFailure: true,
+      displayedBranch: null,
+      providers: [provider(providerId, ['medium'])],
+      worktree: { enabled: false, sourceBranch: '', confirmedIneligible: null, baseRepo: null },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.toastError).not.toHaveBeenCalled();
+    expect(result.detectCwd).not.toHaveBeenCalled();
+    expect(result.createSession).toHaveBeenCalledOnce();
+  });
+
+  it('allows ordinary project start when baseRepo was never confirmed and live probe reports git missing, while keeping failure for confirmed repos', async () => {
+    const unconfirmed = await submit({
+      entry: 'send',
+      gitInstalled: false,
+      displayedBranch: 'HEAD',
+      providers: [provider(providerId, ['medium'])],
+      worktree: { enabled: false, sourceBranch: '', confirmedIneligible: null, baseRepo: null },
+    });
+    expect(unconfirmed.toastError).not.toHaveBeenCalled();
+    expect(unconfirmed.createSession).toHaveBeenCalledOnce();
+
+    const confirmed = await submit({
+      entry: 'send',
+      gitInstalled: false,
+      displayedBranch: 'main',
+      providers: [provider(providerId, ['medium'])],
+      worktree: { enabled: false, sourceBranch: 'main', confirmedIneligible: false, baseRepo: '/fixture/repo' },
+    });
+    expect(confirmed.createSession).not.toHaveBeenCalled();
+    expect(confirmed.toastError).toHaveBeenCalledWith('ccAgent.draft.branchCheckFailed');
   });
   it.each(['send', 'goal'] as const)('waits for the new project branch preference before %s', async entry => {
     const result = await submit({ entry, worktree: {
@@ -1191,7 +1249,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(resolveDraftModelGroup).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       context: expect.objectContaining({ effort: 'high', taskEffort: true }),
     }));
-    expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route, { taskEffort: true });
+    expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route, { taskEffort: true, taskEffortLevel: 'high' });
   });
 
   // 模型组选到另一台电脑上的来源：两条新建路径都要把运行位置带进任务，登录检查读那台的目录，

@@ -12,6 +12,7 @@ import {
   type MenubarSubscriptionInput,
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
+import { pluginEngineSource } from '../collect';
 import { buildAgentIslandQuota } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
@@ -583,6 +584,71 @@ describe('plugin engine menubar and widget projection', () => {
     expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
   });
 
+  // #14509:agy 类插件同时报 5h 与 weekly 窗口时,主数字必须读周窗口(设计规则:
+  // Every subscription tube shows its weekly window),不能回落到更紧的 5h。
+  // 端到端:真实 pluginEngineSource 采集 → buildMenubarView 投影。
+  it('#14509: plugin headline reads the weekly window instead of the tighter 5h window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ id: source.id, value: '80', valueUnit: '%', fill: 0.8 });
+    // 详情页按既有设计报告「实际最紧窗口」(snapshot.ts tightest 注释),主数字/小组件读周窗口。
+    expect(view.details[source.id]).toMatchObject({ bigValue: '40', bigUnit: '%' });
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+  });
+
+  it('#14509: plugin windows without period info still fall back to the tightest window', () => {
+    const source = pluginEngineSource(
+      { key: 'dsh:dsh', providerId: 'acp-plugin:dsh:dsh', name: 'DeepSeek Harness' },
+      { updatedAt: NOW, windows: [
+        { label: 'Pro quota', remainingPercent: 75, resetsAt: NOW + 2 * DAY },
+        { label: 'Fast lane', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '40', valueUnit: '%', fill: 0.4 });
+  });
+
+  // review:30 天窗口不得被当成周窗口;只有日+月窗口时主数字仍取最紧(日 5%),低额度提醒不被抑制。
+  it('#14509: monthly window does not outrank the tighter daily window', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Monthly', remainingPercent: 90, resetsAt: NOW + 30 * DAY, windowMinutes: 43200 },
+        { label: 'Daily', remainingPercent: 5, resetsAt: NOW + DAY, windowMinutes: 1440 },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '5', valueUnit: '%', fill: 0.05 });
+    expect(isLowOnEverything(input([source]))).toBe(true);
+  });
+
+  // review:多组周窗口的详情图例保留插件原始标签;仅靠标签分类的 5h 窗口不显示成 0 小时。
+  it('#14509: detail legend keeps original plugin labels for classified windows', () => {
+    const source = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt: NOW + 5 * DAY },
+      ] },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.details[source.id].legend.map((item) => item.label)).toEqual([
+      'Gemini Models · 5h 40%', 'Gemini Models · weekly 80%', 'Claude and GPT models · weekly 60%',
+    ]);
+  });
+
   it('renders a balance-only plugin engine as a filled tube and keeps it in widgets and low-quota checks', () => {
     const positive: MenubarSubscriptionInput = {
       kind: 'subscription',
@@ -612,5 +678,40 @@ describe('plugin engine menubar and widget projection', () => {
     const depletedView = buildMenubarView(input([depleted]));
     expect(depletedView.sources[0]).toMatchObject({ value: '$0.00', fill: 0, level: 'error' });
     expect(isLowOnEverything(input([depleted]))).toBe(true);
+  });
+
+  /* 测试价值：菜单栏 snapshot.ts 此前无条件用 source.account.split('@')[0] 覆盖订阅名称，用户无法改掉邮箱前缀。
+   * 真实入口：buildMenubarView -> buildUsageWidgetSnapshot（含隐私模式）。
+   * 可观察结果：自定义 label 替代邮箱前缀出现在柱体标题、顶部推荐句、管理列表、详情标题与桌面小组件，详情账号栏仍保留登录邮箱并在隐私模式下脱敏。
+   * 最小失败输入：account='pricky@gmail.com' 且 label='主力订阅' 的订阅输入。tier：unit。 */
+  it('uses custom subscription labels instead of email prefixes and masks email-shaped labels in privacy mode', () => {
+    const named = codex('openai', 22, {
+      providerId: 'openai',
+      account: 'pricky@gmail.com',
+      label: '主力订阅',
+      providerName: '主力订阅',
+      pooled: true,
+    });
+    const view = buildMenubarView(input([named], { settings: { privacy: false } }));
+    expect(view.sources[0]?.name).toBe('主力订阅');
+    expect(view.headlinePrimary).toBe('主力订阅 has the most left.');
+    expect(view.manage[0]?.title).toBe('主力订阅');
+    expect(view.details.openai).toMatchObject({
+      title: '主力订阅',
+      actionLabel: 'Start a task with 主力订阅',
+    });
+    expect(view.details.openai.facts).toContainEqual(expect.objectContaining({ value: 'pricky@gmail.com' }));
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.name).toBe('主力订阅');
+
+    const emailNamed = codex('openai', 22, {
+      providerId: 'openai',
+      account: 'pricky@gmail.com',
+      label: 'work@corp.example',
+      providerName: 'work@corp.example',
+    });
+    const privateView = buildMenubarView(input([emailNamed], { settings: { privacy: true } }));
+    expect(JSON.stringify(privateView)).not.toContain('pricky@gmail.com');
+    expect(JSON.stringify(privateView)).not.toContain('work@corp.example');
+    expect(privateView.sources[0]?.name).toBe('w•••k@corp.example');
   });
 });
