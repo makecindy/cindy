@@ -166,6 +166,39 @@ export function SessionTooltip({
   return <>{children}</>;
 }
 
+function PrTooltipBody({
+  sessionId,
+  prRefs,
+  meta,
+}: {
+  sessionId: string;
+  prRefs: readonly SessionPrRef[];
+  meta?: SessionTooltipMeta;
+}) {
+  const { statuses, fetchStatusesForSession } = usePrStatuses(sessionId);
+
+  useEffect(() => {
+    fetchStatusesForSession(sessionId);
+  }, [fetchStatusesForSession, sessionId]);
+
+  return (
+    <Tooltip.Content
+      side="right"
+      align="start"
+      sideOffset={8}
+      variant="mono"
+      className={CONTENT_SURFACE_CLASS}
+    >
+      <div className="flex flex-col gap-1">
+        {prRefs.slice(0, MAX_STATUS_QUERIES).map((ref) => (
+          <PrLine key={ref.id} prRef={ref} status={statuses.get(prStatusKey(ref))} />
+        ))}
+        {meta && <SessionMetaTooltipBody meta={meta} subtle />}
+      </div>
+    </Tooltip.Content>
+  );
+}
+
 function PrTooltip({
   sessionId,
   prRefs,
@@ -181,11 +214,8 @@ function PrTooltip({
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const { statuses, fetchStatusesForSession } = usePrStatuses(sessionId);
-
-  useEffect(() => {
-    if (controlledOpen) fetchStatusesForSession(sessionId);
-  }, [controlledOpen, fetchStatusesForSession, sessionId]);
+  const [localOpen, setLocalOpen] = useState(false);
+  const isOpen = controlledOpen ?? localOpen;
 
   return (
     // 独立 Provider + delayDuration=0:hover 立即弹出,不吃 sidebar 顶层 Provider
@@ -194,7 +224,11 @@ function PrTooltip({
       <Tooltip.Root
         open={controlledOpen}
         onOpenChange={(open) => {
-          if (open && controlledOpen === undefined) fetchStatusesForSession(sessionId);
+          if (controlledOpen === undefined) {
+            setLocalOpen(open);
+          } else if (localOpen) {
+            setLocalOpen(false);
+          }
           closeRequestOnly(onOpenChange)(open);
         }}
       >
@@ -206,22 +240,33 @@ function PrTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        <Tooltip.Content
-          side="right"
-          align="start"
-          sideOffset={8}
-          variant="mono"
-          className={CONTENT_SURFACE_CLASS}
-        >
-          <div className="flex flex-col gap-1">
-            {prRefs.slice(0, MAX_STATUS_QUERIES).map((ref) => (
-              <PrLine key={ref.id} prRef={ref} status={statuses.get(prStatusKey(ref))} />
-            ))}
-            {meta && <SessionMetaTooltipBody meta={meta} subtle />}
-          </div>
-        </Tooltip.Content>
+        {isOpen ? <PrTooltipBody sessionId={sessionId} prRefs={prRefs} meta={meta} /> : null}
       </Tooltip.Root>
     </Tooltip.Provider>
+  );
+}
+
+function AutomationTooltipBody({ sessionId, meta }: { sessionId: string; meta?: SessionTooltipMeta }) {
+  const { t } = useTranslation();
+  const scheduleInfo = useAutomationScheduleSessionInfo(sessionId);
+  const countdownText =
+    scheduleInfo?.scheduleStatus === 'active' && typeof scheduleInfo.nextFireAt === 'number'
+      ? formatSidebarFutureTime(scheduleInfo.nextFireAt, t)
+      : '';
+  const isStopped =
+    scheduleInfo?.scheduleStatus === 'paused' || scheduleInfo?.scheduleStatus === 'expired';
+  const stoppedText = isStopped ? t('ccAgent.sidebar.automationGroup.stopped') : '';
+  const hasContent = countdownText || stoppedText;
+  if (!hasContent && !meta) return null;
+
+  return (
+    <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
+      <div className="flex flex-col gap-0.5">
+        {countdownText && <span>{countdownText}</span>}
+        {stoppedText && <span>{stoppedText}</span>}
+        {meta && <SessionMetaTooltipBody meta={meta} subtle={Boolean(hasContent)} />}
+      </div>
+    </Tooltip.Content>
   );
 }
 
@@ -249,40 +294,26 @@ function AutomationTooltip({
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const { t } = useTranslation();
-  const scheduleInfo = useAutomationScheduleSessionInfo(sessionId);
-  const countdownText =
-    scheduleInfo?.scheduleStatus === 'active' && typeof scheduleInfo.nextFireAt === 'number'
-      ? formatSidebarFutureTime(scheduleInfo.nextFireAt, t)
-      : '';
-  const isStopped =
-    scheduleInfo?.scheduleStatus === 'paused' || scheduleInfo?.scheduleStatus === 'expired';
-  const stoppedText = isStopped ? t('ccAgent.sidebar.automationGroup.stopped') : '';
-  const hasContent = countdownText || stoppedText;
-
-  if (!hasContent && meta) {
-    return (
-      <MetaTooltip meta={meta} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
-        {children}
-      </MetaTooltip>
-    );
-  }
+  const [localOpen, setLocalOpen] = useState(false);
+  const isOpen = controlledOpen ?? localOpen;
 
   return (
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
-      <Tooltip.Root open={controlledOpen} onOpenChange={closeRequestOnly(onOpenChange)}>
+      <Tooltip.Root
+        open={controlledOpen}
+        onOpenChange={(open) => {
+          if (controlledOpen === undefined) {
+            setLocalOpen(open);
+          } else if (localOpen) {
+            setLocalOpen(false);
+          }
+          closeRequestOnly(onOpenChange)(open);
+        }}
+      >
         <Tooltip.Trigger asChild onFocus={(event) => event.preventDefault()}>
           {children}
         </Tooltip.Trigger>
-        {hasContent && (
-          <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
-            <div className="flex flex-col gap-0.5">
-              {countdownText && <span>{countdownText}</span>}
-              {stoppedText && <span>{stoppedText}</span>}
-              {meta && <SessionMetaTooltipBody meta={meta} subtle />}
-            </div>
-          </Tooltip.Content>
-        )}
+        {isOpen ? <AutomationTooltipBody sessionId={sessionId} meta={meta} /> : null}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
@@ -491,10 +522,26 @@ function SourceTooltip({
   onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
+  const [localOpen, setLocalOpen] = useState(false);
+  const [contentMounted, setContentMounted] = useState(() => controlledOpen === true);
+  const isOpen = controlledOpen ?? localOpen;
+  if (isOpen && !contentMounted) setContentMounted(true);
+
   return (
     // 独立 Provider + delayDuration=0:与 PrTooltip 同规,hover 立即弹出。
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
-      <Tooltip.Root open={controlledOpen} onOpenChange={closeRequestOnly(onOpenChange)}>
+      <Tooltip.Root
+        open={controlledOpen}
+        onOpenChange={(open) => {
+          if (open) setContentMounted(true);
+          if (controlledOpen === undefined) {
+            setLocalOpen(open);
+          } else if (localOpen) {
+            setLocalOpen(false);
+          }
+          closeRequestOnly(onOpenChange)(open);
+        }}
+      >
         <Tooltip.Trigger
           asChild
           onFocus={(event) => event.preventDefault()}
@@ -504,9 +551,11 @@ function SourceTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
-          {sourceLabel}
-        </Tooltip.Content>
+        {contentMounted || isOpen ? (
+          <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
+            {sourceLabel}
+          </Tooltip.Content>
+        ) : null}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
