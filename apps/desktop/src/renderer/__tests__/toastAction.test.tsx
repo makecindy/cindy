@@ -203,7 +203,7 @@ describe('Toast celebration', () => {
       expect(document.querySelector('[data-confetti-burst]')).toBeNull();
       return;
     }
-    await waitFor(() => expect(workerMock.instances).toHaveLength(1));
+    await waitFor(() => expect(workerMock.instances[0]?.posted.length).toBeGreaterThan(0));
     const worker = workerMock.instances[0]!;
     expect(worker.posted[0]?.data).toEqual(expect.objectContaining({
       type: 'start',
@@ -218,6 +218,29 @@ describe('Toast celebration', () => {
     expect(document.querySelector('[data-confetti-burst]')).toBeNull();
     view.rerender(<Toast item={{ ...item, message: 'Still thanks', celebrate: true }} />);
     expect(workerMock.instances).toHaveLength(1);
+  });
+
+  it('defers worker start until the next animation frame and cancels cleanly if unmounted early', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    const queued: FrameRequestCallback[] = [];
+    const cancelRaf = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+
+    const item = { id: 'early-unmount', variant: 'success' as const, message: 'Thanks', duration: 0, createdAt: 0, exiting: false, celebrate: true };
+    const view = render(<Toast item={item} />);
+    expect(workerMock.instances).toHaveLength(1);
+    const worker = workerMock.instances[0]!;
+    expect(worker.posted).toHaveLength(0);
+    expect(queued).toHaveLength(1);
+
+    view.rerender(<Toast item={{ ...item, exiting: true }} />);
+    expect(cancelRaf).toHaveBeenCalledWith(1);
+    expect(worker.posted.some(entry => (entry.data as { type?: string }).type === 'start')).toBe(false);
+    expect(worker.terminated).toBe(true);
   });
 
   it('cancels and terminates an in-flight worker burst when the toast is dismissed', async () => {
@@ -261,7 +284,7 @@ describe('Toast celebration', () => {
       vi.stubGlobal('innerHeight', 400);
       render(<Toast item={{ id: 'origin', variant: 'success', message: 'Thanks', duration: 0, createdAt: 0,
         exiting: false, celebrate: true, celebrationOrigin: { x, y } }} />);
-      await waitFor(() => expect(workerMock.instances).toHaveLength(1));
+      await waitFor(() => expect(workerMock.instances[0]?.posted.length).toBeGreaterThan(0));
       const start = workerMock.instances[0]!.posted[0]!.data as {
         config: { originX: number; originY: number; width: number; height: number };
       };
@@ -289,7 +312,7 @@ describe('Toast celebration', () => {
         await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
         expect(workerMock.instances).toHaveLength(0);
       } else {
-        await waitFor(() => expect(workerMock.instances).toHaveLength(1));
+        await waitFor(() => expect(workerMock.instances[0]?.posted.length).toBeGreaterThan(0));
         const worker = workerMock.instances[0]!;
         const start = worker.posted[0]!.data as {
           config: { preset: string; colors: string[]; width: number; height: number; originX: number; originY: number };

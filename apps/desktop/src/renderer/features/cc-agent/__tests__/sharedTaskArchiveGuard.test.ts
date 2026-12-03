@@ -4,7 +4,6 @@ import ts from 'typescript';
 import { pickSessionIdAfterRemoval } from '../lib/sessionRemovalNavigation';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldKeepCompletedTaskActive } from '../lib/taskInboxCompletion';
-import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { loadActiveBoundScheduleNames } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
   deleteWorktreeWarningKey,
@@ -409,9 +408,6 @@ describe('archive preserves the current task until preflight and confirmation fi
       session, sessionId: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: undefined,
       confirmDialog,
       taskListMode: 'inbox',
-      sessionRowKey,
-      markInboxDisposition: vi.fn(() => ({ at: 0, originAt: 0, status: 'pending', origin: null })),
-      settleInboxDisposition: vi.fn(),
     };
     return {
       preflight, resolvePreflight, decision, runSessionAction, beginRemoteArchive, confirmDialog,

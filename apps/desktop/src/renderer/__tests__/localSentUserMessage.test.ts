@@ -17,11 +17,6 @@ import type {
 } from '../../shared/agentInputQueue';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
-import {
-  resetInboxClearCelebrationForTest,
-  takeInboxClear,
-} from '@/features/cc-agent/sidebar/inboxClearCelebration';
-import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => ({ items: [], hasMore: false, oldestId: null })),
@@ -212,11 +207,10 @@ afterEach(() => {
   makerChatStore.__teardownGlobalListeners();
   remoteProjectsStore.clear();
   __resetStickySessionOriginForTest();
-  resetInboxClearCelebrationForTest();
 });
 
 describe('isLocalSentUserMessage (#2194)', () => {
-  it('本端 sendMessage 发出的 user 消息登记为本端发送，且不登记收件箱清空礼花', async () => {
+  it('本端 sendMessage 发出的 user 消息登记为本端发送', async () => {
     const sid = `local-${Math.random().toString(36).slice(2, 8)}`;
 
     makerChatStore.sendMessage(sid, 'hello', MODEL, EFFORT, PERM, WD);
@@ -225,7 +219,6 @@ describe('isLocalSentUserMessage (#2194)', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
     const item = enqueue.mock.calls[0][1];
     expect(makerChatStore.isLocalSentUserMessage(sid, item.clientId)).toBe(true);
-    expect(takeInboxClear([sessionRowKey({ id: sid })])).toEqual({ status: 'invalid' });
   });
 
   it('外部入口注入的 user 消息（未知 clientId）不算本端发送', () => {

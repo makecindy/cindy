@@ -1,5 +1,5 @@
 /**
- * Shared one-shot confetti engine for Desktop: Star / inbox-clear burst and
+ * Shared one-shot confetti engine for Desktop: GitHub Star burst and
  * small upward quota reveal.
  *
  * Renders on a tight bounded `<canvas>` transferred to an OffscreenCanvas Web
@@ -142,9 +142,14 @@ export function ConfettiBurst({
         transferred = true;
         const activeWorker = worker;
         let terminated = false;
+        let startFrameId = 0;
         const terminateWorker = () => {
           if (terminated) return;
           terminated = true;
+          if (startFrameId && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(startFrameId);
+            startFrameId = 0;
+          }
           try {
             activeWorker.postMessage({ type: 'stop' } satisfies ConfettiWorkerRequest);
           } catch {
@@ -162,10 +167,26 @@ export function ConfettiBurst({
         activeWorker.onmessageerror = () => {
           finish();
         };
-        activeWorker.postMessage(
-          { type: 'start', canvas: offscreen, config } satisfies ConfettiWorkerRequest,
-          [offscreen],
-        );
+        const launch = () => {
+          startFrameId = 0;
+          if (disposed || terminated) return;
+          try {
+            activeWorker.postMessage(
+              { type: 'start', canvas: offscreen, config } satisfies ConfettiWorkerRequest,
+              [offscreen],
+            );
+          } catch {
+            finish();
+          }
+        };
+        // Warm the worker immediately, but wait one main-thread animation frame
+        // before starting its clock so the browser has committed the new
+        // <canvas> layer and heavy mount commits never swallow the launch half.
+        if (typeof requestAnimationFrame === 'function') {
+          startFrameId = requestAnimationFrame(launch);
+        } else {
+          launch();
+        }
         startedInWorker = true;
       } catch {
         worker?.terminate();

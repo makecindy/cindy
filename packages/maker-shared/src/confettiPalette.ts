@@ -1,7 +1,7 @@
 /**
- * Shared celebratory confetti palette for Desktop and Mobile Star / inbox-clear
- * bursts (registered in docs/design-rules/exceptions/motion.md). Kept outside
- * semantic UI tokens so components never carry inline hex literals.
+ * Celebratory confetti palette for Desktop GitHub Star bursts
+ * (registered in docs/design-rules/exceptions/motion.md). Kept outside
+ * semantic UI tokens so renderer components never carry inline hex literals.
  */
 export const CONFETTI_COLORS = [
   '#26ccff',

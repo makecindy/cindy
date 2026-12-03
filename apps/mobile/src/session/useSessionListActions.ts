@@ -45,12 +45,6 @@ import {
 import type { RemoteSession } from '@/session/types';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
-import {
-  inboxCelebrationRowKey,
-  markInboxDisposition,
-  settleInboxDisposition,
-  type InboxDisposition,
-} from '@/session/inboxClearCelebration';
 import type {
   SessionRemovalAdvanceHandle,
   SessionRemovalAdvanceOptions,
@@ -369,7 +363,6 @@ export function useSessionListActions(options?: {
     options: {
       skipScheduleConfirm?: boolean;
       inboxComplete?: boolean;
-      disposition?: { rowKey: string; attempt: InboxDisposition } | null;
       advance?: SessionRemovalAdvanceHandle | null;
     } = {},
   ) => {
@@ -392,19 +385,7 @@ export function useSessionListActions(options?: {
             includeArchived: action === 'delete' && session.status === 'archived',
           }) ?? null
         : null;
-    const disposition = options.disposition !== undefined
-      ? options.disposition
-      : action === 'archive' && isInboxModeRef.current()
-        ? (() => {
-            const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
-          })()
-        : null;
-    const settleDisposition = (succeeded: boolean) => {
-      if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-    };
     const settleAndAdvance = (succeeded: boolean) => {
-      settleDisposition(succeeded);
       if (succeeded) advance?.commit();
       else advance?.cancel();
     };
@@ -598,36 +579,20 @@ export function useSessionListActions(options?: {
     const session = snoozeSessionTarget;
     if (!session) return;
     setSnoozeSessionTarget(null);
-    // Present any save error or celebration only after the native sheet has finished dismissing.
+    // Present any save error only after the native sheet has finished dismissing.
     pendingSnoozeActionRef.current = () => {
-      const disposition = isInboxModeRef.current()
-        ? (() => {
-            const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
-          })()
-        : null;
-      const settleDisposition = (succeeded: boolean) => {
-        if (disposition) settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-      };
       if (isInboxModeRef.current() && isSessionHostOffline(session)) {
-        const queued = applyOfflineInboxAction(session, 'snooze', until);
-        if (queued) void queued.then(settleDisposition);
-        else settleDisposition(false);
+        void applyOfflineInboxAction(session, 'snooze', until);
         return;
       }
       void patchSession(session, { snoozedUntil: until }).then(
-        (succeeded) => {
-          settleDisposition(succeeded);
-        },
+        () => {},
         (err: unknown) => {
           if (isInboxModeRef.current() && isOfflineInboxTransientError(err)) {
-            const queued = applyOfflineInboxAction(session, 'snooze', until);
-            if (queued) {
-              void queued.then(settleDisposition);
+            if (applyOfflineInboxAction(session, 'snooze', until)) {
               return;
             }
           }
-          settleDisposition(false);
           Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.menu.inbox.snoozeFailed'));
         },
       );
@@ -687,13 +652,7 @@ export function useSessionListActions(options?: {
   // Done settles this round without archiving a pinned task or recycling an automation's worktree.
   const completeSession = useCallback((session: RemoteSession) => {
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
-    const rowKey = inboxCelebrationRowKey(session);
-    const disposition = { rowKey, attempt: markInboxDisposition(rowKey) };
-    const settleDisposition = (succeeded: boolean) => {
-      settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);
-    };
     const settleAndAdvance = (succeeded: boolean) => {
-      settleDisposition(succeeded);
       if (succeeded) advance?.commit();
       else advance?.cancel();
     };
@@ -727,15 +686,15 @@ export function useSessionListActions(options?: {
               void markSessionRead(session).then(settleAndAdvance);
               return;
             }
-            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
+            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, advance });
           })
           .catch(() => {
-            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
+            runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, advance });
           });
         return;
       }
     }
-    runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, disposition, advance });
+    runSwipeAction(session, 'archive', { skipScheduleConfirm: true, inboxComplete: true, advance });
   }, [applyOfflineInboxAction, isSessionHostOffline, invoke, markSessionRead, preferredRpcDeviceId, runSwipeAction, swipeRegistry]);
 
   const sessionSwipeControls = useMemo<SessionSwipeControls>(() => ({
