@@ -32,7 +32,7 @@ export type ProviderShareRouteRejection =
   | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
   | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED';
 
-export type DeviceRouteRejection = 'unreachable' | 'not-offered' | ProviderShareRouteRejection;
+export type DeviceRouteRejection = 'unreachable' | 'provider-disconnected' | 'not-offered' | ProviderShareRouteRejection;
 
 const SHARE_REJECTION = /^\[(REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILABLE|LEGACY_DISABLED))\]/;
 
@@ -54,5 +54,8 @@ export async function checkDeviceRoute(
     const share = SHARE_REJECTION.exec(error instanceof Error ? error.message : '')?.[1];
     return share ? share as ProviderShareRouteRejection : 'unreachable';
   }
-  return deviceOffersModel(views, agent, providerId, modelId) ? null : 'not-offered';
+  if (deviceOffersModel(views.filter(view => view.connected), agent, providerId, modelId)) return null;
+  // A disconnected source can still advertise its models. Keep its saved binding recoverable.
+  return deviceOffersModel(views.filter(view => !view.connected), agent, providerId, modelId)
+    ? 'provider-disconnected' : 'not-offered';
 }
