@@ -328,4 +328,69 @@ describe('group list mirror', () => {
     expect('round' in hydrated).toBe(false);
     stop();
   });
+
+  // Regression (Greptile P2): a passive push scheduled or queued while a list read is in flight
+  // must not fire or run a follow-up IPC call once that read fails with a rate-limit retryAt.
+  it.each(['pushTimer pending before failure', 'passive refresh queued before failure'] as const)(
+    'does not break retryAt cooldown when a passive push races an in-flight failure (%s)',
+    async mode => {
+      let finishFirst!: (value: { ok: false; errorCode: string; message: string; retryAt: number }) => void;
+      listBotGroups
+        .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+        .mockResolvedValueOnce({ ok: true, groups: [summary('冷却结束后恢复')] });
+      const stop = startBotGroupSync();
+      expect(listBotGroups).toHaveBeenCalledTimes(1);
+
+      push({ groupId: 'g1', change: 'messages' });
+      if (mode === 'passive refresh queued before failure') {
+        await vi.advanceTimersByTimeAsync(300);
+      }
+
+      const retryAt = Date.now() + 60_000;
+      finishFirst({ ok: false, errorCode: 'CHAT_UNAVAILABLE', message: '', retryAt });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(listBotGroups).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(listBotGroups).toHaveBeenCalledTimes(2);
+      expect(getBotGroupListSnapshot().groups[0]!.name).toBe('冷却结束后恢复');
+      stop();
+    },
+  );
+
+  // Regression (Codex P2): cold-started archived groups return members: [] from listGroups();
+  // botGroupStore must preserve persisted member projections from chatDisplayCache so sidebar
+  // search by member name continues working after restart.
+  it('preserves persisted archived-group members when cold-start listBotGroups returns empty members', async () => {
+    const persistedMember = {
+      botId: 'alice-1', actorId: 'alice-1', actorKind: 'human' as const, isSelf: false, role: 'member' as const,
+      name: 'Alice', avatar: '', avatarColor: 'violet', status: 'active' as const,
+    };
+    const persistedArchived = { ...summary('已归档群'), serverBacked: true, archived: true, members: [persistedMember] };
+    let resolveCache!: (value: unknown) => void;
+    const chatDisplayCache = vi.fn((req: { action: string; value?: unknown }) =>
+      req.action === 'read' ? new Promise(resolve => { resolveCache = resolve; }) : Promise.resolve(null),
+    );
+    (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI.maker.chatDisplayCache = chatDisplayCache;
+
+    listBotGroups.mockResolvedValueOnce({
+      ok: true,
+      groups: [{ ...summary('已归档群（新名）'), serverBacked: true, archived: true, members: [] }],
+    });
+    const stop = startBotGroupSync();
+    await vi.advanceTimersByTimeAsync(0);
+    resolveCache([persistedArchived]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const group = getBotGroupListSnapshot().groups[0]!;
+    expect(group.name).toBe('已归档群（新名）');
+    expect(group.members).toEqual([persistedMember]);
+    const writes = chatDisplayCache.mock.calls.filter(([req]) => req.action === 'write');
+    expect(writes.at(-1)?.[0]).toMatchObject({
+      action: 'write',
+      value: [expect.objectContaining({ id: 'g1', members: [persistedMember] })],
+    });
+    stop();
+  });
 });

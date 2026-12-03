@@ -6306,6 +6306,159 @@ describe('Chat Server result delivery and refresh', () => {
     expect(resetFrames.some(f => f.type === 'subscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
   });
 
+  // Regression (Greptile P2): WS ready syncReadyList() and coalesced changed() callbacks must share
+  // the concurrency=2 attention limiter and never fan out unbounded /snapshot reads on reconnect.
+  it('bounds reconnect group-attention snapshot reads across syncReadyList and changed callbacks', async () => {
+    const ids = [
+      '10000000-0000-4000-8000-000000000101',
+      '10000000-0000-4000-8000-000000000102',
+      '10000000-0000-4000-8000-000000000103',
+      '10000000-0000-4000-8000-000000000104',
+    ];
+    deps.onChatGroupAttention = vi.fn();
+    let gateSnapshots = false;
+    let activeSnapshots = 0;
+    let peakSnapshots = 0;
+    const resolvers: Array<() => void> = [];
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: ids.map(id => room(id)) };
+      const match = route.match(/^\/conversations\/([^/]+)\/snapshot$/);
+      if (match && ids.includes(match[1]!)) {
+        const snap = {
+          room: room(match[1]!),
+          members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }],
+          messages: [],
+          cursor: '1',
+        };
+        if (!gateSnapshots) return { body: snap };
+        activeSnapshots += 1;
+        peakSnapshots = Math.max(peakSnapshots, activeSnapshots);
+        return new Promise(resolve => {
+          resolvers.push(() => {
+            activeSnapshots -= 1;
+            resolve({ body: snap });
+          });
+        });
+      }
+      return response(route);
+    });
+    expect((await service.listGroups()).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+
+    gateSnapshots = true;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(200); // past CHANGE_COALESCE_MS so changed() timers fire too
+    expect(peakSnapshots).toBe(2);
+    expect(resolvers).toHaveLength(2);
+
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(peakSnapshots).toBe(2);
+  });
+
+  // Regression (Codex P2): when an active room previously recorded a metadata retryAt on /executions
+  // and later becomes archived/dissolved, skipping /executions must clear the stale retryAt so the
+  // detail view does not spin on an expired metadataRetryAt deadline.
+  it('clears stale metadataRetryAt when an active room becomes archived before retry completes', async () => {
+    let archived = false;
+    let throttleExecutions = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { ...response(route).body, room: { ...room(roomId), archived } } };
+      }
+      if (route === `/conversations/${roomId}/executions` && throttleExecutions) {
+        return { status: 429, headers: { 'retry-after': '15' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      return response(route);
+    });
+    const first = await service.getGroup(roomId);
+    expect(first.ok).toBe(true);
+    if (first.ok) expect(first.group.metadataRetryAt).toBeGreaterThan(Date.now());
+
+    archived = true;
+    throttleExecutions = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    const second = await service.getGroup(roomId);
+    expect(second.ok).toBe(true);
+    if (second.ok) {
+      expect(second.group.archived).toBe(true);
+      expect(second.group.metadataRetryAt).toBeUndefined();
+    }
+  });
+
+  // Regression (Codex P2): hiding a group with an unfinished locally-started auto-continue plan
+  // must keep its WS room subscription alive until the plan settles, then unsubscribe.
+  it('keeps WS subscription for a hidden room with an unfinished local auto-continue plan until it settles', async () => {
+    const planId = '80000000-0000-4000-8000-0000000000aa';
+    workspaceSettings.set(roomId, { projectDir: null, plans: {}, autoContinue: true, startedHere: [planId] });
+    let planStatus: 'running' | 'waiting' | 'done' = 'running';
+    let step0Status: 'running' | 'done' = 'running';
+    const currentPlan = () => ({
+      id: planId, revision: 3, kind: 'work',
+      source_message_id: execution.source_message_id, request_text: 'ship it', organizer_id: botId, creator_id: selfId,
+      status: planStatus, current_step: 0, created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:00Z',
+      steps: [
+        { position: 0, botId, botName: 'Bot', task: 'step 1', status: step0Status },
+        { position: 1, botId, botName: 'Bot', task: 'step 2', status: planStatus === 'done' ? 'done' : 'pending' },
+      ],
+    });
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { conversationListStateVersion: 1, groupSingleSpeaker: 1 } } };
+      if (route.startsWith('/conversation-list-state?')) return { body: [] };
+      if (route === `/conversations/${roomId}/list-state` && method === 'POST') {
+        return { body: { conversationId: roomId, hidden: true, revision: 1 } };
+      }
+      if (route === `/conversations/${roomId}/plans/${planId}` && method === 'POST') return { body: {} };
+      if (route.startsWith(`/conversations/${roomId}/plans`)) return { body: [currentPlan()] };
+      return response(route);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+
+    // Hide the room while the locally-started plan is still running on another executor.
+    expect(await service.chatServer!.manage!({ groupId: roomId, action: { type: 'hide' } })).toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const framesOnHide = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(framesOnHide.some(f => f.type === 'unsubscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
+
+    // Remote step finishes -> hidden room still receives changes and advances the plan.
+    planStatus = 'waiting';
+    step0Status = 'done';
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '15',
+      changes: [{ type: 'execution.updated', entityId: execution.id }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const continueCalls = fixture.handle.mock.calls.filter(([route, method, body]) =>
+      route === `/conversations/${roomId}/plans/${planId}` && method === 'POST' && (body as { action?: string })?.action === 'continue');
+    expect(continueCalls).toHaveLength(1);
+
+    // Once the plan reaches a terminal state, the hidden room is unsubscribed.
+    planStatus = 'done';
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '16',
+      changes: [{ type: 'execution.updated', entityId: execution.id }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const framesAfterDone = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(framesAfterDone).toContainEqual({ type: 'unsubscribe', scope: `conversation:${roomId}` });
+  });
+
   it('reads subsequent group pages even when the first page contains only invitations', async () => {
     const firstPage = Array.from({ length: 100 }, (_, i) => ({ ...room(`60000000-0000-4000-8000-${String(i).padStart(12, '0')}`), state: 'invited' }));
     fixture.handle.mockImplementation(route => {
