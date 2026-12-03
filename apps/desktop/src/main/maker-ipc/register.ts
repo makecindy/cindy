@@ -25324,6 +25324,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     canApplyAutomaticRuntimeSelection,
     applyAgentDeviceRuntimeSelection,
     assertModelRouteUsable,
+    readUsableAgentDeviceProviders,
     agentSwitchDeps,
     resolvePendingRuntimeAxisPatch,
     rehydrateColdPiRuntimeForWindowVerification,

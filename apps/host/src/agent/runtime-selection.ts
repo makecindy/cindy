@@ -654,6 +654,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       });
     },
     assertModelRouteUsable,
+    readUsableAgentDeviceProviders: (...args) => readUsableAgentDeviceProviders(...args),
     agentSwitchDeps,
     resolvePendingRuntimeAxisPatch,
     rehydrateColdPiRuntimeForWindowVerification,

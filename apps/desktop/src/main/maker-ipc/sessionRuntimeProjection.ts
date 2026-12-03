@@ -263,7 +263,13 @@ export function createUpdateScheduledPreference(ports: {
 }) {
   const { broadcastSessionRuntimeProjection } = ports;
   const updateScheduledPreference = async (
-    sessionId: string, patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null,
+    sessionId: string,
+    patch: {
+      model?: string;
+      providerId?: string | null;
+      effort?: ScheduledModelSelection['effort'];
+      fastMode?: ScheduledModelSelection['fastMode'];
+    } | null,
     expectedBaseline?: string | null,
   ) => {
     const db = getDbClient().drizzle;

@@ -68,6 +68,9 @@ import type { Logger } from '../logger.js';
 import type { createColdPiRehydrationForWindowVerification } from './coldPiRehydration.js';
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
+import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
+import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import type { ScheduledModelSelection } from './scheduledModelSelection.js';
 
 /** Moved from register.ts (registerMakerIpc). */
@@ -82,6 +85,8 @@ export type InternalRuntimeSelectionOptions = {
   beforeMutation?: () => Promise<void>;
   /** Internal calls from the send / switch transaction already own the route lock. */
   sessionLockHeld?: boolean;
+  /** True when called from switchSessionAgent's same-engine staging against the DB row rather than a direct picker SET_MODEL on the projected baseline. */
+  fromSameEngineSwitch?: boolean;
   applyingUserSelectionOnSend?: boolean;
   modelChoiceCommit?: SessionModelChoiceCommit;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
@@ -153,10 +158,11 @@ export interface SessionRuntimeSelectionPorts {
   canApplyAutomaticRuntimeSelection: (sessionId: string, expectedGeneration?: number) => boolean;
   applyAgentDeviceRuntimeSelection: (input: AgentDeviceRuntimeSelectionInput) => ReturnType<ApplySessionRuntimeSelection>;
   assertModelRouteUsable: (agent: AgentKind, model: string, providerId: string | null, remoteHostId?: string | null, unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE') => Promise<string | undefined>;
+  readUsableAgentDeviceProviders?: ReadUsableAgentDeviceProviders;
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
-  updateScheduledPreference: (sessionId: string, patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateScheduledPreference: (sessionId: string, patch: { model?: string; providerId?: string | null; effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null, expectedBaseline?: string | null) => Promise<unknown>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;
   localModelWindowSwitchErrorCode: (code: IpcErrorCode) => IpcErrorCode;
@@ -229,6 +235,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       canApplyAutomaticRuntimeSelection,
       applyAgentDeviceRuntimeSelection,
       assertModelRouteUsable,
+      readUsableAgentDeviceProviders,
       agentSwitchDeps,
       resolvePendingRuntimeAxisPatch,
       rehydrateColdPiRuntimeForWindowVerification,
@@ -378,6 +385,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           providerId: sessions.providerId,
           effort: sessions.effort,
           fastMode: sessions.fastMode,
+          scheduledModelBaseline: sessions.scheduledModelBaseline,
           updatedAt: sessions.updatedAt,
           workingDir: sessions.workingDir,
           contextTokens: sessions.contextTokens,
@@ -416,6 +424,47 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return { deferred: false, superseded: true };
       }
       const live = makerPort.getSession(sessionId);
+      const parsedScheduledBaseline = parseScheduledModelBaseline(runtimeStatus.scheduledModelBaseline);
+      const activeScheduledBaseline =
+        internalOptions.source === 'user'
+        && !internalOptions.applyingUserSelectionOnSend
+        && !internalOptions.configStaged
+        && !internalOptions.fromSameEngineSwitch
+        && parsedScheduledBaseline
+        && !parsedScheduledBaseline.pendingBotProfileVersion
+          ? parsedScheduledBaseline
+          : null;
+      if (activeScheduledBaseline) {
+        return applyScheduledBaselineSelection({
+          sessionId,
+          model,
+          providerId,
+          atomicSelection,
+          routeExplicit,
+          remoteHostId: runtimeStatus.remoteHostId,
+          currentAgentDeviceId: runtimeStatus.agentDeviceId,
+          rawScheduledModelBaseline: runtimeStatus.scheduledModelBaseline,
+          baseline: activeScheduledBaseline,
+          internalOptions,
+          ports: {
+            agentSwitchPending,
+            agentSwitchDeps,
+            assertModelRouteUsable,
+            readUsableAgentDeviceProviders,
+            updateScheduledPreference,
+            reconcileBotModelRoute,
+            broadcastSessionPatched,
+            broadcastSessionRuntimeProjection,
+            markRemoteSettingPersistedInsideHandler,
+            getDesktopProviderService,
+            listSshCodexProviders,
+            log,
+          },
+          assertRuntimeOwnerCurrent,
+          assertSharedTaskCurrent,
+          supersededByOwnerBoundary,
+        });
+      }
       if (runtimeStatus.agentKind === 'acp') {
         if ((internalOptions.source !== 'user' && internalOptions.source !== 'fallback') || (live && live.agentKind !== 'acp')) {
           return { deferred: false, superseded: true };
