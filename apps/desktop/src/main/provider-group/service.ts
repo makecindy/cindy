@@ -1803,6 +1803,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     // 分享来的电脑用分享者的昵称(不用电脑名)；读不到时为空，活动记录退回不写电脑的说法。
     let fromLabel = deps.directory.memberLabel(current);
     const skipped = createSkippedTargets();
+    let relocationAttempted = false;
+    // 组内账号耗尽后只在任务仍在原路线时移交模型恢复：失败的换机可能已把路线落库(启动没成功)，智能路由
+    // 绑定还指着原路线，模型恢复会认不出它而直接结束，那时仍按原有的额度重置后继续(PR #11873 review)。
+    const routeStillOriginal = async () => {
+      if (!relocationAttempted) return true;
+      const now = await deps.readSessionRow(sessionId).catch(() => null);
+      return !!now && now.agentKind === row.agentKind && now.model === row.model
+        && now.providerId === row.providerId && (now.agentDeviceId ?? null) === (row.agentDeviceId ?? null);
+    };
 
     for (;;) {
       if (!isCurrent()) return;
@@ -1827,7 +1836,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         deps.log.info('provider group: no computer left to switch to', { sessionId, cause, tried: tried().size });
         resetRound(sessionId);
-        handBack(cause === 'usage-limit');
+        const accountsExhausted = cause === 'usage-limit' && await routeStillOriginal();
+        if (!isCurrent()) return;
+        handBack(accountsExhausted);
         return;
       }
       if (accountSwitch !== null && pick.member.key === current.key) {
@@ -1847,6 +1858,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, pick.member.key));
       try {
         input.setAccountSwitchChecked(false);
+        relocationAttempted = true;
         await deps.switchAgentLocation(sessionId, {
           agentKind: row.agentKind,
           model: row.model,

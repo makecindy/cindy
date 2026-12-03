@@ -842,6 +842,24 @@ describe('onTurnError (automatic switch)', () => {
     expect(h.deps.fallback).not.toHaveBeenCalled();
   });
 
+  // PR #11873 review, unit: a failed group move can commit the target route before its start fails.
+  // Smart Routing's binding still names the original route, so model recovery could not own the turn;
+  // keep the existing quota-reset fallback instead of a transfer that would stop the task.
+  it('keeps the quota fallback when a failed move already changed the route', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.deps.switchAgentLocation.mockImplementation(async (_id, route) => {
+      h.row.agentDeviceId = route.agentDeviceId;
+      throw new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE]');
+    });
+    h.deps.readSessionRow.mockImplementation(async () => ({ ...h.row }));
+    const accountsExhausted = vi.fn(() => true);
+    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+    expect(accountsExhausted).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+  });
+
   // Unit, PR #12569: both declined and exhausted/rearmed turn recovery must use
   // the caller-owned fallback. The global fallback cannot carry a Schedule run.
   it.each(['declined', 'rearmed'] as const)('retains the turn-owned quota fallback: %s', async mode => {
