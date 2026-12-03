@@ -65,6 +65,8 @@
 "Unlock iPhone to run this Cindy shortcut." = "Déverrouillez l’iPhone pour exécuter ce raccourci Cindy.";
 "Sign in to Cindy first." = "Connectez-vous d’abord à Cindy.";
 "Enter text or attach a file to send." = "Saisissez du texte ou joignez un fichier à envoyer.";
+"Attach up to %lld files." = "Joignez jusqu’à %lld fichiers.";
+"Each attachment must be nonempty and no larger than %lld MiB." = "Chaque pièce jointe doit être non vide et ne pas dépasser %lld Mio.";
 "No online computer is available." = "Aucun ordinateur en ligne n’est disponible.";
 "No available Buddy was found." = "Aucun Ami disponible n’a été trouvé.";
 "Cindy did not get a response from your computer in time." = "Votre ordinateur n’a pas répondu à temps.";

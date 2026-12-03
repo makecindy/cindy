@@ -10,6 +10,8 @@ enum CindyShortcutIntentError: Error, CustomLocalizedStringResourceConvertible {
   case deviceLocked
   case notSignedIn
   case emptyInput
+  case tooManyAttachments
+  case invalidAttachmentSize
   case computerOffline(String)
   case noOnlineComputer
   case companionUnavailable
@@ -24,6 +26,10 @@ enum CindyShortcutIntentError: Error, CustomLocalizedStringResourceConvertible {
       return "Sign in to Cindy first."
     case .emptyInput:
       return "Enter text or attach a file to send."
+    case .tooManyAttachments:
+      return "Attach up to (CindyShortcutsStore.maxAttachments) files."
+    case .invalidAttachmentSize:
+      return "Each attachment must be nonempty and no larger than (CindyShortcutsStore.maxAttachmentBytes / (1024 * 1024)) MiB."
     case .computerOffline(let name):
       return "\(name) is currently offline."
     case .noOnlineComputer:
@@ -46,6 +52,12 @@ private func localizedString(_ key: String) -> String {
 private func mapBridgeError(_ error: Error) -> CindyShortcutIntentError {
   if let intentError = error as? CindyShortcutIntentError {
     return intentError
+  }
+  if let attachmentError = error as? CindyShortcutsStore.AttachmentError {
+    switch attachmentError {
+    case .tooManyFiles: return .tooManyAttachments
+    case .invalidFileSize: return .invalidAttachmentSize
+    }
   }
   if let bridgeError = error as? CindyShortcutBridgeError {
     switch bridgeError {
@@ -89,11 +101,14 @@ private func stageIntentFiles(
   files: [IntentFile]?
 ) throws -> [[String: Any]] {
   guard let files, !files.isEmpty else { return [] }
-  let rawItems: [(filename: String, mimeType: String, utType: UTType?, data: Data)] = files.prefix(
-    CindyShortcutsStore.maxAttachments
-  ).compactMap { file in
+  guard files.count <= CindyShortcutsStore.maxAttachments else {
+    throw CindyShortcutIntentError.tooManyAttachments
+  }
+  let rawItems: [(filename: String, mimeType: String, utType: UTType?, data: Data)] = try files.map { file in
     let data = file.data
-    guard !data.isEmpty else { return nil }
+    guard (1...CindyShortcutsStore.maxAttachmentBytes).contains(data.count) else {
+      throw CindyShortcutIntentError.invalidAttachmentSize
+    }
     let utType = file.type
     let mime = utType?.preferredMIMEType ?? "application/octet-stream"
     return (filename: file.filename, mimeType: mime, utType: utType, data: data)

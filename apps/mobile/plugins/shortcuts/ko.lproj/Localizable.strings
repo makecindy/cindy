@@ -65,6 +65,8 @@
 "Unlock iPhone to run this Cindy shortcut." = "이 Cindy 단축어를 실행하려면 iPhone 잠금을 해제하세요.";
 "Sign in to Cindy first." = "먼저 Cindy에 로그인하세요.";
 "Enter text or attach a file to send." = "보낼 텍스트를 입력하거나 파일을 첨부하세요.";
+"Attach up to %lld files." = "파일을 최대 %lld개까지 첨부할 수 있습니다.";
+"Each attachment must be nonempty and no larger than %lld MiB." = "빈 파일은 첨부할 수 없으며 파일당 최대 크기는 %lld MiB입니다.";
 "No online computer is available." = "온라인 컴퓨터가 없습니다.";
 "No available Buddy was found." = "사용 가능한 동반자를 찾지 못했습니다.";
 "Cindy did not get a response from your computer in time." = "컴퓨터가 제한 시간 내에 응답하지 않았습니다.";

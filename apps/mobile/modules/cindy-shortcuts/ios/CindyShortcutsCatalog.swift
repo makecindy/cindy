@@ -194,6 +194,11 @@ private struct StoredUsageDay: Decodable {
 // MARK: - App Group Store
 
 public enum CindyShortcutsStore {
+  public enum AttachmentError: Error {
+    case tooManyFiles
+    case invalidFileSize
+  }
+
   public static let catalogFileName = "cindy-shortcuts-catalog.json"
   public static let usageSnapshotFileName = "usage-widget-snapshot.json"
   public static let attachmentsFolderName = "cindy-shortcut-attachments"
@@ -386,6 +391,10 @@ public enum CindyShortcutsStore {
     items: [(filename: String, mimeType: String, utType: UTType?, data: Data)]
   ) throws -> [CindyShortcutStagedAttachment] {
     guard !items.isEmpty else { return [] }
+    guard items.count <= maxAttachments else { throw AttachmentError.tooManyFiles }
+    guard items.allSatisfy({ (1...maxAttachmentBytes).contains($0.data.count) }) else {
+      throw AttachmentError.invalidFileSize
+    }
     guard let root = containerURL() else { throw POSIXError(.ENOENT) }
     sweepExpiredAttachments(in: root)
     let safeRequestId = sanitizeFilename(requestId, fallbackExtension: nil)
@@ -395,8 +404,7 @@ public enum CindyShortcutsStore {
     try FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
 
     var staged: [CindyShortcutStagedAttachment] = []
-    for (index, item) in items.prefix(maxAttachments).enumerated() {
-      guard !item.data.isEmpty, item.data.count <= maxAttachmentBytes else { continue }
+    for (index, item) in items.enumerated() {
       let ext = item.utType?.preferredFilenameExtension
       let safeName = sanitizeFilename(item.filename, fallbackExtension: ext)
       let uniqueName = "\(index + 1)-\(safeName)"

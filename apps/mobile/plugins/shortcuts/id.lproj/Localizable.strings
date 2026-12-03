@@ -65,6 +65,8 @@
 "Unlock iPhone to run this Cindy shortcut." = "Buka kunci iPhone untuk menjalankan pintasan Cindy ini.";
 "Sign in to Cindy first." = "Masuk ke Cindy terlebih dahulu.";
 "Enter text or attach a file to send." = "Masukkan teks atau lampirkan file untuk dikirim.";
+"Attach up to %lld files." = "Lampirkan hingga %lld file.";
+"Each attachment must be nonempty and no larger than %lld MiB." = "Setiap lampiran tidak boleh kosong dan ukurannya maksimal %lld MiB.";
 "No online computer is available." = "Tidak ada komputer online yang tersedia.";
 "No available Buddy was found." = "Tidak ada Rekan yang tersedia.";
 "Cindy did not get a response from your computer in time." = "Komputer tidak merespons tepat waktu.";

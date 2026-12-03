@@ -65,6 +65,8 @@
 "Unlock iPhone to run this Cindy shortcut." = "請先解鎖 iPhone 再執行此 Cindy 捷徑。";
 "Sign in to Cindy first." = "請先登入 Cindy。";
 "Enter text or attach a file to send." = "請輸入內容或附帶檔案後再發送。";
+"Attach up to %lld files." = "最多可加入 %lld 個附件。";
+"Each attachment must be nonempty and no larger than %lld MiB." = "附件不得為空，每個附件不得超過 %lld MiB。";
 "No online computer is available." = "目前沒有線上的電腦。";
 "No available Buddy was found." = "找不到可用的夥伴。";
 "Cindy did not get a response from your computer in time." = "電腦未能在時限內回應。";

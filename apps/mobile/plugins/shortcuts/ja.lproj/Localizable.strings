@@ -65,6 +65,8 @@
 "Unlock iPhone to run this Cindy shortcut." = "この Cindy ショートカットを実行するには iPhone のロックを解除してください。";
 "Sign in to Cindy first." = "先に Cindy にサインインしてください。";
 "Enter text or attach a file to send." = "送信するテキストまたはファイルを入力してください。";
+"Attach up to %lld files." = "添付できるファイルは最大 %lld 件です。";
+"Each attachment must be nonempty and no larger than %lld MiB." = "空のファイルは添付できません。ファイル 1 件の上限は %lld MiB です。";
 "No online computer is available." = "オンラインのコンピュータが見つかりません。";
 "No available Buddy was found." = "利用可能な仲間が見つかりません。";
 "Cindy did not get a response from your computer in time." = "コンピュータから時間内に応答がありませんでした。";

@@ -65,6 +65,8 @@
 "Unlock iPhone to run this Cindy shortcut." = "Unlock iPhone to run this Cindy shortcut.";
 "Sign in to Cindy first." = "Sign in to Cindy first.";
 "Enter text or attach a file to send." = "Enter text or attach a file to send.";
+"Attach up to %lld files." = "Attach up to %lld files.";
+"Each attachment must be nonempty and no larger than %lld MiB." = "Each attachment must be nonempty and no larger than %lld MiB.";
 "No online computer is available." = "No online computer is available.";
 "No available Buddy was found." = "No available Buddy was found.";
 "Cindy did not get a response from your computer in time." = "Cindy did not get a response from your computer in time.";
