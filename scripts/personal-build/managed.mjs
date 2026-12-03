@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { resumableCompose } from './composition.mjs';
 import { readJournal } from './recovery.mjs';
 import {appExtensions,registeredApps,registeredExtensions} from './app-registry.mjs';
+import { withoutInheritedCliProxyBridgeEnv } from '../shared/cli-proxy-bridge-env.mjs';
 import { configFrom, discover, copyPlugin, localPluginSource, packageHash, auditPlugins, run, verifyReport, verifyUpgradeSnapshot } from '../personal-build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -82,7 +83,7 @@ export function runtimeEnv(c, configFile, manifest = {}) {
   const electronPattern = typeof nativeRuntime === 'string' && path.isAbsolute(nativeRuntime)
     ? `(${sourceElectron}|${escape(path.join(nativeRuntime, 'Cindy.app/Contents/MacOS/Electron'))} .*${escape(path.join(r.clientDir, 'apps/desktop'))}( |$))`
     : sourceElectron;
-  const result = { ...process.env,
+  const result = { ...withoutInheritedCliProxyBridgeEnv(process.env),
     PERSONAL_CONFIG: path.resolve(configFile), PERSONAL_CLI: cli, PERSONAL_TOOLS_DIR: here,
     PERSONAL_SOURCE_DIR: c.app.checkout, PERSONAL_CLIENT_DIR: r.clientDir, PERSONAL_STAGING_DIR: r.stagingDir,
     PERSONAL_STATE_DIR: r.stateDir, PERSONAL_DATA_DIR: r.dataDir, PERSONAL_REGION: c.region,
@@ -254,7 +255,7 @@ export function toolBundle(dest) {
     fs.copyFileSync(path.join(here, name), path.join(dest, 'personal-build', name));
   }
   // Keep the process classifier with the tool, so recovery can inspect older releases too.
-  const guards=['restart-desktop-remote.mjs','desktop-whoami.mjs','desktop-dev-verdict.mjs','shared/desktop-dev-region.mjs','macos-macho-uuid.mjs'];
+  const guards=['restart-desktop-remote.mjs','desktop-whoami.mjs','desktop-dev-verdict.mjs','shared/cli-proxy-bridge-env.mjs','shared/desktop-dev-region.mjs','shared/desktop-handoff-test.mjs','macos-macho-uuid.mjs'];
   for(const file of guards) {
     const target=path.join(dest,file);fs.mkdirSync(path.dirname(target),{recursive:true});
     fs.copyFileSync(path.join(path.dirname(cli),file),target);

@@ -366,6 +366,25 @@ it('hands a disconnected automatic route to the host and gates a subsequent manu
     profile: { ...route, providerId: 'manual-choice' } }} />);
   await act(async () => { h.editor!.commands.setContent('<p>Use my choice</p>'); });
   expect(send().disabled).toBe(true);
+
+  // Staged deferred smart route (pendingSwitch: true) supersedes the dead source and any stale
+  // runtimePending left from an earlier failed route so the user can send immediately.
+  onSend.mockClear();
+  view.rerender(<ChatInput {...sessionProps}
+    runtimePending={{ generation: 1, source: 'fallback', profile: { ...route, providerId: 'stale-fallback' } }}
+    modelGroups={{
+      config: { routes: [{ id: 'healthy', name: 'Healthy', strategy: 'order', autoSwitch: false, candidates: [] }] },
+      active: { type: 'route', id: 'healthy' },
+      managedMeta: { selection: { type: 'route', id: 'healthy' }, routeName: 'Healthy', autoSwitch: false, pendingSwitch: true },
+      onSelect: vi.fn(),
+    }}
+  />);
+  await act(async () => { h.editor!.commands.setContent('<p>Send via healthy route</p>'); });
+  expect(send().disabled).toBe(false);
+  await act(async () => { fireEvent.click(send()); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: 'stale-fallback', managedSourceRecovery: true });
+  expect(h.confirm).not.toHaveBeenCalled();
 });
 
 // #14546 review, unit: the default steer action cannot recover a disconnected

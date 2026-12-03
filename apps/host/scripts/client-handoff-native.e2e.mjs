@@ -14,6 +14,11 @@ import { fileURLToPath } from "node:url";
 import { createHostServer } from "../src/server.mjs";
 import { createEventHub } from "../src/events.mjs";
 import { browserContinuity } from "./fixtures/browser-continuity.mjs";
+import { assertHandoffBrowserAllowed, assertHandoffGuiAllowed } from "../../../scripts/shared/desktop-handoff-test.mjs";
+
+// Full Desktop requires an authorized isolated graphical session.
+if (process.env.CINDY_TEST_DESKTOP === "1") assertHandoffGuiAllowed();
+if (process.env.CINDY_TEST_BROWSER === "1") assertHandoffBrowserAllowed();
 
 const kind = process.env.CINDY_TEST_AGENT ?? "codex";
 assert.ok(["codex", "claude-code", "pi"].includes(kind));

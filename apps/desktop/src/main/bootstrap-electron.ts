@@ -764,6 +764,7 @@ import { initPerformanceTraceService } from './performance-trace';
 import { createOpenLogsMenuItem, openLogsDirectory } from './logSupport';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion';
 import { registerSidebarWindowExpansionIpc } from './sidebarWindowExpansionIpc';
+import { registerWindowMaximizedStateIpc } from './windowMaximizedStateIpc';
 import { WindowManualDragController } from './windowManualDrag';
 import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
@@ -837,6 +838,7 @@ import { registerRemoteResourcesIpc } from './device-link/remoteResourcesIpc';
 // worktree-parallel-sessions: IPC 注册 + close-session 内的 fire-and-forget 删除钩子
 import {
   registerWorktreeIpc,
+  runIdleWorktreeAutoCleanupIfEnabled,
   configureWorktreeStoreDbSync,
   WorktreeManager,
   WorktreePool,
@@ -1750,6 +1752,13 @@ let startPendingAccountProviderReadiness: { ownerId: string; start: () => void }
 
 function markMakerProviderRefreshConfigured(): void {
   makerProviderRefreshConfigured = true;
+  if (!getMakerIfReady() && !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId !== null) {
+    try {
+      getMakerCore();
+    } catch {
+      ownerBackgroundLog.warn('Host tool registration after Maker IPC configuration failed');
+    }
+  }
   const startPending = startPendingAccountProviderReadiness;
   startPendingAccountProviderReadiness = null;
   if (!startPending) return;
@@ -3326,6 +3335,11 @@ setAppSessionCommitBoundaryHook(() => {
   clearSecondaryWindowPrewarmTimer();
   destroySecondaryWindowSpare();
   clearOwnerScopedSessionRuntimeSelection();
+  // Any Maker constructed during teardown's async tail or before cold-start
+  // login carries the outgoing/signed-out owner's Host-tool stamp. Discard it
+  // synchronously on owner change so post-commit startup builds a fresh Maker
+  // bound to the incoming owner. Same-owner generation bumps do not fire this hook.
+  if (getMakerIfReady()) resetMaker();
 });
 const ownerBackgroundLog = createLogger('owner-background');
 const builtinPostCommitStep = new StableOwnerPostCommitStep({
@@ -4243,7 +4257,7 @@ function quitFromDesktopTray(): void {
   requestWindowsTrayQuit({
     hasActiveTurn: () => {
       try {
-        return anySessionInTurn(getMakerCore());
+        return anySessionInTurn(getMakerIfReady());
       } catch {
         // A failed busy probe must not turn the tray into an unguarded exit path.
         return true;
@@ -6831,6 +6845,7 @@ const registerIpcHandlers = () => {
   // min/max 必须操作"点按钮的那个窗口"而非全局主窗。fallback 到 mainWindowRef 兜底
   // 极端情况(sender 已销毁等)。
   registerSidebarWindowExpansionIpc();
+  registerWindowMaximizedStateIpc();
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
@@ -7791,7 +7806,7 @@ const registerIpcHandlers = () => {
           readSynchronousBusy: () =>
             getUpdateRelaunchControllers().length > 0 ||
             hasInFlightRemoteInvokes() ||
-            anySessionInTurn(getMakerCore()),
+            anySessionInTurn(getMakerIfReady()),
           readScheduleBusy: () => readUpdateRelaunchScheduleBusy(getScheduleStorageIfInitialized()),
         });
       });
@@ -7840,10 +7855,16 @@ const registerIpcHandlers = () => {
         describeTurns: () => describeRelaunchTurns(() => listInTurnSessionIds(getMakerIfReady())),
       });
       // Client mode returned above and never reaches the runtime assembly.
-      // getMakerCore() 首次调用触发 Maker 构造，同时发起自定义 MCP 初始加载。
-      // await 确保第一个会话的 mcpProviders 数组已填入已保存的自定义 MCP（P2 冷启动竞态修复）。
-      getMakerCore();
-      await waitForInitialCustomMcpRefresh();
+      // Only warm up Maker here when a stable owner is already committed.
+      // If cold-start auth teardown/commit is still pending (or the app is signed
+      // out with dataOwnerId === null), constructing Maker here would stamp
+      // Host-tool providers with dataOwnerId=null and survive past commit,
+      // leaving plugin host.call stuck on HOST_NOT_READY. Post-commit startup
+      // (setStableOwnerPostCommitTask) constructs Maker once the owner settles.
+      if (!isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId !== null) {
+        getMakerCore();
+        await waitForInitialCustomMcpRefresh();
+      }
       // IPC handlers live for the whole process, while the concrete Maker is
       // replaced at every data-owner boundary. The facade resolves it lazily.
       const ipcMaker = createDynamicMaker(() => {
@@ -11541,7 +11562,7 @@ app.on('ready', async () => {
   registerGitReviewIpc({
     isSessionRunning: (sessionId) => {
       try {
-        return getMakerCore().getSession(sessionId)?.isTurnRunning() === true;
+        return getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() === true;
       } catch {
         return false;
       }
@@ -12540,6 +12561,11 @@ function startReadyWorktreeMaintenance(): void {
       await reconcileSavepointRefsForDeletedSessions().catch((error) =>
         dbClientLog.warn('savepoint reconcile postponed', error),
       );
+      if (isReady() && tryGetDbClient() === db) {
+        await runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
+          dbClientLog.warn('idle worktree auto-cleanup postponed', error),
+        );
+      }
       if (tryGetDbClient() === db) lastWorktreeMaintenanceDb = db;
     },
     recycleCurrentSession: (sessionId, status) =>

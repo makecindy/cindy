@@ -4867,13 +4867,14 @@ describe('Telegram / Slack-grade timeline', () => {
     yesterday.setDate(yesterday.getDate() - 1);
     yesterday.setHours(12, 0, 0, 0);
     const today = new Date();
-    today.setHours(0, 30, 0, 0);
+    today.setHours(9, 25, 0, 0);
     const bot = (id: string, sequence: number, createdAt: number, content: string) =>
       msg({ id, sequence, createdAt, content, authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满' });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
       bot('a', 1, yesterday.getTime(), '昨天第一条'),
       bot('b', 2, yesterday.getTime() + 60_000, '昨天第二条'),
-      bot('c', 3, today.getTime(), '今天第一条'),
+      bot('b3', 3, yesterday.getTime() + 10 * 60_000, '昨天第三条'),
+      bot('c', 4, today.getTime(), '今天第一条'),
     ] }) });
     renderView();
     await screen.findByText('今天第一条');
@@ -4884,9 +4885,49 @@ describe('Telegram / Slack-grade timeline', () => {
     expect(article('昨天第二条').querySelector('[data-avatar]')).toBeNull();
     expect(within(article('昨天第二条')).queryByText('小满')).toBeNull();
     expect(article('昨天第二条').querySelector('time')).toBeTruthy();
-    // A new day starts a new block under its own date line.
+    // An active day (3+ messages) gets one centered date divider; a sparse single-message day folds its date inline.
     expect(article('今天第一条').querySelector('[data-avatar]')).toBeTruthy();
-    expect(screen.getAllByTestId('bot-group-date-divider')).toHaveLength(2);
+    expect(screen.getAllByTestId('bot-group-date-divider')).toHaveLength(1);
+    expect(article('今天第一条').querySelector('time')?.textContent).toContain('Today');
+  });
+
+  // #15046 review, unit: a mounted group with one self message must reveal Yesterday at local
+  // midnight. Static history tests don't exercise invalidation while the message array stays unchanged.
+  it('refreshes a quiet group across midnight without a new message', async () => {
+    vi.useFakeTimers();
+    const beforeMidnight = new Date(2026, 11, 3, 23, 59, 59).getTime();
+    vi.setSystemTime(beforeMidnight);
+    try {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
+        msg({ id: 'late', sequence: 1, createdAt: beforeMidnight, content: '午夜前发的一句', authorKind: 'user', isSelf: true }),
+      ] }) });
+      renderView();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('午夜前发的一句')).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-self-inline-time')).toBeNull();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+
+      expect(screen.getByTestId('bot-group-self-inline-time').textContent).toContain('Yesterday');
+      expect(screen.queryByTestId('bot-group-date-divider')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('folds dates inline without centered dividers on 1-message-per-day stretches including self bubbles', async () => {
+    const day1 = new Date(2026, 10, 28, 14, 20, 0).getTime();
+    const day2 = new Date(2026, 10, 29, 10, 5, 0).getTime();
+    const day3 = new Date(2026, 10, 30, 9, 15, 0).getTime();
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
+      msg({ id: 's1', sequence: 1, createdAt: day1, content: '第一天发言', authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满' }),
+      msg({ id: 's2', sequence: 2, createdAt: day2, content: '第二天自己发一句', authorKind: 'user', isSelf: true, authorName: '我' }),
+      msg({ id: 's3', sequence: 3, createdAt: day3, content: '第三天发言', authorKind: 'bot', authorBotId: 'xiaoman', authorName: '小满' }),
+    ] }) });
+    renderView();
+    await screen.findByText('第三天发言');
+    expect(screen.queryAllByTestId('bot-group-date-divider')).toHaveLength(0);
+    expect(screen.getByTestId('bot-group-self-inline-time').textContent).toContain('29');
   });
 
   it('keeps the unsent text with the group across a remount', async () => {

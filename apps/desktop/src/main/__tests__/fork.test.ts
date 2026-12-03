@@ -346,6 +346,33 @@ const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, acti
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
 
 describe('recoverable fork requests', () => {
+  // Unit: public request/receipt entry + real SQLite. Existing target coverage had valid
+  // native metadata; legacy rebuild/switch records must not block an explicit chat handoff.
+  // Minimal failure: one visible reply followed by an unparseable native boundary.
+  it.each(['context_rebuild', 'agent_switch'] as const)('hands visible history to a chosen supplier despite a legacy %s', async role => {
+    await withForkReceiptDb(async db => {
+      db.insert(messages).values({ id: 'legacy', clientId: 'legacy', sessionId: 'src-session', role,
+        content: '{}', createdAt: 150 }).run();
+      if (role === 'agent_switch') {
+        db.insert(messages).values({ id: 'later', clientId: 'later', sessionId: 'src-session', role: 'assistant',
+          content: '"reply after switching engines"', createdAt: 175 }).run();
+      }
+      const request = receiptRequest({ agentKind: 'codex', model: 'chosen-model', providerId: 'chosen-provider', agentDeviceId: null });
+      const result = await runForkRequest(request);
+      expect(result).toMatchObject({ state: 'complete', outcome: 'history-handoff', session: {
+        sdkSessionId: null, model: 'chosen-model', providerId: 'chosen-provider',
+      } });
+      const handoff = await findPendingAgentHandoff(result.session!.id);
+      expect(handoff).toContain('question');
+      expect(handoff).toContain('answer');
+      expect(handoff).not.toContain('excluded turn');
+      expect(handoff).not.toContain('reply after switching engines');
+      expect((await runForkRequest(request)).session?.id).toBe(result.session?.id);
+      expect(db.select().from(sessions).all()).toHaveLength(2);
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    });
+  });
   // Public creation/status entry + isolated real SQLite and per-test receipt files.
   // Old fork had no request identity or alternate target: offline B / current C,
   // a dropped response or a repeated click could not recover one complete child.
