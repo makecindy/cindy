@@ -2174,8 +2174,19 @@ export class LibraryVault {
             assertCurrent: assertSourceIdentityCurrent,
           });
           linked = true;
+          // 重试 unlink 前还须确认目标仍是刚链接的同一对象:退避期间目标被替换时,
+          // 源是原内容的最后一份副本,删掉即丢数据,应保留源并中止。
           await withWin32TransientRetry(() => fs.promises.unlink(src.target), {
-            assertCurrent: assertSourceIdentityCurrent,
+            assertCurrent: async () => {
+              if (!(await assertSourceIdentityCurrent())) return false;
+              const currentDst = await this.lstatTargetBigInt(dst.target);
+              if (!currentDst || !currentDst.isFile()
+                || !isSameLibraryFileObject(expectedSrc, toLibraryFileIdentity(currentDst))) {
+                sourceChanged = true;
+                return false;
+              }
+              return true;
+            },
           });
         }
       } catch (err) {

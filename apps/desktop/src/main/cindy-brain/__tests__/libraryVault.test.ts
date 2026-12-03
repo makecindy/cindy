@@ -2124,6 +2124,54 @@ describe('LibraryVault', () => {
       }
     });
 
+    it('win32 非覆盖 rename 已 link、首次 unlink 遇锁后退避期间目标被原子替换时保留源文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'lk/src.txt', content: 'original' })).toMatchObject({ ok: true });
+      const srcPath = path.join(libraryRoot, 'lk', 'src.txt');
+      const dstPath = path.join(libraryRoot, 'lk', 'dst.txt');
+      const realUnlink = fs.promises.unlink.bind(fs.promises);
+      let unlinkAttempts = 0;
+      let hitFirstUnlink!: () => void;
+      const firstUnlinkHit = new Promise<void>((resolve) => { hitFirstUnlink = resolve; });
+      const unlinkSpy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) === srcPath) {
+          unlinkAttempts += 1;
+          if (unlinkAttempts === 1) {
+            hitFirstUnlink();
+            throw errno('EPERM', 'source locked');
+          }
+        }
+        await realUnlink(p);
+      });
+      const timerWatch = watchNextFakeTimer();
+      const pendingRename = vault.rename({ from: 'lk/src.txt', to: 'lk/dst.txt' });
+      try {
+        await firstUnlinkHit;
+        await Promise.race([
+          timerWatch.timerScheduled,
+          pendingRename.then(() => { throw new Error('rename settled before scheduling unlink retry timer'); }),
+        ]);
+        // 编辑器原子保存替换目标(新 inode);源仍是原内容的唯一副本
+        const replacementTmp = path.join(libraryRoot, 'lk', '.editor-atomic-save.tmp');
+        await fs.promises.writeFile(replacementTmp, 'editor-save');
+        await fs.promises.rename(replacementTmp, dstPath);
+
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pendingRename;
+        expect(unlinkAttempts).toBe(1);
+        expect(res).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+        expect(await fs.promises.readFile(srcPath, 'utf8')).toBe('original');
+        expect(await fs.promises.readFile(dstPath, 'utf8')).toBe('editor-save');
+      } finally {
+        timerWatch.dispose();
+        unlinkSpy.mockRestore();
+        await pendingRename.catch(() => {});
+      }
+    });
+
     it('win32 退避期间父目录被换成指向库外的链接时，write 与 delete 的重试都中止且不碰库外文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
