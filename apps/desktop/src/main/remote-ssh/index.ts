@@ -474,6 +474,7 @@ export async function ensureRemoteAgentInstalled(
       `远端 ${hostId} 还没安装 ${friendlyKind}。请到 设置 → 远端机器 → 展开 ${hostId} → ${friendlyKind} 那行点"安装"。`,
     );
   }
+  if (probe.fromPath) return;
   const entry = { installedVersion };
   if (!cached) remoteAgentInstalledCache.set(hostId, new Map([[agentKind, entry]]));
   else cached.set(agentKind, entry);

@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { StartRemoteSessionPanel } from '@/components/settings/RemoteHostDetail';
+import { RemoteHostDetail, StartRemoteSessionPanel } from '@/components/settings/RemoteHostDetail';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
 import { SshModelSelectionError } from '@/features/cc-agent/sshSessionModelSelection';
 import {
@@ -19,6 +19,7 @@ import {
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({
+  t: (key: string) => key,
   create: vi.fn(),
   navigate: vi.fn(),
   error: vi.fn(),
@@ -35,7 +36,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/hooks/useControllableDevices', () => ({ useControllableDevices: () => mocks.devices }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: mocks.sessions }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: mocks.success } }));
 vi.mock('@/lib/sessionService', () => ({ create: mocks.create }));
@@ -113,6 +114,62 @@ describe('ordinary SSH creation error presentation', () => {
   });
 });
 afterEach(cleanup);
+
+describe('settings remote Pi installation ownership', () => {
+  it.each([
+    { fromPath: true, pathFallback: false },
+    { fromPath: false, pathFallback: false },
+    { fromPath: false, pathFallback: true },
+  ])('offers managed uninstall for the active source: $fromPath / $pathFallback', async ({ fromPath, pathFallback }) => {
+    let installed = true;
+    const uninstallAgent = vi.fn(async () => { installed = false; });
+    Object.assign(window.electronAPI.remoteSsh, {
+      onInstallProgress: () => () => {},
+      probeAgent: async (_hostId: string, kind: RemoteAgentKind) => ({
+        probe: {
+          agentKind: kind,
+          installed: kind === 'pi' && (installed || pathFallback),
+          installedVersion: kind === 'pi' && (installed || pathFallback) ? '1.5.2' : null,
+          fromPath: kind === 'pi' && (fromPath || (!installed && pathFallback)),
+          nodeReady: false,
+          nodeVersion: null,
+          installDir: '',
+          binaryPath: kind === 'pi' && installed ? '/tools/pi' : null,
+          error: null,
+        },
+      }),
+      uninstallAgent,
+      installAgent: async (_hostId: string, agentKind: RemoteAgentKind) => ({
+        result: {
+          agentKind, ready: true, installed: true, installedVersion: 'managed-pi', fromPath: false,
+          nodeReady: true, nodeVersion: '22', installDir: '/managed', binaryPath: '/managed/pi', error: null,
+        },
+      }),
+    });
+    render(<RemoteHostDetail hostId="remote-mac" />);
+    await screen.findByText('1.5.2');
+    const uninstall = screen.queryByRole('button', { name: 'settings.remote.detail.button.uninstall' });
+    if (fromPath) {
+      expect(uninstall).toBeNull();
+      expect(screen.queryByRole('button', { name: 'settings.remote.detail.button.reinstall' })).toBeNull();
+      expect(uninstallAgent).not.toHaveBeenCalled();
+      expect(mocks.success).not.toHaveBeenCalled();
+      fireEvent.click(screen.getAllByRole('button', { name: 'settings.remote.detail.button.install' })[2]);
+      await screen.findByText('managed-pi');
+      expect(screen.queryByRole('button', { name: 'settings.remote.detail.button.uninstall' })).not.toBeNull();
+      expect(screen.queryByRole('button', { name: 'settings.remote.detail.button.reinstall' })).not.toBeNull();
+    } else {
+      expect(uninstall).not.toBeNull();
+      fireEvent.click(uninstall!);
+      await waitFor(() => expect(mocks.success).toHaveBeenCalledWith('settings.remote.toast.uninstalled'));
+      expect(uninstallAgent).toHaveBeenCalledExactlyOnceWith('remote-mac', 'pi');
+      expect(screen.queryByRole('button', { name: 'settings.remote.detail.button.uninstall' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'settings.remote.detail.button.reinstall' })).toBeNull();
+      if (pathFallback) expect(screen.queryByText('1.5.2')).not.toBeNull();
+      else expect(screen.queryByText('1.5.2')).toBeNull();
+    }
+  });
+});
 
 describe('settings remote Codex creation', () => {
   it.each(['xd', 'custom-responses', 'openai-second'])(

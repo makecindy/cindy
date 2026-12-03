@@ -1,3 +1,4 @@
+import { PINNED_PI_VERSION } from '@cindy/maker-remote-ssh';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
@@ -31,6 +32,28 @@ describe('SSH Codex managed installation admission', () => {
     }
     expect(probe).toHaveBeenCalledExactlyOnceWith(host, 'codex');
     expect(host.exec).not.toHaveBeenCalled();
+  });
+});
+
+describe('SSH PATH Pi readiness', () => {
+  it('rechecks an external installation instead of treating its version as a managed cache hit', async () => {
+    const host = { getStatus: () => 'ready' };
+    const cache = new Map();
+    const probe = vi.fn()
+      .mockResolvedValueOnce({ installed: true, installedVersion: PINNED_PI_VERSION, fromPath: true })
+      .mockResolvedValueOnce({ installed: false, installedVersion: null, fromPath: false });
+    const cacheStart = source.indexOf('function isAgentCacheHit(');
+    const cacheJs = transpileModule(source.slice(cacheStart, source.indexOf('\n/**', cacheStart)), {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    const ensure = new Function('remoteAgentInstalledCache', 'PINNED_PI_VERSION', 'getPool',
+      'probeRemoteAgent', 'throwIpcError', cacheJs + js + '; return ensureRemoteAgentInstalled;')(
+      cache, PINNED_PI_VERSION,
+      () => new Map([['builder', host]]), probe,
+      (code: string) => { throw new Error(code); },
+    );
+    await ensure('builder', 'pi');
+    await expect(ensure('builder', 'pi')).rejects.toThrow('SSH_AGENT_NOT_INSTALLED');
   });
 });
 

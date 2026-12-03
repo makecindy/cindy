@@ -538,6 +538,7 @@ function AgentInstallRow({
   const { t } = useTranslation();
   const { probe, installing, loading, installLog } = state;
   const installed = probe?.installed ?? false;
+  const managedInstalled = installed && !probe?.fromPath;
   const busy = installing || loading;
 
   let statusIcon;
@@ -596,7 +597,7 @@ function AgentInstallRow({
               <span className="relative top-px">{t('settings.remote.detail.button.syncAuth')}</span>
             </Button>
           )}
-          {installed && (
+          {managedInstalled && (
             <Button
               variant="secondary"
               size="sm"
@@ -616,7 +617,7 @@ function AgentInstallRow({
             onClick={onInstall}
             disabled={busy}
           >
-            <span className="relative top-px">{installed
+            <span className="relative top-px">{managedInstalled
               ? t('settings.remote.detail.button.reinstall')
               : t('settings.remote.detail.button.install')}</span>
           </Button>
