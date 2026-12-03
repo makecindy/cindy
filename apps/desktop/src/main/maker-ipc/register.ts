@@ -9873,10 +9873,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     // 托管云实例用实例自己保存的个性化正文，不用控制端传来的副本。
     if (getInstanceConfig()) await captureHostPersonalization(o);
-    // 本地任务：预检窗口可能横跨一次提示词保存（请求快照已旧，会话尚未入
-    // activeSessions、不在启动栅栏捕获范围内）。发布前向 app 窗口现读最新值，
-    // 读不到（窗口未就绪/账号边界/远程机器）保留快照，由保存即退役机制在
-    // 下一次发送收敛。
+    // 本地任务：请求快照可能已旧。先做一次预检前现读（早读），并把结果记为
+    // 基线；预检（本地模型就绪、指令注入等）完成后、建会话前还有终读+代数
+    // 同边界捕获（见下方 admit 前），终读覆盖预检横跨保存的窗口。
+    const bootstrapUserPromptBase = o.userPrompt;
     if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
       try {
         const fresh = await manageAppPreferences('user-prompt');
@@ -9962,6 +9962,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const admitLocalRoute = (): Promise<void> => admitLocalSessionRoute(o);
     if (!agentOnOtherDevice) await admitLocalRoute();
     startTimer.lap('admit');
+    // 终读 + 代数同边界捕获（maker.readLatestStartupUserPrompt）：预检可能
+    // 横跨一次保存，发布点栅栏认代数不认时间——这里用早读基线保留预检期间
+    // 被追加的指令后缀（Orca briefing 等），只替换基段；读取失败/账号边界
+    // 异常时保留快照，由保存即退役在下次发送收敛。
+    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && !o.reviewMode
+      && o.agentKind !== 'acp' && bootstrapUserPromptBase !== undefined) {
+      try {
+        const latest = await maker.readLatestStartupUserPrompt(async () => {
+          const prefs = await manageAppPreferences('user-prompt');
+          return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+        });
+        const current = o.userPrompt ?? '';
+        const suffix = current.startsWith(bootstrapUserPromptBase)
+          ? current.slice(bootstrapUserPromptBase.length)
+          : '';
+        const mutable = o as {
+          userPrompt?: string;
+          hostStartupPreferences: { userPrompt?: string };
+          startupUserPromptGeneration?: number;
+        };
+        if (typeof latest.userPrompt === 'string') {
+          mutable.userPrompt = latest.userPrompt + suffix;
+          mutable.hostStartupPreferences.userPrompt = mutable.userPrompt;
+        }
+        mutable.startupUserPromptGeneration = latest.generation;
+      } catch { /* 预检快照兑底，保存即退役收敛 */ }
+    }
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {

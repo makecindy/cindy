@@ -796,7 +796,12 @@ export class Maker {
     // startSession 清空 userPrompt 不消费该设置，发布点单独排除。
     const localUserPromptGeneration = (
       opts.agentKind !== 'acp' && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
-    ) ? this.localUserPromptRuntimeGeneration : null;
+    ) ? (typeof opts.startupUserPromptGeneration === 'number'
+      // 桌面侧在读取 userPrompt 的同一启动边界捕获：预检（本地模型冷启动等）
+      // 横跨保存时，旧代数在发布点命中栅栏 → 发布后延迟退役。
+      ? opts.startupUserPromptGeneration
+      : this.localUserPromptRuntimeGeneration)
+    : null;
     const staleLocalStartupCause = (): 'pi-package' | null => {
       if (
         localPiPackageGeneration !== null
@@ -1536,6 +1541,20 @@ export class Maker {
    */
   advanceLocalUserPromptRuntimeGeneration(): void {
     this.localUserPromptRuntimeGeneration += 1;
+  }
+
+  /**
+   * Desktop only：把「读取 userPrompt」与「捕获启动代数」绑定为同一边界。
+   * main 侧预检（本地模型就绪、指令注入等）可能横跨一次保存——先读值后捕获
+   * 代数会让旧值配上新代数、漏过发布点栅栏；因此先捕获代数再读值，中间的
+   * 保存只会造成一次多余的发布后退役，不会漏接。由 main 在预检完成后、
+   * 建会话前调用，保证「重建必读新值」对预检窗口成立。
+   */
+  readLatestStartupUserPrompt(
+    read: () => string | undefined | Promise<string | undefined>,
+  ): Promise<{ userPrompt: string | undefined; generation: number }> {
+    const generation = this.localUserPromptRuntimeGeneration;
+    return Promise.resolve(read()).then((userPrompt) => ({ userPrompt, generation }));
   }
 
   /** 列出所有当前激活的 session */

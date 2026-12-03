@@ -785,6 +785,32 @@ describe('Maker user prompt generation fence', () => {
     });
     expect(session.id).toBe('local-cx-ok');
   });
+
+  it('retires a startup whose snapshot predates a save made during preflight via startupUserPromptGeneration', async () => {
+    const handle = createHandle({ id: 'cx-preflight', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+    });
+    const latest = await maker.readLatestStartupUserPrompt(() => 'stale preflight snapshot');
+    // 预检横跨一次保存：代数在读取前推进（readLatest 先捕获后读值，安全方向）。
+    maker.advanceLocalUserPromptRuntimeGeneration();
+    expect(latest.generation).toBe(0);
+    const session = await maker.createSession({
+      id: 'local-cx-preflight',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      userPrompt: latest.userPrompt,
+      startupUserPromptGeneration: latest.generation,
+    });
+    expect(session.id).toBe('local-cx-preflight');
+    // 发布后延迟退役（闲置会话立即关闭）：预检窗内旧值启动不漏接。
+    await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
+    await vi.waitFor(() => expect(maker.listActiveSessions()).toEqual([]));
+  });
 });
 
 describe('Maker initial plan persistence', () => {
