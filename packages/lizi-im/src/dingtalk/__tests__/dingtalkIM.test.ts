@@ -1047,6 +1047,26 @@ describe("DingTalkIM", () => {
     }
   });
 
+  it("keeps a partially matched run atomic while balancing its chunk", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n**z**\n**${"a".repeat(3481)}***,x*`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.at(-1)).toMatch(/^\*\*a+\*\*\*,x\*$/);
+      expect(chunks.join("").replace(/\*/g, "")).toBe(text.replace(/\*/g, ""));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([
     ["*", ""], ["_", ""], ["*", "x**"], ["_", "x__"],
   ])("falls back to bounded text for an indivisible oversized %s run with suffix %s", async (marker, suffix) => {

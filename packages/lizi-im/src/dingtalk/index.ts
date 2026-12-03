@@ -1209,7 +1209,13 @@ function safeMarkdownChunkBoundary(
       const openingEnd = delimiter.start + delimiter.opening.length;
       const closingStart = delimiter.end - delimiter.closing.length;
       const tokenStart = result < openingEnd ? delimiter.start : closingStart;
-      const tokenEnd = result < openingEnd ? openingEnd : delimiter.end;
+      const matchedEnd = result < openingEnd ? openingEnd : delimiter.end;
+      // A matched delimiter can consume only part of a raw run (e.g. **
+      // closes strong text inside ***). Never move forward into that run:
+      // doing so oscillates with the atomic-run adjustment above. The length
+      // pass can instead back up into content before reopening the span.
+      const rawRun = delimiterRuns.find((span) => span.start <= tokenStart && tokenStart < span.end);
+      const tokenEnd = Math.max(matchedEnd, rawRun?.end ?? matchedEnd);
       if (preferBeforeDelimiter && result >= closingStart) {
         const next = closingStart > chunkStart + 1
           ? closingStart - 1
@@ -1217,7 +1223,7 @@ function safeMarkdownChunkBoundary(
         if (next === result) return result;
         result = next;
       } else {
-        const next = tokenStart > chunkStart ? tokenStart : tokenEnd;
+        const next = tokenStart > chunkStart && result !== tokenStart ? tokenStart : tokenEnd;
         if (next === result) return result;
         result = next;
       }
