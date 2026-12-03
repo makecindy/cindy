@@ -167,6 +167,8 @@ export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
   /** Explicit user-initiated refresh: bypasses adaptive active/idle TTL after a short manual cooldown. */
   force?: boolean;
+  /** Observe a completed probe, separate from any cached value returned to the caller. */
+  onProbeResult?(usage: GhostHarnessUsage | null): void;
 }
 
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
@@ -264,8 +266,17 @@ interface UsageCacheEntry {
 }
 
 type UsageFlightOutcome =
-  | { kind: 'value'; value: GhostHarnessUsage | null }
+  | { kind: 'value'; value: GhostHarnessUsage | null; probeResult?: GhostHarnessUsage | null }
   | { kind: 'worker-failure'; fallbackValue: GhostHarnessUsage | null };
+
+function usageFromFlight(outcome: UsageFlightOutcome, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
+  if (outcome.kind === 'worker-failure') {
+    if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
+    return outcome.fallbackValue;
+  }
+  if (outcome.probeResult !== undefined) options?.onProbeResult?.(outcome.probeResult);
+  return outcome.value;
+}
 
 interface UsageFlightRecord {
   generation: number;
@@ -452,11 +463,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== existingFlight.generation || !find()) {
           return null;
         }
-        if (outcome.kind === 'worker-failure') {
-          if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
-          return outcome.fallbackValue;
-        }
-        return outcome.value;
+        return usageFromFlight(outcome, options);
       }
 
       const entry = usageCache.get(cacheKey);
@@ -498,6 +505,24 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
           return { kind: 'worker-failure', fallbackValue: target.value };
         }
+        if (raw === null || raw === undefined) {
+          // A plugin CLI probe (e.g. `agy /usage`) returns `null` both on transient timeouts/crashes
+          // and when no quota is available. Back off from 5m instead of locking into the full idle
+          // TTL, and keep the last valid snapshot until a retry succeeds or account status/login
+          // invalidates the cache.
+          target.lastAttemptAt = settledAt;
+          target.workerFailure = false;
+          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+          target.backoffUntil = settledAt + target.backoffMs;
+          if (target.backoffMs === 0) {
+            target.hasValue = true;
+            target.value = null;
+            target.lastRefreshAt = settledAt;
+            target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
+            return { kind: 'value', value: null, probeResult: null };
+          }
+          return { kind: 'value', value: target.value, probeResult: null };
+        }
         const parsed = parseGhostHarnessUsage(raw) ?? null;
         target.hasValue = true;
         target.value = parsed;
@@ -507,7 +532,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
         target.backoffMs = 0;
         target.backoffUntil = 0;
-        return { kind: 'value', value: parsed };
+        return { kind: 'value', value: parsed, probeResult: parsed };
       })();
       const flightRecord: UsageFlightRecord = { generation: startGen, promise: flight };
       usageInFlight.set(cacheKey, flightRecord);
@@ -516,11 +541,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
           return null;
         }
-        if (outcome.kind === 'worker-failure') {
-          if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
-          return outcome.fallbackValue;
-        }
-        return outcome.value;
+        return usageFromFlight(outcome, options);
       } catch (err) {
         if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
         const failedAt = nowFn();
