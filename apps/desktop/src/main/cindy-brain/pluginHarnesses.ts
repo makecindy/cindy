@@ -280,6 +280,7 @@ function harnessUsageResetTimesMs(usage: GhostHarnessUsage | null | undefined): 
 export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): ReconcilablePluginHarnessRegistry {
   const listeners = new Set<(list: PluginHarness[]) => void>();
   let current: PluginHarness[] | null = null;
+  let currentOwnerScope = '';
   // 基线是空列表:首次重算就有引擎时,先订阅的引擎侧也能收到通知。
   let fingerprint = '[]';
   const nowFn = () => (deps.now ? deps.now() : Date.now());
@@ -354,6 +355,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const snapshot = (list: PluginHarness[]) => list.map((item) => ({ ...item, availability: { ...item.availability } }));
   const reconcile = (ghosts?: InstalledGhost[]): PluginHarness[] => {
     const previous = current;
+    const scope = deps.ownerScopeKey?.() ?? '';
     const next = compute(ghosts);
     if (previous) {
       const nextByKey = new Map(next.map((item) => [item.key, item]));
@@ -372,6 +374,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     const nextFingerprint = JSON.stringify(next);
     const changed = nextFingerprint !== fingerprint;
     current = next;
+    currentOwnerScope = scope;
     fingerprint = nextFingerprint;
     if (!changed) return next;
     for (const listener of [...listeners]) {
@@ -403,7 +406,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   };
   return {
     list() {
-      return snapshot(current ?? reconcile());
+      const scope = deps.ownerScopeKey?.() ?? '';
+      return snapshot(current === null || scope !== currentOwnerScope ? reconcile() : current);
     },
     onChange(listener) {
       listeners.add(listener);
@@ -605,6 +609,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     },
     invalidate() {
       current = null;
+      currentOwnerScope = '';
       for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
         bumpUsageGeneration(cacheKey);
       }

@@ -304,7 +304,7 @@ import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/p
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
-import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
+import { getPluginHarnessRegistry, reconcilePluginHarnesses } from '../cindy-brain/pluginHarnesses.js';
 import {
   isPluginEngineKind,
   parseOfferedPluginEngines,
@@ -9948,6 +9948,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const start = () => {
           // Provider-group fallback may have changed the route since the instructions were prepared.
           o.readPluginEngineRoleBriefing = o.agentDeviceId ? undefined : promotedLeadBriefing;
+          // 启动恢复可能早于常驻插件激活到达：对本机 ACP 会话按当前已装插件即时对账一次，
+          // 避免因尚未注册 'acp' 引擎而报 Agent 'acp' is not registered。
+          if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
+            reconcilePluginHarnesses();
+          }
           return createSessionWithRuntimePlugins(o, creationSignal);
         };
         const open = async () => nativeHistoryResume || nativeRelocation?.nativeId
