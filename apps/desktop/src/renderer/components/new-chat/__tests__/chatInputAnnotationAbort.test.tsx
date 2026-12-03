@@ -1325,6 +1325,53 @@ it.each(['plain', 'external-html', 'forged-chip-marker'] as const)(
   },
 );
 
+// Cindy-to-Cindy clipboard round trips must retain reference semantics when a
+// large text selection also contains structured atoms. Plain text alone cannot
+// reconstruct the file mention or quote metadata used by the send pipeline.
+it('preserves structured references when re-pasting oversized Cindy clipboard content', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({ sessionId: 'composer-regression', runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc', initialWorkingDir: '/synthetic-workspace', initialModel: 'paste-model',
+    initialProviderId: 'paste-provider', onSend });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const original = 'x'.repeat(2_000_001);
+  await act(async () => h.editor!.commands.setContent(
+    `<p>${original}<span data-mention-chip="" data-kind="file" data-label="target.ts" data-path="/synthetic-workspace/target.ts">target.ts</span>` +
+    `<span data-mention-chip="" data-kind="session" data-label="Rosa" data-path="cindy://session/rosa-task">Rosa</span></p>` +
+    `<p><span data-composer-quote="" data-quote-text="quoted detail" data-source-path="/synthetic-workspace/target.ts" data-start-line="1" data-end-line="1">quoted detail</span></p>`,
+  ));
+  const editorView = h.editor!.view;
+  const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
+  expect(copied.text.length).toBeGreaterThan(2_000_000);
+  await act(async () => h.editor!.commands.clearContent());
+
+  fireEvent.paste(editorView.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) =>
+        type === 'text/html' ? copied.dom.innerHTML : type === 'text/plain' ? copied.text : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
+
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [sentText, , , , , mentions, options] = onSend.mock.calls[0];
+  expect(sentText).toBe(copied.text);
+  expect(mentions).toEqual([
+    { type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' },
+  ]);
+  expect(options.agentReferences).toEqual([
+    expect.objectContaining({ kind: 'session', sessionId: 'rosa-task' }),
+  ]);
+  expect(options.quotesEncoded).toBe(true);
+});
+
 // Remote-folder regression: the real editor and send pipeline must never
 // send the source folder as a path reference. The ordinary file payload must
 // carry the prepared archive, and failed preparation must preserve the draft.

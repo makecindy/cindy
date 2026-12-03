@@ -279,7 +279,13 @@ import {
 } from './PastedTextChipNode';
 import { QuickStartPillMark } from './QuickStartPillMark';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
-import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
+import {
+  DOMParser as ProseMirrorDOMParser,
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from '@tiptap/pm/model';
 import { Selection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import * as sessionService from '@/lib/sessionService';
@@ -1230,6 +1236,262 @@ function resolveModelThinkingIntent(input: {
     memory?.getThinking?.(kind, providerId, modelId) ??
     (!deviceLinkDeviceId ? getProviderModelThinking(kind, providerId, modelId) : undefined);
   return remembered ?? true;
+}
+
+const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 8_000_000;
+const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
+const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
+const MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH = 8_192;
+const MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES = 128_000;
+
+interface ClipboardHTMLTag {
+  end: number;
+  name: string;
+  closing: boolean;
+  raw: string;
+}
+
+/** Read a single HTML tag without treating `>` inside quoted attributes as its end. */
+function readClipboardHTMLTag(html: string, start: number): ClipboardHTMLTag | null {
+  if (html[start] !== '<' || html.startsWith('<!--', start)) return null;
+  let index = start + 1;
+  while (/\s/.test(html[index] ?? '')) index += 1;
+  const closing = html[index] === '/';
+  if (closing) index += 1;
+  const nameStart = index;
+  while (/[A-Za-z0-9:-]/.test(html[index] ?? '')) index += 1;
+  if (index === nameStart) return null;
+  const name = html.slice(nameStart, index).toLowerCase();
+  let quote = '';
+  for (; index < html.length; index += 1) {
+    const character = html[index];
+    if (quote) {
+      if (character === quote) quote = '';
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === '>') {
+      const raw = html.slice(start, index + 1);
+      return {
+        end: index + 1,
+        name,
+        closing,
+        raw,
+      };
+    }
+  }
+  return null;
+}
+
+function decodeClipboardHTMLAttribute(value: string): string {
+  const decoder = document.createElement('textarea');
+  decoder.innerHTML = value;
+  return decoder.value;
+}
+
+function escapeClipboardHTMLAttribute(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function readClipboardTagAttributes(tag: ClipboardHTMLTag): Map<string, string> {
+  const nameMatch = /^<\s*[A-Za-z0-9:-]+/.exec(tag.raw);
+  const attributes = new Map<string, string>();
+  if (!nameMatch) return attributes;
+  const source = tag.raw.slice(nameMatch[0].length, -1);
+  let index = 0;
+  while (index < source.length) {
+    while (/\s|\//.test(source[index] ?? '')) index += 1;
+    const nameStart = index;
+    while (/[A-Za-z0-9_:-]/.test(source[index] ?? '')) index += 1;
+    if (index === nameStart) {
+      index += 1;
+      continue;
+    }
+    const name = source.slice(nameStart, index).toLowerCase();
+    while (/\s/.test(source[index] ?? '')) index += 1;
+    let value = '';
+    if (source[index] === '=') {
+      index += 1;
+      while (/\s/.test(source[index] ?? '')) index += 1;
+      const quote = source[index] === '"' || source[index] === "'" ? source[index++] : '';
+      const valueStart = index;
+      if (quote) {
+        while (index < source.length && source[index] !== quote) index += 1;
+        value = source.slice(valueStart, index);
+        if (source[index] === quote) index += 1;
+      } else {
+        while (index < source.length && !/[\s>]/.test(source[index])) index += 1;
+        value = source.slice(valueStart, index);
+      }
+    }
+    if (!attributes.has(name)) attributes.set(name, decodeClipboardHTMLAttribute(value));
+  }
+  return attributes;
+}
+
+const MENTION_CLIPBOARD_ATTRIBUTES = new Set([
+  'data-mention-chip',
+  'data-kind',
+  'data-label',
+  'data-path',
+  'data-titled',
+  'data-agent-text',
+  'data-agent-text-truncated',
+  'data-source-label',
+  'data-source-description',
+  'data-plugin-id',
+]);
+const QUOTE_CLIPBOARD_ATTRIBUTES = new Set([
+  'data-composer-quote',
+  'data-quote-text',
+  'data-source-path',
+  'data-start-line',
+  'data-end-line',
+]);
+const CLIPBOARD_MENTION_KINDS = new Set([
+  'agent',
+  'bot',
+  'browser-tab',
+  'desktop-window',
+  'dir',
+  'file',
+  'plugin-capability',
+  'plugin-resource',
+  'project',
+  'session',
+  'slash',
+  'todo',
+]);
+
+/**
+ * Rebuild only supported reference atoms from oversized clipboard HTML.
+ * The HTML parser never sees the original large body: a bounded tag scan extracts
+ * a small allowlisted atom set, and ordinary text remains in pasted-text chips.
+ */
+function parseOversizedStructuredClipboard(
+  html: string,
+  text: string,
+  schema: Schema,
+  editor: Editor | null,
+  displayForText: (text: string) => string,
+): Slice | null {
+  if (!html || html.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS || !editor) return null;
+
+  const atomTags: string[] = [];
+  let atomBytes = 0;
+  let tagCount = 0;
+  let index = 0;
+  while (index < html.length) {
+    const start = html.indexOf('<', index);
+    if (start < 0) break;
+    if (html.startsWith('<!--', start)) {
+      const endComment = html.indexOf('-->', start + 4);
+      if (endComment < 0) return null;
+      index = endComment + 3;
+      continue;
+    }
+    const tag = readClipboardHTMLTag(html, start);
+    if (!tag) return null;
+    index = tag.end;
+    tagCount += 1;
+    if (tagCount > MAX_OVERSIZED_CLIPBOARD_TAGS) return null;
+    if (tag.closing || (tag.name !== 'span' && tag.name !== 'div')) continue;
+
+    const isMention = /\bdata-mention-chip(?:\s|=|\/|>)/i.test(tag.raw);
+    const isQuote = /\bdata-composer-quote(?:\s|=|\/|>)/i.test(tag.raw);
+    if (!isMention && !isQuote) continue;
+    if (isMention && tag.name !== 'span') return null;
+    if (tag.raw.length > MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH) return null;
+
+    const attributes = readClipboardTagAttributes(tag);
+    const allowed = isMention ? MENTION_CLIPBOARD_ATTRIBUTES : QUOTE_CLIPBOARD_ATTRIBUTES;
+    const safeAttributes = [...attributes]
+      .filter(([name]) => allowed.has(name))
+      .map(([name, value]) => ` ${name}="${escapeClipboardHTMLAttribute(value)}"`)
+      .join('');
+    if (isMention) {
+      const kind = attributes.get('data-kind');
+      if (!kind || !CLIPBOARD_MENTION_KINDS.has(kind) || !attributes.get('data-path')) return null;
+    } else if (!attributes.has('data-quote-text')) {
+      return null;
+    }
+    const safeTag = `<span${safeAttributes}></span>`;
+    atomBytes += safeTag.length;
+    atomTags.push(`<p>${safeTag}</p>`);
+    if (atomTags.length > MAX_OVERSIZED_CLIPBOARD_ATOMS || atomBytes > MAX_OVERSIZED_CLIPBOARD_ATOM_BYTES) {
+      return null;
+    }
+  }
+
+  if (atomTags.length === 0) return null;
+  let atomSlice: Slice;
+  try {
+    const container = document.createElement('div');
+    container.innerHTML = atomTags.join('');
+    atomSlice = ProseMirrorDOMParser.fromSchema(schema).parseSlice(container);
+  } catch {
+    return null;
+  }
+
+  const atoms: ProseMirrorNode[] = [];
+  atomSlice.content.descendants((node) => {
+    if (node.type.name === 'mentionChip' || node.type.name === 'composerQuote') atoms.push(node);
+  });
+  if (atoms.length !== atomTags.length) return null;
+
+  const output: ProseMirrorNode[] = [];
+  const createPastedTextCard = (value: string): ProseMirrorNode | null => {
+    if (!value) return null;
+    const nodeType = schema.nodes.pastedTextChip;
+    return nodeType ? nodeType.create({ text: value, display: displayForText(value) }) : null;
+  };
+  let cursor = 0;
+  for (const atom of atoms) {
+    const paragraph = schema.nodes.paragraph?.create(null, atom);
+    if (!paragraph) return null;
+    let projection: string;
+    try {
+      projection = serializeEditorSlice(editor, new Slice(Fragment.from(paragraph), 0, 0));
+    } catch {
+      return null;
+    }
+    if (!projection) return null;
+    const atomStart = text.indexOf(projection, cursor);
+    if (atomStart < 0) return null;
+
+    let textEnd = atomStart;
+    let nextCursor = atomStart + projection.length;
+    if (atom.type.name === 'composerQuote') {
+      // A standalone quote serializes as a separate block. Those separators are
+      // supplied by the serializer when the atom is reconstructed below.
+      if (textEnd >= cursor + 2 && text.slice(textEnd - 2, textEnd) === '\n\n') textEnd -= 2;
+      if (text.slice(nextCursor, nextCursor + 2) === '\n\n') nextCursor += 2;
+    }
+    const textPart = text.slice(cursor, textEnd);
+    if (textPart) {
+      const card = createPastedTextCard(textPart);
+      if (!card) return null;
+      output.push(card);
+    }
+    output.push(atom);
+    cursor = nextCursor;
+  }
+
+  const tail = text.slice(cursor);
+  if (tail) {
+    const card = createPastedTextCard(tail);
+    if (!card) return null;
+    output.push(card);
+  }
+
+  if (!output.some((node) => node.type.name === 'pastedTextChip')) return null;
+  const paragraph = schema.nodes.paragraph?.create(null, Fragment.fromArray(output));
+  if (!paragraph) return null;
+  const candidate = new Slice(Fragment.from(paragraph), 0, 0);
+  return serializeEditorSlice(editor, candidate) === text ? candidate : null;
 }
 
 export function ChatInput({
@@ -2584,13 +2846,24 @@ export function ChatInput({
             Array.from(clipboard.items).some((item) => item.kind === 'file')
           ) return false;
 
-          // Clipboard HTML is untrusted and can forge our chip attributes.
-          // Fold oversized plain text before ProseMirror parses one paragraph
-          // per line; handlePaste still restores chip HTML below the size limit.
+          // Never hand multi-megabyte clipboard HTML to ProseMirror. A bounded
+          // extractor can preserve Cindy reference atoms while ordinary text
+          // stays folded in the existing paste-card node.
           event.preventDefault();
           if (composerMutationLockedRef.current) return true;
           onComposerTypingRef.current?.();
-          insertPastedTextChip(view, text);
+          const structuredSlice = parseOversizedStructuredClipboard(
+            clipboard.getData('text/html'),
+            text,
+            view.state.schema,
+            editorRef.current,
+            (value) => tRef.current('newChat.pastedText.chipLabel', { lines: countPasteLines(value) }),
+          );
+          if (structuredSlice) {
+            view.dispatch(view.state.tr.replaceSelection(structuredSlice).scrollIntoView());
+          } else {
+            insertPastedTextChip(view, text);
+          }
           return true;
         },
         dragstart: (_view, event) => {
