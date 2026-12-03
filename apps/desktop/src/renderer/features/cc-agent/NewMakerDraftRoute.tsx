@@ -191,6 +191,7 @@ import {
 import {
   getProviderModelEffort,
   getProviderModelFast,
+  setProviderModelEffort,
   hasAnyProviderModelOverride,
   setProviderModelFast,
   useProviderModelMemoryVersion,
@@ -1972,6 +1973,21 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     providerId: 'openai',
     effort: sshDraftSelection?.effort ?? currentPrefs.effort,
   } : currentPrefs;
+  // #14669:切到 SSH Codex 项目时待播种的恢复组合;主机切换传播后由 seeding effect 消费。
+  const pendingSshRestoreRef = useRef<{
+    hostId: string; model: string; effort: Effort; fastMode: boolean | 'ultrafast';
+  } | null>(null);
+  // #14669 SSH-CODEX-RESTORE-SEED: applyDraftTarget 只登记恢复组合;SSH 的显示/提交读
+  // useSshCodexDraftSelection(组件内 state,按主机+owner 键控),必须等主机切换传播且目录
+  // ready 后在这里播种,hook 会按目标主机目录校准该组合。
+  useEffect(() => {
+    // #14669 SSH-CODEX-RESTORE-SEED
+    const pending = pendingSshRestoreRef.current;
+    if (!pending || pending.hostId !== sshCodexDraftHostId) return;
+    if (sshCodexDraft.status !== 'ready') return;
+    pendingSshRestoreRef.current = null;
+    patchSshDraftSelection({ model: pending.model, effort: pending.effort, fastMode: pending.fastMode });
+  }, [sshCodexDraftHostId, sshCodexDraft.status, patchSshDraftSelection]);
   const draftLocalProviders = useMemo(
     () => sshCodexDraftHostId ? mergeSshCodexCatalog(localProviders, sshCodexDraft.providers) : localProviders,
     [sshCodexDraftHostId, localProviders, sshCodexDraft.providers],
@@ -3656,6 +3672,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             {
               vendor: draft.vendor,
               model: currentPrefs.model,
+              providerId: currentPrefs.providerId ?? null,
               effort: draft.effortByModel[currentPrefs.model] ?? currentPrefs.effort,
               fastMode: getFastModeForModel(currentPrefs.model),
               workingDir: draft.workingDir,
@@ -3693,13 +3710,39 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ...(deviceChanged || req.workingDir == null ? { extraDirs: [], writableDirs: [] } : {}),
       });
       if (engineRestore) {
+        // 来源与模型成对恢复:目录能证明历史来源不提供该模型时才归 null(跟随默认路由),
+        // 否则保留历史来源 —— 浅合并留下旧来源会造出「显式但不可路由」的组合,发送入口直接拒。
+        const restoredSource = resolveDraftProviderForModel(
+          engineRestore.providerId,
+          engineRestore.model,
+          req.remoteSnapshot?.providers ?? agentCatalogProviders,
+          dbToMakerAgentKind(engineRestore.vendor),
+        );
         patchVendorPrefs(
           engineRestore.vendor,
-          { model: engineRestore.model, effort: engineRestore.effort },
+          { model: engineRestore.model, effort: engineRestore.effort, providerId: restoredSource },
           { selectVendor: true },
         );
         setEffortForModel(engineRestore.model, engineRestore.effort);
         setFastModeForModel(engineRestore.model, engineRestore.fastMode);
+        // pill/发送参数的权威读源是 per-(agent,来源,模型) 预设(getProviderModelEffort/Fast
+        // 优先 per-agent 全局槽);只写旧版逐模型 map 不会生效。
+        const presetSource = restoredSource ?? currentPrefs.providerId ?? engineRestore.providerId;
+        if (presetSource) {
+          const presetAgent = dbToMakerAgentKind(engineRestore.vendor);
+          setProviderModelEffort(presetAgent, presetSource, engineRestore.model, engineRestore.effort);
+          setProviderModelFast(presetAgent, presetSource, engineRestore.model, engineRestore.fastMode);
+        }
+        // SSH Codex 的显示/提交读组件内 hook(useSshCodexDraftSelection),这里只登记待播种组合,
+        // 等主机切换传播、目录 ready 后由 seeding effect 校准播种。
+        if (req.remoteHostId && engineRestore.vendor === 'codex') {
+          pendingSshRestoreRef.current = {
+            hostId: req.remoteHostId,
+            model: engineRestore.model,
+            effort: engineRestore.effort,
+            fastMode: engineRestore.fastMode,
+          };
+        }
       }
     },
     [
@@ -3710,6 +3753,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draft.vendor,
       draft.lastByVendor,
       draft.effortByModel,
+      agentCatalogProviders,
       capabilityAgentKind,
       stripProjectRelativeMentions,
     ],

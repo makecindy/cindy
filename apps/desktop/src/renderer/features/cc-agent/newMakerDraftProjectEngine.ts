@@ -24,6 +24,8 @@ export interface ProjectEngineHistoryRow {
   workspaceKind?: 'project' | 'dialogue';
   agentKind: string;
   model: string;
+  /** 历史会话实际使用的来源；与模型成对恢复，避免浅合并留下旧来源造成不可发送组合。 */
+  providerId?: string | null;
   effort: Effort;
   fastMode: boolean | 'ultrafast';
   updatedAt: string;
@@ -32,6 +34,7 @@ export interface ProjectEngineHistoryRow {
 export interface ProjectEngineRestorePatch {
   vendor: MakerVendor;
   model: string;
+  providerId: string | null;
   effort: Effort;
   fastMode: boolean | 'ultrafast';
 }
@@ -56,7 +59,10 @@ function targetKey(value: ProjectEngineTarget): string {
 }
 
 export function projectEngineRestorePatch(
-  current: ProjectEngineTarget & { vendor: MakerVendor; model: string; effort: Effort; fastMode: boolean | 'ultrafast' },
+  current: ProjectEngineTarget & {
+    vendor: MakerVendor; model: string; providerId?: string | null;
+    effort: Effort; fastMode: boolean | 'ultrafast';
+  },
   target: ProjectEngineTarget,
   history: readonly ProjectEngineHistoryRow[],
 ): ProjectEngineRestorePatch | null {
@@ -78,12 +84,14 @@ export function projectEngineRestorePatch(
   if (!latest) return null;
   if (!RESTORABLE_VENDORS.has(latest.agentKind)) return null;
   const vendor = latest.agentKind as MakerVendor;
-  // 只有四元组全同才跳过：同引擎同模型但档位/速度不同仍要恢复。
+  const providerId = latest.providerId ?? null;
+  // 五元组全同才跳过：同引擎同模型但档位/速度/来源不同仍要恢复。
   if (
     vendor === current.vendor
     && latest.model === current.model
+    && providerId === (current.providerId ?? null)
     && latest.effort === current.effort
     && latest.fastMode === current.fastMode
   ) return null;
-  return { vendor, model: latest.model, effort: latest.effort, fastMode: latest.fastMode };
+  return { vendor, model: latest.model, providerId, effort: latest.effort, fastMode: latest.fastMode };
 }

@@ -16,7 +16,14 @@ import {
   clearDraft, getDraft, patchDraft, patchVendorPrefs,
   getFastModeForModel, setEffortForModel, setFastModeForModel,
 } from '@/state/newMakerDraft';
+import {
+  getProviderModelEffort, getProviderModelFast,
+  clearProviderModelEffort, clearProviderModelFast,
+  setProviderModelEffort, setProviderModelFast,
+} from '@/state/providerModelMemory';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
+import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
+import { resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
 import { projectEngineRestorePatch } from '../newMakerDraftProjectEngine';
 
 const source = ts.createSourceFile(
@@ -62,7 +69,7 @@ function historyRow(over: Record<string, unknown> = {}) {
   };
 }
 
-function run(rows: unknown[], req: Record<string, unknown>) {
+function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] = []) {
   const draft = getDraft();
   const prefs = draft.lastByVendor[draft.vendor];
   const noop = () => {};
@@ -70,6 +77,7 @@ function run(rows: unknown[], req: Record<string, unknown>) {
   const fn = applyDraftTarget({
     draft,
     currentPrefs: prefs,
+    agentCatalogProviders: catalog,
     effectiveDeviceLinkDeviceId: draft.deviceLinkDeviceId,
     effectiveRemoteHostId: draft.remoteHostId,
     effectiveAgentDeviceId: draft.agentDeviceId,
@@ -80,6 +88,7 @@ function run(rows: unknown[], req: Record<string, unknown>) {
     sessionsStore: { getByFilter: (filter: string) => (filter === 'active' ? rows : []) },
     // 真实 store 写入
     patchDraft, patchVendorPrefs, setEffortForModel, setFastModeForModel, getFastModeForModel,
+    resolveDraftProviderForModel, setProviderModelEffort, setProviderModelFast, dbToMakerAgentKind,
     stripProjectRelativeMentions: noop,
     recordRecentDeviceUsage: noop, rememberDeviceTaskWorkspace: noop, rememberRemoteDraftDefaults: noop,
     setRemoteDraftState: noop, setDlSel: noop,
@@ -154,5 +163,112 @@ describe('#14669 引擎恢复落到真实草稿', () => {
     expect(draft.model).toBeUndefined();
     expect(draft.effort).toBeUndefined();
     expect(draft.fastMode).toBeUndefined();
+  });
+});
+
+// ── 评审 P2（codex @ 36969d93）：读路径必须真的拿到恢复值 ──────────────────────
+
+function provider(id: string, piModels: string[]) {
+  return {
+    id, name: id, source: 'user', connected: true,
+    agents: ['pi', 'cc', 'codex'], auth: { method: 'none' },
+    routing: { pi: { upstream: 'https://provider.invalid', authStrategy: 'none' } },
+    models: {
+      pi: piModels.map((m) => ({
+        id: m, name: m, contextWindow: 200_000,
+        efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', effortsUnknown: false,
+      })),
+    },
+  };
+}
+
+const MODEL = 'gpt-6.1-sol';
+
+describe('#14669 恢复值进入真实读路径', () => {
+  beforeEach(() => {
+    clearDraft();
+    patchDraft({ vendor: 'cc', workingDir: '/Users/me/local', remoteHostId: null, deviceLinkDeviceId: null });
+    patchVendorPrefs('cc', { model: 'claude-opus-5-5', effort: 'medium', providerId: 'source-a' });
+    for (const src of ['source-a', 'source-b']) {
+      clearProviderModelEffort('pi', src, MODEL);
+      clearProviderModelFast('pi', src, MODEL);
+    }
+  });
+
+  it('providerId 与模型成对恢复：目录提供该模型时保留历史来源', () => {
+    run([historyRow({ providerId: 'source-b' })], TO_SSH, [provider('source-b', [MODEL])]);
+    expect(getDraft().lastByVendor.pi.providerId).toBe('source-b');
+    expect(getDraft().lastByVendor.pi.model).toBe(MODEL);
+  });
+
+  it('目录能证明历史来源不提供该模型时 providerId 归 null，不静默换成别的来源', () => {
+    run([historyRow({ providerId: 'source-b' })], TO_SSH, [provider('source-b', [])]);
+    expect(getDraft().lastByVendor.pi.providerId).toBeNull();
+  });
+
+  it('档位/Fast 写进 providerModelMemory 预设（getProviderModelEffort/Fast 的读源）', () => {
+    run([historyRow({ providerId: 'source-b' })], TO_SSH, [provider('source-b', [MODEL])]);
+    expect(getProviderModelEffort('pi', 'source-b', MODEL)).toBe('high');
+    expect(getProviderModelFast('pi', 'source-b', MODEL)).toBe('ultrafast');
+  });
+});
+
+// SSH Codex 的选择状态是组件内 useState（useSshCodexDraftSelection），只能在主机切换
+// 传播后经 patch 播种；这里源码级求值那条 seeding effect。
+function sshSeedEffect(bindings: Record<string, unknown>): () => void {
+  let expression: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (!expression && ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+      && node.getText(source).includes('#14669 SSH-CODEX-RESTORE-SEED')) {
+      expression = node.arguments[0];
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (!expression) throw new Error('ssh restore seed effect not found');
+  const code = ts.transpileModule(`const callback = ${expression.getText(source)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const keys = Object.keys(bindings);
+  return new Function(...keys, code + ';return callback;')(...Object.values(bindings)) as () => void;
+}
+
+describe('#14669 SSH Codex 恢复播种', () => {
+  it('主机匹配且目录 ready 时把恢复组合 patch 进 SSH 选择状态并消费 pending', () => {
+    const pending = { current: { hostId: 'wsl-ubuntu', model: MODEL, effort: 'high', fastMode: 'ultrafast' } };
+    const patch = vi.fn();
+    sshSeedEffect({
+      pendingSshRestoreRef: pending,
+      sshCodexDraftHostId: 'wsl-ubuntu',
+      sshCodexDraft: { providers: [provider('openai', [MODEL])], status: 'ready' },
+      patchSshDraftSelection: patch,
+    })();
+    expect(patch).toHaveBeenCalledWith({ model: MODEL, effort: 'high', fastMode: 'ultrafast' });
+    expect(pending.current).toBeNull();
+  });
+
+  it('主机不匹配时不播种（不串到别台主机的选择）', () => {
+    const pending = { current: { hostId: 'wsl-ubuntu', model: MODEL, effort: 'high', fastMode: false } };
+    const patch = vi.fn();
+    sshSeedEffect({
+      pendingSshRestoreRef: pending,
+      sshCodexDraftHostId: 'other-host',
+      sshCodexDraft: { providers: [], status: 'ready' },
+      patchSshDraftSelection: patch,
+    })();
+    expect(patch).not.toHaveBeenCalled();
+    expect(pending.current).not.toBeNull();
+  });
+
+  it('目录还在 loading 时不播种（等校准依据就绪）', () => {
+    const pending = { current: { hostId: 'wsl-ubuntu', model: MODEL, effort: 'high', fastMode: false } };
+    const patch = vi.fn();
+    sshSeedEffect({
+      pendingSshRestoreRef: pending,
+      sshCodexDraftHostId: 'wsl-ubuntu',
+      sshCodexDraft: { providers: [], status: 'loading' },
+      patchSshDraftSelection: patch,
+    })();
+    expect(patch).not.toHaveBeenCalled();
   });
 });

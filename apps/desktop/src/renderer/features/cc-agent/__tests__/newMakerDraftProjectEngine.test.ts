@@ -36,7 +36,7 @@ const target = { workingDir: '/root/projects/demo', remoteHostId: 'wsl-ubuntu' }
 describe('projectEngineRestorePatch (#14669)', () => {
   it('切到 SSH 项目时恢复该项目最近会话的引擎与模型', () => {
     expect(projectEngineRestorePatch(current, target, [row()]))
-      .toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', effort: 'high', fastMode: false });
+      .toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', providerId: null, effort: 'high', fastMode: false });
   });
 
   it('取最近一条会话（updatedAt 最大）', () => {
@@ -85,7 +85,7 @@ describe('projectEngineRestorePatch (#14669)', () => {
   it('引擎与模型相同但档位/速度不同时仍然恢复（不因同引擎同模型早退）', () => {
     const sameEngine = { ...current, vendor: 'pi' as const, model: 'gpt-6.1-sol', effort: 'low' as const, fastMode: false as const };
     expect(projectEngineRestorePatch(sameEngine, target, [row({ effort: 'high', fastMode: 'ultrafast' })]))
-      .toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', effort: 'high', fastMode: 'ultrafast' });
+      .toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', providerId: null, effort: 'high', fastMode: 'ultrafast' });
   });
 
   it('四元组完全一致时不产生补丁（避免无意义写入）', () => {
@@ -118,7 +118,7 @@ describe('projectEngineRestorePatch (#14669)', () => {
       { ...current, deviceLinkDeviceId: 'device-a' },
       { workingDir: '/root/projects/demo', remoteHostId: null, deviceLinkDeviceId: 'device-a' },
       [row({ remoteHostId: null, deviceLinkDeviceId: 'device-a' })],
-    )).toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', effort: 'high', fastMode: false });
+    )).toEqual({ vendor: 'pi', model: 'gpt-6.1-sol', providerId: null, effort: 'high', fastMode: false });
   });
 
   it('Agent 在另一台电脑（agentDeviceId）也算不同目标，不串用本机历史', () => {
