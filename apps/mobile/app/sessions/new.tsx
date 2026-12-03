@@ -355,6 +355,11 @@ import { VoiceRecordingPillContent, useMobileVoiceRecordingTimer } from '@/sessi
 import { VoicePillWidthFrame } from '@/session/voicePillWidthMotion';
 import { useMobileVoiceProcessingIndicator } from '@/session/useMobileVoiceProcessingIndicator';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
+import {
+  consumeShortcutAutoVoice,
+  peekShortcutAutoVoice,
+  subscribeShortcutAutoVoice,
+} from '@/shortcuts/shortcutIntent';
 import { useComposerCardTransition } from '@/session/useComposerCardTransition';
 import { ComposerKeyboardAvoidingView } from '@/session/ComposerKeyboardAvoidingView';
 import { useComposerResize } from '@/session/useComposerResize';
@@ -3984,6 +3989,34 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     handheldStopAfterStartRef.current = false;
     void finishVoiceRecording();
   }, [finishVoiceRecording, voiceState]);
+
+  // iOS Shortcuts / Action Button "Voice New Task": immediately open voice recording once this
+  // screen is focused, foreground-active (tracked via `pluginAppActive` AppState listener),
+  // and has a selected computer ready.
+  const [shortcutAutoVoiceTick, setShortcutAutoVoiceTick] = useState(0);
+  useEffect(
+    () => subscribeShortcutAutoVoice(() => setShortcutAutoVoiceTick((n) => n + 1)),
+    [],
+  );
+  useEffect(() => {
+    const pending = peekShortcutAutoVoice();
+    if (!pending) return;
+    if (!isShareTargetFocused || !pluginAppActive) return;
+    if (!selectedDeviceId || creating || voiceIsProcessing || voiceState !== 'idle') return;
+    if (pending.deviceId && pending.deviceId !== selectedDeviceId) return;
+    if (!consumeShortcutAutoVoice()) return;
+    handleVoiceButtonPressIn();
+    voiceStartedOnPressInRef.current = false;
+  }, [
+    creating,
+    handleVoiceButtonPressIn,
+    isShareTargetFocused,
+    pluginAppActive,
+    selectedDeviceId,
+    shortcutAutoVoiceTick,
+    voiceIsProcessing,
+    voiceState,
+  ]);
 
   useEffect(() => {
     return () => {

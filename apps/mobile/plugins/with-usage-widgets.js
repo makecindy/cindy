@@ -14,6 +14,7 @@ const SOURCES = [
   'UsageWidgetViews.swift',
   'SingleSourceViews.swift',
   'ComputerIntent.swift',
+  'CindyControlWidgets.swift',
   'CindyAgentActivityWidget.swift',
   'CindyAgentActivityAttributes.swift',
 ];
