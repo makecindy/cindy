@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import type { CustomProviderConfig } from '@cindy/model-providers';
 
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+} from '../../../shared/pluginEngines.js';
+import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
 import {
   createPluginHarnessModelProxyOpener,
   openPluginHarnessModelProxy,
@@ -385,5 +391,34 @@ describe('pluginHarnessModelProxy', () => {
 
     boundaryPending = true;
     await expect(open('grok-acp:grok', { providerId: 'xai', model: 'grok-4.6' })).rejects.toThrow(/boundary/);
+  });
+
+  it('parses host-routed providerIds containing colons (e.g. legacy custom:xai) consistently across all parsers', () => {
+    const routed = 'acp-plugin:_root__grok-acp:grok@custom:xai';
+    expect(acpHarnessKeyFromProviderId(routed)).toBe('_root__grok-acp:grok');
+    expect(acpHostProviderIdFromProviderId(routed)).toBe('custom:xai');
+    expect(pluginEngineKeyFromProviderId(routed)).toBe('_root__grok-acp:grok');
+    expect(pluginEngineHostProviderIdFromProviderId(routed)).toBe('custom:xai');
+    expect(parsePluginEngineProviderId(routed)).toEqual({
+      providerId: routed,
+      engineKey: '_root__grok-acp:grok',
+      ghostId: '_root__grok-acp',
+      harnessId: 'grok',
+      suffix: null,
+      hostProviderId: 'custom:xai',
+    });
+
+    for (const invalid of [
+      'acp-plugin:_root__grok-acp:grok@',
+      'acp-plugin:_root__grok-acp:@custom:xai',
+      'acp-plugin:_root__grok-acp:grok@a@b',
+      'acp-plugin:_root__grok-acp:grok~abcd1234@xai',
+    ]) {
+      expect(acpHarnessKeyFromProviderId(invalid)).toBeNull();
+      expect(acpHostProviderIdFromProviderId(invalid)).toBeNull();
+      expect(pluginEngineKeyFromProviderId(invalid)).toBeNull();
+      expect(pluginEngineHostProviderIdFromProviderId(invalid)).toBeNull();
+      expect(parsePluginEngineProviderId(invalid)).toBeNull();
+    }
   });
 });

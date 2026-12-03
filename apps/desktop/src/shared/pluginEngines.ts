@@ -282,14 +282,18 @@ export function pluginEngineHostRoutedProviderId(key: string, hostProviderId: st
 export function pluginEngineKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
   const separator = raw.lastIndexOf(':');
   if (separator <= 0 || separator >= raw.length - 1) return null;
-  const harness = raw.slice(separator + 1);
-  const at = harness.indexOf('@');
-  if (at >= 0) {
-    const hostProvider = harness.slice(at + 1);
-    return at > 0 && HOST_PROVIDER_ID_RE.test(hostProvider) ? raw.slice(0, separator + 1 + at) : null;
-  }
   return raw;
 }
 
@@ -297,13 +301,15 @@ export function pluginEngineKeyFromProviderId(providerId: string | null | undefi
 export function pluginEngineHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(PLUGIN_ENGINE_PROVIDER_PREFIX.length);
-  const separator = raw.lastIndexOf(':');
-  if (separator <= 0 || separator >= raw.length - 1) return null;
-  const harness = raw.slice(separator + 1);
-  const at = harness.indexOf('@');
+  const at = raw.indexOf('@');
   if (at <= 0) return null;
-  const hostProvider = harness.slice(at + 1);
-  return HOST_PROVIDER_ID_RE.test(hostProvider) ? hostProvider : null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
 }
 
 export function isPluginEngineKind(kind: unknown): kind is typeof PLUGIN_ENGINE_AGENT_KIND {

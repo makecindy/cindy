@@ -80,14 +80,19 @@ const HOST_PROVIDER_ID_RE = /^[^\s\u0000-\u001f\u007f@]{1,128}$/;
 export function acpHarnessKeyFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
+  const at = raw.indexOf('@');
+  if (at >= 0) {
+    const base = raw.slice(0, at);
+    const hostProvider = raw.slice(at + 1);
+    if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+    const separator = base.lastIndexOf(':');
+    if (separator <= 0 || separator >= base.length - 1) return null;
+    const harness = base.slice(separator + 1);
+    return harness.includes('~') ? null : base;
+  }
   const separator = raw.lastIndexOf(':');
   if (separator <= 0 || separator >= raw.length - 1) return null;
   const harness = raw.slice(separator + 1);
-  const at = harness.indexOf('@');
-  if (at >= 0) {
-    const hostProvider = harness.slice(at + 1);
-    return at > 0 && HOST_PROVIDER_ID_RE.test(hostProvider) ? raw.slice(0, separator + 1 + at) : null;
-  }
   const tilde = harness.indexOf('~');
   if (tilde < 0) return raw;
   return tilde > 0 && /^[a-z0-9]{8}$/.test(harness.slice(tilde + 1)) ? raw.slice(0, separator + 1 + tilde) : null;
@@ -97,13 +102,15 @@ export function acpHarnessKeyFromProviderId(providerId: string | null | undefine
 export function acpHostProviderIdFromProviderId(providerId: string | null | undefined): string | null {
   if (!providerId || !providerId.startsWith(ACP_PLUGIN_PROVIDER_PREFIX)) return null;
   const raw = providerId.slice(ACP_PLUGIN_PROVIDER_PREFIX.length);
-  const separator = raw.lastIndexOf(':');
-  if (separator <= 0 || separator >= raw.length - 1) return null;
-  const harness = raw.slice(separator + 1);
-  const at = harness.indexOf('@');
+  const at = raw.indexOf('@');
   if (at <= 0) return null;
-  const hostProvider = harness.slice(at + 1);
-  return HOST_PROVIDER_ID_RE.test(hostProvider) ? hostProvider : null;
+  const base = raw.slice(0, at);
+  const hostProvider = raw.slice(at + 1);
+  if (!HOST_PROVIDER_ID_RE.test(hostProvider)) return null;
+  const separator = base.lastIndexOf(':');
+  if (separator <= 0 || separator >= base.length - 1) return null;
+  const harness = base.slice(separator + 1);
+  return harness.includes('~') ? null : hostProvider;
 }
 
 export function acpProviderIdForHarness(key: string): string {
