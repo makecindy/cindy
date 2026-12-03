@@ -847,10 +847,12 @@ describe('Cindy Core media invocation state and security boundary', () => {
   // A selected Google /v1beta runtime with a discovered image model must use
   // its own key and Gemini Guide for both text and managed reference images.
   it.each([
-    ['image.generate', 'gemini-3.1-flash-image', false],
-    ['image.edit', 'gemini-nano-banana-2.1', false],
-    ['image.edit', 'gemini-nano-banana-2.1', true],
-  ] as const)('binds %s for %s to the selected Google connection (key rotated: %s)', async (capability, modelId, rotateKey) => {
+    ['image.generate', 'gemini-3.1-flash-image', 'normal'],
+    ['image.edit', 'gemini-nano-banana-2.1', 'normal'],
+    ['image.edit', 'gemini-nano-banana-2.1', 'proxy-rotation'],
+    ['image.edit', 'gemini-nano-banana-2.1', 'after-send-rotation'],
+    ['image.generate', 'gemini-3.1-flash-image', 'oversized-response'],
+  ] as const)('binds %s for %s to the selected Google connection (%s)', async (capability, modelId, scenario) => {
     const baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
     const declaration = { id: modelId, name: 'Gemini image', mode: 'image_generation' as const,
       modalities: { input: ['text', 'image'], output: ['image'] } };
@@ -876,7 +878,11 @@ describe('Cindy Core media invocation state and security boundary', () => {
     mocks.resolvedGuide.mockImplementation(async (target: { providerId: string; modelId: string; agent: AgentKind }) => {
       expect(target).toEqual({ providerId: provider.id, modelId, agent: 'pi' });
       const protocol = customMediaGuideProtocol(provider, target.modelId, target.agent) ?? 'gateway';
-      return { source: 'official', protocol, value: (await mocks.guide(target.modelId, protocol)).guide };
+      const value = (await mocks.guide(target.modelId, protocol)).guide;
+      if (scenario === 'oversized-response') {
+        for (const operation of value.operations) operation.request.maxResponseBytes = 64;
+      }
+      return { source: 'official', protocol, value };
     });
     const prepared = await callCindyMedia({ action: 'prepare', providerId: provider.id, modelId, capability, sourceAgent: 'pi' });
     expect(mocks.guide).toHaveBeenCalledExactlyOnceWith(modelId, 'gemini');
@@ -890,15 +896,29 @@ describe('Cindy Core media invocation state and security boundary', () => {
     const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ size: PNG.length } as Awaited<ReturnType<typeof fs.stat>>);
     const read = vi.spyOn(fs, 'readFile').mockResolvedValue(PNG);
     mocks.resolveBlob.mockReturnValue({ absPath: file, mimeType: 'image/png' });
-    mocks.outboundFetch.mockResolvedValueOnce(Response.json({
-      candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG.toString('base64') } }] } }],
-    }));
-    if (rotateKey) mocks.onClaim.mockImplementation(() => { key = 'fake-rotated-key'; });
+    // Unit: simulate key rotation on each side of the transport's actual
+    // dispatch gate. A rejected dispatch must not issue a paid request.
+    const sends = vi.fn();
+    mocks.outboundFetch.mockImplementationOnce(async (_url, _init, beforeDispatch?: () => void) => {
+      if (scenario === 'proxy-rotation') key = 'fake-rotated-key';
+      beforeDispatch?.();
+      sends();
+      if (scenario === 'after-send-rotation') key = 'fake-rotated-key';
+      return Response.json({
+        candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG.toString('base64') } }] } }],
+      });
+    });
     try {
       const result = await callCindyMedia({ action: 'request', invocationId, body: { prompt: 'cat', ...(reference ? { image: reference } : {}) } });
-      if (rotateKey) {
+      if (scenario === 'proxy-rotation') {
         expect(result).toMatchObject({ ok: false, errorCode: 'CONNECTION_CHANGED', outcomeKnown: true });
-        expect(mocks.outboundFetch).not.toHaveBeenCalled();
+        expect(sends).not.toHaveBeenCalled();
+        return;
+      }
+      if (scenario === 'oversized-response') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', outcomeKnown: false });
+        expect(result).toEqual(expect.objectContaining({ message: expect.stringContaining('64 字节') }));
+        expect(mocks.ingestMedia).not.toHaveBeenCalled();
         return;
       }
       expect(result).toMatchObject({ ok: true, status: 'complete' });

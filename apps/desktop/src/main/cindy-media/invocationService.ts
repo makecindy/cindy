@@ -1109,27 +1109,29 @@ async function submitProviderInvocation(
     const signal = AbortSignal.timeout(invocation.guide.request.timeoutMs);
     const channel = connection && createGeminiImageChannel({
       getApiKey: () => connection.headers['x-goog-api-key'] ?? null,
-      fetchImplementation: ((url, init) => {
-        const headers = new Headers(init?.headers);
-        for (const [name, value] of Object.entries(connection.headers)) {
-          if (!headers.has(name)) headers.set(name, value);
-        }
-        return outboundFetch(url as string, { ...init, headers, redirect: 'error' });
-      }) as typeof fetch,
-      beforeDispatch: () => {
-        try {
-          assertAuthScope(scope, invocation.owner);
-          connection.assertCurrent();
-          const current = resolveProviderMediaModel(providerId, invocation.modelId, invocation.capability);
-          if (!current || !(current.sourceAgents ?? [current.sourceAgent]).includes(sourceAgent)) {
-            throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用，本次生成未发出');
+      fetchImplementation: (async (url, init) => {
+        const headers = new Headers(connection.headers);
+        for (const [name, value] of new Headers(init?.headers)) headers.set(name, value);
+        const response = await outboundFetch(url as string, { ...init, headers, redirect: 'error' }, () => {
+          try {
+            assertAuthScope(scope, invocation.owner);
+            connection.assertCurrent();
+            const current = resolveProviderMediaModel(providerId, invocation.modelId, invocation.capability);
+            if (!current || !(current.sourceAgents ?? [current.sourceAgent]).includes(sourceAgent)) {
+              throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用，本次生成未发出');
+            }
+          } catch (error) {
+            dispatchBlocked = error instanceof MediaInvocationError ? error
+              : new MediaInvocationError('CONNECTION_CHANGED', '图像连接已改变，本次生成未发出');
+            throw dispatchBlocked;
           }
-        } catch (error) {
-          dispatchBlocked = error instanceof MediaInvocationError ? error
-            : new MediaInvocationError('CONNECTION_CHANGED', '图像连接已改变，本次生成未发出');
-          throw dispatchBlocked;
-        }
-      },
+        });
+        const bytes = await readBoundedResponse(response, invocation.guide.request.maxResponseBytes);
+        return new Response(bytes.length ? new Uint8Array(bytes) : null, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }) as typeof fetch,
     });
     const imageRequest = { model: providerModel.id, ...input, signal };
     const result = channel ? decodeImageResponse(await (
@@ -1155,7 +1157,6 @@ async function submitProviderInvocation(
       ...input,
       signal,
     });
-    if (connection) scope.assertSourceCurrent = connection.assertCurrent;
     assertAuthScope(scope, invocation.owner);
     if ('url' in result) {
       // Persist the successful generation before downloading. A denied/failed
