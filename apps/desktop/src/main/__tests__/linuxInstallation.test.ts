@@ -129,18 +129,15 @@ describe('Linux install routing', () => {
     }
   });
 
-  it.each([
+  // POSIX file:// URIs and absolute paths only arrive from Linux .desktop launches;
+  // Windows argv routing deliberately accepts only drive/UNC paths, so these
+  // Linux-shaped fixtures are not valid inputs there.
+  it.skipIf(process.platform === 'win32').each([
     {
       label: 'second-instance double-click .cindy file:// URI',
       argv: ['/usr/lib/cindy/Cindy', 'file:///home/user/my%20plugin.cindy'],
       cwd: '/home/user',
       expected: { type: 'cindy-file', filePath: '/home/user/my plugin.cindy' },
-    },
-    {
-      label: 'second-instance relative .cindy path resolved against caller workingDirectory',
-      argv: ['/usr/lib/cindy/Cindy', './local.cindy'],
-      cwd: '/home/user/Downloads',
-      expected: { type: 'cindy-file', filePath: path.resolve('/home/user/Downloads', './local.cindy') },
     },
     {
       label: 'second-instance double-click .cshare file:// URI',
@@ -153,6 +150,17 @@ describe('Linux install routing', () => {
       argv: ['/usr/lib/cindy/Cindy', '/home/user/old.xdtshare'],
       cwd: '/home/user',
       expected: { type: 'share-file', filePath: '/home/user/old.xdtshare' },
+    },
+  ])('routes Linux desktop launch argv cleanly: $label', ({ argv, cwd, expected }) => {
+    expect(resolveDesktopLaunchAction(argv, cwd)).toEqual(expected);
+  });
+
+  it.each([
+    {
+      label: 'second-instance relative .cindy path resolved against caller workingDirectory',
+      argv: ['/usr/lib/cindy/Cindy', './local.cindy'],
+      cwd: '/home/user/Downloads',
+      expected: { type: 'cindy-file', filePath: path.resolve('/home/user/Downloads', './local.cindy') },
     },
     {
       label: 'deep-link takes precedence over file path in same argv',
@@ -426,6 +434,38 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.existsSync(disposable)).toBe(false);
     expect(fs.existsSync(path.join(data, 'applications', disposableDesktop))).toBe(false);
     expect(fs.existsSync(path.join(data, 'mime', 'packages', disposableDesktop.replace(/\.desktop$/, '.xml')))).toBe(false);
+
+    // A valid install whose PREFIX desktop registration would reject (% and =) still
+    // uninstalls, and an older installed helper without --unregister is not used.
+    const oddPrefix = path.join(root, 'home', 'cindy%test=old');
+    expect(run('1.0.0', false, { prefix: oddPrefix }).status).toBe(0);
+    const oldHelperDir = path.join(oddPrefix, 'current', 'resources', 'linux');
+    fs.mkdirSync(oldHelperDir, { recursive: true });
+    fs.writeFileSync(path.join(oldHelperDir, 'register-desktop.sh'), '#!/usr/bin/env bash\n[[ $# -eq 1 ]] || exit 1\n', { mode: 0o755 });
+    const oddUninstall = spawnSync('bash', [installer, '--uninstall', oddPrefix], { env, encoding: 'utf8', timeout: 15_000 });
+    expect(oddUninstall.stderr).toBe('');
+    expect(oddUninstall.status).toBe(0);
+    expect(fs.existsSync(oddPrefix)).toBe(false);
+    expect(fs.readdirSync(path.join(root, 'home')).filter((name) => name.startsWith('.cindy-uninstall.'))).toEqual([]);
+
+    // Registration fails before writing anything when update-mime-database is missing.
+    const noMimeBin = path.join(root, 'no-mime-bin');
+    fs.mkdirSync(noMimeBin);
+    for (const tool of ['uname', 'realpath', 'sha256sum', 'desktop-file-validate', 'update-desktop-database', 'flock']) {
+      const found = execFileSync('bash', ['-c', 'command -v "$1"', 'bash', tool], { encoding: 'utf8' }).trim();
+      fs.symlinkSync(found, path.join(noMimeBin, tool));
+    }
+    fs.symlinkSync(path.join(bin, 'xdg-mime'), path.join(noMimeBin, 'xdg-mime'));
+    const bashPath = execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim();
+    const noMimeData = path.join(root, 'home', 'no-mime-data');
+    const noMime = spawnSync(bashPath, [registerScript, prefix], {
+      env: { ...env, PATH: noMimeBin, XDG_DATA_HOME: noMimeData },
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(noMime.status).not.toBe(0);
+    expect(noMime.stderr).toContain('shared-mime-info');
+    expect(fs.existsSync(noMimeData)).toBe(false);
   });
   it('runs the detached updater and relaunches with the same backend on success and failure', () => {
     const launchLog = path.join(root, 'launch-args');

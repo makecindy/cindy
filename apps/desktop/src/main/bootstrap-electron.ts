@@ -4797,12 +4797,10 @@ if (
       // macOS 不走这个路径(走 open-url / open-file)。
       const launchAction = resolveDesktopLaunchAction(argv, workingDirectory);
       if (launchAction?.type === 'deep-link') {
-        redactConsumedDeepLinkInArgv(argv, launchAction.url);
-        if (windowsHandoff) {
-          windowsHandoff.dispatch(launchAction.url, additionalData, 'second-instance');
-        } else {
-          handleIncomingDeepLink(launchAction.url, 'second-instance');
-        }
+        const url = launchAction.url;
+        redactConsumedDeepLinkInArgv(argv, url);
+        if (windowsHandoff) windowsHandoff.dispatch(url, additionalData, 'second-instance');
+        else handleIncomingDeepLink(url, 'second-instance');
       } else if (launchAction?.type === 'open-folder') {
         handleIncomingOpenFolder(launchAction.workingDir, 'second-instance');
       } else if (launchAction?.type === 'share-file') {
@@ -4840,8 +4838,9 @@ if (
 if (!singleInstanceRejected && process.platform !== 'darwin') {
   const coldStartAction = resolveDesktopLaunchAction(process.argv);
   if (coldStartAction?.type === 'deep-link') {
-    redactConsumedDeepLinkInArgv(process.argv, coldStartAction.url);
-    handleIncomingDeepLink(coldStartAction.url, 'cold-start-argv');
+    const coldStartUrl = coldStartAction.url;
+    redactConsumedDeepLinkInArgv(process.argv, coldStartUrl);
+    handleIncomingDeepLink(coldStartUrl, 'cold-start-argv');
   } else if (coldStartAction?.type === 'open-folder') {
     handleIncomingOpenFolder(coldStartAction.workingDir, 'cold-start-argv');
   } else if (coldStartAction?.type === 'share-file') {
