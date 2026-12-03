@@ -85,11 +85,19 @@ function expected(bytes: Buffer) {
 
 describe('downloadVerifiedPlugin', () => {
   // #15098 (unit): a pending hotfix used to occupy the only slot even for local market packages.
-  it('verifies local market packages in order while a background download is waiting for headers', async () => {
+  it('verifies local market packages in order while a background download is waiting for headers', async ({ signal }) => {
     const bytes = Buffer.from('local fixture');
     let releaseBackground!: (response: Response) => void;
     const headers = new Promise<Response>(resolve => { releaseBackground = resolve; });
-    fetchMock.mockReturnValueOnce(headers).mockResolvedValueOnce(new Response(bytes));
+    const backgroundStarted = new Promise<void>(resolve => {
+      fetchMock.mockImplementationOnce(() => {
+        resolve();
+        return headers;
+      });
+    });
+    const finishBackground = () => releaseBackground(new Response(bytes));
+    signal.addEventListener('abort', finishBackground, { once: true });
+    fetchMock.mockResolvedValueOnce(new Response(bytes));
     const background = downloader.download({
       url: 'https://downloads.example.test/hotfix',
       targetPath: target(),
@@ -103,19 +111,19 @@ describe('downloadVerifiedPlugin', () => {
       expect(fs.readFileSync(firstFile)).toEqual(bytes);
       return new Response(bytes);
     });
-    let packages: Promise<PromiseSettledResult<void>[]> | undefined;
     try {
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
-      packages = Promise.allSettled([
+      await backgroundStarted;
+      const packages = await Promise.allSettled([
         downloadVerifiedPlugin(localUrl + '?key=first', expected(bytes), firstFile),
         downloadVerifiedPlugin(localUrl + '?key=second', expected(bytes), secondFile),
       ]);
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
-      expect((await packages).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      signal.throwIfAborted();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(packages.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
       expect(fs.readFileSync(secondFile)).toEqual(bytes);
     } finally {
-      releaseBackground(new Response(bytes));
-      await packages;
+      signal.removeEventListener('abort', finishBackground);
+      finishBackground();
       await background;
     }
   });
