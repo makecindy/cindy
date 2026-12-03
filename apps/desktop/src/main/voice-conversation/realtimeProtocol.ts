@@ -433,9 +433,13 @@ export class RealtimeProtocolAdapter {
   private geminiModel?: string;
   private geminiSeq = 0;
   private geminiUserInputSeq = 0;
-  private geminiActiveUserInputId: string | null = null;
-  private geminiActiveUserInputCommitted = false;
-  private geminiUserTranscript = '';
+  private geminiUserInput?: {
+    id: string;
+    committed: boolean;
+    text: string;
+    finished?: boolean;
+    responseEnded?: boolean;
+  };
   private geminiActiveResponseId: string | null = null;
   private geminiActiveItemId: string | null = null;
   private geminiAssistantTranscript = '';
@@ -539,39 +543,37 @@ export class RealtimeProtocolAdapter {
     return [this.decode(raw)];
   }
 
-  private flushGeminiUserInput(out: WireEvent[], synthesizeIfMissing: boolean): void {
-    if (this.geminiActiveUserInputId && !this.geminiActiveUserInputCommitted) {
-      this.geminiActiveUserInputCommitted = true;
-      out.push({ type: 'input_audio_buffer.speech_stopped', item_id: this.geminiActiveUserInputId });
-      out.push({ type: 'input_audio_buffer.committed', item_id: this.geminiActiveUserInputId });
-      if (this.geminiUserTranscript.trim()) {
-        out.push({
-          type: 'conversation.item.input_audio_transcription.completed',
-          item_id: this.geminiActiveUserInputId,
-          transcript: this.geminiUserTranscript.trim(),
-        });
-        this.geminiActiveUserInputId = null;
-        this.geminiActiveUserInputCommitted = false;
-        this.geminiUserTranscript = '';
-      }
-      return;
-    }
-    if (
-      synthesizeIfMissing &&
-      !this.geminiExpectingExplicitTurn &&
-      !this.geminiActiveUserInputId
-    ) {
-      const id = `gusr_${++this.geminiUserInputSeq}`;
-      this.geminiActiveUserInputId = id;
-      this.geminiActiveUserInputCommitted = true;
-      this.geminiUserTranscript = '';
-      out.push({ type: 'input_audio_buffer.committed', item_id: id });
-    }
+  private finishGeminiTranscription(out: WireEvent[], allowUnmarked: boolean): void {
+    const input = this.geminiUserInput;
+    if (!input?.committed || !(input.finished ?? allowUnmarked)) return;
+    const transcript = input.text.trim();
+    if (!transcript && !input.finished) return;
+    out.push({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: input.id,
+      transcript,
+    });
+    this.geminiUserInput = undefined;
   }
 
   private ensureGeminiResponse(out: WireEvent[]): void {
     if (this.geminiActiveResponseId) return;
-    this.flushGeminiUserInput(out, true);
+    if (!this.geminiExpectingExplicitTurn) {
+      // A new automatic reply establishes a new turn even when the previous
+      // provider transcription never arrived.
+      if (this.geminiUserInput?.responseEnded) this.geminiUserInput = undefined;
+      const input = this.geminiUserInput ??= {
+        id: `gusr_${++this.geminiUserInputSeq}`,
+        committed: false,
+        text: '',
+      };
+      if (!input.committed) {
+        input.committed = true;
+        out.push({ type: 'input_audio_buffer.speech_stopped', item_id: input.id });
+        out.push({ type: 'input_audio_buffer.committed', item_id: input.id });
+        this.finishGeminiTranscription(out, true);
+      }
+    }
     this.geminiExpectingExplicitTurn = false;
     this.geminiSeq += 1;
     this.geminiActiveResponseId = `gemini_resp_${this.geminiSeq}`;
@@ -617,6 +619,13 @@ export class RealtimeProtocolAdapter {
     const serverContent =
       msg.serverContent && typeof msg.serverContent === 'object' ? msg.serverContent : undefined;
 
+    // Voice activity and server interruption are independent evidence of new
+    // speech. Audio appends alone can contain silence throughout playback.
+    const activity = msg.voiceActivity?.type ?? msg.voiceActivity?.voiceActivityType;
+    if (this.geminiUserInput?.committed &&
+        (activity === 'ACTIVITY_START' || serverContent?.interrupted === true)) {
+      this.geminiUserInput = undefined;
+    }
     if (serverContent?.interrupted === true) {
       if (this.geminiActiveResponseId) {
         out.push({
@@ -630,18 +639,24 @@ export class RealtimeProtocolAdapter {
       out.push({ type: 'gemini.interrupted' });
     }
 
-    const inputTr = serverContent?.inputTranscription?.text;
-    if (typeof inputTr === 'string' && inputTr.length > 0) {
-      if (!this.geminiActiveUserInputId) {
-        this.geminiActiveUserInputId = `gusr_${++this.geminiUserInputSeq}`;
-        this.geminiActiveUserInputCommitted = false;
-        this.geminiUserTranscript = '';
-        out.push({
-          type: 'input_audio_buffer.speech_started',
-          item_id: this.geminiActiveUserInputId,
-        });
+    const inputTranscription = serverContent?.inputTranscription;
+    const inputText = inputTranscription?.text;
+    if (typeof inputText === 'string' && inputText.length > 0) {
+      if (!this.geminiUserInput) {
+        this.geminiUserInput = {
+          id: `gusr_${++this.geminiUserInputSeq}`,
+          committed: false,
+          text: '',
+        };
+        out.push({ type: 'input_audio_buffer.speech_started', item_id: this.geminiUserInput.id });
       }
-      this.geminiUserTranscript += inputTr;
+      this.geminiUserInput.text += inputText;
+    }
+    if (inputTranscription && this.geminiUserInput) {
+      if (typeof inputTranscription.finished === 'boolean') {
+        this.geminiUserInput.finished = inputTranscription.finished;
+      }
+      this.finishGeminiTranscription(out, Boolean(this.geminiUserInput.responseEnded));
     }
 
     const parts = serverContent?.modelTurn?.parts;
@@ -719,20 +734,11 @@ export class RealtimeProtocolAdapter {
     }
 
     if (serverContent?.turnComplete) {
-      if (this.geminiActiveUserInputId) {
-        if (!this.geminiActiveUserInputCommitted) {
-          this.flushGeminiUserInput(out, false);
-        }
-        if (this.geminiActiveUserInputId && this.geminiUserTranscript.trim()) {
-          out.push({
-            type: 'conversation.item.input_audio_transcription.completed',
-            item_id: this.geminiActiveUserInputId,
-            transcript: this.geminiUserTranscript.trim(),
-          });
-        }
-        this.geminiActiveUserInputId = null;
-        this.geminiActiveUserInputCommitted = false;
-        this.geminiUserTranscript = '';
+      // Input transcription has its own lifecycle and may follow turnComplete.
+      // Keep the committed item for a late subtitle, including across tools.
+      if (this.geminiUserInput?.committed && serverContent.interactionStatus !== 'IN_PROGRESS') {
+        this.geminiUserInput.responseEnded = true;
+        this.finishGeminiTranscription(out, true);
       }
       if (this.geminiActiveResponseId) {
         if (this.geminiAssistantTranscript.trim()) {
