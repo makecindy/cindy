@@ -36,6 +36,7 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
+import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
@@ -1661,6 +1662,29 @@ test('Host sends managed local images and files and steers through the same norm
   assert.deepEqual(readFileSync(image.path), attachmentPng);
 });
 
+// PR 13686 / db: a text-only remote save must preserve the Host image through dispatch.
+test('remote text edit preserves the attachment and dispatches the edit on unlock', async t => {
+  const h = attachmentHarness(t);
+  const id = 'attachments';
+  const opts = { expectedClearBoundaryMs: null };
+  await h.queue.setEditLock(id, 'queued', true, opts);
+  await h.queue.enqueue(id, h.attached('queued'));
+  const [before] = h.queue.projection(id).pendingQueue;
+  const remote = fn => runDeviceLinkInvokeContext({
+    controllerDeviceId: 'desktop', controllerPlatform: 'darwin', channel: 'maker:input:update-text',
+  }, fn);
+  await assert.rejects(remote(() => h.queue.updateText(id, 'queued', 'stale', { expectedClearBoundaryMs: 400 })),
+    /REMOTE_OPTIMISTIC_INPUT_CLEARED/);
+  const saved = await remote(() => h.queue.updateText(id, 'queued', 'edited text', opts));
+  assert.equal(saved.pendingQueue[0].sourceDevice.deviceId, 'desktop');
+  assert.deepEqual(saved.pendingQueue[0].files, before.files);
+  await h.queue.setEditLock(id, 'queued', false, opts);
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  const [blocks] = h.maker.getSession(id).sent;
+  assert.ok(blocks.some(block => block.type === 'text' && block.text.includes('edited text')));
+  assert.ok(blocks.some(block => block.type === 'image'));
+});
+
 test('Host queue edits keep referenced images and release dropped copies only after a durable snapshot', async t => {
   let failSnapshot = false;
   const h = attachmentHarness(t, { persistQueueSnapshot: async () => {
@@ -2354,6 +2378,60 @@ test('failed snapshot rejects acceptance and blocks dispatch until persistence r
   await h.queue.resume('s');
   await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
   assert.deepEqual(h.maker.getSession('s').sent, ['must be durable']);
+  await h.queue.dispose();
+});
+
+// Unit, deterministic IO gate: a rejected queue mutation must release the pause it
+// took, or the queue never sends again. The persistence half keeps its own pause.
+test('a rejected queue mutation does not strand the queue', async () => {
+  const h = createHarness();
+  await enqueue(h, 'hold-reject', { clientId: 'a', text: 'first' });
+  await enqueue(h, 'hold-reject', { clientId: 'b', text: 'second' });
+  await waitFor(() => h.maker.sessions.get('hold-reject')?.sent.length === 1);
+  await assert.rejects(
+    h.queue.setHold('hold-reject', 'b', { expectedClearBoundaryMs: 987654 }),
+    /REMOTE_OPTIMISTIC_INPUT_CLEARED/,
+  );
+  const session = h.maker.getSession('hold-reject');
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'second']);
+  await h.queue.dispose();
+});
+
+// Unit, deterministic authorization fence: while setHold waits behind another queue
+// command the caller's permission can be revoked. The gate must be re-asserted
+// inside the command that lands the hold (same shape as stop's assertAuthority),
+// and a rejected hold must leave the queue unchanged and unstuck.
+test('setHold re-asserts authorization inside the command that lands the hold', async () => {
+  let armed = false, releaseWrite;
+  const gate = new Promise(resolve => { releaseWrite = resolve; });
+  const h = createHarness({ persistQueueSnapshot: async () => { if (armed) await gate; } });
+  await enqueue(h, 'auth-fence', { clientId: 'a', text: 'first' });
+  await enqueue(h, 'auth-fence', { clientId: 'b', text: 'second' });
+  await waitFor(() => h.maker.sessions.get('auth-fence')?.sent.length === 1);
+  let revoked = false, gateCalls = 0;
+  const assertAuthorized = async () => {
+    gateCalls += 1;
+    if (revoked) throw new Error('PLUGIN_REVOKED');
+  };
+  armed = true;
+  const writing = h.queue.updateText('auth-fence', 'b', 'edited');
+  const holding = h.queue.setHold('auth-fence', 'b', { assertAuthorized });
+  // 入口断言已过、命令排在 updateText 后;此刻撤销权限,闸门内必须拦住。
+  revoked = true;
+  armed = false;
+  releaseWrite();
+  await writing;
+  await assert.rejects(holding, /PLUGIN_REVOKED/);
+  assert.equal(gateCalls, 2);
+  const row = h.queue.projection('auth-fence').pendingQueue.find(item => item.clientId === 'b');
+  assert.equal(row?.held, undefined);
+  // 拒绝路径不留下副作用:队列照常发完,不会被卡在暂停态。
+  const session = h.maker.getSession('auth-fence');
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'edited']);
   await h.queue.dispose();
 });
 
@@ -6313,7 +6391,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {
   const r = await resumeHarness(t);
-  for (let sent = 2; sent < 20; sent += 1) {
+  for (let sent = 2; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt({ reason: 'codex_reconnect_stalled', message: 'Model reconnect timed out.', isTerminal: true });
     if (r.response.writableEnded) break;
     await r.backoff(sent);
@@ -6338,7 +6416,7 @@ test('auto-resume exit 2: interruptions until the budget is spent end the stream
 test('auto-resume budget: a person\'s message after a spent budget is resumed again', async t => {
   const r = await resumeHarness(t);
   let sent = 2;
-  for (; sent < 20; sent += 1) {
+  for (; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt();
     if (r.response.writableEnded) break;
     await r.backoff(sent);

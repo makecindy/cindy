@@ -2,6 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import type { Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
 import { serveWorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcBridge } from './webrtcBridge.js';
@@ -37,7 +38,9 @@ class NetworkSocket extends EventEmitter {
   readonly id = ++sequence;
   readyState: number = WebSocket.CONNECTING;
   bufferedAmount = 0;
-  constructor(url: string, headers: unknown) { super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers }); }
+  constructor(url: string, headers: unknown, grant?: Pick<Delegation, 'id' | 'expiresAt'>) {
+    super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers, grant });
+  }
   send(data: unknown) { if (this.readyState === WebSocket.OPEN) send({ type: 'ws-send', id: this.id, data }); }
   /**
    * Like `ws`, ends in 'close' (1006) on the next turn. This socket is forgotten here right away, so the close Main reports for
@@ -52,10 +55,11 @@ class NetworkSocket extends EventEmitter {
   }
 }
 function client(value: any): AgentNetClient {
+  const grant = value.delegation ? { id: value.delegation.id, expiresAt: value.delegation.expiresAt } : undefined;
   return new AgentNetClient(value.base, value.identity, value.certificate, value.rootPublicKey, value.delegation, {
     ownerPinnedHttp: value.ownerPinnedHttp,
     fetch: hostFetch,
-    createWebSocket: async (url, options) => new NetworkSocket(url, options.headers) as unknown as WebSocket,
+    createWebSocket: async (url, options) => new NetworkSocket(url, options.headers, grant) as unknown as WebSocket,
   });
 }
 /**
@@ -172,6 +176,7 @@ port.on('message', (message) => {
   if (message.type === 'relay-stalled') {
     socket.relayStalled(typeof message.deviceId === 'string' ? message.deviceId : undefined);
   }
+  if (message.type === 'refresh-directory') void socket.refreshDirectory().catch(() => undefined);
   if (message.type === 'relay-restart') socket.restartRelay();
   if (message.type === 'close') socket.close(message.code);
 });

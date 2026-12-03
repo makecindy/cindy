@@ -1,4 +1,4 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -1339,23 +1339,26 @@ it('coalesces repeated GitHub overflow bursts within cooldown while still refres
 // 测试价值：
 // - 防退化点：冷却期内遗漏批次已 ACK，若尾部补查绑定旧的 githubSynced，则在定时器触发前增删跟进 PR
 //   会让 isCurrent() 返回 false 并静默丢弃对既有 PR 的遗漏补查。
-// - 触发条件：首个 overflow 成功后，在冷却结束前 30ms 收到第二个 omitted>0 批次，并在定时器触发前
-//   通过 remote.sync() 新增一个跟进 PR 改变 githubSynced。
+// - 触发条件：首个 overflow 成功后，在冷却结束前收到第二个 omitted>0 批次，并在推进定时器前
+//   通过 remote.sync() 增删跟进 PR 改变 githubSynced。
 // - 生产入口与可观察结果：ScheduleWebhookRemote.onFrame + sync -> 尾部定时器触发 onGithubPrs，
-//   断言使用最新订阅覆盖全部 PR（含原 PR 与新增 PR）执行一次 reason='overflow' 补查；切换/pause 后不误触发。
-// - 依赖策略：真实 loopback FakeServer + Date.now spy（尾部定时器仅余 30ms，无长等待）。
+//   断言使用最新订阅覆盖全部 PR 执行一次 reason='overflow' 补查；账号/连接变化或 pause/stop 时取消。
+// - 依赖策略：真实 loopback FakeServer + Date.now spy；尾部 setTimeout 使用 fake timers，
+//   直接等待 WebSocket ACK，避免 vi.waitFor 自动推进时钟，或真实 HTTP 与 80ms 定时器竞速。
 // - 对应规则或根因：PR #13282 Greptile P1（订阅变化不丢弃已 ACK 的尾部补查，同时保留账号/连接边界）。
-it('runs a deferred trailing GitHub overflow sweep even if PR subscriptions change during cooldown', async () => {
+//   PR #14612 的 Windows CI 在订阅同步后的 0 次断言前已执行补查，导致预期 0 次、实际 1 次。
+it.each(['add', 'remove', 'pause', 'stop', 'account', 'endpoint', 'connection'] as const)('handles a deferred trailing GitHub overflow sweep across subscription and lifecycle changes (%s)', async change => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], prSubscriptions: true };
   const baseUrl = await server.listen();
   const initialUrls = [12, 13].map(n => `https://github.com/example/project/pull/${n}`);
   const addedUrl = 'https://github.com/example/project/pull/14';
-  const allUrls = [...initialUrls, addedUrl];
+  const allUrls = change === 'add' ? [...initialUrls, addedUrl] : change === 'remove' ? initialUrls.slice(0, 1) : initialUrls;
   const heads = { [initialUrls[0]!]: 'a'.repeat(40), [initialUrls[1]!]: 'b'.repeat(40), [addedUrl]: 'c'.repeat(40) };
   const onGithubPrs = vi.fn<(urls: string[], current: () => boolean, refresh: GithubPrRefresh) => Promise<void>>(async () => {});
   let now = Date.now();
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  let disconnected: (() => void) | undefined;
   const remote = new ScheduleWebhookRemote({
     baseUrl: () => baseUrl,
     getAccessToken: async () => 'token-1',
@@ -1366,6 +1369,7 @@ it('runs a deferred trailing GitHub overflow sweep even if PR subscriptions chan
     onBatch: async () => {},
     onGithubPrs,
     githubPrHeads: async () => heads,
+    onChanged: () => { if (!remote.isConnected()) disconnected?.(); },
   });
   const makeFollow = (url: string) => ({ id: url, name: 'Follow', status: 'active', recurring: true,
     preRunHook: { command: `node gate ${url}` } }) as Schedule;
@@ -1385,29 +1389,50 @@ it('runs a deferred trailing GitHub overflow sweep even if PR subscriptions chan
     onGithubPrs.mockClear();
 
     // 2. Second overflow arrives 80ms before cooldown ends: ACKed and schedules one trailing sweep.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     now += 5 * 60_000 - 80;
+    const acknowledged = once(server.sockets.at(-1)!, 'message');
     server.push({
       batchId: 'sub-ov-2', endpointId: 'whk-github', scheduleId: '__github_pr_watch__', omitted: 15,
       events: [],
     });
-    await vi.waitFor(() => expect(server.frames).toContainEqual({ type: 'ack', batchId: 'sub-ov-2' }), { interval: 5 });
+    const [ack] = await acknowledged;
+    expect(JSON.parse(String(ack))).toEqual({ type: 'ack', batchId: 'sub-ov-2' });
 
-    // 3. Before the trailing timer fires, add a third PR on the same account/connection (mutating githubSynced).
+    // 3. Settle the subscription or lifecycle change while the trailing timer is held.
     const putsBefore = repoPuts();
-    await remote.sync(allUrls.map(makeFollow));
-    expect(repoPuts()).toBe(putsBefore + 1);
+    if (change === 'pause' || change === 'stop') remote[change]();
+    else if (change === 'connection') {
+      await new Promise<void>(resolve => {
+        disconnected = resolve;
+        server.sockets.at(-1)!.terminate();
+      });
+    } else {
+      if (change === 'account') server.github.login = 'another-user';
+      if (change === 'endpoint') server.github.endpointId = 'another-endpoint';
+      if (change === 'account' || change === 'endpoint') await remote.refresh();
+      else await remote.sync(allUrls.map(makeFollow));
+      expect(repoPuts()).toBe(putsBefore + 1);
+    }
     expect(onGithubPrs.mock.calls.filter(([, , refresh]) => refresh.reason === 'overflow')).toHaveLength(0);
 
-    // 4. Trailing overflow sweep must STILL run and cover all PRs (including the original ones), not be dropped!
-    await vi.waitFor(() => {
-      const overflowCalls = onGithubPrs.mock.calls.filter(([, , refresh]) => refresh.reason === 'overflow');
+    // 4. At the deadline use the latest subscriptions, or stay cancelled after a lifecycle change.
+    now += 79;
+    await vi.advanceTimersByTimeAsync(79);
+    expect(onGithubPrs.mock.calls.filter(([, , refresh]) => refresh.reason === 'overflow')).toHaveLength(0);
+    now += 1;
+    await vi.advanceTimersByTimeAsync(1);
+    const overflowCalls = onGithubPrs.mock.calls.filter(([, , refresh]) => refresh.reason === 'overflow');
+    if (change === 'add' || change === 'remove') {
       expect(overflowCalls).toHaveLength(1);
       expect(overflowCalls[0]?.[0]).toEqual(allUrls);
+      expect(overflowCalls[0]?.[1]()).toBe(true);
       expect(overflowCalls[0]?.[2]).toEqual({ reason: 'overflow', notify: allUrls });
-    }, { interval: 10 });
+    } else expect(overflowCalls).toHaveLength(0);
   } finally {
-    clock.mockRestore();
     remote.stop();
+    vi.useRealTimers();
+    clock.mockRestore();
     await server.close();
   }
 });

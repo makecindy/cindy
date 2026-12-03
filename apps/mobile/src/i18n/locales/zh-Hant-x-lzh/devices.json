@@ -53,7 +53,75 @@
       "memory": "記憶體",
       "lastSeen": "近上線",
       "deviceId": "器 ID"
-    }
+    },
+    "quickActionsSection": "捷徑",
+    "infoSection": "器物詳錄",
+    "manageSection": "治理",
+    "liveStatus": {
+      "sectionTitle": "即時機況",
+      "refreshA11y": "重察即時機況",
+      "loading": "方察機況…",
+      "updateRequired": "須更此機 Cindy，方得觀即時機況。",
+      "unavailable": "暫未能察即時機況。",
+      "cpuLabel": "算核",
+      "memoryLabel": "記憶體",
+      "diskLabel": "倉容",
+      "cpuValue": "{{percent}}% · {{cores}} 核",
+      "cpuCoresOnly": "{{cores}} 核",
+      "memoryValue": "尚餘 {{available}} / {{total}}",
+      "diskValue": "尚餘 {{free}} / {{total}}",
+      "activeNow": "方用",
+      "idleMinutes": "閒 {{count}} 分",
+      "idleHours": "閒 {{count}} 時",
+      "onBattery": "蓄電",
+      "onBatteryShort": "蓄電",
+      "pluggedIn": "通電",
+      "noRunningTasks": "清閒待命",
+      "runningTasksCount": "行務 {{count}} 項",
+      "compactCpu": "算核 {{percent}}%",
+      "compactMemoryFree": "記憶餘 {{size}}",
+      "compactDiskFree": "倉餘 {{size}}",
+      "availableShort": "可用",
+      "freeShort": "尚餘",
+      "totalAndUsed": "凡 {{total}} · 已用 {{percent}}%",
+      "totalOnly": "凡 {{total}}",
+      "coresMeta": "{{cores}} 核",
+      "loadMeta": "負載 {{load}}",
+      "refreshShort": "重察"
+    },
+    "peerUpdate": {
+      "sectionTitle": "版次更新",
+      "checking": "方查新版…",
+      "availableTitle": "得新版 {{version}}",
+      "currentVersion": "現行 {{version}}",
+      "action": "更新",
+      "actionA11y": "更 Cindy 至 {{version}}",
+      "downloading": "方取 {{version}}…",
+      "relaunching": "方重啟以易 {{version}}…",
+      "updatingShort": "更新中",
+      "updatingFooter": "更畢重啟自復連，可先退此頁。",
+      "upToDate": "已是最新",
+      "recheckA11y": "複查 Cindy 新版",
+      "checkFailed": "暫未能查新版。",
+      "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "confirm": {
+        "title": "更「{{name}}」上之 Cindy 乎？",
+        "description": "將自 {{from}} 更至 {{to}}。更畢此機將重啟 Cindy，遠連暫斷。",
+        "busyWarning": "此機尚有行務或暗工，重啟必致中斷。",
+        "linuxPermissionHint": "Linux 受管所裝者，或須於彼機鍵入密令。",
+        "windowsPermissionHint": "若裝於護目錄中，或須於彼機准許權柄。",
+        "action": "即刻更新"
+      },
+      "feedback": {
+        "started": "已始更「{{name}}」至 {{version}}",
+        "relaunching": "「{{name}}」方重啟以易 {{version}}",
+        "versionChanged": "「{{name}}」新版已變，請覆核。",
+        "noUpdate": "「{{name}}」現無可易之新版。",
+        "busy": "「{{name}}」方行別次更新，請少候再試。",
+        "failed": "未能更「{{name}}」上之 Cindy。"
+      }
+    },
+    "systemSection": "系統與版次"
   },
   "common": {
     "cancel": "罷",
@@ -443,7 +511,8 @@
       "view": {
         "card": "卡",
         "text": "文",
-        "list": "列"
+        "list": "列",
+        "avatars": "頭像"
       },
       "taskInfoHeading": "差事資訊",
       "taskInfo": {
@@ -474,6 +543,32 @@
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
         "empty": "匣中已清",
+        "cleared": {
+          "coffee": {
+            "title": "諸事畢矣",
+            "body": "待理已清，烹茶一盞，少憩可也。"
+          },
+          "sun": {
+            "title": "今日勞矣",
+            "body": "當親為者皆已理畢，出戶行行，沐日之光。"
+          },
+          "moon": {
+            "title": "可安寢矣",
+            "body": "暫無待君之務，新果既至，復見於此。"
+          },
+          "sprout": {
+            "title": "清朗無事",
+            "body": "深息伸腰，留白於己。"
+          },
+          "armchair": {
+            "title": "匣中空矣",
+            "body": "擇安適之姿，舒懷片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "賞己一曲",
+            "body": "手中之事已告一段，戴耳機而樂之。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -495,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "轉至收件匣",
         "leaveInbox": "轉至任務列"
+      },
+      "sortByHeading": "次第",
+      "groupHint": {
+        "device": "最外之層",
+        "dialogue": "無案之差事",
+        "automation": "自運所行之差事"
+      },
+      "sortByHint": {
+        "priority": "待君者先",
+        "recency": "新動者先",
+        "created": "新立者先"
+      },
+      "projectOrderHint": {
+        "custom": "長按拖案列"
+      },
+      "filterSelectedHarnesses": "已擇 {{count}} 項",
+      "filterVendorPluginHeading": "出自法器",
+      "hideHeading": "隱",
+      "hideOptions": {
+        "automations": "自動之務",
+        "taskCreated": "他差事所立之務",
+        "teammates": "同伴之務"
+      },
+      "taskInfoSection": {
+        "identity": "差事之識",
+        "meta": "右側之訊 · 依勾選之序"
       }
     },
     "search": {
@@ -545,6 +666,8 @@
       "saveA11y": "存器名"
     },
     "renameSession": {
+      "aiAction": "使 AI 更名",
+      "aiGenerate": "使 AI 擬題",
       "title": "為差事易名",
       "placeholder": "差事標題",
       "savingA11y": "方存差事標題",
@@ -868,7 +991,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "語音通話"
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "納同伴",

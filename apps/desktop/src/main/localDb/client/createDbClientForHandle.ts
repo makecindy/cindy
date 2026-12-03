@@ -84,9 +84,15 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
       run(() => guard(deps.db).prepare(sql).all(...params) as T[]),
     queryOne: async <T = unknown>(sql: string, params: unknown[] = []) =>
       run(() => guard(deps.db).prepare(sql).get(...params) as T | undefined),
-    exec: async (sql: string, params: unknown[] = []) => run(() => guard(deps.db).prepare(sql).run(...params)),
-    tx: (async (name: string, args: unknown) =>
-      run(() => runInprocTx(guard(deps.db), { name, args }))) as DbClient['tx'],
+    exec: async (sql, params = [], preSend) => run(() => {
+      preSend?.();
+      return guard(deps.db).prepare(sql).run(...params);
+    }),
+    tx: (async (name: string, args: unknown, _transferList?: unknown[], preSend?: () => void) =>
+      run(() => {
+        preSend?.();
+        return runInprocTx(guard(deps.db), { name, args });
+      })) as DbClient['tx'],
     get drizzle() {
       // Preserve native synchronous Drizzle semantics while sharing the same
       // connection and isolation boundary as RPC/transaction consumers.

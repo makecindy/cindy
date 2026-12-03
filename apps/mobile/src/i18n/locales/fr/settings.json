@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Promenade écarlate",
         "cindy-neon": "Silhouette néon",
         "cindy-prism": "Éclats de prisme"
-      }
+      },
+      "followApp": "Suivre l'app",
+      "followAppHint": "S'applique à toute l'application avec cet ami. Suit actuellement le fond d'écran de l'application : {{name}}.",
+      "companionHint": "S'applique à toute l'application avec cet ami. Choisissez Suivre l'app pour revenir au fond d'écran de l'application."
     },
     "userBubble": {
       "title": "Couleur de mes bulles",
@@ -117,6 +120,22 @@
         "wordmark": "Logotype Cindy",
         "mark": "Symbole Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Taille de lecture",
+      "options": {
+        "xs": "Très petit",
+        "sm": "Petit",
+        "md": "Par défaut",
+        "lg": "Grand",
+        "xl": "Très grand"
+      },
+      "preview": "J’ai rassemblé les points principaux pour que vous puissiez les relire.",
+      "saveFailed": "Impossible d’enregistrer ce réglage."
+    },
+    "colorBlindFriendly": {
+      "title": "Couleurs d’état accessibles",
+      "saveFailed": "Impossible d’enregistrer ce réglage."
     }
   },
   "language": {
@@ -134,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

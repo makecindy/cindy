@@ -325,6 +325,7 @@
     "nextAgentSwitch": "Next switches to {{agent}} · {{model}}",
     "nextModelSelection": "Next · {{model}}",
     "createFailedTitle": "Session Creation Failed",
+    "fileUploadFailed": "Couldn’t upload “{{name}}”. {{reason}}",
     "createFailedDefault": "Session creation failed.",
     "createFailedNotice": "Session creation failed: {{message}}",
     "backToEdit": "Back to Edit",
@@ -403,7 +404,6 @@
     "forkConfirm": "Start new session",
     "forkCancel": "Cancel",
     "modelSwitchPreparation": {
-      "pending": "Next message",
       "preparing": "Preparing…",
       "failed": "Switch failed",
       "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."

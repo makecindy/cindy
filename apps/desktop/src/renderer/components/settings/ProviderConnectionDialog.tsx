@@ -1,4 +1,5 @@
 import { clearGlmFlashDiscovery } from '../../../shared/glmRealtimeDiscovery';
+import { isLegacySub2apiCatalog } from '../../../shared/sub2apiCatalog';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { withSpeechApiPresets } from '../../../shared/speechProviderSetup';
 import { ProviderNameSearch } from './ProviderNameSearch';
@@ -928,6 +929,12 @@ export function ProviderConnectionDialog({
     (agent: DialogAgentKind, draft: RuntimeFields): RuntimeFields => {
       const savedBaseline = savedBaselineFor(agent);
       if (!savedBaseline) return draft;
+      // Rebind only the old preset-generated URL. Returning to the original
+      // endpoint must also restore its exact saved credential target.
+      if (draft.catalogPresetId === 'sub2api' && isLegacySub2apiCatalog(savedBaseline) &&
+        (!draft.modelsUrl || draft.modelsUrl === savedBaseline.modelsUrl)) {
+        draft = { ...draft, modelsUrl: draft.baseUrl.trim() === savedBaseline.baseUrl.trim() ? savedBaseline.modelsUrl : '' };
+      }
       return restoreHydratedApiKey(
         draft,
         { ...savedBaseline, apiKey: loadedKeyRef.current[agent] },
@@ -1726,6 +1733,7 @@ export function ProviderConnectionDialog({
         authMethod: authMode,
         ...(rf.wireProtocol ? { wireProtocol: rf.wireProtocol } : {}),
         modelsUrl: rf.modelsUrl.trim() || null,
+        ...(rf.catalogPresetId === 'sub2api' ? { catalogPresetId: rf.catalogPresetId } : {}),
         apiKey: authMode === 'apiKey' && canSendApiKey ? rf.apiKey.trim() || null : null,
         ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
         ...(reuseSaved ? { savedProviderId: initial!.id } : {}),

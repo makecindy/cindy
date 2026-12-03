@@ -6,6 +6,7 @@ import { createRemoteSyncCoordinator, waitForCachedSubscription } from '@/device
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { runConnectionScopedSessionMetadataRead, waitForIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingleFlight';
+import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldClearOperationErrorAfterSync } from '@/session/sessionSyncErrorRecovery';
 import { resolveEffectiveConnectionError } from '@/components/connectionBannerVisibility';
@@ -113,7 +114,11 @@ function fixture(reopen = false, remoteHistoryAvailable = true) {
     getPendingInteractions: vi.fn(async () => []),
     listActiveSessions: vi.fn(async () => []),
   };
+  const leavingMissingSession = { current: false };
+  const isRestoringSession = vi.fn(() => false);
   const bindings = {
+    leavingMissingSession, isExplicitRemoteNotFoundError, isRestoringSession, confirmRestoredSession: vi.fn(),
+    returnFromMissingSession: vi.fn(() => { leavingMissingSession.current = isRestoringSession(); }),
     params: { resourceKind: '' }, readRouteParam: (value: string) => value, t: (key: string) => key,
     mobileDebugLog: vi.fn(),
     remoteHistoryAvailable,
@@ -286,6 +291,17 @@ describe('production session recovery callbacks', () => {
     expect(f.state.readAck).toBeNull();
   });
 
+  // P1-4: only the metadata read is proof that the restored task is gone. Existing
+  // history/projection errors still surface normally. Unit, one explicit host failure.
+  it('leaves a deleted restored task without publishing the missing-row error', async () => {
+    const f = fixture();
+    f.bindings.isRestoringSession.mockReturnValue(true);
+    f.maker.getSession.mockRejectedValueOnce(new Error('[NOT_FOUND] task removed'));
+    await f.sync();
+    expect(f.bindings.returnFromMissingSession).toHaveBeenCalledOnce();
+    expect(f.state.syncError).toBeNull();
+    expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
+  });
   it.each(['id', 'source', 'host'])('rejects a roster-linked task with the wrong %s before authorizing controls', async (mismatch) => {
     const f = fixture(); f.bindings.params.resourceKind = 'bot';
     f.maker.getSession.mockResolvedValue({ ...session, id: mismatch === 'id' ? 'other' : 's1', source: mismatch === 'source' ? 'manual' : 'bot' } as typeof session);

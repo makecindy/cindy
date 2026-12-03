@@ -14,6 +14,8 @@ import {
   readChatActors, readChatMe, readChatMessages, readChatRooms, readChatSnapshot, type ChatRequest, type Message, type Room,
 } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
+import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
+import { createChatServerAgentTools } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -21,6 +23,7 @@ import type { Execution } from '../../../desktop/src/main/maker-ipc/chatExecutio
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
+import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { settleBounded } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
 import type WebSocket from 'ws';
 import { createHostGroupChanges } from './group-changes.js';
@@ -65,12 +68,15 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   let disposed = false;
   let authGeneration = 0;
   let execution: ReturnType<typeof createHostGroupExecutionEntry> | undefined;
+  let activeIdentity: Identity | undefined;
   let starting: Promise<void> | undefined;
+  let ownershipDirty = false;
   let executionScope: (() => boolean) | undefined;
   let executionGeneration = 0;
   let unavailableUntil = 0;
   let startupFailures = 0;
   let startupRetry: ReturnType<typeof setTimeout> | undefined;
+  const seenUnmatchedActiveBots = new Set<string>();
   const writeAuthority = new AsyncLocalStorage<() => void>();
   const identityCache = createChatIdentityCache<Awaited<ReturnType<typeof readIdentity>>>(now);
   let listRead: GroupRead<BotGroupDetail[]> | undefined;
@@ -90,9 +96,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { stopExecution(); identityCache.invalidate(); emitChanged(''); },
   }) : null;
+  let latestIdentity: Identity | undefined;
+  let personalList = createConversationListState();
+  let personalListSyncedAt = -Infinity;
   const invalidate = (refreshViews = false) => {
     authGeneration++;
+    seenUnmatchedActiveBots.clear();
     identityCache.invalidate();
+    latestIdentity = undefined;
+    personalList = createConversationListState();
+    personalListSyncedAt = -Infinity;
     clearGroupReads();
     changes?.ownerChanged(refreshViews);
   };
@@ -131,11 +144,15 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return result;
   };
 
-  async function readLocalProfiles(botIds: string[]) {
-    return botIds.length ? getDbClient().drizzle.select({ id: botProfiles.id, avatar: botProfiles.avatar,
+  function readLocalProfilesSync(botIds?: string[]) {
+    const query = getDbClient().drizzle.select({ id: botProfiles.id, avatar: botProfiles.avatar,
       avatarColor: botProfiles.avatarColor, status: botProfiles.status, displayName: botProfiles.displayName,
-      description: botProfiles.description })
-      .from(botProfiles).where(inArray(botProfiles.id, [...new Set(botIds)])) : [];
+      description: botProfiles.description }).from(botProfiles);
+    if (!botIds) return query.all();
+    return botIds.length ? query.where(inArray(botProfiles.id, [...new Set(botIds)])).all() : [];
+  }
+  async function readLocalProfiles(botIds: string[]) {
+    return readLocalProfilesSync(botIds);
   }
   function identityRetryAt(error: unknown, time: number): number {
     if (!(error instanceof ChatResponseError)) return 0;
@@ -164,7 +181,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       supportsPersonalMentionHistory: false, groupAssistant: false,
     };
     const profileIds = [...directory.values()].flatMap(actor => actor.kind === 'bot' && actor.externalId ? [actor.externalId] : []);
-    const profiles = new Map((await readLocalProfiles(profileIds)).map(profile => [profile.id, profile]));
+    const profileIdSet = new Set(profileIds);
+    for (const id of profileIdSet) seenUnmatchedActiveBots.delete(id);
+    let profiles = new Map(readLocalProfilesSync(profileIds).map(profile => [profile.id, profile]));
     const botId = (actorId: string) => {
       const actor = directory.get(actorId);
       return actor?.kind === 'bot' ? actor.externalId || undefined : undefined;
@@ -179,6 +198,26 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       attachment: (_roomId, mediaId, name) => attachmentPlaceholder(mediaId, name),
     });
     return { self, selfDeviceId, directory, assistant, capabilities, profileIds, projection, me,
+      syncLocalProfiles() {
+        const rows = readLocalProfilesSync();
+        const next = new Map(rows.filter(profile => profileIdSet.has(profile.id)).map(profile => [profile.id, profile]));
+        const changed = next.size !== profiles.size || [...next].some(([id, row]) => {
+          const prev = profiles.get(id);
+          return !prev || prev.status !== row.status || prev.displayName !== row.displayName
+            || prev.avatar !== row.avatar || prev.avatarColor !== row.avatarColor || prev.description !== row.description;
+        });
+        if (changed) profiles = next;
+        const activeUnmatched = new Set(rows.filter(row => row.status === 'active' && !profileIdSet.has(row.id)).map(row => row.id));
+        for (const id of seenUnmatchedActiveBots) if (!activeUnmatched.has(id)) seenUnmatchedActiveBots.delete(id);
+        let unknownActive = false;
+        for (const id of activeUnmatched) {
+          if (!seenUnmatchedActiveBots.has(id)) {
+            seenUnmatchedActiveBots.add(id);
+            unknownActive = true;
+          }
+        }
+        return { changed, unknownActive };
+      },
       executionDirectory: {
         actors: [...directory.values()],
         localBot: (actorId: string) => profiles.get(botId(actorId) ?? ''),
@@ -191,7 +230,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   function stopExecution() {
     executionGeneration++;
     executionScope = undefined;
+    activeIdentity = undefined;
     starting = undefined;
+    ownershipDirty = false;
+    seenUnmatchedActiveBots.clear();
     clearTimeout(startupRetry); startupRetry = undefined;
     startupFailures = 0;
     unavailableUntil = 0;
@@ -223,8 +265,19 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return;
     }
     if (executionScope && !executionScope()) stopExecution();
-    if (execution?.current()) { execution.refreshOwnership(); return; }
-    if (starting || now() < unavailableUntil) return;
+    if (execution?.current()) {
+      try {
+        const synced = activeIdentity?.syncLocalProfiles();
+        if (synced?.changed) clearGroupReads();
+        execution.refreshOwnership(synced?.unknownActive === true);
+      } catch (error) {
+        install.log(chatErrorDiagnostic(error));
+        execution.refreshOwnership();
+      }
+      return;
+    }
+    if (starting) { ownershipDirty = true; return; }
+    if (now() < unavailableUntil) return;
     clearTimeout(startupRetry); startupRetry = undefined;
     const generation = ++executionGeneration;
     const hold = ports.profileHoldGeneration();
@@ -247,9 +300,18 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         unavailableUntil = now() + LIST_TTL_MS;
         return;
       }
+      activeIdentity = person;
+      const liveProjection = {
+        isCompanion: (...args: Parameters<Identity['projection']['isCompanion']>) => (activeIdentity ?? person).projection.isCompanion(...args),
+        memberName: (...args: Parameters<Identity['projection']['memberName']>) => (activeIdentity ?? person).projection.memberName(...args),
+        publicMemberName: (...args: Parameters<Identity['projection']['publicMemberName']>) => (activeIdentity ?? person).projection.publicMemberName(...args),
+        agentMemberName: (...args: Parameters<Identity['projection']['agentMemberName']>) => (activeIdentity ?? person).projection.agentMemberName(...args),
+        messageView: (...args: Parameters<Identity['projection']['messageView']>) => (activeIdentity ?? person).projection.messageView(...args),
+        isAssistant: (...args: Parameters<Identity['projection']['isAssistant']>) => (activeIdentity ?? person).projection.isAssistant(...args),
+      };
       const scope = { owner, endpoint, deviceId, actorId: person.self, current, request: executionRequest };
       const bound = createHostGroupExecutionEntry(scope, {
-        ...install.bind(scope), me: person.me, assistant: person.assistant, projection: person.projection,
+        ...install.bind(scope), me: person.me, assistant: person.assistant, projection: liveProjection,
         snapshot: id => validatedSnapshot(executionRequest, id), controllerSnapshot: snapshot,
         controllerRequest: request, feed: changes, changed: emitChanged, directory: person.executionDirectory,
         async refreshActors() {
@@ -258,6 +320,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             stopExecution();
             throw new Error('OWNER_CHANGED');
           }
+          activeIdentity = refreshed;
           return refreshed.executionDirectory;
         },
       });
@@ -265,6 +328,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       startupFailures = 0;
       unavailableUntil = 0;
       emitChanged('');
+      if (ownershipDirty) {
+        ownershipDirty = false;
+        refreshExecution();
+      }
     }).catch(error => {
       if (!current()) return;
       install.log(chatErrorDiagnostic(error));
@@ -506,6 +573,68 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       return {};
     }),
   };
+  const agentRequest: ChatRequest = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+    const current = captureScope();
+    const assertCurrent = () => {
+      if (!current() || (method !== 'GET' && ports.profileHeld())) throw new Error('OWNER_CHANGED');
+    };
+    assertCurrent();
+    const result = await ports.request<T>(route, new AbortController().signal, method, body, actorId, assertCurrent);
+    assertCurrent();
+    return result;
+  };
+  const agentTools = createChatServerAgentTools({
+    async ensureReady() {
+      const nextIdentity = await identity();
+      if (latestIdentity && latestIdentity.self !== nextIdentity.self) {
+        personalList = createConversationListState();
+        personalListSyncedAt = -Infinity;
+      }
+      latestIdentity = nextIdentity;
+      if (
+        chatGroupCapabilities(latestIdentity.me).supportsListRemoval &&
+        now() - personalListSyncedAt >= LIST_TTL_MS
+      ) {
+        await personalList.sync((route, method, body) => agentRequest(route, method, body));
+        personalListSyncedAt = now();
+      }
+    },
+    selfId: () => latestIdentity?.self ?? '',
+    supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,
+    supportsListRemoval: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsListRemoval : false,
+    supportsPublicAddress: () => latestIdentity ? chatGroupCapabilities(latestIdentity.me).supportsPublicAddress : false,
+    caps: () => {
+      const serverCaps = latestIdentity ? chatGroupCapabilities(latestIdentity.me) : null;
+      return {
+        independentReplies: serverCaps?.independentReplies === true,
+        supportsMemberMentionAll: serverCaps?.supportsMemberMentionAll === true,
+        supportsMentionAudiences: serverCaps?.supportsMentionAudiences === true,
+        supportsPersonalMentionHistory: serverCaps?.supportsPersonalMentionHistory === true,
+      };
+    },
+    api: agentRequest,
+    changed: emitChanged,
+    isHiddenRoom: roomId => personalList.hidden(roomId),
+    recentSnapshot: id => validatedSnapshot(agentRequest, id),
+    quoteSnapshot: (roomId, messageId, members, direct) =>
+      createChatGroupQuote(agentRequest, latestIdentity!.projection)(roomId, messageId, members, direct),
+    projection: {
+      memberName: (member, members) => latestIdentity!.projection.memberName(member, members),
+      shownMessages: (messages, members, assistantDeviceId) =>
+        latestIdentity!.projection.shownMessages(messages, members, assistantDeviceId),
+      isAssistant: member => latestIdentity!.projection.isAssistant(member),
+      attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
+    },
+    localBot: actorId => latestIdentity?.executionDirectory.localBot(actorId),
+    assistantSessions: () => ({}),
+    taskCards: () => ({}),
+  });
+  const hostAgentTools: typeof agentTools = {
+    ...agentTools,
+    defaultGroupForSession: sessionId =>
+      (execution?.current() ? execution.defaultGroupForSession(sessionId) : undefined) ??
+      agentTools.defaultGroupForSession(sessionId),
+  };
   const provider = createBotGroupRemoteResourceProvider(() => disposed ? null : service, {
     captureScope,
     captureWrite(context) { return ports.captureAccess(context.controllerDeviceId, true); },
@@ -529,6 +658,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     hostExecutionReady: () => execution?.current() === true,
   });
   return { ...provider, refreshExecution, stopExecution,
+    agentTools: hostAgentTools,
     executionReady: () => execution?.current() === true,
     settleLaneTurn: (terminal: BotGroupLaneTerminal) => execution?.settleLaneTurn(terminal),
     isTaskCardOpener: (taskId: string, openerTaskId: string) => execution?.isTaskCardOpener(taskId, openerTaskId) === true,

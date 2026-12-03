@@ -6,8 +6,30 @@ import type { AgentCustomization } from '../../types/customizations.js';
 export function canonicalSkillPath(value: string): string {
   let resolved = path.resolve(value);
   try { resolved = fs.realpathSync.native(resolved); } catch { /* Removed source: retain its identity. */ }
+  return normalizeSkillIdentity(resolved);
+}
+
+async function canonicalSkillPathAsync(value: string): Promise<string> {
+  const absolute = path.resolve(value);
+  return normalizeSkillIdentity(await fs.promises.realpath(absolute).catch(() => absolute));
+}
+
+function normalizeSkillIdentity(resolved: string): string {
   if (path.basename(resolved).toLowerCase() === 'skill.md') resolved = path.dirname(resolved);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** Filter list projections without blocking the host on source or symlink lookups. */
+export async function filterDisabledSkillEntries<T extends { path?: string }>(
+  skills: T[],
+  disabledPaths: readonly string[],
+  frozenIdentities?: readonly string[],
+): Promise<T[]> {
+  if (disabledPaths.length === 0) return skills;
+  const identities = new Set(frozenIdentities ?? await Promise.all(disabledPaths.map(canonicalSkillPathAsync)));
+  const include = await Promise.all(skills.map(async (skill) =>
+    !skill.path || !identities.has(await canonicalSkillPathAsync(skill.path))));
+  return skills.filter((_, index) => include[index]);
 }
 
 /** Freeze physical identities before asynchronous native runtime startup. */

@@ -31,11 +31,12 @@ vi.mock('original-fs', async () => {
 });
 
 import { AcceptedCallbackDispatchCancelled } from '../../maker-ipc/acceptedCallbackRunner.js';
+import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../maker-ipc/interruptedTurnAutoResume.js';
 
 import { Session as RealSession } from '@cindy/maker-core';
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
-import type { FireContext, Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
+import type { FireContext, Logger, Notifier, Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
 import {
   resolveScheduledModelSelection,
@@ -142,8 +143,11 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../shared/interruptedTurn.
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import type { ProviderGroupTurnErrorHooks } from '../../provider-group/service.js';
-import { isUnattendedTurn } from '../../mcp-integrations/unattendedTurn';
-import { noteUnattendedPlanReviewDeclined } from '../../mcp-integrations/unattendedTurn';
+import {
+  isUnattendedTurn,
+  noteUnattendedAsyncQuestionOpened,
+  noteUnattendedPlanReviewDeclined,
+} from '../../mcp-integrations/unattendedTurn';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SessionStatus = Parameters<Parameters<Session['onStatusChange']>[0]>[0];
@@ -228,6 +232,9 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     model: 'claude-opus-4-6',
     remoteHostId: null,
     codexProxyActive: undefined,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     setModel,
     setEffort,
     setFastMode,
@@ -2207,7 +2214,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(req.sessionId).toBe(SESSION_ID);
       expect(req.text).toContain('PR #971 heartbeat prompt');
       expect(req.text).toContain('[Scheduled run context]');
-      expect(req.text).toContain('Unattended: nobody is watching this run. Do not call ask_user_question');
+      expect(req.text).toContain('Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input');
+      expect(req.text).toContain('request_user_input_async or ask_user_question_async');
       expect(req.text).toContain(
         '\nschedule: 「PR #971 心跳」(schedule_id: schedule-hb)\nfiredAtEpochMs: 1700000000100',
       );
@@ -2288,6 +2296,45 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const result = await fire;
     expect(result.resultText).toContain('plan: do the thing');
     expect(result.resultText).toContain('[plan review declined]');
+  });
+
+  it('unsilences a silent scheduled run when a non-blocking async question is opened', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
+    let silenced = true;
+    const notifyRun = vi.fn((runId: string) => {
+      if (runId !== 'run-q1') return false;
+      silenced = false;
+      return true;
+    });
+    runner.attachScheduler({
+      isRunSilenced: () => silenced,
+      notifyRun,
+    } as unknown as Scheduler);
+
+    const fire = runner.fire(heartbeatSchedule({ silentWhenIdle: true }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    expect(isUnattendedTurn(SESSION_ID)).toBe(true);
+
+    // First async question unsilences the run; a second question in the same turn is a no-op.
+    noteUnattendedAsyncQuestionOpened(SESSION_ID);
+    noteUnattendedAsyncQuestionOpened(SESSION_ID);
+    expect(notifyRun).toHaveBeenCalledTimes(1);
+    expect(notifyRun).toHaveBeenCalledWith('run-q1');
+
+    harness.emit({
+      type: 'text',
+      data: { text: 'Need your decision on wardrobe scope.', isFinal: true },
+      source: 'codex',
+    });
+    harness.emit({ type: 'done', data: {}, source: 'codex' });
+
+    const result = await fire;
+    expect(result.resultText).toBe('Need your decision on wardrobe scope.');
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
   });
 
   it('releases the unattended mark when the turn ends, not when the run finishing notifying', async () => {
@@ -2477,7 +2524,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   // Minimal input: one accepted Schedule turn, terminal quota error, usable group.
   it.each(['switch', 'exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)(
     'tries the selected provider group before scheduled quota waiting: %s', async outcome => {
-    const budgetLimit = outcome === 'consecutive-budget' ? 5 : outcome === 'episode-budget' ? 10 : 0;
+    const budgetLimit = outcome === 'consecutive-budget'
+      ? 5
+      : outcome === 'episode-budget'
+        ? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS
+        : 0;
     const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } });
     const pending = new Map<string, { retryClientId?: string }>();
     let releaseGroup!: () => void;
@@ -3080,7 +3131,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     vi.mocked(maker.getSession).mockReturnValueOnce(undefined);
     await queue.accept();
     expect(transaction).toHaveBeenCalledWith(SESSION_ID, 'new-model', 'byom-b',
-      { model: 'old-model', providerId: 'byom-a' }, { refreshPiConfiguration: true, source: 'agent' });
+      { model: 'old-model', providerId: 'byom-a' },
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
   });

@@ -15,7 +15,7 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ghostInstallApprovalToken,
@@ -28,6 +28,8 @@ import {
   type InstalledGhost,
 } from '../../../shared/ghost.js';
 const runtime = vi.hoisted(() => ({
+  /** 每个测试独立的 userData 目录（beforeEach 创建、afterEach 随 roots 回收），不用固定临时路径。 */
+  userDataRoot: '',
   receiptManager: null as GhostManager | null,
   readInstanceForContent: vi.fn<GhostManager['readInstanceForContent']>(() => null),
   readApprovedInstallReceipt: vi.fn<GhostManager['readApprovedInstallReceipt']>(() => null),
@@ -119,7 +121,7 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
-    path.join(os.tmpdir(), 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
+    path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
   ),
 }));
 vi.mock('../../clientEndpointsService.js', () => ({
@@ -216,7 +218,11 @@ vi.mock('../../cindy-brain/index.js', () => ({
       );
       if (runtimeGhost) runtimeGhost.dir = dir;
     }
-    await options.afterCommitInLock?.(installed, {
+    // Production hands over the placed instance with its (freshly minted) approval; the list default stands in for it.
+    await options.afterCommitInLock?.({
+      ...installed,
+      approval: (installed as { approval?: unknown }).approval ?? { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    } as typeof installed, {
       rawManifestSha256: crypto.createHash('sha256').update(bytes).digest('hex'),
       legacyManifestDigest: ghostManifestDigest(
         ghostManifestToLegacyV2DigestFormat(
@@ -283,6 +289,7 @@ const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },
 };
 import { PluginMarketEndpointUnsupportedError, PluginMarketApi } from '../api';
+import { createMarketSourceIdOf, SOURCE_ID_KEY_DIR } from '../sources/sourceId';
 import { downloadVerifiedPlugin } from '../download';
 import { createOrganizationPrefixStore } from '../organizationPrefixStore';
 
@@ -293,6 +300,10 @@ import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
 import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/pluginMarket';
 
 const roots: string[] = [];
+beforeEach(() => {
+  runtime.userDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-plugin-userdata-'));
+  roots.push(runtime.userDataRoot);
+});
 const PLUGIN_ID = `c${'a'.repeat(24)}`;
 const RELEASE_ID = `c${'b'.repeat(24)}`;
 const APPROVED_INSTALL_TOKEN = 'approved:00000000-0000-4000-8000-000000000001';
@@ -1217,6 +1228,146 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(snapshot.items[0]).toMatchObject({ installState: 'installed' });
     expect(h.ledger.installationForPlugin(item)).toMatchObject({ releaseId: RELEASE_ID, version: '2.0.0' });
     expect(h.ledger.installationForPlugin({ ghostId: 'baguette-simulator', namespace: null })).toBeNull();
+  });
+
+  /* 测试价值（契约 V2.10，PR #12731 维护者复审 6067717502）
+   * - 生产入口与可观察结果：RemotePluginManagement.invoke 的 management:begin（用旧 baguette-simulator 的批准令牌
+   *   更新到 cindy-simulator）、answer、operation；Host 重启后 market-detail 里的 installedOperationAttribution／
+   *   installedOperationId；以及中断迁移经快照修复后，原发起设备读到的归属。
+   * - 缺口：迁移提交时服务生成了本次操作的新绑定，账本却无条件删掉，发起设备回执过期后只能读到 unattributed，
+   *   无法核实这次已完成的更新；而中断迁移的修复只复制旧记录，必须清除继承来的绑定。
+   * - 最小失败输入：电脑上是符合迁移条件的旧模拟器，phone-a 远程更新；旧记录带着 phone-a 的旧绑定、且摘要与新包
+   *   相同时的修复。
+   * - 改前失败：远程更新一条在 382861f9ad 上失败（phone-a 读到 unattributed）；修复一条改前即通过（保留的断言）。
+   * - tier：unit（临时目录，运行时替身）。
+   */
+  function simulatorRemote(service: PluginMarketService) {
+    const projected = () => runtime.ghosts.map((ghost) => ({
+      ...ghost, approval: ghost.approval ?? { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    })) as unknown as InstalledGhost[];
+    const management = new RemotePluginManagement({
+      list: projected,
+      instance: (instanceKey) => {
+        const ghost = projected().find((candidate) => installedGhostStoragePart(candidate) === instanceKey);
+        return ghost ? { storagePart: instanceKey, approval: ghostInstallApprovalToken(ghost.approval), version: ghost.manifest.version }
+          : undefined;
+      },
+      capture: () => () => true,
+      captureReceipt: () => () => true,
+      market: {
+        snapshot: (legacyCatalog) => service.snapshot({ discoveryOnly: true, legacyCatalog }),
+        detail: (id) => service.detail(id),
+        install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+          service.install(id, options, {
+            consent: { prompt, initiator: 'user' }, assertCurrent, assertScope, ...(remoteOperation ? { remoteOperation } : {}),
+          }),
+        installedOperations: (items, controller, live) => service.withInstalledOperationIds(items, controller, live),
+      },
+      setEnabled: async () => {},
+      uninstall: async () => {},
+    });
+    const invoke = async (peer: string, action: string, input: Record<string, unknown>, target?: string) =>
+      (await management.invoke(peer, {
+        collectionId: 'plugins', actionId: `management:${action}`, input,
+        client: { protocolVersion: 1, primitives: ['action'] },
+        ...(target ? { resourceRef: { collectionId: 'plugins', kind: 'plugin', id: target } } : {}),
+      } as never)).result as Record<string, unknown>;
+    const seen = async (peer: string, pluginId: string) => {
+      const item = await invoke(peer, 'market-detail', { pluginId });
+      return Object.fromEntries(['installState', 'installedOperationAttribution', 'installedOperationId']
+        .filter((key) => key in item).map((key) => [key, item[key]]));
+    };
+    return { invoke, seen };
+  }
+
+  it('keeps the evidence of a remote update that migrates the simulator, for its controller only', async () => {
+    const item = summary({ ghostId: 'cindy-simulator', namespace: null,
+      currentRelease: { ...summary().currentRelease, id: RELEASE_ID, version: '2.0.0' } });
+    const oldManifest = manifest('baguette-simulator');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-simulator-migration-'));
+    roots.push(root);
+    const oldDir = path.join(root, 'baguette-simulator');
+    fs.mkdirSync(oldDir);
+    fs.writeFileSync(path.join(oldDir, 'ghost.json'), JSON.stringify(oldManifest));
+    const oldGhost = { manifest: oldManifest, dir: oldDir, namespace: null, enabled: false };
+    runtime.ghosts = [oldGhost];
+    runtime.approvedInstallEvidence.mockReturnValue({ packageSha256: 'a'.repeat(64),
+      approvedManifest: normalizedManifest(oldManifest), legacyMigrated: false });
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(summary({ ghostId: 'baguette-simulator', namespace: null }), {
+      manifestDigest: ghostManifestDigest(oldManifest),
+    }));
+    runtime.install.mockImplementation(async () => {
+      const next = manifest('cindy-simulator', '2.0.0');
+      const dir = path.join(root, 'cindy-simulator');
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'ghost.json'), JSON.stringify(next));
+      runtime.ghosts = [{ manifest: next, dir, namespace: null, enabled: false }];
+      return runtime.ghosts[0];
+    });
+
+    const remote = simulatorRemote(h.service);
+    const detail = await remote.invoke('phone-a', 'market-detail', { pluginId: item.id });
+    const operationId = 'op-0000000000000001';
+    await remote.invoke('phone-a', 'begin', {
+      operationId, kind: 'install', pluginId: item.id, expectedReleaseId: detail.releaseId,
+      expectedManifest: detail.manifest, expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+    }, installedGhostStoragePart(oldGhost as unknown as InstalledGhost));
+    let receipt: Record<string, unknown> = {};
+    for (let attempt = 0; attempt < 400; attempt++) {
+      receipt = await remote.invoke('phone-a', 'operation', { operationId });
+      if (receipt.phase === 'succeeded' || receipt.phase === 'failed') break;
+      if (receipt.phase === 'confirmation') {
+        await remote.invoke('phone-a', 'answer', {
+          operationId, requestId: (receipt.consent as Record<string, unknown>).requestId, confirmed: true });
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(receipt).toMatchObject({ phase: 'succeeded' });
+    expect(runtime.install.mock.calls[0]![1]).toMatchObject({ ghostId: 'cindy-simulator', simulatorPreviousRelId: 'baguette-simulator' });
+    expect(h.ledger.installationForPlugin({ ghostId: 'baguette-simulator', namespace: null })).toBeNull();
+
+    // Host restart: the receipt is gone; only the controller that ran the update reads it back from the new instance.
+    const restarted = simulatorRemote(new PluginMarketService(h.api as unknown as PluginMarketApi, h.ledger));
+    await expect(restarted.invoke('phone-a', 'operation', { operationId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await restarted.seen('phone-a', item.id))
+      .toEqual({ installState: 'installed', installedOperationAttribution: 'self', installedOperationId: operationId });
+    expect(await restarted.seen('phone-b', item.id))
+      .toEqual({ installState: 'installed', installedOperationAttribution: 'unattributed' });
+  });
+
+  it('does not bring an inherited operation id back when it repairs an interrupted simulator migration', async () => {
+    const item = summary({ ghostId: 'cindy-simulator', namespace: null,
+      currentRelease: { ...summary().currentRelease, id: RELEASE_ID, version: '2.0.0' } });
+    const next = manifest('cindy-simulator', '2.0.0');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-simulator-migration-'));
+    roots.push(root);
+    const dir = path.join(root, 'cindy-simulator');
+    fs.mkdirSync(dir);
+    const raw = JSON.stringify(next);
+    fs.writeFileSync(path.join(dir, 'ghost.json'), raw);
+    runtime.ghosts = [{ manifest: next, dir, namespace: null, enabled: true }];
+    runtime.approvedInstallEvidence.mockReturnValue({ packageSha256: item.currentRelease.sha256,
+      approvedManifest: normalizedManifest(next), legacyMigrated: false,
+      simulatorMarketRelease: { pluginId: item.id, releaseId: RELEASE_ID, previousPackageSha256: 'a'.repeat(64) },
+    });
+    // The old record carries phone-a's evidence bound to the very bytes now on disk: the strongest case for a revival.
+    const sourceIds = createMarketSourceIdOf(
+      path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', 'plugin-market', SOURCE_ID_KEY_DIR));
+    await sourceIds.prepare!();
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(summary({ ghostId: 'baguette-simulator', namespace: null }), {
+      remoteOperationBinding: { operationId: 'op-0000000000000009', controller: sourceIds.controllerTag!('phone-a')!,
+        keyId: sourceIds.keyId()!, rawManifestSha256: crypto.createHash('sha256').update(raw).digest('hex'),
+        approval: APPROVED_INSTALL_TOKEN },
+    }));
+    await h.service.snapshot();
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(h.ledger.installationForPlugin(item)).toMatchObject({ ghostId: 'cindy-simulator', releaseId: RELEASE_ID });
+    expect(h.ledger.installationForPlugin(item)).not.toHaveProperty('remoteOperationBinding');
+    expect(await simulatorRemote(h.service).seen('phone-a', item.id))
+      .toEqual({ installState: 'installed', installedOperationAttribution: 'unattributed' });
   });
 
   it.each(['another-market-record', 'different-approved-package', 'server-rollback'] as const)(
@@ -3885,7 +4036,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       });
     } else {
       expect(runtime.install).not.toHaveBeenCalled();
-      expect(items[0]?.installState).toBe(seed === null ? 'update-available' : 'conflict');
+      expect(items[0]?.installState).toBe(seed === null ? 'installed' : 'conflict');
       expect(runtime.ghosts[0]?.manifest.version).toBe(installed);
     }
   });
@@ -4082,10 +4233,14 @@ describe('PluginMarketService migration and defaultInstall', () => {
     },
   );
 
-  // Regression (unit): snapshot must preserve a newer installed package/ledger when
-  // client compatibility filtering returns an older release (1.5.11 -> 1.3.0).
-  // Existing upgrade tests only covered increasing versions, not this data-loss path.
-  it.each([false, true])('does not automatically downgrade a tracked release (defaultInstall=%s)', async (defaultInstall) => {
+  // Regression (unit): snapshot/detail must project a newer installed package as
+  // `installed` (no update badge / Update All row) and reject same-route downgrade
+  // installs when the catalog returns an older release (1.5.11 -> 1.3.0).
+  it.each([
+    { defaultInstall: false, allowSourceReplacement: false },
+    { defaultInstall: true, allowSourceReplacement: false },
+    { defaultInstall: false, allowSourceReplacement: true },
+  ])('hides and blocks same-route downgrade (defaultInstall=$defaultInstall, allowSourceReplacement=$allowSourceReplacement)', async ({ defaultInstall, allowSourceReplacement }) => {
     const item = summary({
       scope: defaultInstall ? 'organization' : 'public',
       organizationId: defaultInstall ? 'org-1' : null,
@@ -4101,14 +4256,60 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }));
     const before = h.ledger.read();
 
-    await h.service.snapshot();
+    const snapshot = await h.service.snapshot();
+    const detail = await h.service.detail(item.id);
 
+    expect(snapshot.items[0]?.installState).toBe('installed');
+    expect(detail.installState).toBe('installed');
+    await expect(
+      h.service.install(item.id, {
+        ...reviewedInstallOptions(item, allowSourceReplacement),
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, TEST_INSTALL_CONTEXT),
+    ).rejects.toThrow('Plugin downgrade is not allowed');
     expect(runtime.install).not.toHaveBeenCalled();
     expect(h.api.download).not.toHaveBeenCalled();
     expect(runtime.ghosts[0]?.manifest.version).toBe('1.5.11');
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'ghost.json'), 'utf8')).version).toBe('1.5.11');
     expect(h.ledger.read().installations[item.ghostId]?.releaseId).toBe(before.installations[item.ghostId]?.releaseId);
   });
+
+  // Regression (unit): downgrade suppression only guards approved same-route updates;
+  // explicit cross-source replacement (`conflict`) and unapproved receipt recovery must remain allowed.
+  it.each(['source-replacement', 'unapproved-recovery'] as const)(
+    'still permits explicit older-release install for %s',
+    async (mode) => {
+      const item = summary({
+        currentRelease: { ...summary().currentRelease, id: 'market-old', version: '1.5.24' },
+      });
+      const installedManifest = manifest(item.ghostId, '1.6.2');
+      const dir = installRuntimeGhost(installedManifest);
+      const h = harness([item]);
+      if (mode === 'unapproved-recovery') {
+        runtime.ghosts[0]!.approval = { state: 'legacy-unapproved' };
+        h.ledger.upsertInstallation(recordForTest(item, {
+          releaseId: 'installed-new', version: '1.6.2',
+          manifestDigest: ghostManifestDigest(installedManifest),
+        }));
+      }
+      const installedOlder = manifest(item.ghostId, '1.5.24');
+      runtime.install.mockImplementation(async () => {
+        runtime.ghosts = [{ manifest: installedOlder, dir, enabled: true, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' } }];
+        return runtime.ghosts[0];
+      });
+
+      const snapshot = await h.service.snapshot();
+      expect(snapshot.items[0]?.installState).toBe(mode === 'source-replacement' ? 'conflict' : 'installed');
+
+      await h.service.install(item.id, {
+        ...reviewedInstallOptions(item, mode === 'source-replacement'),
+        expectedInstalledApproval: mode === 'source-replacement' ? APPROVED_INSTALL_TOKEN : 'legacy-unapproved',
+      }, TEST_INSTALL_CONTEXT);
+
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(runtime.ghosts[0]?.manifest.version).toBe('1.5.24');
+    },
+  );
 
   it('silently updates an organization defaultInstall package and preserves disabled state', async () => {
     const item = summary({
@@ -7887,9 +8088,8 @@ describe('server default UI approval receipts', () => {
         snapshot: () => service.snapshot({ discoveryOnly: true }),
         recommendations: publishers => service.recommendations(undefined, publishers),
         detail: pluginId => service.detail(pluginId),
-        install: async (pluginId, options, prompt, assertCurrent, assertScope) => {
-          await service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-        },
+        install: (pluginId, options, prompt, assertCurrent, assertScope) =>
+          service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
       },
     });
     const invoke = async <T>(action: string, input: Record<string, unknown>): Promise<T> => (await host.invoke('fixture-controller', {

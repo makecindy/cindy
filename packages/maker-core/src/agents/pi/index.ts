@@ -4076,7 +4076,7 @@ export class PiAgent extends BaseAgent {
     // approval from permission mode, MCP/plugin state, or caller vendor options.
     // 受邀者不读本机用户的技能停用偏好(本机技能整体不加载)。
     const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
     let disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
     const disabledSkillSnapshot = disabledSkillLaunch.identities;
     const loadProjectResourcesInPlace = !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.remoteHostId && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly;
@@ -4233,7 +4233,7 @@ export class PiAgent extends BaseAgent {
       // 受邀者不带本机安装的托管技能(属于本机用户与其组织)。
       // 任务所在电脑提供了托管技能时，它们已作为项目技能放在影子目录，本机的不再加载。
       const managedSkills = opts.remoteHostId || reviewMode || hostedGuest || hosted?.controllerManagedSkills || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.getManagedSkills?.() ?? [];
-      const managedDisabledPaths = snapshotDisabledSkillLaunch(opts.remoteHostId || reviewMode || hostedGuest ? [] : this.deps.getDisabledSkillPaths?.() ?? []);
+      const managedDisabledPaths = snapshotDisabledSkillLaunch(opts.remoteHostId || reviewMode || hostedGuest ? [] : await this.deps.getDisabledSkillPaths?.() ?? []);
       const managedSourceIdentities = new Set(managedSkills.flatMap((skill) =>
         skill.path ? [canonicalSkillPath(skill.path)] : []));
       const managedSourcePaths = new Set(managedSkills.flatMap((skill) => skill.path ? [path.resolve(skill.path)] : []));
@@ -4408,6 +4408,7 @@ export class PiAgent extends BaseAgent {
     let appliedModelConfigHash = modelConfigHash;
     let pendingCurrentDescriptorRefresh = false;
     let retainedLiveGatewayModel = initialProvider === PI_PROVIDER_ID ? selectedRuntimeModel : undefined;
+    let receiveRetryHistory: ((message: string) => void) | undefined;
     const providerRefreshStages = new Map<string, {
       nonce: string;
       operation: 'inspect' | 'refresh' | 'tool-catalog';
@@ -6238,6 +6239,11 @@ export class PiAgent extends BaseAgent {
             providerTurnObservedAt = undefined;
             providerFirstOutputLogged = false;
           }
+          if (event.type === 'extension_ui_request' && event.method === 'notify' &&
+              typeof event.message === 'string' && event.message.startsWith('cindy:retry-history:')) {
+            receiveRetryHistory?.(event.message);
+            return;
+          }
           if (!remote && event.type === 'extension_ui_request' && event.method === 'notify' &&
               typeof event.message === 'string' && event.message.startsWith(CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX)) {
             const prefix = `${CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX}${runtimeInstanceId}:`;
@@ -6335,6 +6341,7 @@ export class PiAgent extends BaseAgent {
                   providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
                   model: sourceModel?.id ?? input.model,
                   ...(input.request ? { request: input.request } : {}),
+                  ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
                   ...(input.failure ? { failure: input.failure } : {}),
                 });
                 if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
@@ -6678,6 +6685,47 @@ export class PiAgent extends BaseAgent {
       } catch {
         return null;
       }
+    };
+
+    const readRetryHistory = async (compactHistory: boolean, entryId?: string) => {
+      if (compactHistory) {
+        const nonce = randomBytes(16).toString('hex');
+        const prefix = `cindy:retry-history:${nonce}:`;
+        const payload = encodeURIComponent(JSON.stringify({ nonce, entryId }));
+        let receipt: { leafId: string | null; branch: ReturnType<typeof piRetryBranch> } | undefined;
+        let rejected: string | undefined;
+        receiveRetryHistory = message => {
+          if (!message.startsWith(prefix) || message.length > prefix.length + 2048) return;
+          try {
+            const data = JSON.parse(message.slice(prefix.length));
+            if (data?.error === 'Pi retry would discard output or session state' || data?.error === 'Pi retry has no failed response') {
+              rejected = data.error;
+              return;
+            }
+            if ((data.leafId === null || typeof data.leafId === 'string') &&
+                (data.branch === null || ((data.branch?.parentId === null || typeof data.branch?.parentId === 'string') &&
+                  typeof data.branch.requestTooLarge === 'boolean'))) receipt = data;
+          } catch { /* A missing receipt rejects dispatch. */ }
+        };
+        try {
+          const result = await proc.request({ type: 'prompt', message: `/cindy-retry-history ${payload}` });
+          if (result.success && rejected) throw new Error(rejected);
+          if (result.success && receipt) return receipt;
+          throw new TurnDispatchRejectedError('Pi retry history unavailable', { diagnostic: 'pi-retry-history-unavailable' });
+        } finally {
+          receiveRetryHistory = undefined;
+        }
+      }
+      const response = await proc.request({ type: 'get_tree' });
+      if (!response.success) {
+        const oversized = response.error === PI_RPC_OVERSIZED_FRAME_ERROR;
+        throw new TurnDispatchRejectedError(
+          oversized ? `Pi retry history unavailable: ${PI_RPC_OVERSIZED_FRAME_ERROR}` : 'Pi retry history unavailable',
+          oversized ? { diagnostic: 'pi-retry-history-frame-too-large' }
+            : { diagnostic: 'pi-retry-history-unavailable', upstreamStatus: piUpstreamStatus(response.error) },
+        );
+      }
+      return { leafId: rawPiSessionTreeLeafId(response.data), branch: entryId ? piRetryBranch(response.data, entryId) : null };
     };
 
     const readPersistedPlanModeFromEntries = async (): Promise<boolean | null> => {
@@ -8473,26 +8521,14 @@ export class PiAgent extends BaseAgent {
           if (ctx.isStreaming) command.streamingBehavior = 'followUp';
           if (sendOpts?.retryTranscriptUserEntryId && !ctx.isStreaming) {
             await runExclusivePiRpc(async () => {
-              const before = await proc.request({ type: 'get_tree' });
-              if (!before.success) {
-                const oversizedFrame = before.error === PI_RPC_OVERSIZED_FRAME_ERROR;
-                // Every failed history read is a definite non-dispatch: the
-                // provider never saw this message. Keep the bounded cause so
-                // the host can say "not sent" and name the reason instead of
-                // showing the generic "reply failed".
-                throw new TurnDispatchRejectedError(
-                  oversizedFrame
-                    ? `Pi retry history unavailable: ${PI_RPC_OVERSIZED_FRAME_ERROR}`
-                    : 'Pi retry history unavailable',
-                  oversizedFrame
-                    ? { diagnostic: 'pi-retry-history-frame-too-large' }
-                    : {
-                      diagnostic: 'pi-retry-history-unavailable',
-                      upstreamStatus: piUpstreamStatus(before.error),
-                    },
-                );
-              }
-              const branch = piRetryBranch(before.data, sendOpts.retryTranscriptUserEntryId!);
+              // An unknown slash command becomes model input in Pi. Older bridges
+              // keep their native get_tree path and its explicit failure diagnostics.
+              const commands = await proc.request({ type: 'get_commands' });
+              const catalog = (commands.data as { commands?: { name?: string; source?: string }[] })?.commands;
+              const compactHistory = commands.success && Array.isArray(catalog) && catalog.some(
+                item => item.name === 'cindy-retry-history' && item.source === 'extension',
+              );
+              const { branch } = await readRetryHistory(compactHistory, sendOpts.retryTranscriptUserEntryId);
               if (!branch) {
                 if (expectedCompat) throw new TurnDispatchRejectedError('Pi cache recovery branch is not replayable');
                 return;
@@ -8502,13 +8538,8 @@ export class PiAgent extends BaseAgent {
               // transcript. Only the active model context is replaced by this retry.
               const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
-              const after = await proc.request({ type: 'get_tree' });
-              if (!after.success && after.error === PI_RPC_OVERSIZED_FRAME_ERROR) {
-                throw new TurnDispatchRejectedError(`Pi retry history unavailable: ${PI_RPC_OVERSIZED_FRAME_ERROR}`, {
-                  diagnostic: 'pi-retry-history-frame-too-large',
-                });
-              }
-              if (!switched.success || !after.success || rawPiSessionTreeLeafId(after.data) !== branch.parentId) {
+              const after = await readRetryHistory(compactHistory);
+              if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
               }
               rejectIfCancelled(sendOpts, 'send');
@@ -9530,6 +9561,9 @@ export class PiAgent extends BaseAgent {
 
     // fork 始终走本地 stdio transport(session 文件在本地 agentHome;远端分支见
     // forkSdkSession 的 remote 化,暂未支持)。
+    // 这个一次性进程只读写会话历史，不跑回合：关掉技能与 prompt 模板的隐式发现，
+    // 免得用户目录等处的大量资源拖慢分叉(#14457)。之后恢复新分支的普通会话
+    // 仍按正常启动路径装配技能与模板，不受影响。
     const { transport: forkTransport } = await this.createTransport(
       {
         args: [
@@ -9545,6 +9579,8 @@ export class PiAgent extends BaseAgent {
           PI_PROVIDER_ID,
           '--model',
           forkModel,
+          '--no-skills',
+          '--no-prompt-templates',
           '--no-context-files',
           '--offline',
         ],
@@ -9733,7 +9769,8 @@ export class PiAgent extends BaseAgent {
       readNativeFast?: (provider: string, model: string) => boolean;
       controlToolLifecycle?: (input: Omit<import('../shared/tool-lifecycle.js').ToolLifecycleEvent, 'engine'>) => Promise<import('../shared/tool-lifecycle.js').ToolLifecycleVerdict>;
       controlModelRequest?: (input: { phase: 'select' | 'payload'; provider: string; model: string;
-        request?: Record<string, unknown>; failure?: 'request-too-large' }) => Promise<unknown>;
+        request?: Record<string, unknown>; retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
+        failure?: 'request-too-large' }) => Promise<unknown>;
       workspaceRoots: string[];
       readRoots: string[];
       writableRoots: string[];

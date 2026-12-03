@@ -25,6 +25,7 @@ import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { installedGhostStoragePart, pluginStoragePart } from '../../../shared/pluginIdentity.js';
 import { pluginInstanceRegistryPath, type PluginInstanceRecord } from '../pluginInstanceRegistry.js';
 import { buildUnconfirmedConfirmationEvidence } from '../pluginInstanceConfirmation.js';
+import { remapMissingPluginSkillProjection, shellQuotePath } from '../../scheduler-host/hookCommandCore.js';
 
 let workDir: string;
 let rootDir: string;
@@ -1955,5 +1956,114 @@ describe('unconfirmed organization recovery', () => {
     ]);
     expect(manager.list().filter((ghost) => ghost.manifest.id === 'hello')).toHaveLength(1);
     expect(fs.existsSync(path.join(state, 'namespace-migration.v1.json'))).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostManager.resolveConfirmedSkillProjectionStoragePart 与 remapMissingPluginSkillProjection
+  //   联合校验已安装实例注册表与实时批准 receipt，确保缺失 hook 路径只在源路径与当前已确认逻辑身份一致时重映射。
+  // - Bug／规则依据：PR #14514 评审发现与 docs/dev-rules/plugin-security-and-authoring.md §1.1（旧企业插件原位确认
+  //   namespace 保留裸物理键，不得把裸目录名推断成 root）。
+  // - 现有覆盖缺口：hookScriptGenerator 单测注入桩回调，未覆盖真实 GhostManager 注册表（pending / 原位企业确认 /
+  //   企业与 root 共存 / 停用 / receipt 篡改 / 注册表阻塞）与 remapMissingPluginSkillProjection 的联动。
+  // - 最小失败输入：当前实例有保留裸键 hello 的原位确认企业插件（namespace=acme），而缺失 hook 指向 _root__hello--demo/check.mjs。
+  // - tier：unit（真实临时目录与 GhostManager 实例，无网络）。
+  it('verifies confirmed plugin logical identity from GhostManager before remapping missing skill hooks', async () => {
+    const owner = 'abae59844621cadf5062';
+    const stateDir = path.join(workDir, 'CindyGlobal', 'owners', owner, 'ghost-install-state');
+    const skillsRoot = path.join(stateDir, 'agent-skills', 'skills');
+    const bareTarget = path.join(skillsRoot, 'hello--demo', 'scripts', 'check.mjs');
+    const rootTarget = path.join(skillsRoot, '_root__hello--demo', 'scripts', 'check.mjs');
+    await fs.promises.mkdir(path.dirname(bareTarget), { recursive: true });
+    await fs.promises.writeFile(bareTarget, '// bare target\n', 'utf8');
+
+    const foreignSkillsRoot = path.join(workDir, 'CindyGlobal-dev2', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+    const missingRootHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, '_root__hello--demo', 'scripts', 'check.mjs'))} --check`;
+    const missingAcmeHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, '_ns__acme__hello--demo', 'scripts', 'check.mjs'))} --check`;
+    const missingBareHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, 'hello--demo', 'scripts', 'check.mjs'))} --check`;
+
+    // Plant a legacy bare install under this owner's stateDir (starts as pending).
+    const dir = path.join(rootDir, 'hello');
+    const declared = manifest('hello', true);
+    const approvedManifest = { ...declared } as InstalledGhost['manifest'];
+    await fs.promises.mkdir(path.join(dir, 'skills', 'demo'), { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify(declared));
+    await fs.promises.writeFile(path.join(dir, 'main.js'), '// ok\n');
+    await fs.promises.writeFile(path.join(dir, 'skills', 'demo', 'SKILL.md'), demoSkillSource);
+    const ownerReceipts = new GhostInstallReceiptStore(() => stateDir, mutateSnapshot);
+    await ownerReceipts.write(
+      createGhostInstallReceipt({
+        manifest: approvedManifest,
+        localeResources: {},
+        enabled: true,
+        trust: {
+          level: 'unverified',
+          publisherSigned: false,
+          publisherVerified: false,
+          reviewed: false,
+        },
+        skillContentSha256: await hashApprovedSkillContent(approvedManifest, dir),
+      }),
+      { skillSourceDir: dir, relId: 'hello' },
+    );
+
+    const ownerManager = createManager({
+      mutateSnapshot,
+      getStateDir: () => stateDir,
+      getOwnerContextKey: () => owner,
+    });
+    const remap = (command: string) =>
+      remapMissingPluginSkillProjection(command, {
+        skillsRoot,
+        resolveStoragePart: (identity) => ownerManager.resolveConfirmedSkillProjectionStoragePart(identity),
+      });
+
+    // 1) Pending legacy bare install: namespace is not confirmed -> fail closed for both root and acme.
+    ownerManager.list();
+    expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: null })).toBeNull();
+    expect(remap(missingRootHook)).toBe(missingRootHook);
+    expect(remap(missingAcmeHook)).toBe(missingAcmeHook);
+
+    // 2) Confirm bare `hello` in-place as enterprise `acme`:
+    //    - `_root__hello--demo` MUST NOT remap to enterprise `hello--demo`
+    //    - `_ns__acme__hello--demo` DOES remap to `hello--demo`
+    //    - bare source `hello--demo` MUST NOT remap (missing bare source has unprovable namespace)
+    await expect(ownerManager.commitPendingNamespace('hello', 'acme', 'market-organization')).resolves.toEqual({ ok: true });
+    expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: null })).toBeNull();
+    expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: 'acme' })).toBe('hello');
+    expect(remap(missingRootHook)).toBe(missingRootHook);
+    expect(remap(missingAcmeHook)).toBe(`node ${shellQuotePath(bareTarget)} --check`);
+    expect(remap(missingBareHook)).toBe(missingBareHook);
+
+    // 3) Install a new root `hello` alongside in-place enterprise `hello` (`_root__hello` + `hello`):
+    //    each explicit source remaps only to its own confirmed instance.
+    const rootPkg = await makeCindy('hello', true);
+    const installedRoot = await ownerManager.install(rootPkg, { namespace: null });
+    if (!('ghost' in installedRoot)) throw new Error('expected root install to succeed');
+    expect(installedRoot.ghost.instanceKey).toBe('_root__hello');
+    await fs.promises.mkdir(path.dirname(rootTarget), { recursive: true });
+    await fs.promises.writeFile(rootTarget, '// root target\n', 'utf8');
+    expect(remap(missingRootHook)).toBe(`node ${shellQuotePath(rootTarget)} --check`);
+    expect(remap(missingAcmeHook)).toBe(`node ${shellQuotePath(bareTarget)} --check`);
+
+    // 4) Disabled instance fails closed even if stale skill projection file remains on disk.
+    await expect(ownerManager.setEnabled('_ns/_root/hello', false)).resolves.toEqual({ ok: true });
+    expect(remap(missingRootHook)).toBe(missingRootHook);
+
+    // 5) Stripping receipt namespace fails closed immediately via live receipt verification.
+    const acmeApproval = ownerReceipts.read('hello');
+    if (acmeApproval.state !== 'approved') throw new Error('expected approved acme receipt');
+    const stripped = { ...acmeApproval.receipt };
+    delete stripped.namespace;
+    await ownerReceipts.write(stripped, { skillSourceDir: dir, relId: 'hello' });
+    expect(remap(missingAcmeHook)).toBe(missingAcmeHook);
+
+    // 6) Blocked (unknown-schema) instance registry fails closed.
+    fs.writeFileSync(pluginInstanceRegistryPath(stateDir), JSON.stringify({ schemaVersion: 99, instances: {} }));
+    const blockedManager = createManager({
+      mutateSnapshot,
+      getStateDir: () => stateDir,
+      getOwnerContextKey: () => owner,
+    });
+    expect(blockedManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: 'acme' })).toBeNull();
   });
 });

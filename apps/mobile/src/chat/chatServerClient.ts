@@ -284,7 +284,7 @@ function chatShownSnapshot(snapshot: ChatSnapshot, selfId: string): ChatSnapshot
 function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[], ownerMembers: ChatMember[],
   joinedName: string | undefined, selfId?: string): string | { fallback: string; translations: Record<string, string> } {
   const member = members.find(candidate => candidate.id === last.authorId);
-  const name = joinedName ?? (member ? memberName(member, ownerMembers) : last.author.name).trim();
+  const name = joinedName ?? (member ? memberName(member, ownerMembers, selfId) : last.author.name).trim();
   const taskTitle = !contentText(last).trim() ? botGroupListTaskTitle(last) : undefined;
   const body = mobileMarkdownPreviewText(taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last))).slice(0, 160);
   const line = (lng?: string) => {
@@ -315,7 +315,7 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
     ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
   const joinedName = last && joinedMemberName(last);
   const ownerMembers = room.kind === 'direct' ? [] : members;
-  const subtitle = members.map(member => memberName(member, ownerMembers)).join(' · ');
+  const subtitle = members.map(member => memberName(member, ownerMembers, selfId)).join(' · ');
   const preview = last ? chatRowPreview(last, room, members, ownerMembers, joinedName, selfId) : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
@@ -324,7 +324,7 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
-    groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers)) : undefined, item: {
+    groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
     revision: String(room.head ?? room.revision), display: { title: room.name,
       subtitle,
@@ -333,7 +333,7 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
       ...(externalBadge ? { badges: [{ tone: 'external', label: externalBadge, accessibilityLabel: externalBadge }] } : {}),
       timestamp: botGroupActivityAt({ createdAt: Date.parse(room.created_at), lastMessage: last ? { createdAt: Date.parse(last.createdAt) } : null }),
       lastReplyAt: snapshot && selfId ? chatLastReplyAt(snapshot.messages, selfId) : undefined },
-    links: members.map(member => ({ rel: 'member', label: memberName(member, ownerMembers),
+    links: members.map(member => ({ rel: 'member', label: memberName(member, ownerMembers, selfId),
       target: { kind: 'resource', ref: { collectionId: 'teammates', kind: 'bot', id: member.id } } })),
   } };
 }
@@ -400,12 +400,12 @@ export function chatMemberAvatar(value: string | null): Pick<BotGroupMemberView,
   return { avatar, avatarUrl: null };
 }
 
-function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[]) {
+function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[], selfId?: string) {
   // The group avatar wins in its group, as on Desktop. The group's own Cindy always shows
   // Cindy's artwork, whatever the server sends, also as on Desktop (chatServer.ts members).
   const avatar = member.kind === 'bot' && member.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR
     : member.groupAvatar ?? member.avatar ?? member.defaultAvatarUrl ?? null;
-  return { botId: member.id, name: memberName(member, members), ...chatMemberAvatar(avatar), avatarColor: '' };
+  return { botId: member.id, name: memberName(member, members, selfId), ...chatMemberAvatar(avatar), avatarColor: '' };
 }
 
 function chatMessageMentions(message: ChatMessage): BotGroupMention {
@@ -426,10 +426,13 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const active = members.filter(member => member.state === 'joined');
   const memberViews: BotGroupMemberView[] = active.map(member => ({
-    ...chatMemberIdentity(member, ownerMembers), actorId: member.id, actorKind: member.kind, isSelf: member.id === selfId,
+    ...chatMemberIdentity(member, ownerMembers, selfId), actorId: member.id, actorKind: member.kind, isSelf: member.id === selfId,
     isOwned: member.ownerActorId === selfId, role: member.role, ownerActorId: member.ownerActorId,
     ...(member.assistant === true ? { assistant: true } : {}),
-    ...(member.displayName !== undefined ? { displayName: member.displayName } : {}),
+    // Older servers send only the plain group name. Keep it separately from the decorated label
+    // so a literal owner suffix remains part of the old complete @ name.
+    ...(member.displayName !== undefined || member.kind === 'bot'
+      ? { displayName: member.displayName ?? member.name } : {}),
     ...(member.nickname !== undefined ? { nickname: member.nickname } : {}),
     ...(member.orgName ? { orgName: member.orgName } : {}),
     ...(member.department ? { department: member.department } : {}),
@@ -465,7 +468,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     const groupNoticeCode = groupNotice?.data?.noticeCode;
     if (groupNoticeCode === 'member-failed' || groupNoticeCode === 'member-timeout' || groupNoticeCode === 'plan-failed') return {
       id: message.id, sequence: index + 1, serverSequence: chatCursor(message.seq), kind: 'notice', authorKind: 'system', isSelf: false,
-      authorBotId: message.authorId, authorName: member ? memberName(member, ownerMembers) : message.author.name,
+      authorBotId: message.authorId, authorName: member ? memberName(member, ownerMembers, selfId) : message.author.name,
       content: contentText(message), threadRootId: message.threadRootId, replyCount: 0, reactions: [], mentions: { all: false, botIds: [] },
       noticeCode: groupNoticeCode, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) };
     const joinedName = joinedMemberName(message);
@@ -479,8 +482,8 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
       ...(message.maskAttribution ? { maskAttribution: message.maskAttribution } : {}),
       ...(task ? { task } : {}), ...(liveTask ? { liveTask } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
       authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
-      authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers) : joinedName !== undefined ? joinedName
-        : member ? memberName(member, ownerMembers) : message.author.name,
+      authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers, selfId) : joinedName !== undefined ? joinedName
+        : member ? memberName(member, ownerMembers, selfId) : message.author.name,
       isSelf: message.authorId === selfId, content: contentText(message), mentions: chatMessageMentions(message),
       ...(quote ? { quote: deletedIds.has(quote.messageId) ? { ...quote, originalDeleted: true } : quote } : {}),
       noticeCode: joinedName !== undefined ? 'member-joined' : null, planId: messagePlanId(message), files: [],
@@ -489,7 +492,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
   const known = new Map([...page.snapshot.messages, ...(page.previewMessages ?? []), ...page.messages].map(message => [message.id, message]));
   const authorName = (message: ChatMessage) => {
     const member = members.find(member => member.id === message.authorId);
-    return member ? memberName(member, ownerMembers) : message.author.name;
+    return member ? memberName(member, ownerMembers, selfId) : message.author.name;
   };
   const preview = (message: ChatMessage) => ({ id: message.id, authorKind: message.author.kind === 'human' ? 'user' as const : 'bot' as const,
     authorBotId: message.authorId, authorName: authorName(message), isSelf: message.authorId === selfId,
@@ -668,7 +671,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     const failure = readBotGroupExecutionFailure(row, room.id);
     if (!failure) return [];
     const member = members.find(candidate => candidate.id === failure.botId);
-    return [{ ...failure, botName: member ? memberName(member, ownerMembers) : '' }];
+    return [{ ...failure, botName: member ? memberName(member, ownerMembers, selfId) : '' }];
   });
   // A group-Cindy request waiting only on one member is not group activity (bot-group-chat.md 第 9 节):
   // others see nothing of it, and its requester gets a card to choose a computer.
@@ -694,7 +697,7 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     const threadRootId = row.plan_id ? null : row.threadRootId !== undefined ? row.threadRootId : source ? source.threadRootId ?? null : undefined;
     return { sourceMessageId: row.source_message_id, ...(threadRootId !== undefined ? { threadRootId } : {}), botId: row.bot_id, sessionId: null, executionId: row.id,
     isSelfRequested: row.requester_id === selfId,
-    ...(bot?.kind === 'bot' && bot.assistant === true && requester ? { requesterName: memberName(requester, ownerMembers) } : {}),
+    ...(bot?.kind === 'bot' && bot.assistant === true && requester ? { requesterName: memberName(requester, ownerMembers, selfId) } : {}),
     ...(row.created_at && Number.isFinite(Date.parse(row.created_at)) ? { timelineAt: Date.parse(row.created_at) } : {}),
     executionStatus: row.status as 'queued' | 'running' | 'needs_input' | 'stopping', stopping: row.status === 'stopping',
     activity: row.plan_id ? 'step' as const : 'reply' as const };
@@ -1853,6 +1856,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const author = members.find(member => member.id === source.authorId);
         body = { operationId: botGroupThreadShareOperationId(source.id), mentions: [self], content: [buildBotGroupThreadShareCard({
           messageId: source.id, threadRootId: source.threadRootId,
+          // Everyone reads the card, so a companion keeps its owner's name even for the one who brought it.
           authorName: author ? memberName(author, members) : source.author.name,
           text: mobileMarkdownPreviewText(contentText(source)) || mediaNames(source),
         })] };
@@ -1893,7 +1897,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const member = members.find(candidate => candidate.id === actorId);
         return {
           actorId,
-          name: member ? memberName(member, members) : null,
+          name: member ? memberName(member, members, self) : null,
           isSelf: actorId === self,
           formerMember: !!member && member.state !== 'joined',
         };
@@ -1943,6 +1947,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           if (source.deleted || source.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
         }
         const member = members.find(member => member.id === source.authorId);
+        // The posted quote is read by everyone: no `selfId`, so a companion keeps its owner's name.
         const quote = botGroupQuoteFromMessage({ id: original.id, sequence: Number(original.seq), authorKind: source.author.kind === 'human' ? 'user' : 'bot',
           authorName: member ? memberName(member, input.conversationKind === 'direct' ? [] : members) : source.author.name, content: contentText(source), task: taskCardOf(source) ?? undefined,
           attachments: source.content.filter(block => block.type === 'media').map(block => ({ name: attachmentName(block) })) });

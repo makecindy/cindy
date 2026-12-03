@@ -20,7 +20,12 @@ import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_s
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
-import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
+import type {
+  DedicatedScheduleSessionRequest,
+  LiziMcpSessionContext,
+  ProvisionedDedicatedScheduleSession,
+  SchedulerMcpDeps,
+} from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import type { CreateScheduleInput } from '@cindy/maker-scheduler';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
@@ -49,7 +54,8 @@ export function registerScheduleCreateTool(
       '(8) 轮询型任务（"有新 PR 才 review / CI 挂了才处理"）优先配 preRunHook 前置检查（exit 0=放行、exit 2=跳过本轮不烧 token；报错/超时 fail-closed 阻止本轮并记录失败）。**脚本一律经 schedule_set_pre_run_hook 创建/修改**（落盘路径、协议、自测由宿主代码统一保证），不要自己写脚本文件再手填 preRunHook.command——先调它拿 command 再来创建，或创建后传 scheduleId 让它直接挂载；' +
       '(9) 既有工作流程中的自动跟进，沿用该流程明确的频率、执行引擎、静默与通知默认值；用户在线也不需要为这些默认值另行确认。用户主动新建独立任务时，若关键实体或会实质改变目标的参数缺失，先询问，不盲猜；用户已明确说明或已有流程定义的参数不重复问。' +
       '(10) **仅运行脚本模式（零 token）**：executionMode="script" 时不启动 agent，宿主直接执行 scriptConfig.command（cwd=workingDir，必填本地项目目录）；脚本经 stdout/stdin 的 cindy-script/1 JSONL 协议回调宿主受限能力，能力按 scriptConfig.capabilities 白名单授予（默认全拒）。script 模式不需要 prompt（可省），不支持 useWorktree / persistentSession。单任务跟进应传 bindToCurrentSession=true 或 targetSessionId：它是脚本的生命周期绑定及唯一投递目标，普通目标归档后会像用户发消息一样恢复原任务，完成后保持激活；目标删除或不存在时自动暂停，恢复任务不会自动恢复已暂停的调度。未绑定脚本保留独立任务语义。与 preRunHook 的分工：preRunHook 只是"要不要跑"的闸门，script 模式是"任务本体就是脚本"。' +
-      '(11) 在另一台电脑上创建：传 device=那台电脑的 deviceId（同账号、在线、已开启远程控制）。workingDir 必须是那台电脑上已存在的目录，或省略。model / providerId 用 schedule_list_models 的 agentDeviceId=同一台电脑 得到的目录，不要用本机来源 id。不能 bindToCurrentSession。创建回执若是 REMOTE_RESULT_UNKNOWN 或 REMOTE_TIMEOUT，先 schedule_list / schedule_get 确认没有重复再建，不要盲重试。若要迁移已有任务，先 schedule_get 读取源定义，在目标电脑创建并 schedule_get 回读确认后再暂停源任务；创建或暂停回执不明时先查询状态，不要盲目重试。',
+      '(11) 在另一台电脑上创建：传 device=那台电脑的 deviceId（同账号、在线、已开启远程控制）。workingDir 必须是那台电脑上已存在的目录，或省略。model / providerId 用 schedule_list_models 的 agentDeviceId=同一台电脑 得到的目录，不要用本机来源 id。不能 bindToCurrentSession。创建回执若是 REMOTE_RESULT_UNKNOWN 或 REMOTE_TIMEOUT，先 schedule_list / schedule_get 确认没有重复再建，不要盲重试。若要迁移已有任务，先 schedule_get 读取源定义，在目标电脑创建并 schedule_get 回读确认后再暂停源任务；创建或暂停回执不明时先查询状态，不要盲目重试。' +
+      '(12) **原生独立专属任务绑定（dedicatedSession）**：需要把新自动化解耦到一条全新独立任务（如多 PR 并行跟进、/goal 中独立跟进）时，传 dedicatedSession={title,useWorktree:"auto"}（插件等无当前会话上下文的调用方须同时传 sourceSessionId）。宿主原子新建空任务并按需建托管 worktree（零 LLM token、沿用来源任务权限档不提权），直接将调度绑定到该任务；调度创建失败时自动回滚新任务与 worktree。',
     inputShape: {
       name: z.string().min(1).describe('展示名（GUI / 通知里出现）'),
       prompt: z
@@ -137,7 +143,7 @@ export function registerScheduleCreateTool(
         .min(1)
         .max(64)
         .optional()
-        .describe('可选：用户的模型组(模式) id，取 schedule_list_models 返回的 modelGroups[].id。设了时每次新建任务按模式的规则选一个来源(发到已有任务时按那个任务自己的模式)；同时传的 model / providerId 是模式里都用不了时沿用的模型。用户要求「用某个模式」时才设，脚本任务不用'),
+        .describe('可选：用户的模型组(模式) id，取 schedule_list_models 返回的 modelGroups[].id。设了时每次新建任务（含带 sessions.dispatch 的脚本自动化新建任务）按模式的规则选一个来源并持续托管(发到已有任务时按那个任务自己的模式)；同时传的 model / providerId 是模式里都用不了时沿用的模型。用户要求「用某个模式」时才设'),
       workingDir: z
         .string()
         .optional()
@@ -154,6 +160,36 @@ export function registerScheduleCreateTool(
         .boolean()
         .optional()
         .describe('true → 由代码把 targetSessionId 自动绑定为**当前调用方会话**(跟进"这条对话"的标准用法)。设了它就别再传 targetSessionId,也无需调 get_current_session_id —— 避免 agent 复用上下文里过期的 session id 绑错会话。无法识别当前会话时本工具报错而非绑错。'),
+      dedicatedSession: z
+        .strictObject({
+          sourceSessionId: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('来源任务 id：继承其项目归属、工作目录、默认执行路由和权限档（绝不提权）。Agent 任务内调用可省略（自动取当前任务，且不可填其它任务 id）；插件等无当前任务上下文的调用方必填'),
+          title: z
+            .string()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe('新建专属任务的展示标题；省略时回退为调度 name'),
+          useWorktree: z
+            .union([z.boolean(), z.literal('auto')])
+            .optional()
+            .describe('默认 "auto"：来源目录在 git 仓库内时自动创建隔离托管 worktree（失败硬报 WORKTREE_UNAVAILABLE），非 git 目录或对话任务直接建专属任务；true=严格要求 git worktree；false=不建 worktree'),
+          workingDir: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('可选：覆盖新专属任务的工作目录（本机绝对路径）'),
+          baseRef: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('可选：worktree 显式基线分支/引用（仅 useWorktree 不为 false 时可用）'),
+        })
+        .optional()
+        .describe('原子新建一条独立专属任务并直接把本调度绑定过去（不耗 LLM token、不额外跑一轮建任务对话）。与 targetSessionId / bindToCurrentSession / persistentSession / executionMode="script" / 远程 device / agentDeviceId 互斥。'),
       persistentSession: z
         .boolean()
         .optional()
@@ -224,15 +260,21 @@ export function registerScheduleCreateTool(
         .describe('local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。'),
     },
     handler: async (args) => {
-      const { bindToCurrentSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
+      const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
         notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
+        dedicatedSession?: Omit<DedicatedScheduleSessionRequest, 'sourceSessionId'> & {
+          sourceSessionId?: string;
+        };
         device?: string;
       };
       if (!isLocalDevice(device)) {
         try {
         if (bindToCurrentSession) {
           throw new Error('invalid request: 在其它电脑上创建不能绑定当前会话');
+        }
+        if (dedicatedSession) {
+          throw new Error('invalid request: 在其它电脑上创建暂不支持 dedicatedSession');
         }
         let input = rest;
         if (input.agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
@@ -286,6 +328,26 @@ export function registerScheduleCreateTool(
         if (input.agentDeviceId && (bindToCurrentSession || input.targetSessionId) && !input.persistentSession) {
           throw new Error('invalid request: 绑定已有任务时运行位置跟随该任务，不能设 agentDeviceId');
         }
+        if (dedicatedSession) {
+          if (bindToCurrentSession || input.targetSessionId) {
+            throw new Error('invalid request: dedicatedSession 不能与 bindToCurrentSession / targetSessionId 同时使用');
+          }
+          if (input.persistentSession) {
+            throw new Error('invalid request: dedicatedSession 不能与 persistentSession 同时使用');
+          }
+          if ((input.executionMode ?? 'agent') === 'script') {
+            throw new Error('invalid request: script 模式不支持 dedicatedSession');
+          }
+          if (input.agentDeviceId) {
+            throw new Error('invalid request: dedicatedSession 继承来源任务的运行位置，不能同时设 agentDeviceId');
+          }
+          if (input.useWorktree) {
+            throw new Error('invalid request: dedicatedSession 已负责独立工作区，不能同时设顶层 useWorktree=true');
+          }
+          if (dedicatedSession.baseRef && dedicatedSession.useWorktree === false) {
+            throw new Error('invalid request: dedicatedSession.baseRef 不能与 useWorktree=false 同时使用');
+          }
+        }
         // script 模式工具层前置校验(引擎也校验,这里保证报错落 INVALID_PARAMS 且
         // 消息可直接指导模型自纠;agent 模式则补回 prompt 非空校验——schema 里
         // prompt 已放宽为 optional 以兼容 script 模式)。
@@ -305,10 +367,15 @@ export function registerScheduleCreateTool(
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }
-        if (input.intervalMs !== undefined) {
-          // intervalMs 模式下引擎不解析 cronExpr / timezone,工具层补回这道校验,
-          // 避免非法 cron / timezone 被静默落库(详见 assertCronAndTimezoneValid)。
+        if (input.intervalMs !== undefined || dedicatedSession) {
+          // intervalMs 模式下引擎不解析 cronExpr / timezone,工具层补回这道校验;
+          // dedicatedSession 模式下提前校验,避免无效 cron/timezone 造成无谓建任务再回滚。
           assertCronAndTimezoneValid(input.cronExpr, input.timezone);
+        }
+        if (input.preRunHook?.command?.trim() && !deps.hookScript?.stabilizeCommand) {
+          throw new Error(
+            'invalid request: 当前 host 未提供 pre-run hook 路径稳定化服务，拒绝持久化可能随 cwd 漂移的脚本命令',
+          );
         }
         if (bindToCurrentSession) {
           // 代码确定地把"跟进当前对话"翻成 targetSessionId,杜绝 agent 复用上下文里
@@ -322,25 +389,76 @@ export function registerScheduleCreateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
-        if (input.preRunHook?.command?.trim()) {
-          if (!deps.hookScript?.stabilizeCommand) {
+        let provisioned: ProvisionedDedicatedScheduleSession | undefined;
+        if (dedicatedSession) {
+          const callerSessionId = getSessionContext?.().sessionId;
+          let sourceSessionId: string;
+          if (callerSessionId) {
+            if (dedicatedSession.sourceSessionId && dedicatedSession.sourceSessionId !== callerSessionId) {
+              throw new Error(
+                'invalid request: dedicatedSession.sourceSessionId 必须与当前会话一致或省略',
+              );
+            }
+            sourceSessionId = callerSessionId;
+          } else {
+            const explicit = dedicatedSession.sourceSessionId?.trim();
+            if (!explicit) {
+              throw new Error(
+                'invalid request: 无当前会话上下文时 dedicatedSession 必须提供 sourceSessionId',
+              );
+            }
+            sourceSessionId = explicit;
+          }
+          if (!deps.provisionDedicatedSession) {
             throw new Error(
-              'invalid request: 当前 host 未提供 pre-run hook 路径稳定化服务，拒绝持久化可能随 cwd 漂移的脚本命令',
+              '[UNSUPPORTED_CAPABILITY] 当前运行环境不支持 schedule_create 的 dedicatedSession',
             );
           }
-          input = await stabilizePreRunHookForCreate(input, {
-            resolveSessionWorkDir:
-              deps.hookScript.resolveSessionWorkDir ?? (async () => undefined),
-            stabilizeCommand: deps.hookScript.stabilizeCommand,
+          provisioned = await deps.provisionDedicatedSession({
+            sourceSessionId,
+            title: dedicatedSession.title?.trim() || input.name,
+            useWorktree: dedicatedSession.useWorktree ?? 'auto',
+            ...(dedicatedSession.workingDir ? { workingDir: dedicatedSession.workingDir } : {}),
+            ...(dedicatedSession.baseRef ? { baseRef: dedicatedSession.baseRef } : {}),
           });
+          const { workingDir: _ignoredDir, ...withoutDir } = input;
+          input = { ...withoutDir, useWorktree: false, targetSessionId: provisioned.sessionId };
         }
-        const caller = getSessionContext?.().sessionId;
-        if (caller && deps.getSessionProject && !input.targetSessionId && input.workingDir && input.workspaceKind !== 'dialogue') {
-          const source = await deps.getSessionProject(caller);
-          if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
+        let created;
+        try {
+          if (input.preRunHook?.command?.trim()) {
+            input = await stabilizePreRunHookForCreate(input, {
+              resolveSessionWorkDir:
+                deps.hookScript!.resolveSessionWorkDir ?? (async () => undefined),
+              stabilizeCommand: deps.hookScript!.stabilizeCommand!,
+            });
+          }
+          const caller = getSessionContext?.().sessionId;
+          if (caller && deps.getSessionProject && !input.targetSessionId && input.workingDir && input.workspaceKind !== 'dialogue') {
+            const source = await deps.getSessionProject(caller);
+            if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
+          }
+          created = await scheduler.create(input);
+        } catch (err) {
+          if (provisioned) {
+            await provisioned.rollback().catch(() => undefined);
+          }
+          throw err;
         }
-        const created = await scheduler.create(input);
-        return attachMultiPrSessionWarning(scheduler, created);
+        if (provisioned?.commit) {
+          await provisioned.commit();
+        }
+        const withWarning = await attachMultiPrSessionWarning(scheduler, created);
+        if (!provisioned) return withWarning;
+        return {
+          ...withWarning,
+          dedicatedSession: {
+            sessionId: provisioned.sessionId,
+            title: provisioned.title,
+            ...(provisioned.worktreeStatus ? { worktreeStatus: provisioned.worktreeStatus } : {}),
+            ...(provisioned.worktreePath !== undefined ? { worktreePath: provisioned.worktreePath } : {}),
+          },
+        };
       });
     },
   });

@@ -14,7 +14,7 @@ import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPu
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
@@ -47,7 +47,11 @@ import { useLegalTermsGateBlocking } from '@/components/auth/legalTermsGateState
 import { StartupRecoveryDialogs } from '@/components/log-support/StartupRecoveryDialogs';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import { SessionShareImportWizard } from '@/components/settings/SessionShareImportWizard';
-import { ControlledBanner } from '@/features/remote-device/ControlledBanner';
+import {
+  DeviceConnectionIndicator,
+  NewDeviceArrivalNotice,
+} from '@/features/remote-device/DeviceConnectionIndicator';
+import { DeviceStatusModal } from '@/features/remote-device/DeviceStatusModal';
 import { DeviceIdentityConflictNotice } from '@/features/device-link/DeviceIdentityConflict';
 import { TaskRemoteDesktopButton } from '@/features/remote-desktop/TaskRemoteDesktopButton';
 import {
@@ -65,6 +69,18 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import {
+  dispatchDesktopShortcutCommand,
+  dispatchForwardedAppShortcut,
+  subscribeDesktopShortcutCommand,
+} from '@/lib/desktopShortcutCommands';
+import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
+import {
+  CommandPaletteDialog,
+  type CommandPaletteMode,
+} from '@/components/shortcuts/CommandPaletteDialog';
+import { ShortcutCheatSheetDialog } from '@/components/shortcuts/ShortcutCheatSheetDialog';
+import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import {
@@ -115,7 +131,16 @@ import { useSidebarPeek } from '@/hooks/useSidebarPeek';
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { useRetainedRightSidebarMount } from '@/hooks/useRetainedRightSidebarMount';
 import { useRightSidebarResize } from '@/hooks/useRightSidebarResize';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  consumePendingSecondaryWindowRightSidebarClaim,
+  getBootDeviceId,
+  isSecondaryWindow,
+  useIsSecondaryWindowWaitingForAssignment,
+} from '@/lib/secondaryWindow';
+import {
+  applySecondaryWindowRightSidebarHandoff,
+  yieldRightSidebarToSecondaryWindow,
+} from '@/layout/secondaryWindowRightSidebarHandoff';
 import {
   GlobalVoiceCallHost,
   RemoteVoiceCallSurface,
@@ -155,6 +180,9 @@ import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newM
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
+import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
@@ -281,10 +309,104 @@ function SidebarPinSpacer({ width }: { width: number }) {
   );
 }
 
+function useActiveCompanionWallpaper(): void {
+  const { pathname, search } = useLocation();
+  const cloud = useCompanionCloud();
+  const key = useMemo(
+    () => companionWallpaperKeyFromLocation({ pathname, search }, cloud),
+    [pathname, search, cloud],
+  );
+  useSetRouteCompanionWallpaper(key);
+}
+
+/** 仅主窗挂载：灵动岛与桌面通知只认主窗上报的远程任务及侧栏可见性，副窗不白跑全量会话查询。 */
+function PrimaryWindowAgentIslandRemoteSync() {
+  useAgentIslandRemoteSessionsSync();
+  return null;
+}
+
+/** 仅主窗挂载：数据库恢复与语音快捷键恢复失败等进程级一次性提示，避免隐藏预热副窗抢先消费。 */
+function PrimaryWindowStartupToasts() {
+  // chat-data-localization V0.4 / M-FE6：corruption 恢复后一次性 toast
+  useCorruptionRestoredToast();
+  // #37：release 端未知 schema drift 一次性 toast(提示用户升级或联系支持)
+  useSchemaDriftWarningToast();
+  // 语音快捷键在设置页之外自动恢复失败 —— 那时设置页的 toast 不在,只能由常挂载的这里提示。
+  useVoiceInputShortcutRecoveryToast();
+  return null;
+}
+
+/** 仅主窗挂载：把当前活跃会话上下文与伙伴归属同步给 main 的 detached 右侧栏子窗口。 */
+function PrimaryWindowRightSidebarContextSync({
+  sessionId,
+  workdir,
+  remoteHostId,
+  deviceLinkDeviceId,
+  subagentsAvailable,
+  available,
+}: {
+  sessionId: string | null;
+  workdir: string;
+  remoteHostId: string | null;
+  deviceLinkDeviceId?: string | null;
+  subagentsAvailable?: boolean;
+  available: boolean;
+}) {
+  const sidebarBotProfiles = useBotProfiles();
+  const sidebarBot = sessionId
+    ? findBotProfileForSession(sidebarBotProfiles, sessionId)
+    : undefined;
+  const sidebarBotOwner =
+    sidebarBot && sessionId
+      ? { botId: sidebarBot.id, canonical: canonicalBotSessionId(sidebarBot) === sessionId }
+      : null;
+
+  useEffect(() => {
+    window.electronAPI.rightSidebarWindow?.setContext({
+      sessionId,
+      workdir: workdir || null,
+      remoteHostId,
+      deviceLinkDeviceId,
+      subagentsAvailable,
+      botOwner: sidebarBotOwner,
+      available,
+    });
+  }, [
+    sessionId,
+    workdir,
+    remoteHostId,
+    deviceLinkDeviceId,
+    subagentsAvailable,
+    sidebarBot?.id,
+    sidebarBotOwner?.canonical,
+    available,
+  ]);
+  return null;
+}
+
+/** 未处理报错红点同步：副窗首次展示左侧栏时才启动，避免首帧全表扫描。 */
+function PendingAlertAttentionSync() {
+  usePendingAlertAttention();
+  return null;
+}
+
+/**
+ * device-link 跨设备远程控制：主窗常驻；副窗按需首次启用（远程任务 / 新建页 / 展开或 peek 左侧栏）
+ * 后持续驻留，不随左侧栏再次折叠而卸载，避免触发远端 sessions unsubscribe。
+ */
+function DeviceLinkRemoteProjectsOwner({
+  periodicReconcileActive,
+}: {
+  periodicReconcileActive: boolean;
+}) {
+  useDeviceLinkRemoteProjects(periodicReconcileActive);
+  return null;
+}
+
 export function MainLayout() {
   useRememberMainEntry();
-  // 未处理报错的恢复与已处置收敛不依赖当前路由或侧栏是否挂载。
-  usePendingAlertAttention();
+  useActiveCompanionWallpaper();
+  const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
   const splitGroup = useSplitGroup();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(getInitialCollapsed);
   const [performanceTraceStatusHost, setPerformanceTraceStatusHost] = useState<HTMLDivElement | null>(null);
@@ -343,12 +465,6 @@ export function MainLayout() {
   // 当前 cc-agent session id —— 由 CCAgentSessionView 的路由主实例(ownsRoute=true)经 outlet context
   // 推上来,Shell 据此从 module-level store 拉对应桶的 tab 列表持久化数据。null = 不在聊天会话内。
   const [rightSidebarSessionId, setRightSidebarSessionId] = useState<string | null>(null);
-  const sidebarBotProfiles = useBotProfiles();
-  const sidebarBot = rightSidebarSessionId
-    ? findBotProfileForSession(sidebarBotProfiles, rightSidebarSessionId) : undefined;
-  const sidebarBotOwner = sidebarBot && rightSidebarSessionId
-    ? { botId: sidebarBot.id, canonical: canonicalBotSessionId(sidebarBot) === rightSidebarSessionId }
-    : null;
   const [rightSidebarSubagentsAvailable, setRightSidebarSubagentsAvailable] = useState<
     boolean | undefined
   >(undefined);
@@ -359,6 +475,7 @@ export function MainLayout() {
   isRightSidebarCollapsedRef.current = isRightSidebarCollapsed;
   const rsbDetachedRef = useRef(rsbDetached);
   rsbDetachedRef.current = rsbDetached;
+  const pendingRevealSessionIdsRef = useRef(new Set<string>());
   const navigateToSessionRef = useRef<(sessionId: string) => void>(() => undefined);
   const declareRightSidebarSessionId = useCallback(
     (sessionId: string | null, opts: RightSidebarSessionDeclarationOptions = {}) => {
@@ -370,13 +487,44 @@ export function MainLayout() {
       setRightSidebarSessionId(sessionId);
       setRightSidebarSubagentsAvailable(sessionId ? opts.subagentsAvailable : undefined);
       if (!sessionId || !rsbWindow.loaded || rsbDetached) return;
+      const pendingReveal = pendingRevealSessionIdsRef.current.delete(sessionId);
       const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
-      const nextCollapsed = hasInitialCollapsed
-        ? opts.initialCollapsed === true
-        : readCollapsedFor(sessionId);
-      setIsRightSidebarCollapsed(nextCollapsed);
-      if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
-        writeCollapsedFor(sessionId, nextCollapsed);
+      if (pendingReveal) {
+        setIsRightSidebarCollapsed(false);
+        writeCollapsedFor(sessionId, false);
+      } else {
+        const nextCollapsed = hasInitialCollapsed
+          ? opts.initialCollapsed === true
+          : readCollapsedFor(sessionId);
+        setIsRightSidebarCollapsed(nextCollapsed);
+        if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
+          writeCollapsedFor(sessionId, nextCollapsed);
+        }
+      }
+
+      // 「在新窗口打开」首次落地 canonical session 时一次性认领该任务的右侧栏：
+      // 通知老窗口关闭同任务的右侧栏并回收非持久化 tab 快照 / detached 展开态。
+      if (isSecondaryWindow() && consumePendingSecondaryWindowRightSidebarClaim()) {
+        const claim = window.electronAPI?.maker?.claimSecondaryWindowRightSidebar;
+        if (claim) {
+          void claim(sessionId)
+            .then((result) => {
+              applySecondaryWindowRightSidebarHandoff(sessionId, result, {
+                currentSessionId: rightSidebarSessionIdRef.current,
+                importTabSnapshot,
+                revealCurrentSessionSidebar: (targetSessionId) => {
+                  writeCollapsedFor(targetSessionId, false);
+                  setIsRightSidebarCollapsed(false);
+                },
+                rememberPendingReveal: (targetSessionId) => {
+                  pendingRevealSessionIdsRef.current.add(targetSessionId);
+                },
+              });
+            })
+            .catch((err) => {
+              log.warn('claim secondary window right sidebar failed', { sessionId, err });
+            });
+        }
       }
     },
     [rsbDetached, rsbWindow.loaded],
@@ -461,7 +609,7 @@ export function MainLayout() {
     dismiss: dismissNotice,
     onOpen: openNotice,
     onOpenVersion: openVersionNotice,
-  } = useUpdateNotice();
+  } = useUpdateNotice({ disableAutoFetch: isSecondaryWindow() });
   // 协议更新确认挡着时,所有会自动弹出的全局弹窗(更新说明、启动恢复、飞书冲突、分享审批、
   // 中转审批、聊天邀请、共享任务、会话导入)都先不显示:Radix 模态会抢焦点并禁用页面其余部分的
   // 指针事件,却画在协议遮罩下面。各自的状态保留,用户同意后再弹出。
@@ -479,7 +627,10 @@ export function MainLayout() {
   const contentFeatureKey = companionChatTarget(location.pathname, location.search)
     ? 'cc-agent'
     : location.pathname.split('/')[1] || 'root';
-  const isSettingsRoute = location.pathname === '/settings' || location.pathname === '/cloud-settings';
+  const isSettingsRoute =
+    location.pathname === '/settings'
+    || location.pathname === '/cloud-settings'
+    || location.pathname === '/device-settings';
 
   // 任务浏览栈与它的快捷键监听挂在常驻壳层:设置页会整个卸载左上按钮簇
   // (下面的 `!isSettingsRoute && <ChromeActions>`)，快捷键不能跟着一起消失——
@@ -549,11 +700,12 @@ export function MainLayout() {
   // 让 Windows / 后台窗口漏报)。去重与投递资格全在 main,这里只做纯上报。
   // 伙伴会话路由由校验过归属的伙伴页面自己上报(useBotPluginFocusedSession)。
   useEffect(() => {
+    if (isWaitingForSpareAssignment) return;
     if (isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) return;
     window.electronAPI?.ghosts?.noteSessionFocused?.(
       resolveAgentIslandVisibleSessionIdFromPath(location.pathname),
     );
-  }, [location.pathname]);
+  }, [isWaitingForSpareAssignment, location.pathname]);
 
   // 一次性清理旧版无 suffix 的全局 RSB 布局 key(`right-sidebar-fraction` /
   // `rightSidebar.fileBrowser.treeWidth`)。Per-session 改造后这两个 key 已废弃,清掉
@@ -575,19 +727,33 @@ export function MainLayout() {
     [],
   );
 
-  // chat-data-localization V0.4 / M-FE6：corruption 恢复后一次性 toast
-  useCorruptionRestoredToast();
-  // #37：release 端未知 schema drift 一次性 toast(提示用户升级或联系支持)
-  useSchemaDriftWarningToast();
-  // 语音快捷键在设置页之外自动恢复失败 —— 那时设置页的 toast 不在,只能由常挂载的这里提示。
-  useVoiceInputShortcutRecoveryToast();
   // 辅助模型全部不可用时提示一次（任务命名、摘要、插件任务等都依赖它）。
   // 冷启动市场对账可能早于 Renderer 挂载；Main pending + 常驻 consume 保证清理不静默。
   usePluginRemovalNoticeToast();
-  // device-link 跨设备远程控制:同账号在线 + 开了被控的设备,其项目自动并入侧边栏
-  useDeviceLinkRemoteProjects();
-  // 范围内的远程任务进本机灵动岛 / 桌面通知(main 只认主窗的这份输入)。
-  useAgentIslandRemoteSessionsSync();
+  // device-link 跨设备远程控制:主窗常驻；副窗在待命 spare 或打开本地任务且左栏折叠时
+  // 不挂载，等首次打开远程任务、进入新建页、或展开/peek 左侧栏后再按需挂载(挂载后不再卸载)。
+  const deviceLinkRemoteEnabled =
+    !isSecondaryWindow() ||
+    (!isWaitingForSpareAssignment &&
+      (Boolean(getBootDeviceId()) ||
+        Boolean(rightSidebarWorkdirInfo.deviceLinkDeviceId) ||
+        location.search.includes('device=') ||
+        location.pathname.startsWith('/bots/remote/') ||
+        location.pathname === '/cc-agent/new' ||
+        !isSidebarCollapsed ||
+        sidebarPeek.isPeekVisible));
+  const hasMountedDeviceLinkRemoteRef = useRef(deviceLinkRemoteEnabled);
+  if (deviceLinkRemoteEnabled) {
+    hasMountedDeviceLinkRemoteRef.current = true;
+  }
+  const deviceLinkRemoteMounted = hasMountedDeviceLinkRemoteRef.current;
+
+  // Keep the listener after the first reveal so a hidden sidebar still sees
+  // acknowledgements from other windows without polling the interrupted ledger.
+  const pendingAlertsStarted = useRef(false);
+  if (!isSecondaryWindow() || !isSidebarCollapsed || sidebarPeek.isPeekVisible) {
+    pendingAlertsStarted.current = true;
+  }
 
   // 系统通知点击回调：主进程把窗口拉到前台后广播 sessionId，这里跳路由。
   // 挂在 MainLayout 而不是 App 顶层——这里在 ProtectedRoute + LocalDbGate 之内，
@@ -928,14 +1094,15 @@ export function MainLayout() {
 
   const pendingDeepLinkPulledRef = useRef(false);
   useEffect(() => {
-    if (pendingDeepLinkPulledRef.current) return;
+    if (isSecondaryWindow() || pendingDeepLinkPulledRef.current) return;
     pendingDeepLinkPulledRef.current = true;
     void pullChatInvitations();
   }, [handleDeepLinkPayload, pullChatInvitations]);
 
   // 全局截图「问 Cindy / 翻译 / 解释 / 提取文字」: 挂载时与每次唤醒时各取一次,
-  // main 侧 take 是原子的, 两条路径不会重复处理同一张截图。
+  // main 侧 take 是原子的(且只认主窗 sender), 副窗无需额外发 IPC。
   useEffect(() => {
+    if (isSecondaryWindow()) return;
     const compose = window.electronAPI.regionScreenshotCompose;
     if (!compose) return;
     const pull = () => {
@@ -1194,30 +1361,69 @@ export function MainLayout() {
     }
   }, [rightSidebarPaneAvailable, isRightSidebarMaximized]);
 
-  // ── 侧边栏子窗口(detached)联动 ─────────────────────────────────────────
-  // 1) 上下文上推:sessionId / workdir / available 变化时无条件推给 main
-  //    (main 缓存 + 只在子窗口开着时转发;无条件推让"开偏好瞬间"就有 context)。
-  //    副窗的推送会被 main 按 sender 丢弃,这里不用特判。
+  // ── 「在新窗口打开」任务右侧栏归属移交 ───────────────────────────────────
+  // 老窗口(主窗或旧副窗)正开着目标任务的右侧栏时:关闭老窗口右侧栏并释放独占资源
+  // (webview / terminal PTY),同时保留任务的展开偏好并可选转交非持久化 tab 快照。
   useEffect(() => {
-    if (isSecondaryWindow()) return;
-    window.electronAPI.rightSidebarWindow?.setContext({
-      sessionId: rightSidebarSessionId,
-      workdir: rightSidebarWorkdirInfo.workdir || null,
-      remoteHostId: rightSidebarWorkdirInfo.remoteHostId,
-      deviceLinkDeviceId: rightSidebarWorkdirInfo.deviceLinkDeviceId,
-      subagentsAvailable: rightSidebarSubagentsAvailable,
-      botOwner: sidebarBotOwner,
-      available: rightSidebarAvailable,
+    const onYield = window.electronAPI?.maker?.onSecondaryWindowYieldRightSidebar;
+    if (!onYield) return;
+    return onYield((payload) => {
+      yieldRightSidebarToSecondaryWindow(payload, {
+        currentSessionId: rightSidebarSessionIdRef.current,
+        isCollapsed: isRightSidebarCollapsedRef.current,
+        isDetached: rsbDetachedRef.current,
+        getTabSnapshot,
+        getSessionTabs: (sessionId) => getBucket(sessionId).tabs,
+        releaseBrowserWebview: (tabId) => browserWebviewPool.release(tabId),
+        markTerminalPtyDetached: markPtyDetached,
+        ensurePersistedExpanded: (sessionId) => writeCollapsedFor(sessionId, false),
+        exitMaximize: () => setIsRightSidebarMaximized(false),
+        collapseSidebarVisually: () => {
+          setIsRightSidebarCollapsed(true);
+        },
+        sendHandoff: (handoff) => {
+          void window.electronAPI?.maker
+            ?.handoffSecondaryWindowRightSidebar?.(handoff)
+            .catch((err) => {
+              log.warn('handoff right sidebar to secondary window failed', {
+                sessionId: handoff.sessionId,
+                err,
+              });
+            });
+        },
+      });
     });
-  }, [
-    rightSidebarSessionId,
-    rightSidebarWorkdirInfo,
-    rightSidebarSubagentsAvailable,
-    sidebarBot?.id,
-    sidebarBotOwner?.canonical,
-    rightSidebarAvailable,
-  ]);
+  }, []);
 
+  // 新窗口接收老窗口延迟送达的右侧栏交接(例如 Orca Worker → Lead / 伙伴私聊等间接路由)。
+  useEffect(() => {
+    if (!isSecondaryWindow()) return;
+    const onHandoff = window.electronAPI?.maker?.onSecondaryWindowRightSidebarHandoff;
+    if (!onHandoff) return;
+    return onHandoff((payload) => {
+      applySecondaryWindowRightSidebarHandoff(
+        payload.sessionId,
+        {
+          reveal: payload.reveal,
+          snapshot: payload.snapshot ?? null,
+        },
+        {
+          currentSessionId: rightSidebarSessionIdRef.current,
+          importTabSnapshot,
+          revealCurrentSessionSidebar: (targetSessionId) => {
+            writeCollapsedFor(targetSessionId, false);
+            setIsRightSidebarCollapsed(false);
+          },
+          rememberPendingReveal: (targetSessionId) => {
+            pendingRevealSessionIdsRef.current.add(targetSessionId);
+          },
+        },
+      );
+    });
+  }, []);
+
+  // ── 侧边栏子窗口(detached)联动 ─────────────────────────────────────────
+  // 1) 上下文上推已抽至 <PrimaryWindowRightSidebarContextSync /> 仅在主窗挂载。
   // detached-closed 的 allowOpen=false intent 由 main 暂存；偏好切回 attached 时，
   // main 通过同一 command channel 把 ownership 交回当前主 renderer。
   useEffect(() => {
@@ -1577,7 +1783,237 @@ export function MainLayout() {
     return true;
   }, [rightSidebarAvailable, rightSidebarSessionId]);
 
-  useAppShortcut('open-terminal', openTerminalForCurrentTask);
+  useAppShortcut('open-terminal', openTerminalForCurrentTask, { allowInTerminal: true });
+
+  // <webview> guest 内触发的全局快捷键经 main webview-security 转发到 host 渲染进程，
+  // 在此处统一喂给 useAppShortcut 的 forwarded 总线，避免在浏览器标签内快捷键失效。
+  useEffect(() => {
+    return window.electronAPI?.onRsbBrowserCommand?.((payload) => {
+      if (payload.command === 'app-shortcut' && payload.shortcutId) {
+        dispatchForwardedAppShortcut(payload.shortcutId);
+      }
+    });
+  }, []);
+
+  const [commandPaletteState, setCommandPaletteState] = useState<{
+    open: boolean;
+    mode: CommandPaletteMode;
+  }>({ open: false, mode: 'all' });
+  const [shortcutCheatSheetOpen, setShortcutCheatSheetOpen] = useState(false);
+  const {
+    mode: taskListMode,
+    switchMode: switchTaskListMode,
+    intro: taskInboxIntro,
+  } = useTaskListModeSwitch();
+
+  const ensureExpandedSidebar = useCallback((): boolean => {
+    let changed = false;
+    if (isSettingsRoute) {
+      navigate('/cc-agent');
+      changed = true;
+    }
+    if (isSidebarCollapsed) {
+      setIsSidebarCollapsed(false);
+      writePanelCollapsed('session-list', {}, false);
+      changed = true;
+    }
+    if (isRailMode) {
+      resetWidth();
+      changed = true;
+    }
+    return changed;
+  }, [isRailMode, isSettingsRoute, isSidebarCollapsed, navigate, resetWidth]);
+
+  const handleOpenSidebarSearch = useCallback((): boolean => {
+    const expanded = ensureExpandedSidebar();
+    if (!expanded && dispatchDesktopShortcutCommand({ type: 'search-tasks' })) {
+      return true;
+    }
+    window.setTimeout(() => {
+      dispatchDesktopShortcutCommand({ type: 'search-tasks' });
+    }, 0);
+    return true;
+  }, [ensureExpandedSidebar]);
+
+  const handleToggleInboxMode = useCallback((): boolean => {
+    ensureExpandedSidebar();
+    switchTaskListMode(taskListMode === 'inbox' ? 'tasks' : 'inbox');
+    return true;
+  }, [ensureExpandedSidebar, switchTaskListMode, taskListMode]);
+
+  const handleToggleFileBrowser = useCallback((): boolean => {
+    const [pathname, rawSearch = ''] = currentPathRef.current.split('?');
+    const filesMatch = matchPath('/cc-agent/files/:sessionId', pathname);
+    if (filesMatch?.params.sessionId) {
+      const searchSuffix = rawSearch ? `?${rawSearch}` : '';
+      navigate(`/cc-agent/${encodeURIComponent(filesMatch.params.sessionId)}${searchSuffix}`);
+      return true;
+    }
+    const sessionId = rightSidebarSessionIdRef.current;
+    const workdirInfo = rightSidebarWorkdirInfoRef.current;
+    if (!sessionId || !workdirInfo.workdir) return false;
+    const query = workdirInfo.deviceLinkDeviceId
+      ? `?device=${encodeURIComponent(workdirInfo.deviceLinkDeviceId)}`
+      : '';
+    navigate(`/cc-agent/files/${encodeURIComponent(sessionId)}${query}`);
+    return true;
+  }, [navigate]);
+
+  useAppShortcut('command-palette', () => {
+    setShortcutCheatSheetOpen(false);
+    setCommandPaletteState((prev) =>
+      prev.open && prev.mode === 'all' ? { open: false, mode: 'all' } : { open: true, mode: 'all' },
+    );
+    return true;
+  });
+  useAppShortcut('command-palette-commands', () => {
+    setShortcutCheatSheetOpen(false);
+    setCommandPaletteState((prev) =>
+      prev.open && prev.mode === 'commands'
+        ? { open: false, mode: 'commands' }
+        : { open: true, mode: 'commands' },
+    );
+    return true;
+  });
+  useAppShortcut(
+    'shortcut-cheatsheet',
+    () => {
+      setCommandPaletteState((prev) => (prev.open ? { ...prev, open: false } : prev));
+      setShortcutCheatSheetOpen((prev) => !prev);
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('search-tasks', handleOpenSidebarSearch);
+  useAppShortcut('toggle-inbox', handleToggleInboxMode);
+  useAppShortcut(
+    'session-prev',
+    () => {
+      requestSessionSwitch('previous');
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut(
+    'session-next',
+    () => {
+      requestSessionSwitch('next');
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('session-next-attention', () =>
+    dispatchDesktopShortcutCommand({ type: 'session-next-attention' }),
+  );
+  useAppShortcut('archive-or-complete-task', () =>
+    dispatchDesktopShortcutCommand({ type: 'archive-or-complete-task' }),
+  );
+  useAppShortcut('snooze-task', () => dispatchDesktopShortcutCommand({ type: 'snooze-task' }));
+  useAppShortcut('edit-task-tags', () =>
+    dispatchDesktopShortcutCommand({ type: 'edit-task-tags' }),
+  );
+  useAppShortcut('delete-task', () => dispatchDesktopShortcutCommand({ type: 'delete-task' }));
+  useAppShortcut('rename-task', () => dispatchDesktopShortcutCommand({ type: 'rename-task' }));
+  useAppShortcut('toggle-task-mute', () =>
+    dispatchDesktopShortcutCommand({ type: 'toggle-task-mute' }),
+  );
+  useAppShortcut('open-task-new-window', () =>
+    dispatchDesktopShortcutCommand({ type: 'open-task-new-window' }),
+  );
+  useAppShortcut('toggle-task-pin', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleTaskPin' });
+    return true;
+  });
+  useAppShortcut('fork-task', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'forkTask' });
+    return true;
+  });
+  useAppShortcut('copy-conversation-markdown', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'copyConversationMarkdown' });
+    return true;
+  });
+  useAppShortcut('focus-composer', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.focus' });
+    return true;
+  });
+  useAppShortcut('open-model-picker', () =>
+    dispatchDesktopShortcutCommand({ type: 'open-model-picker' }),
+  );
+  useAppShortcut('toggle-plan-mode', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.togglePlanMode' });
+    return true;
+  });
+  useAppShortcut('toggle-fast-mode', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.toggleFastMode' });
+    return true;
+  });
+  useAppShortcut('increase-reasoning-effort', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.increaseReasoningEffort' });
+    return true;
+  });
+  useAppShortcut('decrease-reasoning-effort', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.decreaseReasoningEffort' });
+    return true;
+  });
+  useAppShortcut('toggle-right-sidebar', () => {
+    if (!rightSidebarAvailable) return false;
+    handleToggleRightSidebar();
+    return true;
+  });
+  useAppShortcut(
+    'toggle-review-tab',
+    () => {
+      if (!rightSidebarAvailable) return false;
+      dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('open-file-browser', handleToggleFileBrowser);
+  useAppShortcut('open-browser-tab', () => {
+    if (!rightSidebarAvailable) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'openBrowserTab' });
+    return true;
+  });
+  useAppShortcut('switch-split-pane', () =>
+    dispatchDesktopShortcutCommand({ type: 'switch-split-pane' }),
+  );
+
+  useEffect(() => {
+    return subscribeDesktopShortcutCommand((command) => {
+      switch (command.type) {
+        case 'open-command-palette':
+          setShortcutCheatSheetOpen(false);
+          setCommandPaletteState({ open: true, mode: command.mode });
+          return true;
+        case 'open-shortcut-cheatsheet':
+          setCommandPaletteState((prev) => (prev.open ? { ...prev, open: false } : prev));
+          setShortcutCheatSheetOpen(true);
+          return true;
+        case 'toggle-inbox':
+          return handleToggleInboxMode();
+        case 'open-file-browser':
+          return handleToggleFileBrowser();
+        case 'search-tasks':
+          if (isSettingsRoute || isSidebarCollapsed || isRailMode) {
+            return handleOpenSidebarSearch();
+          }
+          return false;
+        default:
+          return false;
+      }
+    });
+  }, [
+    handleOpenSidebarSearch,
+    handleToggleFileBrowser,
+    handleToggleInboxMode,
+    isRailMode,
+    isSettingsRoute,
+    isSidebarCollapsed,
+  ]);
 
   useEffect(() => {
     return subscribeWorkLouderCodexAction((action) => {
@@ -1804,7 +2240,23 @@ export function MainLayout() {
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
       <FirstRunGuide />
-      <ScheduleSessionIndexOwner />
+      {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}
+      {!isSecondaryWindow() && <PrimaryWindowStartupToasts />}
+      {!isSecondaryWindow() && (
+        <PrimaryWindowRightSidebarContextSync
+          sessionId={rightSidebarSessionId}
+          workdir={rightSidebarWorkdirInfo.workdir}
+          remoteHostId={rightSidebarWorkdirInfo.remoteHostId}
+          deviceLinkDeviceId={rightSidebarWorkdirInfo.deviceLinkDeviceId}
+          subagentsAvailable={rightSidebarSubagentsAvailable}
+          available={rightSidebarAvailable}
+        />
+      )}
+      {deviceLinkRemoteMounted && (
+        <DeviceLinkRemoteProjectsOwner periodicReconcileActive={deviceLinkRemoteEnabled} />
+      )}
+      {pendingAlertsStarted.current && <PendingAlertAttentionSync />}
+      {!isWaitingForSpareAssignment && <ScheduleSessionIndexOwner />}
       {!isSecondaryWindow() && <PerformanceTrace statusContainer={performanceTraceStatusHost} />}
       <div
         ref={rowRef}
@@ -1911,7 +2363,9 @@ export function MainLayout() {
                   // mac:远程桌面入口落在顶栏右端,紧挨窗口右上角的右栏开关(右栏展开时
                   // 仍在聊天区顶栏右端)。Windows 走下方内容区 chip 栈。
                   trailing={
-                    pluginTitlebarEntries.length > 0 || (isMac && remoteDesktopDeviceId) ? (
+                    pluginTitlebarEntries.length > 0 ||
+                    (isMac && remoteDesktopDeviceId) ||
+                    (!isSettingsRoute && isSidebarCollapsed) ? (
                       <>
                         {pluginTitlebarEntries.length > 0 && (
                           <PluginUiSlotControls
@@ -1919,6 +2373,9 @@ export function MainLayout() {
                             sessionId={rightSidebarSessionId}
                             appearance="titlebar"
                           />
+                        )}
+                        {!isSettingsRoute && isSidebarCollapsed && (
+                          <DeviceConnectionIndicator variant="header" className="mr-1" />
                         )}
                         {isMac && remoteDesktopDeviceId && (
                           <>
@@ -2154,12 +2611,24 @@ export function MainLayout() {
           单例 + vanilla DOM,这里只挂一个空 React 节点,Phase 6 maximize 时
           会在这里加 layout 控制。 */}
       <BrowserWebviewPool />
-      {/* 实际存在内联提示（含伙伴 / 折叠态）时组件自行退让，其余页面保留兜底。 */}
-      <ControlledBanner />
+      {/* 统一设备状态与管理弹窗 + 新设备首次连入一次性提醒（取代旧的输入框宽胶囊 ControlledBanner）。 */}
+      <DeviceStatusModal />
+      <NewDeviceArrivalNotice sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode} />
       {/* 另一台电脑在用本机设备身份时提醒一次，带用户去「我的设备」处理。 */}
       <DeviceIdentityConflictNotice />
       {/* 协议更新确认:同意过旧版协议的个人账号须先确认新版才能继续使用(各窗口都挡)。 */}
       <LegalTermsUpdateGate />
+      <CommandPaletteDialog
+        open={commandPaletteState.open && !legalTermsGateBlocking}
+        mode={commandPaletteState.mode}
+        activeSessionId={rightSidebarSessionId}
+        onClose={() => setCommandPaletteState((prev) => ({ ...prev, open: false }))}
+      />
+      <ShortcutCheatSheetDialog
+        open={shortcutCheatSheetOpen && !legalTermsGateBlocking}
+        onClose={() => setShortcutCheatSheetOpen(false)}
+      />
+      {taskInboxIntro}
     </FeatureSidebarSlotProvider>
   );
 }

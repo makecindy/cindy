@@ -37,6 +37,9 @@ frost remains independent. Host layout dividers and plugin main-view canvases sh
 the desktop background just as they share artwork; embedded controls retain their surfaces.
 Composer scroll masking must align with the same wallpaper instead of introducing an opaque footer rectangle.
 Built-in SVG wallpapers are decorative assets, not new semantic UI colors.
+While the companion wallpaper picker is open, the shared modal scrim stays transparent and
+unblurred so the rest of the window shows the live preview. The drawer retains outside-click
+dismissal and its modal focus and scroll behavior.
 Verify actual Light/Dark screenshots across host pages and the expanded tool pane.
 
 Data-only v2 theme packages may supply wallpaper defaults through the same

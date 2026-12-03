@@ -583,4 +583,30 @@ describe('side chat task entry', () => {
       expect.objectContaining({ id: 'tab-0', state: { sessionId: 'child', deviceId: null } }),
     ));
   });
+
+  // Unit: side-chat fork errors carrying [SHARED_TASK_RECOVERY_capacity|rate] must
+  // surface sharedTaskRecovery copy instead of single-host REMOTE_AGENT_BUSY, while
+  // plain REMOTE_AGENT_BUSY / DEVICE_LIMIT keeps single-host remote guidance.
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_rate] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.rate',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] per-device limit reached',
+      'chat.remoteError.REMOTE_AGENT_DEVICE_LIMIT',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] too many running tasks',
+      'chat.remoteError.REMOTE_AGENT_BUSY',
+    ],
+  ])('maps side-chat fork error %s to %s', async (wireError, expectedKey) => {
+    mocks.create.mockRejectedValueOnce(new Error(wireError));
+    expect(await openSideChatTab('parent')).toBe(true);
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expectedKey));
+  });
 });
