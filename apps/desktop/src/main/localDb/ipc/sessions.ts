@@ -66,6 +66,11 @@ import * as currentDb from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { SessionsSetTerminalStatusResult } from '../client/tx/types';
 import { sessions, messages, orcaTeams } from '../schema';
+import {
+  autoRenameSessionTitleInDrizzle,
+  type AutoRenameSessionTitleResult,
+  type AutoRenameSessionTitleSkipReason,
+} from '../autoRenameSessionTitle';
 import { clearSessionAttention } from '../../appBadgeService';
 import {
   selectOrdinarySessionListRows,
@@ -1169,7 +1174,7 @@ export async function persistSessionTitleIfStillDraft(
     return !!current && current.title === cleanTitle;
   }
 
-  const setObj = sessionPatchToRow({ title: cleanTitle }, { bumpUpdatedAt: false });
+  const setObj = sessionPatchToRow({ title: cleanTitle, titleSource: 'auto' }, { bumpUpdatedAt: false });
   await db
     .update(sessions)
     .set(setObj)
@@ -1984,6 +1989,9 @@ export async function updateSessionInDb(
     const setObj = sessionPatchToRow(rowPatch as Parameters<typeof sessionPatchToRow>[0], {
       bumpUpdatedAt: !isSettingsOnly,
     });
+    if (typeof p.title === 'string') {
+      setObj.titleSource = 'user';
+    }
     if (p.clearedAt !== undefined) {
       setObj.summary = null;
       setObj.listPreview = null;
@@ -2386,6 +2394,9 @@ export async function patchSessionMetaInDb(
           ? { archivedAt: options.archivedAt }
           : {}),
     });
+    if (patch.title !== undefined) {
+      setObj.titleSource = 'user';
+    }
     // 控制端远程改名走这条,与本机改名同口径(同样先记号后写库)。
     checkArchiveNotBusy();
     if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
@@ -2541,6 +2552,42 @@ export interface RenameSessionMetaItem {
   newTitle: string;
   workingDir: string | null;
   updatedAt: string;
+}
+
+export type { AutoRenameSessionTitleResult, AutoRenameSessionTitleSkipReason };
+
+/**
+ * 宿主级自动改名守门（`set_current_session_title({ mode: 'auto' })` 统一入口）。
+ *
+ * 复用 `autoRenameSessionTitleInDrizzle` 的原子 SQLite 条件 UPDATE 守门；
+ * 通过守门后同步 Agent Island 并向 renderer 广播标题变更，不触发 `noteUserTitleWritten`。
+ */
+export async function autoRenameSessionTitleInDb(
+  sessionId: string,
+  title: string,
+): Promise<AutoRenameSessionTitleResult> {
+  const ownerScope = captureOwnerScope();
+  invalidateSessionGetFlight(sessionId);
+  let result: Awaited<ReturnType<typeof autoRenameSessionTitleInDrizzle>>;
+  try {
+    result = await autoRenameSessionTitleInDrizzle(getDbClient().drizzle, sessionId, title);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  if (!result.ok || result.skipped) {
+    return result;
+  }
+  const { updatedRow } = result;
+  notifyAgentIslandSessionPatch(updatedRow.id, {
+    status: updatedRow.status,
+    title: updatedRow.title,
+    workingDir: updatedRow.workingDir,
+    workspaceKind: updatedRow.workspaceKind,
+  });
+  if (isOwnerScopeCurrent(ownerScope)) {
+    broadcastSessionPatched(sessionId, { title: updatedRow.title }, ownerScope);
+  }
+  return { ok: true, sessionId: updatedRow.id, title: updatedRow.title, skipped: false };
 }
 
 export async function renameSessionTitlesInDb(

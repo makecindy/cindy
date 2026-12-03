@@ -11,10 +11,16 @@ const unavailable: RemoteViewerCredentialState = {
   biometricVerification: false,
 };
 
+let idleNative: RemoteCredentialHost | null = null;
+
+export function disposeIdleViewerCredentials(): void {
+  idleNative?.dispose();
+  idleNative = null;
+}
+
 /** Password entry, encryption and storage stay in the signed native helper. */
 export class ViewerCredentials {
-  private native = new RemoteCredentialHost();
-  private pending = false;
+  private native: RemoteCredentialHost | null = null;
   private revision = 0;
   constructor(
     private readonly deps: {
@@ -28,8 +34,8 @@ export class ViewerCredentials {
   ) {}
   dispose(): void {
     this.revision++;
-    this.pending = false;
-    this.native.dispose();
+    this.native?.dispose();
+    this.native = null;
   }
   async run(
     target: string,
@@ -45,22 +51,24 @@ export class ViewerCredentials {
       (action === 'biometric' && typeof enabled !== 'boolean')
     )
       throw new Error('CREDENTIAL_INVALID_MESSAGE');
-    if (this.pending) throw new Error('CREDENTIAL_AUTHENTICATION_BUSY');
-    this.pending = true;
+    if (this.native) throw new Error('CREDENTIAL_AUTHENTICATION_BUSY');
+    const credentials = remoteCredentialHost.currentIdentity?.();
+    if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
+    const native = idleNative ?? new RemoteCredentialHost();
+    idleNative = null;
+    this.native = native;
     const revision = this.revision;
     const current = () => {
       check();
-      if (revision !== this.revision) throw new Error('CREDENTIAL_CANCELLED');
+      const identity = remoteCredentialHost.currentIdentity?.();
+      if (revision !== this.revision || identity?.realm !== credentials.realm ||
+          identity.membership !== credentials.membership || identity.authDevice !== credentials.authDevice)
+        throw new Error('CREDENTIAL_CANCELLED');
     };
-    const credentials = remoteCredentialHost.currentToken?.();
-    if (!credentials) {
-      this.pending = false;
-      throw new Error('CREDENTIAL_INVALID_IDENTITY');
-    }
     const args = { ...credentials, target };
     const call = async <T>(method: string, values: Record<string, unknown> = {}): Promise<T> => {
       current();
-      const result = await this.native.viewerCall(credentials.realm, method, values);
+      const result = await native.viewerCall(credentials.realm, method, values);
       current();
       return result as T;
     };
@@ -80,11 +88,11 @@ export class ViewerCredentials {
       };
       if (action === 'disable') {
         await call('viewerForget', args);
-        return settings();
+        return await settings();
       }
       if (action === 'biometric') {
         await call('viewerBiometric', { ...args, enabled, locale: getResolvedMainLocale() });
-        return settings();
+        return await settings();
       }
       const state = await settings();
       if (action === 'settings' || (action === 'unlock' && !state.autoUnlock)) return state;
@@ -97,7 +105,7 @@ export class ViewerCredentials {
         if (status.version !== 1 || status.state !== 'locked') return state;
       }
       const [configured, preparation] = await Promise.allSettled([
-        call('viewerConfigure', args),
+        call('viewerConfigure', { ...args, token: '' }),
         this.deps.request<{ version: number; ready: boolean; descriptor: string }>(
           { op: 'credential', version: 1, kind: 'prepare', setup: action === 'enable' },
           current,
@@ -152,7 +160,7 @@ export class ViewerCredentials {
       try {
         result = await exchange(ciphertext);
       } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'INVOKE_TIMEOUT') throw error;
+        if (!(error instanceof Error) || !['INVOKE_TIMEOUT', 'DEVICE_LINK_TIMEOUT'].includes(error.message)) throw error;
         // Never replay a password after an uncertain response.
         result = await exchange(
           await call<string>('viewerAuthenticationStatus', { handle: local.handle }),
@@ -174,7 +182,21 @@ export class ViewerCredentials {
           /* Lease and ordinary viewing do not depend on optional authentication. */
         }
       }
-      if (revision === this.revision) this.pending = false;
+      if (revision === this.revision) {
+        let reusable = true;
+        if (action !== 'settings') {
+          try {
+            await native.resetViewer(credentials.realm);
+          } catch {
+            reusable = false;
+          }
+        }
+        if (this.native === native) {
+          this.native = null;
+          if (reusable && !idleNative) idleNative = native;
+          else native.dispose();
+        }
+      }
     }
   }
 }

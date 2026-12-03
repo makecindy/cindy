@@ -790,6 +790,7 @@ export function installRemoteAgentHost(options: {
     if (!getProviderShareHostLoadedSnapshot() && settings.remoteControlEnabled) return;
     reconcilingJournal = true;
     try {
+      await usage.preload?.();
       type JournalRoute = ReturnType<typeof usage.listActiveDirectReceiptRoutes>[number];
       const rows = usage.listActiveDirectReceiptRoutes(providerShareOwnerKey())
         .filter((route) => route.ownerDeviceId === self);
@@ -1321,6 +1322,7 @@ export function installRemoteAgentHost(options: {
         }
       },
       async allocate(controller, request) {
+        await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
         // New tasks may select the legacy relay path. Pinned history must
@@ -1835,6 +1837,7 @@ export function installRemoteAgentHost(options: {
         route.lastStatusAt = Date.now();
       },
       async release(controller, request) {
+        await usage.preload?.();
         const peer = parseProviderSharePeer(controller);
         const ownerDeviceId = getSelfDeviceId();
         if (peer?.role !== 'guest' || !ownerDeviceId) return;
@@ -2052,6 +2055,7 @@ export function installRemoteAgentHost(options: {
         return work;
       },
       async switched(controller, sessionId, token) {
+        await usage.preload?.();
         const key = JSON.stringify([controller, sessionId]);
         while (allocations.has(key)) await allocations.get(key);
         let finish!: () => void;
