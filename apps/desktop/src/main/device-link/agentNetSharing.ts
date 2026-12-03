@@ -137,7 +137,7 @@ interface Session {
   originSync?: Promise<void>;
   originDigest?: string;
   originSyncedAt?: number;
-  originBackoff?: { digest: string; failures: number; retryAt: number };
+  originBackoff?: { base: string; digest: string; failures: number; retryAt: number; serverRetryAt: number };
   executorNotFoundBackoff: Map<string, { shareId: string; failures: number; retryAt: number; code: string }>;
   transportControls: Map<string, TransportBackoffControl>;
   hostOnline: Map<string, boolean>;
@@ -506,9 +506,18 @@ async function syncOrigins(state: Session): Promise<void> {
     origins.set(JSON.stringify(origin), origin);
   }
   const digest = JSON.stringify([api.base, api.certificate.signature, [...origins.values()]]);
-  if (state.originBackoff && state.originBackoff.digest !== digest) state.originBackoff = undefined;
-  if (state.originBackoff && Date.now() < state.originBackoff.retryAt) return;
-  if (state.originDigest === digest && Date.now() - (state.originSyncedAt ?? 0) < 5 * 60_000) return;
+  const now = Date.now();
+  if (state.originBackoff) {
+    if (state.originBackoff.base !== api.base) {
+      state.originBackoff = undefined;
+    } else if (state.originBackoff.digest !== digest) {
+      state.originBackoff = state.originBackoff.serverRetryAt > now
+        ? { base: api.base, digest, failures: 0, retryAt: state.originBackoff.serverRetryAt, serverRetryAt: state.originBackoff.serverRetryAt }
+        : undefined;
+    }
+  }
+  if (state.originBackoff && now < state.originBackoff.retryAt) return;
+  if (state.originDigest === digest && now - (state.originSyncedAt ?? 0) < 5 * 60_000) return;
   const work = (async () => {
     const found = await syncAgentNetSharingOrigins({ client: api, signer: signer(api.identity), origins: [...origins.values()],
       assertCurrent: state.guard, verifyCertificate, verifySignature }); state.guard();
@@ -521,12 +530,23 @@ async function syncOrigins(state: Session): Promise<void> {
     state.originDigest = digest; state.originSyncedAt = Date.now();
   })().catch((error) => {
     const status = httpStatusOf(error);
-    if (session === state && status !== undefined && status >= 400 && status < 500) {
+    const failedAt = Date.now();
+    const serverRetryAt = retryAtOf(error) ?? 0;
+    if (session === state && ((status !== undefined && status >= 400 && status < 500) || serverRetryAt > failedAt)) {
       const failures = (state.originBackoff?.digest === digest ? state.originBackoff.failures : 0) + 1;
-      const serverRetryAt = retryAtOf(error) ?? 0;
+      const mergedServerRetryAt = Math.max(
+        state.originBackoff?.base === api.base ? state.originBackoff.serverRetryAt : 0,
+        serverRetryAt,
+      );
+      const retryAt = mergedServerRetryAt > failedAt && (status === 429 || status === 503)
+        ? mergedServerRetryAt
+        : Math.max(mergedServerRetryAt, failedAt + sharing4xxBackoffDelayMs(failures));
       state.originBackoff = {
-        digest, failures,
-        retryAt: Math.max(serverRetryAt, Date.now() + sharing4xxBackoffDelayMs(failures)),
+        base: api.base,
+        digest,
+        failures,
+        retryAt,
+        serverRetryAt: mergedServerRetryAt,
       };
     }
     /* Previously pinned resources remain usable during own-relay outages. */
@@ -1439,7 +1459,12 @@ export function bindAgentNetSharing(client: RoutedDeviceLinkClient, options: Sco
 export function wakeAgentNetSharing(): void {
   const state = session;
   if (state) {
-    state.originBackoff = undefined;
+    if (state.originBackoff) {
+      const now = Date.now();
+      state.originBackoff = state.originBackoff.serverRetryAt > now
+        ? { ...state.originBackoff, failures: 0, retryAt: state.originBackoff.serverRetryAt }
+        : undefined;
+    }
     state.executorNotFoundBackoff.clear();
     for (const key of [...state.transportControls.keys()]) {
       wakeTransportControl(state, key);

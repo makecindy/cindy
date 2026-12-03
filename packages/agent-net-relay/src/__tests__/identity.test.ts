@@ -184,3 +184,43 @@ it('sends a 1000 Close frame on OPEN uplink close, falls back to terminate on ti
     vi.useRealTimers();
   }
 });
+
+// Unit: AgentNetClient.request() must preserve server-issued Retry-After deadlines on 429/503
+// (for both JSON and plain-text responses) so callers such as /sharing-origins sync do not retry early.
+// Entry: AgentNetClient.request(); minimal failing input: 429 response with Retry-After header; tier: unit.
+it('preserves Retry-After deadlines on AgentNetClientError for JSON and plain-text 429 responses', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = new Date('2026-12-03T01:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    const root = generateIdentity('root');
+    const device = generateIdentity('dev-1');
+    const certificate = issueCertificate(root.signingPrivateKey, { networkId: 'account:u1', subject: 'u1', identity: device, role: 'owner' });
+    const responses = [
+      () => Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'Retry-After': '180' } }),
+      () => new Response('Too many requests', {
+        status: 429,
+        headers: {
+          'Retry-After': 'Thu, 03 Dec 2026 01:02:00 GMT',
+          Date: 'Thu, 03 Dec 2026 01:00:00 GMT',
+        },
+      }),
+    ];
+    const client = new AgentNetClient('https://relay.example.test', device, certificate, root.signingKey, undefined, {
+      fetch: vi.fn(async () => responses.shift()!()),
+    });
+
+    await expect(client.request('POST', '/sharing-origins', {})).rejects.toMatchObject({
+      status: 429,
+      code: 'TOO_MANY_REQUESTS',
+      retryAt: baseNow + 180_000,
+    });
+    await expect(client.request('POST', '/sharing-origins', {})).rejects.toMatchObject({
+      status: 429,
+      code: 'AGENT_NET_REQUEST_FAILED',
+      retryAt: baseNow + 120_000,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});

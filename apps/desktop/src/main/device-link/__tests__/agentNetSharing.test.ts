@@ -2198,6 +2198,69 @@ it('backs off sharing-origins sync exponentially on 400 and wakes immediately on
 
 /**
  * 测试价值
+ * - 生产入口与可观察结果：`providerShareApi.listOwned()`（经 `syncOrigins`）在 `POST /sharing-origins` 返回 429 + `Retry-After: 180`
+ *   时不阻塞列表读取，且在 180s 期限内即便收到 `wakeAgentNetSharing()` 或新增本地 origin 也不提前重发 POST；到期后恢复同步。
+ * - Bug／规则依据：PR #14803 / Issue #15002 维护者确认门复核点；`server-channel-review.md`（不得绕过服务端限流期限）。
+ * - 现有覆盖缺口：已有 `/sharing-origins` 退避用例仅覆盖普通 400 的本地退避与唤醒，未覆盖 429 `Retry-After` 期限穿透 `AgentNetClient.request()` 与 `wakeAgentNetSharing()`。
+ * - 最小失败输入：首次 `POST /sharing-origins` 返回 429 + `Retry-After: 180`，随后切回 200；t=10s 触发 `wakeAgentNetSharing()` + `listOwned()`，t=180s 再次 `listOwned()`。
+ * - tier：unit（fake timers + 内存 mock HTTP，无真实网络）。
+ */
+it('preserves server 429 Retry-After deadline on sharing-origins sync across wakeAgentNetSharing and resumes after expiry', async () => {
+  vi.useFakeTimers();
+  try {
+    const old = state.api;
+    state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+    let rateLimited = true;
+    const postTimes: number[] = [];
+    const t0 = Date.now();
+    state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/sharing-origins')) {
+        if ((init?.method ?? 'GET') === 'POST') {
+          postTimes.push(Date.now() - t0);
+          if (rateLimited) {
+            return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'Retry-After': '180' } });
+          }
+        }
+        return Response.json({ origins: [] });
+      }
+      return Response.json({ shares: [] });
+    });
+
+    // t = 0s: first POST hits 429 Retry-After: 180; listOwned() still resolves without blocking.
+    await expect(providerShareApi.listOwned()).resolves.toEqual([]);
+    expect(postTimes).toEqual([0]);
+
+    // Server recovers immediately, but client must honor the 180s Retry-After window.
+    rateLimited = false;
+
+    // t = 10s: wakeAgentNetSharing() + listOwned() must NOT bypass server 429 Retry-After.
+    vi.advanceTimersByTime(10_000);
+    wakeAgentNetSharing();
+    await expect(providerShareApi.listOwned()).resolves.toEqual([]);
+    expect(postTimes).toEqual([0]);
+
+    // Adding a local origin during the same relay's 429 window also respects Retry-After.
+    const extra = { ...selectedAgentNetSharingRoute('provider-share')!, server: 'https://extra-429.example.test', networkId: 'private:extra-429' };
+    rememberAgentNetSharingService(extra);
+    await expect(providerShareApi.listOwned()).resolves.toEqual([]);
+    expect(postTimes).toEqual([0]);
+
+    // t = 179s: still inside Retry-After window.
+    vi.advanceTimersByTime(169_000);
+    await expect(providerShareApi.listOwned()).resolves.toEqual([]);
+    expect(postTimes).toEqual([0]);
+
+    // t = 180s: Retry-After elapsed; listOwned() syncs origins again.
+    vi.advanceTimersByTime(1_000);
+    await expect(providerShareApi.listOwned()).resolves.toEqual([]);
+    expect(postTimes).toEqual([0, 180_000]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * 测试价值
  * - 生产入口与可观察结果：`checkAgentNetProviderExecutor()` 对连续 404 的未登记 V1 分享执行 1m → 2m 指数退避
  *   （退避期内直接返回 null 交由旧链路检查而不重复打 404），到期或 `wakeAgentNetSharing` 后可正常自愈；对已钉住的 V2
  *   分享在 404 退避期内抛出带递增 `retryAt` 的错误供 `startProviderShareDelegationRechecks` 延后轮询。
