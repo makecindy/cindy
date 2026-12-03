@@ -12,6 +12,7 @@ import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { AccountSwitcher, AccountAvatar } from './AccountSwitcher';
 import { HomeManagementPage } from './HomeManagementPage';
+import { HomeDrawerFrame } from './HomeDrawerFrame';
 import { SharedGuestPage } from './SharedGuestPage';
 import { GroupProfilePage } from './GroupProfilePage';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -61,16 +62,6 @@ const DIRECTORY_ROW_INSETS: Padding = { left: 12, right: 16 };
 interface TaskRowContent { item: Item }
 interface HeadingContent { group: HomeGroup; attention: string }
 interface StatusContent { status: string; key: string }
-
-class DrawerGesture implements AttributeModifier<SideBarContainerAttribute> {
-  private enabled: boolean;
-  constructor(enabled: boolean) { this.enabled = enabled; }
-  applyNormalAttribute(sidebar: SideBarContainerAttribute): void {
-    if (deviceInfo.sdkApiVersion >= 26) {
-      sidebar.showSideBarWithGesture(this.enabled);
-    }
-  }
-}
 
 @Entry
 @Component
@@ -2969,23 +2960,21 @@ struct Index {
   }
 
   @Builder
+  homeNavigation() {
+    Navigation(this.paths) { this.screen('home') }
+      .mode(NavigationMode.Stack).titleMode(NavigationTitleMode.Mini).hideBackButton(true)
+      .title(this.homeBar()).navDestination(this.destination).width('100%').height('100%')
+  }
+
+  @Builder
   workspacePages() {
-    SideBarContainer(SideBarContainerType.Overlay) {
-      this.drawer()
-      Stack() {
-        Navigation(this.paths) { this.screen('home') }
-          .mode(NavigationMode.Stack).titleMode(NavigationTitleMode.Mini).hideBackButton(true)
-          .title(this.homeBar()).navDestination(this.destination).width('100%').height('100%')
-          .accessibilityLevel(this.drawerOpen ? 'no-hide-descendants' : 'auto')
-        if (this.drawerOpen) {
-          Button({ type: ButtonType.Normal }) {}.width('100%').height('100%').backgroundColor($r('app.color.scrim'))
-            .accessibilityText($r('app.string.close')).onClick(() => { this.drawerOpen = false; })
-        }
-      }.width('100%').height('100%')
-    }.width('100%').height('100%').sideBarWidth('82%').maxSideBarWidth(340).minSideBarWidth(0)
-      .showControlButton(false).divider(null).showSideBar(this.drawerOpen)
-      .attributeModifier(new DrawerGesture(!this.view.cloudCompanion && !this.view.task && !this.creating && !this.projectList && !this.selectedFile && !this.panel && !this.view.shareLabel))
-      .onChange((open: boolean) => { if (this.drawerOpen !== open) this.drawerOpen = open; })
+    HomeDrawerFrame({
+      open: $drawerOpen,
+      edgeEnabled: !this.view.cloudCompanion && !this.view.task && !this.creating && !this.projectList &&
+        !this.selectedFile && !this.panel && !this.showSearch && !this.view.shareLabel,
+      page: () => { this.homeNavigation(); },
+      menu: () => { this.drawer(); }
+    })
   }
 
   build() {
