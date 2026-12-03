@@ -52,7 +52,7 @@ import {
   useNewSessionInitialWorkspace,
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
-import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
+import { useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { ModelSpeedIcon } from '@/session/ModelSpeedIcon';
 import { useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
@@ -669,7 +669,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
   const sessions = useRemoteSessions();
-  const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
+  const { aliases: projectAliases, settled: projectAliasesSettled } = useRemoteProjectAliasesState([selectedDeviceId]);
   const projectInfo = useProjectInfoSnapshots().get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
@@ -713,9 +713,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery),
     [recentWorkspaces, workspaceQuery],
   );
-  // 登记目录还没落定时候选清单是不完整的(只从会话推导的项目覆盖不到「任务全
-  // 归档」的项目)。这时的空结果不是结论,不能先告诉用户「没有匹配的项目」。
-  const workspaceCatalogPending = !registeredProjects.settled;
+  // 登记目录和别名清单都还没落定时,候选清单是不完整的(只从会话推导的项目覆盖不到
+  // 「任务全归档」的项目,只按别名命中的项目也还没有名字)。这时的空结果不是结论,
+  // 不能先告诉用户「没有匹配的项目」。
+  const workspaceCatalogPending = !registeredProjects.settled || !projectAliasesSettled;
   useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
