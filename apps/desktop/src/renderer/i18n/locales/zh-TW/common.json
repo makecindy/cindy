@@ -24857,7 +24857,11 @@
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
       "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
       "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
-      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到"
+      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
+      "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
+      "secondaryReserve": "備用層級，主力來源可用時暫不使用",
+      "tierFallback": "主力與備用來源暫不可用，改用兜底來源",
+      "tierReserve": "兜底層級，前序來源不可用時再使用"
     },
     "settings": {
       "autoSwitch": {
@@ -24942,7 +24946,16 @@
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
       },
       "sourceEffortFollow": "跟隨路由",
-      "sourceEffort": "這個來源的推理強度"
+      "sourceEffort": "這個來源的推理強度",
+      "tier": "優先順序",
+      "tierAria": "「{{name}}」的優先順序",
+      "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
+      "tierDefault": "預設",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "備用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "現在怎麼走",

@@ -24858,7 +24858,11 @@
       "lessBusy": "他源方有事务在行，先用此闲源",
       "paygFallback": "订阅与共享皆暂不可用，暂以按量之源兜底",
       "paygReserve": "按量计费之源，待他源皆不可用再启",
-      "standbyQuotaNeutral": "限额尚余 {{left}}%，{{reset}} 重设，今次未轮及"
+      "standbyQuotaNeutral": "限额尚余 {{left}}%，{{reset}} 重设，今次未轮及",
+      "secondaryFallback": "主力之源暂不可用或方紧，改用备用之源",
+      "secondaryReserve": "备用之级，主力尚可用时姑留之",
+      "tierFallback": "主力与备用皆暂不可用，改用兜底之源",
+      "tierReserve": "兜底之级，待前级皆不可用再启"
     },
     "settings": {
       "autoSwitch": {
@@ -24943,7 +24947,16 @@
         "needOtherRoute": "再立一路，方可依时段改行之。"
       },
       "sourceEffortFollow": "从路",
-      "sourceEffort": "此源之思深"
+      "sourceEffort": "此源之思深",
+      "tier": "先后层级",
+      "tierAria": "「{{name}}」之先后层级",
+      "tierHint": "循「主力 → 备用 → 兜底」之序择用，同级之中依限额与负载自理。",
+      "tierDefault": "常例",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "备用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "今如何行",

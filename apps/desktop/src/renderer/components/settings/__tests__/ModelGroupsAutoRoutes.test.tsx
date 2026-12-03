@@ -608,3 +608,82 @@ it('shows standalone received shared plugin engines in ProviderAllocationRows an
     h.receivedShares = [];
   }
 });
+
+// 2026-12-03 用户裁决：自动选法下每个来源默认归为「主力(订阅) / 备用(企业 BYOK、分享) / 兜底(个人按量 API Key)」，
+// 且允许用户逐个来源调整档位；改回默认时删除 tier 覆盖字段，非自动选法不展示档位选择器。
+it('displays default priority tiers per source in automatic routes and persists only non-default overrides', async () => {
+  const prevProviders = h.providers;
+  const prevGroups = h.groups;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  h.groups = {};
+  h.providers = [
+    {
+      id: 'openai', name: 'OpenAI', source: 'builtin', connected: true,
+      access: { kind: 'subscription', product: 'ChatGPT' },
+      agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    },
+    {
+      id: 'byok-1', name: 'OpenAI-Codex', source: 'organization', connected: true,
+      auth: { method: 'managed' }, access: { kind: 'managed' },
+      agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'byok-codex/gpt-6.2', name: 'GPT-6.2' }] },
+    },
+    {
+      id: 'openai-api', name: 'OpenAI API', source: 'user', connected: true,
+      auth: { method: 'apiKey' }, access: { kind: 'api' },
+      agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    },
+  ];
+  try {
+    let latestConfig: ModelGroupsConfig = {
+      routes: [],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId: 'openai' },
+          { providerId: 'byok-1' },
+          { providerId: 'openai-api' },
+        ],
+      }],
+    };
+    const save = vi.fn(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+      latestConfig = normalizeModelGroupsConfig(change(latestConfig));
+      return true;
+    });
+    function Harness({ strategy = 'expiring' as const }: { strategy?: 'expiring' | 'order' }) {
+      const options = useSourceOptions();
+      const base = latestConfig.sourceRoutes![0];
+      const route = { ...base, strategy, sources: latestConfig.autoSources?.['auto:openai'] ?? base.sources };
+      return <SourceRouteDetail route={route} config={latestConfig} options={options} save={save} onBack={() => undefined} />;
+    }
+    const view = render(<Harness />);
+    const tiers = () => [...document.querySelectorAll<HTMLElement>('[data-model-group-source-tier]')].map((el) => el.dataset.modelGroupSourceTier);
+    expect(tiers()).toEqual(['primary', 'secondary', 'fallback']);
+
+    // 把企业 BYOK 从默认「备用」改为「主力」→ 保存 tier: 'primary' 到 autoSources
+    const byokCombo = screen.getAllByRole('combobox').find((el) => el.getAttribute('aria-label')?.includes('modelGroups.settings.tierAria') && el.closest('[data-source-route-provider="byok-1"]'));
+    expect(byokCombo).toBeTruthy();
+    fireEvent.click(byokCombo!);
+    fireEvent.click(await screen.findByRole('option', { name: /modelGroups\.settings\.tierOptions\.primary/ }));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(latestConfig.autoSources?.['auto:openai']?.find((s) => s.providerId === 'byok-1')?.tier).toBe('primary');
+
+    // 重新渲染后切回默认「备用」→ 清除 tier 覆盖字段
+    view.rerender(<Harness />);
+    expect(tiers()).toEqual(['primary', 'primary', 'fallback']);
+    const byokComboAfter = screen.getAllByRole('combobox').find((el) => el.getAttribute('aria-label')?.includes('modelGroups.settings.tierAria') && el.closest('[data-source-route-provider="byok-1"]'));
+    fireEvent.click(byokComboAfter!);
+    fireEvent.click(await screen.findByRole('option', { name: /modelGroups\.settings\.tierOptions\.secondary/ }));
+    expect(latestConfig.autoSources?.['auto:openai']?.find((s) => s.providerId === 'byok-1')?.tier).toBeUndefined();
+
+    // 切到「按顺序用」策略时不渲染优先级档位控件
+    view.rerender(<Harness strategy="order" />);
+    expect(document.querySelectorAll('[data-model-group-source-tier]')).toHaveLength(0);
+    view.unmount();
+  } finally {
+    h.providers = prevProviders;
+    h.groups = prevGroups;
+  }
+});

@@ -24858,7 +24858,11 @@
       "lessBusy": "다른 소스가 작업 실행 중이어서 여유 있는 이 소스를 먼저 사용",
       "paygFallback": "구독 및 공유 소스를 사용할 수 없어 종량제 소스로 대체",
       "paygReserve": "종량제 예비 소스(다른 소스를 사용할 수 없을 때만 사용)",
-      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택"
+      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택",
+      "secondaryFallback": "주력 소스를 사용할 수 없거나 여유가 부족해 예비 소스를 사용",
+      "secondaryReserve": "예비 단계. 주력 소스를 사용할 수 있는 동안 대기",
+      "tierFallback": "주력 및 예비 소스를 사용할 수 없어 폴백 소스를 사용",
+      "tierReserve": "폴백 단계. 상위 단계를 사용할 수 없을 때만 사용"
     },
     "settings": {
       "autoSwitch": {
@@ -24943,7 +24947,16 @@
         "needOtherRoute": "시간대별로 바꾸려면 라우트를 하나 더 만드세요."
       },
       "sourceEffortFollow": "경로 따르기",
-      "sourceEffort": "이 소스의 추론 강도"
+      "sourceEffort": "이 소스의 추론 강도",
+      "tier": "우선순위",
+      "tierAria": "“{{name}}” 우선순위",
+      "tierHint": "주력 → 예비 → 폴백 순으로 선택하며, 같은 단계 안에서는 할당량과 부하에 따라 자동으로 배분합니다.",
+      "tierDefault": "기본값",
+      "tierOptions": {
+        "primary": "주력",
+        "secondary": "예비",
+        "fallback": "폴백"
+      }
     },
     "overview": {
       "mapTitle": "새 작업이 모델을 정하는 방식",

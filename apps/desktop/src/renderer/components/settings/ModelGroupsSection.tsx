@@ -46,6 +46,8 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
+  modelGroupSourceKey,
+  modelGroupTierRank,
   modelGroupUniformEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
@@ -54,7 +56,9 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupStrategy,
+  type ModelGroupTier,
 } from '../../../shared/modelGroups';
+import { defaultModelGroupSourceTier } from '../../../shared/providerQuotaSource';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
@@ -67,7 +71,7 @@ import {
 } from './ModelGroupsAutoRoutes';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
-import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { RouteNameRow, RouteTypeSection, RowIconButton, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -536,6 +540,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   ...selected,
                   ...(item.off ? { off: item.off } : {}),
                   ...(item.weight !== undefined ? { weight: item.weight } : {}),
+                  // 只在同供应商同位置同账号换模型时沿用自定义档位；改换其他来源时按新来源默认档重新归类，避免残留过期覆盖。
+                  ...(item.tier
+                    && selected.providerId === item.providerId
+                    && (selected.agentDeviceId ?? undefined) === (item.agentDeviceId ?? undefined)
+                    && (selected.accountId ?? undefined) === (item.accountId ?? undefined)
+                    ? { tier: item.tier }
+                    : {}),
                   // 换模型时保留这个来源的推理强度；新模型不支持时选路照常按路由 / 模型默认档。
                   ...(item.effort ? { effort: item.effort } : {}),
                 }
@@ -636,7 +647,11 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
 
             <SettingsSection
               title={t('modelGroups.settings.sources')}
-              description={route.strategy === 'weighted' ? t('modelGroups.settings.weightHint') : undefined}
+              description={route.strategy === 'weighted'
+                ? t('modelGroups.settings.weightHint')
+                : route.strategy === 'expiring'
+                  ? t('modelGroups.settings.tierHint')
+                  : undefined}
             >
               <SettingsCard>
                 <SortableSettingsRows<ModelGroupCandidate>
@@ -654,6 +669,38 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   const merged = mergedOf(candidate);
                   const mergedBalance = merged?.owner ? mergedBalances.get(routeBalanceKey(merged.owner.id)) : undefined;
                   const covered = coveredBy(candidate);
+                  const tierForSource = (source: { agentKind?: ModelGroupCandidate['agentKind']; providerId: string; agentDeviceId?: string; accountId?: string; tier?: ModelGroupTier }) => {
+                    if (source.tier) return source.tier;
+                    const option = sourceOptions.find((item) => item.key === modelGroupSourceKey(source))
+                      ?? (source.accountId ? sourceOptions.find((item) => item.key === modelGroupSourceKey({ providerId: source.providerId })) : undefined);
+                    return defaultModelGroupSourceTier({
+                      agentKind: source.agentKind ?? (option?.pluginEngine ? 'acp' : undefined),
+                      providerId: source.providerId,
+                      agentDeviceId: source.agentDeviceId,
+                      provider: option?.provider,
+                      accountPayAsYouGo: option?.accountPayAsYouGo,
+                    });
+                  };
+                  const defaultTier: ModelGroupTier = (() => {
+                    if (merged) {
+                      const activeMembers = (merged.child ? merged.child.candidates : merged.owner?.sources ?? []).filter((item) => !item.off);
+                      if (activeMembers.length === 0) return 'primary';
+                      const innerStrategy = merged.child?.strategy ?? merged.owner?.strategy;
+                      if (innerStrategy === 'order' || innerStrategy === 'drain') return tierForSource(activeMembers[0]);
+                      return activeMembers
+                        .map((item) => tierForSource(item))
+                        .reduce((best, cur) => (modelGroupTierRank(cur) < modelGroupTierRank(best) ? cur : best));
+                    }
+                    const option = sourceOptions.find((item) => item.key === modelGroupSourceKey(candidate))
+                      ?? (candidate.accountId ? sourceOptions.find((item) => item.key === modelGroupSourceKey({ providerId: candidate.providerId })) : undefined);
+                    return defaultModelGroupSourceTier({
+                      agentKind: candidate.agentKind,
+                      providerId: candidate.providerId,
+                      agentDeviceId: candidate.agentDeviceId,
+                      provider: names.provider ?? option?.provider,
+                      accountPayAsYouGo: option?.accountPayAsYouGo,
+                    });
+                  })();
                   return (
                     <SettingsRow
                       media
@@ -702,9 +749,23 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>}
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                       trailing={
-                        <span className="flex shrink-0 items-center gap-1">
+                        <span className="flex max-w-full flex-wrap items-center justify-end gap-1 gap-y-2">
                           {mergedBalance && mergedBalance.left != null && (
                             <span className="mr-3 flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
+                          )}
+                          {route.strategy === 'expiring' && (
+                            <span className="mr-2 flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier}>
+                              <TierSelect
+                                value={candidate.tier}
+                                defaultTier={defaultTier}
+                                label={t('modelGroups.settings.tierAria', { name: label })}
+                                onChange={(tier) => void patchCandidate(key, (item) => {
+                                  const { tier: _tier, ...rest } = item;
+                                  void _tier;
+                                  return tier ? { ...rest, tier } : rest;
+                                })}
+                              />
+                            </span>
                           )}
                           <span className="mr-2 flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
                             <Select

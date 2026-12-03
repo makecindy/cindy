@@ -25204,7 +25204,11 @@
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
       "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
       "paygReserve": "Réserve en paiement à l’usage, utilisée seulement si les autres sources sont indisponibles",
-      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois"
+      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois",
+      "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
+      "secondaryReserve": "Niveau de secours ; mis en réserve tant que les sources principales sont disponibles",
+      "tierFallback": "Sources principales et de secours indisponibles : bascule sur une source de repli",
+      "tierReserve": "Niveau de repli ; utilisé uniquement lorsque les niveaux supérieurs sont indisponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25289,7 +25293,16 @@
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
       },
       "sourceEffortFollow": "Suivre la route",
-      "sourceEffort": "Effort de raisonnement de cette source"
+      "sourceEffort": "Effort de raisonnement de cette source",
+      "tier": "Priorité",
+      "tierAria": "Priorité pour « {{name}} »",
+      "tierHint": "Utilise Principal, puis Secours, puis Repli. Au sein d’un niveau, choisit selon le quota et la charge.",
+      "tierDefault": "Par défaut",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Secours",
+        "fallback": "Repli"
+      }
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",
