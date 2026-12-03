@@ -1844,9 +1844,15 @@ export class Session {
     return closing;
   }
 
-  /** Retire this runtime at its product terminal boundary, without replaying work. */
-  async closeAfterCurrentTurn(opts?: { failureEvent?: () => AgentEvent }): Promise<'closed' | 'deferred'> {
-    this.retirementRequested = true;
+  /**
+   * Retire this runtime at its product terminal boundary, without replaying work.
+   * soft 退役用于「换提示词」这类非终局退役：不置 retirementRequested（硬意图
+   * 会让 send 抛 SESSION_CLOSING、把用户锁在旧运行时外），新消息照常受理；回合
+   * 收口边界若已闲置则关闭，后台仍在跑则保留意图、由空闲回收通道兜底完成。
+   */
+  async closeAfterCurrentTurn(opts?: { failureEvent?: () => AgentEvent; soft?: boolean }): Promise<'closed' | 'deferred'> {
+    if (opts?.soft) this.softRetirementRequested = true;
+    else this.retirementRequested = true;
     if (!this.retirementFailureEvent && opts?.failureEvent) {
       const createEvent = opts.failureEvent;
       const generation = this.turnGeneration;
@@ -1867,6 +1873,7 @@ export class Session {
   }
 
   private retirementRequested = false;
+  private softRetirementRequested = false;
   private retirementContinuationGeneration: number | null = null;
   private retirementFailureEvent: (() => AgentEvent) | undefined;
 
@@ -1891,7 +1898,9 @@ export class Session {
   }
 
   private finishRetirementIfSettled(): void {
-    if (this.terminationStarted || !this.retirementRequested || this.hasUnsettledTurn()
+    if (this.terminationStarted
+      || (!this.retirementRequested && !this.softRetirementRequested)
+      || this.hasUnsettledTurn()
       || this.sendReservation !== null || this.hostTurnLeases.size > 0
       || this.retirementContinuationGeneration === this.turnGeneration) return;
     // 回合收口时可能已经冒出后台任务 / 待唤醒续延（登记退役时的快照过期了）。

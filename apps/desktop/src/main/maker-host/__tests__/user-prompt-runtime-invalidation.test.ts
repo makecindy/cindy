@@ -69,7 +69,7 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     expect(result.failedSessionIds).toEqual([]);
     expect(maker.closeCalls.map((call) => call.id)).toEqual(['pi-1', 'cc-1', 'cx-1']);
     for (const call of maker.closeCalls) {
-      expect(call.opts).toEqual({ afterCurrentTurn: true });
+      expect(call.opts).toEqual({ afterCurrentTurn: true, soft: true });
     }
   });
 
@@ -117,7 +117,7 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     expect([...result.requestedSessionIds].sort()).toEqual(['clean', 'with-task', 'with-wake']);
     expect(maker.closeCalls.map((call) => call.id).sort()).toEqual(['clean', 'with-task', 'with-wake']);
     for (const call of maker.closeCalls) {
-      expect(call.opts).toEqual({ afterCurrentTurn: true });
+      expect(call.opts).toEqual({ afterCurrentTurn: true, soft: true });
     }
     // codex 的标记清理照常先行：退役意图登记后，由 Session 层在回合收口时按
     // 后台实况决定是否立即关闭，真有跨回合工作就留给空闲回收通道。

@@ -89,7 +89,12 @@ export async function invalidateLocalUserPromptRuntimes(
           return 'marker-write-failed' as const;
         }
       }
-      return maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true });
+      // soft：退役意图不阻塞新消息（硬意图会让 send 抛 SESSION_CLOSING），收口
+      // 边界与空闲回收照常完成关闭。
+      return maker.closeSessionIfCurrent(session, 'runtime-refresh', {
+        afterCurrentTurn: true,
+        soft: true,
+      });
     }),
   );
   const failures = new Set(markerFailures);

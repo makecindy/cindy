@@ -1368,14 +1368,18 @@ export class Maker {
     this.emit({ type: 'session:created', session });
     // 自定义提示词栅栏收口：捕获后保存过提示词的启动在这里延迟退役 —— 不拒绝
     // 启动、不触碰启动关键区（codex 线程锁等资源仍由原启动路径管理），在途发送
-    // 照常完成；关闭走常规 closeSessionIfCurrent（忙会话等回合结束）。bot 档
+    // 照常完成；关闭走常规 closeSessionIfCurrent（soft 退役：忙会话等回合结束，
+    // 且不阻塞新消息——「换提示词」不是「禁止发消息」）。bot 档
     // 在 startSession 清空 userPrompt，不消费该设置，不进栅栏。
     if (
       localUserPromptGeneration !== null
       && localUserPromptGeneration !== this.localUserPromptRuntimeGeneration
       && !isolatedBotProfile(startOpts.botRuntimeProfile)
     ) {
-      void this.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true })
+      void this.closeSessionIfCurrent(session, 'runtime-refresh', {
+        afterCurrentTurn: true,
+        soft: true,
+      })
         .catch((error) => {
           this.logger.warn('failed to retire runtime after a custom prompt change', {
             sessionId: meta.id,
@@ -1548,7 +1552,12 @@ export class Maker {
   async closeSessionIfCurrent(
     session: Session,
     reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
-    opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
+    opts?: {
+    afterCurrentTurn?: boolean;
+    soft?: boolean;
+    failureEvent?: () => AgentEvent;
+    onlyIfIdle?: boolean;
+  },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
     let idleClose: Promise<boolean> | undefined;
