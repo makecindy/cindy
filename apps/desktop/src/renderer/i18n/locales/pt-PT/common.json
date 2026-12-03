@@ -13772,6 +13772,7 @@
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
           "chooseComputer": "Selecionar computador",
+          "thisComputer": "Este computador",
           "notifications": {
             "title": "Notificações de mensagens",
             "all": "Todas as mensagens",

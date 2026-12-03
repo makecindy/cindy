@@ -574,6 +574,7 @@
   "groupSettings": {
     "assistantComputer": "執行之機",
     "chooseComputer": "擇機",
+    "thisComputer": "此機",
     "tabSettings": "群之規制",
     "youAreOwner": "君乃群主",
     "youAreAdmin": "君乃群執事",

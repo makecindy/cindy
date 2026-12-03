@@ -916,6 +916,8 @@ export async function handleRenameDevice(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'PATCH', body: { name: nextName } },
     );
+    const trimmed = renamed.name?.trim();
+    if (trimmed) void deps.rememberLastKnownDeviceName?.(deviceId, trimmed);
     return renamed;
   } catch (err) {
     rethrowServerError(err);

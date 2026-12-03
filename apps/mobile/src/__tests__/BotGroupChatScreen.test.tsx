@@ -7,6 +7,7 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
@@ -1391,6 +1392,35 @@ describe('group timeline', () => {
     expect(byId('botGroup.assistantDevice.computerButton')).toBeNull();
     await click('botGroup.assistantDevice.cancel');
     expect(h.chat.act).toHaveBeenCalledWith('cancelAssistantDeviceWait', { executionId: 'e1' });
+  });
+
+  // Unit: Mobile's waiting card shares the device directory naming, stale-device filtering,
+  // online-first ordering, and self label with group settings instead of showing raw hostnames.
+  it('resolves directory names, filters retired computers, and picks the online computer first on the waiting card', async () => {
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'offline-pc', name: 'Office PC', online: false, isSelf: false },
+      { deviceId: 'online-mac', name: 'Dash Studio', online: true, isSelf: false },
+    ], true);
+    try {
+      await render(group({
+        serverBacked: true,
+        assistantDeviceId: null,
+        assistantComputers: [
+          { id: 'old-vm', name: 'VM-0-26-ubuntu' },
+          { id: 'offline-pc', name: 'DESKTOP-RAW.local' },
+          { id: 'online-mac', name: 'DashdeMac-Studio.local' },
+        ],
+        assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }],
+      }));
+      expect(byId('botGroup.assistantDevice.computerButton')?.textContent).toBe('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.old-vm')).toBeNull();
+      expect(byId('botGroup.assistantDevice.computer.action.online-mac')?.textContent).toContain('Dash Studio');
+      expect(byId('botGroup.assistantDevice.computer.action.offline-pc')?.textContent).toContain('Office PC');
+      await click('botGroup.assistantDevice.continue');
+      expect(h.chat.act).toHaveBeenLastCalledWith('assistantDevice', { deviceId: 'online-mac' });
+    } finally {
+      act(() => remoteSessionStore.clear());
+    }
   });
 
   it('starts, dismisses and edits a proposed plan through the group actions', async () => {

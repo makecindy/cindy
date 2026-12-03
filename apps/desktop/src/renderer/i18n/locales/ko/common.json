@@ -13485,6 +13485,7 @@
         "settings": {
           "assistantComputer": "실행할 컴퓨터",
           "chooseComputer": "컴퓨터 선택",
+          "thisComputer": "이 컴퓨터",
           "notifications": {
             "title": "메시지 알림",
             "all": "모든 메시지",

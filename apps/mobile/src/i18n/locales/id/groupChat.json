@@ -574,6 +574,7 @@
   "groupSettings": {
     "assistantComputer": "Komputer pelaksana",
     "chooseComputer": "Pilih komputer",
+    "thisComputer": "Komputer ini",
     "tabSettings": "Pengaturan grup",
     "youAreOwner": "Kamu pemilik grup",
     "youAreAdmin": "Kamu admin",

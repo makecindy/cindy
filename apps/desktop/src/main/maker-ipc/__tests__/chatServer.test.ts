@@ -3549,6 +3549,7 @@ describe('Chat Server result delivery and refresh', () => {
       // No binding and no reason means the requester's own computer wait, not a room-wide outage.
       expect(result.group.messages.map(m => m.id)).toEqual([source.id]);
       expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: expect.any(String) }]);
+      expect(result.group.assistantSelfDeviceId).toBe('studio-device');
       expect(result.group.assistantDeviceWaits).toEqual([{ executionId: request(70).id, sourceMessageId: source.id, requestText: expect.any(String) }]);
       // The topic path hides the same notice instead of reporting an outage there.
       const thread = await service.chatServer!.thread({ groupId: roomId, rootId: source.id });
@@ -3556,6 +3557,30 @@ describe('Chat Server result delivery and refresh', () => {
       expect(thread.replies).toEqual([]);
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'assistantDevice', deviceId: 'studio-device' } })).toMatchObject({ ok: true });
       expect(fixture.handle.mock.calls.some(([route, method]) => route === `/conversations/${roomId}/assistant-device` && method === 'POST')).toBe(true);
+    });
+
+    // Unit: Chat Server availability probes and self fallback must report Cindy's display name
+    // (from deps.deviceName) instead of raw OS hostname() when available, without extra requests.
+    it('reports configured Cindy deviceName on availability probes and self computer fallback', async () => {
+      deps.deviceName = () => 'Dash Studio';
+      const previous = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'studio-device',
+          capabilities: { groupAssistant: 1, groupAssistantDevice: 1, workAvailabilityVersion: 1 }, groupAssistantActorId: cindyId } };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+        if (route === `/conversations/${roomId}/messages?limit=100`) return { body: [] };
+        if (route === `/conversations/${roomId}/executions`) return { body: [] };
+        if (route === '/executions/availability') return { body: { items: body.botIds.map((id: string) => ({ botId: id, pending: false, enabled: true })) } };
+        return previous(route, method, body);
+      });
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error(result.errorCode);
+      expect(result.group.assistantComputers).toEqual([{ id: 'studio-device', name: 'Dash Studio' }]);
+      expect(result.group.assistantSelfDeviceId).toBe('studio-device');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', expect.objectContaining({
+        deviceName: 'Dash Studio',
+      }));
     });
 
     // MagicLizi P1 (2026-11-29): the fallback that keeps this account's own no-reason notice visible

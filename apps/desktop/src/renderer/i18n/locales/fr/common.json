@@ -13772,6 +13772,7 @@
           "accessMenu": "Autorisations ici",
           "assistantComputer": "Ordinateur d’exécution",
           "chooseComputer": "Choisir un ordinateur",
+          "thisComputer": "Cet ordinateur",
           "notifications": {
             "title": "Notifications de messages",
             "all": "Tous les messages",

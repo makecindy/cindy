@@ -13616,6 +13616,7 @@
           "accessMenu": "於本群之權柄",
           "assistantComputer": "執行之機",
           "chooseComputer": "擇機",
+          "thisComputer": "此機",
           "notifications": {
             "title": "訊息告知",
             "all": "凡訊皆告",

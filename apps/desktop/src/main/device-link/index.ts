@@ -3011,6 +3011,16 @@ export function getSelfDeviceId(): string | null {
 }
 
 /**
+ * This computer's Cindy display name: prefer the user-assigned name cached from the device
+ * directory, falling back to the OS ComputerName / hostname (`deviceName()`).
+ */
+export function getLocalDeviceDisplayName(): string {
+  const id = getSelfDeviceId() ?? authManager.getDeviceId();
+  const known = id ? readLastKnownDeviceNames()[id]?.trim() : '';
+  return (known && known !== id ? known : '') || deviceName();
+}
+
+/**
  * 被控电脑自身的身份,用于发给模型的设备说明里指明「本机」。
  * 名字优先取设备目录里用户为本机设置的名字(last-known 缓存),否则回退系统设备名;
  * 同一台设备的 id / 名字不随轮次变化。未连接时 id 缺省,说明里只写名字。
