@@ -13,7 +13,10 @@ import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 // 与真实 i18next 一样，t 与 i18n 在多次渲染之间保持同一个引用。
-const i18nValue = { t: (key: string) => key, i18n: { language: 'en' } };
+const i18nValue = {
+  t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
+  i18n: { language: 'en' },
+};
 vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 const pickerSelections = new Map<string, Parameters<NonNullable<ModelSelectorProps['onUnifiedSelect']>>[0]>();
@@ -427,6 +430,52 @@ describe('ModelGroupsSection route edits', () => {
       }
     },
   );
+
+  // Tier: unit, #15304. A populated child with only off members used to keep a solid edge.
+  // Reopen one unobserved member in the mounted Settings page; a second route keeps its reference off.
+  it('restores the merged row and its path when one member reopens with unknown availability', async () => {
+    const previous = config;
+    const merged = { id: 'merged', model: 'sol' };
+    const reference = { ...SOL, merged };
+    const route = { ...previous.routes[0]!, candidates: [reference] };
+    const other = { ...route, id: 'other', candidates: [{ ...reference, off: true }] };
+    const member = { ...SOL, agentDeviceId: 'unobserved-device' };
+    const closed = { ...member, agentDeviceId: 'other-device', off: true };
+    const withMemberOff = (off: boolean): ModelGroupsConfig => ({
+      routes: [route, other, { ...route, id: 'child', parent: { ...merged, name: 'Merged' }, candidates: [closed, { ...member, off }] }],
+      sourceRoutes: [{ id: merged.id, name: 'Merged', strategy: 'order', sources: [closed, { ...member, off }] }],
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.modelGroupNode;
+      return new DOMRect(id === 'route:r1' ? 10 : id === 'route:other' ? 20 : 0, 0, 0, 0);
+    });
+    try {
+      config = withMemberOff(true);
+      Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) } } });
+      const page = () => <SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>;
+      const view = render(page());
+      const edge = (x: number) => screen.getByTestId('model-groups-map').querySelector(`svg path[d^="M${x} 0 C"]`)!;
+      expect(edge(10).getAttribute('stroke-dasharray')).toBe('3 3');
+      fireEvent.click(document.querySelector('[data-model-group-route="r1"]')!);
+      const detail = await screen.findByTestId('model-group-route-detail');
+      const row = detail.querySelector<HTMLElement>('[data-model-group-candidate="0"]')!;
+      expect(row.className).toContain('opacity-60');
+      expect(row.textContent).toContain('modelGroups.sourceCount:0');
+      expect(row.textContent).not.toContain('modelGroups.settings.mergedUnavailable');
+      expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+
+      config = withMemberOff(false);
+      view.rerender(page());
+      expect(row.className).not.toContain('opacity-60');
+      expect(row.textContent).toContain('modelGroups.sourceCount:1');
+      await act(async () => { fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' })); });
+      expect(edge(10).getAttribute('stroke-dasharray')).toBeNull();
+      expect(edge(20).getAttribute('stroke-dasharray')).toBe('3 3');
+    } finally {
+      config = previous;
+      bounds.mockRestore();
+    }
+  });
 
   it('moves the clicked source even when the list has not caught up with the last move', async () => {
     let latest = config;

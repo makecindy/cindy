@@ -183,24 +183,29 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
   const { options: sourceOptions, localProvidersLoaded } = useSourceOptions(rememberedSourceDeviceIds);
   const probes = useMemo(() => quotaProbes(userRoutes, visibleProviderRoutes(config)), [userRoutes, config]);
   const live = useLiveSourceQuota(probes, null, false, true);
-  // 选路展开后只有失效的引用还保留 merged，并被标记为 off；正常引用已经换成真实成员。
-  const missingMergedModels = useMemo(() => new Set(userRoutes.flatMap(route =>
-    expandMergedSources(route, config).candidates.filter(member => member.merged && member.off).map(modelGroupCandidateKey),
-  )), [config, userRoutes]);
+  // 展开和去重都按路由进行：同一个合并引用在两条路由里可以有不同的启用成员。
+  const enabledMergedMembers = useMemo(() => new Map(userRoutes.map(route => {
+    const byReference = new Map<string, ModelGroupCandidate[]>();
+    for (const member of expandMergedSources(route, config).candidates) {
+      if (member.off || !member.via) continue;
+      const members = byReference.get(member.via.key);
+      if (members) members.push(member);
+      else byReference.set(member.via.key, [member]);
+    }
+    return [route.id, byReference] as const;
+  })), [config, userRoutes]);
   const availability = useMemo(() => ({
     candidate: (route: ModelGroupRoute, candidate: ModelGroupCandidate) => {
-      const merged = candidate.merged;
-      if (!merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded);
-      if (missingMergedModels.has(modelGroupCandidateKey(candidate))) return t('modelGroups.settings.mergedUnavailable');
-      const child = config.routes.find(item => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
-      if (!child) return undefined;
-      const states = child.candidates.filter(member => !member.off).map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded));
+      if (!candidate.merged) return candidateStatus(route, candidate, sourceOptions, live.traces, t, localProvidersLoaded);
+      const members = enabledMergedMembers.get(route.id)?.get(modelGroupCandidateKey(candidate));
+      if (!members) return t('modelGroups.settings.mergedUnavailable');
+      const states = members.map(member => wholeSourceStatus(sourceOptions, member, t, localProvidersLoaded));
       if (states.includes(null)) return null;
-      if (states.includes(undefined) || !states.length) return undefined;
+      if (states.includes(undefined)) return undefined;
       return states.every(reason => reason === states[0]) ? states[0] : t('modelGroups.settings.temporarilyUnavailable');
     },
     source: (source: ModelGroupSource) => wholeSourceStatus(sourceOptions, source, t, localProvidersLoaded),
-  }), [config.routes, sourceOptions, localProvidersLoaded, live.traces, missingMergedModels, t]);
+  }), [enabledMergedMembers, sourceOptions, localProvidersLoaded, live.traces, t]);
   // 时段例外可能改走别的路线：「试一下」里会出现别的路线的来源，名字一起备好。
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
@@ -705,7 +710,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                     });
                   })();
                   const reason = !candidate.off && availability.candidate(route, candidate);
-                  const hintReason = missingMergedModels.has(key) ? undefined : reason;
+                  const hintReason = !merged || enabledMergedMembers.get(route.id)?.has(key) ? reason : undefined;
                   return (
                     <SettingsRow
                       media
