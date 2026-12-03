@@ -139,6 +139,7 @@ interface Session {
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
   prunedRemovedRelays: Map<string, Set<RouteVersion>>;
+  originSyncGeneration: number;
   originSync?: Promise<void>;
   originDigest?: string;
   originSyncedAt?: number;
@@ -255,6 +256,7 @@ function owner(forgettingRelayId?: string): Session {
     lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
     unqueriedFailures: providerAuthority.unqueriedFailures,
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
+    originSyncGeneration: 0,
     executorNotFoundBackoff: new Map(), transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
   return session;
 }
@@ -427,6 +429,14 @@ export function forgetAgentNetSharingRelay(relayId: string): void {
   const removedRoutes = state.vault.routes.filter(isRemovedHost);
   const removedServices = (state.vault.services ?? []).filter(isRemovedHost);
   const prunedVersions = state.prunedRemovedRelays.get(relayId);
+  if (removedRoutes.length === 0 && removedServices.length === 0 && !prunedVersions?.size && !state.originSync) return;
+
+  // Fence any in-flight or cached origin sync so a pre-removal /sharing-origins
+  // response cannot merge the deleted relay back into sharing-v2.enc or stamp a stale digest.
+  state.originSyncGeneration += 1;
+  state.originSync = undefined;
+  state.originDigest = undefined;
+  state.originSyncedAt = undefined;
   if (removedRoutes.length === 0 && removedServices.length === 0 && !prunedVersions?.size) return;
 
   const removedConnKeys = new Set<string>();
@@ -611,7 +621,7 @@ async function syncOrigins(state: Session): Promise<void> {
   const api = currentAgentNetClient(); if (!api || api.delegation) return;
   const origins = new Map<string, { server: string; networkId: string; rootPublicKey: string; region: 'cn' | 'global' }>();
   for (const route of [...state.vault.routes, ...(state.vault.services ?? [])]) {
-    if (route.v === 3) continue;
+    if (route.v === 3 || isRemovedPrivateHostRoute(route)) continue;
     const origin = { server: route.server, networkId: route.networkId, rootPublicKey: route.rootPublicKey, region: route.region };
     origins.set(JSON.stringify(origin), origin);
   }
@@ -628,12 +638,19 @@ async function syncOrigins(state: Session): Promise<void> {
   }
   if (state.originBackoff && now < state.originBackoff.retryAt) return;
   if (state.originDigest === digest && now - (state.originSyncedAt ?? 0) < 5 * 60_000) return;
+  const generation = state.originSyncGeneration;
   const work = (async () => {
     const found = await syncAgentNetSharingOrigins({ client: api, signer: signer(api.identity), origins: [...origins.values()],
       assertCurrent: state.guard, verifyCertificate, verifySignature }); state.guard();
+    if (state.originSyncGeneration !== generation) return;
     let services = state.vault.services ?? [];
-    for (const origin of found) if (!services.some(r => r.v === 2 && r.server === origin.server && r.networkId === origin.networkId && r.rootPublicKey === origin.rootPublicKey))
-      services = [...services, { ...origin, v: 2, kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' }];
+    for (const origin of found) {
+      const candidate: AgentNetSharingRoute = { ...origin, v: 2, kind: 'shared-task', resourceId: 'origin-discovery', hostDeviceId: 'origin-discovery' };
+      if (isRemovedPrivateHostRoute(candidate)) continue;
+      if (!services.some(r => r.v === 2 && r.server === origin.server && r.networkId === origin.networkId && r.rootPublicKey === origin.rootPublicKey)) {
+        services = [...services, candidate];
+      }
+    }
     if (services.filter(r => r.v === 2).length > 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
     if (services !== state.vault.services && services.length) save(state, { ...state.vault, services }, 2);
     state.originBackoff = undefined;
@@ -643,17 +660,19 @@ async function syncOrigins(state: Session): Promise<void> {
     const failedAt = Date.now();
     const serverRetryAt = retryAtOf(error) ?? 0;
     if (session === state && ((status !== undefined && status >= 400 && status < 500) || serverRetryAt > failedAt)) {
-      const failures = (state.originBackoff?.digest === digest ? state.originBackoff.failures : 0) + 1;
+      const stale = state.originSyncGeneration !== generation;
+      if (stale && serverRetryAt <= failedAt) return;
+      const failures = stale ? 0 : (state.originBackoff?.digest === digest ? state.originBackoff.failures : 0) + 1;
       const mergedServerRetryAt = Math.max(
         state.originBackoff?.base === api.base ? state.originBackoff.serverRetryAt : 0,
         serverRetryAt,
       );
-      const retryAt = mergedServerRetryAt > failedAt && (status === 429 || status === 503)
+      const retryAt = stale || (mergedServerRetryAt > failedAt && (status === 429 || status === 503))
         ? mergedServerRetryAt
         : Math.max(mergedServerRetryAt, failedAt + sharing4xxBackoffDelayMs(failures));
       state.originBackoff = {
         base: api.base,
-        digest,
+        digest: stale ? '' : digest,
         failures,
         retryAt,
         serverRetryAt: mergedServerRetryAt,

@@ -1256,7 +1256,7 @@ it('keeps the newest grant verification valid when an ignored old read finishes'
   } finally { old.resolve({ shares: [] }); await pending; }
 });
 
-// Production 2026-12-03 (#14545 regression on cooker02 0.1.157-beta), unit:
+// Production 2026-12-03 (#14545 regression on host-a 0.1.157-beta), unit:
 // two overlapping healthy listOwned/verifyProviderShareMemberGeneration calls
 // finishing in FIFO order previously triggered `health.revision > evidenceRevision`
 // on the first call, falsely flagging every share as retained/incomplete and
@@ -1265,7 +1265,7 @@ it('keeps the newest grant verification valid when an ignored old read finishes'
 it('keeps earlier FIFO verifyProviderShareMemberGeneration complete while a newer read is in flight, without weakening commit invalidation', async () => {
   const { share, second } = await authorityHostFixture();
   // Subcase 1: both sources of Call 2 are still in flight when Call 1 settles
-  // (reproduces cooker02's `[SERVICE_UNAVAILABLE] Provider share authority unavailable`).
+  // (reproduces host-a's `[SERVICE_UNAVAILABLE] Provider share authority unavailable`).
   const firstLegacy = Promise.withResolvers<unknown>(), firstStarted = Promise.withResolvers<void>();
   const secondLegacy = Promise.withResolvers<unknown>(), secondLegacyStarted = Promise.withResolvers<void>();
   const secondNative = Promise.withResolvers<Response>(), secondNativeStarted = Promise.withResolvers<void>();
@@ -2229,7 +2229,7 @@ it('observes an outgoing committed create and closes it with captured credential
   expect(state.writes.every(file => file.startsWith('/unit-only-vault/owner-a/'))).toBe(true);
 });
 
-// Bug (0.1.157-beta, liuzhenming): a removed self-hosted private relay left its
+// Bug (0.1.157-beta, removed self-hosted relay): a removed self-hosted private relay left its
 // hosted route/service in sharing-v3.enc. listOwned skipped it from origins
 // (hostClient=null) yet kept it in expectedSourceKeys -> permanent
 // authorityIncomplete blocking Approve/Decline, while listReceived queried it
@@ -2532,6 +2532,69 @@ it('prunes structurally valid removed private LAN HTTP host routes on cold vault
   state.files.set('/unit-only-vault/owner-a/secrets/' + configuredRelayId + '.enc', 'encrypted-secret');
   writeV3([configuredLanRoute, healthyGuestRoute]);
   expect(() => agentNetSharingRoute('provider-share', 'healthy-friend-share')).toThrow('AGENT_NET_SHARING_VAULT_UNREADABLE');
+});
+
+// PR #15077 Codex review (P1): forgetting an inactive relay while listOwned() is
+// awaiting syncOrigins() must fence the in-flight origin sync so its stale
+// response cannot re-save the removed origin into sharing-v2.enc or stamp the
+// pre-removal originDigest and suppress subsequent syncs.
+it('fences an in-flight syncOrigins when forgetAgentNetSharingRelay removes an inactive relay', async () => {
+  const removedRelayId = '77777777-7777-4777-8777-777777777777';
+  const removedOwner = generateIdentity('self-device'), removedNet = createPrivateNetwork('Removed V2', removedOwner).bootstrap;
+  const old = state.api;
+  state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.config = {
+    version: 2, active: null,
+    host: { enabled: false, port: 47820, listenAll: false, externalUrl: null, relayId: null },
+    deployments: [],
+  };
+  const removedV2Service = {
+    v: 2 as const, kind: 'shared-task' as const, resourceId: 'origin-discovery',
+    server: 'https://removed-v2.example.test', networkId: 'private:' + removedRelayId,
+    rootPublicKey: removedNet.rootPublicKey, hostDeviceId: 'origin-discovery', region: 'global' as const,
+  };
+  rememberAgentNetSharingService(removedV2Service);
+
+  const postedDocs: unknown[] = [];
+  const getStarted = Promise.withResolvers<void>();
+  const getRelease = Promise.withResolvers<Response>();
+  let getCount = 0;
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/sharing-origins')) {
+      if ((init?.method ?? 'GET') === 'POST') {
+        postedDocs.push(JSON.parse(String(init?.body ?? '{}')));
+        return Response.json({ ok: true });
+      }
+      if (++getCount === 1) {
+        getStarted.resolve();
+        return getRelease.promise;
+      }
+      return Response.json({ origins: [postedDocs[0]] });
+    }
+    return Response.json({ shares: [] });
+  });
+
+  const firstList = providerShareApi.listOwned();
+  await getStarted.promise;
+  // Remove the inactive relay while the pre-removal GET /sharing-origins is still in flight.
+  forgetAgentNetSharingRelay(removedRelayId);
+  getRelease.resolve(Response.json({ origins: [postedDocs[0]] }));
+  await firstList;
+
+  const persistedAfterFirst = JSON.parse(
+    Buffer.from(state.files.get('/unit-only-vault/owner-a/sharing.enc')!, 'base64').toString().slice('unit-vault:'.length),
+  );
+  expect(persistedAfterFirst.services ?? []).toEqual([]);
+
+  // Because the stale pre-removal sync was fenced, the next listOwned triggers a fresh POST
+  // without the removed relay, and even if the server echoes the removed relay it is not re-saved.
+  await providerShareApi.listOwned();
+  expect(postedDocs).toHaveLength(2);
+  expect((postedDocs[1] as { origins: Array<{ networkId: string }> }).origins.some(o => o.networkId === 'private:' + removedRelayId)).toBe(false);
+  const persistedAfterSecond = JSON.parse(
+    Buffer.from(state.files.get('/unit-only-vault/owner-a/sharing.enc')!, 'base64').toString().slice('unit-vault:'.length),
+  );
+  expect(persistedAfterSecond.services ?? []).toEqual([]);
 });
 
 /**

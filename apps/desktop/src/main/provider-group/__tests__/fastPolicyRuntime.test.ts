@@ -1887,7 +1887,7 @@ it('does not retry another executor on server/executor/rollback rate-limit, owne
   expect(plannedDevices).toEqual(['one', 'one', 'one', 'one', 'one']);
 });
 
-// Production 2026-12-03 (startup revoke failed on cooker02/profiling/entity), unit:
+// Production 2026-12-03 (startup revoke failed on supplier hosts), unit:
 // installRemoteAgentHost wired createProviderShareMemberPurger with getSelfDeviceId(),
 // which is null before the primary Device Link relay hello ack, whereas startup
 // providerShareHost.prepareSnapshot/reconcile already runs with authManager.getDeviceId().
