@@ -192,6 +192,8 @@ interface Built {
   node: MenubarRouteNode;
   /** Percent the parent averages; null leaves it out of the average. */
   value: number | null;
+  /** Unique measured subscription source ids behind this node (for volume width and `×N`). */
+  accountIds: ReadonlySet<string>;
   /** Expiring-unused quotas among this node's descendants (or this leaf itself). */
   expiring: readonly ExpiringLeaf[];
   /** Earliest upcoming reset/replenish timestamp (ms) among descendants (or this leaf). */
@@ -287,7 +289,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       childIds: [],
       detailId: source.id,
     };
-    return keep({ node, value, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER });
+    const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
+    return keep({ node, value, accountIds, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER });
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
@@ -301,7 +304,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       },
       title: member.name, subtitle: '', headlinePrimary: '', headlineSecondary: null, headlineAlert: false, childIds: [],
     };
-    return keep({ node, value: null, expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
+    return keep({ node, value: null, accountIds: new Set<string>(), expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
   };
 
   /** Several tubes read as one: a single tube at the average of `children`. */
@@ -313,6 +316,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     countKey: 'routing.accounts' | 'routing.sources' | 'routing.models',
   ): Built => {
     const value = averageRemainingPercent(children.map((child) => child.value));
+    const accountIds = new Set<string>();
+    for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
+    const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
     const uniqueExpiring = earliestExpiringPerAccount(children.flatMap((child) => child.expiring));
     const expiringPercent = expiringLeft(uniqueExpiring);
     const earliestExpiringAtMs = uniqueExpiring.length > 0
@@ -338,11 +344,14 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         ? host.shortDuration(nextResetAtMs - host.nowMs)
         : countText;
     const resetsAtMs = hasExpiring ? earliestExpiringAtMs : nextResetAtMs;
+    const accountSummary = accountCount !== undefined && countKey !== 'routing.accounts'
+      ? `${countText} · ${t('routing.accounts', { count: accountCount, n: accountCount })}`
+      : countText;
     const a11yDetail = hasExpiring
-      ? `${countText} · ${t('routing.expiringShort')} ${when}`
+      ? `${accountSummary} · ${t('routing.expiringShort')} ${when}`
       : nextResetAtMs !== null
-        ? `${countText} · ${when}`
-        : countText;
+        ? `${accountSummary} · ${when}`
+        : accountSummary;
     const cell: MenubarSourceCell = value === null
       ? {
           id, kind: 'subscription', logoSvg, name, value: null, valueUnit: null, valueLabel: '—', level: 'normal', fill: null,
@@ -360,6 +369,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           whenLevel: hasExpiring ? 'warn' : 'normal',
           resetsAtMs,
           ...(hasExpiring ? { unusedAtReset: true, expiringPercent } : {}),
+          ...(accountCount !== undefined ? { accountCount } : {}),
           accessibilityLabel: t('routing.a11y', { name, n: value, detail: a11yDetail }),
         };
     const node: MenubarRouteNode = {
@@ -375,7 +385,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       ...(expiringPercent !== null ? { headlineExpiringPercent: expiringPercent } : {}),
       childIds: children.map((child) => child.node.id),
     };
-    return keep({ node, value, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
+    return keep({ node, value, accountIds, expiring: uniqueExpiring, nextResetAtMs, order: Math.min(...children.map((child) => child.order)) });
   };
 
   /**

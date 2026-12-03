@@ -99,6 +99,11 @@ export interface MenubarSourceCell {
    * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
    */
   expiringPercent?: number;
+  /**
+   * Number of unique measured subscription accounts behind this tube when greater than one; scales
+   * tube width to convey quota volume and shows a subtle `×N` mark beside the logo.
+   */
+  accountCount?: number;
   accessibilityLabel: string;
 }
 

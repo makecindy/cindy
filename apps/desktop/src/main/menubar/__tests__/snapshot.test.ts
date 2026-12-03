@@ -843,12 +843,13 @@ describe('buildMenubarView routing tree', () => {
     expect(routing).toMatchObject({ defaultScope: 'merged', scopes: [{ id: 'merged', nodeIds: ['m:auto:anthropic', 'a:solo'], headlinePrimary: 'solo has the most left.' }] });
     const merged = routing.nodes['m:auto:anthropic'];
     expect(merged).toMatchObject({
-      cell: { name: 'Anthropic', value: '46', valueUnit: '%', fill: 0.46, level: 'normal', when: '3d', whenLevel: 'normal', emphasized: false },
+      cell: { name: 'Anthropic', value: '46', valueUnit: '%', fill: 0.46, level: 'normal', when: '3d', whenLevel: 'normal', emphasized: false, accountCount: 2 },
       subtitle: '2 accounts',
       headlinePrimary: 'Anthropic has 46% left.',
       headlineSecondary: 'sub2 has the most left.',
     });
     expect(merged.cell.expiringPercent).toBeUndefined();
+    expect(routing.nodes['a:solo'].cell.accountCount).toBeUndefined();
     // One layer down each account has its own tube, and opens the same detail as its flat tube.
     const accounts = merged.childIds.map((id) => routing.nodes[id]);
     expect(accounts.map((node) => [node.cell.value, node.cell.level, node.cell.emphasized, node.detailId])).toEqual([
@@ -883,9 +884,10 @@ describe('buildMenubarView routing tree', () => {
       // A row the panel reads nothing for stays listed, out of the average: the route is the user's own list.
       ['Gone · Signed out', 'Gone', null, 'No reading'],
     ]);
-    // Group nodes show the earliest upcoming reset across their children (2d from Fable vs 3d from solo).
+    // Group nodes show the earliest upcoming reset across their children (2d from Fable vs 3d from solo),
+    // and count only measured subscription accounts (2, leaving out the unread row).
     expect(routing.nodes['r:daily']).toMatchObject({
-      cell: { value: '84', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY },
+      cell: { value: '84', when: '2d', whenLevel: 'normal', resetsAtMs: NOW + 2 * DAY, accountCount: 2 },
       subtitle: '3 models',
       headlinePrimary: 'Daily driver has 84% left.',
     });
@@ -957,10 +959,11 @@ describe('buildMenubarView routing tree', () => {
       ],
     }]).routing!;
     const sources = routing.nodes['m:auto:anthropic'].childIds.map((id) => routing.nodes[id]);
-    expect(sources.map((node) => [node.cell.name, node.title])).toEqual([
-      ['Anthropic', 'Anthropic'],
-      ['Mac mini', 'Anthropic · Mac mini'],
+    expect(sources.map((node) => [node.cell.name, node.title, node.cell.accountCount])).toEqual([
+      ['Anthropic', 'Anthropic', 2],
+      ['Mac mini', 'Anthropic · Mac mini', 2],
     ]);
+    expect(routing.nodes['m:auto:anthropic'].cell.accountCount).toBe(4);
     expect(routing.nodes['m:auto:anthropic'].headlineSecondary).toBe('Anthropic · Mac mini has the most left.');
   });
 });

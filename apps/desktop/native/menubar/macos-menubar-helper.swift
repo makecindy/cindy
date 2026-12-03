@@ -47,6 +47,8 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let whenLevel: String
   /// Average remaining percent (0–100) of expiring-unused quota(s) inside this node; draws the pie beside `when`.
   let expiringPercent: Double?
+  /// Unique measured subscription accounts behind this tube when > 1; scales width and shows `×N`.
+  let accountCount: Int?
   let accessibilityLabel: String
 }
 
@@ -1722,11 +1724,24 @@ struct TubeView: View {
   let index: Int
   let fillToken: Int
   var height: CGFloat = 104
+  /// Maximum glass width: 40pt in the flat view, or scaled by account count in the routing tree.
+  var maxWidth: CGFloat = TubeView.defaultWidth
   /// How the liquid arrives when the tube appears: rising from empty, or already at its level
   /// and sloshing from having just been carried here.
   var entry: TubeEntry = .rise
   /// How the liquid moves to a new level.
   var fillAnimation: Animation = Motion.liquid
+
+  static let defaultWidth: CGFloat = 40
+
+  /// Volume-scaled width in the routing tree: a single account is a slim vial (26pt) and larger
+  /// pools widen smoothly (`26 + 10.5 * sqrt(n - 1)`, capped at 60pt) so liquid area reflects
+  /// real quota volume without crowding adjacent columns.
+  static func volumeWidth(forAccounts count: Int?) -> CGFloat {
+    let n = max(1, count ?? 1)
+    guard n > 1 else { return 26 }
+    return min(60, (26 + 10.5 * sqrt(Double(n - 1))).rounded())
+  }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown = true
   /// Set while the opening slosh plays; the wave clock runs for every tube meanwhile.
@@ -1771,21 +1786,24 @@ struct TubeView: View {
 
   var body: some View {
     let wellHeight = height - Self.inset * 2
+    let radius = maxWidth == Self.defaultWidth ? Self.outerRadius : max(11, min(15, 11 + (maxWidth - 26) * (4.0 / 30.0)))
+    let innerRadius = max(6, radius - Self.inset)
+    let glowWidth = max(22, maxWidth - 6)
     let fraction = max(0, min(1, fill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
     let warn = Palette.level(level)
     ZStack {
       if fill == nil {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
+        RoundedRectangle(cornerRadius: radius, style: .circular)
           .strokeBorder(Palette.ink4, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
       } else {
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
+        RoundedRectangle(cornerRadius: radius, style: .circular)
           .fill(LinearGradient(colors: [Palette.wellTop, Palette.wellBottom], startPoint: .top, endPoint: .bottom)
             .shadow(.inner(color: Palette.wellShade, radius: 1.5, y: 1)))
         if reserve {
           HatchPattern()
             .stroke(Palette.ink4, lineWidth: 2)
-            .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
+            .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
             .padding(Self.inset)
         }
         // Liquid lives in a well inset 3pt on every side; the well's rounded bottom shapes low
@@ -1796,11 +1814,11 @@ struct TubeView: View {
             .frame(height: liquid)
             .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
         }
-        .clipShape(RoundedRectangle(cornerRadius: Self.outerRadius - Self.inset, style: .circular))
+        .clipShape(RoundedRectangle(cornerRadius: innerRadius, style: .circular))
         .padding(Self.inset)
         .animation(fillAnimation, value: liquid)
-        GlassSheen(radius: Self.outerRadius)
-        RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
+        GlassSheen(radius: radius)
+        RoundedRectangle(cornerRadius: radius, style: .circular)
           // The recommended tube: a 1pt secondary-gray outline, quiet enough not to read as a
           // selection; the headline names the source it marks.
           .strokeBorder(emphasized ? Palette.ink2 : Palette.ink4, lineWidth: emphasized ? 1 : 0.5)
@@ -1809,15 +1827,15 @@ struct TubeView: View {
     .background(alignment: .bottom) {
       if warn != nil && fill != nil {
         Ellipse()
-          .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: 18))
-          .frame(width: 34, height: 14)
+          .fill(RadialGradient(colors: [(warn ?? Palette.warn).opacity(0.5), .clear], center: .center, startRadius: 0, endRadius: glowWidth / 2 + 1))
+          .frame(width: glowWidth, height: 14)
           .blur(radius: 4)
           .offset(y: 7)
           .opacity(0.45)
           .allowsHitTesting(false)
       }
     }
-    .frame(maxWidth: 40)
+    .frame(maxWidth: maxWidth)
     .frame(height: height)
     .onChange(of: fillToken) { replay() }
     .onChange(of: active) { updateRipple() }
@@ -2649,6 +2667,7 @@ struct CellView: View {
             index: index,
             fillToken: fillToken,
             height: tubeHeight,
+            maxWidth: home?.width ?? route.tubeWidth,
             entry: route.entry,
             fillAnimation: route.collapsing ? Motion.routeMerge : route.origin != nil ? Motion.routePour : Motion.liquid
           )
@@ -2671,7 +2690,17 @@ struct CellView: View {
         }
         Group {
           VStack(spacing: 4) {
-            LogoView(svg: cell.logoSvg, size: 12)
+            HStack(spacing: 3) {
+              LogoView(svg: cell.logoSvg, size: 12)
+              if let count = cell.accountCount, count > 1 {
+                Text("×\(count)")
+                  .font(.system(size: 10, weight: .medium))
+                  .monospacedDigit()
+                  .foregroundStyle(Palette.ink3)
+                  .lineLimit(1)
+                  .fixedSize()
+              }
+            }
             HStack(spacing: 2) {
               Text(cell.name)
                 .font(.system(size: 10.5))
@@ -2946,6 +2975,8 @@ struct RouteOrigin: Equatable {
   let emphasized: Bool
   /// The number it read, which each tube pouring out of it counts on from.
   let value: Double?
+  /// The glass width of the opened tube, which children slim down from (and widen back into on return).
+  let width: CGFloat
 }
 
 struct RouteCellContext {
@@ -2953,6 +2984,8 @@ struct RouteCellContext {
   let motion: RouteMotion
   /// Read by VoiceOver and the tooltip of a tube that opens a layer.
   let hint: String
+  /// Volume-scaled width of this tube at rest.
+  var tubeWidth: CGFloat = TubeView.defaultWidth
   /// Nil at the top of a scope, and when the opened node had no tube to pour out of.
   var origin: RouteOrigin? = nil
   /// The one tube that stands for the opened tube while the others are inside it.
@@ -3222,6 +3255,11 @@ struct RouteLayerView: View {
     let originX = store.routeOrigin(of: layer)
     // The tube nearest to where the opened one stood is the one that stays put, visually.
     let anchor = originX.flatMap { x in centers.indices.min { abs(centers[$0] - x) < abs(centers[$1] - x) } }
+    let usesVolumeWidth = store.view?.routing?.nodes.values.contains { ($0.cell.accountCount ?? 1) > 1 } == true
+    let tubeWidth: (MBRouteNode) -> CGFloat = { node in
+      usesVolumeWidth ? TubeView.volumeWidth(forAccounts: node.cell.accountCount) : TubeView.defaultWidth
+    }
+    let parentWidth = parent.map(tubeWidth) ?? TubeView.defaultWidth
     VStack(spacing: 0) {
       Group {
         if parent != nil, !measured.isEmpty {
@@ -3245,10 +3283,12 @@ struct RouteLayerView: View {
               route: RouteCellContext(
                 node: node, motion: motion,
                 hint: node.childIds.isEmpty ? "" : store.s("routingOpenLayer", ["name": node.title]),
+                tubeWidth: tubeWidth(node),
                 origin: originX.map {
                   RouteOrigin(
                     dx: $0 - centers[index], fill: parent?.cell.fill, level: parent?.cell.level ?? node.cell.level,
-                    emphasized: parent?.cell.emphasized ?? false, value: parent?.cell.value.flatMap(Double.init))
+                    emphasized: parent?.cell.emphasized ?? false, value: parent?.cell.value.flatMap(Double.init),
+                    width: parentWidth)
                 },
                 anchor: index == anchor,
                 collapsing: collapsing)
