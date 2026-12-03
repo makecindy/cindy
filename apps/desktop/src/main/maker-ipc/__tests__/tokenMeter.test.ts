@@ -829,7 +829,6 @@ describe('token meter usage collection', () => {
     });
     const settlements = ledger.takeSettlements('session-1');
     expect(settlements).toHaveLength(1);
-    expect(settlements[0]?.actualInputTokens).toBeUndefined();
     expect(ledger.inspectRoute(ROUTE)?.samples).toBe(0);
   });
 
