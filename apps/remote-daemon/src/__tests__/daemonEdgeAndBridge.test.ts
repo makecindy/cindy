@@ -19,6 +19,21 @@ import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
 import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
 
+const mediaEvents = vi.hoisted(() => ({ stopped: undefined as ((lease: string, reason: string) => void) | undefined }));
+
+vi.mock('../media/nativeMediaClient.js', async (importOriginal) => {
+  const media = await importOriginal<typeof import('../media/nativeMediaClient.js')>();
+  return {
+    ...media,
+    NativeMediaClient: class extends media.NativeMediaClient {
+      constructor(options: ConstructorParameters<typeof media.NativeMediaClient>[0]) {
+        super(options);
+        mediaEvents.stopped = options?.callbacks?.onStopped;
+      }
+    },
+  };
+});
+
 describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () => {
   let tmpRoot = '';
   let daemon: RemoteDaemonServer | null = null;
@@ -182,7 +197,14 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(current.lease).not.toBe(first.lease);
     await expect(desktopV1.stopRemoteDesktopLease(first.lease)).resolves.toBe(false);
     expect(server.getStatus().activeRemoteDesktop?.lease).toBe(current.lease);
-    await expect(desktopV1.stopRemoteDesktopLease(current.lease)).resolves.toBe(true);
+    expect(mediaEvents.stopped).toBeTypeOf('function');
+    mediaEvents.stopped?.(current.lease, 'ice-failed');
+    desktopV1.disconnect();
+    desktopV2 = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '2.0.0', onInvoke: async () => null });
+    await desktopV2.connect();
+    const welcomeLease = desktopV2.currentRemoteDesktop?.lease;
+    expect(welcomeLease).toBe(current.lease);
+    await expect(desktopV2.stopRemoteDesktopLease(welcomeLease!)).resolves.toBe(true);
     expect(server.getStatus().activeRemoteDesktop).toBeNull();
     await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });

@@ -111,7 +111,7 @@ export class RemoteDesktopService {
   private readonly credentialProvider?: RemoteCredentialProvider;
   private readonly onActivityChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   private readonly now: () => number;
-  private activeLease: string | null = null;
+  private mediaLease: string | null = null;
   private activeConnectedAt = 0;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
@@ -146,8 +146,8 @@ export class RemoteDesktopService {
           },
           onStopped: (lease) => {
             this.adapter.stopVideoPump?.(lease);
-            if (this.activeLease === lease) {
-              this.activeLease = null;
+            if (this.mediaLease === lease) {
+              this.mediaLease = null;
             }
           },
         },
@@ -223,7 +223,7 @@ export class RemoteDesktopService {
           ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
           : { kind: 'external' as const };
         this.adapter.stopVideoPump?.();
-        this.activeLease = lease.lease;
+        this.mediaLease = lease.lease;
         const answer = await this.media.offer({
           lease: lease.lease,
           attemptId,
@@ -260,8 +260,8 @@ export class RemoteDesktopService {
         });
       },
       stopVideo: () => {
-        const lease = this.activeLease;
-        this.activeLease = null;
+        const lease = this.mediaLease;
+        this.mediaLease = null;
         this.adapter.stopVideoPump?.(lease ?? undefined);
         void this.media.stop(lease ?? undefined);
       },
@@ -369,7 +369,6 @@ export class RemoteDesktopService {
       typeof result === 'object' &&
       typeof (result as { lease?: unknown }).lease === 'string'
     ) {
-      this.activeLease = (result as { lease: string }).lease;
       this.activeConnectedAt = this.now();
       this.syncTickTimer();
       this.onActivityChanged?.(this.getActiveSummary());
@@ -432,9 +431,10 @@ export class RemoteDesktopService {
   getActiveSummary(): ActiveRemoteDesktopSummary | null {
     const state = this.controller.state;
     const displayId = this.controller.displayId;
-    if (!state || !displayId) return null;
+    const lease = this.controller.leaseId;
+    if (!state || !displayId || !lease) return null;
     return {
-      lease: this.activeLease ?? '',
+      lease,
       peer: state.peer,
       displayId,
       controlling: state.controlling,
