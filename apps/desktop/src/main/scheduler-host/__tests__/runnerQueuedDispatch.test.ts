@@ -4747,6 +4747,35 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
     expect(harness.session.abort).not.toHaveBeenCalled();
   });
 
+  // 2026-12-04 线上回归：每轮新建的独立会话与空闲绑定会话刚走入 coordinator 异步 drain 时
+  // 若误调 onQueueWaitStart 让出槽位，并发打满瞬间会被其它任务抢走槽位并在几十毫秒后因
+  // slot unavailable 被取消顺延，留下 0 消息孤儿会话进收件箱「待处理」。
+  it.each([
+    { label: '新建独立每轮会话', schedule: () => heartbeatSchedule({ targetSessionId: undefined, persistentSession: false, workingDir: '/work', model: 'claude-opus-4-6' }) },
+    { label: '空闲绑定心跳会话', schedule: () => heartbeatSchedule() },
+  ] as const)('$label 走 coordinator 立即派发时不释放执行槽，并发打满也不会误顺延', async ({ schedule }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const ctx = createFireContext();
+    const onQueueWaitStart = vi.fn();
+    const endQueueWait = vi.fn(() => false); // 模拟并发槽已满，若错放槽位将无法抢回
+    (ctx as { onQueueWaitStart?: () => void }).onQueueWaitStart = onQueueWaitStart;
+    (ctx as { endQueueWait?: (r: boolean) => boolean }).endQueueWait = endQueueWait;
+
+    const firePromise = runner.fire(schedule(), ctx);
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+
+    await queue.accept();
+    harness.emit({ type: 'text', data: { text: 'ok', isFinal: true }, source: 'claude-code' });
+    harness.emit({ type: 'done', data: {}, source: 'claude-code' });
+
+    await expect(firePromise).resolves.toMatchObject({ resultText: 'ok' });
+    expect(onQueueWaitStart).not.toHaveBeenCalled();
+    expect(endQueueWait).not.toHaveBeenCalled();
+  });
+
   it('排队超时后迟到的 onAccepted 被补杀,不产生未跟踪的执行', async () => {
     // 撤项对已转 activeTurn 的项是 no-op，coordinator 仍可能之后调 onAccepted。
     vi.useFakeTimers();
