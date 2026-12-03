@@ -344,10 +344,10 @@ export function isLoadableOutboxRecord(
   if (!record || typeof record !== 'object') return false;
   const row = record as DurableOutboxRecord;
   return row.version === 1
-    && row.accountId === owner
+    && typeof row.accountId === 'string' && row.accountId === owner
     && (row.chat === undefined ? !!row.deviceId : validChatDestination(row))
     && !!row.item?.sessionId
-    && !!row.item.clientId
+    && typeof row.item.clientId === 'string' && !!row.item.clientId
     && (row.resourceRef === undefined || (row.resourceRef !== null
       && typeof row.resourceRef.collectionId === 'string' && !!row.resourceRef.collectionId
       && typeof row.resourceRef.kind === 'string' && !!row.resourceRef.kind

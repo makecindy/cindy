@@ -137,6 +137,23 @@ describe("outbox-owned attachment bytes", () => {
     await initializeOutboxFiles();
     expect(fs.deleteAsync).toHaveBeenCalledTimes(4);
   });
+  it.each(['accountId', 'clientId'])('stops before cleaning files if a chat %s has the wrong type', async (field) => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const store = createDurableOutbox(storage);
+    await store.activate('alice');
+    await enqueueChatMessage(store, 'alice', 'room', {
+      clientId: '42', text: 'offline', mentions: { all: false, botIds: [] },
+    }, 0);
+    const [[key, raw]] = [...fs.ledger.entries()];
+    const row = JSON.parse(raw);
+    if (field === 'accountId') row.accountId = ['alice'];
+    else row.chat.input.clientId = row.item.clientId = 42;
+    fs.ledger.set(key, JSON.stringify(row));
+    await expect(retainOutboxFile(record, 0, source)).rejects.toThrow('OUTBOX_STORAGE_INVALID');
+    expect(fs.getInfoAsync).not.toHaveBeenCalled();
+    expect(fs.copyAsync).not.toHaveBeenCalled();
+    expect(fs.deleteAsync).not.toHaveBeenCalled();
+  });
   it('blocks copying and deletion on a corrupt ledger, then retries safely', async () => {
     fs.ledger.set('cindy.mobile.outbox.v1.broken', '{broken');
     await expect(retainOutboxFile(record, 0, source)).rejects.toThrow();
