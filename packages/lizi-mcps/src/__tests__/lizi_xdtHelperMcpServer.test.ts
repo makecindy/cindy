@@ -2396,10 +2396,10 @@ it('wires sessionUrl from top-level or history deps into send_to_session', async
 
 /*
 测试价值
-- 生产入口与可观察结果：createXdtHelperMcpServer + MCP Client (list_tools / call_tool)；验证群消息工具集的渐进发现、单次带 inputSchema 展开、8 个工具参数转发与校验、SSH 远程伙伴可用性及 restricted surface 拦截。
-- Bug／规则依据：docs/product-rules/agent-user-parity.md（工具索引与作用范围说明）与群消息全场景直通需求。
-- 现有覆盖缺口：lizi_xdtHelperMcpServer.test.ts 此前无 groups 类目发现、inline inputSchema 展开、互斥读取参数拒绝及 remoteBotOnly 放行覆盖。
-- 最小失败输入：1) list_tools({category:'groups'}) 未内联 inputSchema 或被 remoteHostId 过滤；2) read_group_messages 同时传 message_ids 与 before_seq；3) resolveSurface='restricted' 仍暴露 groups。
+- 生产入口与可观察结果：createXdtHelperMcpServer + MCP Client (list_tools / call_tool)；验证群消息工具集按需惰性发现（类目列表不内联全量 schema、单工具 list_tools({name}) 按需取 schema）、老对话/历史查询优先命中 tasks.history 而非 groups.messages、8 个工具参数转发与校验、SSH 远程伙伴可用性及 restricted surface 拦截。
+- Bug／规则依据：docs/product-rules/agent-user-parity.md（工具索引与作用范围说明）与群消息工具误抢占老对话检索回归。
+- 现有覆盖缺口：lizi_xdtHelperMcpServer.test.ts 此前未覆盖老对话/历史查询优先命中 tasks.history 且不返回 groups.messages、groups 排在 history 之后且不内联全量 inputSchema。
+- 最小失败输入：1) list_tools({query:'老对话'|'历史'|'聊天记录'}) 未首选 tasks.history 或误命中 groups.messages；2) list_tools({category:'groups'}) 内联全量 inputSchema 或排在 history 之前；3) read_group_messages 同时传 message_ids 与 before_seq；4) resolveSurface='restricted' 仍暴露 groups。
 - tier：unit（内存 MCP transport，无外部进程与磁盘 I/O）
 */
 describe('cindy_helper groups progressive tools', () => {
@@ -2420,7 +2420,7 @@ describe('cindy_helper groups progressive tools', () => {
     };
   }
 
-  it('discovers groups tools with inline schemas, preserves remote companion access, and routes all 8 operations', async () => {
+  it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 8 operations', async () => {
     const groupChat = makeGroupCallbacks();
     const ctx: LiziMcpSessionContext = {
       agentKind: 'codex',
@@ -2455,8 +2455,14 @@ describe('cindy_helper groups progressive tools', () => {
         'set_group_reaction',
       ]);
       for (const tool of listed.tools) {
-        expect(tool.inputSchema).toMatchObject({ type: 'object' });
+        expect(tool.inputSchema).toBeUndefined();
       }
+      const described = parsePayload(
+        await client.callTool({ name: 'list_tools', arguments: { name: 'search_group_messages' } }),
+      ) as { ok: boolean; tool?: { name: string; inputSchema?: Record<string, unknown> } };
+      expect(described.ok).toBe(true);
+      expect(described.tool?.name).toBe('search_group_messages');
+      expect(described.tool?.inputSchema).toMatchObject({ type: 'object' });
 
       const call = async (name: string, args: Record<string, unknown>) =>
         parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
@@ -2594,6 +2600,76 @@ describe('cindy_helper groups progressive tools', () => {
       );
       expect(blocked).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
       expect(groupChat.listGroups).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('keeps old-conversation history discovery ahead of groups and avoids group collisions on generic history queries', async () => {
+    const groupChat = makeGroupCallbacks();
+    const history = {
+      listWorkdirs: vi.fn(),
+      listSessions: vi.fn(),
+      getMessages: vi.fn(),
+      searchChatHistory: vi.fn(),
+      taskDigest: vi.fn(),
+    };
+    const server = createXdtHelperMcpServer(
+      { groupChat, history, setSessionsStatus: vi.fn(), resolveSurface: async () => 'default' },
+      { agentKind: 'claude-code', workingDir: '/workspace', sessionId: 'ordinary-task' },
+    );
+    const client = new Client({ name: 'history-vs-groups', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const overview = parsePayload(await client.callTool({ name: 'list_tools', arguments: {} })) as {
+        categories: Array<{ name: string; description: string }>;
+      };
+      const names = overview.categories.map(c => c.name);
+      expect(names.indexOf('history')).toBeGreaterThanOrEqual(0);
+      expect(names.indexOf('groups')).toBeGreaterThan(names.indexOf('history'));
+      expect(overview.categories.find(c => c.name === 'groups')?.description).toContain('history');
+
+      for (const query of ['老对话', '查老对话', '聊天记录']) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe('tasks.history');
+        expect(res.items.map(i => i.key), `query=${query}`).not.toContain('groups.messages');
+      }
+
+      for (const query of ['历史对话', '历史', '历史消息']) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe('tasks.history');
+      }
+
+      // Neighboring primary controls must not be hijacked by tasks.history or groups.messages.
+      const archiveSession = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '归档会话' } })) as {
+        items: Array<{ key: string }>;
+      };
+      expect(archiveSession.items[0]?.key).toBe('tasks.organization');
+
+      const groupSettings = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '群聊设置' } })) as {
+        items: Array<{ key: string }>;
+      };
+      expect(groupSettings.items[0]?.key).toBe('groups.settings');
+
+      for (const query of ['最新助手回复', '待回答的问题']) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe('native.get_task_digest');
+      }
+
+      for (const query of ['查询群历史对话', '群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe('groups.messages');
+      }
     } finally {
       await client.close();
       await server.close();

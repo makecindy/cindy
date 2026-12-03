@@ -53,6 +53,14 @@ import { GitCredentialHistory } from '../executor/gitCredentials';
 import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
 import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
+import {
+  isExecMcpHandshakeIncomplete,
+  isExecMcpHandshakeResponseOk,
+  isRemoteExecMcpUnreadyError,
+  parseExecMcpHandshakeRequest,
+  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  type ExecMcpHandshakeSnapshot,
+} from '../execMcpHandshake';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import type {
   RemoteAgentOpenPayload,
@@ -880,6 +888,12 @@ async function prepareAndStartRemoteAgentSession(
     let projectionReady = false;
     let opened = false;
     const early: Array<{ type: 'event' | 'state'; value: unknown }> = [];
+    const execMcpStartEntries: Array<{
+      hasInitialize: boolean;
+      hasToolsList: boolean;
+      signal: AbortSignal;
+      ok: boolean;
+    }> = [];
     let closedEarly: { reason: string; message?: string } | null = null;
     const expectedResume = payload.options.resumeSessionId;
     const capture = reconnectOfferCapture.getStore();
@@ -955,7 +969,23 @@ async function prepareAndStartRemoteAgentSession(
           return { type: 'error', error: { code: 'REMOTE_AGENT_EXPIRED', message: 'This connection has been released.' } };
         }
         touch();
-        if (request.type === 'http') return router(request, signal);
+        if (request.type === 'http') {
+          if (pluginEngine && !opened) {
+            const reqBody = request.body ? Buffer.from(request.body, 'base64') : undefined;
+            const handshake = parseExecMcpHandshakeRequest(request.method, request.path, reqBody);
+            if (handshake) {
+              const entry = { ...handshake, signal, ok: false };
+              execMcpStartEntries.push(entry);
+              const reply = await router(request, signal);
+              if (!signal.aborted && reply.type === 'http') {
+                const replyBody = reply.body ? Buffer.from(reply.body, 'base64') : undefined;
+                entry.ok = isExecMcpHandshakeResponseOk(reply.status, replyBody);
+              }
+              return reply;
+            }
+          }
+          return router(request, signal);
+        }
         if (request.type === 'callback' && request.name === 'onInvalidResumeSession') {
           const expected = request.args[0];
           if (reconnect && restartResumeRequired && expected === expectedResume) {
@@ -1070,6 +1100,37 @@ async function prepareAndStartRemoteAgentSession(
           fastMode: payload.options.fastMode ?? false,
         }, started.model);
       }
+      if (pluginEngine && execMcpStartEntries.length > 0) {
+        let failed = 0;
+        let initialized = false;
+        let toolsListAttempted = false;
+        let toolsListed = false;
+        for (const entry of execMcpStartEntries) {
+          if (entry.hasToolsList) toolsListAttempted = true;
+          if (entry.ok && !entry.signal.aborted) {
+            if (entry.hasInitialize) initialized = true;
+            if (entry.hasToolsList) toolsListed = true;
+          } else {
+            failed += 1;
+          }
+        }
+        const execMcpSnapshot: ExecMcpHandshakeSnapshot = {
+          attempted: execMcpStartEntries.length,
+          failed,
+          initialized,
+          toolsListAttempted,
+          toolsListed,
+        };
+        if (isExecMcpHandshakeIncomplete(execMcpSnapshot)) {
+          deps.log?.warn('remote agent: rejecting started plugin engine run with incomplete cindy_exec MCP handshake', {
+            runId: client.runId,
+            ...execMcpSnapshot,
+          });
+          if (active === client) active = null;
+          await closeStartedRun(client).catch(() => undefined);
+          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        }
+      }
       if (reconnect && restartResumeRequired && (!expectedResume || started.id !== expectedResume)) {
         // Retire the rejected client before closing it. close() emits a local
         // 'closed' even on failure, so only its successful receipt can clean up.
@@ -1127,7 +1188,7 @@ async function prepareAndStartRemoteAgentSession(
       }
       // The adapter can initialize MCP before startup returns. This typed
       // error proves the attempt stopped; a generic start-failed frame does not.
-      if (startupStopped && isCurrent()) closeRunMcpInstance(client.runId);
+      if ((startupStopped || isRemoteExecMcpUnreadyError(error)) && isCurrent()) closeRunMcpInstance(client.runId);
       if (active === client) active = null;
       if (remoteStarted && !client.isClosed) {
         // An invalid started descriptor or a local bootstrap error can occur
@@ -1327,19 +1388,32 @@ async function prepareAndStartRemoteAgentSession(
       const firstRun = reserveRun();
       const payload = await buildPayload(reconnect, timing, caps);
       requireOpen();
-      try {
-        const client = await timing.measure('remote-open', () =>
-          openRun(payload, reconnect, onOpened, reporting, firstRun),
-        );
-        status = 'ok';
-        return client;
-      } catch (error) {
-        if (!deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
-        const client = await timing.measure('remote-open', () =>
-          openRun(payload, reconnect, onOpened, reporting, reserveRun()),
-        );
-        status = 'ok';
-        return client;
+      let retriedRunLimit = false;
+      let retriedMcpUnready = false;
+      let runId = firstRun;
+      for (;;) {
+        try {
+          const client = await timing.measure('remote-open', () =>
+            openRun(payload, reconnect, onOpened, reporting, runId),
+          );
+          status = 'ok';
+          return client;
+        } catch (error) {
+          if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
+            retriedMcpUnready = true;
+            requireOpen();
+            deps.log?.warn('remote agent: retrying plugin engine open once after incomplete cindy_exec MCP handshake', {
+              kind,
+              reconnect,
+            });
+            runId = reserveRun();
+            continue;
+          }
+          if (retriedRunLimit || !deps.pool || linkState === 'closed' || !isRemoteRunLimitError(error) || !await deps.pool.releaseForRetry(member)) throw error;
+          retriedRunLimit = true;
+          requireOpen();
+          runId = reserveRun();
+        }
       }
     } finally {
       if (reconnect) timing.finish(status);

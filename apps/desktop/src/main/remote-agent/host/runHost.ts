@@ -38,6 +38,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
+import { cleanupStaleTmpFiles, writeAtomicJsonFile } from './atomicJsonFile.js';
+
 import {
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
   REMOTE_AGENT_METHODS,
@@ -125,6 +127,11 @@ import {
   sanitizeGuestVendorOptions,
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
+import {
+  isExecMcpHandshakeIncomplete,
+  isRemoteExecMcpUnreadyError,
+  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+} from '../execMcpHandshake';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
@@ -1228,25 +1235,98 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
   }
 
+  interface PendingNonStrictGuestWrite {
+    map: Map<string, GuestSessionRecord>;
+    promise: Promise<void>;
+    resolve: () => void;
+  }
+  const activeGuestIndexTmpFiles = new Set<string>();
+  let guestIndexStaleTmpCleanup: Promise<number> | null = null;
+  let pendingNonStrictGuestWrite: PendingNonStrictGuestWrite | null = null;
+  let nonStrictGuestDrainScheduled = false;
+
+  function ensureGuestIndexStaleTmpCleaned(): Promise<number> {
+    guestIndexStaleTmpCleanup ??= cleanupStaleTmpFiles(guestIndexFile, {
+      activeTmpFiles: activeGuestIndexTmpFiles,
+    }).catch(() => 0);
+    return guestIndexStaleTmpCleanup;
+  }
+
+  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>): Promise<void> {
+    await writeAtomicJsonFile(guestIndexFile, JSON.stringify(Object.fromEntries(snapshot)), {
+      activeTmpFiles: activeGuestIndexTmpFiles,
+    });
+    void ensureGuestIndexStaleTmpCleaned();
+  }
+
+  function createDeferredNonStrictGuestWrite(map: Map<string, GuestSessionRecord>): PendingNonStrictGuestWrite {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => { resolve = res; });
+    return { map, promise, resolve };
+  }
+
+  function scheduleNonStrictGuestDrain(): void {
+    if (nonStrictGuestDrainScheduled) return;
+    nonStrictGuestDrainScheduled = true;
+    guestIndexWrite = guestIndexWrite
+      // Yield one microtask so same-tick non-strict bursts merge into one serialization + rename.
+      .then(() => Promise.resolve())
+      .then(async () => {
+        nonStrictGuestDrainScheduled = false;
+        const batch = pendingNonStrictGuestWrite;
+        if (!batch) return;
+        pendingNonStrictGuestWrite = null;
+        try {
+          await writeGuestIndexSnapshot(batch.map);
+        } catch (error) {
+          deps.log?.warn('remote agent guest session index write failed', { error: String(error) });
+        } finally {
+          batch.resolve();
+        }
+      });
+  }
+
+  function requeueNonStrictGuestWrite(batch: PendingNonStrictGuestWrite): void {
+    if (!pendingNonStrictGuestWrite) {
+      pendingNonStrictGuestWrite = batch;
+      scheduleNonStrictGuestDrain();
+      return;
+    }
+    // A newer non-strict batch arrived while the failed strict write was in flight;
+    // flushing `map` for that batch will persist these earlier mutations as well.
+    void pendingNonStrictGuestWrite.promise.then(() => batch.resolve());
+  }
+
   function persistGuestIndex(map: Map<string, GuestSessionRecord>, strict = false,
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
       | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>)): Promise<void> {
+    // Non-strict updates have already mutated `map` in memory; coalesce concurrent
+    // same-tick and in-flight updates into a single JSON.stringify + atomic rename.
+    if (!strict && updates === undefined) {
+      if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
+      const batch = createDeferredNonStrictGuestWrite(map);
+      pendingNonStrictGuestWrite = batch;
+      scheduleNonStrictGuestDrain();
+      return batch.promise;
+    }
+
     const commit = guestIndexWrite.then(async () => {
       const pending = typeof updates === 'function' ? updates(map) : updates;
       if (pending?.size === 0) return;
-      await fsp.mkdir(deps.runsRoot, { recursive: true });
-      const tmp = `${guestIndexFile}.${randomUUID()}.tmp`;
       // Merge into the latest shared index when this write reaches the queue.
       // A direct tombstone is not visible to idempotent ACKs until rename wins;
       // unrelated guests can keep updating their own entries in the meantime.
+      const absorbed = pendingNonStrictGuestWrite?.map === map ? pendingNonStrictGuestWrite : null;
+      if (absorbed) pendingNonStrictGuestWrite = null;
       const next = pending ? new Map(map) : map;
       if (pending) applyGuestIndexUpdates(next, pending);
       try {
-        await fsp.writeFile(tmp, JSON.stringify(Object.fromEntries(next)));
-        await fsp.rename(tmp, guestIndexFile);
+        await writeGuestIndexSnapshot(next);
         if (pending) applyGuestIndexUpdates(map, pending);
-      } finally {
-        await fsp.rm(tmp, { force: true }).catch(() => undefined);
+        absorbed?.resolve();
+      } catch (error) {
+        if (absorbed) requeueNonStrictGuestWrite(absorbed);
+        throw error;
       }
     });
     guestIndexWrite = commit.catch((error) => {
@@ -2314,6 +2394,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+        const execMcp = tunnel.execMcpHandshake?.();
+        if (execMcp && isExecMcpHandshakeIncomplete(execMcp)) {
+          deps.log?.warn('remote agent: plugin engine started with incomplete cindy_exec MCP handshake; rejecting run', {
+            runId: run.id,
+            ...execMcp,
+          });
+          await handle.close({ reason: 'navigation' }).catch(() => undefined);
+          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
@@ -2363,9 +2452,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       void pumpEvents(run, handle);
       status = 'ok';
     } catch (error) {
-      if (await relayAfterLocalStartFailure(run, payload, error)) return;
-      if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
-        await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+      if (!isRemoteExecMcpUnreadyError(error)) {
+        if (await relayAfterLocalStartFailure(run, payload, error)) return;
+        if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
+          await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+        }
       }
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
@@ -5095,7 +5186,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         finishForHostStop(run, 'app-quit').then(() => disposeRun(run)),
       );
       // A sweep removes its run from the map before its filesystem cleanup ends.
-      disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(results => {
+      disposal = Promise.allSettled([...stopping, ...runDisposals.values()]).then(async results => {
+        await guestIndexWrite;
+        if (guestIndexStaleTmpCleanup) await guestIndexStaleTmpCleanup;
         for (const result of results) {
           if (result.status === 'rejected') deps.log?.warn('remote agent disposal failed', { error: String(result.reason) });
         }
