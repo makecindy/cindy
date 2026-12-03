@@ -6398,6 +6398,57 @@ describe('Pi package fingerprint ordering', () => {
     }
   });
 
+  // 测试价值：证明遍历中途失败（越界链接/预算）时会先停发新读取、等已启动的读取关闭句柄，
+  // 再向调用方抛错，避免调用方清理或复用快照时仍有句柄在读同一目录。
+  // Bug 依据：Greptile 在 #14929 指出 visit 抛错会跳过后面的完成等待，已启动的读取仍在运行。
+  // 覆盖缺口：byte / in-flight 用例只覆盖打开前的预算，不覆盖失败后的收尾。
+  // 最小失败输入：40 个小文件 + 只容得下首批的 maxEntries；tier：unit。
+  it('settles started reads before surfacing a walk failure', async () => {
+    const root = path.join(runtime.userData, 'fingerprint-failure-drain');
+    await fs.mkdir(root, { recursive: true });
+    for (let index = 0; index < 40; index += 1) {
+      await fs.writeFile(path.join(root, `f-${String(index).padStart(2, '0')}.txt`), 'x');
+    }
+    const store = await import('../pi-package-store.js');
+    const originalOpen = fs.open.bind(fs);
+    let opened = 0;
+    let openHandles = 0;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation((async (...args) => {
+      const handle = await originalOpen(...args);
+      if (!String(args[0]).includes('fingerprint-failure-drain')) return handle;
+      opened += 1;
+      openHandles += 1;
+      const originalRead = handle.read.bind(handle);
+      const originalClose = handle.close.bind(handle);
+      return {
+        stat: (...statArgs: Parameters<typeof handle.stat>) => handle.stat(...statArgs),
+        read: async (...readArgs: Parameters<typeof handle.read>) => {
+          // Keep the first batch in flight until after the later batch fails.
+          // real-wait: 读取必须保持打开到后续批次触发超限，才能验证失败路径会等句柄关闭。
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          return originalRead(...readArgs);
+        },
+        close: async (...closeArgs: Parameters<typeof handle.close>) => {
+          openHandles -= 1;
+          return originalClose(...closeArgs);
+        },
+      } as Awaited<ReturnType<typeof fs.open>>;
+    }) as typeof fs.open);
+    try {
+      await expect(store.__testing.fingerprintPiPackageTree(root, {
+        maxEntries: 33,
+        maxBytes: 64 * 1024 * 1024,
+        maxDurationMs: 10_000,
+      })).rejects.toMatchObject({
+        name: 'PiPackageSnapshotLimitError', scope: 'package', reason: 'entries',
+      });
+      expect(opened).toBeGreaterThan(0);
+      expect(openHandles).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
   // 测试价值：直接测生产入口 fingerprintPiPackageTree；文件在读取期间被追加时，
   // 必须在预留字节处停止并由 after stat 拒绝，不再缓冲新增内容。
   // Bug 依据：Greptile 在 #13048 指出读取循环按 before.size 预留预算却读到 EOF。

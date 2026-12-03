@@ -3763,6 +3763,9 @@ async function fingerprintPiPackageTree(
   let drivePromise: Promise<void> | undefined;
   let progress = false;
   let wake: (() => void) | undefined;
+  // Started read batches stay referenced so a failed walk can settle them
+  // before it unwinds instead of leaving handles open behind the caller.
+  const readTasks = new Set<Promise<void>>();
 
   const notify = (): void => {
     progress = true;
@@ -3850,7 +3853,7 @@ async function fingerprintPiPackageTree(
   };
 
   const startReadBatch = (batch: readonly FingerprintFileJob[]): void => {
-    void (async () => {
+    const task = (async () => {
       try {
         await Promise.all(batch.map(async (job) => {
           try {
@@ -3871,6 +3874,8 @@ async function fingerprintPiPackageTree(
         notify();
       }
     })();
+    readTasks.add(task);
+    void task.finally(() => { readTasks.delete(task); });
   };
 
   const pump = (): void => {
@@ -3934,6 +3939,19 @@ async function fingerprintPiPackageTree(
       // A read can land between the last commit and this point; run another
       // pass so the caller never has to guess whether the head is ready.
       if (!ready.has(commitSeq) && !closings.has(commitSeq)) return;
+    }
+  };
+
+  // After a failed walk, reads started by an earlier metadata batch can still
+  // be open. pump() already stops dispatching once failure is set; wait for
+  // the started reads (and any running drive pass) to close their handles so
+  // the caller never inspects or deletes the snapshot underneath them.
+  const settleOutstanding = async (): Promise<void> => {
+    for (;;) {
+      const pending: Promise<unknown>[] = [...readTasks];
+      if (drivePromise) pending.push(drivePromise);
+      if (pending.length === 0) return;
+      await Promise.allSettled(pending);
     }
   };
 
@@ -4030,18 +4048,27 @@ async function fingerprintPiPackageTree(
   };
 
   accountEntry(root, rootStat);
-  await visit(root, '', rootStat);
-  for (;;) {
-    await drive();
-    if (failure !== undefined) throw failure;
-    if (
-      pendingFiles.length === 0
-      && activeReads === 0
-      && closings.size === 0
-      && commitSeq === nextSeq
-    ) break;
-    pump();
-    await waitForProgress();
+  try {
+    await visit(root, '', rootStat);
+    for (;;) {
+      await drive();
+      if (failure !== undefined) throw failure;
+      if (
+        pendingFiles.length === 0
+        && activeReads === 0
+        && closings.size === 0
+        && commitSeq === nextSeq
+      ) break;
+      pump();
+      await waitForProgress();
+    }
+  } catch (error) {
+    // Enumeration and budget checks can fail after a batch already started
+    // reading files. Settle those reads before unwinding; do not start more
+    // (pump checks failure), so a failed package leaves no open handles behind.
+    failure ??= error;
+    await settleOutstanding();
+    throw error;
   }
   return hash.digest('hex');
 }
