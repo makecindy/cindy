@@ -10,6 +10,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -126,7 +127,7 @@ export function useSessionGroupArchive({
       const owner = getDataOwnerGeneration();
       const deviceId = scope.kind === 'project' ? scope.project.deviceLinkDeviceId : null;
       const project = scope.kind === 'project' ? scope.project : null;
-      const invokeProject = (operation: ProjectArchiveOperation) => {
+      const invokeProject = async (operation: ProjectArchiveOperation) => {
         if (!project) throw new Error('Missing archive project');
         const request = {
           ...operation,
@@ -134,9 +135,15 @@ export function useSessionGroupArchive({
           action: removal ? 'archiveOnRemoval' as const : action,
           remoteHostId: project.remoteHostId,
         };
-        return deviceId
-          ? window.electronAPI.deviceLink.invoke(deviceId, PROJECT_ARCHIVE_CHANNEL, [request])
-          : window.electronAPI.localDb.sessions.projectArchive(request);
+        if (deviceId) {
+          return window.electronAPI.deviceLink.invoke(deviceId, PROJECT_ARCHIVE_CHANNEL, [request]);
+        }
+        if (operation.operation !== 'preview') invalidateLocalSessionReadFlight();
+        try {
+          return await window.electronAPI.localDb.sessions.projectArchive(request);
+        } finally {
+          if (operation.operation !== 'preview') invalidateLocalSessionReadFlight();
+        }
       };
       let projectMembers: ProjectArchiveMember[] = [];
       if (project) {

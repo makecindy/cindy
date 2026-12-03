@@ -11,6 +11,7 @@ import { createDrizzleProxy } from './drizzleProxy.js';
 import type { DbTxArgsByName, DbTxName, DbTxResultByName } from './tx/types.js';
 import type { LocalWorktreeReference } from '../worker/worktreeReferences.js';
 import { createDbClientForHandle } from './createDbClientForHandle.js';
+import { invalidateAgentSwitchAttributionCache } from '../agentSwitchRows.js';
 
 export interface DbClient {
   /** Optional only for legacy transports; callers must preserve on absence. */
@@ -73,6 +74,7 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   };
   bindTransportEvents();
 
+  let clientRef: DbClient | undefined;
   const rebindTerminationHandler = (): void => {
     if (kind === 'utility-process') return;
     const observedTransport = transport;
@@ -80,6 +82,9 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
       if (disposed || transport !== observedTransport) return;
       const { shouldRestart } = boundary.onWorkerTerminated(info);
       if (shouldRestart && kind === 'worker-thread') {
+        // A restarted worker opens a fresh SQLite connection whose pragma_data_version
+        // and temp.history_session_writes reset to 1/0; clear cached revisions on this drizzle proxy.
+        invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
         transport = createTransport(kind, transportOptions);
         bindTransportEvents();
         rebindTerminationHandler();
@@ -114,9 +119,11 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
     dispose: async () => {
       if (disposed) return;
       disposed = true;
+      invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
       await boundary.wrap('dispose', () => transport.close());
     },
   };
+  clientRef = client;
 
   async function withTransport<T>(opName: string, fn: () => Promise<T>): Promise<T> {
     if (disposed) throw new Error('DbClient is disposed');
