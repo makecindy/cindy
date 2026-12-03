@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { CloudBotAuthorization } from '../CloudBotAuthorization';
 import { createTrialCloudSettingsClient } from '../trialClient';
 vi.mock('react-i18next', async (original) => ({
@@ -50,7 +50,7 @@ function deferred<T>() {
 /** 把客户端的 run 结果挡在闸门后；返回放行闸门的方法。 */
 function gateRunOperations(
   client: ReturnType<typeof createTrialCloudSettingsClient>,
-): { manage: ReturnType<typeof vi.spyOn>; release: () => void } {
+): { manage: MockInstance<typeof client.manage>; release: () => void } {
   const original = client.manage.bind(client);
   const gate = deferred<void>();
   const manage = vi.spyOn(client, 'manage').mockImplementation(async (command) => {
