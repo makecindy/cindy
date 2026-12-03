@@ -14,6 +14,7 @@ import {
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
 import { codexSource, pluginEngineSource } from '../collect';
+import { getAgentIslandQuotaChipWidth, getAgentIslandQuotaTextWidth } from '../../../shared/agentIsland';
 import { buildAgentIslandQuota, buildAgentIslandQuotaForOverview } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
@@ -2019,7 +2020,7 @@ describe('buildMenubarView All models tab', () => {
   });
 });
 
-it('fits two Antigravity accounts and Codex in the compact island with both periods', () => {
+it('projects dual-period windows by selected model group without borrowing across groups', () => {
   const window = (label: string, windowMinutes: number, usedPercent: number, resetsAtMs = NOW + HOUR) => ({
     kind: windowMinutes === 10_080 ? 'week' as const : 'session' as const,
     label, windowMinutes, usedPercent, resetsAtMs,
@@ -2030,6 +2031,7 @@ it('fits two Antigravity accounts and Codex in the compact island with both peri
     agy('agy-one', [
       { ...window('Gemini Models · 5h', 300, 24), windowMinutes: 0 },
       window('Gemini Models · weekly', 10_080, 60),
+      window('Claude and GPT Models · 5h', 300, 95),
       window('Claude and GPT Models · weekly', 10_080, 100),
     ]),
     agy('agy-two', [
@@ -2037,14 +2039,31 @@ it('fits two Antigravity accounts and Codex in the compact island with both peri
       window('Gemini · weekly', 10_080, 37),
     ]),
     agy('agy-expired', [
-      window('Gemini · 5h', 300, 100, NOW),
-      window('Gemini · weekly', 10_080, 27),
+      window('Gemini Models · 5h', 300, 100, NOW),
+      window('Gemini Models · weekly', 10_080, 27),
+      window('Claude and GPT Models · 5h', 300, 50),
+      window('Claude and GPT Models · weekly', 10_080, 40),
     ]),
-    agy('agy-claude-only', [window('Claude and GPT Models · weekly', 10_080, 100)]),
     codex('codex', 21, { windows: [window('5h', 300, 2), window('weekly', 10_080, 21)] }),
   ]);
-  const view = buildMenubarView(data);
-  const items = buildAgentIslandQuotaForOverview(view, data);
+  const defaultView = buildMenubarView(data);
+  // Without an explicit group preference, multi-pool accounts follow MenubarDetail.defaultGroupId
+  // instead of hardcoding Gemini.
+  const defaultItems = buildAgentIslandQuotaForOverview(defaultView, data);
+  expect(defaultItems.find(({ id }) => id === 'agy-one')?.text).toBe('5/0%');
+
+  // When a shared model-group preference (#14447) selects Gemini in MenubarDetail, the island
+  // projects that group's 5h/weekly windows, never borrows another group's 5h window, and still
+  // preserves the menu bar's lowest source identity and short compactText fallback.
+  const preferredView = {
+    ...defaultView,
+    details: {
+      ...defaultView.details,
+      'agy-one': { ...defaultView.details['agy-one'], defaultGroupId: 'gemini models' },
+      'agy-expired': { ...defaultView.details['agy-expired'], defaultGroupId: 'gemini models' },
+    },
+  };
+  const items = buildAgentIslandQuotaForOverview(preferredView, data);
   expect(items.map(({ id, text }) => [id, text])).toEqual([
     ['agy-one', '76/40%'],
     ['agy-two', '9/63%'],
@@ -2055,13 +2074,37 @@ it('fits two Antigravity accounts and Codex in the compact island with both peri
   expect(three.reduce((width, item) => width + item.width, 2 * 8)).toBeLessThanOrEqual(328 - 44);
   expect(three[2]?.accessibilityLabel).toContain('5-hour 98% · Weekly 79%');
   expect(items[0]?.periodLevels).toEqual({ fiveHours: 'white', week: 'normal' });
+  const baseLowest = buildAgentIslandQuota(preferredView).find(({ lowest }) => lowest);
+  const projectedLowest = items.find(({ lowest }) => lowest);
+  expect(projectedLowest?.id).toBe(baseLowest?.id);
+  expect(projectedLowest?.compactText).toBe(defaultView.statusTextByMode.lowest);
   expect(items[1]?.periodLevels).toEqual({ fiveHours: 'error', week: 'white' });
   expect(items[1]?.resetLabel).toMatch(/^5-hour resets/);
   expect(items[2]?.resetLabel).toMatch(/^Weekly resets/);
   expect(items[3]?.resetLabel).toMatch(/^5-hour resets/);
-  expect(view.sources.find(({ id }) => id === 'agy-one')?.value).toBe('0');
+  expect(defaultView.sources.find(({ id }) => id === 'agy-one')?.value).toBe('0');
   const hidden = input(data.sources, { settings: { hidden: ['agy-two'] } });
   expect(buildAgentIslandQuotaForOverview(buildMenubarView(hidden), hidden).some(({ id }) => id === 'agy-two')).toBe(false);
+});
+
+it('keeps the short single-percentage compactText and textWidth for narrow notch fallback', () => {
+  const data = input([
+    codex('codex', 92, {
+      windows: [
+        { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 91, resetsAtMs: NOW + HOUR },
+        { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 92, resetsAtMs: NOW + DAY },
+      ],
+    }),
+  ]);
+  const [item] = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+  expect(item).toMatchObject({
+    text: '9/8%',
+    lowest: true,
+    compactText: '8%',
+    width: getAgentIslandQuotaChipWidth('9/8%'),
+    textWidth: getAgentIslandQuotaTextWidth('8%'),
+  });
+  expect(item!.textWidth).toBeLessThanOrEqual(25);
 });
 
 it.each([

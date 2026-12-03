@@ -18,8 +18,8 @@ import {
   type AgentIslandQuotaItem,
 } from '../../shared/agentIsland.js';
 import type { MenubarView } from '../../shared/menubarQuota.js';
-import { ANTIGRAVITY_LOGO, MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
-import { buildMenubarView, type MenubarBuildInput } from '../menubar/snapshot.js';
+import { MENUBAR_CINDY_LOGO } from '../menubar/logos.js';
+import type { MenubarBuildInput, MenubarSubscriptionInput, MenubarWindowInput } from '../menubar/snapshot.js';
 import type { QuotaOverviewBuild, QuotaOverviewService } from '../quota-overview/service.js';
 import type { AgentIslandService } from './service.js';
 
@@ -68,79 +68,118 @@ export function buildAgentIslandQuota(view: MenubarView | null): AgentIslandQuot
   return items;
 }
 
-/** Show the 5-hour and weekly windows in that order for each Antigravity or Codex account. */
+function windowRawLabel(window: MenubarWindowInput): string {
+  return window.displayLabel ?? window.label ?? '';
+}
+
+function windowGroupId(window: MenubarWindowInput): string | null {
+  const groupName = parsePluginQuotaWindowLabel(windowRawLabel(window)).groupName;
+  return groupName ? groupName.toLowerCase() : null;
+}
+
+/**
+ * Selects live non-scoped windows belonging to one model group for a subscription account.
+ * Multi-pool plugin accounts follow `MenubarDetail.defaultGroupId` (which carries any shared
+ * menu-bar model-group preference from #14447) instead of hardcoding a model family, falling
+ * back to the menu bar's primary window group so 5-hour and weekly readings never mix groups.
+ */
+function selectSubscriptionGroupWindows(
+  source: MenubarSubscriptionInput,
+  preferredGroupId: string | undefined,
+  nowMs: number,
+): MenubarWindowInput[] {
+  const nonScoped = source.windows.filter((window) => window.kind !== 'scoped');
+  const live = nonScoped.filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs);
+  if (live.length === 0) return [];
+
+  const allGroupIds = new Set(nonScoped.map(windowGroupId).filter((id): id is string => id !== null));
+  if (allGroupIds.size >= 2) {
+    const preferred = preferredGroupId?.trim().toLowerCase();
+    if (preferred && allGroupIds.has(preferred)) {
+      return live.filter((window) => windowGroupId(window) === preferred);
+    }
+    const weekly = live.filter((window) =>
+      window.kind === 'week' || pluginQuotaWindowKind({ ...window, label: windowRawLabel(window) }) === 'week',
+    );
+    const pool = weekly.length > 0 ? weekly : live;
+    const primary = [...pool].sort((a, b) =>
+      b.usedPercent - a.usedPercent
+      || (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity),
+    )[0];
+    const primaryGroupId = primary ? windowGroupId(primary) : null;
+    if (primaryGroupId) {
+      return live.filter((window) => windowGroupId(window) === primaryGroupId);
+    }
+  }
+  return live;
+}
+
+/**
+ * Projects menu bar quota items for the macOS Agent Island, upgrading subscription accounts with
+ * 5-hour / weekly windows to dual-period readings, four-tier period colors and reset times while
+ * preserving the menu bar's source order, visibility, privacy masking, lowest source and narrow
+ * single-percentage fallback.
+ */
 export function buildAgentIslandQuotaForOverview(view: MenubarView, input: MenubarBuildInput): AgentIslandQuotaItem[] {
-  if (view.gate) return [];
-  const readingsByAccount = new Map<string, {
-    text: string;
-    detail: string;
-    resetLabel: string;
-    periodLevels: NonNullable<AgentIslandQuotaItem['periodLevels']>;
-    level: AgentIslandQuotaItem['level'];
-  }>();
+  const baseItems = buildAgentIslandQuota(view);
+  if (baseItems.length === 0) return baseItems;
+
+  const cellsById = new Map(view.sources.map((cell) => [cell.id, cell]));
+  const sourcesById = new Map(input.sources.map((source) => [source.id, source]));
   const resetFormat = new Intl.DateTimeFormat(input.locale, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const level = (remaining: number | null) => {
     const severity = quotaLevelFromRemaining(remaining ?? 100);
     return severity === 'crit' ? 'error' : severity;
   };
   const periodLevel = (remaining: number | null) => (remaining ?? 100) > 50 ? 'white' as const : level(remaining);
-  const sources = input.sources.map((source) => {
-    if (source.kind !== 'subscription') return source;
-    const codex = source.family === 'codex';
-    const antigravity = source.family === 'plugin' && source.logoSvg === ANTIGRAVITY_LOGO;
-    if (!codex && !antigravity) return source;
+  const tightest = (windows: MenubarWindowInput[]) => [...windows].sort((a, b) =>
+    b.usedPercent - a.usedPercent
+    || (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity),
+  )[0];
+  const percent = (window: MenubarWindowInput | undefined) =>
+    window ? Math.max(0, Math.min(100, Math.round(100 - window.usedPercent))) : null;
 
-    const windows = source.windows.filter((window) => {
-      if (window.resetsAtMs !== null && window.resetsAtMs <= input.nowMs) return false;
-      const pool = parsePluginQuotaWindowLabel(window.label ?? '').groupName;
-      return codex || /^Gemini(?: models)?$/i.test(pool ?? '');
-    });
-    const limit = (period: typeof windows) => [...period].sort((a, b) =>
-      b.usedPercent - a.usedPercent ||
-      (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity))[0];
-    const percent = (window: (typeof windows)[number] | undefined) =>
-      window ? Math.max(0, Math.min(100, Math.round(100 - window.usedPercent))) : null;
-    const short = windows.filter((window) => effectivePluginWindowMinutes({ ...window, label: window.label ?? '' }) === 300);
-    const weekly = windows.filter((window) => pluginQuotaWindowKind({ ...window, label: window.label ?? '' }) === 'week');
-    const shortLimit = limit(short);
-    const weeklyLimit = limit(weekly);
+  return baseItems.map((item) => {
+    const cell = cellsById.get(item.id);
+    const source = sourcesById.get(item.id);
+    if (!cell || !source || source.kind !== 'subscription' || cell.reserve || cell.valueUnit !== '%') {
+      return item;
+    }
+
+    const detail = view.details[item.id];
+    const windows = selectSubscriptionGroupWindows(source, detail?.defaultGroupId, input.nowMs);
+    const short = windows.filter((window) =>
+      effectivePluginWindowMinutes({ ...window, label: windowRawLabel(window) }) === 300,
+    );
+    const weekly = windows.filter((window) =>
+      window.kind === 'week' || pluginQuotaWindowKind({ ...window, label: windowRawLabel(window) }) === 'week',
+    );
+    const shortLimit = tightest(short);
+    const weeklyLimit = tightest(weekly);
     const fiveHours = percent(shortLimit);
     const week = percent(weeklyLimit);
-    if (fiveHours === null && week === null) {
-      return codex ? source : { ...source, windows: [], balances: [] };
-    }
+    if (fiveHours === null && week === null) return item;
 
     const text = `${fiveHours ?? '–'}/${week ?? '–'}%`;
     const labels = [input.t('window.session', { hours: 5 }), input.t('window.week')];
-    const detail = [fiveHours, week].map((value, index) =>
+    const detailText = [fiveHours, week].map((value, index) =>
       `${labels[index]} ${value === null ? '–' : `${value}%`}`).join(' · ');
     const reset = (shortLimit ?? weeklyLimit)?.resetsAtMs;
     const periodLabel = labels[shortLimit ? 0 : 1];
     const resetTitle = input.t('fact.windowResets', { window: periodLabel });
     const resetLabel = `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
-    readingsByAccount.set(source.id, {
-      text, detail, resetLabel,
-      periodLevels: { fiveHours: periodLevel(fiveHours), week: periodLevel(week) },
-      level: level(Math.min(fiveHours ?? 100, week ?? 100)),
-    });
-    return { ...source, windows: [...short, ...weekly] };
-  });
-  const projected = buildMenubarView({ ...input, sources });
-  const accountLabels = new Map(projected.sources.map((cell) => [cell.id, cell.name]));
-  return buildAgentIslandQuota(projected).map((item) => {
-    const reading = readingsByAccount.get(item.id);
-    if (!reading) return item;
+    const periodLevels = { fiveHours: periodLevel(fiveHours), week: periodLevel(week) };
+
     return {
       ...item,
-      text: reading.text,
-      level: reading.level,
-      periodLevels: reading.periodLevels,
-      accountLabel: accountLabels.get(item.id),
-      resetLabel: reading.resetLabel,
-      accessibilityLabel: `${item.accessibilityLabel}. ${reading.detail}. ${reading.resetLabel}`,
-      ...(item.lowest ? { compactText: reading.text } : {}),
-      width: getAgentIslandQuotaChipWidth(reading.text),
-      textWidth: getAgentIslandQuotaTextWidth(reading.text),
+      text,
+      level: item.lowest && item.compactText ? item.level : level(Math.min(fiveHours ?? 100, week ?? 100)),
+      periodLevels,
+      accountLabel: cell.name,
+      resetLabel,
+      accessibilityLabel: `${item.accessibilityLabel}. ${detailText}. ${resetLabel}`,
+      width: getAgentIslandQuotaChipWidth(text),
+      textWidth: getAgentIslandQuotaTextWidth(item.compactText ?? text),
     };
   });
 }
