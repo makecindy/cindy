@@ -2225,6 +2225,18 @@
         "trust": "Trust New Key and Reconnect",
         "updateFailed": "Could not update host trust. The connection details or saved key may have changed, or the trust file could not be written. Reconnect to refresh the fingerprints and check the file permissions."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Authentication failed for {{target}}: none of the configured identities{{identitySet}} is currently loaded in ssh-agent, so no key was offered. Load it with `ssh-add`, or re-add this host with the identity that is loaded.",
+        "agentSignFailed": "Authentication failed for {{target}}: ssh-agent could not sign with the configured identity{{identitySet}} (agent locked, hardware-key confirmation refused, or signer error). Unlock the agent or retry the key confirmation, then try again.",
+        "agentSignedNotAccepted": "Authentication failed for {{target}}: the remote was willing to accept a key from the configured identity set{{identitySet}} and ssh-agent signed with it, but authentication still did not complete. The server may require an additional authentication method or may have rejected the signature; check the server’s sshd log.",
+        "agentPinned": "Authentication failed for {{target}} with the configured identity set{{identitySet}}. Verify that identity’s public key is installed on the remote, re-add this host with the right identity, or load the matching key with `ssh-add` if it is not in the agent.",
+        "agentUnpinned": "SSH agent has no key the remote accepts. Run `{{command}}` from your terminal to install your pubkey, or re-add this host with “Identity file” auth.",
+        "keyRejected": "The configured identity file{{identitySet}} was rejected by the remote. Verify it is the right key for {{target}}, or run `{{command}}` with its matching public key.",
+        "generic": "Authentication failed connecting as {{target}}."
+      },
       "fromMyDevice": "From my devices",
       "fromMyDeviceKeyPinned": "From my devices · Fingerprint verified",
       "deviceUnavailable": "Unavailable"
@@ -2486,6 +2498,10 @@
         "label": "Tray hover card",
         "hint": "Hover over the Cindy tray icon to see remaining quota and unread tasks."
       },
+      "linuxTrayCard": {
+        "label": "Tray quota card",
+        "hint": "Click the Cindy tray icon to see remaining quota and unread tasks."
+      },
       "menubar": {
         "label": "Show remaining usage in the menu bar",
         "hint": "Adds a Cindy icon to the macOS menu bar. Click it to see what's left on your subscriptions, your Cindy balance and today's usage."
@@ -2516,6 +2532,7 @@
         "linuxDetail": "Tasks keep running with the window out of the way. Open Cindy again to bring the window back, or change this choice later in Settings."
       },
       "trayMenu": {
+        "quota": "Quota & tasks",
         "show": "Open Cindy",
         "quit": "Quit Cindy"
       },
@@ -3281,7 +3298,7 @@
       "shortcut": {
         "label": "Shortcut",
         "hint": "Use a key combo, a standalone F1-F24 key, or hold Left/Right Command, Option, Control, or Fn.",
-        "linuxUnsupported": "The first Linux release doesn’t support the global voice input shortcut yet. Use the in-app voice input button instead.",
+        "linuxUnsupported": "Global voice input shortcuts aren’t supported in Wayland sessions yet. Choose an X11 (Xorg) session at login, or use the in-app voice input button instead.",
         "ariaLabel": "Set shortcut",
         "recording": "Press a new shortcut",
         "none": "Not set",
@@ -3675,7 +3692,13 @@
         "end": "Everything above was imported from {{source}}",
         "endHandoff": "Everything above was imported from {{source}}. {{harness}} continues from here."
       },
-      "projectMenu": "Import tasks…"
+      "projectMenu": "Import tasks…",
+      "timeRangeAria": "Time range",
+      "timeRangeAll": "All time",
+      "timeRange7d": "Last 7 days",
+      "timeRange30d": "Last 30 days",
+      "quickSelect7d": "Select last 7 days ({{count}})",
+      "quickSelectExistingDir": "Only existing folders"
     },
     "connections": {
       "codex": {
@@ -6126,6 +6149,8 @@
         "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your tasks and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
+        "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
+        "switchToSidebarBrowser": "Use sidebar browser",
         "notDetected": "No local browser detected. Install Chrome to use browser automation.",
         "download": "Download Chrome",
         "toast": {
@@ -10799,6 +10824,30 @@
     },
     "navigation": {
       "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."
+    },
+    "worktreeStorage": {
+      "title": "Worktree storage",
+      "description": "Manage idle worktrees across local projects and optional auto-cleanup.",
+      "autoCleanTitle": "Auto-clean idle worktrees",
+      "autoCleanDesc": "Only removes idle worktrees that are clean, pushed or merged, and not used by any task.",
+      "idleDaysTitle": "Idle longer than",
+      "idleDaysDesc": "Only worktrees untouched for longer than this period are cleaned.",
+      "daysOption": "{{days}} days",
+      "daysRecommended": "{{days}} days (recommended)",
+      "deleteBranchesTitle": "Delete merged branches",
+      "deleteBranchesDesc": "Also remove cindy/* branches that are already merged.",
+      "overviewTitle": "Local project usage",
+      "overviewNotScanned": "Scans local projects for idle worktrees.",
+      "overviewEmpty": "No idle worktrees found.",
+      "overviewSummary": "{{count}} idle worktrees (~{{size}}), including {{safeCount}} safe to clean (~{{safeSize}}).",
+      "rescan": "Rescan",
+      "cleanAllSafe": "Clean all safe",
+      "repoSummary": "{{idle}} idle (~{{size}}) · {{safe}} safe (~{{safeSize}})",
+      "cleanRepoSafe": "Clean safe",
+      "cleanedToast": "Cleaned {{count}} worktree(s), freed ~{{size}}",
+      "nothingCleanedToast": "No safe worktrees to clean",
+      "cleanFailed": "Could not clean worktrees",
+      "policySaveFailed": "Could not save auto-cleanup policy"
     }
   },
   "remoteDevice": {
@@ -11598,7 +11647,9 @@
     "historyBackUnavailable": "No previous task",
     "historyForwardUnavailable": "No next task",
     "minimize": "Minimize",
-    "maximizeOrRestore": "Maximize or Restore Window",
+    "maximize": "Maximize",
+
+    "restore": "Restore",
     "close": "Close",
     "menuItems": {
       "settings": "Settings",
@@ -13919,7 +13970,8 @@
       "bots": "Messaging bots",
       "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
       "sourceDisabled": "Already off",
-      "botOwner": "Owner ID {{id}}"
+      "botOwner": "Owner ID {{id}}",
+      "loading": "Checking installed Agents…"
     },
     "learning": {
       "memory": "Remembered: {{title}}",
@@ -16575,12 +16627,12 @@
       "moreFiles_many": "{{count}} more files",
       "question": "How should we handle them?",
       "noLoss": "Nothing is lost",
-      "worktree": "Keep this copy, use worktree",
-      "worktreeDescription": "Start a copy from {{branch}}; keep this one unchanged",
+      "worktree": "Keep main folder, use worktree once",
+      "worktreeDescription": "Create a one-off copy from {{branch}}; main folder and default stay unchanged",
       "carryConfirm": "Switch with changes",
       "stashConfirm": "Save and switch",
       "startWorktree": "Start with worktree",
-      "remoteAutoWorktreeSub": "Starts a new worktree from the latest merged code",
+      "remoteAutoWorktreeSub": "Starts a one-off worktree from the latest merged code; default unchanged",
       "autoWorktreeEnabled": "Worktree enabled — starting from {{branch}}",
       "autoWorktreeSaveFailed": "Could not save worktree settings",
       "showFiles": "View",
@@ -16600,7 +16652,8 @@
       "runningWithWorktree": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
       "runningWithWorktree_one": "Wait for it to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
       "runningWithWorktree_other": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
-      "runningWithWorktree_many": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other."
+      "runningWithWorktree_many": "Wait for them to finish before switching branches. Use worktree to start now in a separate copy without affecting each other.",
+      "oneOffWorktreeEnabled": "Using worktree for this task only (from {{branch}}); default unchanged"
     },
     "sendDelivery": {
       "menuAria": "How to send this message",
@@ -16628,18 +16681,18 @@
       "checkUpdatesAria": "Check latest remote branch status",
       "openGuideAria": "New to branches & worktree? Quick visual guide",
       "back": "Back",
-      "worktreeTitle": "Run in isolated copy",
-      "worktreeOnDesc": "Creates a separate working copy so your current folder stays untouched",
-      "worktreeOffDesc": "Edits your current folder directly; switching branches affects local files",
-      "worktreeCompareToggle": "What is the difference?",
-      "compareDirectTitle": "Off · Direct edit",
-      "compareIsolatedTitle": "On · Isolated copy",
+      "worktreeTitle": "New separate copy",
+      "worktreeOnDesc": "Start in a fresh copy; leave the main folder untouched",
+      "worktreeOffDesc": "Edit the main folder directly, or enter an existing worktree",
+      "worktreeCompareToggle": "How do these 3 modes differ?",
+      "compareDirectTitle": "Main folder",
+      "compareIsolatedTitle": "New worktree",
       "badgeCurrent": "Active",
       "badgeOff": "Off",
       "badgeRecommended": "Recommended",
       "compareMainDir": "Main folder",
       "compareDirectWrite": "Direct edits",
-      "compareDirectNote": "Fast for one task, but parallel tasks can overwrite each other",
+      "compareDirectNote": "Edits the main folder directly; best for one task",
       "compareUntouched": "Untouched",
       "compareTaskCopy": "Task copy",
       "compareIsolatedRun": "Isolated",
@@ -16669,7 +16722,7 @@
       "branchSwitchReadOnly": "Currently on {{branch}}; turn on isolated copy above to choose a different source branch",
       "remoteGroupHint": "Latest merged team code",
       "localGroupHint": "Branches on this computer",
-      "remoteOptionSub": "Start fresh from the latest merged remote code",
+      "remoteOptionSub": "Start from the latest merged code",
       "footerGuideCta": "New to branches & worktree? 30s guide",
       "guideTitle": "Branches & worktree guide",
       "guideBranchTitle": "1. What is a branch?",
@@ -16683,11 +16736,45 @@
       "guideRemoteDesc": "Best when starting a brand-new task from the latest merged team code.",
       "guideLocalLabel": "Local branch:",
       "guideLocalDesc": "Best when continuing work that is still only on your computer.",
-      "guideProHint": "Familiar with Git? Expand “Technical details” in the status strip anytime to inspect refs and commands."
+      "guideProHint": "Familiar with Git? Expand “Technical details” in the status strip anytime to inspect refs and commands.",
+      "worktreeOneOffDesc": "Creates a separate copy for this task only without changing the project default",
+      "worktreeExistingDesc": "Runs directly inside the selected worktree without creating a new copy",
+      "oneOffBadge": "This task only",
+      "oneOffDefaultUnchanged": "Default unchanged",
+      "setAsDefault": "Set as default",
+      "perProjectScopeHint": "Saved per project",
+      "compareExistingTitle": "Existing worktree",
+      "compareExistingNote": "Continue in an existing copy and keep uncommitted changes",
+      "compareIsolatedNote": "Creates a separate copy for parallel tasks",
+      "pillExisting": "Existing worktree",
+      "pillNew": "New worktree",
+      "pillOneOff": "One-off worktree",
+      "exitExistingAria": "Leave worktree and return to main folder",
+      "exitNewAria": "Turn off new worktree and return to main folder",
+      "exitOneOffAria": "Cancel one-off worktree and return to main folder",
+      "tooltipExisting": "Runs directly in existing worktree ({{path}})",
+      "tooltipOneOff": "Creates a worktree for this task only; project default stays off",
+      "dirtySourceTitle": "{{count}} uncommitted changes in this branch’s existing worktree",
+      "dirtySourceDesc": "A new copy only includes committed code. Enter the existing worktree to continue those edits.",
+      "dirtySourceEnterAction": "Enter existing worktree",
+      "existingWorktreeGroup": "Existing worktrees",
+      "existingGroupHintEnter": "Click to enter",
+      "existingGroupHintCopy": "Click as base",
+      "badgeExistingWorktree": "worktree",
+      "badgeMainDir": "Main folder",
+      "uncommittedCount": "{{count}} uncommitted",
+      "workingTreeClean": "Clean",
+      "notCarriedOverShort": "Not copied",
+      "existingBusyHint": "A task is running in this worktree. What would you like to do?",
+      "useOnceNewCopy": "New copy (this task)",
+      "enterAnyway": "Enter anyway",
+      "enteredExistingToast": "Selected existing worktree for {{branch}}",
+      "enteredExistingDirtyToast": "Selected existing worktree for {{branch}} ({{count}} uncommitted)",
+      "returnedToMainToast": "Returned to main folder ({{branch}})"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "Ask AI to tidy local branches & worktrees",
-      "entryUrgentTitle": "Cleanup recommended for branches & worktrees",
+      "entrySuggestTitle": "Clean up idle worktrees & branches",
+      "entryUrgentTitle": "Clean up idle worktrees",
       "entrySub": "{{cindyBranches}} historical branches & {{idleWorktrees}} idle copies accumulated",
       "entrySubWithFailed": "{{cindyBranches}} historical branches, {{idleWorktrees}} idle copies & {{failed}} leftover(s)",
       "entryCountBadge": "{{branches}} branches · {{worktrees}} idle",
@@ -16718,7 +16805,38 @@
       "promptStepFocus": "1. Audit scope: {{focus}}.",
       "promptStepProtect": "2. Protect and exclude via triple verification: (a) unarchived Cindy tasks (including freshly created clean ahead=0 tasks, distinguishing ended legacy Workers); (b) directories held by live OS processes (lsof/handle check) or .worktree-keep; (c) branches/worktrees linked to OPEN/DRAFT PRs or containing uncommitted/unmerged changes.",
       "promptStepOutput": "3. Report clearly in three buckets (“Safe to clean”, “Needs my confirmation”, “Protected / active”); aggregate by prefix/directory and highlight top space consumers when counts are large, then end with numbered cleanup options and wait for my confirmation.",
-      "promptProtectedList": "4. Cindy detected {{count}} unarchived active task worktree(s) that MUST stay in “Protected / active”: {{paths}}."
+      "promptProtectedList": "4. Cindy detected {{count}} unarchived active task worktree(s) that MUST stay in “Protected / active”: {{paths}}.",
+      "entrySubWithSize": "{{idleWorktrees}} idle worktrees · ~{{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} · {{size}}",
+      "tabDirect": "Direct clean",
+      "tabAi": "AI audit",
+      "scanning": "Scanning idle worktrees…",
+      "reclaimableLabel": "Safe to reclaim",
+      "safeCountLabel": "{{count}} safe",
+      "apfsEstimateNote": "Disk sizes on macOS are estimates; cloned blocks count per file.",
+      "selectSafeOnly": "Select safe only",
+      "clearSelection": "Clear selection",
+      "groupSafe": "Safe to clean ({{count}})",
+      "groupCaution": "Review first ({{count}})",
+      "noSafeItems": "No idle worktrees are safe to clean right now.",
+      "badgeMerged": "Merged",
+      "badgeClean": "Clean",
+      "badgeDirty": "{{count}} uncommitted (handle first)",
+      "badgeUnpushed": "{{count}} unpushed",
+      "badgeUnmanaged": "External",
+      "badgeResidual": "Leftover",
+      "idleDaysLabel": "Idle {{days}}d",
+      "protectedSummary": "{{count}} active or kept worktrees protected",
+      "autoPolicyOffSummary": "Auto-clean: Off",
+      "autoPolicyOnSummary": "Auto-clean: Idle > {{days}}d",
+      "autoPolicyConfigure": "Configure",
+      "confirmUnpushedDesc": "Includes {{count}} worktree(s) with unpushed commits. A local Git recovery snapshot will be saved first. Continue?",
+      "confirmCleanAction": "Snapshot & clean",
+      "directCleanAction": "Clean {{count}} selected (~{{size}})",
+      "selectFirstHint": "Select worktrees to clean",
+      "directDoneToast": "Cleaned {{count}} worktree(s), freed ~{{size}}",
+      "directNothingRemoved": "Selected worktrees could not be cleaned safely",
+      "directFailed": "Could not clean worktrees"
     }
   },
   "onboarding": {
@@ -16753,6 +16871,17 @@
       },
       "detectedLabel": "Detected",
       "oauthSub": "Opens a verification page in your browser — connects automatically"
+    },
+    "homeEmptyImport": {
+      "title": "Continue recent sessions from other tools",
+      "desc": "Cindy found recent work on this computer. Originals stay untouched.",
+      "dismiss": "Dismiss",
+      "pick": "Choose in Settings",
+      "importRecent_one": "Import this recent session",
+      "importRecent_other": "Import these {{count}} recent sessions",
+      "started_one": "Importing 1 session in the background.",
+      "started_other": "Importing {{count}} sessions in the background.",
+      "startFailed": "Could not start the import. Try again in Settings → Session Import."
     }
   },
   "voiceInputOverlay": {
@@ -18855,6 +18984,17 @@
       "deleteFailed": "Delete failed. Try again.",
       "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
       "archiveFailed": "Archive failed. Try again.",
+      "offlineArchive": {
+        "queued": "Archived on this computer. It will sync when its computer is back online.",
+        "queuedMany": "{{count}} of them are on an offline computer and will sync when it is back online.",
+        "automationNeedsOnline": "This task is linked to an active automation. Archive it after its computer is back online.",
+        "rejectedDirty": "“{{title}}” was not archived: uncommitted changes in its worktree need confirmation first.",
+        "rejectedNewActivity": "“{{title}}” was not archived: new activity arrived on its computer while offline.",
+        "rejectedRunning": "“{{title}}” was not archived: the task is currently running.",
+        "rejectedAttached": "“{{title}}” was not archived: the task is currently attached or shared.",
+        "rejectedPreflight": "“{{title}}” was not archived: could not verify its worktree. Archive it again to confirm.",
+        "rejectedAutomation": "“{{title}}” was not archived: it is linked to an active automation. Archive it again to confirm."
+      },
       "unarchiveFailed": "Restore failed. Try again.",
       "archiveBlocked": {
         "running": "This session is running. Stop it before archiving.",
@@ -21913,6 +22053,7 @@
       "dingtalkBotDisconnectFailed": "Failed to unbind DingTalk bot"
     },
     "errors": {
+      "malformedToolMarkup": "The model returned a malformed tool call, so no tools ran in this turn. Resend your message to retry.",
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
@@ -24587,13 +24728,22 @@
       "body": "This is what Cindy found in other AI tools on this computer. Cindy only reads the originals and never changes them.",
       "empty": "Nothing to import was found on this computer.",
       "tasksHeading": "Sessions",
-      "tasksHint": "Select tools to bring their sessions into Cindy and keep working.",
+      "tasksHint": "Select recent sessions or tools to bring into Cindy and keep working.",
       "pick": "Choose one by one",
       "started": "Import started in the background. Check progress in Settings → Session Import.",
       "startFailed": "The import did not start. Import again from Settings → Session Import.",
       "teammatesHeading": "Buddies",
       "teammatesHint": "Import an Agent from another tool as a buddy, with its memory, skills and automations.",
-      "importTeammate": "Import as a buddy"
+      "importTeammate": "Import as a buddy",
+      "viewModeAria": "Session view mode",
+      "recentTab": "Recent active ({{count}})",
+      "byToolTab": "By tool ({{count}})",
+      "clearSelection": "Clear selection",
+      "runningProgress": "Importing in the background…",
+      "readySummary_one": "1 session ready to continue",
+      "readySummary_other": "{{count}} sessions ready to continue",
+      "buddyImported_one": "1 buddy imported",
+      "buddyImported_other": "{{count}} buddies imported"
     },
     "finish": {
       "title": "You are all set",
@@ -24601,8 +24751,15 @@
       "modelReady": "A model is connected",
       "modelMissing": "No model is connected yet. You can connect one whenever you start a session.",
       "importStarted": "Sessions from other tools are importing in the background",
-      "native": "Your skills and MCP servers in Claude Code and Codex work here directly; there is nothing to import.",
-      "start": "Start your first session"
+      "native": "Your skills and MCP servers in Claude Code, Codex, and Pi work here directly; there is nothing to import.",
+      "start": "Start your first session",
+      "importReady_one": "1 imported session is ready to continue",
+      "importReady_other": "{{count}} imported sessions are ready to continue",
+      "importRunning": "Importing sessions in the background ({{done}} / {{total}})",
+      "buddyImported_one": "1 buddy imported from another tool",
+      "buddyImported_other": "{{count}} buddies imported from another tool",
+      "openImported": "Open latest imported session",
+      "newBlank": "Start a blank session"
     },
     "resume": {
       "label": "Guide in progress · {{step}}",

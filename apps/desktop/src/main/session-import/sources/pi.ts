@@ -23,26 +23,27 @@ import type {
   NormalizedImage,
   NormalizedMessage,
   ReadContext,
+  ScanContext,
   SourceAdapter,
   SourceListResult,
   SourceSession,
   VerifyOutcome,
 } from '../types.js';
-import { blocksText, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
+import { blocksText, hasCindyInjection, hasCindyToolCall, isRecord, makeTitle, str, toMs, walkFiles } from './common.js';
 
 interface PiLocator {
   file: string;
 }
 
-function piSessionRoots(): string[] {
+function piSessionRoots(homeDir = os.homedir()): string[] {
   const roots = new Set<string>();
   if (process.env.PI_CODING_AGENT_SESSION_DIR) roots.add(path.resolve(process.env.PI_CODING_AGENT_SESSION_DIR));
-  const agentDir = path.join(os.homedir(), '.pi', 'agent');
+  const agentDir = path.join(homeDir, '.pi', 'agent');
   roots.add(path.join(agentDir, 'sessions'));
   try {
     const settings = JSON.parse(readFileSync(path.join(agentDir, 'settings.json'), 'utf-8')) as unknown;
     if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
-      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, os.homedir())));
+      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|\/)/, homeDir)));
     }
   } catch { /* 没有 settings.json */ }
   return [...roots];
@@ -142,24 +143,32 @@ export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMe
   return [];
 }
 
-async function list(): Promise<SourceListResult> {
+async function list(ctx: ScanContext): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   let unreadableCount = 0;
-  const cindyHome = path.resolve(cindyPiAgentHome());
-  for (const root of piSessionRoots()) {
-    if (path.resolve(root).startsWith(cindyHome)) continue;
+  const cindyHome = ctx.cindyUserDataDir ? path.resolve(ctx.cindyUserDataDir, 'pi-agent-home') : null;
+  for (const root of piSessionRoots(ctx.homeDir)) {
+    if (cindyHome && path.resolve(root).startsWith(cindyHome)) continue;
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
+      let ranByCindy = false;
       for await (const line of readLines(f.file, { maxBytes: 256 * 1024 })) {
         const obj = parseJsonLine(line);
-        if (obj?.type === 'session_info' && str(obj.name)) { title = str(obj.name); break; }
-        if (!title && obj?.type === 'message' && isRecord(obj.message) && obj.message.role === 'user') {
-          const t = piText(obj.message.content).trim();
-          if (t) title = makeTitle(t, '');
+        if (obj?.type === 'session_info' && str(obj.name)) {
+          title = str(obj.name);
+        } else if (obj?.type === 'message' && isRecord(obj.message)) {
+          if (obj.message.role === 'user') {
+            const raw = piText(obj.message.content);
+            if (!ranByCindy && hasCindyInjection(raw)) ranByCindy = true;
+            if (!title && raw.trim()) title = makeTitle(raw.trim(), '');
+          } else if (obj.message.role === 'assistant' && !ranByCindy && hasCindyToolCall(obj.message.content)) {
+            ranByCindy = true;
+          }
         }
+        if (title && ranByCindy) break;
       }
       const version = Number(header.version ?? 1);
       sessions.push({
@@ -173,6 +182,7 @@ async function list(): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
+        ...(ranByCindy ? { ranByCindy: true } : {}),
       });
     }
   }
