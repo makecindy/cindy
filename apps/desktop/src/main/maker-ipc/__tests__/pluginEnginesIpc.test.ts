@@ -82,7 +82,14 @@ import {
   setPluginEngineRemoteUse,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import { observePluginEngineModelDetails } from '../../maker-host/pluginEngineModelCache.js';
-import { onPluginEnginesChanged, pluginEngineDescriptors, pluginEngineSettingsOf, registerPluginEnginesIpc } from '../pluginEnginesIpc.js';
+import {
+  listPluginEngineViews,
+  listPluginEngineViewsWithDetails,
+  onPluginEnginesChanged,
+  pluginEngineDescriptors,
+  pluginEngineSettingsOf,
+  registerPluginEnginesIpc,
+} from '../pluginEnginesIpc.js';
 
 const KEY = '_ns__local__dsh-acp:dsh';
 const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
@@ -158,9 +165,12 @@ describe('plugin engines with the settings from Settings → Model providers', (
     report(data);
     expect(ipc.pushes.at(-1)?.[0]?.reportedModelDetails).toEqual([data]);
     expect(ipc.list()[0]?.reportedModelDetails).toEqual([data]);
+    expect(listPluginEngineViews()[0]?.reportedModelDetails).toBeUndefined();
+    expect(listPluginEngineViewsWithDetails()[0]?.reportedModelDetails).toEqual([data]);
     expect(ipc.listFromAnotherDevice()[0]?.reportedModelDetails).toBeUndefined();
     report(undefined);
     expect(ipc.list()[0]?.reportedModelDetails).toBeUndefined();
+    expect(listPluginEngineViewsWithDetails()[0]?.reportedModelDetails).toBeUndefined();
     expect(ipc.pushes.at(-1)?.[0]?.reportedModelDetails).toBeUndefined();
     expect(catalogueChanged).not.toHaveBeenCalled();
   });

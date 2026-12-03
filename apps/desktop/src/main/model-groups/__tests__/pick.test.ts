@@ -39,6 +39,7 @@ import {
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -275,6 +276,128 @@ describe('createModelGroupResolver', () => {
     });
     expect(resolved.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable' });
   });
+
+  // 回归（2026-12-04）：ACP 插件引擎在冷启动/远端/多账号场景下 reportedModelDetails 为空时，
+  // 此前把 acceptsImage 写死为 false，导致带图轮次误将 Gemini 4 Neon · Antigravity 强切到其他来源。
+  it.each([
+    {
+      label: 'known vision model without live details stays on ACP on image turn',
+      modelId: 'gemini-4-neon',
+      reported: undefined,
+      expectedAcceptsImage: true,
+      expectedTurnAction: 'keep' as const,
+      expectedImageExceptionProvider: 'acp-plugin:agy-acp:agy',
+    },
+    {
+      label: 'known no-vision model without live details switches to vision source on image turn',
+      modelId: 'deepseek-v4-pro',
+      reported: undefined,
+      expectedAcceptsImage: false,
+      expectedTurnAction: 'switch' as const,
+      expectedImageExceptionProvider: 'anthropic',
+    },
+    {
+      label: 'unknown model without live details is unknown (not forced off on image turn, yields to vision exception)',
+      modelId: 'custom-acp-model',
+      reported: undefined,
+      expectedAcceptsImage: undefined,
+      expectedTurnAction: 'keep' as const,
+      expectedImageExceptionProvider: 'anthropic',
+    },
+    {
+      label: 'live reported imageInput=false overrides known vision model name',
+      modelId: 'gemini-4-neon',
+      reported: [{ modelId: 'gemini-4-neon', imageInput: false }],
+      expectedAcceptsImage: false,
+      expectedTurnAction: 'switch' as const,
+      expectedImageExceptionProvider: 'anthropic',
+    },
+    {
+      label: 'live reported imageInput=true overrides unknown model name',
+      modelId: 'custom-acp-model',
+      reported: [{ modelId: 'custom-acp-model', imageInput: true }],
+      expectedAcceptsImage: true,
+      expectedTurnAction: 'keep' as const,
+      expectedImageExceptionProvider: 'acp-plugin:agy-acp:agy',
+    },
+  ])(
+    'resolves ACP acceptsImage from live reported details then model-name inference ($label)',
+    async ({ modelId, reported, expectedAcceptsImage, expectedTurnAction, expectedImageExceptionProvider }) => {
+      const AGY = 'acp-plugin:agy-acp:agy';
+      const expertRoute: ModelGroupRoute = {
+        id: 'expert',
+        name: '专家',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'acp', providerId: AGY, model: modelId },
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+        ],
+        exceptions: [{ when: { type: 'image' }, use: 'vision' }],
+      };
+      const groups: ModelGroupsConfig = { routes: [expertRoute] };
+      const resolver = createModelGroupResolver({
+        config: () => groups,
+        views: async () => [
+          {
+            id: 'anthropic',
+            name: 'Anthropic',
+            connected: true,
+            agents: ['claude-code'],
+            routing: { 'claude-code': { enabled: true } },
+            models: { 'claude-code': [{ id: 'claude-opus-5-5', name: 'Opus 5.5', supportsImageInput: true }] },
+          } as unknown as ProviderView,
+        ],
+        agents: () => ['claude-code'],
+        harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(),
+        pluginEngines: () => [
+          {
+            key: 'agy-acp:agy',
+            providerId: AGY,
+            ghostId: 'agy-acp',
+            harnessId: 'agy',
+            name: 'Antigravity',
+            availability: { state: 'available' },
+            models: [{ id: modelId, displayName: modelId, efforts: ['high'] }],
+            ...(reported ? { reportedModelDetails: reported } : {}),
+            permissionModes: [{ id: 'default' }],
+            defaultPermissionMode: 'default',
+          } as never,
+        ],
+        scope: () => 'owner',
+        now: () => NOW,
+      });
+
+      const facts = await resolver.candidateFacts(expertRoute);
+      expect(facts[0]?.acceptsImage).toBe(expectedAcceptsImage);
+
+      const resolvedWithImage = await resolver.resolve({
+        selection: { type: 'route', id: 'expert' },
+        context: { hasImages: true },
+      });
+      expect(resolvedWithImage).toMatchObject({
+        outcome: 'routed',
+        route: { providerId: expectedImageExceptionProvider },
+      });
+
+      const pickedKey = modelGroupCandidateKey({ agentKind: 'acp', providerId: AGY, model: modelId });
+      const turnDecision = await evaluateModelGroupBeforeSend(
+        {
+          readBinding: () => ({ selection: { type: 'route', id: 'expert' }, pickedKey, at: NOW }),
+          config: () => groups,
+          candidateFacts: (r, ctx, opts) => resolver.candidateFacts(r, ctx, opts),
+          now: () => NOW,
+        },
+        'sess-1',
+        { source: 'desktop', agentKind: 'acp', providerId: AGY, model: modelId },
+        { hasImages: true },
+      );
+      expect(turnDecision.action).toBe(expectedTurnAction);
+      if (expectedTurnAction === 'switch') {
+        expect(turnDecision).toMatchObject({ cause: 'image-input', target: { providerId: 'anthropic', model: 'claude-opus-5-5' } });
+      }
+    },
+  );
 
   it('advances rotation only after adoption, not on cancelled picks or previews (#10240)', async () => {
     const resolver = make();
