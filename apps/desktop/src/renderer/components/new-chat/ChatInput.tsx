@@ -5666,7 +5666,7 @@ export function ChatInput({
           .focus()
           .command(({ tr }) => {
             const next = tr.doc.resolve(to).nodeAfter;
-            const separate = next?.isText && !/^\s/.test(next.text ?? '');
+            const separate = next?.isText && !/^[\s\p{P}]/u.test(next.text ?? '');
             const prefix = `@${directoryQuery}`;
             tr.replaceWith(from, to, editor.schema.text(separate ? prefix + ' ' : prefix));
             if (separate) tr.setSelection(TextSelection.create(tr.doc, from + prefix.length));

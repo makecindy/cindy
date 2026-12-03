@@ -409,6 +409,59 @@ it('reuses the protective separator after selecting a directory child', async ()
   expect(paragraph.lastChild?.text).toBe(' word');
 });
 
+// #9588 review P2, unit: the real directory-drill-down and child-selection
+// flow must preserve punctuation both visually and through mention serialization.
+// Existing coverage kept a whitespace draft after the directory name, not punctuation.
+// Smallest failure: `@fo|lder, please`, choose `folder`, then `folder/item.txt`;
+// the sent mention must not acquire a space before the comma.
+it('keeps punctuation adjacent after selecting a directory child', async () => {
+  h.showPluginChoices = true;
+  const originalApi = window.electronAPI;
+  const directory: AtResourceItem = { type: 'dir', name: 'folder', relPath: 'folder' };
+  const child: AtResourceItem = { type: 'file', name: 'item.txt', relPath: 'folder/item.txt' };
+  window.electronAPI = new Proxy(originalApi, {
+    get: (target, key) => key === 'maker'
+      ? new Proxy(target.maker, {
+          get: (maker, method) => method === 'scanAtResources'
+            ? async (_agentKind: unknown, options: { query?: string }) => ({
+                success: true,
+                items: options.query === 'fo' ? [directory]
+                  : options.query === 'folder/' ? [child] : [],
+                truncated: false,
+              })
+            : Reflect.get(maker, method),
+        })
+      : Reflect.get(target, key),
+  });
+  render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
+  const editor = h.editor!;
+  editor.view.setProps({ handleScrollToSelection: () => true });
+  await act(async () => {
+    editor.commands.setContent('<p>lder, please</p>');
+    editor.commands.setTextSelection(1);
+    editor.commands.insertContent('@fo');
+  });
+
+  const directoryChoice = await screen.findByRole('button', { name: 'folder' });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await act(async () => { fireEvent.click(directoryChoice); });
+  expect(editor.getText()).toBe('@folder/, please');
+  expect(editor.state.selection.from).toBe('@folder/'.length + 1);
+  expect(detectTrigger(editor.state)).toEqual({ kind: 'at', query: 'folder/', from: 1 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(201); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'item.txt' })); });
+
+  const paragraph = editor.state.doc.firstChild!;
+  expect(paragraph.firstChild?.type.name).toBe('mentionChip');
+  expect(paragraph.firstChild?.attrs.path).toBe('folder/item.txt');
+  expect(paragraph.lastChild?.text).toBe(', please');
+  const serialized = serializeEditorContent(editor).text;
+  const tokens = serialized.split(MENTION_TOKEN_SPLIT);
+  expect(serialized).toBe('@"folder/item.txt", please');
+  expect(tokens).toEqual(['', '@"folder/item.txt"', ', please']);
+  expect(parseMentionToken(tokens[1] ?? '').ref).toBe('folder/item.txt');
+});
+
 // #8232, unit: the real composer Escape listener must not cancel a covered
 // voice draft. Existing voice cases cover sending, not foreground previews.
 // #9056: keep the card mounted when switching from rendered Markdown to source;
