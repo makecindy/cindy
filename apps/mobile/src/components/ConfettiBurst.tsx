@@ -34,8 +34,12 @@ const GRAVITY_PER_TICK = 4.4;
 const FALLBACK_PHONE_PARTICLE_COUNT = 48;
 const FALLBACK_WIDE_PARTICLE_COUNT = 72;
 const WIDE_BREAKPOINT = 600;
+const TILT_MIN_SPEED = 0.12;
+const TILT_SPEED_RANGE = 0.14;
+const TILT_SEGMENTS = Math.ceil(CONFETTI_TICKS * (TILT_MIN_SPEED + TILT_SPEED_RANGE));
+const TILT_INPUT_RANGE = Array.from({ length: TILT_SEGMENTS + 1 }, (_, step) => step / TILT_SEGMENTS);
 /** Denser early samples capture exponential air drag smoothly in native interpolation. */
-const INTERPOLATION_INPUT_RANGE = [0, 0.05, 0.11, 0.19, 0.29, 0.41, 0.54, 0.68, 0.84, 1];
+const POSITION_INPUT_RANGE = [0, 0.05, 0.11, 0.19, 0.29, 0.41, 0.54, 0.68, 0.84, 1];
 
 interface NativeConfettiModule {
   burst(id: string, x: number, y: number, durationMs: number, colors: string[]): Promise<boolean>;
@@ -111,7 +115,7 @@ export function createConfettiParticles(
       wobblePhase: random() * Math.PI * 2,
       wobbleSpeed: Math.min(0.11, random() * 0.1 + 0.05),
       tiltPhase: random() * Math.PI * 2,
-      tiltSpeed: 0.12 + random() * 0.14,
+      tiltSpeed: TILT_MIN_SPEED + random() * TILT_SPEED_RANGE,
       spinPhase: random() * Math.PI * 2,
       spinSpeed: (random() - 0.5) * 0.24,
       width,
@@ -142,17 +146,16 @@ const FallbackParticleView = memo(function FallbackParticleView({
 
     const xRange: number[] = [];
     const yRange: number[] = [];
-    const tiltRange: number[] = [];
-    for (let i = 0; i < INTERPOLATION_INPUT_RANGE.length; i += 1) {
-      const k = INTERPOLATION_INPUT_RANGE[i]! * CONFETTI_TICKS;
+    for (const fraction of POSITION_INPUT_RANGE) {
+      const k = fraction * CONFETTI_TICKS;
       const travel = particle.velocity * (1 - Math.pow(DECAY, k)) * INV_ONE_MINUS_DECAY;
       const wobble = Math.cos(particle.wobblePhase + particle.wobbleSpeed * k) * particle.wobbleAmp;
       xRange.push(originX - halfW + cosAngle * travel + particle.driftX * k + wobble);
       yRange.push(originY - halfH + sinAngle * travel + GRAVITY_PER_TICK * k);
-      tiltRange.push(Math.cos(particle.tiltPhase + particle.tiltSpeed * k));
     }
 
     const spinEnd = particle.spinPhase + particle.spinSpeed * CONFETTI_TICKS;
+    const tiltTravel = particle.tiltSpeed * CONFETTI_TICKS;
     return {
       opacity: progress.interpolate({
         inputRange: [0, 1],
@@ -161,13 +164,13 @@ const FallbackParticleView = memo(function FallbackParticleView({
       transform: [
         {
           translateX: progress.interpolate({
-            inputRange: INTERPOLATION_INPUT_RANGE,
+            inputRange: POSITION_INPUT_RANGE,
             outputRange: xRange,
           }),
         },
         {
           translateY: progress.interpolate({
-            inputRange: INTERPOLATION_INPUT_RANGE,
+            inputRange: POSITION_INPUT_RANGE,
             outputRange: yRange,
           }),
         },
@@ -179,8 +182,8 @@ const FallbackParticleView = memo(function FallbackParticleView({
         },
         {
           scaleY: progress.interpolate({
-            inputRange: INTERPOLATION_INPUT_RANGE,
-            outputRange: tiltRange,
+            inputRange: TILT_INPUT_RANGE,
+            outputRange: TILT_INPUT_RANGE.map((fraction) => Math.cos(particle.tiltPhase + tiltTravel * fraction)),
           }),
         },
       ],

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   timingCallback: null as ((result: { finished: boolean }) => void) | null,
   timingConfig: null as Record<string, unknown> | null,
   timingStop: vi.fn(),
+  tiltTracks: [] as number[][],
   nativeConfetti: null as null | {
     burst: ReturnType<typeof vi.fn>;
     cancel: ReturnType<typeof vi.fn>;
@@ -58,8 +59,16 @@ vi.mock('react-native', () => ({
         return { __interpolated: config, value: this.value };
       }
     },
-    View: ({ children, testID }: { children?: ReactNode; testID?: string; [key: string]: unknown }) =>
-      createElement('div', testID ? { 'data-testid': testID } : undefined, children),
+    View: ({ children, testID, style }: {
+      children?: ReactNode;
+      testID?: string;
+      style?: Array<{ transform?: Array<{ scaleY?: { __interpolated: { outputRange: number[] } } }> }>;
+    }) => {
+      const tilt = style?.flatMap((entry) => entry.transform ?? [])
+        .find((transform) => transform.scaleY)?.scaleY;
+      if (tilt) mocks.tiltTracks.push(tilt.__interpolated.outputRange);
+      return createElement('div', testID ? { 'data-testid': testID } : undefined, children);
+    },
     timing: (_value: unknown, config: Record<string, unknown>) => {
       mocks.timingConfig = config;
       return {
@@ -341,6 +350,7 @@ describe('ConfettiBurst and TaskInboxClearedState', () => {
     mocks.timingCallback = null;
     mocks.timingConfig = null;
     mocks.timingStop.mockClear();
+    mocks.tiltTracks = [];
     mocks.nativeConfetti = null;
     host = document.createElement('div');
     root = createRoot(host);
@@ -426,6 +436,21 @@ describe('ConfettiBurst and TaskInboxClearedState', () => {
     expect(mocks.fullWindowOverlayProps).toEqual([]);
     expect(host.querySelector('[data-testid="inbox.confettiBurst"]')).toBeNull();
     expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  it('keeps every edge-on crossing for a fast particle in the native-driver fallback', () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    try {
+      act(() => {
+        root.render(createElement(ConfettiBurst, { origin: { x: 180, y: 220 }, onDone: vi.fn() }));
+      });
+    } finally {
+      random.mockRestore();
+    }
+
+    const tilt = mocks.tiltTracks[0]!;
+    const crossings = tilt.slice(1).filter((value, index) => value * tilt[index]! < 0);
+    expect(crossings).toHaveLength(12);
   });
 
   it('adapts fallback particle count to screen width and applies inward edge drift near bezels', () => {

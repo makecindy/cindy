@@ -21,10 +21,15 @@ public final class CindyConfettiModule: Module {
   private static let phoneParticleCount = 72
   private static let wideParticleCount = 108
   private static let wideBreakpoint: Double = 600.0
-  private static let sampleFractions: [Double] = [
+  private static let tiltMinSpeed = 0.12
+  private static let tiltSpeedRange = 0.14
+  private static let tiltSegments = Int(ceil(confettiTicks * (tiltMinSpeed + tiltSpeedRange)))
+  private static let tiltFractions = (0...tiltSegments).map { Double($0) / Double(tiltSegments) }
+  private static let tiltKeyTimes = tiltFractions.map { NSNumber(value: $0) }
+  private static let positionFractions: [Double] = [
     0.0, 0.03, 0.06, 0.10, 0.15, 0.21, 0.28, 0.36, 0.45, 0.55, 0.65, 0.75, 0.85, 0.93, 1.0,
   ]
-  private static let keyTimes: [NSNumber] = sampleFractions.map { NSNumber(value: $0) }
+  private static let positionKeyTimes = positionFractions.map { NSNumber(value: $0) }
 
   private var activeBursts: [String: ActiveBurst] = [:]
   private var resignObserver: NSObjectProtocol?
@@ -123,7 +128,7 @@ public final class CindyConfettiModule: Module {
       let wobblePhase = Double.random(in: 0..<(Double.pi * 2.0))
       let wobbleSpeed = min(0.11, Double.random(in: 0..<0.1) + 0.05)
       let tiltPhase = Double.random(in: 0..<(Double.pi * 2.0))
-      let tiltSpeed = 0.12 + Double.random(in: 0..<0.14)
+      let tiltTravel = (Self.tiltMinSpeed + Double.random(in: 0..<Self.tiltSpeedRange)) * Self.confettiTicks
       let spinPhase = Double.random(in: 0..<(Double.pi * 2.0))
       let spinSpeed = (Double.random(in: 0..<1.0) - 0.5) * 0.24
 
@@ -136,18 +141,15 @@ public final class CindyConfettiModule: Module {
       let height = (rawH * scale).rounded()
 
       var positions: [NSValue] = []
-      positions.reserveCapacity(Self.sampleFractions.count)
-      var tilts: [NSNumber] = []
-      tilts.reserveCapacity(Self.sampleFractions.count)
+      positions.reserveCapacity(Self.positionFractions.count)
 
-      for fraction in Self.sampleFractions {
+      for fraction in Self.positionFractions {
         let k = fraction * Self.confettiTicks
         let travel = velocity * (1.0 - pow(Self.decay, k)) * Self.invOneMinusDecay
         let wobble = cos(wobblePhase + wobbleSpeed * k) * wobbleAmp
         let px = originX + cosAngle * travel + driftX * k + wobble
         let py = originY + sinAngle * travel + Self.gravityPerTick * k
         positions.append(NSValue(cgPoint: CGPoint(x: px, y: py)))
-        tilts.append(NSNumber(value: cos(tiltPhase + tiltSpeed * k)))
       }
 
       let particleLayer = CALayer()
@@ -162,7 +164,7 @@ public final class CindyConfettiModule: Module {
 
       let posAnim = CAKeyframeAnimation(keyPath: "position")
       posAnim.values = positions
-      posAnim.keyTimes = Self.keyTimes
+      posAnim.keyTimes = Self.positionKeyTimes
       posAnim.calculationMode = .linear
 
       let spinAnim = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -170,8 +172,8 @@ public final class CindyConfettiModule: Module {
       spinAnim.toValue = spinPhase + spinSpeed * Self.confettiTicks
 
       let tiltAnim = CAKeyframeAnimation(keyPath: "transform.scale.y")
-      tiltAnim.values = tilts
-      tiltAnim.keyTimes = Self.keyTimes
+      tiltAnim.values = Self.tiltFractions.map { NSNumber(value: cos(tiltPhase + tiltTravel * $0)) }
+      tiltAnim.keyTimes = Self.tiltKeyTimes
       tiltAnim.calculationMode = .linear
 
       let fadeAnim = CABasicAnimation(keyPath: "opacity")
