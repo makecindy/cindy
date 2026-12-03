@@ -1823,4 +1823,173 @@ describe('saved user routes', () => {
     });
     expect(onAttach).toHaveBeenCalledWith(draftRouteSelection, 'high');
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 ModelSelector 在草稿选中插件引擎、底层休眠内置模型有合并路由且收到残留/错配
+  //   modelGroups.active 时，触发器路由角标与胶囊右侧快捷调档只能附挂归属该插件引擎的合并路由，绝不附挂内置路由。
+  // - 规则/Bug 依据：2026-12-03 线上问题——底层 Anthropic Fable 5.2 的合并路由串入 Antigravity 草稿，
+  //   快捷调档把 Anthropic 路由写进草稿并导致发送跳去 Anthropic。
+  // - 现有覆盖缺口：此前草稿插件引擎快捷调档测试仅验证 active 已正确指向 src:agy-neon 的正向路径。
+  // - 最小失败输入：currentProviderId='anthropic' + modelId='claude-fable-5-2'，pluginEngines.active=Antigravity，
+  //   modelGroups.active 残留为 src:anthropic-fable（覆盖插件引擎有合并路由与无合并路由两种情况）。
+  // - tier：unit（jsdom）。
+  it('rejects a poisoned built-in merged route when adjusting draft plugin engine effort from the trigger shortcut', async () => {
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      connected: true,
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{ id: 'claude-fable-5-2', name: 'Claude Fable 5.2', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+      },
+    } as unknown as ProviderView;
+    providersRef.providers = [anthropicProvider];
+    const agyEngine = {
+      key: 'agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      providerId: 'acp-plugin:agy:agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const },
+        { id: 'gemini-4-direct', displayName: 'Gemini 4 Direct', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: false,
+    };
+    const poisonedAnthropic = { type: 'route' as const, id: 'src:anthropic-fable' };
+    const agyRoute = { type: 'route' as const, id: 'src:agy-neon' };
+    const cfg = {
+      sourceRoutes: [
+        {
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: 'anthropic' }],
+        },
+        {
+          id: 'auto:antigravity',
+          name: 'Antigravity',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: agyEngine.providerId }],
+        },
+      ],
+      routes: [
+        {
+          id: poisonedAnthropic.id,
+          name: 'Claude Fable 5.2',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:anthropic', name: 'Anthropic' },
+          candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-fable-5-2' }],
+        },
+        {
+          id: agyRoute.id,
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:antigravity', name: 'Antigravity' },
+          candidates: [{ agentKind: 'acp' as const, providerId: agyEngine.providerId, model: 'gemini-4-neon' }],
+        },
+      ],
+    };
+
+    // 场景 1：Antigravity 该模型存在自身合并路由，即使 active 残留了 Anthropic 路由，快捷调档仍纠偏附挂 src:agy-neon。
+    const onAttachMerged = vi.fn();
+    const onSelectMerged = vi.fn();
+    const mergedView = renderSelector({
+      modelId: 'claude-fable-5-2',
+      currentProviderId: 'anthropic',
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-neon', effort: 'medium' },
+        onSelect: onSelectMerged,
+      },
+      modelGroups: {
+        config: cfg,
+        active: poisonedAnthropic,
+        onSelect: vi.fn(),
+        onAttach: onAttachMerged,
+      },
+    });
+    expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeTruthy();
+    const mergedEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(mergedEffortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(mergedEffortBtn!));
+    const mergedSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => fireEvent.keyDown(mergedSlider, { key: 'ArrowRight' }));
+    expect(onSelectMerged).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-neon',
+      effort: 'high',
+    });
+    expect(onAttachMerged).toHaveBeenCalledWith(agyRoute, 'high');
+    expect(onAttachMerged).not.toHaveBeenCalledWith(poisonedAnthropic, expect.anything());
+    mergedView.unmount();
+
+    // 场景 2：Antigravity 该模型没有合并路由，残留的 Anthropic 路由被彻底屏蔽：
+    // 不显示路由角标、快捷调档不触发 onAttach，且展开面板时不会把残留内置路由误判为 customRouteActive 清掉插件引擎高亮。
+    const onAttachDirect = vi.fn();
+    const onSelectDirect = vi.fn();
+    renderSelector({
+      modelId: 'claude-fable-5-2',
+      currentProviderId: 'anthropic',
+      unifiedPanel: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+      onUnifiedSelect: vi.fn(),
+      pluginEngines: {
+        engines: [agyEngine],
+        active: { providerId: agyEngine.providerId, modelId: 'gemini-4-direct', effort: 'medium' },
+        onSelect: onSelectDirect,
+      },
+      modelGroups: {
+        config: cfg,
+        active: poisonedAnthropic,
+        onSelect: vi.fn(),
+        onAttach: onAttachDirect,
+      },
+    });
+    const directTrigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]');
+    expect(directTrigger).toBeTruthy();
+    expect(directTrigger!.querySelector('[data-route-source-mark]')).toBeNull();
+    // 先展开面板验证 ModelSelectorContentView + useModelSelectorSmartRouting：未合并的 Antigravity 模型行仍保持选中高亮，
+    // 不因残留内置路由被误判为 customRouteActive 而清空。
+    await act(async () => fireEvent.click(directTrigger!));
+    const directRow = await waitFor(() => {
+      const row = document.querySelector<HTMLElement>(`[data-plugin-engine-model="${agyEngine.providerId}#gemini-4-direct"]`);
+      expect(row).toBeTruthy();
+      return row!;
+    });
+    expect(directRow.getAttribute('aria-selected')).toBe('true');
+    await act(async () => fireEvent.click(directTrigger!));
+
+    const directEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+    expect(directEffortBtn).toBeTruthy();
+    await act(async () => fireEvent.click(directEffortBtn!));
+    const directSlider = await waitFor(() => {
+      const slider = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+      expect(slider).toBeTruthy();
+      return slider!;
+    });
+    await act(async () => fireEvent.keyDown(directSlider, { key: 'ArrowRight' }));
+    expect(onSelectDirect).toHaveBeenCalledWith({
+      providerId: agyEngine.providerId,
+      modelId: 'gemini-4-direct',
+      effort: 'high',
+    });
+    expect(onAttachDirect).not.toHaveBeenCalled();
+  });
 });

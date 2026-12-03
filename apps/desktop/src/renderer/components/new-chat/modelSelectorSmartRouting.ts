@@ -15,6 +15,7 @@ import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-provide
 import type { TFunction } from 'i18next';
 
 import {
+  attachedSourceRouteForPluginEngine,
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
   isSourceRouteProviderId,
@@ -54,6 +55,8 @@ export interface ModelSelectorRoutingModeInput {
   currentProviderId?: string | null;
   modelId: string;
   remoteAgentDeviceId: string | null;
+  /** 草稿当前选中的插件引擎（仅非待切态草稿传入）：合并路由校验与隐式查找按该引擎执行，不落回休眠内置模型。 */
+  activePluginEngine?: { providerId: string; modelId: string; deviceId?: string | null } | null;
   catalogHostDeviceId?: string;
   homeDeviceId?: string;
   deviceIdProp?: string;
@@ -92,6 +95,7 @@ export function resolveModelSelectorRoutingMode(
     currentProviderId,
     modelId,
     remoteAgentDeviceId,
+    activePluginEngine,
     catalogHostDeviceId,
     homeDeviceId,
     deviceIdProp,
@@ -107,14 +111,38 @@ export function resolveModelSelectorRoutingMode(
     ? modelGroups?.config ?? null
     : null;
 
-  const effectiveActive: ModelGroupSelection | null = modelGroups?.active ?? (
-    modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && currentProviderId)
+  const explicitActive: ModelGroupSelection | null = (() => {
+    const active = modelGroups?.active ?? null;
+    if (!active) return null;
+    if (!activePluginEngine || active.deviceId) return active;
+    const route = modelGroups!.config.routes.find((item) => item.id === active.id);
+    // 选着自定义路由（!route.parent）时保留其高优先级展示；合并供应商路由（route.parent）在插件引擎草稿下
+    // 必须归属当前插件引擎，避免休眠内置模型或跨窗口残留的合并路由串台。
+    if (route?.parent) {
+      return attachedSourceRouteForPluginEngine(modelGroups!.config, active, activePluginEngine);
+    }
+    return active;
+  })();
+
+  const implicitProviderId = activePluginEngine ? activePluginEngine.providerId : currentProviderId;
+  const effectiveActive: ModelGroupSelection | null = explicitActive ?? (
+    modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && implicitProviderId)
     && !modelGroups.memberPinned
-      ? implicitSourceRouteSelection(modelGroups.config, {
-          providerId: currentProviderId,
-          model: modelId,
-          agentDeviceId: remoteAgentDeviceId,
-        })
+      ? implicitSourceRouteSelection(
+          modelGroups.config,
+          activePluginEngine
+            ? {
+                agentKind: 'acp',
+                providerId: activePluginEngine.providerId,
+                model: activePluginEngine.modelId,
+                agentDeviceId: activePluginEngine.deviceId ?? null,
+              }
+            : {
+                providerId: currentProviderId,
+                model: modelId,
+                agentDeviceId: remoteAgentDeviceId,
+              },
+        )
       : null
   );
 
@@ -334,6 +362,7 @@ export interface ModelSelectorTriggerRoutingInput {
   activeSourceId?: string | null;
   modelId: string;
   agentDeviceId: string | null;
+  activePluginEngine?: { providerId: string; modelId: string; deviceId?: string | null } | null;
   t: TFunction;
 }
 
@@ -363,6 +392,7 @@ export function resolveModelSelectorTriggerRouting(
     activeSourceId,
     modelId,
     agentDeviceId,
+    activePluginEngine,
     t,
   } = input;
 
@@ -374,6 +404,7 @@ export function resolveModelSelectorTriggerRouting(
     currentProviderId: currentProviderId ?? activeSourceId,
     modelId,
     remoteAgentDeviceId: agentDeviceId,
+    activePluginEngine,
     checkSavedSource,
   });
 
@@ -598,7 +629,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   // 面板里只高亮自定义路由本身（2026-12-02 用户裁决）。内置模型行在面板体里同样处理。
   const customRouteActive =
     (!!modelGroupsProp?.managedMeta && !modelGroupsProp.managedMeta.isSourceRoute)
-    || (!!modelGroupsProp?.active && !activeSourceRoute && !modelGroupsProp.managedMeta?.isSourceRoute);
+    || (!!effectiveModelGroupsActive && !!modelGroupsProp?.active && !activeSourceRoute && !modelGroupsProp.managedMeta?.isSourceRoute);
   const pendingManagedRoute = modelGroupsProp?.managedMeta?.pendingSwitch === true && !pendingSelection;
   const deferredManagedEffort = pendingManagedRoute ? modelGroupsProp?.managedMeta?.deferredEffort : undefined;
   const pendingSourceRouteAgent = useMemo<AgentKind | null>(() => {

@@ -88,7 +88,7 @@ import {
 import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginModelsPickerProps } from './PluginModelsSection';
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
 import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
-import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { attachedSourceRouteForPluginEngine, isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { MixedBalanceProvider } from './MixedBalance';
 import {
   applyDraftSourceRouteAttach,
@@ -1558,6 +1558,9 @@ function ModelSelectorContentView({
   // 下面整套目录(能力 / 供应商 / 可见性 / 用量 / 收藏)都随 deviceId 换成那台电脑的。
   const remoteAgentDeviceId = remoteAgent?.selectedDeviceId ?? null;
   // 统一判定智能路由与合并供应商路由模式：决定初始浏览目录、跨机目录宿主以及是否保留具体成员单列。
+  const draftActivePluginEngine = modelGroupsProp?.onAttach && !modelGroupsProp.managedMeta?.pendingSwitch
+    ? pluginEngines?.active ?? null
+    : null;
   const routingMode = useMemo(
     () =>
       resolveModelSelectorRoutingMode({
@@ -1568,6 +1571,7 @@ function ModelSelectorContentView({
         currentProviderId: currentProviderIdProp,
         modelId,
         remoteAgentDeviceId,
+        activePluginEngine: draftActivePluginEngine,
         catalogHostDeviceId: remoteAgent?.catalogHostDeviceId,
         homeDeviceId: remoteAgent?.homeDeviceId,
         deviceIdProp,
@@ -1580,6 +1584,7 @@ function ModelSelectorContentView({
       currentProviderIdProp,
       modelId,
       remoteAgentDeviceId,
+      draftActivePluginEngine,
       remoteAgent?.catalogHostDeviceId,
       remoteAgent?.homeDeviceId,
       deviceIdProp,
@@ -5451,6 +5456,9 @@ export function ModelSelector({
     agentDeviceId: draftActivePluginEngine
       ? (draftActivePluginEngine.deviceId ?? null)
       : (remoteAgent?.selectedDeviceId ?? agentDevice?.deviceId ?? null),
+    activePluginEngine: modelGroups?.onAttach && !modelGroups.managedMeta?.pendingSwitch
+      ? draftActivePluginEngine
+      : null,
     t,
   });
   const {
@@ -6022,9 +6030,17 @@ export function ModelSelector({
             providerId: engine.providerId, modelId, effort: value,
             ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
           });
-          // 草稿选着合并插件引擎路由时，在胶囊右侧快捷调档必须保持路由附挂，不能退回单成员。
-          return activeSourceRouteName && effectiveTriggerModelGroup && modelGroups?.onAttach
-            ? applyDraftSourceRouteAttach(applied, effectiveTriggerModelGroup.id, modelGroups.onAttach, value)
+          // 草稿选着合并插件引擎路由时，在胶囊右侧快捷调档必须保持路由附挂，不能退回单成员；
+          // 同时二次校验该路由确含当前插件引擎的 acp 候选，避免把休眠内置模型的路由写回草稿。
+          const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups?.onAttach
+            ? attachedSourceRouteForPluginEngine(modelGroups.config, effectiveTriggerModelGroup, {
+                providerId: engine.providerId,
+                modelId,
+                deviceId: engine.deviceId,
+              })
+            : null;
+          return verifiedRoute && modelGroups?.onAttach
+            ? applyDraftSourceRouteAttach(applied, verifiedRoute.id, modelGroups.onAttach, value)
             : applied;
         },
         speed: null,

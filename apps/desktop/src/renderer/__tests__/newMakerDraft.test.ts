@@ -2641,3 +2641,106 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(draftStore.applyPluginEngineDraftRoute({ providerId: 'anthropic', modelId: 'claude-opus-5' })).toBe(false);
   });
 });
+
+// 测试价值
+// - 生产入口与可观察结果：newMakerDraft 的跨窗口 rebase（patchDraft / rebaseDraftFromStorage）与 storage 事件同步，
+//   保证 pluginEngine / modelGroup / pluginModel / sourcePinned 作为整体一致同步，不发生跨窗口拼装错配，且字段顺序稳定不制造虚假重绘。
+// - 规则/Bug 依据：2026-12-03 排查草稿串台时发现 StoredDefaultTuplePreference 漏掉 pluginEngine/modelGroup/
+//   sourcePinned/pluginModel，窗口 A 改目录等无关写入会带着旧 modelGroup 覆盖窗口 B 刚切好的插件引擎。
+// - 现有覆盖缺口：此前跨窗口测试仅覆盖 vendor / lastByVendor / permissionMode，未覆盖 pluginEngine、modelGroup、pluginModel 与 sourcePinned。
+// - 最小失败输入：窗口 A 存着 built-in modelGroup（或 stale null/true），窗口 B 切到 pluginEngine / pluginModel 后，
+//   窗口 A 做无关 patchDraft({ workingDir })、无条件清空互斥选择、接收 storage 事件与重复 rebaseDraftFromStorage。
+// - tier：unit（双模块实例 + 内存 localStorage）。
+describe('cross-window tuple sync for exclusive model selections', () => {
+  it('keeps pluginEngine, modelGroup, pluginModel, and sourcePinned atomic across windows without spurious churn', async () => {
+    const winA = await loadModule();
+    winA.patchDraft({
+      modelGroup: { type: 'route', id: 'src:anthropic-fable' },
+      pluginEngine: null,
+      pluginModel: null,
+      sourcePinned: false,
+    });
+
+    secondWindow.__reloadForTest();
+    secondWindow.patchDraft({
+      pluginEngine: {
+        providerId: 'acp-plugin:agy:agy',
+        modelId: 'gemini-4-neon',
+        permissionMode: 'ask',
+        effort: 'high',
+      },
+      modelGroup: null,
+      pluginModel: null,
+      sourcePinned: true,
+    });
+
+    // storage 事件尚未到达窗口 A 时，窗口 A 修改无关字段 workingDir 必须先采用存储里的插件引擎与清空后的 modelGroup，
+    // 绝不能把窗口 A 内存里的旧 src:anthropic-fable 复活写回存储。
+    winA.patchDraft({ workingDir: '/tmp/proj-a' });
+    expect(winA.getDraft().workingDir).toBe('/tmp/proj-a');
+    expect(winA.getDraft().pluginEngine).toEqual({
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-4-neon',
+      permissionMode: 'ask',
+      effort: 'high',
+    });
+    expect(winA.getDraft().modelGroup).toBeNull();
+    expect(winA.getDraft().sourcePinned).toBe(true);
+
+    // 同一份快照再次 rebaseDraftFromStorage 不因 permissionMode/effort 键序错位制造无意义通知。
+    const listener = vi.fn();
+    const unsub = winA.subscribeDraft(listener);
+    winA.rebaseDraftFromStorage();
+    expect(listener).not.toHaveBeenCalled();
+    unsub();
+
+    // 窗口 B 附挂归属该插件引擎的合并路由并通过 storage 事件同步，窗口 A 原子更新 modelGroup 与 sourcePinned。
+    secondWindow.patchDraft({
+      modelGroup: { type: 'route', id: 'src:agy-neon' },
+      sourcePinned: false,
+    });
+    const updatedPayload = memStorage.getItem(winA.__STORAGE_KEY);
+    onStorage?.({
+      key: winA.__STORAGE_KEY,
+      newValue: updatedPayload,
+      storageArea: memStorage,
+    } as unknown as StorageEvent);
+
+    expect(winA.getDraft().pluginEngine).toEqual({
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-4-neon',
+      permissionMode: 'ask',
+      effort: 'high',
+    });
+    expect(winA.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:agy-neon' });
+    expect(winA.getDraft().sourcePinned).toBe(false);
+
+    // 窗口 B 切到非空 pluginModel（清空 pluginEngine/modelGroup），窗口 A 无关写入先 rebase 后完整同步 pluginModel。
+    secondWindow.patchDraft({
+      pluginModel: { pluginId: 'router-plugin', modelId: 'auto' },
+      pluginEngine: null,
+      modelGroup: null,
+      sourcePinned: false,
+    });
+    winA.patchDraft({ workingDir: '/tmp/proj-b' });
+    expect(winA.getDraft().pluginModel).toEqual({ pluginId: 'router-plugin', modelId: 'auto' });
+    expect(winA.getDraft().pluginEngine).toBeNull();
+    expect(winA.getDraft().modelGroup).toBeNull();
+
+    // 窗口 A 已是 { null, null, null, true }，窗口 B 切到 pluginEngine 后，窗口 A 显式点内置模型（无条件清空 + switchVendor）
+    // 不得被窗口 B 的 pluginEngine 劫持。
+    winA.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+    secondWindow.__reloadForTest();
+    secondWindow.patchDraft({
+      pluginEngine: { providerId: 'acp-plugin:agy:agy', modelId: 'gemini-4-neon', effort: 'high' },
+      modelGroup: null,
+      sourcePinned: false,
+    });
+    winA.patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
+    winA.switchVendor('codex', { userSelected: true });
+    expect(winA.getDraft().vendor).toBe('codex');
+    expect(winA.getDraft().pluginEngine).toBeNull();
+    expect(winA.getDraft().modelGroup).toBeNull();
+    expect(winA.getDraft().sourcePinned).toBe(true);
+  });
+});
