@@ -203,6 +203,8 @@ export interface RemoteCollectionListResponse {
   revision: string;
   items: RemoteCollectionItem[];
   nextCursor?: string;
+  /** Teammates only: cloud actor IDs whose current home confirmed their omission. */
+  absentCompanionActorIds?: string[];
 }
 
 export interface RemoteResourceGetRequest {
