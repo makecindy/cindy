@@ -1053,14 +1053,14 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
   if (immediate) return { active: true as const, ownerDeviceId: immediate.ownerDeviceId,
     generation: immediate.generation, expiresAt: immediate.expiresAt, proofId: immediate.delegation.id };
   signal?.throwIfAborted();
-  if (!hostAgentNetClient()) return { active: false as const };
-  const result = await new Promise<ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted'>((resolve) => {
+  if (!hostAgentNetClient()) throw new Error('AGENT_NET_EXECUTOR_OFFLINE');
+  const result = await new Promise<ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted' | 'offline'>((resolve) => {
     let done = false;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let fallbackPoll: ReturnType<typeof setInterval> | undefined;
     let offDelegations: (() => void) | null = null;
-    const finish = (value: ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted') => {
+    const finish = (value: ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted' | 'offline') => {
       if (done) return;
       done = true;
       clearTimeout(deadlineTimer);
@@ -1074,7 +1074,7 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
     const check = () => {
       const found = linkedProviderShareExecutorProof(input, generation);
       if (found) { finish(found); return; }
-      if (!hostAgentNetClient()) finish(null);
+      if (!hostAgentNetClient() || agentNetRuntime.agentNetRelayConnected?.() === false) finish('offline');
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     offDelegations = subscribeRuntimeDelegations(check);
@@ -1091,6 +1091,7 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
     check();
   });
   if (result === 'aborted' || signal?.aborted) signal?.throwIfAborted();
+  if (result === 'offline') throw new Error('AGENT_NET_EXECUTOR_OFFLINE');
   if (result && result !== 'aborted') {
     return { active: true as const, ownerDeviceId: result.ownerDeviceId,
       generation: result.generation, expiresAt: result.expiresAt, proofId: result.delegation.id };

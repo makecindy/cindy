@@ -701,9 +701,7 @@
       "title": "Ganti nama sesi",
       "placeholder": "Judul sesi",
       "savingA11y": "Menyimpan judul sesi",
-      "saveA11y": "Simpan judul sesi",
-      "aiAction": "Ganti nama dengan AI",
-      "aiGenerate": "Buat dengan AI"
+      "saveA11y": "Simpan judul sesi"
     },
     "revoked": {
       "title": "Akses dicabut",
@@ -1093,7 +1091,8 @@
     "bots": "Bot pesan",
     "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
     "sourceDisabled": "Sudah nonaktif sebelumnya",
-    "botOwner": "ID pemilik {{id}}"
+    "botOwner": "ID pemilik {{id}}",
+    "loading": "Memeriksa Agent yang terpasang…"
   },
   "glance": {
     "open": "Sekilas {{name}}",

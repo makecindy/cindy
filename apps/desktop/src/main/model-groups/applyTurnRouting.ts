@@ -101,6 +101,8 @@ export interface RunModelGroupBeforeSendPorts {
     providerId: string;
     effort: string | null;
     fastMode: boolean | 'ultrafast';
+    effortExplicit?: boolean;
+    fastExplicit?: boolean;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
   }): Promise<{
     deferred?: boolean;
@@ -181,7 +183,7 @@ export async function runModelGroupBeforeSend(
       applyingDeferredChoice = false;
       if (row?.scheduledModelBaseline) return { switched: false };
     }
-    if (!row || !row.model || (!row.providerId && !applyingDeferredChoice)) return { switched: false };
+    if (!row || ((!row.model || !row.providerId) && !applyingDeferredChoice)) return { switched: false };
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
 
@@ -195,7 +197,7 @@ export async function runModelGroupBeforeSend(
       source: row.source,
       agentKind,
       providerId: row.providerId ?? '',
-      model: row.model,
+      model: row.model ?? '',
       agentDeviceId: row.agentDeviceId ?? null,
       effort: row.effort ?? null,
       fastMode: row.fastMode ?? false,
@@ -346,6 +348,8 @@ export async function runModelGroupBeforeSend(
         providerId: decision.target.providerId,
         effort: decision.target.effort ?? row.effort ?? null,
         fastMode: nextFastMode,
+        effortExplicit: Boolean(decision.target.effort),
+        fastExplicit: selectedFastMode !== undefined,
         routeChangeAttribution,
       });
       if (sameRes.contextWindowConfirmationRequired) {

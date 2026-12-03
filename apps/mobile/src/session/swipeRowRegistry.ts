@@ -17,17 +17,19 @@ import {
 export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'snooze' | 'wake';
 
 /**
- * Where the options sheet was opened. The pinned section is a shortcut list without the inbox
- * actions (snooze / wake; 2026-11-25 user decision). Every other row, including shared tasks and
- * search results, keeps the list mode's default.
+ * Where the options sheet was opened. The pinned section (shortcut list, 2026-11-25) and the
+ * inbox working section (running / active follow-up, 2026-12-03) leave out the inbox actions
+ * (snooze / wake). Every other row, including shared tasks and search results, keeps the list
+ * mode's default.
  */
 export interface SessionOptionsContext {
-  pinnedSection: true;
+  pinnedSection?: true;
+  workingSection?: true;
 }
 
 /** Whether the options sheet offers the inbox actions. */
 export function sessionOptionsInboxMode(listInboxMode: boolean, context?: SessionOptionsContext): boolean {
-  return listInboxMode && context?.pinnedSection !== true;
+  return listInboxMode && context?.pinnedSection !== true && context?.workingSection !== true;
 }
 
 export interface SwipeRowRegistry {

@@ -559,7 +559,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * does not come. Only devices of this account the directory has online; delegations dial on demand.
    */
   private scheduleRedial(deviceId: string): void {
-    if (this.closed || this.redials.has(deviceId) || this.deviceId === deviceId) return;
+    if (this.closed || this.redials.has(deviceId) || this.isSelfPeer(deviceId)) return;
     if (!this.roster.get(deviceId)?.online || !this.authorized(deviceId)) return;
     const step = this.redialSteps.get(deviceId) ?? 0;
     this.redialSteps.set(deviceId, step + 1);
@@ -573,6 +573,16 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     (timer as { unref?: () => void }).unref?.();
     this.redials.set(deviceId, timer);
   }
+  private isSelfPeer(deviceId: string): boolean {
+    if (deviceId !== this.deviceId) return false;
+    const grant = this.ownDelegation;
+    if (!this.options.client.delegation || grant?.kind !== 'provider-share' || !grant.scope || !this.delegationValid(grant)) return true;
+
+    const endpoint = delegationEndpointCertificate(grant, deviceId);
+    const identity = this.options.client.identity;
+    // Windows can give the guest and an authorized owner or executor the same ID.
+    return !endpoint || endpoint.signingKey === identity.signingKey || endpoint.transportKey === identity.transportKey;
+  }
   private authorized(deviceId: string): boolean {
     const delegate = this.delegations.get(deviceId);
     if (delegate) return !this.closed && Date.now() < this.rosterValidUntil
@@ -580,7 +590,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     const own = this.ownDelegation, endpoint = own && delegationEndpointCertificate(own, deviceId);
     if (this.options.client.delegation && (!own?.scope || !endpoint || !this.delegationValid(own))) return false;
     const view = this.roster.get(deviceId), c = view?.certificate;
-    return !this.closed && Date.now() < this.rosterValidUntil && !!c && c.deviceId !== this.deviceId && this.memberAccepted(deviceId)
+    return !this.closed && Date.now() < this.rosterValidUntil && !!c && !this.isSelfPeer(deviceId) && this.memberAccepted(deviceId)
       && this.verifiedWindow(c, () => this.options.bindings.verifyCertificate(this.options.client.rootPublicKey, c),
         () => ({ notBefore: c.issuedAt - 30_000, expiresAt: c.expiresAt }))
       && (!endpoint || endpoint.signingKey === c.signingKey && endpoint.transportKey === c.transportKey)
@@ -742,7 +752,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * dial does not come (LATE_DIAL_MS). A socket that has just opened dials now whatever the ids (`arriving`).
    */
   private dialOnline(id: string, view: DeviceView): void {
-    if (!view.online || id === this.deviceId || !this.memberAccepted(id)) return;
+    if (!view.online || this.isSelfPeer(id) || !this.memberAccepted(id)) return;
     const offlineIfUnconnected = () => { if (!this.peers.has(id)) this.presence(id, false); };
     if (this.deviceId < id || this.arriving) void this.dial(id).catch(() => { offlineIfUnconnected(); this.scheduleRedial(id); });
     else this.scheduleRedial(id);
@@ -948,7 +958,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.localHello = frame.payload as HelloPayload; this.ready = true;
       if (!this.options.client.delegation) this.uplink?.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
       this.acknowledgeHello();
-      for (const [id, view] of this.roster) if (id !== this.deviceId) {
+      for (const [id, view] of this.roster) if (!this.isSelfPeer(id)) {
         if (!this.openingRelay && !this.peers.has(id) && !this.dialing.has(id) && !this.lanCandidates.has(id) && !(view.online && this.memberAccepted(id))) {
           this.presence(id, false);
         }
@@ -1128,7 +1138,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.pending.delete(deviceId);
     // The peer dialed again, after the simultaneous-dial window or to replace its own earlier dial: it no longer holds the
     // connection this one replaced.
-    if (previous && !outbound && (peerRedialed || !previous.outbound)) this.reportLostLinkOpen(deviceId, previous);
+    if (previous && !outbound && (peerRedialed || !previous.outbound)) {
+      this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
+    } else if (!previous) {
+      // No connection to replace: the one the last link-open was written to has already closed (its onClose reported the
+      // peer offline before this redial, in either direction). A link-open queued meanwhile was just written here, not lost.
+      this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);
+    }
     const direct = channel.directAddress?.();
     if (direct) this.options.onDirectAddress?.(deviceId, direct);
     this.options.onPathChanged?.(deviceId, channel.path?.() ?? null);
@@ -1210,11 +1226,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
    * its link-open to the connection its computer had dropped; the computer dialed again and then dropped every reliable
    * frame as arriving before the link, until the request timed out 30 s later. Tell Device Link (LINK_OPEN_LOST), which
    * knows whether its caller still waits and writes the link-open again with its id. Invokes are not reported: they may
-   * have run.
+   * have run. 2026-12-02 (Nara iOS resume): the same loss when that connection closed first and the peer dialed again
+   * afterwards; `lost` says which earlier connections count.
    */
-  private reportLostLinkOpen(deviceId: string, lost: Peer): void {
+  private reportLostLinkOpen(deviceId: string, lost: (connection: number) => boolean): void {
     const last = this.lastLinkOpens.get(deviceId);
-    if (!last || last.via !== lost.connection || !this.sentRequests.has(last.id)) return;
+    if (!last || last.via === undefined || !lost(last.via) || !this.sentRequests.has(last.id)) return;
     this.lastLinkOpens.delete(deviceId);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'relay-error', id: last.id,
       payload: { code: LINK_OPEN_LOST, message: 'link-open written to a replaced connection', dst: deviceId } } as Envelope);

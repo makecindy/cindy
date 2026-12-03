@@ -6,6 +6,7 @@ import { useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionS
 import { useWorkerAttentionSnapshot } from '@/features/cc-agent/lib/workerAttentionStore';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
+  isLocalOrcaWorkerTask,
   localOrcaWorkerSessionIds,
   useOrcaWorkerTaskAttentionKinds,
 } from '@/features/cc-agent/lib/orcaWorkerTaskAttention';
@@ -28,6 +29,44 @@ export function resolveOrcaWorkersTabTone({
   return hasDoneAttention && !active ? 'done' : null;
 }
 
+export function getOrcaWorkersAttentionLabelKey(tone: AttentionKind): string {
+  if (tone === 'error') return 'orca.rolePill.errorBadgeAria';
+  if (tone === 'awaiting') return 'orca.rolePill.awaitingBadgeAria';
+  return 'orca.rolePill.unread';
+}
+
+export function useOrcaWorkersAttentionTone(
+  sessionId: string | null,
+  active: boolean,
+  { includeUnacknowledgedDone = false }: { includeUnacknowledgedDone?: boolean } = {},
+): AttentionKind | null {
+  const attention = useWorkerAttentionSnapshot();
+  const projection = useWorkerProjection(sessionId ?? '');
+  const taskAttention = useOrcaWorkerTaskAttentionKinds(
+    sessionId ? localOrcaWorkerSessionIds(projection.workers, sessionId) : [],
+  );
+  const hasRemoteError = Boolean(
+    sessionId &&
+      projection.workers.some(
+        (worker) => !isLocalOrcaWorkerTask(worker, sessionId) && worker.status === 'error',
+      ),
+  );
+  const urgentKind =
+    hasRemoteError || [...taskAttention.values()].includes('error')
+      ? 'error'
+      : taskAttention.size > 0
+        ? 'awaiting'
+        : undefined;
+  const hasDoneAttention = Boolean(
+    sessionId &&
+      projection.workers.some(
+        (worker) =>
+          attention.has(worker.workerId) || (includeUnacknowledgedDone && worker.status === 'done'),
+      ),
+  );
+  return resolveOrcaWorkersTabTone({ urgentKind, hasDoneAttention, active });
+}
+
 export function OrcaWorkersAttentionIcon({
   sessionId,
   active,
@@ -36,26 +75,8 @@ export function OrcaWorkersAttentionIcon({
   active: boolean;
 }) {
   const { t } = useTranslation();
-  const attention = useWorkerAttentionSnapshot();
-  const projection = useWorkerProjection(sessionId ?? '');
-  const taskAttention = useOrcaWorkerTaskAttentionKinds(
-    sessionId ? localOrcaWorkerSessionIds(projection.workers, sessionId) : [],
-  );
-  const urgentKind = [...taskAttention.values()].includes('error')
-    ? 'error'
-    : taskAttention.size > 0
-      ? 'awaiting'
-      : undefined;
-  const hasDoneAttention = Boolean(
-    sessionId && projection.workers.some((worker) => attention.has(worker.workerId)),
-  );
-  const tone = resolveOrcaWorkersTabTone({ urgentKind, hasDoneAttention, active });
-  const toneLabel =
-    tone === 'error'
-      ? t('orca.rolePill.errorBadgeAria')
-      : tone === 'awaiting'
-        ? t('orca.rolePill.awaitingBadgeAria')
-        : t('orca.rolePill.unread');
+  const tone = useOrcaWorkersAttentionTone(sessionId, active);
+  const toneLabel = tone ? t(getOrcaWorkersAttentionLabelKey(tone)) : undefined;
 
   return (
     <span className="relative inline-flex">

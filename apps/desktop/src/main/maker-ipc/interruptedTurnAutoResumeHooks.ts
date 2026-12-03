@@ -8,6 +8,7 @@ import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  autoResumeReasonForSignals,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
@@ -162,6 +163,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       // A refused startup (a Bot's admission or a routed source that would not start) retries its original queue head.
       const startupAdmission = isStartupTakeoverReason(signals.reason);
+      // The reason recorded on this takeover decides CONTINUE-only and the Session-rebuild handoff below.
+      const resumeReason = autoResumeReasonForSignals(signals);
       const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
         || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
@@ -224,7 +227,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       if (schedulerRunId) {
         beginSchedulerAutoResume(sessionId, schedulerRunId, decision.attemptToken, signals.message);
       }
-      if (isContinuationOnlyAutoResumeReason(signals.reason)) {
+      if (isContinuationOnlyAutoResumeReason(resumeReason)) {
         const runtimeSession = getStableSessionForTurnBoundary(sessionId);
         if (runtimeSession) {
           pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);
@@ -397,9 +400,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       // (「重新连接中 attempt/maxAttempts」+ 展开详情里的原因与会话累计)。
       return {
         ...(signals.message !== undefined ? { error: signals.message } : {}),
-        ...(typeof signals.reason === 'string' && signals.reason.length > 0
-          ? { reason: signals.reason }
-          : {}),
+        ...(resumeReason !== undefined ? { reason: resumeReason } : {}),
         attempt: ordinaryReconnect ? 1 : decision.attempt,
         maxAttempts: ordinaryReconnect ? 1 : decision.maxAttempts,
         sessionTotal: decision.sessionTotal,
