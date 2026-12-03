@@ -18494,7 +18494,11 @@ function clearError(sessionId: string): Promise<boolean> {
   return disposed;
 }
 
-function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number }): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
@@ -18546,7 +18550,19 @@ function retryLastError(sessionId: string, expected?: { expectedQueueHeadClientI
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const retryOpts = expected ? { ...boundaryOpts, ...expected } : boundaryOpts;
+  const confirmedRecoveryClientId = opts?.ownerConfirmed === true
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
+    : undefined;
+  const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
+  const retryOpts = expected || ownerConfirmed
+    ? {
+        ...boundaryOpts,
+        ...expected,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
     retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(

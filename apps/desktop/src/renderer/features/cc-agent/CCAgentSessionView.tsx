@@ -5856,18 +5856,37 @@ function CCAgentSessionContent({
   // 成功路径已经有更可靠的收敛点:turn 真正跑起来 → store 清掉终止错误 →
   // useSessionRunningStatus 在 running 上升沿把 orphan 的 error 角标 explicit 清掉。
   // 失败路径则天然保留红点,与仍在展示的横幅一致。
-  const handleRetry = useCallback(() => {
+  const getCurrentRecoveryClientId = useCallback((): string | null => {
+    const rec = sessionId ? makerChatStore.getSnapshot(sessionId).inputRecovery : null;
+    const raw = rec?.kind === 'active-turn'
+      ? rec.item.clientId
+      : rec?.kind === 'queue-head'
+        ? rec.clientId
+        : null;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+  }, [sessionId]);
+
+  const handleRetry = useCallback((_retryText?: string, capturedRecoveryClientId?: string | null) => {
     if (isHistoryRecoveryPending()) return;
+    const confirmedRecoveryClientId = (capturedRecoveryClientId !== undefined
+      ? capturedRecoveryClientId
+      : getCurrentRecoveryClientId()) ?? undefined;
     invalidateHistoryRecoveryNavigation();
     void rebuildClaudeSubscriptionSessionBeforeRetry(errorReason)
-      .then(() => retryLastError())
+      .then(() => retryLastError(confirmedRecoveryClientId))
       .catch((error) => {
         log.warn('retryLastError failed', error);
       });
-  }, [errorReason, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
+  }, [errorReason, getCurrentRecoveryClientId, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, rebuildClaudeSubscriptionSessionBeforeRetry, retryLastError]);
 
   const handleSwitchToClaudeSubscription = useCallback(async (): Promise<void> => {
     if (!sessionId || !session || !canSwitchToClaudeSubscription) return;
+    const rec = makerChatStore.getSnapshot(sessionId).inputRecovery;
+    const confirmedRecoveryClientId = rec?.kind === 'active-turn'
+      ? rec.item.clientId
+      : rec?.kind === 'queue-head'
+        ? rec.clientId
+        : undefined;
     const model = session.model;
     const previousProviderId = session.providerId ?? null;
     const retryEffort =
@@ -5912,7 +5931,7 @@ function CCAgentSessionContent({
     }
 
     await refreshServerSession();
-    await retryLastError();
+    await retryLastError(confirmedRecoveryClientId);
   }, [
     canSwitchToClaudeSubscription,
     fastMode,
@@ -6784,6 +6803,7 @@ function CCAgentSessionContent({
                 retryText={errorRetryText}
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
                 onRetry={handleRetry}
+                getRecoveryClientId={getCurrentRecoveryClientId}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}
                 onSilentStopContinue={handleSilentStopContinue}
                 usageLimitWait={usageLimitWait}
