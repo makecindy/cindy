@@ -3618,4 +3618,126 @@ describe('cross-window tuple sync for exclusive model selections', () => {
       memStorage.setItem = originalSetItem;
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实双模块实例 newMakerDraft store + 共享 memStorage，直调生产
+  //   setProjectWorktreePreference 与三条单次读盘条件写路径（updatePluginEngineEffortIfCurrent /
+  //   clearUnavailableRemoteAgentDevice / clearUnavailableRemotePluginEngine），验证内存与重载落盘结果。
+  // - 规则/Bug 依据：Review #14634 (6180327189) P1：合入 #15134 后 rebaseFromSingleStoredSnapshot
+  //   漏合并 worktreeEnabledByProject，导致上述三条路径在 preserveStoredWorktreePreference: false 写盘时
+  //   覆盖清空另一窗口刚保存的项目级 worktree 开关。
+  // - 现有覆盖缺口：此前单次读盘双 store 测试只验证了全局 worktreeEnabled，未覆盖按项目记忆 worktreeEnabledByProject
+  //   在三条条件写路径上的新增、翻转与重置保留。
+  // - 最小失败输入：窗口 B 调 setProjectWorktreePreference('/repo/alpha', true)（无 storage 事件送达窗口 A），
+  //   随后窗口 A 依次执行三条条件写并从共享存储重载；旧代码会丢失 '/repo/alpha'。
+  // - tier：unit（双模块实例 + 共享内存 localStorage）。
+  it('preserves another window’s per-project worktreeEnabledByProject across single-snapshot conditional writes', async () => {
+    const winA = await loadModule();
+    const providerId = 'acp-plugin:agy:agy';
+    const modelId = 'gemini-4-neon';
+
+    // 1) updatePluginEngineEffortIfCurrent：窗口 B 新增项目级 worktreeEnabledByProject 后，窗口 A 调 ACP 档位不得冲掉它。
+    winA.patchVendorPrefs('codex', { model: 'gpt-5.4', providerId: 'openai', effort: 'high' });
+    winA.switchVendor('codex');
+    winA.patchDraft({
+      pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+      modelGroup: null,
+      sourcePinned: true,
+    });
+    secondWindow.__reloadForTest();
+    secondWindow.setProjectWorktreePreference('/repo/alpha', true);
+
+    expect(
+      winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'high' },
+        { modelGroupId: null, modelGroupDeviceId: null, sourcePinned: true },
+      ),
+    ).toBe(true);
+    expect(winA.resolveProjectWorktreeEnabled(winA.getDraft(), '/repo/alpha')).toBe(true);
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().pluginEngine?.effort).toBe('high');
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({ '/repo/alpha': true });
+    expect(secondWindow.resolveProjectWorktreeEnabled(secondWindow.getDraft(), '/repo/alpha')).toBe(true);
+
+    // 2) clearUnavailableRemotePluginEngine：窗口 B 翻转已有项目并新增第二个项目，窗口 A 清理失效远程 ACP 不得丢失或回滚。
+    secondWindow.setProjectWorktreePreference('/repo/alpha', false);
+    secondWindow.setProjectWorktreePreference('/repo/beta', true);
+
+    expect(
+      winA.clearUnavailableRemotePluginEngine({
+        deviceId: 'computer-a',
+        providerId,
+        modelId,
+      }),
+    ).toBe(true);
+    expect(winA.getDraft().pluginEngine).toBeNull();
+    expect(winA.getDraft().vendor).toBe('codex');
+    expect(winA.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+    });
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().pluginEngine).toBeNull();
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+    });
+
+    // 3) clearUnavailableRemoteAgentDevice：窗口 A 选远程内置模型后，窗口 B 再更新第三个项目（含全局偏好保持不变），
+    //    窗口 A 清理失效远程设备时必须完整保留所有项目记忆。
+    winA.patchDraft({
+      agentDeviceId: 'computer-b',
+      agentDeviceName: 'Computer B',
+      remoteModelChoice: {
+        deviceId: 'computer-b',
+        deviceName: 'Computer B',
+        vendor: 'cc',
+        model: 'claude-sonnet-5',
+        providerId: 'remote-claude',
+        effort: 'high',
+        fastMode: false,
+        sourcePinned: true,
+      },
+    });
+    secondWindow.__reloadForTest();
+    secondWindow.setProjectWorktreePreference('/repo/gamma', true);
+
+    expect(winA.clearUnavailableRemoteAgentDevice('computer-b')).toBe(true);
+    expect(winA.getDraft().agentDeviceId).toBeNull();
+    expect(winA.getDraft().remoteModelChoice).toBeUndefined();
+    expect(winA.getDraft().vendor).toBe('codex');
+    expect(winA.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+      '/repo/gamma': true,
+    });
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().agentDeviceId).toBeNull();
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({
+      '/repo/alpha': false,
+      '/repo/beta': true,
+      '/repo/gamma': true,
+    });
+
+    // 4) 对照：当存储中的 worktreeEnabledByProject 被清空回 {} 时，单次读盘也会收敛清空，不复活窗口 A 内存旧项目记忆。
+    winA.patchDraft({
+      pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+      modelGroup: null,
+      sourcePinned: true,
+    });
+    const storedBeforeReset = JSON.parse(memStorage.getItem(winA.__STORAGE_KEY) ?? '{}');
+    memStorage.setItem(
+      winA.__STORAGE_KEY,
+      JSON.stringify({ ...storedBeforeReset, worktreeEnabledByProject: {} }),
+    );
+    expect(
+      winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+        { modelGroupId: null, modelGroupDeviceId: null, sourcePinned: true },
+      ),
+    ).toBe(true);
+    expect(winA.getDraft().worktreeEnabledByProject).toEqual({});
+    secondWindow.__reloadForTest();
+    expect(secondWindow.getDraft().worktreeEnabledByProject).toEqual({});
+  });
 });

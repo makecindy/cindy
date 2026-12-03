@@ -903,10 +903,10 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
   };
 }
 
-function parseStoredWorktreePreference(
-  raw: string | null,
+function extractStoredWorktreePreference(
+  parsed: StoredDraftRecord | undefined,
+  sanitized?: NewMakerDraft,
 ): StoredWorktreePreference | undefined {
-  const parsed = parseStoredDraftRecord(raw);
   if (
     !parsed
     || (
@@ -917,12 +917,39 @@ function parseStoredWorktreePreference(
   ) {
     return undefined;
   }
-  const sanitized = sanitize(parsed);
+  const resolved = sanitized ?? sanitize(parsed);
   return {
-    worktreeEnabled: sanitized.worktreeEnabled,
-    worktreePreferenceCustomized: sanitized.worktreePreferenceCustomized,
-    worktreeEnabledByProject: sanitized.worktreeEnabledByProject ?? {},
+    worktreeEnabled: resolved.worktreeEnabled,
+    worktreePreferenceCustomized: resolved.worktreePreferenceCustomized,
+    worktreeEnabledByProject: resolved.worktreeEnabledByProject ?? {},
   };
+}
+
+function parseStoredWorktreePreference(
+  raw: string | null,
+): StoredWorktreePreference | undefined {
+  return extractStoredWorktreePreference(parseStoredDraftRecord(raw));
+}
+
+function applyStoredWorktreePreference(
+  storedWorktreePreference: StoredWorktreePreference | undefined,
+): boolean {
+  if (
+    storedWorktreePreference === undefined
+    || (
+      storedWorktreePreference.worktreeEnabled === currentDraft.worktreeEnabled
+      && storedWorktreePreference.worktreePreferenceCustomized
+        === currentDraft.worktreePreferenceCustomized
+      && sameProjectWorktreePrefs(
+        storedWorktreePreference.worktreeEnabledByProject,
+        currentDraft.worktreeEnabledByProject,
+      )
+    )
+  ) {
+    return false;
+  }
+  currentDraft = { ...currentDraft, ...storedWorktreePreference };
+  return true;
 }
 
 function parseStoredDefaultTuplePreference(
@@ -1030,20 +1057,7 @@ function scheduleWrite(
   const storedWorktreePreference = options.preserveStoredWorktreePreference !== false
     ? readStoredWorktreePreference()
     : undefined;
-  if (
-    storedWorktreePreference !== undefined &&
-    (
-      storedWorktreePreference.worktreeEnabled !== currentDraft.worktreeEnabled
-      || storedWorktreePreference.worktreePreferenceCustomized
-        !== currentDraft.worktreePreferenceCustomized
-      || !sameProjectWorktreePrefs(
-        storedWorktreePreference.worktreeEnabledByProject,
-        currentDraft.worktreeEnabledByProject,
-      )
-    )
-  ) {
-    currentDraft = { ...currentDraft, ...storedWorktreePreference };
-  }
+  applyStoredWorktreePreference(storedWorktreePreference);
   const storedDefaultTuplePreference =
     options.preserveStoredDefaultTuplePreference !== false
       ? readStoredDefaultTuplePreference()
@@ -1479,21 +1493,9 @@ function rebaseFromSingleStoredSnapshot(): boolean {
   const record = readStoredDraftRecord();
   if (!record) return false;
   const sanitized = sanitize(record);
-  let changed = false;
-  if (
-    ('worktreeEnabled' in record || 'worktreePreferenceCustomized' in record)
-    && (
-      sanitized.worktreeEnabled !== currentDraft.worktreeEnabled
-      || sanitized.worktreePreferenceCustomized !== currentDraft.worktreePreferenceCustomized
-    )
-  ) {
-    currentDraft = {
-      ...currentDraft,
-      worktreeEnabled: sanitized.worktreeEnabled,
-      worktreePreferenceCustomized: sanitized.worktreePreferenceCustomized,
-    };
-    changed = true;
-  }
+  let changed = applyStoredWorktreePreference(
+    extractStoredWorktreePreference(record, sanitized),
+  );
   const storedTuple = defaultTuplePreferenceOf(sanitized);
   if (!hasSameDefaultTuplePreference(storedTuple, defaultTuplePreferenceOf(currentDraft))) {
     currentDraft = mergeStoredTuple(storedTuple);
