@@ -7,6 +7,7 @@ export default {
   notCovered:
     'Full Worker creation popover, model/device selection, native folder dialog, filesystem discovery, IPC and actual worktree creation',
   cases: {
+    'worker-palette': { about: 'Selected Worker spectrum and uploaded SVG follow the actual pill surface; idle and plain artwork remain unchanged' },
     'worker-model-identity': { about: '360px: source logo, managed route star, remote signal, legacy fallback, plugin identity, status' },
     'worker-model-identity-narrow': { about: '203px: source logo, identity, clipped model without hyphen splitting and four states' },
 
@@ -54,6 +55,10 @@ export default {
     await page.getByRole('button').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'worker-palette') {
+      await checkWorkerPalette(page, ui);
+      return;
+    }
     if (ui.case.startsWith('worker-model-identity')) {
       await checkModelIdentity(page, ui);
       return;
@@ -875,4 +880,54 @@ async function assertUnreadCentered(row, unread) {
   ]);
   assert.ok(cell && signal && content && signal.x > content.x + content.width
     && closeTo(signal.y + signal.height / 2 - cell.y - cell.height / 2, 0));
+}
+
+// Browser tier: CSS color-scheme affects the pixels of an embedded SVG, and
+// a selected translucent surface can have the same palette as the root.
+async function checkWorkerPalette(page, ui) {
+  const { default: sharp } = await import('sharp');
+  const panel = page.getByTestId('palette-panel');
+  const pill = (name) => panel.getByRole('button', { name, exact: true });
+  const mark = (name) => pill(name).locator('[data-worker-source-mark]');
+  const opposite = ui.theme === 'dark' ? 'light' : 'dark';
+  const checks = [];
+  async function spectrum(name, scheme) {
+    const painted = await mark(name).evaluate(el => {
+      const svg = el.querySelector('svg:has(linearGradient)');
+      return [getComputedStyle(svg.querySelector('stop')).stopColor,
+        ...[...svg.querySelectorAll(':scope > path')].map(path => getComputedStyle(path).opacity)];
+    });
+    checks.push(() => assert.deepEqual(painted, scheme === 'dark' ? ['rgb(251, 113, 133)', '0.3', '0.78'] : ['rgb(225, 29, 72)', '0.35', '0.72']));
+  }
+  async function upload(scheme) {
+    const image = sharp(await mark('upload').locator('img').screenshot()).removeAlpha();
+    const { width, height } = await image.metadata();
+    const pixel = await image.extract({ left: Math.floor(width / 2), top: Math.floor(height / 2), width: 1, height: 1 }).raw().toBuffer();
+    const expected = Buffer.from(scheme === 'dark' ? 'ffcc44' : 'a02040', 'hex');
+    checks.push(() => assert.ok(pixel.every((channel, i) => Math.abs(channel - expected[i]) <= 1),
+      `Expected ${scheme} SVG pixel #${expected.toString('hex')}, got #${pixel.toString('hex')}`));
+  }
+  await pill('tester').waitFor();
+  await spectrum('tester', opposite);
+  await spectrum('developer', ui.theme);
+  await upload(ui.theme);
+  await ui.capture('selected-spectrum');
+  await pill('upload').click();
+  await page.mouse.move(0, 0);
+  await upload(opposite);
+  await spectrum('tester', ui.theme);
+  await ui.capture('selected-upload');
+  await pill('plain').click();
+  await page.mouse.move(0, 0);
+  await upload(ui.theme);
+  const fill = await mark('plain').locator('svg > path').first().getAttribute('fill');
+  checks.push(() => assert.equal(fill, 'currentColor'));
+  await ui.capture('selected-plain');
+  await pill('tester').click();
+  await page.getByRole('button', { name: 'Translucent selection' }).click();
+  await page.mouse.move(0, 0);
+  await spectrum('tester', ui.theme);
+  await ui.capture('selected-translucent');
+  // Defer failures so --compare also captures the old broken palette.
+  checks.forEach(check => check());
 }

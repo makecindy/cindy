@@ -35,12 +35,13 @@ import { toast } from '@/lib/toast';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { isLocalOrcaWorkerTask, localOrcaWorkerSessionIds, useOrcaWorkerTaskAttentionKinds } from './lib/orcaWorkerTaskAttention';
-import { hasProviderLogo } from '@/components/icons/ProviderLogoMark';
+import { hasProviderLogo, resolveProviderLogoKind } from '@/components/icons/ProviderLogoMark';
 import { ModelIconMark } from '@/components/new-chat/ModelIconMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
+import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { useProviders } from '@/hooks/useProviders';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { getModel } from '@cindy/model-providers';
@@ -240,6 +241,9 @@ function WorkerAvatar({
   const markSize = compact ? 12.3 : 13;
   const routeMarkSize = compact ? markSize : 14;
   const hasRemoteMark = Boolean(agentDeviceId || executionDevice);
+  const mark = useSelectedSourceIconScheme(compact && selected && agent !== 'acp'
+    && (Boolean(provider?.customIcon)
+      || (provider?.logoKind ?? resolveProviderLogoKind(providerId ?? '', provider?.routing)) === 'openai-spectrum'));
   const icon = agent === 'acp' && providerId ? (
     <PluginEngineIcon size={markSize} iconDataUrl={plugin.iconDataUrl} className="text-current" />
   ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
@@ -250,7 +254,7 @@ function WorkerAvatar({
   ) : null;
   return (
     <>
-      <span data-worker-source-mark className={cn(
+      <span ref={mark} data-worker-source-mark className={cn(
         'inline-flex shrink-0 items-center justify-center',
         // Catalog artwork has a different ink centre than the legacy VendorIcon.
         // 2× Desktop measurements at both 13px and 12.3px keep the source logo optically aligned; the
