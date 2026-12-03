@@ -214,7 +214,9 @@ describe('ProviderShareGlobalHost', () => {
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'providerShare.approve.approve' });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
     const { toast } = await import('@/lib/toast');
