@@ -38,22 +38,37 @@ export async function deliverRemotePluginTaskReturn(
     assertAccess();
     return deps.open(origin.senderSessionId, params.targetSessionId, clientId);
   });
-  assertAccess();
-  if (!followUp) return deps.send(params);
-  if (followUp.alreadyConsumed) {
-    return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Task action already consumed; inspect the existing turn.' };
-  }
-  const name = deps.name(followUp.pluginId);
-  const result = await deps.send({
-    ...params,
-    clientId: followUp.clientId,
-    origin: { ...origin, pluginReply: { pluginId: followUp.pluginId, ...(name ? { name } : {}),
-      ...(followUp.relay ? { relay: followUp.relay } : {}) } },
-  });
-  // Uncertain transport/queue outcomes can still settle via the normal accept/discard lifecycle.
-  if (!result.ok && result.errorCode !== 'DELIVERY_UNKNOWN') {
+  if (!followUp) {
     assertAccess();
-    await deps.abandon(followUp.runId);
+    return deps.send(params);
   }
+  // The stored run survives a restart, but the original queue item's authorization does not.
+  // Its presence proves neither dispatch nor safe re-admission, even with a fresh sender receipt check.
+  if (followUp.previousDelivery) {
+    assertAccess();
+    return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Task action was previously recorded; inspect the existing turn before retrying.' };
+  }
+  let enqueueStarted = false;
+  let result: SessionHandoffSendResult;
+  try {
+    assertAccess();
+    const name = deps.name(followUp.pluginId);
+    result = await deps.send({
+      ...params,
+      clientId: followUp.clientId,
+      forceQueue: true,
+      assertDispatchCurrent: () => {
+        assertAccess();
+        enqueueStarted = true;
+      },
+      origin: { ...origin, pluginReply: { pluginId: followUp.pluginId, ...(name ? { name } : {}),
+        ...(followUp.relay ? { relay: followUp.relay } : {}) } },
+    });
+  } catch {
+    result = enqueueStarted
+      ? { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Queue admission could not be confirmed; inspect the existing turn.' }
+      : { ok: false, errorCode: 'HOST_NOT_READY', message: 'The follow-up could not be prepared. No input was queued.' };
+  }
+  if (!result.ok && result.errorCode !== 'DELIVERY_UNKNOWN') await deps.abandon(followUp.runId);
   return result;
 }

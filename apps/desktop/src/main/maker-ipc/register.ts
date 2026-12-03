@@ -15188,12 +15188,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       broadcastCreated: broadcastSessionCreated,
     }),
     send: sendHandoffInput,
-    sendTaskReturn: (params, assertAccess) => deliverRemotePluginTaskReturn(params, assertAccess, {
-      send: sendHandoffInput,
-      open: (sender, target, deliveryId) => withPluginTaskService(service => service.openFollowUp(sender, target, deliveryId)),
-      name: pluginId => sanitizeSourceName(getInstalledGhostName(pluginId)),
-      abandon: async runId => { await withPluginTaskService(service => service.abandonFollowUp(runId)); },
-    }),
+    sendTaskReturn: async (params, assertAccess) => {
+      // Admission and cleanup use the same owner-bound receipt store, even if the device disconnects.
+      const service = pluginTaskServiceForCurrentOwner?.();
+      if (!service) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Task storage is unavailable.' };
+      return deliverRemotePluginTaskReturn(params, assertAccess, {
+        send: sendHandoffInput, open: service.openFollowUp, abandon: service.abandonFollowUp,
+        name: pluginId => sanitizeSourceName(getInstalledGhostName(pluginId)),
+      });
+    },
     validate: (deviceId, input, _assertAccess, explainSourceControlDisabled) => verifyTaskActionReceiptRemotely(
       () => invokeBotPeer(deviceId, 'maker:session:handoff', [{ action: 'validate-task-action', ...input }]),
       input.release,

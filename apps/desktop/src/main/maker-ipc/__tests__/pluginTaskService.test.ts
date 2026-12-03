@@ -1,5 +1,6 @@
 import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import { deliverRemotePluginTaskReturn, withRemotePluginTaskCreation } from '../remotePluginTaskReturn.js';
+import { bindTaskActionInput, taskActionInputGuard } from '../taskActionAuthorization.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -1006,36 +1007,108 @@ it('delivers one plugin-visible final answer when an authenticated child replies
   const creation = withRemotePluginTaskCreation('peer::child',
     child => service.noteOpenedTask(task.taskId, [parent.inputMessageId], child),
     async () => { await received; return { ...accepted, wakeKind: 'created' }; });
-  // Lose the first queue acknowledgement. A retry must reuse the pending input and its authority.
-  send.mockResolvedValueOnce({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'fixture acknowledgement lost' });
   const returning = receiver('peer', request);
   await lookupRequested;
   expect(open).not.toHaveBeenCalledWith('peer::child', task.taskId, expect.any(String));
   acknowledge();
   await creation;
-  expect(await returning).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
-  expect(released).not.toContain('return');
-  const retried = handle();
-  expect((await retried('peer', request)).ok).toBe(true);
-  const input = send.mock.calls[2][0];
-  expect(input.clientId).toBe(send.mock.calls[1][0].clientId);
+  expect((await returning).ok).toBe(true);
+  const input = send.mock.calls[1][0];
   expect(input).toMatchObject({ clientId: expect.stringMatching(/^plugin-task:/), forceQueue: true,
     resumeWithStoredPermissionMode: true, taskActionDeliveryGuard: expect.any(Function),
     origin: { kind: 'session', senderSessionId: 'peer::child', pluginReply: { pluginId: 'p', relay } } });
-  expect(await retried('peer', request)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await receiver('peer', request)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
   // No queue action until the transport validates; dispatch-time validation remains on the accepted input.
   await input.taskActionDeliveryGuard!();
   const pending = await service.openFollowUp('peer::child', task.taskId, 'remote-task-action:return');
   expect(pending?.clientId).toBe(input.clientId);
-  expect(pending?.alreadyConsumed).toBeUndefined();
+  expect(pending?.previousDelivery).toBe(true);
   await service.accept(task.taskId, { clientId: input.clientId! }, f.execution);
   await service.settle(task.taskId, f.execution, 'completed', 'fixture-answer');
   // Even with a fresh in-memory transport claim table, a consumed receipt cannot run the turn twice.
   expect((await handle()('peer', request)).ok).toBe(false);
-  expect(send).toHaveBeenCalledTimes(3);
+  expect(send).toHaveBeenCalledTimes(2);
   const replies = (await service.listRuns('p', task.taskId)).items.filter(run => run.followUpOf === parent.runId);
   expect(replies).toHaveLength(1);
   expect(replies[0]).toMatchObject({ status: 'completed', outputMessageId: 'fixture-answer' });
+});
+
+// A receiver restart preserves the queue body and run receipt, but drops the in-memory guard.
+it('keeps a restored follow-up unconfirmed and settles only proven pre-queue failures', async () => {
+  const f = fixture();
+  const task = await f.create();
+  const parent = await f.service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+    requestKey: 'parent', text: 'Fixture question', followUps: true });
+  await f.service.noteOpenedTask(task.taskId, [parent.inputMessageId], 'peer::child');
+  type Item = Parameters<AgentInputCoordinator['enqueue']>[1];
+  let snapshot: Item[] = [];
+  const queueDeps: AgentInputCoordinatorDeps = {
+    isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
+    sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
+    loadQueueSnapshot: async () => structuredClone(snapshot),
+    persistQueueSnapshot: (_id, items) => { snapshot = structuredClone(items); },
+  };
+  let queue = new AgentInputCoordinator(queueDeps);
+  await queue.ensureQueueRestored(task.taskId);
+  const send = vi.fn(async (params: SessionHandoffSendParams): Promise<SessionHandoffSendResult> => {
+    if (params.message === 'before') throw new Error('Fixture preparation failed');
+    const clientId = params.clientId!;
+    const item: Item = {
+      clientId, origin: params.origin, text: params.message, persistedContent: params.message, model: 'model',
+      effort: 'medium', permissionMode: 'default', workingDir: '/fixture',
+      chatMessage: { clientId, role: 'user', content: params.message, isStreaming: false, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'model', effort: 'medium', permissionMode: 'default',
+        workingDir: '/fixture', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+    };
+    bindTaskActionInput(task.taskId, item, params.taskActionDeliveryGuard);
+    params.assertDispatchCurrent?.();
+    queue.enqueue(task.taskId, item);
+    if (params.message === 'after') throw new Error('Fixture lost acknowledgement');
+    return { ok: true, wakeKind: 'queued', agentKind: 'codex', targetTitle: null, targetLastUserSendAt: null };
+  });
+  const released = new Set<string>();
+  const receiver = () => createSessionHandoffHandler({ send,
+    validate: async (_peer, { receiptId, release }) => {
+      if (release) { released.add(receiptId); return true; }
+      return !released.has(receiptId);
+    },
+    sendTaskReturn: (input, guard) => deliverRemotePluginTaskReturn(input, guard, {
+      send, open: f.service.openFollowUp, name: () => undefined, abandon: f.service.abandonFollowUp,
+    }),
+  });
+  const wire = (key: string) => ({ sessionId: task.taskId, sender: { sessionId: 'child' }, taskActionReceipt: key, message: key });
+  const first = receiver();
+  await expect(first('peer', wire('before'))).resolves.toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+  const runs = () => f.service.listRuns('p', task.taskId);
+  const failed = (await runs()).items.find(row => row.followUpOf === parent.runId)!;
+  expect(failed.status).toBe('failed');
+  expect(snapshot).toHaveLength(0);
+  expect(released.has('before')).toBe(true);
+  expect(await first('peer', wire('before'))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+
+  expect(await first('peer', wire('queued'))).toMatchObject({ ok: true, wakeKind: 'queued' });
+  expect(snapshot).toHaveLength(1);
+  const pendingId = snapshot[0].clientId;
+  queue = new AgentInputCoordinator(queueDeps);
+  await queue.ensureQueueRestored(task.taskId);
+  const restored = queue.getQueueControlSnapshot(task.taskId).pendingQueue[0]!;
+  expect(restored.clientId).toBe(pendingId);
+  await expect(taskActionInputGuard(task.taskId, restored)!()).rejects.toThrow('AUTHORIZATION_REQUIRED');
+  const restarted = receiver();
+  expect(await restarted('peer', wire('queued'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(snapshot.map(item => item.clientId)).toEqual([pendingId]);
+  expect(released.has('queued')).toBe(false);
+
+  expect(await restarted('peer', wire('after'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(await restarted('peer', wire('after'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(snapshot).toHaveLength(2);
+  expect(released.has('after')).toBe(false);
+  const followUps = (await runs()).items.filter(run => run.followUpOf === parent.runId);
+  expect(followUps).toHaveLength(3);
+  expect(followUps.filter(run => run.status === 'failed').map(run => run.runId)).toEqual([failed.runId]);
 });
 
 it('keeps a lost creation acknowledgement recoverable without registering a proven rejection', async () => {

@@ -270,8 +270,8 @@ export interface PluginTaskServiceDeps {
 /** What the Host delivers a follow-up input under (openFollowUp). */
 export interface PluginTaskFollowUp {
   runId: string;
-  /** A replay found a run already accepted or settled; never enqueue it again. */
-  alreadyConsumed?: true;
+  /** This authenticated delivery already has a receipt. Its original queue admission may be unknown. */
+  previousDelivery?: true;
   /** The input's clientId; the coordinator's accept() ties the run to it. */
   clientId: string;
   pluginId: string;
@@ -1203,7 +1203,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
               const run = JSON.parse(previous.payload) as PluginTaskRun;
               if (run.followUpOf !== data.runId) return undefined;
               return { runId: run.runId, clientId: run.inputMessageId, pluginId: link.pluginId,
-                ...(run.execution || terminal(run) ? { alreadyConsumed: true as const } : {}), ...(relay ? { relay } : {}) };
+                previousDelivery: true, ...(relay ? { relay } : {}) };
             }
           }
           const runId = id();

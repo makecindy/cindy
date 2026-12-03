@@ -51,6 +51,8 @@ function initialTaskActionReceiptRejection(error: unknown) {
 }
 
 export interface SessionHandoffSendParams {
+  /** Host-only: runs synchronously immediately before the forced queue admission. */
+  assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
   forceQueue?: boolean;
