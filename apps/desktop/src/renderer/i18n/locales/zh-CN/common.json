@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "远程连接尚未就绪，请检查网络后重试。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任务暂不支持切换 Harness。请选择当前 Harness 下的模型，或使用所需 Harness 新建 SSH 任务。",
@@ -1826,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "跟随上一次选择",
       "title": "新任务默认权限"
     },
     "imConnection": {
@@ -9558,8 +9560,8 @@
         "subscribeStartTask": "可为新任务选模型",
         "subscribeStartTaskDetail": "新任务选了它提供的模型时，它会看第一条消息，从你已连接的模型里选一个。这个节点只在第一条消息发出前运行一次。",
         "card": "渲染消息卡片",
-        "cardExternalLink": "卡片内可声明外链，经你确认后打开浏览器",
-        "cardExternalLinkDetail": "卡片中的链接点击后会弹出确认框，你同意后才会在系统浏览器中打开；仅限 http/https 地址。",
+        "cardExternalLink": "点击卡片内的外部链接会直接打开浏览器",
+        "cardExternalLinkDetail": "卡片中的链接点击后会直接在系统浏览器中打开；仅限 http/https 地址。",
         "notify": "可弹出系统提示(屏幕顶部的轻提示)",
         "notifyDetail": "提示内容由这个插件提供，提示上会标注它的名字；自动消失，不会打断你的操作。",
         "badge": "可在插件入口点亮未读提醒",
@@ -13484,6 +13486,7 @@
         "settings": {
           "assistantComputer": "执行电脑",
           "chooseComputer": "选择电脑",
+          "thisComputer": "本机",
           "notifications": {
             "title": "消息通知",
             "all": "所有消息",
@@ -24906,7 +24909,11 @@
       "lessBusy": "其他来源正在运行任务，先用空闲的它",
       "paygFallback": "订阅与共享暂不可用，改用按量付费来源兜底",
       "paygReserve": "按量付费来源，其余来源不可用时再兜底",
-      "standbyQuotaNeutral": "还剩 {{left}}% 配额，{{reset}} 重置，这次没轮到"
+      "standbyQuotaNeutral": "还剩 {{left}}% 配额，{{reset}} 重置，这次没轮到",
+      "secondaryFallback": "主力来源暂不可用或较紧，改用备用来源",
+      "secondaryReserve": "备用层级，主力来源可用时暂不使用",
+      "tierFallback": "主力与备用来源暂不可用，改用兜底来源",
+      "tierReserve": "兜底层级，前序来源不可用时再使用"
     },
     "settings": {
       "autoSwitch": {
@@ -24991,7 +24998,17 @@
         "needOtherRoute": "再建一个路由，才能按时段改走它。"
       },
       "sourceEffortFollow": "跟随路由",
-      "sourceEffort": "这个来源的推理强度"
+      "sourceEffort": "这个来源的推理强度",
+      "tier": "优先级",
+      "tierAria": "「{{name}}」的优先级",
+      "tierHint": "按「主力 → 备用 → 兜底」依次选用，同档内按配额与负载自动分配。",
+      "tierDefault": "默认",
+      "tierFollowSource": "跟随来源",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "备用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "现在怎么走",

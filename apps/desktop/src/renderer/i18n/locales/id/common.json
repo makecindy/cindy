@@ -1362,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
+    "DEVICE_LINK_NOT_CONNECTED": "Koneksi jarak jauh belum siap. Periksa jaringan Anda lalu coba lagi.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
@@ -1856,6 +1857,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Gunakan pilihan terakhir",
       "title": "Izin bawaan untuk tugas baru"
     },
     "imConnection": {
@@ -13533,6 +13535,7 @@
         "settings": {
           "assistantComputer": "Komputer pelaksana",
           "chooseComputer": "Pilih komputer",
+          "thisComputer": "Komputer ini",
           "notifications": {
             "title": "Notifikasi pesan",
             "all": "Semua pesan",
@@ -25008,7 +25011,11 @@
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
       "paygReserve": "Cadangan bayar-per-pakai; hanya dipakai saat sumber lain tidak tersedia",
-      "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini"
+      "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini",
+      "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
+      "secondaryReserve": "Tingkat cadangan; disimpan selama sumber utama tersedia",
+      "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat",
+      "tierReserve": "Tingkat darurat; hanya dipakai saat tingkat lebih tinggi tidak tersedia"
     },
     "settings": {
       "autoSwitch": {
@@ -25093,7 +25100,17 @@
         "needOtherRoute": "Buat mode lain agar bisa beralih ke mode itu sesuai waktu."
       },
       "sourceEffortFollow": "Ikuti rute",
-      "sourceEffort": "Tingkat penalaran untuk sumber ini"
+      "sourceEffort": "Tingkat penalaran untuk sumber ini",
+      "tier": "Prioritas",
+      "tierAria": "Prioritas untuk “{{name}}”",
+      "tierHint": "Menggunakan Utama, lalu Cadangan, lalu Darurat. Di dalam tingkat yang sama, dipilih berdasarkan kuota dan beban.",
+      "tierDefault": "Bawaan",
+      "tierFollowSource": "Ikuti sumber",
+      "tierOptions": {
+        "primary": "Utama",
+        "secondary": "Cadangan",
+        "fallback": "Darurat"
+      }
     },
     "overview": {
       "mapTitle": "Cara tugas baru memilih model",
