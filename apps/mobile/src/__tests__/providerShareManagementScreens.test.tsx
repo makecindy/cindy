@@ -403,7 +403,8 @@ it('does not start another quota round when the owner pulls to refresh and leave
   await waitFor(() => expect(held).toHaveLength(2));
   page.unmount();
   await act(async () => { for (const resolve of held!.splice(0)) resolve(); });
-  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  // 迟到的回包在微任务里走完(读名单与组状态都不经计时器)，让出一轮宏任务即可看到结果，不靠真实等待。
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); });
 
   // 页面已经不在：迟到的回包不再引出对组内每台电脑的额度读取。
   expect(computer.count('quota-account')).toBe(2);
