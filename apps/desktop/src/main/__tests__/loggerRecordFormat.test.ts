@@ -520,11 +520,31 @@ describe('main 日志的记录边界（写侧）', () => {
       // 经 INFO 落盘与 collectLogs 后不得把 UNC 家目录里的 apps/desktop 误认作仓库锚点而泄露 Al。
       homedirSpy.mockReturnValue('\\\\corp\\apps\\desktop\\Al');
       class VmUncShortUserEmitter extends EventEmitter {}
-      vm.runInNewContext(
-        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
-        { TargetEmitter: VmUncShortUserEmitter },
-        { filename: '\\\\corp\\apps\\desktop\\Al\\app.js' },
-      );
+      // Vitest 的 vite-node source-map 钩子会在读 warning.stack 时对栈帧路径调 fs.existsSync；
+      // 在 Windows 上对不存在的 UNC 路径 \\corp\... 会触发 SMB 网络解析并同步阻塞事件循环 >2s。
+      // 仅在触发与派发这条真实 warning 期间切回 V8 原生栈格式（也是打包后生产环境的真实路径）。
+      const prevPrepareStackTrace = Error.prepareStackTrace;
+      let onWarning: (() => void) | undefined;
+      try {
+        Reflect.deleteProperty(Error, 'prepareStackTrace');
+        const warningHandled = new Promise<void>((resolve) => {
+          onWarning = () => resolve();
+          process.once('warning', onWarning);
+        });
+        vm.runInNewContext(
+          `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
+          { TargetEmitter: VmUncShortUserEmitter },
+          { filename: '\\\\corp\\apps\\desktop\\Al\\app.js' },
+        );
+        await warningHandled;
+      } finally {
+        if (onWarning) process.removeListener('warning', onWarning);
+        if (prevPrepareStackTrace) {
+          Error.prepareStackTrace = prevPrepareStackTrace;
+        } else {
+          Reflect.deleteProperty(Error, 'prepareStackTrace');
+        }
+      }
       const uncContent = await readMainLogContaining(
         'MaxListenersExceededWarning emitter=VmUncShortUserEmitter',
       );
