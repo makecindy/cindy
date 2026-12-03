@@ -376,12 +376,14 @@ export {
   capabilitiesForTask,
   inferTaskType,
   planTask,
+  routableRoutes,
 } from './routePreview.js';
 export type {
   CandidateOptions,
+  PlanTaskInput,
   ProviderDirectoryEntry,
   ProviderModelEntry,
-  PlanTaskInput,
+  RoutableRoute,
 } from './routePreview.js';
 export type {
   CatalogRouteEntry,

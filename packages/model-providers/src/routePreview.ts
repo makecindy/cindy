@@ -8,6 +8,10 @@
  *   - 成本必须能说清口径：调用方给实测值，否则用 Arena 每任务中位成本；两者都没有就是未知，
  *     未知成本的路线会被 `selectRoute` 排除，而不是按统一常量假装便宜。
  *
+ * 准入规则只有**一份实现**（`routableRoutes()`）：候选摊平与榜单目录都从它派生，
+ * 任何新增的目录字段（停用、别名、付费、运行时开关……）只在这里加一次。供应商的
+ * 连接态与停用态仍由 registry 决定，这里只做投影，不重新定义"供应商可用"。
+ *
  * 不做 IO、不发请求；决策结果由调用方记录。
  */
 import { arenaCostCentsFor } from './modelLeaderboard.js';
@@ -69,17 +73,23 @@ export function capabilitiesForRoute(engine: RouteEngine): readonly string[] {
   return engine === 'acp' ? ['text'] : ['text', 'terminal'];
 }
 
-/** 只保留真正可路由的路线；未连接、停用、没有档位的都不进候选，也不会被误派。 */
-export function candidatesFromProviders(
-  providers: readonly ProviderDirectoryEntry[],
-  taskType: RouteTaskType,
-  options: CandidateOptions = {},
-): { candidates: RouteCandidate[]; catalog: CatalogEfforts } {
-  const measuredCost = options.costPerTaskCents;
-  const candidates: RouteCandidate[] = [];
-  const efforts: Array<{ engine: RouteEngine; provider: string; model: string; efforts: readonly string[] }> = [];
-  const seen = new Set<string>();
+export interface RoutableRoute {
+  engine: RouteEngine;
+  provider: string;
+  model: string;
+  /** 目录为这条路线声明的推理档；一定非空（没声明的模型不出现）。 */
+  efforts: readonly string[];
+}
 
+/**
+ * 本机真正可路由的路线：唯一准入投影。
+ *
+ * 排除顺序（每条都对应一个真实事故）：未连接 / 停用供应商 → 合并别名 / 已移除 →
+ * 路由表里没有这个运行时 / 运行时被关掉 → 停用模型 / 需付费开通 → 没声明推理档。
+ * 调用方不要另写一份过滤：候选、榜单、工单都从这里取。
+ */
+export function routableRoutes(providers: readonly ProviderDirectoryEntry[]): RoutableRoute[] {
+  const routes: RoutableRoute[] = [];
   for (const provider of providers) {
     if (provider.connected === false || provider.suspended === true) continue;
     // 合并别名与已移除的条目只为旧路线解析保留，不能当新派单的目标。
@@ -94,29 +104,40 @@ export function candidatesFromProviders(
         const declared = [...new Set(model.efforts ?? [])];
         // 没有声明档位 → 没有可承诺的路线；留给调用方去补目录，不在这里编一个。
         if (model.effortsUnknown === true || declared.length === 0) continue;
-        const capabilities = capabilitiesForRoute(engine as RouteEngine);
-        for (const effort of declared) {
-          const key = `${engine}|${provider.id}|${model.id}|${effort}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const reference = arenaCostCentsFor(model.id, effort, taskType);
-          const costCeilingCents = measuredCost ?? reference;
-          candidates.push({
-            engine: engine as RouteEngine,
-            provider: provider.id,
-            model: model.id,
-            effort,
-            available: true,
-            capabilities,
-            ...(costCeilingCents === undefined ? {} : { costCeilingCents }),
-            costSource: measuredCost === undefined ? 'arena-median' : 'measured',
-          });
-        }
-        efforts.push({ engine: engine as RouteEngine, provider: provider.id, model: model.id, efforts: declared });
+        routes.push({ engine: engine as RouteEngine, provider: provider.id, model: model.id, efforts: declared });
       }
     }
   }
-  return { candidates, catalog: catalogFrom(efforts) };
+  return routes;
+}
+
+/** 只保留真正可路由的路线；未连接、停用、没有档位的都不进候选，也不会被误派。 */
+export function candidatesFromProviders(
+  providers: readonly ProviderDirectoryEntry[],
+  taskType: RouteTaskType,
+  options: CandidateOptions = {},
+): { candidates: RouteCandidate[]; catalog: CatalogEfforts } {
+  const measuredCost = options.costPerTaskCents;
+  const candidates: RouteCandidate[] = [];
+  const routes = routableRoutes(providers);
+  for (const route of routes) {
+    const capabilities = capabilitiesForRoute(route.engine);
+    for (const effort of route.efforts) {
+      const reference = arenaCostCentsFor(route.model, effort, taskType);
+      const costCeilingCents = measuredCost ?? reference;
+      candidates.push({
+        engine: route.engine,
+        provider: route.provider,
+        model: route.model,
+        effort,
+        available: true,
+        capabilities,
+        ...(costCeilingCents === undefined ? {} : { costCeilingCents }),
+        costSource: measuredCost === undefined ? 'arena-median' : 'measured',
+      });
+    }
+  }
+  return { candidates, catalog: catalogFrom(routes) };
 }
 
 function catalogFrom(

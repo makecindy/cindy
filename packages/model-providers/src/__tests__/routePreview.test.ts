@@ -13,6 +13,7 @@ import {
   inferTaskType,
   normalizeEffort,
   planTask,
+  routableRoutes,
   type ProviderDirectoryEntry,
 } from '../index.js';
 
@@ -90,6 +91,19 @@ describe('候选摊平', () => {
   it('调用方给实测成本时覆盖参考价', () => {
     const { candidates } = candidatesFromProviders(providers(), 'code', { costPerTaskCents: 3 });
     expect(candidates.every((item) => item.costCeilingCents === 3 && item.costSource === 'measured')).toBe(true);
+  });
+});
+
+describe('唯一准入投影', () => {
+  it('候选与榜单取自同一份投影：候选里有的，榜单一定也能标出来', () => {
+    const directory = providers();
+    const routes = routableRoutes(directory);
+    const { candidates } = candidatesFromProviders(directory, 'code');
+    const routeKeys = new Set(routes.flatMap((route) => route.efforts.map((e) => `${route.engine}|${route.provider}|${route.model}|${e}`)));
+    expect(candidates.length).toBe(routeKeys.size);
+    for (const candidate of candidates) {
+      expect(routeKeys.has(`${candidate.engine}|${candidate.provider}|${candidate.model}|${candidate.effort}`)).toBe(true);
+    }
   });
 });
 
