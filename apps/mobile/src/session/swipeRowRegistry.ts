@@ -14,7 +14,7 @@ import {
 } from '@/session/sessionSelection';
 
 /** swipe / 选项菜单可触发的全部动作。rename 无补丁形态(走重命名弹窗),单独排除。 */
-export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'snooze' | 'wake';
+export type SessionSwipeAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete' | 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake';
 
 /**
  * Where the options sheet was opened. The pinned section is a shortcut list without the inbox
@@ -359,6 +359,7 @@ export function buildSessionActionMenu(
   status?: string | null,
   snooze?: { snoozedUntil?: string | null; snoozedAt?: string | null; userSendAt?: string | null },
   allowAiRename = false,
+  allowFork = false,
 ): SessionActionMenuItem[] {
   const pinToggle = pinToggleAction(pinnedAt);
   const statusToggle = statusToggleAction(status);
@@ -366,6 +367,7 @@ export function buildSessionActionMenu(
     { action: 'rename', label: i18n.t('session.menu.renameAction') },
     ...(allowAiRename ? [{ action: 'aiRename' as const, label: i18n.t('devices.list.renameSession.aiAction') }] : []),
     { action: pinToggle.action, label: pinToggle.label },
+    ...(allowFork && status === 'active' ? [{ action: 'fork' as const, label: i18n.t('session.menu.fork') }] : []),
     ...(status !== 'archived' && snooze ? [
       { action: 'snooze' as const, label: i18n.t('devices.list.menu.inbox.snooze') },
       ...(taskSnoozeUntil(snooze) > Date.now() ? [{ action: 'wake' as const, label: i18n.t('devices.list.menu.inbox.wake') }] : []),
@@ -377,7 +379,7 @@ export function buildSessionActionMenu(
 
 /** swipe 动作 → patchSessionMeta 补丁(rename 走重命名弹窗,不在此列)。 */
 export function swipeActionPatch(
-  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'snooze' | 'wake'>,
+  action: Exclude<SessionSwipeAction, 'rename' | 'aiRename' | 'fork' | 'snooze' | 'wake'>,
   now?: number,
 ): MobileSessionBulkPatch {
   return mobileSessionBulkPatch(action, now);
