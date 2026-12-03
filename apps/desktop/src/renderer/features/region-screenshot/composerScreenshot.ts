@@ -51,23 +51,27 @@ export async function startComposerScreenshot(draftKey: string): Promise<boolean
  *
  * 快捷键截图的「添加到输入框」要落到用户眼前那个输入框实际使用的草稿键:
  * 编辑排队消息时是 `queue-edit:*`, 伙伴任务页里是嵌入的任务会话, 都不能从路由推断。
- * 隐藏的保活页面也挂着输入框, 所以只认此刻可见的; 同时可见多个时取最近获得焦点的。
+ * 隐藏的保活页面、被零宽布局容器裁掉的面板也挂着输入框, 所以只认此刻真正露出来的;
+ * 同时露出多个时取用户最近真正聚焦过的那个 (按元素记, 换草稿键也不丢),
+ * 都没聚焦过才按登记先后取最新的 —— 登记顺序不能盖过真实的聚焦顺序。
  */
 interface ComposerTarget {
   draftKey: string;
   element: () => HTMLElement | null;
-  activeAt: number;
+  registeredAt: number;
 }
 
 const composerTargets = new Set<ComposerTarget>();
-let activitySeq = 0;
+const lastFocusedAt = new WeakMap<HTMLElement, number>();
+let seq = 0;
 let focusListenerInstalled = false;
 
 function markFocusedComposer(event: FocusEvent): void {
-  const node = event.target;
-  if (!(node instanceof Node)) return;
+  const node = event.target as Node | null;
+  if (typeof node?.nodeType !== 'number') return;
   for (const target of composerTargets) {
-    if (target.element()?.contains(node)) target.activeAt = ++activitySeq;
+    const element = target.element();
+    if (element?.contains(node)) lastFocusedAt.set(element, ++seq);
   }
 }
 
@@ -77,27 +81,58 @@ export function registerComposerTarget(draftKey: string, element: () => HTMLElem
     focusListenerInstalled = true;
     document.addEventListener('focusin', markFocusedComposer, true);
   }
-  const target: ComposerTarget = { draftKey, element, activeAt: ++activitySeq };
+  const target: ComposerTarget = { draftKey, element, registeredAt: ++seq };
   composerTargets.add(target);
   return () => {
     composerTargets.delete(target);
   };
 }
 
+/** 元素与视口、以及所有裁切内容的祖先 (overflow 非 visible) 的交集是否还有面积。 */
+function hasVisibleArea(element: HTMLElement): boolean {
+  const rect = element.getBoundingClientRect();
+  let { left, top, right, bottom } = rect;
+  right = Math.min(right, window.innerWidth);
+  bottom = Math.min(bottom, window.innerHeight);
+  left = Math.max(left, 0);
+  top = Math.max(top, 0);
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (right <= left || bottom <= top) return false;
+    const style = getComputedStyle(parent);
+    const clipX = style.overflowX !== 'visible';
+    const clipY = style.overflowY !== 'visible';
+    if (!clipX && !clipY) continue;
+    const box = parent.getBoundingClientRect();
+    if (clipX) {
+      left = Math.max(left, box.left);
+      right = Math.min(right, box.right);
+    }
+    if (clipY) {
+      top = Math.max(top, box.top);
+      bottom = Math.min(bottom, box.bottom);
+    }
+  }
+  return right > left && bottom > top;
+}
+
 function isComposerVisible(element: HTMLElement | null): element is HTMLElement {
   if (!element?.isConnected) return false;
-  if (typeof element.checkVisibility === 'function') {
-    return element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  }
-  return element.getClientRects().length > 0;
+  if (typeof element.checkVisibility === 'function'
+    && !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+  return hasVisibleArea(element);
 }
 
 /** 当前可见输入框的草稿键; 没有可见的输入框时返回 null。 */
 export function resolveVisibleComposerDraftKey(): string | null {
-  let best: ComposerTarget | null = null;
+  let best: { target: ComposerTarget; focusedAt: number } | null = null;
   for (const target of composerTargets) {
-    if (!isComposerVisible(target.element())) continue;
-    if (!best || target.activeAt > best.activeAt) best = target;
+    const element = target.element();
+    if (!isComposerVisible(element)) continue;
+    const focusedAt = lastFocusedAt.get(element) ?? 0;
+    if (!best || focusedAt > best.focusedAt
+      || (focusedAt === best.focusedAt && target.registeredAt > best.target.registeredAt)) {
+      best = { target, focusedAt };
+    }
   }
-  return best?.draftKey ?? null;
+  return best?.target.draftKey ?? null;
 }

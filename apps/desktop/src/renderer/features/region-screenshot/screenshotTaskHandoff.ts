@@ -143,6 +143,9 @@ export function applyScreenshotComposeRequest(
       ?? NEW_MAKER_DRAFT_KEY;
     // 新任务草稿可能正被上一次「翻译」等保管着, 先放回原稿再追加。
     if (draftKey === NEW_MAKER_DRAFT_KEY) finishPendingRestore?.();
+    // 上一次「翻译 / 解释 / 提取文字」可能还在等发送 (等模型就绪或输入锁): 只要旧截图仍在
+    // 草稿里, 它会把整份草稿连同这张截图一起发出。「添加到输入框」不发送, 先取消它。
+    takeComposerSubmitRequest(draftKey);
     appendScreenshotToDraft(draftKey, screenshotAttachment(request));
     if (!request.target && draftKey === NEW_MAKER_DRAFT_KEY && pathname !== '/cc-agent/new') {
       navigate('/cc-agent/new');
