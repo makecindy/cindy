@@ -10,6 +10,7 @@ import {
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
   isOrcaWorkerPrefsWindowUnavailable,
+  isSharedTaskPeer,
   parseOrcaWorkerRoles,
   parseOrcaWorkerPermissionPreference,
   type OrcaWorkerPermissionPreference,
@@ -342,7 +343,7 @@ export function CreateWorkerPopover({
   const [pluginEngine, setPluginEngine] = useState<PluginEngineSelection | null>(null);
   useEffect(() => { if (!open) setPluginEngine(null); }, [open]);
   useEffect(() => { setPluginEngine(null); }, [executionDeviceId]);
-  const pluginEnginesAllowed = pluginEnginesEnabled && !sshRemote;
+  const pluginEnginesAllowed = pluginEnginesEnabled && !sshRemote && !isSharedTaskPeer(workerHostDeviceId ?? '');
   const rememberedPluginDeviceIds = useMemo(
     () => (pluginEngine?.deviceId ? [pluginEngine.deviceId] : []),
     [pluginEngine?.deviceId],
@@ -353,42 +354,6 @@ export function CreateWorkerPopover({
     hostDeviceId: workerHostDeviceId,
     rememberedDeviceIds: rememberedPluginDeviceIds,
   });
-  const activePluginEngine = useMemo(
-    () => (pluginEnginesAllowed ? resolveActivePluginEngine(pickerPluginEngines.engines, pluginEngine) : null),
-    [pluginEnginesAllowed, pickerPluginEngines.engines, pluginEngine],
-  );
-  const pluginEnginePicker = useMemo(
-    () => pluginEnginesAllowed && (pickerPluginEngines.hasSources || !!pluginEngine)
-      ? {
-          engines: pickerPluginEngines.engines,
-          active: activePluginEngine
-            ? {
-                providerId: activePluginEngine.engine.providerId,
-                modelId: activePluginEngine.modelId,
-                ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
-                ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
-              }
-            : null,
-          readCatalogue: pickerPluginEngines.readCatalogue,
-          onSelect: (selection: PluginEngineSelection) => {
-            setModelGroup(null);
-            setAgentDeviceId(selection.deviceId ?? null);
-            setPluginEngine((previous) => {
-              const sameChoice = previous?.providerId === selection.providerId
-                && (previous?.deviceId ?? null) === (selection.deviceId ?? null);
-              const effort = selection.effort ?? (sameChoice ? previous?.effort : undefined);
-              return {
-                providerId: selection.providerId,
-                modelId: selection.modelId,
-                ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
-                ...(effort ? { effort } : {}),
-              };
-            });
-          },
-        }
-      : undefined,
-    [pluginEnginesAllowed, pickerPluginEngines.hasSources, pickerPluginEngines.engines, pickerPluginEngines.readCatalogue, pluginEngine, activePluginEngine],
-  );
   const trimmedRemoteDir = remoteDir.trim();
   const remoteDirInvalid =
     !!executionDevice && remoteDirMode === 'path' && !isAbsoluteRemoteDir(trimmedRemoteDir);
@@ -433,6 +398,48 @@ export function CreateWorkerPopover({
     && sshRemote !== true
     && (!executionDeviceId || executionDevice?.supportsAgentDevice === true)
     && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerAgentDevice === true);
+  const visiblePluginEngines = useMemo(
+    () => (agentLocationSelectable
+      ? pickerPluginEngines.engines
+      : pickerPluginEngines.engines.filter((engine) => !engine.deviceId)),
+    [agentLocationSelectable, pickerPluginEngines.engines],
+  );
+  const activePluginEngine = useMemo(
+    () => (pluginEnginesAllowed ? resolveActivePluginEngine(visiblePluginEngines, pluginEngine) : null),
+    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine],
+  );
+  const pluginEnginePicker = useMemo(
+    () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
+      ? {
+          engines: visiblePluginEngines,
+          active: activePluginEngine
+            ? {
+                providerId: activePluginEngine.engine.providerId,
+                modelId: activePluginEngine.modelId,
+                ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
+                ...(activePluginEngine.effort ? { effort: activePluginEngine.effort } : {}),
+              }
+            : null,
+          readCatalogue: pickerPluginEngines.readCatalogue,
+          onSelect: (selection: PluginEngineSelection) => {
+            setModelGroup(null);
+            setAgentDeviceId(selection.deviceId ?? null);
+            setPluginEngine((previous) => {
+              const sameChoice = previous?.providerId === selection.providerId
+                && (previous?.deviceId ?? null) === (selection.deviceId ?? null);
+              const effort = selection.effort ?? (sameChoice ? previous?.effort : undefined);
+              return {
+                providerId: selection.providerId,
+                modelId: selection.modelId,
+                ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+                ...(effort ? { effort } : {}),
+              };
+            });
+          },
+        }
+      : undefined,
+    [pluginEnginesAllowed, visiblePluginEngines, agentLocationSelectable, pickerPluginEngines.hasSources, pickerPluginEngines.readCatalogue, activePluginEngine],
+  );
   const modelGroupsAllowed = open
     && (!leadDeviceId || taskHostCaps?.supportsOrcaWorkerModelGroup === true)
     && (!executionDeviceId || executionDevice?.supportsModelGroup === true);
@@ -698,8 +705,8 @@ export function CreateWorkerPopover({
     return () => { active = false; };
   }, [open, sshRemote, owner, permissionScope, permissionRequest]);
   useEffect(() => {
-    if (open && !executionDeviceId && !modelSelectionChosenRef.current) setAgentDeviceId(leadAgentDeviceId ?? null);
-  }, [leadAgentDeviceId, executionDeviceId, open]);
+    if (open && !executionDeviceId && !modelSelectionChosenRef.current && !pluginEngine) setAgentDeviceId(leadAgentDeviceId ?? null);
+  }, [leadAgentDeviceId, executionDeviceId, open, pluginEngine]);
 
   // 可选运行设备：每次打开读一次；读不到就只有这台电脑，不提示错误。
   useEffect(() => {
@@ -1173,8 +1180,11 @@ export function CreateWorkerPopover({
     [builtinRoleName, confirmDialog, leadDeviceId, listedRoles, selectRole, selectedRole, t],
   );
   // 选了 Lead 之外的位置、但任务所在电脑现在不能带这个字段(能力还在读 / 已降级)：不能悄悄按 Lead 的位置建。
+  const selectedAgentDeviceId = activePluginEngine
+    ? (activePluginEngine.engine.deviceId ?? null)
+    : agentDeviceId;
   const agentLocationUnsendable =
-    !agentLocationSelectable && agentDeviceId !== (executionDeviceId ? null : leadAgentDeviceId ?? null);
+    !agentLocationSelectable && selectedAgentDeviceId !== (executionDeviceId ? null : leadAgentDeviceId ?? null);
   // Keep the remembered route intact; explain the blocked form only after its catalog settles.
   const savedModelUnavailable = !modelGroup && prefsRestored && !modelCatalogLoading
     && (activeCaps !== null || activeCapabilitiesState.error !== null)
@@ -1188,9 +1198,9 @@ export function CreateWorkerPopover({
     activeRole.length <= 32 &&
     !remoteDirInvalid &&
     (!requireWorkerPermissionModeSupport || !remoteWorkerPermissionModeUnsupported) &&
-    // 插件引擎不读内置模型目录与来源。
+    // 插件引擎不读内置模型目录与来源，仍须确认所选位置可发送。
     (activePluginEngine
-      ? true
+      ? !agentLocationUnsendable
       : modelGroup
         ? modelGroupsAllowed
         : !remoteModelListBlocked && !agentLocationUnsendable && !rememberedSourceUnavailable && !!currentModel);
