@@ -453,11 +453,11 @@ export class LinuxCaptureSession {
   private lastCursorJson = '';
 
   private pumpLease: string | null = null;
+  private pumpGeneration = 0;
   private pumpTimer: ReturnType<typeof setTimeout> | null = null;
   private pumpHidden = false;
   private pumpBackground = false;
   private pumpForceKeyframe = true;
-  private pumpRunning = false;
 
   constructor(options: {
     env?: NodeJS.ProcessEnv;
@@ -623,17 +623,15 @@ export class LinuxCaptureSession {
     this.pumpHidden = false;
     this.pumpBackground = false;
     this.pumpForceKeyframe = true;
-    this.pumpRunning = true;
     this.lastJpegDigest = '';
     this.lastCursorJson = '';
 
     const cursorOverlay = context?.cursorOverlay === true;
-    const pumpGeneration = this.generation;
+    const pumpGeneration = this.pumpGeneration;
+    const isCurrentPump = () => this.pumpLease === lease && this.pumpGeneration === pumpGeneration;
 
     const step = async () => {
-      if (!this.pumpRunning || this.pumpLease !== lease || pumpGeneration !== this.generation) {
-        return;
-      }
+      if (!isCurrentPump()) return;
       const fps = this.targetFpsFor(settings);
       const durationMs = Math.max(16, Math.round(1000 / fps));
 
@@ -644,11 +642,9 @@ export class LinuxCaptureSession {
 
       const startedAt = Date.now();
       const frame = await this.readFrame(display, cursorOverlay, settings).catch(() => null);
-      if (!this.pumpRunning || this.pumpLease !== lease || pumpGeneration !== this.generation) {
-        return;
-      }
+      if (!isCurrentPump()) return;
 
-      if (frame) {
+      if (frame && !this.pumpHidden) {
         const jpeg = typeof frame === 'string' ? frame : frame.jpeg;
         const cursor = typeof frame === 'string' ? undefined : frame.cursor;
         const digest = crypto.createHash('sha256').update(jpeg).digest('base64');
@@ -667,7 +663,8 @@ export class LinuxCaptureSession {
       }
 
       const elapsed = Date.now() - startedAt;
-      const delay = Math.max(4, durationMs - elapsed);
+      if (!isCurrentPump()) return;
+      const delay = frame ? Math.max(4, durationMs - elapsed) : 250;
       this.scheduleNext(step, delay);
     };
 
@@ -675,7 +672,7 @@ export class LinuxCaptureSession {
   }
 
   private scheduleNext(fn: () => Promise<void>, delayMs: number): void {
-    if (!this.pumpRunning) return;
+    if (this.pumpLease === null) return;
     if (this.pumpTimer) clearTimeout(this.pumpTimer);
     this.pumpTimer = setTimeout(() => {
       this.pumpTimer = null;
@@ -704,6 +701,8 @@ export class LinuxCaptureSession {
 
   private stopChild(): void {
     this.generation += 1;
+    this.lastJpeg = '';
+    this.lastCursor = null;
     this.inFlight = false;
     this.cancelPending?.();
     this.cancelPending = null;
@@ -722,15 +721,13 @@ export class LinuxCaptureSession {
 
   stop(lease?: string): void {
     if (lease && this.pumpLease && this.pumpLease !== lease) return;
-    this.pumpRunning = false;
+    this.pumpGeneration += 1;
     this.pumpLease = null;
     if (this.pumpTimer) {
       clearTimeout(this.pumpTimer);
       this.pumpTimer = null;
     }
-    this.lastJpeg = '';
     this.lastJpegDigest = '';
-    this.lastCursor = null;
     this.lastCursorJson = '';
     this.stopChild();
   }

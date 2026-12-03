@@ -31,6 +31,7 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>
@@ -55,6 +56,20 @@ static const int kStreamMaxRestarts = 3;
 static const int64_t kStreamRestartDelayNs = 350 * NSEC_PER_MSEC;
 
 typedef void (^H264PacketCallback)(NSData *annexB, BOOL keyframe, uint32_t durationMs);
+
+static NSData *encodeSnapshot(CVPixelBufferRef pixels) {
+  CIImage *image = [CIImage imageWithCVPixelBuffer:pixels];
+  CIContext *context = [CIContext contextWithOptions:nil];
+  CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  NSData *jpeg = nil;
+  for (NSNumber *quality in @[@0.55, @0.35, @0.15]) {
+    jpeg = [context JPEGRepresentationOfImage:image colorSpace:color
+      options:@{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: quality}];
+    if (jpeg.length && jpeg.length <= 180000) break;
+  }
+  CGColorSpaceRelease(color);
+  return jpeg.length <= 180000 ? jpeg : nil;
+}
 
 static BOOL writeFramedPacket(int fd, NSData *payload, uint8_t flags, uint32_t durationMs) {
   if (!payload || payload.length == 0 || payload.length > 8 * 1024 * 1024) return NO;
@@ -451,6 +466,7 @@ static NSDictionary *readCursorForBounds(CGRect bounds, CindyCursorImageCache *c
 API_AVAILABLE(macos(12.3))
 @interface H264ScreenOutput : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, strong) CindyVTH264Encoder *encoder;
+@property(nonatomic, copy) void (^onSnapshot)(CVPixelBufferRef pixels);
 @property(nonatomic, copy) void (^onStreamStopped)(void);
 @property(nonatomic, assign) int32_t fps;
 @property(nonatomic, assign) int64_t frameIndex;
@@ -524,6 +540,12 @@ API_AVAILABLE(macos(12.3))
 
     CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (!pb) return;
+    if (!self.encoder) {
+      void (^snapshot)(CVPixelBufferRef) = self.onSnapshot;
+      self.onSnapshot = nil;
+      if (snapshot) snapshot(pb);
+      return;
+    }
     if (_lastPixelBuffer != pb) {
       if (_lastPixelBuffer) CVPixelBufferRelease(_lastPixelBuffer);
       _lastPixelBuffer = CVPixelBufferRetain(pb);
@@ -646,6 +668,10 @@ static int runSelfTest(void) {
       }
     }
     CVPixelBufferUnlockBaseAddress(pb, 0);
+    if (i == 0 && encodeSnapshot(pb).length < 4) {
+      CVPixelBufferRelease(pb);
+      return 8;
+    }
     BOOL ok = [enc encodePixelBuffer:pb pts:CMTimeMake(i, 30) duration:CMTimeMake(1, 30)];
     CVPixelBufferRelease(pb);
     if (!ok) return 3;
@@ -695,22 +721,24 @@ int main(int argc, const char *argv[]) {
     if (argc == 2 && strcmp(argv[1], "--self-test") == 0) {
       return runSelfTest();
     }
-    if (argc < 5) {
-      fprintf(stderr, "Usage: cindy-macos-h264-capture <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--post-unlock-delay-ms <ms>]\n");
+    BOOL snapshot = argc == 3 && strcmp(argv[1], "--snapshot") == 0;
+    if (!snapshot && argc < 5) {
+      fprintf(stderr, "Usage: cindy-macos-h264-capture --snapshot <displayId> | <displayId> <fps> <bitrateBps> <maxEdge> [excludedWindowIds] [--cursor-overlay] [--post-unlock-delay-ms <ms>]\n");
       return 2;
     }
 
     CGMainDisplayID();
     char *end = NULL;
-    unsigned long displayVal = strtoul(argv[1], &end, 10);
-    if (!*argv[1] || *end || displayVal > UINT32_MAX) {
+    const char *displayArg = argv[snapshot ? 2 : 1];
+    unsigned long displayVal = strtoul(displayArg, &end, 10);
+    if (*displayArg < '0' || *displayArg > '9' || *end || !displayVal || displayVal > UINT32_MAX) {
       return 2;
     }
 
     CGDirectDisplayID display = (CGDirectDisplayID)displayVal;
-    int32_t fps = atoi(argv[2]);
-    int32_t bitrate = atoi(argv[3]);
-    int32_t maxEdge = atoi(argv[4]);
+    int32_t fps = snapshot ? 15 : atoi(argv[2]);
+    int32_t bitrate = snapshot ? 0 : atoi(argv[3]);
+    int32_t maxEdge = snapshot ? 960 : atoi(argv[4]);
     NSString *excluded = @"";
     BOOL cursorOverlay = NO;
     int postUnlockDelayMs = 0;
@@ -752,7 +780,7 @@ int main(int argc, const char *argv[]) {
     height = MAX((size_t)2, height & ~(size_t)1);
 
     IOPMAssertionID activity = kIOPMNullAssertionID;
-    IOPMAssertionDeclareUserActivity(CFSTR("Cindy remote desktop H.264 stream"), kIOPMUserActiveLocal, &activity);
+    if (!snapshot) IOPMAssertionDeclareUserActivity(CFSTR("Cindy remote desktop H.264 stream"), kIOPMUserActiveLocal, &activity);
 
     signal(SIGPIPE, SIG_IGN);
     dispatch_queue_attr_t serialAutoPool = dispatch_queue_attr_make_with_autorelease_frequency(
@@ -810,7 +838,8 @@ int main(int argc, const char *argv[]) {
       });
     };
 
-    encoder = [[CindyVTH264Encoder alloc]
+    if (!snapshot) {
+      encoder = [[CindyVTH264Encoder alloc]
         initWithWidth:(int32_t)width
                height:(int32_t)height
                   fps:fps
@@ -819,7 +848,8 @@ int main(int argc, const char *argv[]) {
                if (atomic_load(&stopping)) return;
                emitPacket(annexB, keyframe ? kFlagKeyframe : 0, durationMs);
              }];
-    if (!encoder) return 4;
+      if (!encoder) return 4;
+    }
 
     // Start capture with PR #15027 bounded retry on SCShareableContent and transient SCStream code=5.
     __block void (^startStreamAttempt)(int);
@@ -863,7 +893,7 @@ int main(int argc, const char *argv[]) {
           SCStreamConfiguration *cfg = [SCStreamConfiguration new];
           cfg.width = width;
           cfg.height = height;
-          cfg.minimumFrameInterval = CMTimeMake(1, encoder.fps);
+          cfg.minimumFrameInterval = CMTimeMake(1, encoder ? encoder.fps : fps);
           cfg.showsCursor = !cursorOverlay;
           cfg.pixelFormat = kCVPixelFormatType_32BGRA;
           cfg.queueDepth = 3;
@@ -872,7 +902,15 @@ int main(int argc, const char *argv[]) {
           uint64_t thisGen = streamGeneration;
           H264ScreenOutput *out = [H264ScreenOutput new];
           out.encoder = encoder;
-          out.fps = encoder.fps;
+          out.fps = encoder ? encoder.fps : fps;
+          if (snapshot) {
+            out.onSnapshot = ^(CVPixelBufferRef pixels) {
+              if (atomic_load(&stopping)) return;
+              NSData *jpeg = encodeSnapshot(pixels);
+              BOOL wrote = jpeg.length && fwrite(jpeg.bytes, 1, jpeg.length, stdout) == jpeg.length && fflush(stdout) == 0;
+              shutdown(wrote ? 0 : 5);
+            };
+          }
           out.pausedFlag = &gPaused;
           out.onStreamStopped = ^{
             dispatch_async(controlQueue, ^{
@@ -962,7 +1000,7 @@ int main(int argc, const char *argv[]) {
     }
 
     // Control loop on stdin: 'k' = force IDR, 'p' = pause (viewer-hidden), 'r' = resume + IDR.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (!snapshot) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
       char cmd;
       for (;;) {
         ssize_t n = read(STDIN_FILENO, &cmd, 1);

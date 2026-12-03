@@ -46,7 +46,7 @@ function makeLease(display: { id: string; name: string; width: number; height: n
   };
 }
 
-describe('Windows & Linux display parsing, capture sources, and native input coordinate mapping', () => {
+describe('native display capture, snapshots, and input coordinate mapping', () => {
   let tmpRoot = '';
 
   beforeEach(async () => {
@@ -306,6 +306,79 @@ rl.on('line', (line) => {
 
     const firstInput = JSON.parse((await fs.readFile(inputLog, 'utf8')).trim().split('\n')[0]);
     expect(firstInput).toEqual([{ kind: 'move', x: -960, y: 640 }]);
+  });
+
+  it('returns only the requested macOS snapshot and rejects unavailable or invalid frames', async () => {
+    if (process.platform === 'win32') return;
+    const capture = path.join(tmpRoot, 'fake-macos-capture');
+    await fs.writeFile(capture, `#!${process.execPath}
+const [mode, display] = process.argv.slice(2);
+if (mode !== '--snapshot') process.exit(2);
+if (display === '31') process.stdout.write(Buffer.from(${JSON.stringify(FAKE_JPEG_1)}, 'base64'));
+else if (display === '32') process.stdout.write('not a JPEG');
+else if (display === '33') process.stdout.write(Buffer.alloc(180001));
+else process.exit(3);
+`, { mode: 0o755 });
+    const adapter = createDefaultPlatformAdapter({ platform: 'darwin', macCaptureBinaryPath: capture });
+    await expect(adapter.readFrame?.('31')).resolves.toBe(FAKE_JPEG_1);
+    for (const display of ['32', '33', '34', '-1', '4294967296']) {
+      await expect(adapter.readFrame?.(display)).resolves.toBeNull();
+    }
+  });
+
+  it('continues the same Linux pump after capture exits and after a snapshot changes helper settings', async () => {
+    if (process.platform === 'win32') return;
+    const capture = path.join(tmpRoot, 'restarting-linux-capture');
+    const marker = path.join(tmpRoot, 'capture-started');
+    await fs.writeFile(capture, `#!${process.execPath}
+const fs = require('node:fs');
+process.stdin.on('data', () => {
+  const marker = ${JSON.stringify(marker)};
+  try { fs.writeFileSync(marker, '', { flag: 'wx' }); process.exit(1); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const jpeg = process.argv[4] === '85' ? ${JSON.stringify(FAKE_JPEG_1)} : ${JSON.stringify(FAKE_JPEG_2)};
+  process.stdout.write(jpeg + '\\n');
+});
+`, { mode: 0o755 });
+    const display: LinuxNativeDisplay = {
+      id: 'x11:DP-1', name: 'DP-1', x: 0, y: 0, width: 1280, height: 720,
+      scale: 1, sessionKind: 'x11', captureOutput: 'x11:0,0,1280,720',
+    };
+    const session = new LinuxCaptureSession({ captureBinaryPath: capture });
+    const exited = Promise.withResolvers<void>();
+    const firstFrame = Promise.withResolvers<string>();
+    const secondFrame = Promise.withResolvers<string>();
+    const readFrame = session.readFrame.bind(session);
+    const reads = vi.spyOn(session, 'readFrame').mockImplementation(async (...args) => {
+      const result = await readFrame(...args);
+      if (result === null) exited.resolve();
+      return result;
+    });
+    const pushed = vi.fn((_lease: string, jpeg: string) => {
+      (pushed.mock.calls.length === 1 ? firstFrame : secondFrame).resolve(jpeg);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      session.startPump('same-lease', display, {
+        pushH264Frame: () => {}, pushJpegFrame: pushed, updateCursor: () => {},
+      }, { quality: 'hd', fps: 30, audio: false });
+      await exited.promise;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(reads).toHaveBeenCalledTimes(2);
+      await expect(firstFrame.promise).resolves.toBe(FAKE_JPEG_1);
+      await expect(session.readFrame(display)).resolves.toBe(FAKE_JPEG_2);
+      session.requestKeyframe('same-lease');
+      await vi.advanceTimersByTimeAsync(42);
+      expect(reads).toHaveBeenCalledTimes(4);
+      await expect(secondFrame.promise).resolves.toBe(FAKE_JPEG_1);
+      session.stop('same-lease');
+      const before = reads.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(reads).toHaveBeenCalledTimes(before);
+    } finally {
+      session.stop('same-lease');
+      vi.useRealTimers();
+    }
   });
 
   it('runs LinuxCaptureSession pump (dedup + cursor updates + viewerHidden + teardown) and sends normalized Linux input', async () => {

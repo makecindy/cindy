@@ -48,6 +48,8 @@ if (process.platform === 'darwin') {
       '-framework',
       'CoreGraphics',
       '-framework',
+      'CoreImage',
+      '-framework',
       'ImageIO',
       '-framework',
       'CoreMedia',

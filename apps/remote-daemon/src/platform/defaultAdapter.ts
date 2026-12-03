@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
 import type {
   DesktopIceServer,
   DesktopInput,
@@ -130,8 +131,7 @@ export class StaticFrameCache {
   }
 }
 
-async function probeMacDisplays(): Promise<NativeInputDisplayBounds[]> {
-  const executable = resolveMacOsH264CaptureBinary();
+async function probeMacDisplays(executable: string | null): Promise<NativeInputDisplayBounds[]> {
   if (!executable) return [];
   try {
     const { stdout } = await execFileAsync(executable, ['--list-displays'], {
@@ -148,6 +148,22 @@ async function probeMacDisplays(): Promise<NativeInputDisplayBounds[]> {
     ));
   } catch {
     return [];
+  }
+}
+
+async function readMacSnapshot(executable: string | null, displayId: string): Promise<string | null> {
+  if (!executable || !/^[1-9][0-9]{0,9}$/.test(displayId) || Number(displayId) > 0xffff_ffff) return null;
+  try {
+    const { stdout: jpeg } = await execFileAsync(executable, ['--snapshot', displayId], {
+      encoding: 'buffer',
+      timeout: 4000,
+      maxBuffer: REMOTE_DESKTOP_MAX_FRAME_BYTES,
+    });
+    const end = jpeg.length - 2;
+    if (end < 2 || jpeg.readUInt16BE(0) !== 0xffd8 || jpeg.readUInt16BE(end) !== 0xffd9) return null;
+    return jpeg.toString('base64');
+  } catch {
+    return null;
   }
 }
 
@@ -186,6 +202,7 @@ export interface DefaultPlatformAdapterOptions {
   onInput?: (events: DesktopInput[]) => void;
   inputBinaryPath?: string;
   mediaBinaryPath?: string;
+  macCaptureBinaryPath?: string;
   linuxCaptureBinaryPath?: string;
   linuxGnomeCaptureBinaryPath?: string;
   /** Optional display probe override for deterministic cross-platform tests. */
@@ -231,6 +248,7 @@ export function createDefaultPlatformAdapter(
   }
 
   const mediaBinaryPath = options.mediaBinaryPath ?? resolveDefaultNativeMediaBinary();
+  const resolveMacCapture = () => options.macCaptureBinaryPath ?? resolveMacOsH264CaptureBinary();
   let lastLinuxDisplays: LinuxNativeDisplay[] = [];
   let lastWindowsDisplays: WindowsNativeDisplay[] = [];
 
@@ -243,7 +261,7 @@ export function createDefaultPlatformAdapter(
       if (platform === 'win32') lastWindowsDisplays = list as WindowsNativeDisplay[];
       return list;
     }
-    if (platform === 'darwin') return probeMacDisplays();
+    if (platform === 'darwin') return probeMacDisplays(resolveMacCapture());
     if (platform === 'win32') {
       lastWindowsDisplays = await probeWindowsDisplays(mediaBinaryPath);
       return lastWindowsDisplays;
@@ -305,6 +323,7 @@ export function createDefaultPlatformAdapter(
       return nativeInput.canControl();
     },
     async readFrame(displayId, cursorOverlay = false) {
+      if (platform === 'darwin') return readMacSnapshot(resolveMacCapture(), displayId);
       if (platform === 'win32') {
         const displays =
           lastWindowsDisplays.length > 0
@@ -357,7 +376,7 @@ export function createDefaultPlatformAdapter(
       context?: ResolveVideoSourceContext,
     ): Promise<NativeVideoSource> {
       if (platform === 'darwin') {
-        const macH264 = resolveMacOsH264CaptureBinary();
+        const macH264 = resolveMacCapture();
         if (macH264 && /^\d+$/.test(lease.display.id)) {
           return {
             kind: 'h264-command',
