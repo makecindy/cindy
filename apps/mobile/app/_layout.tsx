@@ -68,6 +68,7 @@ import { WallpaperProvider } from '@/theme/WallpaperProvider';
 import { supportsAppWallpaper } from '@/theme/wallpaper';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
 import {
+  isLoginStageSegment,
   resolveStatusBarStyle,
   useAndroidStatusBarSync,
   type ResolvedStatusBarStyle,
@@ -195,7 +196,7 @@ function NavigationGate() {
     splashActive,
     showNativeBridge: splashHandoff.showNativeBridge,
     stageTheme,
-    inAuthGroup: segments[0] === '(auth)',
+    inAuthGroup: isLoginStageSegment(segments[0]),
   });
   useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(

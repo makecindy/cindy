@@ -49,6 +49,7 @@ vi.mock('react-native', () => ({
 
 import {
   ANDROID_STATUS_BAR_SETTLE_MS,
+  isLoginStageSegment,
   resolveStatusBarStyle,
   useAndroidStatusBarSync,
   type ResolvedStatusBarStyle,
@@ -133,6 +134,30 @@ describe('resolveStatusBarStyle', () => {
         inAuthGroup: true,
       },
       expected: 'dark',
+    },
+    {
+      name: 'Android add-account route under first-launch light gate uses dark icons even when system mode is dark',
+      input: {
+        platform: 'android',
+        mode: 'dark' as const,
+        splashActive: false,
+        showNativeBridge: false,
+        stageTheme: 'light' as const,
+        inAuthGroup: isLoginStageSegment('add-account'),
+      },
+      expected: 'dark',
+    },
+    {
+      name: 'Android non-login route follows global dark mode',
+      input: {
+        platform: 'android',
+        mode: 'dark' as const,
+        splashActive: false,
+        showNativeBridge: false,
+        stageTheme: 'light' as const,
+        inAuthGroup: isLoginStageSegment('settings'),
+      },
+      expected: 'light',
     },
     {
       name: 'iOS ignores Android native bridge flag and follows stage theme during splash',

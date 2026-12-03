@@ -21,7 +21,17 @@ export interface StatusBarStyleInput {
   splashActive: boolean;
   showNativeBridge: boolean;
   stageTheme: ThemeMode;
+  /** True for any route rendered inside the login brand stage (`(auth)` or `add-account`). */
   inAuthGroup: boolean;
+}
+
+/**
+ * Returns true when the active root segment renders `LoginScreen` /
+ * `MobileLoginHandoffStage` (which follows `stageTheme` under the first-launch
+ * light gate rather than the global `mode`).
+ */
+export function isLoginStageSegment(firstSegment: string | undefined): boolean {
+  return firstSegment === '(auth)' || firstSegment === 'add-account';
 }
 
 /**
