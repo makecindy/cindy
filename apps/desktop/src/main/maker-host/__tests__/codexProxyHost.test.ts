@@ -4081,22 +4081,43 @@ describe('codex proxy host', () => {
     );
   });
 
-  // Review 4327641928 / unit: opaque WS frames would bypass the live remote model
-  // gate. Earlier transport tests had only local sessions; the minimum input is
-  // one registered hosted owner task on an OAuth proxy.
-  it('uses HTTP for hosted owner requests while preserving local WebSockets', async () => {
+  // Review 4327641928 / unit: hosted OpenAI OAuth WS must bind live revocation and
+  // per-model checks, while non-OpenAI hosted providers and released grants fall back to HTTP.
+  it('gates hosted owner OpenAI WebSockets with live revocation while declining non-OpenAI and revoked bindings', async () => {
     const host = await freshCodexProxyHost();
     const { bindHostedSessionProvider } = await import('../session-provider-store');
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined) });
     await host.ensureCodexProxyReady();
     host.setCodexProxyAuthInjection('oauth-bearer');
     host.registerComposed('remote-owner', 'remote-thread', 'prompt');
+    host.registerComposed('remote-xd', 'remote-xd-thread', 'prompt');
     const binding = bindHostedSessionProvider('remote-owner', 'openai', () => true);
+    const xdBinding = bindHostedSessionProvider('remote-xd', 'xd', () => true);
     try {
-      const resolve = mockState.createAnthropicCompatProxy.mock.calls[0][0].resolveWebSocketUpstream;
-      expect(resolve({ headers: { 'thread-id': 'remote-thread' } })).toBeNull();
-      expect(resolve({ headers: { 'thread-id': 'local-thread' } })).toBe('https://chatgpt.com/backend-api/codex');
-    } finally { binding.release(); }
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0][0] as {
+        resolveWebSocketUpstream: (ctx: { url?: string; headers: Readonly<Record<string, string>> }) => string | null;
+        prepareWebSocketRequest: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => Promise<{
+          signal: AbortSignal;
+          authorize?: () => boolean;
+        }>;
+      };
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-thread' } })).toBe('https://chatgpt.com/backend-api/codex');
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-xd-thread' } })).toBeNull();
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'local-thread' } })).toBe('https://chatgpt.com/backend-api/codex');
+
+      const prepared = await proxyOpts.prepareWebSocketRequest({ url: '/v1/responses', headers: { 'thread-id': 'remote-thread' } });
+      expect(prepared.signal.aborted).toBe(false);
+      expect(prepared.authorize?.()).toBe(true);
+
+      binding.release();
+      expect(prepared.signal.aborted).toBe(true);
+      expect(prepared.authorize?.()).toBe(false);
+      // Revoked hosted owner must stay declined before unregister rather than falling back to local WS.
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-thread' } })).toBeNull();
+    } finally {
+      binding.release();
+      xdBinding.release();
+    }
   });
 
   it('forgets only the closing session websocket proofs before a provider-route resume', async () => {
@@ -11516,6 +11537,31 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     retryAfterMs: 340_000,
     observedAt: 10_000,
   });
+  // Codex 0.167+ wire code (`server_overloaded`) and phrasing ("Server overloaded; retry later.").
+  expect(extractCodexUpstreamCapacitySignal(
+    {
+      type: 'response.failed',
+      response: {
+        error: {
+          code: 'server_overloaded',
+          message: 'Server overloaded; retry later.',
+          retry_after_seconds: 360,
+        },
+      },
+    },
+    { now: 12_000 },
+  )).toEqual({
+    code: 'server_overloaded',
+    retryAfterMs: 360_000,
+    observedAt: 12_000,
+  });
+  expect(extractCodexUpstreamCapacitySignal(
+    { type: 'error', error: { message: 'Server overloaded; retry later.' } },
+    { now: 12_000 },
+  )).toEqual({
+    code: 'at_capacity',
+    observedAt: 12_000,
+  });
 
   const pushed: Array<{ threadId: string; signal: { code: string; status?: number; retryAfterMs?: number } }> = [];
   const unsubscribe = host.subscribeCodexUpstreamCapacity('cap-session', (event) => {
@@ -11602,6 +11648,63 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     });
     expect(pushed).toHaveLength(2);
 
+    // 测试价值
+    // - 生产入口与可观察结果：codex-proxy 的 responseObserver 对压缩的 200 SSE 与 503 响应解码后触发上游容量信号。
+    // - Bug／规则依据：供应商组实机复现 Codex 0.167.2 上游通过 200 SSE 返回 server_overloaded / 压缩响应时旧观测器失明。
+    // - 现有覆盖缺口：原用例仅覆盖明文 JSON 503 与明文 WS，未覆盖 200 SSE + gzip 及 503 + br 压缩流。
+    // - 最小失败输入：content-encoding: gzip 的 200 text/event-stream response.failed(code: server_overloaded) 与 br 压缩 503。
+    // - tier：unit；进程内直接调用 responseObserver，无网络与子进程。
+    const compressedSsePayload = gzipSync(Buffer.from(
+      `event: response.failed\ndata: ${JSON.stringify({
+        type: 'response.failed',
+        response: { error: { code: 'server_overloaded', message: 'Server overloaded; retry later.', retry_after_seconds: 365 } },
+      })}\n\n`,
+      'utf8',
+    ));
+    mockState.logger.info.mockClear();
+    const sseObs = proxy.responseObserver({
+      status: 200,
+      ...await startRequest(100),
+      responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://user:pass@custom.example.com:8443/secret-path?api_key=sk-secret-query',
+    });
+    sseObs?.onData?.(compressedSsePayload);
+    sseObs?.onEnd?.();
+    await vi.waitFor(() => {
+      expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toMatchObject({
+        code: 'server_overloaded',
+        retryAfterMs: 365_000,
+      });
+    });
+    expect(pushed).toHaveLength(3);
+    const compressedSkipLogs = mockState.logger.info.mock.calls
+      .map(args => String(args[0] ?? ''))
+      .filter(msg => msg.includes('codex response observer skipped compressed response'));
+    expect(compressedSkipLogs).toHaveLength(1);
+    expect(compressedSkipLogs[0]).toContain('https://custom.example.com:8443');
+    expect(compressedSkipLogs[0]).not.toContain('sk-secret-query');
+    expect(compressedSkipLogs[0]).not.toContain('secret-path');
+    expect(compressedSkipLogs[0]).not.toContain('user:pass');
+
+    const compressed503Obs = proxy.responseObserver({
+      status: 503,
+      ...await startRequest(101),
+      responseHeaders: { 'content-type': 'application/json', 'content-encoding': 'br', 'retry-after': '310' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+    });
+    compressed503Obs?.onData?.(brotliCompressSync(Buffer.from(JSON.stringify({
+      error: { code: 'server_overloaded', message: 'Server overloaded; retry later.' },
+    }), 'utf8')));
+    compressed503Obs?.onEnd?.();
+    expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toMatchObject({
+      code: 'server_overloaded',
+      status: 503,
+      retryAfterMs: 310_000,
+    });
+    expect(pushed).toHaveLength(4);
+
     // A stale response arriving after a new request must not overwrite the new turn.
     const stale = await startRequest(100);
     // Two proxy handles may assign the same numeric request ID.
@@ -11615,10 +11718,11 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
       observer?.onData?.(frame);
       observer?.onEnd?.();
     }
-    await vi.waitFor(() => expect(pushed).toHaveLength(3));
-    expect(pushed[2]).toEqual({ threadId: 'cap-root', signal: {
-      code: 'server_is_overloaded', retryAfterMs: 368_000, observedAt: expect.any(Number),
+    await vi.waitFor(() => expect(pushed).toHaveLength(5));
+    expect(pushed[4]).toEqual({ threadId: 'cap-root', signal: {
+      code: 'server_overloaded', retryAfterMs: 368_000, observedAt: expect.any(Number),
     } });
+
 
     // Unregister clears stored signal for the session.
     host.unregister('cap-session');
@@ -11660,7 +11764,7 @@ it('observes a compressed 200 SSE capacity error through the listening Codex pro
       expect(await result.text()).toContain(code);
       if (code === 'server_overloaded') {
         await vi.waitFor(() => expect(host.getObservedCodexUpstreamCapacity('session-14917', 'thread-14917'))
-          .toMatchObject({ code: 'server_is_overloaded', retryAfterMs: 368_000 }));
+          .toMatchObject({ code: 'server_overloaded', retryAfterMs: 368_000 }));
       }
     }
     expect(requests).toBe(2);

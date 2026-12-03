@@ -90,9 +90,9 @@ export function captureUsagePricing(sessionId: string, priceVariant?: PriceVaria
   };
 }
 
-type SupportedEncoding = 'gzip' | 'deflate' | 'br' | 'zstd';
+export type SupportedContentEncoding = 'gzip' | 'deflate' | 'br' | 'zstd';
 
-function parseContentEncoding(contentEncoding: string): SupportedEncoding | 'identity' | 'unsupported' {
+export function parseContentEncoding(contentEncoding: string): SupportedContentEncoding | 'identity' | 'unsupported' {
   const tokens = contentEncoding
     .split(',')
     .map(part => part.trim().toLowerCase())
@@ -108,7 +108,7 @@ function parseContentEncoding(contentEncoding: string): SupportedEncoding | 'ide
   return 'unsupported';
 }
 
-function decompressBufferSync(encoding: SupportedEncoding, data: Buffer): Buffer | null {
+export function decompressBufferSync(encoding: SupportedContentEncoding, data: Buffer): Buffer | null {
   try {
     if (encoding === 'gzip') return gunzipSync(data, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
     if (encoding === 'deflate') return inflateSync(data, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
@@ -119,7 +119,7 @@ function decompressBufferSync(encoding: SupportedEncoding, data: Buffer): Buffer
   }
 }
 
-function createStreamingDecompressor(encoding: SupportedEncoding): Transform {
+export function createStreamingDecompressor(encoding: SupportedContentEncoding): Transform {
   if (encoding === 'gzip') return createGunzip({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
   if (encoding === 'deflate') return createInflate({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
   if (encoding === 'br') return createBrotliDecompress({ maxOutputLength: MAX_DECOMPRESSED_BYTES });
@@ -132,15 +132,6 @@ export function createUsagePricingObserver(
   record: (value: unknown) => void,
   contentEncoding = '',
 ): ResponseObserverSink {
-  return createResponseJsonObserver(contentType, record, contentEncoding, value => value.includes('"usage"'));
-}
-
-export function createResponseJsonObserver(
-  contentType: string,
-  record: (value: unknown) => void,
-  contentEncoding: string,
-  shouldParse: (value: string) => boolean,
-): ResponseObserverSink {
   const encoding = parseContentEncoding(contentEncoding);
   if (encoding === 'unsupported') return { onData: () => {}, onEnd: () => {} };
   const mime = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -149,7 +140,7 @@ export function createResponseJsonObserver(
   let pending = '';
   let overflow = false;
   const parse = (value: string): void => {
-    if (!shouldParse(value)) return;
+    if (!value.includes('"usage"')) return;
     try { record(JSON.parse(value)); } catch { /* Malformed frames remain the harness's responsibility. */ }
   };
   const ingest = (text: string): void => {
