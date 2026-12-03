@@ -3780,6 +3780,9 @@ function sameAgentIslandQuota(a: readonly AgentIslandQuotaItem[], b: readonly Ag
       && item.level === other.level && item.stale === other.stale
       && item.accessibilityLabel === other.accessibilityLabel && item.lowest === other.lowest
       && item.compactText === other.compactText
+      && item.accountLabel === other.accountLabel && item.resetLabel === other.resetLabel
+      && item.periodLevels?.fiveHours === other.periodLevels?.fiveHours
+      && item.periodLevels?.week === other.periodLevels?.week
       && item.width === other.width && item.textWidth === other.textWidth;
   });
 }

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
-import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
+import { ANTIGRAVITY_LOGO, familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
 import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
   buildMenubarView,
@@ -14,7 +14,7 @@ import {
 } from '../snapshot';
 import { buildMenubarUiStrings, createMenubarTranslate, fillTemplate } from '../strings';
 import { codexSource, pluginEngineSource } from '../collect';
-import { buildAgentIslandQuota } from '../../agent-island/quota';
+import { buildAgentIslandQuota, buildAgentIslandQuotaForOverview } from '../../agent-island/quota';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 
 const NOW = Date.UTC(2026, 9, 11, 3, 0, 0);
@@ -2017,4 +2017,57 @@ describe('buildMenubarView All models tab', () => {
     expect(distant).toMatchObject({ fill: 0.5 });
     expect(distant?.cycleFill).toBeUndefined();
   });
+});
+
+it('fits two Antigravity accounts and Codex in the compact island with both periods', () => {
+  const window = (label: string, windowMinutes: number, usedPercent: number, resetsAtMs = NOW + HOUR) => ({
+    kind: windowMinutes === 10_080 ? 'week' as const : 'session' as const,
+    label, windowMinutes, usedPercent, resetsAtMs,
+  });
+  const agy = (id: string, windows: MenubarSubscriptionInput['windows']) =>
+    codex(id, 0, { family: 'plugin', logoSvg: ANTIGRAVITY_LOGO, windows });
+  const data = input([
+    agy('agy-one', [
+      { ...window('Gemini Models · 5h', 300, 24), windowMinutes: 0 },
+      window('Gemini Models · weekly', 10_080, 60),
+      window('Claude and GPT Models · weekly', 10_080, 100),
+    ]),
+    agy('agy-two', [
+      window('Gemini · 5h', 300, 91),
+      window('Gemini · weekly', 10_080, 37),
+    ]),
+    agy('agy-expired', [
+      window('Gemini · 5h', 300, 100, NOW),
+      window('Gemini · weekly', 10_080, 27),
+    ]),
+    agy('agy-claude-only', [window('Claude and GPT Models · weekly', 10_080, 100)]),
+    codex('codex', 21, { windows: [window('5h', 300, 2), window('weekly', 10_080, 21)] }),
+  ]);
+  const view = buildMenubarView(data);
+  const items = buildAgentIslandQuotaForOverview(view, data);
+  expect(items.map(({ id, text }) => [id, text])).toEqual([
+    ['agy-one', '76/40%'],
+    ['agy-two', '9/63%'],
+    ['agy-expired', '–/73%'],
+    ['codex', '98/79%'],
+  ]);
+  const three = items.filter(({ id }) => id !== 'agy-expired');
+  expect(three.reduce((width, item) => width + item.width, 2 * 8)).toBeLessThanOrEqual(328 - 44);
+  expect(three[2]?.accessibilityLabel).toContain('5-hour 98% · Weekly 79%');
+  expect(items[0]?.periodLevels).toEqual({ fiveHours: 'white', week: 'normal' });
+  expect(items[1]?.periodLevels).toEqual({ fiveHours: 'error', week: 'white' });
+  expect(items[1]?.resetLabel).toMatch(/^5-hour resets/);
+  expect(items[2]?.resetLabel).toMatch(/^Weekly resets/);
+  expect(items[3]?.resetLabel).toMatch(/^5-hour resets/);
+  expect(view.sources.find(({ id }) => id === 'agy-one')?.value).toBe('0');
+  const hidden = input(data.sources, { settings: { hidden: ['agy-two'] } });
+  expect(buildAgentIslandQuotaForOverview(buildMenubarView(hidden), hidden).some(({ id }) => id === 'agy-two')).toBe(false);
+});
+
+it.each([
+  [51, 'white'], [50, 'normal'], [31, 'normal'], [30, 'warn'], [11, 'warn'], [10, 'error'],
+] as const)('uses the four island colors at %d%% remaining', (remaining, level) => {
+  const data = input([codex('codex', 100 - remaining)]);
+  const [item] = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
+  expect(item?.periodLevels?.week).toBe(level);
 });

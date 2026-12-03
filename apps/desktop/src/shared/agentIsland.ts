@@ -639,6 +639,8 @@ export function getAgentIslandCompactBadgeWidth(input: AgentIslandCompactBadgeCo
  * One plan's remaining quota, projected from the menu bar quota panel (same sources, order,
  * visibility and privacy masking). Main decides the text; the helper only draws it.
  */
+export type AgentIslandQuotaPeriodLevel = 'white' | 'normal' | 'warn' | 'error';
+
 export interface AgentIslandQuotaItem {
   id: string;
   /** Complete monochrome SVG, drawn as a template image. */
@@ -648,6 +650,9 @@ export interface AgentIslandQuotaItem {
   level: 'normal' | 'warn' | 'error';
   /** The last reading of a computer that cannot be reached now. */
   stale: boolean;
+  periodLevels?: { fiveHours: AgentIslandQuotaPeriodLevel; week: AgentIslandQuotaPeriodLevel };
+  accountLabel?: string;
+  resetLabel?: string;
   accessibilityLabel: string;
   /**
    * The plan the menu bar's "lowest" status text names. When not every chip fits it keeps
