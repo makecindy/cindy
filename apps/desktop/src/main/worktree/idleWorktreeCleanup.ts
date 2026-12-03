@@ -694,9 +694,11 @@ async function cleanupWorktrees(
   const physicalRepo = await resolveMainRepoRoot(req.baseRepo, exec, realpathFn);
   const useMultibox = !deps?.gitExec && await shouldUseMultibox(physicalRepo, { purpose: 'remove' });
 
-  const requestedKeys = [...new Set(
-    await mapBounded(req.paths, 16, async (p) => normalizePathKey(await safeRealpath(p, realpathFn))),
-  )];
+  const requestedPaths = new Map<string, string>();
+  for (const physicalPath of await mapBounded(req.paths, 16, (requestedPath) => safeRealpath(requestedPath, realpathFn))) {
+    const key = normalizePathKey(physicalPath);
+    if (!requestedPaths.has(key)) requestedPaths.set(key, physicalPath);
+  }
 
   const cleanStaleStoreRecords = async (targetKey: string) => {
     try {
@@ -716,12 +718,12 @@ async function cleanupWorktrees(
   let reclaimedBytes = 0;
 
   await withLegacyGuard(async (isLegacyGuardHeld) => {
-    for (const targetKey of requestedKeys) {
+    for (const [targetKey, targetPath] of requestedPaths) {
       if (readAutoPolicy && !readAutoPolicy().enabled) break;
       if (!isLegacyGuardHeld()) {
         results.push({
-          path: targetKey,
-          name: path.basename(targetKey),
+          path: targetPath,
+          name: path.basename(targetPath),
           ok: false,
           reclaimedBytes: 0,
           skippedReason: 'failed',
@@ -729,8 +731,8 @@ async function cleanupWorktrees(
         continue;
       }
 
-      const candidate = { path: targetKey, name: path.basename(targetKey) };
-      if (!isDirectManagedWorktreeChild(physicalRepo, targetKey)) {
+      const candidate = { path: targetPath, name: path.basename(targetPath) };
+      if (!isDirectManagedWorktreeChild(physicalRepo, targetPath)) {
         results.push({
           path: candidate.path,
           name: candidate.name,

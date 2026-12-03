@@ -183,7 +183,7 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     const dirtyWt = path.join(managedRoot, 'dirty-one');
     const activeWt = path.join(managedRoot, 'active-one');
     const keepWt = path.join(managedRoot, 'keep-one');
-    const externalWt = path.join(root, `ext-escape-${++seq}`);
+    const externalWt = path.join(root, `External-Worktree-${++seq}`);
     const symlinkTarget = path.join(root, `symlink-target-${++seq}`);
     const symlinkWt = path.join(managedRoot, 'symlink-escape');
 
@@ -385,7 +385,7 @@ describe('auto-cleanup policy & background sweep', () => {
     const { repo, managedRoot } = makeFixtureRepo();
     const lockedWt = path.join(managedRoot, 'locked-wt');
     const rebaseWt = path.join(managedRoot, 'rebase-wt');
-    const busyWt = path.join(managedRoot, 'busy-wt');
+    const busyWt = path.join(managedRoot, 'Busy-Worktree');
     const okWt = path.join(managedRoot, 'ok-wt');
     for (const dir of [lockedWt, rebaseWt, busyWt, okWt]) fs.mkdirSync(dir, { recursive: true });
 
@@ -442,7 +442,7 @@ describe('auto-cleanup policy & background sweep', () => {
     };
 
     const res = await cleanupIdleWorktrees(
-      { baseRepo: repo, paths: [lockedWt, rebaseWt, busyWt, okWt], allowUnpushed: false },
+      { baseRepo: repo, paths: [lockedWt, rebaseWt, busyWt, okWt, okWt], allowUnpushed: false },
       deps,
     );
     const byPath = new Map(res.results.map((r) => [r.path, r]));
@@ -450,6 +450,7 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(byPath.get(rebaseWt)).toMatchObject({ ok: false, skippedReason: 'dirty' });
     expect(byPath.get(busyWt)).toMatchObject({ ok: false, skippedReason: 'failed' });
     expect(byPath.get(okWt)).toMatchObject({ ok: true });
+    expect(res.results).toHaveLength(4);
     expect(removed).toEqual([okWt]);
   });
 
