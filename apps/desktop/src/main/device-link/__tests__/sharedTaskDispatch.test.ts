@@ -1,7 +1,8 @@
 import { authorizeSharedTaskOperation, sharedTaskGuestPeer } from '@cindy/device-link';
 import { HistoryViewController, historyWorkSummaries, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, assertSharedTaskReferences, captureSharedTaskPush, setSharedTaskDispatchHost, setSharedTaskInteractionReader, setSharedTaskQueueReader, type SharedTaskInteractionCapture, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
+import type { SharedTaskHost } from '../sharedTaskHost.js';
 
 function capture(): SharedTaskPeerCapture {
   return {
@@ -14,7 +15,7 @@ function capture(): SharedTaskPeerCapture {
     }, { accountId: 'guest', deviceId: 'phone' }, 'task', operation, item).allowed,
   };
 }
-afterEach(() => { setSharedTaskQueueReader(null); setSharedTaskInteractionReader(null); });
+afterEach(() => { setSharedTaskQueueReader(null); setSharedTaskInteractionReader(null); setSharedTaskDispatchHost(null); });
 describe('sharedTask dispatch scope', () => {
   it('admits only current repository differences for the active shared task', () => {
     const invoke = (op: string, sessionId: string, source?: string) =>
@@ -158,13 +159,15 @@ describe('sharedTask dispatch scope', () => {
     };
     setSharedTaskInteractionReader((requestId) => interactions[requestId]);
     for (const confirmed of [true, false]) {
-      // The generic Agent reader never contains host-owned issue confirmations.
+      // The generic Agent reader never contains host-owned issue or file-grant confirmations.
       // Neither a host-only id nor a forged generic id may accept/replay them.
-      for (const requestId of ['issue-1', 'permission-1']) {
-        for (const phase of ['invoke', 'result'] as const) {
-          expect(() => assertSharedTaskInvoke(capture(), {
-            channel: 'maker:resolve-interaction', args: [requestId, { kind: 'issue_confirm', confirmed }],
-          }, undefined, phase)).toThrow('PERMISSION_DENIED');
+      for (const kind of ['issue_confirm', 'ghost_grant_confirm'] as const) {
+        for (const requestId of ['issue-1', 'ghost-grant-1', 'permission-1']) {
+          for (const phase of ['invoke', 'result'] as const) {
+            expect(() => assertSharedTaskInvoke(capture(), {
+              channel: 'maker:resolve-interaction', args: [requestId, { kind, confirmed }],
+            }, undefined, phase)).toThrow('PERMISSION_DENIED');
+          }
         }
       }
     }
@@ -368,5 +371,62 @@ describe('sharedTask dispatch scope', () => {
       channel: 'maker:resolve-interaction',
       args: ['ask-1', { kind: 'ask_user_question', answers: { Q1: 'A' }, skippedKeys: [123] }],
     })).toThrow('PERMISSION_DENIED');
+  });
+
+  // Basis: Shared-task guests must never receive remote-confirmable host file-grant pushes containing owner file paths or previews, while redacted desktop-only mcp_setup waiting notices remain aligned with GET_PENDING_INTERACTIONS.
+  // Coverage gap: captureSharedTaskPush tests did not distinguish remoteConfirmSupported ghost_grant_confirm pushes from redacted mcp_setup waiting notices.
+  // Minimal failing input: captureSharedTaskPush(guestPeer, 'maker:interaction-request', { sessionId: 'task', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1' } }).
+  // Tier: unit
+  it('suppresses remote-capable ghost_grant_confirm live pushes while keeping redacted mcp_setup notices aligned', () => {
+    const guest = sharedTaskGuestPeer('sharedTask', 'member', 'phone');
+    setSharedTaskDispatchHost({
+      peerStatus: (source: string) => (source === guest ? 'available' : 'revoked'),
+      capturePeer: (source: string) => (source === guest ? capture() : null),
+    } as unknown as SharedTaskHost);
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-request', {
+        sessionId: 'task',
+        request: {
+          kind: 'ghost_grant_confirm',
+          remoteConfirmSupported: true,
+          requestId: 'ghost-grant-1',
+        },
+      }),
+    ).toBeNull();
+    // Even after mobile compaction strips remoteConfirmSupported, real ghost-grant-* pushes stay blocked.
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-request', {
+        sessionId: 'task',
+        request: {
+          kind: 'ghost_grant_confirm',
+          requestId: 'ghost-grant-mobile-compacted',
+        },
+      }),
+    ).toBeNull();
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-request', {
+        sessionId: 'task',
+        request: {
+          kind: 'ghost_grant_confirm',
+          requestId: 'desktop-confirm-opaque-mcp',
+        },
+      })?.(),
+    ).toBe(true);
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-dismissed', {
+        sessionId: 'task',
+        requestId: 'ghost-grant-1',
+        reason: 'resolved',
+        resolvedAs: 'allow',
+      }),
+    ).toBeNull();
+    expect(
+      captureSharedTaskPush(guest, 'maker:interaction-dismissed', {
+        sessionId: 'task',
+        requestId: 'desktop-confirm-opaque-mcp',
+        reason: 'resolved',
+        resolvedAs: 'deny',
+      })?.(),
+    ).toBe(true);
   });
 });

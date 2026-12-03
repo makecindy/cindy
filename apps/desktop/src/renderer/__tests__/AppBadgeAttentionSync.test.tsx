@@ -375,9 +375,60 @@ it('excludes archived group unread state from the app badge', () => {
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
 });
 
-// bot-group-chat.md, section 8.5: group settings must preserve unread while suppressing system reminders.
-// The archived-group case does not exercise a visible, unread group with notifications disabled (unit).
-it('keeps muted group unread in navigation without adding it to the Windows taskbar badge', () => {
+// bot-group-chat.md, section 8.5 & cindy-bots-runtime.md: global attention
+// (Dock/taskbar badge and collapsed sidebar teammate count) follows the user's
+// group notification setting without clearing group list unread or read state (unit).
+// Existing coverage only filtered muted groups on Windows and kept them in navigation.
+// Minimal failing input: an unread group set to 'none' or 'mentions' (without mention) on macOS.
+it('applies group notification settings to macOS Dock badge and sidebar navigation count', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  let group = {
+    id: 'group',
+    archived: false,
+    notificationMode: 'none' as 'all' | 'mentions' | 'none' | undefined,
+    serverUnread: { count: 2, mentioned: false },
+  };
+  botState.groups = [group];
+  botState.unreadGroups = new Set([group.id]);
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const check = (expected: number) => {
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 + expected }));
+    expect(navigation.result.current).toEqual({ tasks: 3, teammates: expected });
+    expect(botState.markRead).not.toHaveBeenCalled();
+    expect(group.serverUnread.count).toBe(2);
+  };
+
+  // 关闭通知：普通未读与 @我 均不计入 Dock 与侧栏收起态汇总。
+  check(0);
+  group = { ...group, serverUnread: { count: 2, mentioned: true } };
+  botState.groups = [group];
+  check(0);
+
+  // 仅 @我：有 @我 时提示，无 @我 时过滤。
+  group = { ...group, notificationMode: 'mentions' };
+  botState.groups = [group];
+  check(1);
+  group = { ...group, serverUnread: { count: 2, mentioned: false } };
+  botState.groups = [group];
+  check(0);
+
+  // 所有消息 / 旧端缺省：普通未读正常计入。
+  group = { ...group, notificationMode: 'all' };
+  botState.groups = [group];
+  check(1);
+  botState.groups = [{ id: 'group', archived: false }];
+  check(1);
+
+  botState.unreadGroups.clear();
+  botState.groups = [{ id: 'group', archived: false }];
+  check(0);
+});
+
+// bot-group-chat.md, section 8.5: Windows taskbar suppresses muted and unmentioned
+// mentions-only groups, flashes on new @mentions, and stays quiet when relaxing settings (unit).
+it('suppresses muted groups in Windows taskbar and navigation without replaying alerts on unmute', () => {
   vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
   const group = { id: 'group', archived: false, notificationMode: 'all', lastReplyAt: 100 };
   botState.groups = [group];
@@ -385,17 +436,18 @@ it('keeps muted group unread in navigation without adding it to the Windows task
   const view = render(<AppBadgeAttentionSync />);
   const navigation = renderHook(useNavigationAttention);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+  expect(navigation.result.current.teammates).toBe(1);
 
   botState.groups = [{ ...group, notificationMode: 'none' }];
   view.rerender(<AppBadgeAttentionSync />);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
-  expect(navigation.result.current.teammates).toBe(1);
+  expect(navigation.result.current.teammates).toBe(0);
 
   state.publish.mockClear();
   botState.groups = [...botState.groups, { id: 'another-muted-group', notificationMode: 'none' }];
   botState.unreadGroups.add('another-muted-group');
   view.rerender(<AppBadgeAttentionSync />);
-  expect(navigation.result.current.teammates).toBe(2);
+  expect(navigation.result.current.teammates).toBe(0);
   expect(state.publish).not.toHaveBeenCalled();
 
   botState.groups = [group, botState.groups[1]];
@@ -404,6 +456,7 @@ it('keeps muted group unread in navigation without adding it to the Windows task
     count: 4,
     windowsHasNewAttention: false,
   }));
+  expect(navigation.result.current.teammates).toBe(1);
 
   botState.groups = [{ ...group, notificationMode: 'none' }];
   botState.unreadGroups.clear();
@@ -412,6 +465,31 @@ it('keeps muted group unread in navigation without adding it to the Windows task
   // A single refresh can include unread that arrived during mute and the unmute.
   botState.groups = [{ ...group, lastReplyAt: 200 }];
   botState.unreadGroups.add(group.id);
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: false,
+  }));
+
+  // Mentions-only: new @mention requests a flash, while relaxing to 'all' restores old unread quietly.
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+  expect(navigation.result.current.teammates).toBe(0);
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 2, mentioned: true } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 4,
+    windowsHasNewAttention: true,
+  }));
+  expect(navigation.result.current.teammates).toBe(1);
+
+  botState.groups = [{ ...group, notificationMode: 'mentions', serverUnread: { count: 1, mentioned: false } }];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  botState.groups = [{ ...group, notificationMode: 'all', serverUnread: { count: 1, mentioned: false } }];
   view.rerender(<AppBadgeAttentionSync />);
   expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
     count: 4,

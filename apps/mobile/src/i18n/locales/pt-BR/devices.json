@@ -514,7 +514,8 @@
       "view": {
         "card": "Cartões",
         "text": "Texto",
-        "list": "Lista"
+        "list": "Lista",
+        "avatars": "Avatares"
       },
       "taskInfoHeading": "Informações da tarefa",
       "taskInfo": {
@@ -593,6 +594,32 @@
       "taskListMode": {
         "enterInbox": "Caixa de entrada",
         "leaveInbox": "Lista de tarefas"
+      },
+      "sortByHeading": "Ordenar por",
+      "groupHint": {
+        "device": "Nível externo",
+        "dialogue": "Sessões sem projeto",
+        "automation": "Execuções de automações"
+      },
+      "sortByHint": {
+        "priority": "Primeiro as que aguardam você",
+        "recency": "Atividade mais recente primeiro",
+        "created": "Mais novas primeiro"
+      },
+      "projectOrderHint": {
+        "custom": "Segure e arraste as linhas"
+      },
+      "filterSelectedHarnesses": "{{count}} selecionados",
+      "filterVendorPluginHeading": "De plugins",
+      "hideHeading": "Ocultar",
+      "hideOptions": {
+        "automations": "Tarefas automatizadas",
+        "taskCreated": "Tarefas criadas por outras tarefas",
+        "teammates": "Tarefas de amigos"
+      },
+      "taskInfoSection": {
+        "identity": "Identificadores da sessão",
+        "meta": "Detalhes à direita · na ordem em que você seleciona"
       }
     },
     "search": {
@@ -643,6 +670,8 @@
       "saveA11y": "Salvar nome do dispositivo"
     },
     "renameSession": {
+      "aiAction": "Renomear com IA",
+      "aiGenerate": "Gerar com IA",
       "title": "Renomear sessão",
       "placeholder": "Título da sessão",
       "savingA11y": "Salvando título da sessão",

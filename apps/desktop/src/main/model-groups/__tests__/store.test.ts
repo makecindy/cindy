@@ -303,4 +303,56 @@ describe('model groups store', () => {
     await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
     expect(readModelGroupsConfig().sourceRoutes?.map((route) => route.id) ?? []).toContain('auto:antigravity');
   });
+
+  // 2026-12-01 回归：收到新分享插件引擎或分享目录更新时，主进程主动调用 invalidateRemoteCatalogs()，
+  // 应立即绕过 60 秒远端目录 TTL 重新拉取并合成路由，无需用户等待一分钟。
+  it('replaces an in-flight shared catalog read after a burst of invalidations', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const clock = 200_000;
+    let hasShare = false;
+    let releaseInitialRead: () => void = () => undefined;
+    const initialRead = new Promise<void>((resolve) => { releaseInitialRead = resolve; });
+    const locationSnapshot = () => ({
+      status: 'complete' as const,
+      locations: hasShare
+        ? [{ agentDeviceId: 'share:agy-1', favoriteSource: { providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' } }]
+        : [],
+    });
+    const firstSnapshot = locationSnapshot();
+    const locations = vi.fn(async () => locationSnapshot())
+      .mockImplementationOnce(async () => { await initialRead; return firstSnapshot; });
+    const remotePluginEngines = vi.fn(async (deviceId: string) =>
+      deviceId === 'share:agy-1' ? [REMOTE_AGY('acp-plugin:_root__cindy-antigravity-acp:agy')] : [],
+    );
+    const runtime = createModelGroupRuntime({
+      scope: () => paths.file,
+      localViews: async () => [],
+      pluginEngines: () => [REMOTE_AGY('acp-plugin:_ns__local__agy-acp:agy')],
+      localAgents: () => ['codex', 'claude-code', 'pi'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remotePluginEngines,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => clock,
+    });
+
+    const firstRefresh = runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    await vi.waitFor(() => expect(locations).toHaveBeenCalledOnce());
+    expect(readModelGroupsConfig().sourceRoutes ?? []).toEqual([]);
+
+    // 同一时间戳（远未到 60s TTL），新分享到达后触发远端目录失效，立刻合出 auto:antigravity。
+    hasShare = true;
+    runtime.invalidateRemoteCatalogs();
+    runtime.invalidateRemoteCatalogs();
+    const secondRefresh = runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    releaseInitialRead();
+    await Promise.all([firstRefresh, secondRefresh]);
+    expect(locations).toHaveBeenCalledTimes(2);
+    expect(readModelGroupsConfig().sourceRoutes?.map((route) => route.id) ?? []).toContain('auto:antigravity');
+    expect(remotePluginEngines).toHaveBeenCalledWith('share:agy-1');
+  });
 });

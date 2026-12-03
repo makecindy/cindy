@@ -10,7 +10,7 @@ import { expect, it, vi } from 'vitest';
 import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
-import { DeviceLinkClient, providerShareGuestPeer, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
+import { DeviceLinkClient, LINK_OPEN_LOST, providerShareGuestPeer, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { SessionLanes } from '../session/lanes.js';
 import { AGENT_NET_SESSION_V2, ChannelEvents, type PeerChannel, type RosterEntry, type TransportOptions } from '../types.js';
@@ -444,12 +444,15 @@ it.each([['listed first', true], ['listed last', false]] as const)(
   });
 
 /** 测试价值
- * - 生产入口与可观察结果：PortableSocket 的拨号与入站连接（Desktop worker 与手机共用）；对端重建节点后再拨进来，
- *   本机立刻换用新连接、帧写到新连接上；同时拨号时仍只留一条。
+ * - 生产入口与可观察结果：PortableSocket 的拨号与入站连接（Desktop worker、手机与浏览器共用）；对端重建节点后再拨进来，
+ *   本机立刻换用新连接、帧写到新连接上，写在旧连接上还没回答的最新 link-open 报给 Device Link（LINK_OPEN_LOST）；
+ *   同时拨号时仍只留一条。
  * - Bug／规则依据：docs/benchmarks/agent-net-session-2026-11-13 卡死复测，控制端重建节点后被控端拒收新连接，
- *   直到旧连接约 30 秒后超时才恢复。
- * - 现有覆盖缺口：集成测试只覆盖首次握手，没有「旧连接还在、对端换了端点」的时序。
- * - 最小失败输入：已建立 10 秒以上的出站连接 + 同一对端的一条入站连接。
+ *   直到旧连接约 30 秒后超时才恢复；2026-12-01 Nara 诊断（iPhone 挂起恢复后 link-open 写在电脑已丢弃的连接上，
+ *   电脑重拨后丢弃全部可靠帧，等满 30 秒 SYNC_TIMEOUT）。
+ * - 现有覆盖缺口：集成测试只覆盖首次握手，没有「旧连接还在、对端换了端点」的时序；同时拨号用例只看对端写进来的请求。
+ * - 最小失败输入：已建立 10 秒以上的出站连接上写过一个未回答的 link-open，同一对端再拨进来；
+ *   对照：invoke、较旧的和已应答的 link-open 不报；对端在窗口内换掉自己先前拨入的连接同样报；重发积压满时不让原请求失败。
  * - tier：unit，真实路由与证书，内存传输，单调时钟用替身推进。 */
 it('takes over a peer redial once the existing connection is past the simultaneous-dial window', async () => {
   const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
@@ -459,10 +462,17 @@ it('takes over a peer redial once the existing connection is past the simultaneo
   const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
     send() {}, presence() {}, onDatagram() {}, close() {} });
   const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
-  const makeChannel = () => {
-    const send = vi.fn(), close = vi.fn();
-    const channel: PeerChannel = { remoteId, send, onData() {}, onClose() {}, close, path: () => 'relay' };
-    return { channel, send, close };
+  const makeChannel = (refuse?: string) => {
+    let receive: (bytes: Uint8Array) => void = () => undefined;
+    const send = vi.fn((bytes: Uint8Array) => {
+      if (refuse && Buffer.from(bytes).toString().includes(refuse)) throw new Error('BACKPRESSURE');
+    }), close = vi.fn();
+    const channel: PeerChannel = { remoteId, send, onData(handler) { receive = handler; }, onClose() {}, close, path: () => 'relay' };
+    const reply = (frame: object) => {
+      const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, dst: 'a-local', ...frame })), header = Buffer.alloc(4);
+      header.writeUInt32BE(body.length); receive(Buffer.concat([header, body]));
+    };
+    return { channel, send, close, reply };
   };
   const first = makeChannel();
   let incoming: (channel: PeerChannel) => void = () => undefined;
@@ -484,20 +494,50 @@ it('takes over a peer redial once the existing connection is past the simultaneo
     socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
     // 本机 ID 排在前面，hello 后由本机拨出；等这条出站连接真正接上。
     await vi.waitFor(() => expect(socket.peerSnapshot('b-remote')).toMatchObject({ path: 'relay' }));
+    const sent = (channel: { send: ReturnType<typeof vi.fn> }) =>
+      channel.send.mock.calls.map(([bytes]) => JSON.parse(Buffer.from(bytes).subarray(4).toString()) as { kind: string; id?: string });
+    const request = (kind: 'link-open' | 'invoke', id: string) => socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind, id,
+      dst: 'b-remote', payload: kind === 'invoke' ? { channel: 'test:echo', args: [] } : {} }));
     // 同时拨号：本机是首选拨号方，刚建立的出站连接留下，对端那条关掉。
     const racing = makeChannel();
     incoming(racing.channel);
     expect(racing.close).toHaveBeenCalled();
     expect(first.close).not.toHaveBeenCalled();
-    // 对端重建了节点，很久之后再拨进来：旧连接立即换掉，不等它超时。
-    now += 10_000;
-    const redial = makeChannel();
-    incoming(redial.channel);
+    request('link-open', 'superseded-open');
+    now += 9_000;
+    request('link-open', 'lost-open');
+    request('invoke', 'lost-invoke');
+    const requests = (channel: { send: ReturnType<typeof vi.fn> }) =>
+      sent(channel).filter(frame => frame.kind === 'link-open' || frame.kind === 'invoke').map(frame => frame.id);
+    const redialAfter = (ms: number, refuse?: string) => { now += ms; const channel = makeChannel(refuse); incoming(channel.channel); return channel; };
+    const delivered: { kind: string; id?: string; payload?: { code?: string } }[] = [];
+    socket.on('message', (raw) => delivered.push(JSON.parse(raw.toString())));
+    const lostNotices = () => delivered.filter(frame => frame.kind === 'relay-error' && frame.payload?.code === LINK_OPEN_LOST).map(frame => frame.id);
+    // 对端重建了节点，过了同时拨号窗口再拨进来：旧连接立即换掉，不等它超时；写在旧连接上、还没回答的最新 link-open
+    // 报给 Device Link（由它判断调用方是否还在等），socket 自己不重写，也不报 invoke。
+    const redial = redialAfter(1_000);
     expect(redial.close).not.toHaveBeenCalled();
     expect(first.close).toHaveBeenCalled();
+    expect(requests(redial)).toEqual([]);
+    expect(lostNotices()).toEqual(['lost-open']);
+    // Device Link 以原 id 重发，写到新连接上。
+    request('link-open', 'lost-open');
+    expect(requests(redial)).toEqual(['lost-open']);
+    // 最新的 link-open 已被应答：再换连接不报。
+    request('link-open', 'answered-open');
+    redial.reply({ kind: 'link-accept', id: 'answered-open', payload: {} });
+    redialAfter(10_000);
+    expect(lostNotices()).toEqual(['lost-open']);
+    // 对端在同时拨号窗口内再次拨入，换掉的是它自己先前拨入的连接：同样报；重发撞上新连接积压满时不让原请求失败。
+    request('link-open', 'quick-open');
+    redialAfter(1_000, 'quick-open');
+    expect(lostNotices()).toEqual(['lost-open', 'quick-open']);
+    request('link-open', 'quick-open');
+    expect(delivered.filter(frame => frame.id === 'quick-open')).toHaveLength(1);
+    const last = redialAfter(10_000);
     expect(socket.supports('b-remote')).toBe(true);
     socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'push', dst: 'b-remote', payload: { channel: 'test:echo', args: ['after redial'] } }));
-    expect(redial.send.mock.calls.some(([bytes]) => Buffer.from(bytes).toString().includes('after redial'))).toBe(true);
+    expect(last.send.mock.calls.some(([bytes]) => Buffer.from(bytes).toString().includes('after redial'))).toBe(true);
   } finally { clock.mockRestore(); socket.close(); }
 });
 

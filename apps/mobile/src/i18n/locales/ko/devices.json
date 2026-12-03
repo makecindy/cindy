@@ -511,7 +511,8 @@
       "view": {
         "card": "카드",
         "text": "텍스트",
-        "list": "리스트"
+        "list": "리스트",
+        "avatars": "아바타"
       },
       "taskInfoHeading": "작업 정보",
       "taskInfo": {
@@ -589,6 +590,32 @@
       "taskListMode": {
         "enterInbox": "받은 편지함으로 전환",
         "leaveInbox": "작업 목록으로 전환"
+      },
+      "sortByHeading": "정렬",
+      "groupHint": {
+        "device": "최상위",
+        "dialogue": "프로젝트가 없는 세션",
+        "automation": "자동화 실행"
+      },
+      "sortByHint": {
+        "priority": "확인이 필요한 항목 먼저",
+        "recency": "최근 활동 먼저",
+        "created": "새로 만든 항목 먼저"
+      },
+      "projectOrderHint": {
+        "custom": "프로젝트 행 길게 눌러 끌기"
+      },
+      "filterSelectedHarnesses": "{{count}}개 선택됨",
+      "filterVendorPluginHeading": "플러그인 제공",
+      "hideHeading": "숨기기",
+      "hideOptions": {
+        "automations": "자동화 작업",
+        "taskCreated": "다른 작업에서 만든 작업",
+        "teammates": "동반자의 작업"
+      },
+      "taskInfoSection": {
+        "identity": "세션 표시",
+        "meta": "오른쪽 정보 · 선택한 순서대로 표시"
       }
     },
     "search": {
@@ -639,6 +666,8 @@
       "saveA11y": "기기 이름 저장"
     },
     "renameSession": {
+      "aiAction": "AI로 이름 바꾸기",
+      "aiGenerate": "AI로 생성",
       "title": "세션 이름 변경",
       "placeholder": "세션 제목",
       "savingA11y": "세션 제목 저장 중",

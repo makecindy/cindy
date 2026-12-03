@@ -57,6 +57,7 @@ import {
   type SessionChatState,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
+import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -115,6 +116,8 @@ interface UseCCAgentChatReturn {
   /** F-QUEUE-DEFER: 切换队列面板的展开 / 折叠态，仅影响展示。 */
   setQueueExpanded: (expanded: boolean) => void;
   /** Resume a queue paused by Stop. */
+  /** 设置/清除队列停点:被挂起的条目及其之后的排队消息都不再自动派发。 */
+  setQueueHold: (clientId: string | null) => void;
   resumeQueue: () => void;
   /** Reorder a queued row by moving it to the requested insertion index. */
   moveQueueItem: (clientId: string, targetIndex: number) => void;
@@ -182,11 +185,11 @@ interface UseCCAgentChatReturn {
   /** F-CLEAR-1: Clear conversation — hides old messages, resets SDK context, stays on same session */
   clearSession: () => void;
   /** Dismiss the error banner without retrying. */
-  clearError: () => void;
+  clearError: () => Promise<boolean>;
   /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
   cancelUsageLimitWait: () => void;
   /** Retry the main-owned typed recovery target. */
-  retryLastError: () => Promise<void>;
+  retryLastError: (confirmedRecoveryClientId?: string) => Promise<void>;
   /** silent-stop 耗尽横幅「继续」:清横幅并发隐藏续跑指令(充值守卫额度)。 */
   continueAfterSilentStop: () => void;
   /** F-CMD: Insert a local-only system card */
@@ -302,6 +305,7 @@ interface UseCCAgentChatReturn {
   pendingInputHandoff: InputHandoffSnapshot | null;
   /** ghost_grant_confirm: Respond to the pending ghost file-grant confirm card */
   respondToGhostGrantConfirm: (
+    requestId: string,
     result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
   ) => void;
   /** FP-3: Current plan viewer display state */
@@ -324,6 +328,7 @@ interface UseCCAgentChatReturn {
   lastExpandedPlanViewerState: 'expanded' | 'half' | 'edit';
   /** Whether the initial message history has been fetched for this session */
   historyLoaded: boolean;
+  historyReadSource?: SessionChatState['historyReadSource'];
   /** True when no message has ever been sent in this session (pre-clear sessions are false) */
   isFirstMessage: boolean;
   /** Fast Mode toggle state — session-level, OFF by default. */
@@ -556,9 +561,9 @@ export function useCCAgentChat(
     makerChatStore.clearSession(sessionId);
   }, [sessionId]);
 
-  const clearError = useCallback(() => {
-    if (!sessionId) return;
-    makerChatStore.clearError(sessionId);
+  const clearError = useCallback((): Promise<boolean> => {
+    if (!sessionId) return Promise.resolve(false);
+    return makerChatStore.clearError(sessionId);
   }, [sessionId]);
 
   const cancelUsageLimitWait = useCallback(() => {
@@ -571,9 +576,13 @@ export function useCCAgentChat(
     makerChatStore.continueAfterSilentStop(sessionId);
   }, [sessionId]);
 
-  const retryLastError = useCallback(() => {
+  const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
     if (!sessionId) return Promise.resolve();
-    return makerChatStore.retryLastError(sessionId);
+    return makerChatStore.retryLastError(
+      sessionId,
+      undefined,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    );
   }, [sessionId]);
 
   const insertSystemCard = useCallback(
@@ -645,9 +654,12 @@ export function useCCAgentChat(
   );
 
   const respondToGhostGrantConfirm = useCallback(
-    (result: { confirmed: true; allowDirs?: boolean } | { confirmed: false }) => {
+    (
+      requestId: string,
+      result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.respondToGhostGrantConfirm(sessionId, result);
+      makerChatStore.respondToGhostGrantConfirm(sessionId, requestId, result);
     },
     [sessionId],
   );
@@ -834,12 +846,27 @@ export function useCCAgentChat(
     makerChatStore.resumeQueue(sessionId);
   }, [sessionId]);
 
+  /** 设置/清除队列停点:被挂起的条目及其之后的排队消息都不再自动派发。 */
+  const setQueueHold = useCallback(
+    (clientId: string | null) => {
+      if (!sessionId) return;
+      makerChatStore.setQueueHold(sessionId, clientId);
+    },
+    [sessionId],
+  );
+
   const moveQueueItem = useCallback(
     (clientId: string, targetIndex: number) => {
       if (!sessionId) return;
-      makerChatStore.moveQueueItem(sessionId, clientId, targetIndex);
+      // 桌面排序入口统一收口：停点之前的条目不允许被顶到停点之后，
+      // 否则原本应执行的条目不再自动发送（协同侧另有停点检查，这里不依赖它）。
+      makerChatStore.moveQueueItem(
+        sessionId,
+        clientId,
+        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex),
+      );
     },
-    [sessionId],
+    [sessionId, lightState.pendingQueue],
   );
 
   const setQueueInteractionLock = useCallback(
@@ -893,6 +920,7 @@ export function useCCAgentChat(
     queueExpanded: lightState.queueExpanded,
     setQueueExpanded,
     resumeQueue,
+    setQueueHold,
     moveQueueItem,
     setQueueInteractionLock,
     setQueueEditLock,
@@ -975,6 +1003,7 @@ export function useCCAgentChat(
     updatePlanContent,
     lastExpandedPlanViewerState: lightState.lastExpandedPlanViewerState,
     historyLoaded: lightState.historyLoaded,
+    historyReadSource: heavyState.historyReadSource,
     isFirstMessage: lightState.isFirstMessage,
     fastMode: lightState.fastMode,
     setFastMode,

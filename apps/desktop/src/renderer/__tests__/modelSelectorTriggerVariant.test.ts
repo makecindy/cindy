@@ -665,6 +665,8 @@ describe('ModelSelector trigger variants', () => {
     expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 
     const selection = { type: 'route' as const, id: 'managed' };
+    // 自定义智能路由持续托管且落定具体模型时（!isSourceRoute），按钮显示路由名 + 半角括号极简短名 `(Opus 4.8)`，
+    // 且与普通模型交互统一：右侧同样拆出仅含思考强度的快捷按钮（不含速度档，2026-12-02 用户裁决）。
     rerender(React.createElement(ModelSelector, {
       ...props,
       modelGroups: {
@@ -674,8 +676,40 @@ describe('ModelSelector trigger variants', () => {
         onSelect: vi.fn(),
       },
     }));
+    const managedBtn = screen.getByRole('button', { name: /Managed route/ });
+    expect(managedBtn).toBeTruthy();
+    expect(managedBtn.querySelector('[data-model-group-trigger-model]')?.textContent).toBe('(Opus 4.8)');
+    expect(screen.getByRole('button', effortButton)).toBeTruthy();
+    const managedMenu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+    expect(within(managedMenu).getByRole('slider')).toBeTruthy();
+    expect(within(managedMenu).queryByRole('radio')).toBeNull();
+
+    // pendingSwitch 未落定具体模型时，不显示括号短名，仍可调节思考强度。
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Managed route', autoSwitch: false, pendingSwitch: true, deferredEffort: 'high' },
+        onSelect: vi.fn(),
+      },
+    }));
+    const pendingBtn = screen.getByRole('button', { name: /Managed route/ });
+    expect(pendingBtn.querySelector('[data-model-group-trigger-model]')).toBeNull();
+    expect(screen.getByRole('button', effortButton)).toBeTruthy();
+
+    // 合并供应商路由持续托管时（isSourceRoute: true），按钮仍显示具体模型名并叠路由角标，且同样拆出右侧快捷按钮。
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Anthropic', isSourceRoute: true, autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    }));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
-    expect(screen.queryByRole('button', effortButton)).toBeNull();
+    expect(screen.getByRole('button', effortButton)).toBeTruthy();
   });
 
   it('keeps required model status tags as the fluid picker narrows', () => {

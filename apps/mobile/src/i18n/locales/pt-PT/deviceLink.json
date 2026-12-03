@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "Ligação ao computador",
+    "connecting": "A estabelecer ligação",
+    "waiting": "A aguardar um computador disponível",
+    "connected": "Ligado a um computador",
+    "offline": "Sem ligação"
+  },
   "cachedHistory": {
     "title": "Computador não ligado",
     "hint": "O conteúdo guardado está disponível. Ligue o computador para carregar mais."
