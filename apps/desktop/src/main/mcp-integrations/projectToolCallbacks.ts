@@ -39,7 +39,7 @@ const defaultLocal = {
 };
 export interface ProjectToolPorts {
   deviceId(): string;
-  beginProjectImportWait?(sessionId: string): Promise<(() => void) | undefined>;
+  beginProjectImportWait?(sessionId: string): (() => void) | undefined;
   withAccountDataAccess<T>(
     sessionId: string | undefined,
     operation: (assertCurrent: () => Promise<void>, assertCurrentSync: () => void) => Promise<T>,
@@ -99,7 +99,7 @@ export function createProjectToolCallbacks(
       return withProjectWriteAccess(params.callerSessionId, async (assertCurrent, assertCurrentSync) => {
         await assertCurrent();
         const endWait = params.callerSessionId && params.repositoryUrl
-          ? await deps.beginProjectImportWait?.(params.callerSessionId) : undefined;
+          ? deps.beginProjectImportWait?.(params.callerSessionId) : undefined;
         try {
           assertCurrentSync();
           if (!device || device === 'local' || device === getDeviceId()) {

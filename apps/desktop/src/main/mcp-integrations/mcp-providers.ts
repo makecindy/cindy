@@ -1,5 +1,5 @@
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { createProjectToolCallbacks } from './projectToolCallbacks.js';
+import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
 import { resolveAutomaticProjectIcon } from '../projectAutomaticIcon.desktop.js';
 import { readSubscriptionSessionAccount, readSubscriptionUsage } from '../subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
@@ -213,6 +213,7 @@ import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
 import { readModelGroupsConfig } from '../model-groups/store.js';
 
 export interface DesktopMcpProvidersDeps {
+  beginProjectImportWait?: ProjectToolPorts['beginProjectImportWait'];
   askUserQuestionAsync?: XdtHelperMcpDeps['askUserQuestionAsync'];
   manageUserQuestions?: XdtHelperMcpDeps['manageUserQuestions'];
   runtimeCapabilities?: XdtHelperMcpDeps['runtimeCapabilities'];
@@ -1173,10 +1174,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return ['update', 'delete'].includes(request.action) ? { ...result, sessions: [] } : result;
       },
       ...createProjectToolCallbacks({
-        beginProjectImportWait: async id => {
-          const { getMakerIfReady } = await import('../maker-host/index.js');
-          return getMakerIfReady()?.getSession(id)?.beginProjectImportWait();
-        },
+        beginProjectImportWait: deps.beginProjectImportWait,
         deviceId: () => getDeviceId(),
         withAccountDataAccess: (sessionId, operation) => {
           // Capture the caller before the async account gate so Device Link can
