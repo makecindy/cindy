@@ -2859,6 +2859,91 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
     });
 
+    describe('archive review regression', () => {
+      it('notifies the mounted light subscriber on retirement and keeps it subscribed after restore', () => {
+        const sessionId = backgroundSession('archive-light');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        emitInteractionRequest({ kind: 'permission', requestId: 'old-permission', toolName: 'Read', input: {} }, undefined, sessionId);
+        // BotGroupPendingInteraction uses this public light subscription without
+        // enterView or a visible-surface pin. Its mounted listener must survive.
+        const seen: Array<string | null> = [];
+        const unsubscribe = makerChatStore.subscribeLight(sessionId, () => {
+          seen.push(makerChatStore.getLightSnapshot(sessionId).pendingPermission?.requestId ?? null);
+        });
+        const fullChanged = vi.fn();
+        const unsubscribeFull = makerChatStore.subscribe(sessionId, fullChanged);
+        const titleChanged = vi.fn();
+        makerChatStore.setTitleUpdateCallback(sessionId, titleChanged);
+        try {
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          expect(makerChatStore.getLightSnapshot(sessionId).pendingPermission?.requestId).toBe('old-permission');
+          onInteractionDismissed?.({ sessionId, requestId: 'old-permission', reason: 'session_closed' });
+          expect(seen).toEqual([null]);
+          expect(fullChanged).toHaveBeenCalledTimes(1);
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } });
+          emitInteractionRequest({ kind: 'permission', requestId: 'new-permission', toolName: 'Read', input: {} }, undefined, sessionId);
+          expect(seen.at(-1)).toBe('new-permission');
+          expect(fullChanged).toHaveBeenCalledTimes(2);
+          onEvent?.({ sessionId, event: { type: 'done', source: 'claude-code', data: {} } });
+          expect(titleChanged).toHaveBeenCalledTimes(1);
+        } finally {
+          unsubscribe();
+          unsubscribeFull();
+          makerChatStore.setTitleUpdateCallback(sessionId, undefined);
+        }
+        const afterUnsubscribe = seen.slice();
+        emitInteractionRequest({ kind: 'permission', requestId: 'after-unsubscribe', toolName: 'Read', input: {} }, undefined, sessionId);
+        expect(seen).toEqual(afterUnsubscribe);
+      });
+
+      it('reads a stable empty light snapshot without materializing a retired slice', () => {
+        const sessionId = backgroundSession('archive-light-read');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        const empty = makerChatStore.getLightSnapshot(sessionId);
+        expect(makerChatStore.getLightSnapshot(sessionId)).toBe(empty);
+        expect(empty.pendingPermission).toBeNull();
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it.each(['view', 'running'] as const)('keeps archive markers through same-owner repair until %s protection ends', (protection) => {
+        const sessionId = backgroundSession('archive-same-owner');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        const leave = protection === 'view' ? makerChatStore.enterView(sessionId) : undefined;
+        if (protection === 'running') emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        const owner = getDataOwnerGeneration();
+        const oldStamp = { dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.generation };
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, oldStamp);
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 1);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, oldStamp);
+        expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
+        if (leave) leave();
+        else emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation + 2);
+        broadcastRow(sessionId, 'late-row', 'late old history', 2);
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, {
+          dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.generation + 2,
+        });
+        broadcastRow(sessionId, 'restored-row', 'restored history', 3);
+        expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('restored history');
+      });
+
+      it('clears a protected archive marker when the data owner really changes', () => {
+        const sessionId = backgroundSession('archive-other-owner');
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        const leave = makerChatStore.enterView(sessionId);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        setDataOwnerGeneration('owner-b');
+        leave();
+        // Owner teardown is handled elsewhere; this module must not apply the
+        // previous owner's pending archive decision to the current lifecycle.
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(true);
+      });
+    });
+
     it('ignores stale owners and unrelated patches, and clears retirement on owner change or disposal', () => {
       const sessionId = backgroundSession('archive-owner');
       broadcastRow(sessionId, 'owner-row', 'owner history', 1);

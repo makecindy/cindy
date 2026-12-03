@@ -3648,9 +3648,11 @@ function retireLocalArchiveIfIdle(sessionId: string): boolean {
     || state.streamingClientId !== null
     || state.messages.some(message => message.isPendingPersist === true || message.isStreaming)) return false;
   rememberRetiredLocalArchive(sessionId);
-  _purgeSession(sessionId);
+  _purgeSession(sessionId, { preserveSubscriptions: true });
   // A running/protected slice can retire from setState. Publish its final
-  // absence so status consumers do not keep the last running snapshot.
+  // absence to mounted light/full consumers as well as global status readers.
+  // A subscription alone does not pin the expensive history cache.
+  listeners.get(sessionId)?.forEach(callback => callback());
   globalListeners.forEach(callback => callback());
   return true;
 }
@@ -3938,7 +3940,7 @@ function isBeforeOrAtRendererClearBoundary(sessionId: string, createdAt: string)
  * Also exported as `purgeSession` so callers (delete/archive handlers) can
  * explicitly free a specific session.
  */
-function _purgeSession(sessionId: string): void {
+function _purgeSession(sessionId: string, options: { preserveSubscriptions?: boolean } = {}): void {
   const archivedState = sessions.get(sessionId);
   if (archivedState) localArchivedStates.delete(archivedState);
   discardPendingTextDelta(sessionId);
@@ -3971,9 +3973,14 @@ function _purgeSession(sessionId: string): void {
   // 不能在缓存里残留(purge 不走 setState,需单独置位)。
   _stopTransitions.delete(sessionId);
   markStatusSnapshotDirty();
-  listeners.delete(sessionId);
+  // Archive retirement only discards reconstructible data. Mounted consumers
+  // must retain their subscriptions/callbacks through a later active restore.
+  // Explicit purge and existing LRU callers keep their previous semantics.
+  if (!options.preserveSubscriptions) {
+    listeners.delete(sessionId);
+    titleUpdateCallbacks.delete(sessionId);
+  }
   lightSnapshotCache.delete(sessionId);
-  titleUpdateCallbacks.delete(sessionId);
   _historyFetchInFlight.delete(sessionId);
   // 会话已被永久移出缓存:在途请求由 sessions.has(sessionId) 守卫作废,token 条目无需
   // 留作墓碑;新建同 id 会用全局递增 token,不会重新放行旧响应。
@@ -9358,7 +9365,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   globalListenersInitialized = true;
   const ownsRemoteAuthRetry = options.ownsRemoteAuthRetry !== false;
   ipcUnsubscribers.push(subscribeLocalSessionPatches(observeLocalSessionArchive));
-  ipcUnsubscribers.push(subscribeDataOwnerGeneration(resetLocalArchiveRetirement));
+  let localArchiveOwnerId = getDataOwnerGeneration().dataOwnerId;
+  ipcUnsubscribers.push(subscribeDataOwnerGeneration(() => {
+    const nextOwnerId = getDataOwnerGeneration().dataOwnerId;
+    // Same-owner repair advances the ingress generation without remounting UI
+    // or replaying archived patches. Retain its cache-lifecycle decisions.
+    if (nextOwnerId === localArchiveOwnerId) return;
+    localArchiveOwnerId = nextOwnerId;
+    resetLocalArchiveRetirement();
+  }));
   // The composer can hold an outer send token across hydration/preflight and
   // unmount. Recheck on its final release too, not just our inner task's finally.
   ipcUnsubscribers.push(subscribeAgentSwitchPending(() => {
@@ -11591,7 +11606,9 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
 }
 
 function getLightSnapshot(sessionId: string): SessionChatLightState {
-  const next = selectLightState(getOrCreateState(sessionId));
+  const state = getSnapshot(sessionId);
+  if (state === EMPTY_SESSION_STATE) return EMPTY_LIGHT_STATE;
+  const next = selectLightState(state);
   const cached = lightSnapshotCache.get(sessionId);
   if (cached && lightStateEquals(cached, next)) return cached;
   lightSnapshotCache.set(sessionId, next);
