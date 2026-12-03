@@ -107,7 +107,7 @@ const CINDY_MARKER = new RegExp(
   [
     String.raw`\[UI language\] System note appended each turn`,
     String.raw`<(?:cindy-[a-z0-9-]+|bot_persona|ghost-roster|cindy-skills)>`,
-    String.raw`(?:^|\n)\[(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context|From Orca Worker |From Orca Lead\b|Auto-bridged:)`,
+    String.raw`(?:^|\n)\[(?:(?:消息来源|客户端说明|渠道说明|系统|UI_ACTION_TRIGGER|Session fork · internal context)\]|From Orca Worker |From Orca Lead\b|Auto-bridged:)`,
     String.raw`(?:^|\n)# Maker Memory\b`,
     String.raw`\bmcp__(?:cindy_[a-z0-9_]+|orca_worker_bridge|companion_import|lizi_[a-z0-9_]+)__`,
   ].join('|'),

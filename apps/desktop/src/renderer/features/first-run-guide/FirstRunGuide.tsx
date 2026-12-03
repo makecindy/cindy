@@ -43,6 +43,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { useAuth } from '@/contexts/AuthContext';
 import { billingApi } from '@/features/billing/api';
@@ -620,42 +621,18 @@ function FirstRunGuideBody({
               )}
             />
             {sourceTasks.length > 0 && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div
+              <SegmentedControl
                 role="tablist"
                 aria-label={t('firstRunGuide.import.viewModeAria')}
-                className="inline-flex items-center rounded-lg bg-[var(--surface-chip)] p-0.5"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={importTab === 'recent'}
-                  disabled={controlsLocked}
-                  onClick={() => setImportTab('recent')}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-12 font-medium transition-colors',
-                    importTab === 'recent'
-                      ? 'bg-[var(--surface-elevated)] text-[var(--confirm-title)]'
-                      : 'text-[var(--confirm-desc)] hover:text-[var(--confirm-title)]',
-                  )}
-                >
-                  {t('firstRunGuide.import.recentTab', { count: recentTasks.length })}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={importTab === 'source'}
-                  disabled={controlsLocked}
-                  onClick={() => setImportTab('source')}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-12 font-medium transition-colors',
-                    importTab === 'source'
-                      ? 'bg-[var(--surface-elevated)] text-[var(--confirm-title)]'
-                      : 'text-[var(--confirm-desc)] hover:text-[var(--confirm-title)]',
-                  )}
-                >
-                  {t('firstRunGuide.import.byToolTab', { count: totalTaskCount })}
-                </button>
-              </div>
+                density="sm"
+                disabled={controlsLocked}
+                value={importTab}
+                onValueChange={setImportTab}
+                options={[
+                  { value: 'recent', label: t('firstRunGuide.import.recentTab', { count: recentTasks.length }) },
+                  { value: 'source', label: t('firstRunGuide.import.byToolTab', { count: totalTaskCount }) },
+                ]}
+              />
               {selectedKeys.length > 0 && !controlsLocked ? (
                 <button
                   type="button"
@@ -806,7 +783,7 @@ function FirstRunGuideBody({
                   <button
                     type="button"
                     onClick={() => navigate(`/bots/roster?import=1&source=${encodeURIComponent(source.id)}`)}
-                    className="group flex min-h-9 w-full items-center gap-2.5 rounded-md px-1 text-left text-14 text-[var(--confirm-title)] transition-colors hover:bg-[var(--surface-hover)]"
+                    className="group flex min-h-9 w-full items-center gap-2.5 rounded-lg px-1 text-left text-14 text-[var(--confirm-title)] transition-colors hover:bg-[var(--surface-hover)]"
                   >
                     <span className="min-w-0 flex-1 truncate">{source.name}</span>
                     <span className="shrink-0 text-12 text-[var(--confirm-desc)]">{COMPANION_SOURCE_NAMES[source.kind]}</span>

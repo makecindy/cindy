@@ -447,7 +447,7 @@ describe('foreign source adapters', () => {
       put(path.join('.claude-test', 'projects', '-work-my-app', `${id(n)}.jsonl`), lines);
     try {
       await putClaude(1, [
-        { type: 'user', entrypoint: 'cli', cwd: project(), sessionId: id(1), timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: 'interactive task' } },
+        { type: 'user', entrypoint: 'cli', cwd: project(), sessionId: id(1), timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: '[系统设计] interactive task' } },
         { type: 'assistant', entrypoint: 'cli', cwd: project(), sessionId: id(1), timestamp: '2026-11-26T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
       ]);
       await putClaude(2, [
@@ -486,6 +486,7 @@ describe('foreign source adapters', () => {
     expect(isCindyToolName('mcp_cindy_memory_call_tool')).toBe(true);
     expect(isCindyToolName('mcp__github__create_issue')).toBe(false);
     expect(hasCindyToolCall([{ type: 'tool_use', name: 'mcp__cindy_helper__call_tool', input: {} }])).toBe(true);
+    expect(hasCindyInjection('[系统]\nCindy context')).toBe(true);
     expect(hasCindyInjection('[From Orca Worker developer (worker_id: w1)]\nfinished')).toBe(true);
     expect(hasCindyInjection('# Maker Memory\n\nYou have a persistent, file-based memory system')).toBe(true);
 
