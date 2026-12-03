@@ -60,7 +60,7 @@ export function renderContext({ since, head, base, commits, affected }) {
     '',
     ...commits.slice(0, MAX_COMMITS_LISTED).map((line) => `- ${line}`),
   ];
-  if (commits.length > MAX_COMMITS_LISTED) lines.push(`- … ${commits.length - MAX_COMMITS_LISTED} more (use git log)`);
+  if (commits.length > MAX_COMMITS_LISTED) lines.push(`- … ${commits.length - MAX_COMMITS_LISTED} more (omitted)`);
   lines.push('', '## Pages whose `sources` changed');
   if (affected.pages.length === 0) lines.push('', '(none)');
   for (const { page, files } of affected.pages) {
@@ -80,12 +80,13 @@ function main() {
     throw new Error(`Sync start ${since || '(missing)'} is not an ancestor of HEAD; set lastSyncedCommit in apps/docs/sync-state.json.`);
   }
   const head = git('rev-parse', 'HEAD');
+  const resolvedSince = git('rev-parse', since);
   // A previous run may already have reviewed part of the range and found
   // nothing to change; only the newer part needs another look.
   const base = options.analyzedThrough && options.analyzedThrough !== since && isAncestorOfHead(options.analyzedThrough)
-    && isAncestorOfHead(since) && git('merge-base', since, options.analyzedThrough) === git('rev-parse', since)
+    && isAncestorOfHead(since) && git('merge-base', since, options.analyzedThrough) === resolvedSince
     ? git('rev-parse', options.analyzedThrough)
-    : git('rev-parse', since);
+    : resolvedSince;
 
   const files = base === head ? [] : git('diff', '--no-renames', '--name-only', '-z', base, head).split('\0').filter(Boolean);
   const commits = base === head ? [] : git('log', '--first-parent', '--format=%h %s', `${base}..${head}`).split('\n').filter(Boolean);
@@ -93,15 +94,9 @@ function main() {
   const hasChanges = affected.pages.length > 0 || affected.unmatchedUserFacing.length > 0;
 
   fs.mkdirSync(options.out, { recursive: true });
-  fs.writeFileSync(path.join(options.out, 'context.md'), renderContext({ since, head, base, commits, affected }));
-  const diffFile = fs.openSync(path.join(options.out, 'changes.diff'), 'w');
-  try {
-    execFileSync('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=2', base, head],
-      { cwd: REPO_ROOT, stdio: ['ignore', diffFile, 'inherit'] });
-  } finally {
-    fs.closeSync(diffFile);
-  }
-  process.stdout.write(`since=${git('rev-parse', since)}\nhead=${head}\nbase=${base}\nhas_changes=${hasChanges}\n`);
+  fs.writeFileSync(path.join(options.out, 'context.md'), renderContext({ since: resolvedSince, head, base, commits, affected }));
+  fs.writeFileSync(path.join(options.out, 'range.json'), JSON.stringify({ since: resolvedSince, base, head }, null, 2) + '\n');
+  process.stdout.write(`since=${resolvedSince}\nhead=${head}\nbase=${base}\nhas_changes=${hasChanges}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

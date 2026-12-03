@@ -45,6 +45,7 @@ export function loadPages(contentDir = CONTENT_DIR) {
 /** @param {string} dir @returns {string[]} */
 function walk(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isSymbolicLink()) return [];
     const full = path.join(dir, entry.name);
     return entry.isDirectory() ? walk(full) : [full];
   });

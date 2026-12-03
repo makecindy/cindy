@@ -7,6 +7,7 @@ import { stringify } from 'yaml';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import { CONTENT_DIR, GENERATED_PAGES, readFrontmatter } from './lib/pages.mjs';
+import { assertNoSecrets } from './lib/secrets.mjs';
 
 const slugPattern = '^(start|models|devices|work|channels|plugins|troubleshooting|reference)/[a-z0-9]+(-[a-z0-9]+)*$';
 const slugRegex = new RegExp(slugPattern);
@@ -50,7 +51,8 @@ function validateBody(body, original) {
   if (/^(?:---\s*$|(?:import|export)\s)|:\w+\[.*\]\{|^\s*:::[^\n]*[{}]/m.test(body)) throw Error('Unexpected syntax inside guide body.');
 }
 
-export function planUpdates(result, { contentDir = CONTENT_DIR, today = new Date().toISOString().slice(0, 10), revision } = {}) {
+export function planUpdates(result, { contentDir = CONTENT_DIR, today = new Date().toISOString().slice(0, 10), revision, forbiddenSecrets = [] } = {}) {
+  assertNoSecrets(result, forbiddenSecrets);
   if (!Array.isArray(result?.pages) || !Array.isArray(result.unresolved)) throw Error('Incomplete response from docs review');
   if (result.unresolved.length) throw Error('Docs review needs clarification: ' + result.unresolved.join('\n'));
   const writes = new Map();
@@ -74,7 +76,9 @@ export function planUpdates(result, { contentDir = CONTENT_DIR, today = new Date
         && JSON.stringify(page.sources) === JSON.stringify(existing.data.sources)
         && value.body.trim() === existing.body.trim()) continue;
       const data = { ...existing.data, title: value.title, description: value.description, sources: page.sources, verified: today, ...(revision ? { verifiedRevision: revision } : {}) };
-      writes.set(file, '---\n' + stringify(data, { lineWidth: 0 }) + '---\n\n' + value.body.trim() + '\n');
+      const rendered = '---\n' + stringify(data, { lineWidth: 0 }) + '---\n\n' + value.body.trim() + '\n';
+      assertNoSecrets(rendered, forbiddenSecrets);
+      writes.set(file, rendered);
     }
   }
   return writes;

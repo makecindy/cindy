@@ -50,12 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash apps/docs/scripts/answered-questions.sh >> "$GITHUB_OUTPUT"
-      - name: Install the repository's pinned editing model CLI
-        if: steps.range.outputs.has_changes == 'true' || steps.questions.outputs.answered == 'true'
-        run: |
-          version=$(node -p "require('./tools/claude/latest.json').version")
-          npm install --prefix "$RUNNER_TEMP/docs-cli" --no-audit --no-fund "@anthropic-ai/claude-code@$version"
-      - name: Read the affected product code and return proposed Markdown
+      - name: Review affected product code and generate Markdown updates
         if: steps.range.outputs.has_changes == 'true' || steps.questions.outputs.answered == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -63,15 +58,12 @@ jobs:
           DOCS_MODEL: ${{ vars.DOCS_SYNC_MODEL }}
         run: |
           test -n "$ANTHROPIC_API_KEY"
-          if [[ -z "$ANTHROPIC_BASE_URL" ]]; then unset ANTHROPIC_BASE_URL; fi
-          schema=$(node apps/docs/scripts/apply-sync.mjs)
-          "$RUNNER_TEMP/docs-cli/node_modules/.bin/claude" -p --bare --model "${DOCS_MODEL:-sonnet}" \
-            --tools 'Read,Glob,Grep,StructuredOutput' --allowedTools 'Read,Glob,Grep,StructuredOutput' \
-            --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence \
-            --max-turns 80 --max-budget-usd 12 --output-format json --json-schema "$schema" \
-            < apps/docs/scripts/sync-prompt.md > "$RUNNER_TEMP/docs-response.json"
+          node apps/docs/scripts/request-sync.mjs --out "$RUNNER_TEMP/docs-response.json"
       - name: Validate and apply the model response
         if: steps.range.outputs.has_changes == 'true' || steps.questions.outputs.answered == 'true'
+        env:
+          # Passed only to reject any returned guide containing the workflow credential before upload.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: node apps/docs/scripts/snapshot.mjs update "$RUNNER_TEMP/docs-response.json"
       - name: Advance only after verifying the effective site
         id: checkpoint

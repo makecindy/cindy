@@ -35,7 +35,7 @@ node scripts/check-edition.mjs dist cn
 
 手写页面在 `src/content/docs/`。英文和简体中文用相同路径，`sources` 填与步骤相关的仓库文件或通配路径。写作约定见 [AGENTS.md](./AGENTS.md)。
 
-`Sync user guides` 运行固定版本的 Claude CLI，复用代码审阅的 `ANTHROPIC_API_KEY` 和可选 `ANTHROPIC_BASE_URL`。可用仓库变量 `DOCS_SYNC_MODEL` 指定该服务支持的模型。模型只能读取工作区，输出成对的 Markdown 数据。脚本检查路径、正文、翻译配对、两区构建、链接、搜索索引和地区下载入口。遇到无法核实的操作或任一检查失败，GitHub Actions 显示失败，下次从同一位置重试。
+`Sync user guides` 直接通过 `scripts/request-sync.mjs` 调用 Anthropic Messages API，复用代码审阅的 `ANTHROPIC_API_KEY` 和可选 `ANTHROPIC_BASE_URL`。默认模型为 `claude-sonnet-5-5`，可用仓库变量 `DOCS_SYNC_MODEL` 指定该服务支持的模型。模型不拥有通用文件系统、Shell 或环境变量工具，只能通过受限只读工具查看已提交的 Git 源码、变更 diff 和现有指南，并通过结构化工具输出成对的 Markdown 数据。写入和发布前，脚本会拦截包含工作流凭证或常见密钥格式的响应，再检查路径、正文、翻译配对、两区构建、链接、搜索索引和地区下载入口。遇到无法核实的操作或任一检查失败，GitHub Actions 显示失败，下次从同一位置重试。
 
 通过后，独立的 Actions 作业使用仓库自带的写令牌，在 `automation/docs-generated` 分支同时保存指南数据、已核对的主仓提交和问题查询时间。分支上的历史记录可逐次比较。官网固定从主仓 `main` 执行构建代码，只从该分支读取数据。若有人通过常规 PR 修改了某对手写指南，官网立即采用手写版本，之后的同步从这份新版继续。首页入口、生成器、样式及工作流按仓库正常评审流程维护。
 
