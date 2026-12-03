@@ -310,6 +310,10 @@ module.exports = (context = {}) => {
     android: {
       ...baseConfig.android,
       package: regional.androidPackage,
+      // Public Firebase application configuration, supplied by the selected build profile.
+      // No file is bundled from another app identity or copied from a user's installation.
+      ...(process.env.CINDY_ANDROID_GOOGLE_SERVICES_FILE?.trim()
+        ? { googleServicesFile: process.env.CINDY_ANDROID_GOOGLE_SERVICES_FILE.trim() } : {}),
     },
     // 非自建线的 EAS Update 入口:由下发的 projectId 推导;自建分支下方会把它覆写成
     // selfhost 占位(真实地址运行时由 mobileUpdateBaseUrl 注入)。projectId 缺省则不配 OTA。
@@ -420,6 +424,20 @@ module.exports = (context = {}) => {
         },
       };
     }
+  }
+
+  // Keep the CarPlay config plugin out of ordinary builds entirely. Config plugins
+  // are part of Expo's resolved config and runtime fingerprint even when they are
+  // passed an `enabled: false` option; registering it here would cold-change Android
+  // and iOS builds that do not opt into CarPlay.
+  if (process.env.CINDY_MOBILE_CARPLAY === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-carplay', { enabled: true }]] };
+  }
+
+  // Keep the watchOS companion app target plugin out of ordinary builds until
+  // Watch App IDs and provisioning profiles are enabled for the build line.
+  if (process.env.CINDY_MOBILE_WATCH === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-watch-voice', { enabled: true }]] };
   }
 
   return next;

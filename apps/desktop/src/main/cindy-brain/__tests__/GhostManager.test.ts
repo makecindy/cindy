@@ -4,12 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 import JSZip from 'jszip';
+import { GhostSavedCredentialManager } from '../ghostSavedCredentials.js';
+import { GhostConnectionManager } from '../ghostConnections.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   GHOST_SKILL_MD_MAX_BYTES,
   ghostManifestToAuthorFormat,
   ghostInstallApprovalToken,
+  ghostTaskEventApproved,
   validateGhostManifest,
   type InstalledGhost,
 } from '../../../shared/ghost';
@@ -31,6 +34,15 @@ import { forgeInstallOriginForMembership } from '../forgeOidcInstallConfirmBridg
 import { installedGhostPhysicalRelId, installedGhostStoragePart, pluginInstallStoragePart } from '../../../shared/pluginIdentity';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { writeTestCindyPackage } from './cindyPackageFixture';
+import { PluginMarketLedger } from '../../plugin-market/ledger';
+import { projectPluginPublishingSource, projectPluginInstallationSource } from '../pluginPublishingSource';
+import * as pluginInstanceRegistry from '../pluginInstanceRegistry';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
+import { hasPluginHostToolGroupApproval } from '../taskCapability';
+
+const productionManager = createGhostProductionCallbacks<{ getGhostManager(): GhostManager }>({
+  functions: ['getGhostManager'], initialize: 'let managerSingleton = null;',
+});
 
 const canLinkFile = (() => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-manager-file-link-probe-'));
@@ -86,6 +98,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  manager.disposeNotificationIndex();
   await fs.promises.rm(workDir, { recursive: true, force: true });
 });
 
@@ -103,7 +116,268 @@ function goodManifest(id = 'hello'): Record<string, unknown> {
   };
 }
 
+// Unit: plaintext admission belongs to Host install/update, not the dependency-
+// free manifest parser. An invalid update must preserve the old approved install.
+// #10130 / 4559022319: the real installer must also reject exact cloud metadata
+// literals, including TLS declarations and existing embedded-IP forms.
+it.each(['http://public.example:8080', 'ws://public.example:8080', 'http://gitlab.internal:8080',
+  'http://169.254.169.254', 'https://100.100.100.200', 'wss://[fd00:ec2::254]',
+  'https://169.254.169.254', 'https://[::ffff:6464:64c8]', 'https://[64:ff9b::6464:64c8]',
+  // #10130 / 4581724529: installation and update must reject this exact
+  // additional metadata literal without disabling ordinary link-local URLs.
+  'http://169.254.0.23', 'https://169.254.0.23', 'http://[::ffff:a9fe:17]'])
+  ('rejects unsafe origin %s at inspect, install and update before replacing old approval', async origin => {
+    const id = 'network-policy';
+    const safe = { ...goodManifest(id), slots: ['tool', 'network'], network: { hosts: ['api.example.com'] } };
+    const installed = await manager.install(await makeCindy('old.cindy', safe), { namespace: null });
+    if (!('ghost' in installed)) throw new Error('safe install fixture failed');
+    const approvalToken = ghostInstallApprovalToken(installed.ghost.approval);
+    const file = await makeCindy('unsafe.cindy', { ...safe, version: '2.0.0', network: { hosts: [origin] } });
+    const denied = { rejection: { code: 'file-invalid', reason: expect.stringContaining('NETWORK_INSECURE_ORIGIN') } };
+    expect(await manager.inspect(file)).toMatchObject(denied);
+    expect(await manager.install(file, { namespace: null })).toMatchObject(denied);
+    expect(await manager.update(file, { namespace: null, expectedInstalledApproval: approvalToken })).toMatchObject(denied);
+    const unchanged = manager.list().find(ghost => ghost.manifest.id === id)!;
+    expect(unchanged.enabled).toBe(true);
+    expect(unchanged.manifest.version).toBe('1.0.0');
+    expect(ghostInstallApprovalToken(unchanged.approval)).toBe(approvalToken);
+  });
+
+it.each(['http://10.0.0.5:8080', 'http://127.0.0.1:8080', 'ws://localhost:8080',
+  'http://169.254.1.1', 'http://100.100.100.201', 'http://[fd00:ec2::255]'])
+  ('accepts declared plaintext local origin %s through the actual Host installer', async origin => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'network'], network: { hosts: [origin] } };
+    expect(await manager.install(await makeCindy('local.cindy', manifest), { namespace: null }))
+      .toMatchObject({ ghost: { enabled: true, manifest: { network: { hosts: [origin] } } } });
+  });
+
+// Approval is also reachable for immutable bundled sources without ZIP parse.
+it('rejects plaintext origin when minting a trusted bundled approval', async () => {
+  const raw = { ...goodManifest(), slots: ['tool', 'network'], network: { hosts: ['http://public.example:8080'] } };
+  const validated = validateGhostManifest(raw);
+  if (!validated.ok) throw new Error(validated.reason);
+  trustedBundledIds.add(validated.manifest.id);
+  const sourceDir = path.join(workDir, 'bundled-seeds', validated.manifest.id);
+  await fs.promises.mkdir(sourceDir, { recursive: true });
+  await fs.promises.writeFile(path.join(sourceDir, 'ghost.json'), JSON.stringify(raw));
+  await fs.promises.writeFile(path.join(sourceDir, 'main.js'), '// immutable bundled fixture');
+  await expect(manager.approveTrustedBundledInstall(validated.manifest, true, { sourceDir }))
+    .rejects.toMatchObject({ code: 'NETWORK_INSECURE_ORIGIN' });
+  expect(manager.list()).toEqual([]);
+});
+
+// Unit integration: the index must follow real install/enable/uninstall mutations
+// without another full-list broadcast; gateway-only fixtures cannot cover this.
+it('updates notification candidates through actual installation mutations', async () => {
+  const manifest = { ...goodManifest('listener'), slots: ['tool', 'subscribe'], subscribe: { topics: ['session'] } };
+  const installed = await manager.install(await makeCindy('listener.cindy', manifest), { namespace: null });
+  expect(installed).toMatchObject({ ghost: { manifest: { id: 'listener' } } });
+  const candidates = await manager.listNotificationCandidatesAsync();
+  expect(candidates.map(g => g.manifest.id)).toEqual(['listener']);
+  const id = installedGhostPhysicalRelId(candidates[0]!);
+  await expect(manager.setEnabled(id, false)).resolves.toEqual({ ok: true });
+  await expect(manager.listNotificationCandidatesAsync()).resolves.toEqual([]);
+  await expect(manager.setEnabled(id, true)).resolves.toEqual({ ok: true });
+  expect((await manager.listNotificationCandidatesAsync()).map(g => g.manifest.id)).toEqual(['listener']);
+  await manager.uninstall(id);
+  await expect(manager.listNotificationCandidatesAsync()).resolves.toEqual([]);
+});
+
+describe('official simulator identity migration', () => {
+  it.each(['prepared', 'backed-up', 'placed', 'committed'] as const)(
+    'recovers an interrupted rename at %s without duplicating the installed instance', async phase => {
+      await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: null });
+      const old = manager.list()[0]!;
+      const oldRelId = installedGhostPhysicalRelId(old);
+      const other = new GhostManager({ getRootDir: () => path.join(workDir, 'package-fixture') });
+      await other.install(await makeCindy('new.cindy', goodManifest('cindy-simulator')), { namespace: null });
+      const next = other.list()[0]!;
+      const relId = installedGhostPhysicalRelId(next);
+      const nextStore = new GhostInstallReceiptStore(() => other.approvalStateRoot());
+      const nextApproval = nextStore.read(relId);
+      if (nextApproval.state !== 'approved') throw new Error('missing fixture approval');
+      const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+      const backupDirName = `.cindy-updating-${pluginInstallStoragePart(relId)}-1234abcd`;
+      await store.writePendingMutation(relId, {
+        kind: 'update', packageSha256: nextApproval.receipt.packageSha256!,
+        receiptRevision: nextApproval.receipt.revision, backupDirName,
+        phase: phase === 'prepared' ? 'prepared' : 'backed-up', simulatorPreviousRelId: oldRelId,
+      });
+      const finalDir = path.join(rootDir, relId);
+      if (phase !== 'prepared') fs.renameSync(old.dir, path.join(rootDir, backupDirName));
+      if (phase === 'placed' || phase === 'committed') fs.cpSync(next.dir, finalDir, { recursive: true });
+      if (phase === 'committed') await store.write({ ...nextApproval.receipt, simulatorPreviousRelId: oldRelId },
+        { relId, skillSourceDir: finalDir });
+      manager = new GhostManager({ getRootDir: () => rootDir });
+      const recovered = manager.list();
+      expect(recovered).toHaveLength(1);
+      expect(recovered[0]!.manifest.id).toBe(phase === 'committed' ? 'cindy-simulator' : 'baguette-simulator');
+      expect(installedGhostStoragePart(recovered[0]!)).toBe(installedGhostStoragePart(old));
+      expect(recovered[0]!.approval.state).toBe('approved');
+      expect(store.readPendingMutationSync(relId).state).toBe('missing');
+      expect(fs.existsSync(path.join(rootDir, backupDirName))).toBe(false);
+    },
+  );
+
+  // 契约 V2.10（PR #12731 推送前自审）：迁移后实例键沿用旧名、内容目录是新名；按实例键读批准事实必须与 list()
+  // 一致，否则远程归属复核会把迁移后的模拟器永远读成未证实。改前失败（返回 undefined）。
+  it('reads the approval of a migrated simulator instance by its kept instance key', async () => {
+    await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: null });
+    const old = manager.list()[0]!;
+    await manager.update(await makeCindy('new.cindy', goodManifest('cindy-simulator')), { namespace: null,
+      simulatorPreviousRelId: installedGhostPhysicalRelId(old), expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+    });
+    const [migrated] = manager.list();
+    expect(migrated!.manifest.id).toBe('cindy-simulator');
+    const key = installedGhostStoragePart(migrated!);
+    expect(manager.readInstalledInstanceApproval(key)).toEqual({
+      revision: migrated!.approval.state === 'approved' ? migrated!.approval.revision : 'missing',
+      manifest: expect.objectContaining({ id: 'cindy-simulator', version: migrated!.manifest.version }),
+    });
+  });
+
+  it('does not take over an organization installation', async () => {
+    await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: 'acme' });
+    const old = manager.list()[0]!;
+    const file = await makeCindy('new.cindy', goodManifest('cindy-simulator'));
+    await expectRejection(await manager.update(file, { namespace: null,
+      simulatorPreviousRelId: installedGhostPhysicalRelId(old), expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+    }), 'state-changed');
+    expect(manager.list()[0]!.dir).toBe(old.dir);
+  });
+
+  it('does not replace a separately installed target or accept a stale source approval', async () => {
+    await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: null });
+    const old = manager.list()[0]!;
+    const file = await makeCindy('new.cindy', goodManifest('cindy-simulator'));
+    await expectRejection(await manager.update(file, { namespace: null,
+      simulatorPreviousRelId: installedGhostPhysicalRelId(old),
+      expectedInstalledApproval: 'approved:00000000-0000-4000-8000-000000000001',
+    }), 'state-changed');
+    await manager.install(file, { namespace: null });
+    await expectRejection(await manager.update(file, { namespace: null,
+      simulatorPreviousRelId: installedGhostPhysicalRelId(old), expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+    }), 'state-changed');
+    expect(manager.list()).toHaveLength(2);
+  });
+
+  it('keeps the original bare storage key and existing task grants for a legacy root install', async () => {
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: async () => {
+      throw new Error('fixture cleanup interrupted');
+    } });
+    const manifest = { ...goodManifest('baguette-simulator'), slots: ['tool', 'agent'], agent: { tasks: true, targets: true } };
+    await installLegacyApproved(await makeCindy('legacy.cindy', manifest));
+    const old = manager.list()[0]!;
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const approval = store.read(installedGhostPhysicalRelId(old));
+    if (approval.state !== 'approved') throw new Error('missing fixture receipt');
+    await store.write({ ...approval.receipt, taskCapabilityApproved: true, targetCapabilityApproved: true },
+      { relId: installedGhostPhysicalRelId(old), skillSourceDir: old.dir });
+    const result = await manager.update(await makeCindy('new.cindy', { ...manifest, id: 'cindy-simulator' }), {
+      namespace: null, simulatorPreviousRelId: installedGhostPhysicalRelId(old),
+      expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+    });
+    expect(result).toHaveProperty('ghost');
+    const next = manager.list()[0]!;
+    expect(installedGhostStoragePart(next)).toBe('baguette-simulator');
+    const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(next));
+    expect(receipt).toMatchObject({ id: 'cindy-simulator', taskCapabilityApproved: true, targetCapabilityApproved: true });
+    const relId = installedGhostPhysicalRelId(next);
+    await manager.setEnabled(relId, false, ghostInstallApprovalToken(next.approval));
+    expect(manager.list()[0]!.enabled).toBe(false);
+    expect(await manager.uninstall(relId, { cleanupPrivateState: true })).toMatchObject({
+      rejection: { code: 'io', reason: 'fixture cleanup interrupted' },
+    });
+    expect(store.readForRecovery(relId).state).toBe('missing');
+    // Recovery must use the key from the uninstall, even if neither the old
+    // approval nor the registry is available to reconstruct that mapping.
+    fs.unlinkSync(path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json'));
+    manager.disposeNotificationIndex();
+    const cleanup = vi.fn(async (_part: string) => {});
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    await manager.retryInterruptedMutationsAfterDbReady();
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith('baguette-simulator', {
+      cleanupPrivateState: true, assertCurrent: expect.any(Function),
+    });
+    expect(manager.list()).toHaveLength(0);
+  });
+
+  it.each([true, false])('preserves storage and enabled=%s across rename, restart and subsequent updates', async (enabled) => {
+    await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')),
+      { initiallyEnabled: enabled, namespace: null });
+    const old = manager.list()[0]!;
+    const previousRelId = installedGhostPhysicalRelId(old);
+    const nextPackage = await makeCindy('new.cindy', { ...goodManifest('cindy-simulator'), version: '2.0.0' });
+    const result = await manager.update(nextPackage, {
+      expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+      namespace: null, simulatorPreviousRelId: previousRelId,
+    });
+    expect(result).toHaveProperty('ghost');
+    expect(manager.list()).toHaveLength(1);
+    const next = manager.list()[0]!;
+    expect(next.manifest.id).toBe('cindy-simulator');
+    expect(next.enabled).toBe(enabled);
+    expect(installedGhostStoragePart(next)).toBe(installedGhostStoragePart(old));
+    expect(fs.existsSync(old.dir)).toBe(false);
+    manager = new GhostManager({ getRootDir: () => rootDir });
+    expect(installedGhostStoragePart(manager.list()[0]!)).toBe(installedGhostStoragePart(old));
+    // Registry recovery must derive the same key from the host receipt, never from the new name.
+    fs.unlinkSync(path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json'));
+    manager = new GhostManager({ getRootDir: () => rootDir });
+    const recovered = manager.list()[0]!;
+    expect(installedGhostStoragePart(recovered)).toBe(installedGhostStoragePart(old));
+    const update = await manager.update(await makeCindy('next.cindy', {
+      ...goodManifest('cindy-simulator'), version: '3.0.0',
+    }), { expectedInstalledApproval: ghostInstallApprovalToken(recovered.approval), namespace: null });
+    expect(update).toHaveProperty('ghost');
+    expect(installedGhostStoragePart(manager.list()[0]!)).toBe(installedGhostStoragePart(old));
+  });
+
+  it('restores the old package and approval when the new receipt cannot commit', async () => {
+    await manager.install(await makeCindy('old.cindy', goodManifest('baguette-simulator')), { namespace: null });
+    const old = manager.list()[0]!;
+    const result = await manager.update(await makeCindy('new.cindy', goodManifest('cindy-simulator')), {
+      namespace: null, simulatorPreviousRelId: installedGhostPhysicalRelId(old),
+      expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+      beforePackageCommit: () => { throw new Error('injected commit failure'); },
+    });
+    expect(result).toHaveProperty('rejection.code', 'io');
+    expect(manager.list()).toHaveLength(1);
+    expect(manager.list()[0]!.manifest.id).toBe('baguette-simulator');
+    expect(manager.list()[0]!.approval).toEqual(old.approval);
+  });
+});
+
 describe('GhostManager enable revision boundary', () => {
+  // Unit regression: an unreadable installation subtree used to become an empty
+  // scan and persist active:false. Exercise list(), retain the approved install
+  // and registry bytes, then recover without reinstalling (compatibility §5).
+  it.each(['root', 'namespaces', 'namespace'] as const)(
+    'does not persist missing installations when the %s directory cannot be read',
+    async (scope) => {
+      await manager.install(await makeCindy('unreadable.cindy', goodManifest()));
+      expect(manager.list()[0].enabled).toBe(true);
+      const registryPath = path.join(workDir, 'ghosts-install-state', 'plugin-instances.v2.json');
+      const before = fs.readFileSync(registryPath, 'utf8');
+      const target = scope === 'root' ? rootDir : scope === 'namespaces'
+        ? path.join(rootDir, '_ns') : path.join(rootDir, '_ns', '_root');
+      const realReaddir = fs.readdirSync;
+      const read = vi.spyOn(fs, 'readdirSync').mockImplementation(((dir: never, options: never) => {
+        if (String(dir) === target) throw Object.assign(new Error('scan unavailable'), { code: 'EACCES' });
+        return realReaddir(dir, options);
+      }) as never);
+      try {
+        if (scope === 'root') expect(() => manager.list()).toThrow('scan unavailable');
+        else {
+          expect(manager.list()).toEqual([]);
+          expect(manager.isInstallationScanComplete()).toBe(false);
+        }
+        expect(fs.readFileSync(registryPath, 'utf8')).toBe(before);
+      } finally { read.mockRestore(); }
+      expect(manager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+    },
+  );
+
   // Regression: one list() used two validated receipt reads per plugin. Unit
   // coverage also rejects a cross-call cache: the next scan must see revocation.
   it('reads each receipt once per scan and observes changed approval on the next scan', async () => {
@@ -382,6 +656,153 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     expect(manager.list().find(ghost => installedGhostStoragePart(ghost) !== instanceId)?.taskCapabilityApproved).toBeUndefined();
   });
 
+  it('binds independent target consent to the approved instance and preserves it only for the same capability', async () => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { tasks: true, targets: true } };
+    const pkg = await makeCindy('targets.cindy', manifest, { 'main.js': '// plugin' });
+    await manager.install(pkg, { taskCapabilityApproved: true });
+    await manager.install(pkg, { namespace: 'acme', taskCapabilityApproved: true });
+    const selected = manager.list().find(ghost => ghost.namespace === 'acme')!;
+    if (selected.approval.state !== 'approved') throw new Error('fixture not approved');
+    const instanceId = installedGhostStoragePart(selected);
+    expect(selected.targetCapabilityApproved).toBeUndefined();
+    expect(await manager.approveTaskCapability(instanceId, 'stale', () => true, 'targets')).toBe(false);
+    expect(await manager.approveTaskCapability(instanceId, selected.approval.revision, () => false, 'targets')).toBe(false);
+    expect(await manager.approveTaskCapability(instanceId, selected.approval.revision, () => true, 'targets')).toBe(true);
+    expect(manager.list().find(ghost => ghost.namespace === 'acme')?.targetCapabilityApproved).toBe(true);
+    expect(manager.list().find(ghost => ghost.namespace !== 'acme')?.targetCapabilityApproved).toBeUndefined();
+    const update = await makeCindy('targets-update.cindy', { ...manifest, version: '1.0.1' }, { 'main.js': '// update' });
+    const updated = await manager.update(update, { namespace: 'acme', expectedInstalledApproval: ghostInstallApprovalToken(selected.approval) });
+    expect(updated).toHaveProperty('ghost.targetCapabilityApproved', true);
+    if (!('ghost' in updated) || updated.ghost.approval.state !== 'approved') throw new Error('fixture update failed');
+    const removed = await makeCindy('targets-removed.cindy', { ...manifest, version: '1.0.2', agent: { tasks: true } }, { 'main.js': '// update' });
+    const result = await manager.update(removed, { namespace: 'acme', expectedInstalledApproval: ghostInstallApprovalToken(updated.ghost.approval) });
+    expect(result).toHaveProperty('ghost.taskCapabilityApproved', true);
+    expect(result).not.toHaveProperty('ghost.targetCapabilityApproved');
+  });
+
+  it('preserves delegation consent only on the same approved instance and declared capability', async () => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { tasks: true, targets: true, delegation: true } };
+    const pkg = await makeCindy('delegation.cindy', manifest, { 'main.js': '// plugin' });
+    await manager.install(pkg, { taskCapabilityApproved: true, targetCapabilityApproved: true });
+    const selected = manager.list()[0]!;
+    if (selected.approval.state !== 'approved') throw new Error('fixture not approved');
+    const id = installedGhostStoragePart(selected);
+    expect(selected.delegationCapabilityApproved).toBeUndefined();
+    expect(await manager.approveTaskCapability(id, 'stale', () => true, 'delegation')).toBe(false);
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => false, 'delegation')).toBe(false);
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => true, 'delegation')).toBe(true);
+    const update = await makeCindy('delegation-update.cindy', { ...manifest, version: '1.0.1' }, { 'main.js': '// update' });
+    const updated = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(selected.approval) });
+    expect(updated).toHaveProperty('ghost.delegationCapabilityApproved', true);
+    if (!('ghost' in updated) || updated.ghost.approval.state !== 'approved') throw new Error('fixture update failed');
+    const removed = await makeCindy('delegation-removed.cindy', { ...manifest, version: '1.0.2', agent: { tasks: true, targets: true } }, { 'main.js': '// update' });
+    const result = await manager.update(removed, { expectedInstalledApproval: ghostInstallApprovalToken(updated.ghost.approval) });
+    expect(result).toHaveProperty('ghost.targetCapabilityApproved', true);
+    expect(result).not.toHaveProperty('ghost.delegationCapabilityApproved');
+  });
+
+  it('approves observe without tasks and preserves it only while the same instance still declares it', async () => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { observe: true } };
+    const pkg = await makeCindy('observe.cindy', manifest, { 'main.js': '// plugin' });
+    await manager.install(pkg, { taskCapabilityApproved: true, targetCapabilityApproved: true });
+    const selected = manager.list()[0]!;
+    if (selected.approval.state !== 'approved') throw new Error('fixture not approved');
+    const id = installedGhostStoragePart(selected);
+    expect(selected).not.toHaveProperty('observeCapabilityApproved');
+    expect(selected).not.toHaveProperty('taskCapabilityApproved');
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => true, 'tasks')).toBe(false);
+    expect(await manager.approveTaskCapability(id, 'stale', () => true, 'observe')).toBe(false);
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => false, 'observe')).toBe(false);
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => true, 'observe')).toBe(true);
+    expect(manager.list()[0]?.observeCapabilityApproved).toBe(true);
+    const update = await makeCindy('observe-update.cindy', { ...manifest, version: '1.0.1' }, { 'main.js': '// update' });
+    const updated = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(selected.approval) });
+    expect(updated).toHaveProperty('ghost.observeCapabilityApproved', true);
+    if (!('ghost' in updated) || updated.ghost.approval.state !== 'approved') throw new Error('fixture update failed');
+    const removed = await makeCindy('observe-removed.cindy', { ...manifest, version: '1.0.2', agent: { errand: true } }, { 'main.js': '// update' });
+    const result = await manager.update(removed, { expectedInstalledApproval: ghostInstallApprovalToken(updated.ghost.approval) });
+    expect(result).not.toHaveProperty('ghost.observeCapabilityApproved');
+  });
+
+  it('approves companions on its own and keeps it only while the same instance still declares it', async () => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { companions: true } };
+    const pkg = await makeCindy('companions.cindy', manifest, { 'main.js': '// plugin' });
+    await manager.install(pkg, { observeCapabilityApproved: true });
+    const selected = manager.list()[0]!;
+    if (selected.approval.state !== 'approved') throw new Error('fixture not approved');
+    const id = installedGhostStoragePart(selected);
+    expect(selected).not.toHaveProperty('companionsCapabilityApproved');
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => true, 'observe')).toBe(false);
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => false, 'companions')).toBe(false);
+    expect(await manager.approveTaskCapability(id, selected.approval.revision, () => true, 'companions')).toBe(true);
+    expect(manager.list()[0]).toHaveProperty('companionsCapabilityApproved', true);
+    const update = await makeCindy('companions-update.cindy', { ...manifest, version: '1.0.1' }, { 'main.js': '// update' });
+    const updated = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(manager.list()[0]!.approval) });
+    expect(updated).toHaveProperty('ghost.companionsCapabilityApproved', true);
+    if (!('ghost' in updated)) throw new Error('fixture update failed');
+    const removed = await makeCindy('companions-removed.cindy', { ...manifest, version: '1.0.2', agent: { errand: true } }, { 'main.js': '// update' });
+    const result = await manager.update(removed, { expectedInstalledApproval: ghostInstallApprovalToken(updated.ghost.approval) });
+    expect(result).not.toHaveProperty('ghost.companionsCapabilityApproved');
+  });
+
+  // Unit, installation authority: real install/update/list derives Host tool access
+  // from the package declaration, without persisting or restoring per-group grants.
+  it('enables installed Host tool declarations through update and reinstall without group grants', async () => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { hostTools: ['history', 'control'] } };
+    const pkg = await makeCindy('host-tools.cindy', manifest, { 'main.js': '// plugin' });
+    await manager.install(pkg);
+    const selected = manager.list()[0]!;
+    if (selected.approval.state !== 'approved') throw new Error('fixture not approved');
+    const id = installedGhostPhysicalRelId(selected);
+    expect(selected).not.toHaveProperty('approvedHostToolGroups');
+    expect(hasPluginHostToolGroupApproval(selected, 'history')).toBe(true);
+    expect(hasPluginHostToolGroupApproval(selected, 'control')).toBe(true);
+    expect(hasPluginHostToolGroupApproval(selected, 'settings')).toBe(false);
+    const update = await makeCindy('host-tools-update.cindy', { ...manifest, version: '1.0.1', agent: { hostTools: ['history', 'scheduler'] } }, { 'main.js': '// update' });
+    const updated = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(selected.approval) });
+    if (!('ghost' in updated)) throw new Error('fixture update failed');
+    expect(updated.ghost).not.toHaveProperty('approvedHostToolGroups');
+    expect(hasPluginHostToolGroupApproval(updated.ghost, 'history')).toBe(true);
+    expect(hasPluginHostToolGroupApproval(updated.ghost, 'scheduler')).toBe(true);
+    expect(hasPluginHostToolGroupApproval(updated.ghost, 'control')).toBe(false);
+    const removed = await makeCindy('host-tools-removed.cindy', { ...manifest, version: '1.0.2', agent: { hostTools: ['control'] } }, { 'main.js': '// update' });
+    const result = await manager.update(removed, { expectedInstalledApproval: ghostInstallApprovalToken(updated.ghost.approval) });
+    expect(result).not.toHaveProperty('ghost.approvedHostToolGroups');
+    if (!('ghost' in result)) throw new Error('fixture update failed');
+    expect(hasPluginHostToolGroupApproval(result.ghost, 'history')).toBe(false);
+    expect(hasPluginHostToolGroupApproval(result.ghost, 'control')).toBe(true);
+    await expect(manager.uninstall(id)).resolves.toEqual({ ok: true });
+    expect(hasPluginHostToolGroupApproval(manager.list()[0], 'history')).toBe(false);
+    await manager.install(pkg);
+    expect(manager.list()).toHaveLength(1);
+    expect(manager.list()[0]).not.toHaveProperty('approvedHostToolGroups');
+    expect(hasPluginHostToolGroupApproval(manager.list()[0], 'history')).toBe(true);
+  });
+
+  // Unit installer contract: current event declarations use whole-install approval.
+  it('enables installed event declarations through update and reinstall without topic grants', async () => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'subscribe'], subscribe: { topics: ['session', 'message', 'task-state'] } };
+    const pkg = await makeCindy('content-events.cindy', manifest, { 'main.js': '// content' });
+    await manager.install(pkg);
+    const selected = manager.list()[0]!;
+    if (selected.approval.state !== 'approved') throw new Error('fixture not approved');
+    const id = installedGhostPhysicalRelId(selected);
+    expect(selected).not.toHaveProperty('approvedEventTopics');
+    expect(ghostTaskEventApproved(selected, 'message')).toBe(true);
+    expect(ghostTaskEventApproved(selected, 'task-state')).toBe(true);
+    const update = await makeCindy('content-events-update.cindy', { ...manifest, version: '1.0.1', subscribe: { topics: ['session', 'task-state'] } }, { 'main.js': '// updated' });
+    const result = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(selected.approval) });
+    expect(result).not.toHaveProperty('ghost.approvedEventTopics');
+    if (!('ghost' in result)) throw new Error('fixture update failed');
+    expect(ghostTaskEventApproved(result.ghost, 'message')).toBe(false);
+    expect(ghostTaskEventApproved(result.ghost, 'task-state')).toBe(true);
+    await expect(manager.uninstall(id)).resolves.toEqual({ ok: true });
+    expect(manager.list()).toHaveLength(0);
+    await manager.install(pkg);
+    expect(manager.list()[0]).not.toHaveProperty('approvedEventTopics');
+    expect(ghostTaskEventApproved(manager.list()[0]!, 'message')).toBe(true);
+  });
+
   it.each(['future', { future: true }, ['future'], null, false])('keeps historical unknown tasks %j enabled without task approval', async (tasks) => {
     await writeLegacyInstall('hello', {...goodManifest(), slots:['tool','agent'], agent:{tasks}});
     await manager.migrateLegacyApprovalsOnce();
@@ -616,7 +1037,7 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     expect(fs.existsSync(path.join(workDir, 'ghosts-install-state', 'broken.json'))).toBe(false);
   });
 
-  it('随包种子 id 跳过迁移(交给 provisioning 的逐字节对账补批准)', async () => {
+  it('同名种子不阻止旧批准迁移，也不把旧目录摘要当作种子来源', async () => {
     const seededManager = new GhostManager({
       getRootDir: () => rootDir,
       getLocale: () => hostLocale,
@@ -625,9 +1046,10 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     });
     await writeLegacyInstall('hello', goodManifest());
     const outcome = await seededManager.migrateLegacyApprovalsOnce();
-    expect(outcome).toEqual({ migrated: [], skipped: ['hello'], failed: [], retryPending: [] });
-    // 没有替它写 receipt:provisioning 才是随包插件的批准入口。
-    expect(fs.existsSync(path.join(workDir, 'ghosts-install-state', 'hello.json'))).toBe(false);
+    expect(outcome).toEqual({ migrated: ['hello'], skipped: [], failed: [], retryPending: [] });
+    expect(seededManager.list()[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+    expect(seededManager.readApprovedInstallReceipt('hello')).not.toHaveProperty('namespace');
+    expect(seededManager.approvedInstallEvidence('hello')?.packageSha256).toBeNull();
   });
 
   it('瞬时状态根 IO 不封门:台账停在 in-progress,下次启动自动续跑治愈', async () => {
@@ -916,6 +1338,131 @@ describe('GhostManager · owner 受管根路径', () => {
           getStateDir: () => path.join(workDir, 'state-root'),
         }),
     ).toThrow(/ghost content root is not a real directory/);
+  });
+
+  // Unit: 受管根的物理身份每次取用都要 lstat + realpath,而实例核对、路径拼接、批准
+  // receipt 读取都会经过它;同一轮用户操作里重复解析同一对根就是实测里 25% 的主线程开销。
+  // 固定时钟把「同一重检窗口」变成确定性事实,断言不随机器快慢漂移。
+  const managerWithClock = (clock: () => number): GhostManager =>
+    new GhostManager({
+      getRootDir: () => rootDir,
+      getLocale: () => hostLocale,
+      onChanged,
+      isTrustedBundledId: (id) => trustedBundledIds.has(id),
+      isTrustedBundledSource: (id, sourceDir) =>
+        trustedBundledIds.has(id) &&
+        path.resolve(sourceDir) === path.resolve(workDir, 'bundled-seeds', id),
+      recordBuiltinTombstone,
+      now: clock,
+      mutateSnapshot: async (request) => {
+        const { parentDir, ...workerRequest } = request;
+        await runGhostSnapshotWorkerRequest(workerRequest, parentDir);
+      },
+    });
+
+  it('同一轮操作只解析一次受管根,窗口结束与逻辑根变化都会重新解析', async () => {
+    let clock = 1_000;
+    const memo = managerWithClock(() => clock);
+    try {
+      await memo.install(await makeCindy('root-memo.cindy', goodManifest('root-memo')));
+
+      const nativeRealpath = fs.realpathSync.native as unknown as (target: string) => string;
+      const spy = vi.spyOn(fs.realpathSync as unknown as { native: typeof nativeRealpath }, 'native');
+    try {
+      const before = spy.mock.calls.length;
+      for (let index = 0; index < 5; index += 1) {
+        expect(memo.list().map((ghost) => ghost.manifest.id)).toEqual(['root-memo']);
+      }
+      // 5 轮 list 落在同一窗口里:只解析一次内容根(+ 一次派生状态根)。
+      expect(spy.mock.calls.length - before).toBeLessThanOrEqual(2);
+
+      // 窗口结束后重新核验物理根,不会永远沿用第一次的结果。
+      clock += 2_000;
+      const afterWindow = spy.mock.calls.length;
+      expect(memo.list().map((ghost) => ghost.manifest.id)).toEqual(['root-memo']);
+      expect(spy.mock.calls.length - afterWindow).toBe(2);
+
+      // 逻辑根换位置:即使还在窗口内,也必须立刻按新根解析,否则会把还在的插件读没。
+      const movedRoot = path.join(workDir, 'ghosts-moved');
+      fs.renameSync(rootDir, movedRoot);
+      if (fs.existsSync(`${rootDir}-install-state`)) {
+        fs.renameSync(`${rootDir}-install-state`, `${movedRoot}-install-state`);
+      }
+      rootDir = movedRoot;
+      expect(memo.list().map((ghost) => ghost.manifest.id)).toEqual(['root-memo']);
+    } finally {
+      spy.mockRestore();
+    }
+    } finally {
+      memo.disposeNotificationIndex();
+    }
+  });
+
+  // 复审回归(P2):缓存命中也必须确认物理根仍是普通目录,否则根在窗口内被换成
+  // 指向根外的链接后,子目录判定会静默穿透。
+  it('根在窗口内被换成链接时不再沿用缓存', async () => {
+    let clock = 1_000;
+    const memo = managerWithClock(() => clock);
+    try {
+      await memo.install(await makeCindy('root-circuit.cindy', goodManifest('root-circuit')));
+      expect(memo.list().map((ghost) => ghost.manifest.id)).toEqual(['root-circuit']);
+
+      const outside = path.join(workDir, 'outside-ghosts');
+      fs.mkdirSync(path.join(outside, 'root-circuit'), { recursive: true });
+      const parked = path.join(workDir, 'ghosts-parked');
+      fs.renameSync(rootDir, parked);
+      try {
+        fs.symlinkSync(outside, rootDir, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        return;
+      }
+      expect(() => memo.list()).toThrow(/ghost content root is not a real directory/);
+    } finally {
+      memo.disposeNotificationIndex();
+    }
+  });
+
+  // 复审回归(P1/security):写事务不能吃读路径的窗口缓存。根在窗口内被换成指向根外的
+  // junction 时必须先重新核验,否则 uninstall 会顺着链接递归删到根外。
+  it('写入事务不吃重检窗口,根被换成链接时拒绝卸载且不动链接目标', async () => {
+    let clock = 1_000;
+    const memo = managerWithClock(() => clock);
+    try {
+      await memo.install(await makeCindy('root-write.cindy', goodManifest('root-write')));
+      expect(memo.list().map((ghost) => ghost.manifest.id)).toEqual(['root-write']);
+
+      const nativeRealpath = fs.realpathSync.native as unknown as (target: string) => string;
+      const spy = vi.spyOn(fs.realpathSync as unknown as { native: typeof nativeRealpath }, 'native');
+      try {
+        await memo.uninstall('root-write');
+        // 写入事务重解析内容根(不再复用读路径缓存)。
+        expect(spy.mock.calls.some(([target]) => path.resolve(String(target)) === rootDir)).toBe(
+          true,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(memo.list()).toEqual([]);
+
+      // 再装一份并把根换指向根外的 junction：写入事务会当场拒绝，链接目标原封不动。
+      await memo.install(await makeCindy('root-write2.cindy', goodManifest('root-write2')));
+      const outside = path.join(workDir, 'outside-write');
+      fs.mkdirSync(path.join(outside, 'root-write2'), { recursive: true });
+      const sentinel = path.join(outside, 'root-write2', 'ghost.json');
+      fs.writeFileSync(sentinel, '{}');
+      const parked = path.join(workDir, 'ghosts-write-parked');
+      fs.renameSync(rootDir, parked);
+      try {
+        fs.symlinkSync(outside, rootDir, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        return;
+      }
+
+      await expect(memo.uninstall('root-write2')).rejects.toThrow(/not a real directory/);
+      expect(fs.existsSync(sentinel)).toBe(true);
+    } finally {
+      memo.disposeNotificationIndex();
+    }
   });
 });
 
@@ -1331,7 +1878,9 @@ describe('GhostManager · review 第 6 轮回归(P0/P1 修复钉住)', () => {
     expect(outcome.migrated).toEqual(['hello']);
   });
 
-  it('P0-2:恢复旁路只补给定 id,台账门对其余目录照常生效', async () => {
+  it.each([false, true])('P0-2:恢复旁路只补给定 id（同名种子=%s）,台账门对其余目录照常生效', async bundled => {
+    if (bundled) manager = new GhostManager({ getRootDir: () => rootDir,
+      isTrustedBundledId: id => id === 'recovered' });
     // 台账已落(首轮迁移空跑一个插件)。
     await writeLegacyInstall('first', goodManifest('first'));
     await manager.migrateLegacyApprovalsOnce();
@@ -2986,6 +3535,7 @@ describe('GhostManager · install', () => {
       locales: {
         en: 'locales/en.json',
         'zh-CN': 'locales/zh-CN.json',
+        'zh-TW': 'locales/zh-TW.json',
       },
     };
     const locale = (name: string, description: string, toolDescription: string) =>
@@ -2997,6 +3547,7 @@ describe('GhostManager · install', () => {
     const cindy = await makeCindy('localized.cindy', manifest, {
       'locales/en.json': locale('English name', 'English description', 'English tool'),
       'locales/zh-CN.json': locale('中文名称', '中文说明', '中文工具'),
+      'locales/zh-TW.json': locale('繁體名稱', '繁體說明', '繁體工具'),
     });
     const result = await manager.install(cindy);
     expect(result).toMatchObject({
@@ -3010,6 +3561,22 @@ describe('GhostManager · install', () => {
       },
     });
 
+    // PR #8210: approved manifest snapshots must select the modern Chinese resource
+    // for classical UI editions; app-context mapping alone does not cover this path.
+    for (const [requested, name, description, toolDescription] of [
+      ['zh-Hant-x-lzh', '繁體名稱', '繁體說明', '繁體工具'],
+      ['zh-Hans-x-lzh', '中文名称', '中文说明', '中文工具'],
+    ]) {
+      hostLocale = requested;
+      expect(manager.list()[0].manifest).toMatchObject({
+        name, description, resolvedLocale: requested,
+        tools: [{ name: 'do_thing', description: toolDescription }],
+      });
+      expect(await manager.inspect(cindy)).toMatchObject({
+        manifest: { name, description, tools: [{ name: 'do_thing', description: toolDescription }] },
+        canonicalManifest: { name: 'Base name', description: 'Base description' },
+      });
+    }
     hostLocale = 'ja';
     expect(manager.list()[0].manifest).toMatchObject({
       name: 'English name',
@@ -3199,6 +3766,48 @@ describe('GhostManager · install', () => {
     expect(fs.existsSync(path.join(outside, 'acme', 'hello'))).toBe(false);
   });
 
+
+  it('keeps root, enterprise and local copies separate through update and uninstall', async () => {
+    const file = await makeCindy('same-id.cindy', goodManifest());
+    for (const namespace of [null, 'acme', 'local']) await manager.install(file, { namespace });
+    const local = manager.list().find(item => item.namespace === 'local')!;
+    const result = await manager.update(await makeCindy('local-next.cindy', { ...goodManifest(), version: '2.0.0' }), {
+      namespace: 'local', expectedInstalledApproval: ghostInstallApprovalToken(local.approval),
+    });
+    expect(result).toMatchObject({ ghost: { namespace: 'local', instanceKey: local.instanceKey, manifest: { version: '2.0.0' } } });
+    manager = new GhostManager({ getRootDir: () => rootDir });
+    expect(manager.list().map(item => [item.namespace, item.manifest.version])).toEqual(expect.arrayContaining([
+      [null, '1.0.0'], ['acme', '1.0.0'], ['local', '2.0.0'],
+    ]));
+    await expect(manager.uninstall(installedGhostPhysicalRelId(local))).resolves.toEqual({ ok: true });
+    expect(manager.list().map(item => item.namespace)).toEqual(expect.arrayContaining([null, 'acme']));
+    expect(manager.list()).toHaveLength(2);
+  });
+
+  /* 测试价值（PR #12731 维护者评审 6069999202：安装代次）
+   * - 生产入口与可观察结果：真实 GhostManager 的 install / update / uninstall 与 installationRevision()。
+   * - 覆盖缺口：市场在途读取按这个计数判断「是否早于某次变更」；它不前进，变更后的读取就会并入变更前的读取；
+   *   读取本身让它前进，没有变更时的复用就会被拆开。
+   * - 最小失败输入：装一个、更新、卸载，各自之后计数前进；只读 list() 不前进。
+   * - tier：unit。
+   */
+  it('advances the installation revision after every committed change and never on reads', async () => {
+    const start = manager.installationRevision();
+    const installed = await manager.install(await makeCindy('revision.cindy', goodManifest()));
+    if (!('ghost' in installed)) throw new Error('expected committed install');
+    const afterInstall = manager.installationRevision();
+    expect(afterInstall).toBeGreaterThan(start);
+    manager.list();
+    await manager.listAsync();
+    expect(manager.installationRevision()).toBe(afterInstall);
+    await manager.update(await makeCindy('revision-next.cindy', { ...goodManifest(), version: '2.0.0' }), {
+      expectedInstalledApproval: ghostInstallApprovalToken(installed.ghost.approval),
+    });
+    const afterUpdate = manager.installationRevision();
+    expect(afterUpdate).toBeGreaterThan(afterInstall);
+    await manager.uninstall(installedGhostPhysicalRelId(manager.list()[0]!));
+    expect(manager.installationRevision()).toBeGreaterThan(afterUpdate);
+  });
 
   it('reads namespaced receipts from storage part and install rel id', async () => {
     const organizationOrigin = forgeInstallOriginForMembership('org');
@@ -3394,24 +4003,53 @@ describe('GhostManager · install', () => {
     await expectRejection(await manager.install(cindy), 'file-invalid');
   });
 
-  it('main-view 清单声明的 HTML 不在包内 → inspect/install 都拒绝', async () => {
+  // 安装入口与 Forge 必须同样拒绝缺失页面；原先只覆盖 main-view，task-view 会漏装。
+  it.each(['main-view', 'task-view'] as const)('%s 清单声明的 HTML 不在包内 → inspect/install 都拒绝', async (slot) => {
+    const field = slot === 'main-view' ? 'mainView' : 'taskView';
     const manifest = {
       ...goodManifest(),
       minCindyVersion: '1.2.3',
-      slots: ['tool', 'main-view'],
-      mainView: { html: 'ui/main-view.html' },
+      slots: ['tool', slot],
+      [field]: { html: `ui/${slot}.html` },
     };
-    const cindy = await makeCindy('missing-main-view.cindy', manifest, {
+    const cindy = await makeCindy(`missing-${slot}.cindy`, manifest, {
       'main.js': '// browser entry',
     });
 
     expect(await manager.inspect(cindy)).toMatchObject({
       rejection: {
         code: 'file-invalid',
-        reason: expect.stringContaining('ui/main-view.html'),
+        reason: expect.stringContaining(`ui/${slot}.html`),
       },
     });
     await expectRejection(await manager.install(cindy), 'file-invalid');
+  });
+
+  // #7924 / 4420763926: common inspect/install must reject a missing App HTML,
+  // not just Forge. Existing tests covered sidebar pages only. Unit: absent vs real file.
+  it.each(['missing', 'file', 'directory', 'symlink', 'oversized'] as const)('App HTML %s is checked by inspect and install', async (kind) => {
+    const manifest = {
+      ...goodManifest(), schemaVersion: 3, slots: undefined, minCindyVersion: '0.1.122-beta',
+      mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'ui/form.html' }],
+        tools: { do_thing: { resourceUri: 'ui://form' } } } },
+    };
+    const cindy = await makeCindy('app-page.cindy', manifest, kind === 'file' ? { 'ui/form.html': '<p>App</p>' } : {});
+    if (kind === 'directory' || kind === 'symlink' || kind === 'oversized') {
+      const zip = await JSZip.loadAsync(await fs.promises.readFile(cindy));
+      if (kind === 'directory') zip.folder('ui/form.html');
+      else if (kind === 'symlink') zip.file('ui/form.html', 'other.html', { unixPermissions: 0o120777 });
+      else zip.file('ui/form.html', 'x'.repeat(4 * 1024 * 1024 + 1));
+      await fs.promises.writeFile(cindy, await zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }));
+    }
+    const inspected = await manager.inspect(cindy);
+    const installed = await manager.install(cindy);
+    if (kind === 'file') {
+      expect(inspected).not.toHaveProperty('rejection');
+      expect(installed).toHaveProperty('ghost');
+    } else {
+      expect(inspected).toMatchObject({ rejection: { code: 'file-invalid', reason: expect.stringContaining('ui/form.html') } });
+      await expectRejection(installed, 'file-invalid');
+    }
   });
 
   it.each(['.disabled', '.cindy-trust.json', '.CINDY-TRUST.JSON'])(
@@ -3485,6 +4123,117 @@ describe('GhostManager · install', () => {
 });
 
 describe('GhostManager · uninstall', () => {
+  // Recovery has no outer UI lease. The real Desktop factory must pin the
+  // owner across the source-lock await before acquiring any consumer lock.
+  it('pins the production cleanup owner while draining and releasing the source lock', async () => {
+    let cleanup!: NonNullable<GhostManagerOptions['onUninstallSourceState']>;
+    let held = false, sourceHeld = false;
+    let started!: () => void, finish!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const owner = {};
+    const release = vi.fn(() => { held = false; });
+    const revoke = vi.fn(async () => { expect(held).toBe(true); expect(sourceHeld).toBe(false); });
+    productionManager({
+      GhostManager: class {
+        constructor(options: GhostManagerOptions) { cleanup = options.onUninstallSourceState!; }
+        list() { return []; }
+      },
+      brainRootDir: () => rootDir, activeOwnerScopeKey: () => 'owner', broadcastGhostsChanged: vi.fn(),
+      getResolvedMainLocale: () => 'en', loadGhostTrustRegistry: () => ({}), isTrustedBundledSource: () => false,
+      log: { warn: vi.fn() }, getGhostSetupManifestTracker: () => ({ seed: vi.fn() }),
+      captureGhostMutationOwner: () => owner,
+      isSameGhostMutationOwner: (candidate: unknown) => candidate === owner,
+      beginGhostMutation: (expected: unknown) => { expect(expected).toBe(owner); held = true; return release; },
+      withActiveOwnerGhostOauthMutationLock: async (_id: string, run: () => void) => {
+        sourceHeld = true; started();
+        try { await gate; return run(); } finally { sourceHeld = false; }
+      },
+      relocateGhostAccountReuseReferences: revoke,
+    }).getGhostManager();
+    const pending = cleanup('source', { cleanupPrivateState: false, assertCurrent() {} });
+    try { await entered; expect(held).toBe(true); }
+    finally { finish(); await pending.catch(() => {}); }
+    await pending;
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('source', null);
+    expect(release).toHaveBeenCalledOnce();
+    expect(held).toBe(false);
+  });
+
+  // #10130 / 4560691468, unit: successful cleanup missed consumer lock/vault
+  // failure after package deletion. Real uninstall/install + recovery journal
+  // must prevent a replacement installation from inheriting the old reference.
+  it.each([
+    { failure: 'lock', recovery: 'retry' }, { failure: 'vault', recovery: 'retry' },
+    { failure: 'lock', recovery: 'restart' }, { failure: 'vault', recovery: 'restart' },
+  ])('retains uninstall isolation on $failure failure until $recovery revokes incoming credentials', async ({ failure, recovery }) => {
+    let blocked = false;
+    let cleanup!: (from: string, to: string | null) => Promise<void>;
+    const options = { getRootDir: () => rootDir,
+      onUninstallSourceState: (from: string) => cleanup(from, null) };
+    manager = new GhostManager(options);
+    const manifest = { ...goodManifest(), slots: ['tool', 'network'], settingsHtml: 'settings.html', network: {
+      hosts: ['api.example.com'], secrets: [{ key: 'token', label: 'PAT', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+    } };
+    const original = await makeCindy('original.cindy', manifest);
+    const installed = await manager.install(original);
+    if (!('ghost' in installed)) throw new Error('source fixture failed');
+    const from = installedGhostStoragePart(installed.ghost), relId = installedGhostPhysicalRelId(installed.ghost);
+    const consumer = await manager.install(await makeCindy('consumer.cindy', { ...manifest, id: 'consumer' }));
+    if (!('ghost' in consumer)) throw new Error('consumer fixture failed');
+    const target = installedGhostStoragePart(consumer.ghost);
+    const data = new Map<string, string>([[`${from}\0token`, 'old-source-pat']]);
+    const vault = { read: (id: string, key: string) => data.get(`${id}\0${key}`) ?? null,
+      readStrict: (id: string, key: string) => {
+        if (blocked && failure === 'vault' && id === target) throw new Error('vault unavailable');
+        return data.get(`${id}\0${key}`) ?? null;
+      },
+      store: (id: string, key: string, value: string) => { data.set(`${id}\0${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\0${key}`); }, readTail: () => null };
+    const source = (id: string) => {
+      const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
+      return ghost?.enabled && ghost.approval.state === 'approved'
+        ? { instanceKey: id, manifest: ghost.manifest, name: ghost.manifest.name } : null;
+    };
+    const references = new GhostSavedCredentialManager({ vault, connections: new GhostConnectionManager({ vault }),
+      connectionSource: source, connectionSources: () => [], captureTarget: id => source(id) ? id : null,
+      withMutationLock: async (_id, task) => {
+        if (blocked && failure === 'lock') throw new Error('consumer lock unavailable');
+        return task();
+      } });
+    ({ relocateGhostAccountReuseReferences: cleanup } = createGhostProductionCallbacks<{
+      relocateGhostAccountReuseReferences(from: string, to: string | null): Promise<void>;
+    }>({ functions: ['relocateGhostAccountReuseReferences'] })({
+      getGhostManager: () => manager, getGhostSavedCredentialManager: () => references,
+      listGhostAccountReferenceKeys: (ids: string[]) => ids.map(instanceKey => ({ instanceKey,
+        keys: [...data.keys()].filter(key => key.startsWith(instanceKey + '\0')).map(key => key.slice(instanceKey.length + 1)) })),
+      getGhostOauthAccountManager: () => ({ relocateSourceReferences: async () => {} }), beginGhostMutation: () => () => {},
+      throwIpcError: (code: string) => { throw new Error(code); },
+    }));
+    expect(await references.reuse(target, 'token', { kind: 'secret', instanceKey: from, secretKey: 'token', accountId: 'saved' })).toEqual({ ok: true });
+    blocked = true;
+    expect(await manager.uninstall(relId)).toMatchObject({ rejection: { code: 'io' } });
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    expect(fs.existsSync(installed.ghost.dir)).toBe(true);
+    expect(store.readPendingMutationSync(relId)).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+    expect(references.resolve(target, 'token')).toBeNull();
+    expect(await manager.install(original)).toHaveProperty('rejection');
+    if (recovery === 'restart') {
+      manager = new GhostManager(options);
+      await manager.retryInterruptedMutationsAfterDbReady();
+      expect(store.readPendingMutationSync(relId).state).toBe('valid');
+    }
+    blocked = false;
+    if (recovery === 'restart') await manager.retryInterruptedMutationsAfterDbReady();
+    else expect(await manager.uninstall(relId)).toEqual({ ok: true });
+    expect(store.readPendingMutationSync(relId).state).toBe('missing');
+    expect(vault.read(target, 'token-reused-credential')).toBeNull();
+    expect(await manager.install(original)).toHaveProperty('ghost');
+    vault.store(from, 'token', 'replacement-pat');
+    expect(references.resolve(target, 'token')).toBeNull();
+    expect(references.list(target, 'token').accounts).toEqual([]);
+  });
+
   it('卸下已装意识:目录消失、list 变空、onChanged 广播', async () => {
     await manager.install(await makeCindy('a.cindy', goodManifest()));
     onChanged.mockClear();
@@ -3735,7 +4484,8 @@ describe('GhostManager · uninstall', () => {
   });
 
   it.skipIf(!canLinkFile).each([null, 'acme'] as const)('does not resume %s uninstall through a linked final directory', async (namespace) => {
-    const installed = await manager.install(await makeCindy('original.cindy', goodManifest()), { namespace });
+    const file = await makeCindy('original.cindy', goodManifest());
+    const installed = await manager.install(file, { namespace });
     if (!('ghost' in installed)) throw new Error('expected installation');
     const relId = installedGhostPhysicalRelId(installed.ghost);
     const store = (manager as unknown as { receiptStore: GhostInstallReceiptStore }).receiptStore;
@@ -3748,9 +4498,45 @@ describe('GhostManager · uninstall', () => {
     const pending = store.readPendingMutationSync(relId);
     const previous = store.readForRecovery(relId);
     expect(await manager.uninstall(relId)).toMatchObject({ rejection: { code: 'not-installed' } });
+    expect(await manager.install(file, { namespace })).toHaveProperty('rejection');
     expect(store.readPendingMutationSync(relId)).toEqual(pending);
     expect(store.readForRecovery(relId)).toEqual(previous);
     expect(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8')).toBe('keep');
+  });
+
+  // Unit, plugin-security §4: a same-id directory may appear while the store
+  // is waiting. Restart recovery tests do not exercise this reinstall guard.
+  it('keeps the journal and stops cleanup when the old install path is occupied during reinstall', async () => {
+    const privateFile = path.join(workDir, 'private-state.json');
+    let occupiedPath: string | undefined;
+    const warn = vi.fn();
+    manager = new GhostManager({ getRootDir: () => rootDir, log: { info: vi.fn(), warn }, onUninstallSourceState: async (_part, context) => {
+      if (!occupiedPath) return false;
+      await fs.promises.mkdir(occupiedPath);
+      await fs.promises.writeFile(path.join(occupiedPath, 'sentinel'), 'keep');
+      context.assertCurrent();
+      await fs.promises.rm(privateFile);
+    } });
+    const file = await makeCindy('original.cindy', goodManifest());
+    const installed = await manager.install(file);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const { ghost } = installed;
+    const relId = installedGhostPhysicalRelId(ghost);
+    const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    await fs.promises.writeFile(privateFile, 'original data');
+    expect(await manager.uninstall(relId, { cleanupPrivateState: true })).toEqual({ ok: true });
+    const pending = receipts.readPendingMutationSync(relId);
+    expect(pending).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+    expect(fs.existsSync(ghost.dir)).toBe(false);
+
+    occupiedPath = ghost.dir;
+    expect(await manager.install(file)).toHaveProperty('rejection.code', 'uninstall-cleanup-pending');
+    expect(warn).toHaveBeenCalledWith('ghost uninstall recovery before reinstall did not finish; journal retained',
+      { id: relId, code: 'UNKNOWN' });
+    expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
+    expect(receipts.readForRecovery(relId)).toEqual({ state: 'missing' });
+    expect(await fs.promises.readFile(privateFile, 'utf8')).toBe('original data');
+    expect(await fs.promises.readFile(path.join(ghost.dir, 'sentinel'), 'utf8')).toBe('keep');
   });
 
   it('recovers a crashed builtin uninstall by persisting its tombstone before deletion', async () => {
@@ -3812,6 +4598,272 @@ describe('GhostManager · uninstall', () => {
 });
 
 describe('GhostManager · list', () => {
+  // Compatibility §5 / #6667: an IO failure must not persist active:false or
+  // trigger a default reinstall. Existing sync-list coverage misses async IO.
+  // Unit; one approved install and one unreadable directory, then IO recovery.
+  it.each(['root', 'namespaces', 'namespace', 'install'] as const)('async scan refuses an incomplete %s view without changing the registry', async (scope) => {
+    await manager.install(await makeCindy('unreadable-async.cindy', goodManifest()));
+    const registryPath = path.join(workDir, 'ghosts-install-state', 'plugin-instances.v2.json');
+    const before = fs.readFileSync(registryPath, 'utf8');
+    const target = scope === 'root' ? rootDir : scope === 'namespaces'
+      ? path.join(rootDir, '_ns') : scope === 'namespace'
+      ? path.join(rootDir, '_ns', '_root') : path.join(rootDir, '_ns', '_root', 'hello');
+    const refresh = manager.createBackgroundRefresh();
+    const fail = () => { throw Object.assign(new Error('scan unavailable'), { code: 'EACCES' }); };
+    const readdir = fs.promises.readdir;
+    const lstat = fs.promises.lstat;
+    const read = scope === 'install'
+      ? vi.spyOn(fs.promises, 'lstat').mockImplementation(((file: never, options: never) => {
+          if (String(file) === target) fail();
+          return lstat(file, options);
+        }) as never)
+      : vi.spyOn(fs.promises, 'readdir').mockImplementation(((dir: never, options: never) => {
+          if (String(dir) === target) fail();
+          return readdir(dir, options);
+        }) as never);
+    try {
+      await expect(refresh.list()).rejects.toThrow('scan unavailable');
+      expect(fs.readFileSync(registryPath, 'utf8')).toBe(before);
+    } finally {
+      read.mockRestore();
+    }
+    expect((await refresh.list())[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+  });
+
+  // One market refresh must read installations once, while later refreshes and
+  // Host mutations observe fresh approval. Existing listAsync tests only cover
+  // independent scans, not this request lifetime (unit; one installed plugin).
+  it('reuses one scan inside a refresh and reads current approval in the next refresh', async () => {
+    await manager.install(await makeCindy('refresh.cindy', goodManifest()));
+    const read = vi.spyOn(GhostInstallReceiptStore.prototype, 'readAsync');
+    try {
+      const refresh = manager.createBackgroundRefresh();
+      const lists = await Promise.all([refresh.list(), refresh.list()]);
+      for (let i = 0; i < 4; i++) expect((await refresh.list())[0].enabled).toBe(true);
+      expect(lists[0]).toEqual(lists[1]);
+      expect(read).toHaveBeenCalledTimes(1);
+      const receiptPath = path.join(workDir, 'ghosts-install-state', '_ns', '_root', 'hello.json');
+      await fs.promises.writeFile(receiptPath, '{invalid');
+      expect((await manager.createBackgroundRefresh().list())[0]).toMatchObject({ enabled: false, approval: { state: 'invalid' } });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it.each(['disable', 'install', 'uninstall'] as const)('invalidates a refresh after a queued %s', async (change) => {
+    await manager.install(await makeCindy('refresh.cindy', goodManifest()));
+    const refresh = manager.createBackgroundRefresh();
+    expect((await refresh.list())[0].enabled).toBe(true);
+    const mutation = change === 'disable' ? manager.setEnabled('hello', false)
+      : change === 'uninstall' ? manager.uninstall('hello')
+      : manager.install(await makeCindy('new.cindy', goodManifest('other')));
+    const listing = refresh.list();
+    await mutation;
+    const current = await listing;
+    if (change === 'disable') expect(current[0].enabled).toBe(false);
+    if (change === 'uninstall') expect(current).toEqual([]);
+    if (change === 'install') expect(current.map((ghost) => ghost.manifest.id)).toEqual(['hello', 'other']);
+  });
+
+  it('rejects a cached refresh after the owner generation changes', async () => {
+    let owner = '1';
+    manager = new GhostManager({ getRootDir: () => rootDir, getOwnerContextKey: () => owner });
+    await manager.install(await makeCindy('refresh.cindy', goodManifest()));
+    const refresh = manager.createBackgroundRefresh();
+    await refresh.list();
+    owner = '2';
+    await expect(refresh.list()).rejects.toThrow(/owner context changed/);
+  });
+
+  // Background scanning must yield during receipt IO, reject an obsolete owner,
+  // and retry after a Host removal. Sync list coverage cannot exercise these
+  // await windows (plugin-security-and-authoring §5; unit, one installed plugin).
+  it('async scan reads fresh receipts without using the synchronous receipt reader', async () => {
+    // BWG3: production source projection consumes receipt facts. Without that
+    // callback the old test missed instanceProjection's second synchronous read.
+    const sourceFacts: unknown[] = [];
+    manager = new GhostManager({ getRootDir: () => rootDir,
+      sourcesForInstance: (_record, fact) => { sourceFacts.push(fact); return {}; },
+    });
+    await manager.install(await makeCindy('async.cindy', goodManifest()));
+    sourceFacts.length = 0;
+    const syncRead = vi.spyOn(GhostInstallReceiptStore.prototype, 'readForRecovery');
+    try {
+      const first = await manager.listAsync();
+      expect(first[0]).toMatchObject({ enabled: true, approval: { state: 'approved' } });
+      expect(sourceFacts).toContainEqual(expect.objectContaining({ ghostId: 'hello', revision: first[0].approval.state === 'approved' ? first[0].approval.revision : '' }));
+      expect(syncRead).not.toHaveBeenCalled();
+      const receiptPath = path.join(workDir, 'ghosts-install-state', '_ns', '_root', 'hello.json');
+      await fs.promises.writeFile(receiptPath, '{invalid');
+      expect((await manager.listAsync())[0]).toMatchObject({ enabled: false, approval: { state: 'invalid' } });
+    } finally {
+      syncRead.mockRestore();
+    }
+  });
+
+  // PB97, unit: listing sources are a single batch, but an intervening ledger
+  // change must restart the scan rather than publish mixed source identities.
+  it('reuses listing source facts and retries when they change across an async yield', async () => {
+    await manager.install(await makeCindy('batch-a.cindy', goodManifest('first')));
+    await manager.install(await makeCindy('batch-b.cindy', goodManifest('second')));
+    let revision = 0;
+    const prepare = vi.fn(() => {
+      const captured = revision;
+      return {
+        project: () => {
+          if (captured === 0) revision = 1;
+          return { publishingSource: undefined };
+        },
+        isCurrent: () => revision === captured,
+      };
+    });
+    const single = vi.fn(() => ({}));
+    manager = new GhostManager({ getRootDir: () => rootDir, sourcesForInstance: single,
+      prepareListingSources: prepare });
+    expect((await manager.listAsync()).map((ghost) => ghost.manifest.id)).toEqual(['first', 'second']);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(single).not.toHaveBeenCalled();
+    prepare.mockClear();
+    expect(manager.list()).toHaveLength(2);
+    expect(prepare).toHaveBeenCalledTimes(1);
+  });
+
+  function listingManager(ledger: PluginMarketLedger): GhostManager {
+    return productionManager({
+      // Keep production source callbacks; unrelated app services stay isolated.
+      GhostManager: class extends GhostManager {
+        constructor(options: GhostManagerOptions) {
+          super({ getRootDir: options.getRootDir, prepareListingSources: options.prepareListingSources });
+        }
+      },
+      brainRootDir: () => rootDir,
+      activeOwnerScopeKey: () => 'owner',
+      broadcastGhostsChanged: vi.fn(),
+      getResolvedMainLocale: () => 'zh-CN',
+      loadGhostTrustRegistry: () => ({}),
+      isTrustedBundledSource: () => false,
+      log: { warn: vi.fn(), info: vi.fn() },
+      getGhostSetupManifestTracker: () => ({ seed: vi.fn() }),
+      getPluginMarketLedger: () => ledger,
+      projectPluginPublishingSource,
+      projectPluginInstallationSource,
+    }).getGhostManager();
+  }
+
+  // #11035, unit: the source helper alone misses the official-trust override in
+  // installed listings. Hold reconciliation at the old revision across the first
+  // frame and a background refresh; the package and market ledger still match.
+  it('shows unknown in installed plugin lists while the approval revision stays out of sync', async () => {
+    const pluginId = `c${'a'.repeat(24)}`;
+    const file = await makeCindy('market.cindy', goodManifest());
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    ledger.upsertInstallation({
+      ghostId: 'hello', pluginId, namespace: null, scope: 'public', organizationId: null,
+      releaseId: 'release', version: '1.0.0', source: 'market', installed: true,
+      sha256: crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    manager = listingManager(ledger);
+    const installed = await manager.install(file, {
+      namespace: null, registrySource: 'market', pluginId, trustOverride: 'cindy-official',
+    });
+    if (!('ghost' in installed)) throw new Error('market fixture did not install');
+    expect(manager.list()).toMatchObject([{ installationSource: { kind: 'official' } }]);
+
+    const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(installed.ghost));
+    if (!receipt) throw new Error('missing approved receipt');
+    const revision = crypto.randomUUID();
+    const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    await receipts.write({ ...receipt, revision }, { relId: installedGhostPhysicalRelId(installed.ghost) });
+    const reconcile = vi.spyOn(pluginInstanceRegistry, 'reconcileInstanceReceipt').mockImplementation(record => record);
+    try {
+      const expected = [{
+        enabled: true, approval: { state: 'approved', revision }, installationSource: { kind: 'unknown' },
+      }];
+      expect(manager.list()).toMatchObject(expected);
+      await expect(manager.listAsync()).resolves.toMatchObject(expected);
+    } finally {
+      reconcile.mockRestore();
+    }
+  });
+
+  // PR #9754 review, unit: one approved plugin and a failed ledger snapshot.
+  // The custom projector test above misses the production catch branch. Run
+  // that callback through listAsync: transient IO must recover, persistent IO
+  // must reject within the retry limit instead of publishing unavailable sources.
+  // Empty scans and skipped invalid directories need no source evidence at all.
+  it.each(['empty', 'unprojected', 'transient', 'persistent'] as const)('handles %s listing snapshot failures through production wiring', async (failure) => {
+    if (failure === 'unprojected') {
+      await fs.promises.mkdir(path.join(rootDir, 'broken'), { recursive: true });
+    } else if (failure !== 'empty') {
+      await manager.install(await makeCindy('ledger-retry.cindy', goodManifest()), { namespace: null });
+    }
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    manager = listingManager(ledger);
+    const unavailable = () => { throw Object.assign(new Error('ledger locked'), { code: 'EBUSY' }); };
+    const snapshot = vi.spyOn(ledger, 'createListingLookup');
+    try {
+      if (failure === 'empty' || failure === 'unprojected') {
+        snapshot.mockImplementation(unavailable);
+        await expect(manager.listAsync()).resolves.toEqual([]);
+        expect(manager.list()).toEqual([]);
+        expect(snapshot).not.toHaveBeenCalled();
+      } else if (failure === 'transient') {
+        snapshot.mockImplementationOnce(unavailable);
+        await expect(manager.listAsync()).resolves.toMatchObject([{
+          enabled: true, approval: { state: 'approved' },
+          publishingSource: { kind: 'local', source: 'manual' },
+        }]);
+        expect(snapshot).toHaveBeenCalledTimes(2);
+      } else {
+        snapshot.mockImplementation(unavailable);
+        await expect(manager.listAsync()).rejects.toThrow('ghost installations changed repeatedly during background scan');
+        expect(snapshot).toHaveBeenCalledTimes(3);
+        // The synchronous path still fails closed without changing approval.
+        expect(manager.list()).toMatchObject([{
+          enabled: true, approval: { state: 'approved' }, publishingSource: { kind: 'unavailable' },
+        }]);
+      }
+    } finally { snapshot.mockRestore(); }
+  });
+
+  it.each(['owner', 'uninstall'] as const)('async scan does not publish stale approval after %s changes during IO', async (change) => {
+    let ownerGeneration = 1;
+    manager = new GhostManager({ getRootDir: () => rootDir, getOwnerContextKey: () => String(ownerGeneration) });
+    await manager.install(await makeCindy('race.cindy', goodManifest()));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const reading = new Promise<void>((resolve) => { entered = resolve; });
+    const original = GhostInstallReceiptStore.prototype.readAsync;
+    let paused = false;
+    const read = vi.spyOn(GhostInstallReceiptStore.prototype, 'readAsync').mockImplementation(async function (this: GhostInstallReceiptStore, id: string) {
+      const receipt = await original.call(this, id);
+      if (!paused && id.endsWith('/hello')) {
+        paused = true;
+        entered();
+        await gate;
+      }
+      return receipt;
+    });
+    try {
+      const listing = manager.listAsync();
+      const observed = change === 'owner' ? expect(listing).rejects.toThrow(/owner context changed/) : null;
+      await reading;
+      if (change === 'owner') ownerGeneration++;
+      else await manager.uninstall('hello');
+      release();
+      if (observed) await observed;
+      else {
+        expect(await listing).toEqual([]);
+      }
+    } finally {
+      release();
+      read.mockRestore();
+    }
+  });
+
   it('根目录不存在 → 空清单(不报错)', () => {
     expect(manager.list()).toEqual([]);
   });
@@ -5258,6 +6310,33 @@ describe('GhostManager · setEnabled(启用/停用)', () => {
 });
 
 describe('GhostManager · inspect(只验不装)', () => {
+  // Unit: first-install inspects twice before install parses the same archive.
+  // Reuse must still isolate returned manifests and reread source bytes; existing
+  // replacement tests did not cover repeated decompression of unchanged input.
+  it('reuses verified package parsing without trusting mutated inspection results or changed bytes', async () => {
+    const cindy = await makeCindy('reused.cindy', goodManifest());
+    const parseZip = vi.spyOn(JSZip, 'loadAsync');
+    try {
+      const inspected = await manager.inspect(cindy);
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      inspected.manifest.name = 'Changed by inspection caller';
+      inspected.canonicalManifest.name = 'Changed canonical manifest';
+
+      expect(await manager.inspect(cindy)).toMatchObject({
+        manifest: { name: 'Hello 意识' }, canonicalManifest: { name: 'Hello 意识' },
+      });
+      expect(await manager.install(cindy, { expectedPackageSha256: inspected.packageSha256 }))
+        .toMatchObject({ ghost: { manifest: { name: 'Hello 意识' }, enabled: true } });
+      expect(parseZip).toHaveBeenCalledTimes(1);
+
+      await makeCindy('reused.cindy', { ...goodManifest(), name: 'Replaced package' });
+      expect(await manager.inspect(cindy)).toMatchObject({ manifest: { name: 'Replaced package' } });
+      expect(parseZip).toHaveBeenCalledTimes(2);
+    } finally {
+      parseZip.mockRestore();
+    }
+  });
+
   it('opens a top-level .cindy source in non-blocking mode', async () => {
     const cindy = await makeCindy('nonblocking.cindy', goodManifest());
     const realOpen = fs.promises.open;
@@ -5409,6 +6488,10 @@ describe('GhostManager · inspect(只验不装)', () => {
         name: 'Base name',
         tools: [{ name: 'do_thing', description: '做点事' }],
       },
+    });
+    hostLocale = 'en';
+    expect(await manager.inspect(cindy)).toMatchObject({
+      manifest: { name: 'English name' }, canonicalManifest: { name: 'Base name' },
     });
   });
 
@@ -5819,7 +6902,7 @@ describe('GhostManager · update(原位换版)', () => {
       sourceKey,
       store: (archiveManager as unknown as { receiptStore: GhostInstallReceiptStore }).receiptStore,
       update: (options: Pick<Parameters<GhostManager['update']>[1], 'beforePackageCommit'> = {}) => archiveManager.update(file, {
-        expectedInstalledApproval: ghostInstallApprovalToken(archiveManager.list()[0]?.approval),
+        expectedInstalledApproval: ghostInstallApprovalToken(archiveManager.list().find(ghost => ghost.manifest.id === manifest.id)?.approval),
         sourceStateArchiveId: archiveId,
         ...options,
       }),
@@ -5833,6 +6916,102 @@ describe('GhostManager · update(原位换版)', () => {
     state.delete('_root__hello');
     state.set(sourceKey, value);
   }
+
+  // #10130 / 4560156890: a source archive can acquire consumers' credential
+  // locks. Acquiring an ordinary update's lock before this queue would invert
+  // the order. Unit: real Manager updates and archive callback, no timed waits.
+  it('queues ordinary credential locks behind source archival and holds them through the entire update', async () => {
+    let entered!: () => void;
+    const inArchive = new Promise<void>(resolve => { entered = resolve; });
+    let finish!: () => void;
+    const archiveGate = new Promise<void>(resolve => { finish = resolve; });
+    let credentialHeld = false;
+    const stages: string[] = [];
+    const { update } = await prepareSourceArchiveUpdate(async () => {
+      entered(); await archiveGate;
+      expect(credentialHeld).toBe(false);
+      stages.push('archive');
+    });
+    await manager.install(await makeCindy('consumer.cindy', goodManifest('consumer')));
+    const consumer = manager.list().find(ghost => ghost.manifest.id === 'consumer')!;
+    const file = await makeCindy('consumer-update.cindy', { ...goodManifest('consumer'), version: '2.0.0' });
+    const archival = update();
+    await inArchive;
+    const ordinary = manager.update(file, {
+      expectedInstalledApproval: ghostInstallApprovalToken(consumer.approval),
+      withCredentialMutation: async run => {
+        expect(stages).toEqual(['archive']);
+        credentialHeld = true; stages.push('lock');
+        try { return await run(); }
+        finally { credentialHeld = false; stages.push('unlock'); }
+      },
+      beforePackageCommit: () => { expect(credentialHeld).toBe(true); stages.push('prepare'); },
+      onPackagePlaced: () => { expect(credentialHeld).toBe(true); stages.push('placed'); },
+    });
+    expect(credentialHeld).toBe(false);
+    finish();
+    expect(await archival).toHaveProperty('ghost');
+    expect(await ordinary).toHaveProperty('ghost');
+    expect(stages).toEqual(['archive', 'lock', 'prepare', 'placed', 'unlock']);
+    expect(credentialHeld).toBe(false);
+  });
+
+  // Real receipt failure/restart recovery must reverse incoming references too;
+  // manager-only resolution and successful archives do not exercise this journal.
+  it.each(['rollback', 'restart'] as const)('restores saved credential reuse through source archive %s', async recovery => {
+    const manifest = { ...goodManifest(), slots: ['tool', 'network'], settingsHtml: 'settings.html', network: { hosts: ['api.example.com'],
+      secrets: [{ key: 'token', label: 'PAT', inject: { header: 'Authorization', format: 'Bearer {value}' } }] } };
+    let relocate!: (from: string, to: string) => Promise<void>;
+    let blockInverse = recovery === 'restart';
+    const { store, update, sourceKey } = await prepareSourceArchiveUpdate(async (from, to) => {
+      if (from === archiveId && blockInverse) throw new Error('inverse interrupted');
+      await relocate(from, to);
+    }, manifest);
+    const installed = await manager.install(await makeCindy('reuse-consumer.cindy', { ...manifest, id: 'consumer', name: 'Consumer' }));
+    if (!('ghost' in installed)) throw new Error('consumer install failed');
+    const targetKey = installedGhostStoragePart(installed.ghost);
+    const data = new Map<string, string>([[`${sourceKey}\0token`, 'old-source-pat']]);
+    const vault = { read: (id: string, key: string) => data.get(`${id}\0${key}`) ?? null,
+      store: (id: string, key: string, value: string) => { data.set(`${id}\0${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\0${key}`); }, readTail: () => null };
+    const source = (id: string) => {
+      const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
+      return ghost?.enabled && ghost.approval.state === 'approved'
+        ? { instanceKey: id, manifest: ghost.manifest, name: ghost.manifest.name } : null;
+    };
+    const references = new GhostSavedCredentialManager({ vault, connections: new GhostConnectionManager({ vault }),
+      connectionSource: source, connectionSources: () => [], captureTarget: id => source(id) ? id : null,
+      withMutationLock: async (_id, task) => task() });
+    const noop = () => {};
+    ({ relocateGhostUserData: relocate } = createGhostProductionCallbacks<{ relocateGhostUserData(from: string, to: string): Promise<void> }>({
+      functions: ['relocateGhostUserData', 'relocateGhostAccountReuseReferences'],
+    })({ getGhostHandoffStore: () => ({ blockForRelocation: () => noop }),
+      relocateIdleGhostUserData: async (from: string, to: string) => {
+        for (const [key, value] of [...data]) if (key.startsWith(from + '\0')) {
+          data.set(to + key.slice(from.length), value); data.delete(key);
+        }
+      },
+      withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
+      getGhostManager: () => manager, getGhostSavedCredentialManager: () => references,
+      listGhostAccountReferenceKeys: (ids: string[]) => ids.map(instanceKey => ({ instanceKey,
+        keys: [...data.keys()].filter(key => key.startsWith(instanceKey + '\0')).map(key => key.slice(instanceKey.length + 1)) })),
+      getGhostOauthAccountManager: () => ({ relocateSourceReferences: async () => {} }), beginGhostMutation: () => noop,
+    }));
+    expect(await references.reuse(targetKey, 'token', { kind: 'secret', instanceKey: sourceKey, secretKey: 'token', accountId: 'saved' })).toEqual({ ok: true });
+    const write = vi.spyOn(store, 'write').mockRejectedValueOnce(new Error('receipt interrupted'));
+    expect(await update()).toHaveProperty('rejection'); write.mockRestore();
+    if (recovery === 'restart') {
+      expect(JSON.parse(vault.read(targetKey, 'token-reused-credential')!).instanceKey).toBe(archiveId);
+      expect(references.resolve(targetKey, 'token')).toBeNull();
+      expect(store.readPendingMutationSync('_ns/_root/hello').state).toBe('valid');
+      blockInverse = false;
+      manager = sourceArchiveManager(relocate);
+      await manager.retryInterruptedMutationsAfterDbReady();
+    }
+    expect(JSON.parse(vault.read(targetKey, 'token-reused-credential')!).instanceKey).toBe(sourceKey);
+    expect(references.resolve(targetKey, 'token')?.value).toBe('old-source-pat');
+    expect(store.readPendingMutationSync('_ns/_root/hello').state).toBe('missing');
+  });
 
   it('archives source state before package side effects and leaves the replacement with empty state', async () => {
     const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { tasks: true } };
@@ -6424,5 +7603,91 @@ describe('registry publish after install commit', () => {
       source: 'market',
       pluginId: 'plugin-helper',
     });
+  });
+});
+
+
+it('keeps an old receipt usable when its original archive already carried an unknown approval hint', async () => {
+  const file = await makeCindy('future-hint.cindy', { ...goodManifest(), tools: [{ name: 'run', description: 'Run', approval: 'auto' }] });
+  const result = await manager.install(file, { namespace: 'local' });
+  if (!('ghost' in result)) throw new Error('fixture install failed');
+  const receiptPath = path.join(manager.approvalStateRoot(), '_ns', 'local', 'hello.json');
+  const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  delete receipt.manifest.tools[0].approval;
+  delete receipt.approvedAutoTools;
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt));
+  const [old] = new GhostManager({ getRootDir: () => rootDir }).list();
+  expect(old.approval.state).toBe('approved');
+  expect(old.approvedAutoTools).toBeUndefined();
+  expect(old.manifest.tools?.[0].approval).toBeUndefined();
+});
+
+/* 测试价值（契约 V2.10，PR #12731 维护者复审 5c7575414a：按候选复核不得重复读市场账本）
+ * - 生产入口与可观察结果：真实 GhostManager（12 个真实安装的实例）＋与生产接线相同、读真实 PluginMarketLedger 的
+ *   sourcesForInstance；readInstalledInstanceApproval 与 findInstalledInstance 每次调用实际发生的文件读取与 stat，
+ *   以及安装来源投影（即市场账本读取）的次数。
+ * - 缺口：远程归属复核原来用 findInstalledInstance 读每个候选，它会走完整实例投影，每个候选都同步读取、解析并合并
+ *   三份市场账本；替身计数只数到 deps.instance()，看不到这层读取。
+ * - 最小失败输入：0／1／12 个候选，逐个按实例键读取。
+ * - 改前失败：新路径改前不存在；对照组 findInstalledInstance 的账本读取随候选数增长（12 个候选 12 次），即改前的生产路径。
+ * - tier：unit（临时目录，真实包、真实账本文件）。
+ */
+describe('instance reads for remote attribution (V2.10)', () => {
+  it('reads one instance\'s approval without touching the market ledger, a constant cost per candidate', async () => {
+    const ledgerDir = path.join(workDir, 'plugin-market');
+    const ledger = new PluginMarketLedger(path.join(ledgerDir, 'ledger.v1.json'));
+    let sourceProjections = 0;
+    manager.disposeNotificationIndex();
+    manager = new GhostManager({
+      getRootDir: () => rootDir,
+      // Same wiring as production (cindy-brain/index.ts): every projected instance looks its source up in the ledger.
+      sourcesForInstance: (record) => {
+        sourceProjections++;
+        ledger.lookupInstallationForAuthorization({ ghostId: record.ghostId, namespace: record.namespace });
+        return {};
+      },
+    });
+    for (let index = 0; index < 12; index++) {
+      await manager.install(await makeCindy(`candidate-${index}.cindy`, goodManifest(`candidate-${index}`)));
+    }
+    const keys = manager.list().map(installedGhostStoragePart);
+    expect(keys).toHaveLength(12);
+
+    const touched: string[] = [];
+    const names = ['readFileSync', 'statSync', 'lstatSync', 'readdirSync', 'existsSync', 'openSync'] as const;
+    const originals = names.map((name) => (fs[name] as (...args: unknown[]) => unknown).bind(fs));
+    const spies = names.map((name, index) => vi.spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
+      touched.push(`${name}:${String(args[0])}`);
+      return originals[index]!(...args);
+    }) as never));
+    const measure = (read: (key: string) => unknown, count: number) => {
+      touched.length = 0;
+      sourceProjections = 0;
+      for (const key of keys.slice(0, count)) expect(read(key)).toBeTruthy();
+      return {
+        ledger: touched.filter((entry) => entry.includes(ledgerDir)).length,
+        sources: sourceProjections,
+        total: touched.length,
+      };
+    };
+    try {
+      const light = [0, 1, 12].map((count) => measure((key) => manager.readInstalledInstanceApproval(key), count));
+      // No market-ledger read and no source projection, whatever the number of candidates.
+      expect(light.map((row) => [row.ledger, row.sources])).toEqual([[0, 0], [0, 0], [0, 0]]);
+      // The filesystem cost is the same for every candidate (its own registry entry, directory and approval record).
+      expect(light[2]!.total).toBe(light[1]!.total * 12);
+      // The full projection used before reads the ledger once per candidate.
+      const full = [1, 12].map((count) => measure((key) => manager.findInstalledInstance(key), count));
+      expect(full.map((row) => row.sources)).toEqual([1, 12]);
+      expect(full[1]!.ledger).toBeGreaterThan(full[0]!.ledger);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    // Same facts as the listed instance.
+    const [first] = manager.list();
+    expect(manager.readInstalledInstanceApproval(keys[0]!)).toEqual({
+      revision: first!.approval.state === 'approved' ? first!.approval.revision : '', manifest: expect.objectContaining({ version: '1.0.0' }),
+    });
+    expect(manager.readInstalledInstanceApproval('_root__missing')).toBeUndefined();
   });
 });

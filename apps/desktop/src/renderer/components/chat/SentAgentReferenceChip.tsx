@@ -1,4 +1,4 @@
-import { Bot, CornerDownRight, FolderOpen, Globe2, Monitor, Plug } from 'lucide-react';
+import { Bot, CornerDownRight, FolderOpen, Globe2, ListTodo, Monitor, Plug } from 'lucide-react';
 
 import { i18n } from '@/i18n';
 
@@ -32,6 +32,7 @@ export function sentAgentReferenceDisplayLabel(reference: AgentInputReference): 
     return oneLine(reference.title ?? '') || oneLine(reference.appName);
   }
   if (reference.kind === 'bot') return oneLine(reference.name) || reference.botId;
+  if (reference.kind === 'todo') return oneLine(reference.title) || reference.todoId;
   return oneLine(reference.label) || reference.resourceId;
 }
 
@@ -47,7 +48,7 @@ export function SentAgentReferenceChip({
     const label = sentAgentReferenceDisplayLabel(reference);
     if (reference.kind === 'message') {
       return (
-        <span className="relative top-[-1px] -my-[1px] inline-flex max-w-[min(240px,55vw)] align-middle">
+        <span className="relative top-[-1px] -my-px inline-flex max-w-[min(240px,55vw)] align-middle">
           <QuoteChip quote={{ text: label }} />
         </span>
       );
@@ -63,6 +64,8 @@ export function SentAgentReferenceChip({
         <Monitor aria-hidden />
       ) : reference.kind === 'bot' ? (
         <Bot aria-hidden />
+      ) : reference.kind === 'todo' ? (
+        <ListTodo aria-hidden />
       ) : (
         <Plug aria-hidden />
       );
@@ -70,7 +73,7 @@ export function SentAgentReferenceChip({
     return (
       <InlineReferenceChip
         ariaLabel={label}
-        className="relative top-[-1px] -my-[1px] max-w-[min(240px,55vw)] align-middle"
+        className="relative top-[-1px] -my-px max-w-[min(240px,55vw)] align-middle"
         icon={icon}
         label={label}
         tooltip={label}
@@ -106,6 +109,8 @@ export function SentAgentReferenceChip({
       <Monitor aria-hidden />
     ) : reference.kind === 'bot' ? (
       <Bot aria-hidden />
+    ) : reference.kind === 'todo' ? (
+      <ListTodo aria-hidden />
     ) : (
       <Plug aria-hidden />
     );
@@ -116,7 +121,7 @@ export function SentAgentReferenceChip({
       icon={icon}
       tooltip={label}
       ariaLabel={label}
-      className="relative top-[-1px] -my-[1px] max-w-[min(240px,55vw)] align-middle"
+      className="relative top-[-1px] -my-px max-w-[min(240px,55vw)] align-middle"
     />
   );
 }

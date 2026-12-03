@@ -14,6 +14,10 @@ import {
 import { parseImDefaultSettingsPatch } from '../parseDefaultSettingsPatch.js';
 
 describe('parseImDefaultSettingsPatch', () => {
+  it('accepts restoring automatic selection but never an empty remote route', () => {
+    expect(parseImDefaultSettingsPatch({ agents: IM_DEFAULT_SETTINGS.agents }).agents).toEqual(IM_DEFAULT_SETTINGS.agents);
+    expect(() => parseImDefaultSettingsPatch({ agents: { codex: { model: '', agentDeviceId: 'share:alice', providerId: 'openai' } } })).toThrow('remote model required');
+  });
   it('preserves a shared route and clears its location when selecting local', () => {
     const shared = { providerId: 'openai', model: 'gpt-5.5', effort: 'high', agentDeviceId: 'share:alice' };
     expect(parseImDefaultSettingsPatch({ agents: { codex: shared } }).agents?.codex).toEqual(shared);
@@ -91,5 +95,33 @@ describe('parseImDefaultSettingsPatch', () => {
     const parsed = parseImDefaultSettingsPatch(nonDefault);
     expect(Object.keys(parsed).sort()).toEqual(Object.keys(IM_DEFAULT_SETTINGS).sort());
     expect(parsed).toEqual(nonDefault);
+  });
+
+  // 回归：IM 新对话默认模型支持插件引擎(acp)，覆盖本地/远程插件引擎保存、清空及非法 providerId/model 校验。
+  // 最小失败输入与 tier：unit，agents.acp 带合法 acp-plugin: providerId / 置空清除 / 传普通 providerId。
+  it('parses, clears, and validates plugin engine (acp) default routes', () => {
+    const pluginRoute = {
+      providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+      model: 'gemini-4-neon',
+      effort: 'high' as const,
+      agentDeviceId: 'mini',
+    };
+    expect(parseImDefaultSettingsPatch({ agentKind: 'acp', agents: { acp: pluginRoute } })).toEqual({
+      agentKind: 'acp',
+      agents: { acp: pluginRoute },
+    });
+    expect(
+      parseImDefaultSettingsPatch({ agents: { acp: { providerId: null, model: '', effort: '' } } }),
+    ).toEqual({
+      agents: { acp: { providerId: null, model: '', effort: '' } },
+    });
+    expect(() =>
+      parseImDefaultSettingsPatch({ agents: { acp: { providerId: 'openai', model: 'gpt-5', effort: '' } } }),
+    ).toThrow(/providerId/);
+    expect(() =>
+      parseImDefaultSettingsPatch({
+        agents: { acp: { providerId: 'acp-plugin:_ns__local__agy-acp:agy', model: '', effort: '' } },
+      }),
+    ).toThrow(/model/);
   });
 });

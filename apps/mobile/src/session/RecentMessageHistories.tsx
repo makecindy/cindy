@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
-import { useSegments } from 'expo-router';
+import type { ViewInstance } from 'react-native';
+import { createContext, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AppState, StyleSheet, View } from 'react-native';
+import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { useTheme } from '@/theme';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
@@ -15,8 +17,9 @@ type Frame = { left: number; top: number; width: number; height: number };
 type Entry = { key: string; owner: string; children: ReactNode; frame: Frame;
   focused: boolean; ready: boolean; topInset: number; bottomInset: number; interactive: boolean };
 const Context = createContext<{
-  host: React.RefObject<View | null>;
+  host: React.RefObject<ViewInstance | null>;
   namespace: string;
+  foreground: boolean;
   publish(entry: Entry): void;
   release(owner: string): void;
   setOverlay(owner: string, children: ReactNode): void;
@@ -27,8 +30,13 @@ const Context = createContext<{
  * native content container docks into the route without moving React ownership. */
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
-  const host = useRef<View>(null);
+  const host = useRef<ViewInstance>(null);
   const namespace = useId();
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {
     setOverlays(previous => {
@@ -40,6 +48,9 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const tasks = useSyncExternalStore(subscribeRecentTasks, getRecentTasks, getRecentTasks);
   const [entries, setEntries] = useState<Map<string, Entry>>(() => new Map());
   const segments = useSegments() as string[];
+  const sheetParams = useGlobalSearchParams<{ sideChat?: string; sideChatParentId?: string; deviceId?: string }>();
+  const coveredTaskKey = sheetParams.sideChat === '1' && sheetParams.sideChatParentId
+    ? recentTaskKey({ deviceId: sheetParams.deviceId, sessionId: sheetParams.sideChatParentId }) : null;
   const onTaskRoute = segments[0] === 'sessions' && segments[1] === '[sessionId]';
   const allowed = useMemo(() => new Set(tasks.map(task => recentTaskKey(task.params))), [tasks]);
   const publish = useCallback((entry: Entry) => {
@@ -77,7 +88,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
       return next.size === previous.size ? previous : next;
     });
   }, [allowed]);
-  const context = useMemo(() => ({ host, namespace, publish, release, setOverlay }), [namespace, publish, release, setOverlay]);
+  const context = useMemo(() => ({ host, namespace, foreground, publish, release, setOverlay }), [namespace, foreground, publish, release, setOverlay]);
   return <Context.Provider value={context}>
     <View ref={host} collapsable={false} style={styles.container}>
       {children}
@@ -86,8 +97,10 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
         // Retained histories outlive their route, so no route-level gate covers
         // them. Pause their store subscriptions while hidden; otherwise every
         // task-list change re-renders all retained message trees.
-        const content = <RemoteSessionStoreSubscriptionGate enabled={active}>
-          <MessageHistoryPositioning.Provider value={active && entry.ready}>
+        // App inactivity suspends positioning, not route identity or presentation:
+        // native pickers/menus may make the app inactive without dismissing the task.
+        const content = <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
+          <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
             <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
           </MessageHistoryPositioning.Provider>
         </RemoteSessionStoreSubscriptionGate>;
@@ -104,7 +117,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
           accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
           style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
             width: entry.frame.width, height: entry.frame.height - top - bottom,
-            backgroundColor: colors.surface, opacity: active ? 1 : 0 }]}>
+            backgroundColor: colors.surface, opacity: active || key === coveredTaskKey ? 1 : 0 }]}>
           <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
             {content}
           </View>
@@ -128,7 +141,7 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   const navigation = useContext(NavigationContext);
   const route = useContext(NavigationRouteContext);
   const viewport = usePaneViewport();
-  const anchor = useRef<View>(null);
+  const anchor = useRef<ViewInstance>(null);
   const [frame, setFrame] = useState<Frame | null>(null);
   const revision = useRef(0);
   const measure = useCallback(() => {
@@ -142,6 +155,18 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
     });
   }, [host]);
   useLayoutEffect(() => { measure(); return () => { ++revision.current; }; }, [measure, focused, viewport.width, viewport.height]);
+  useLayoutEffect(() => {
+    // This is the requested native surface state, not proof of UIKit attachment.
+    // Keep children/message bodies and full task/device identities out of logs.
+    const task = getRecentTasks().find(task => recentTaskKey(task.params) === activeKey);
+    mobileDebugLog('debug', 'recovery', 'message history surface', {
+      hostRef: task?.params.deviceId.slice(0, 8), sessionRef: task?.params.sessionId.slice(0, 8),
+      owner, focused, ready, interactive,
+      nativeSlot: !!NativeHistorySlot, inlineFallback: needsResidentHistoryUpgrade,
+      measured: frame !== null, width: frame?.width, height: frame?.height,
+      left: frame?.left, top: frame?.top, topInset, bottomInset,
+    });
+  }, [activeKey, owner, focused, ready, interactive, frame, topInset, bottomInset]);
   useLayoutEffect(() => () => release(owner), [release, owner]);
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade) return;
@@ -153,7 +178,9 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
       </NavigationContext.Provider> });
   }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, viewport.width, viewport.height, children]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
-    <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>
+    <MessageHistoryPositioning.Provider value={focused && context.foreground}>
+      <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>
+    </MessageHistoryPositioning.Provider>
   </View>;
   return <View ref={anchor} collapsable={false} pointerEvents={NativeHistorySlot ? 'auto' : 'none'} onLayout={measure} style={styles.container}>
     {/* Dock retained content immediately. `ready` gates new props and positioning,
@@ -186,12 +213,22 @@ export function MessageHistoryOverlay({ children, enabled = true }: { children: 
   const focused = useIsFocused();
   const navigation = useContext(NavigationContext);
   const route = useContext(NavigationRouteContext);
+  const sheetParams = useGlobalSearchParams<{ sideChat?: string; sideChatParentId?: string; deviceId?: string }>();
+  const covered = sheetParams.sideChat === '1' && !!sheetParams.sideChatParentId
+    && recentTaskKey(route?.params ?? {}) === recentTaskKey({
+      deviceId: sheetParams.deviceId, sessionId: sheetParams.sideChatParentId,
+    });
   useLayoutEffect(() => {
     if (NativeHistorySlot || needsResidentHistoryUpgrade) return;
-    setOverlay(owner, enabled && focused ? <NavigationContext.Provider value={navigation}>
-      <NavigationRouteContext.Provider value={route}>{residentChildren}</NavigationRouteContext.Provider>
+    setOverlay(owner, enabled && (focused || covered) ? <NavigationContext.Provider value={navigation}>
+      <NavigationRouteContext.Provider value={route}>
+        <View style={StyleSheet.absoluteFill} pointerEvents={focused ? 'box-none' : 'none'}
+          accessibilityElementsHidden={!focused} importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
+          {residentChildren}
+        </View>
+      </NavigationRouteContext.Provider>
     </NavigationContext.Provider> : null);
-  }, [setOverlay, owner, enabled, focused, navigation, route, residentChildren]);
+  }, [setOverlay, owner, enabled, focused, covered, navigation, route, residentChildren]);
   useLayoutEffect(() => () => setOverlay(owner, null), [setOverlay, owner]);
   return !enabled || NativeHistorySlot || needsResidentHistoryUpgrade ? children : null;
 }

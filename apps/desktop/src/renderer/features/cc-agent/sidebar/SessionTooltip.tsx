@@ -1,3 +1,4 @@
+import { prNumberLabel } from '@cindy/maker-shared';
 /**
  * SessionTooltip — sidebar 会话行的统一 hover 浮层。
  *
@@ -11,10 +12,10 @@
  *   3. 两者都无 → 直接透传 children,保持"密集列表少挂 Tip"的既有取舍。
  *
  * 视觉:覆盖 Radix 默认的 --tooltip-bg 深黑背景,改用主题 surface-elevated +
- * border-default + shadow-sm 的浅色胶囊,与侧栏融进同一套调色板(规则 16)。
+ * border-default + --shadow-menu 的浅色胶囊,与侧栏融进同一套调色板(规则 16)。
  */
 
-import { GitPullRequest, MessageSquare } from 'lucide-react';
+import { CircleX, GitPullRequest, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState, type ReactNode } from 'react';
 
@@ -23,21 +24,30 @@ import { Tooltip } from '@/components/ui/tooltip';
 import type { PrStatusResult, SessionPrRef } from '@/lib/gitContext.types';
 import { prStatusKey, MAX_STATUS_QUERIES } from '@/lib/prStatus';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
-import { PR_STATUS_COLOR, PR_STATUS_ICON, prFailureCopyKey } from '../gitContextPrVisuals';
+import { prStatusColor, PR_STATUS_ICON, prFailureCopyKey } from '../gitContextPrVisuals';
 import { formatSidebarFutureTime } from '../lib/formatSidebarTime';
-import {
-  findLatestSidebarIndexRunForSession,
-  loadScheduleSidebarIndexRuns,
-  type ScheduleSidebarIndexRun,
-} from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
+import { useAutomationScheduleSessionInfo } from '../hooks/useAutomationScheduleSessionIndex';
 
 const CONTENT_SURFACE_CLASS = cn(
   'bg-[var(--surface-elevated)] text-[var(--text-primary)]',
   // base Tooltip.Content 默认 border-transparent（深底气泡不要浅描边）。
   // tailwind-merge 不会被无 variant 的 border-[...] 单独覆盖 dark 态，需要显式
   // dark: override 才能让这个浅色浮层在两模式下都看得到边框。
-  'border-[var(--border-default)] dark:border-[var(--border-default)] shadow-sm',
+  'border-[var(--border-default)] dark:border-[var(--border-default)] shadow-[shadow:var(--shadow-menu)]',
 );
+
+/**
+ * 只把 Radix 的**关闭**请求回灌给行级受控开关。
+ *
+ * 打开仍由行的 `onPointerOver` / `onFocusCapture` 谓词决定:Radix Trigger 自己会在
+ * 指针进入时请求打开,写回调用方就绕过了行内动作按钮的排除判断,行级浮层会压在动作
+ * 的 Tip 上。关闭请求(点别处 / Esc / 窗口失活)必须回灌,否则受控 open 关不掉。
+ */
+function closeRequestOnly(onOpenChange?: (open: boolean) => void) {
+  return (open: boolean) => {
+    if (!open) onOpenChange?.(false);
+  };
+}
 
 export interface SessionTooltipProps {
   sessionId: string;
@@ -45,6 +55,8 @@ export interface SessionTooltipProps {
   prRefs: readonly SessionPrRef[];
   /** 项目来源标签(项目 displayName / "对话" / workingDir basename),无 PR 时使用。 */
   sourceLabel?: string;
+  /** Plain text set by the owner of a plugin page Session. */
+  hoverText?: string | null;
   /**
    * 单独渲染的 automation-generated 会话(未被 AutomationSessionGroupItem 吸走)
    * 需要展示下次运行或停止状态浮层。
@@ -57,6 +69,8 @@ export interface SessionTooltipProps {
    * 未提供时保持各变体原有的 Radix 非受控行为。
    */
   controlledOpen?: boolean;
+  /** 受控开关的关闭请求(点别处 / Esc / 窗口失活),调用方据此复位。 */
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }
 
@@ -64,27 +78,49 @@ export function SessionTooltip({
   sessionId,
   prRefs,
   sourceLabel,
+  hoverText,
   isAutomationSession,
   controlledOpen,
+  onOpenChange,
   children,
 }: SessionTooltipProps) {
+  if (hoverText) {
+    return (
+      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+        {children}
+      </SourceTooltip>
+    );
+  }
   if (prRefs.length > 0) {
     return (
-      <PrTooltip sessionId={sessionId} prRefs={prRefs} controlledOpen={controlledOpen}>
+      <PrTooltip
+        sessionId={sessionId}
+        prRefs={prRefs}
+        controlledOpen={controlledOpen}
+        onOpenChange={onOpenChange}
+      >
         {children}
       </PrTooltip>
     );
   }
   if (isAutomationSession) {
     return (
-      <AutomationTooltip sessionId={sessionId} controlledOpen={controlledOpen}>
+      <AutomationTooltip
+        sessionId={sessionId}
+        controlledOpen={controlledOpen}
+        onOpenChange={onOpenChange}
+      >
         {children}
       </AutomationTooltip>
     );
   }
   if (sourceLabel) {
     return (
-      <SourceTooltip sourceLabel={sourceLabel} controlledOpen={controlledOpen}>
+      <SourceTooltip
+        sourceLabel={sourceLabel}
+        controlledOpen={controlledOpen}
+        onOpenChange={onOpenChange}
+      >
         {children}
       </SourceTooltip>
     );
@@ -92,22 +128,51 @@ export function SessionTooltip({
   return <>{children}</>;
 }
 
+function PrTooltipBody({
+  sessionId,
+  prRefs,
+}: {
+  sessionId: string;
+  prRefs: readonly SessionPrRef[];
+}) {
+  const { statuses, fetchStatusesForSession } = usePrStatuses(sessionId);
+
+  useEffect(() => {
+    fetchStatusesForSession(sessionId);
+  }, [fetchStatusesForSession, sessionId]);
+
+  return (
+    <Tooltip.Content
+      side="right"
+      align="start"
+      sideOffset={8}
+      variant="mono"
+      className={CONTENT_SURFACE_CLASS}
+    >
+      <div className="flex flex-col gap-1">
+        {prRefs.slice(0, MAX_STATUS_QUERIES).map((ref) => (
+          <PrLine key={ref.id} prRef={ref} status={statuses.get(prStatusKey(ref))} />
+        ))}
+      </div>
+    </Tooltip.Content>
+  );
+}
+
 function PrTooltip({
   sessionId,
   prRefs,
   controlledOpen,
+  onOpenChange,
   children,
 }: {
   sessionId: string;
   prRefs: readonly SessionPrRef[];
   controlledOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const { statuses, fetchStatusesForSession } = usePrStatuses(sessionId);
-
-  useEffect(() => {
-    if (controlledOpen) fetchStatusesForSession(sessionId);
-  }, [controlledOpen, fetchStatusesForSession, sessionId]);
+  const [localOpen, setLocalOpen] = useState(false);
+  const isOpen = controlledOpen ?? localOpen;
 
   return (
     // 独立 Provider + delayDuration=0:hover 立即弹出,不吃 sidebar 顶层 Provider
@@ -116,7 +181,12 @@ function PrTooltip({
       <Tooltip.Root
         open={controlledOpen}
         onOpenChange={(open) => {
-          if (open && controlledOpen === undefined) fetchStatusesForSession(sessionId);
+          if (controlledOpen === undefined) {
+            setLocalOpen(open);
+          } else if (localOpen) {
+            setLocalOpen(false);
+          }
+          closeRequestOnly(onOpenChange)(open);
         }}
       >
         <Tooltip.Trigger
@@ -127,82 +197,77 @@ function PrTooltip({
         >
           {children}
         </Tooltip.Trigger>
-        <Tooltip.Content
-          side="right"
-          align="start"
-          sideOffset={8}
-          variant="mono"
-          className={CONTENT_SURFACE_CLASS}
-        >
-          <div className="flex flex-col gap-1">
-            {prRefs.slice(0, MAX_STATUS_QUERIES).map((ref) => (
-              <PrLine key={ref.id} prRef={ref} status={statuses.get(prStatusKey(ref))} />
-            ))}
-          </div>
-        </Tooltip.Content>
+        {isOpen ? <PrTooltipBody sessionId={sessionId} prRefs={prRefs} /> : null}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
 }
 
+function AutomationTooltipBody({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation();
+  const scheduleInfo = useAutomationScheduleSessionInfo(sessionId);
+  const countdownText =
+    scheduleInfo?.scheduleStatus === 'active' && typeof scheduleInfo.nextFireAt === 'number'
+      ? formatSidebarFutureTime(scheduleInfo.nextFireAt, t)
+      : '';
+  const isStopped =
+    scheduleInfo?.scheduleStatus === 'paused' || scheduleInfo?.scheduleStatus === 'expired';
+  const stoppedText = isStopped ? t('ccAgent.sidebar.automationGroup.stopped') : '';
+  const hasContent = countdownText || stoppedText;
+  if (!hasContent) return null;
+
+  return (
+    <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
+      <div className="flex flex-col gap-0.5">
+        {countdownText && <span>{countdownText}</span>}
+        {stoppedText && <span>{stoppedText}</span>}
+      </div>
+    </Tooltip.Content>
+  );
+}
+
 /**
  * 单独 automation-generated 会话行的 hover 浮层 —— 显示下次运行剩余时间或停止状态。
- * 数据源和 Timer chip 点击复用同一套 loadScheduleSidebarIndexRuns；tooltip 打开时才发起一次拉取
- * (与 PrTooltip 的 fetchStatusesForSession 同风格,不在密集渲染路径上常驻拉数据);
- * 拉到的 nextFireAt 用一次性 formatSidebarFutureTime 转成 "N 分钟后运行",不做秒级 tick
+ * 数据源 = 已发布的实时 schedule 索引(useAutomationScheduleSessionInfo,随 scheduler
+ * 事件刷新)。旧实现是「tooltip 首次打开时拉一次 listSidebarIndexRuns 就把
+ * 快照留在组件 state 里」,此后永不刷新:用户停用(暂停)自动化后,气泡仍拿停用前的
+ * scheduleStatus=active + nextFireAt 继续显示倒计时,直到该行重新挂载。
+ * 走实时索引后停用/恢复立刻反映,也不用在密集渲染路径上自己发 IPC。
+ * 索引未就绪 / 为空时与组头同源降级(不显示气泡),本浮层不再单独兜底拉取。
+ * nextFireAt 用一次性 formatSidebarFutureTime 转成 "N 分钟后运行",不做秒级 tick
  * (tooltip 通常只停留几秒,静态文案够用)。
  */
 function AutomationTooltip({
   sessionId,
   controlledOpen,
+  onOpenChange,
   children,
 }: {
   sessionId: string;
   controlledOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const effectiveOpen = controlledOpen ?? open;
-  const [runs, setRuns] = useState<ScheduleSidebarIndexRun[] | null>(null);
-  useEffect(() => {
-    if (!effectiveOpen || runs !== null) return;
-    let cancelled = false;
-    loadScheduleSidebarIndexRuns()
-      .then((next) => {
-        if (!cancelled) setRuns(next);
-      })
-      .catch(() => {
-        if (!cancelled) setRuns([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [effectiveOpen, runs]);
-
-  const hit = runs ? (findLatestSidebarIndexRunForSession(runs, sessionId) ?? null) : null;
-  const countdownText =
-    hit && hit.scheduleStatus === 'active' && typeof hit.nextFireAt === 'number'
-      ? formatSidebarFutureTime(hit.nextFireAt, t)
-      : '';
-  const isStopped = hit?.scheduleStatus === 'paused' || hit?.scheduleStatus === 'expired';
-  const stoppedText = isStopped ? t('ccAgent.sidebar.automationGroup.stopped') : '';
-  const hasContent = countdownText || stoppedText;
+  const [localOpen, setLocalOpen] = useState(false);
+  const isOpen = controlledOpen ?? localOpen;
 
   return (
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
-      <Tooltip.Root open={controlledOpen} onOpenChange={setOpen}>
+      <Tooltip.Root
+        open={controlledOpen}
+        onOpenChange={(open) => {
+          if (controlledOpen === undefined) {
+            setLocalOpen(open);
+          } else if (localOpen) {
+            setLocalOpen(false);
+          }
+          closeRequestOnly(onOpenChange)(open);
+        }}
+      >
         <Tooltip.Trigger asChild onFocus={(event) => event.preventDefault()}>
           {children}
         </Tooltip.Trigger>
-        {hasContent && (
-          <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
-            <div className="flex flex-col gap-0.5">
-              {countdownText && <span>{countdownText}</span>}
-              {stoppedText && <span>{stoppedText}</span>}
-            </div>
-          </Tooltip.Content>
-        )}
+        {isOpen ? <AutomationTooltipBody sessionId={sessionId} /> : null}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
@@ -211,22 +276,48 @@ function AutomationTooltip({
 function SourceTooltip({
   sourceLabel,
   controlledOpen,
+  onOpenChange,
   children,
 }: {
   sourceLabel: string;
   controlledOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
+  const [localOpen, setLocalOpen] = useState(false);
+  const [contentMounted, setContentMounted] = useState(() => controlledOpen === true);
+  const isOpen = controlledOpen ?? localOpen;
+  if (isOpen && !contentMounted) setContentMounted(true);
+
   return (
     // 独立 Provider + delayDuration=0:与 PrTooltip 同规,hover 立即弹出。
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
-      <Tooltip.Root open={controlledOpen}>
-        <Tooltip.Trigger asChild onFocus={(event) => event.preventDefault()}>
+      <Tooltip.Root
+        open={controlledOpen}
+        onOpenChange={(open) => {
+          if (open) setContentMounted(true);
+          if (controlledOpen === undefined) {
+            setLocalOpen(open);
+          } else if (localOpen) {
+            setLocalOpen(false);
+          }
+          closeRequestOnly(onOpenChange)(open);
+        }}
+      >
+        <Tooltip.Trigger
+          asChild
+          onFocus={(event) => event.preventDefault()}
+          // The row already opens on pointerover. Letting Radix also open on
+          // pointermove dispatches tooltip.open against the mounted content.
+          onPointerMove={controlledOpen === undefined ? undefined : (event) => event.preventDefault()}
+        >
           {children}
         </Tooltip.Trigger>
-        <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
-          {sourceLabel}
-        </Tooltip.Content>
+        {contentMounted || isOpen ? (
+          <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>
+            {sourceLabel}
+          </Tooltip.Content>
+        ) : null}
       </Tooltip.Root>
     </Tooltip.Provider>
   );
@@ -236,17 +327,22 @@ function PrLine({ prRef, status }: { prRef: SessionPrRef; status: PrStatusResult
   const { t } = useTranslation();
   const kind = status?.ok ? status.status : null;
   const Icon = kind ? PR_STATUS_ICON[kind] : GitPullRequest;
-  const color = kind ? PR_STATUS_COLOR[kind] : 'var(--text-tertiary)';
+  const color = prStatusColor(kind, status?.ok ? status.conflicts : null);
   const unresolved = status?.ok && status.unresolvedCount ? status.unresolvedCount : 0;
+  const failedChecks =
+    status?.ok && (kind === 'open' || kind === 'draft') && status.checks && status.checks.failed > 0
+      ? status.checks.failed
+      : 0;
   // 失败态与顶栏徽标同一句原因(gh 未登录 / 未安装 / 404 …),不再静默。
   // 侧栏行本身不承担引导动作,所以只说原因,不说"点击"。
-  const failureCopyKey = prFailureCopyKey(status);
+  const failureCopyKey = prFailureCopyKey(status, { readOnly: prRef.provider === 'gitlab' });
 
   return (
     <div className="flex min-w-0 max-w-80 items-center gap-1.5">
       <Icon size={12} strokeWidth={1.75} className="shrink-0" style={{ color }} />
       <span className="min-w-0 truncate">
-        {prRef.owner}/{prRef.repo}#{prRef.prNumber}
+        {prRef.owner}/{prRef.repo}
+        {prNumberLabel(prRef)}
       </span>
       {kind && (
         <span className="shrink-0 whitespace-nowrap">
@@ -263,6 +359,16 @@ function PrLine({ prRef, status }: { prRef: SessionPrRef; status: PrStatusResult
         >
           <MessageSquare size={10} strokeWidth={2} />
           {unresolved > 99 ? '99+' : unresolved}
+        </span>
+      )}
+      {failedChecks > 0 && (
+        <span
+          className="inline-flex shrink-0 items-center gap-0.5"
+          style={{ color: 'var(--error-fg)' }}
+          aria-label={t('ccAgent.gitContext.pr.checksFailed', { count: failedChecks })}
+        >
+          <CircleX size={10} strokeWidth={2} />
+          {failedChecks > 99 ? '99+' : failedChecks}
         </span>
       )}
       {status?.ok && <span className="min-w-0 truncate">· {status.title}</span>}

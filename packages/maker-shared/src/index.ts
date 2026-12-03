@@ -1,4 +1,6 @@
 export * from './agentCapabilities.js';
+export * from './appIcons.js';
+export * from './projectSymbolIcons.js';
 export * from './agentInputProjection.js';
 export * from './agentTask.js';
 export * from './branding.js';
@@ -7,6 +9,7 @@ export * from './commandIntent.js';
 export * from './commandDisplay.js';
 export * from './cindyMakeFeature.js';
 export * from './composerPalette.js';
+export * from './dataUrl.js';
 export * from './deviceList.js';
 export * from './fileBrowser.js';
 export * from './fileBrowserGrid.js';
@@ -20,6 +23,7 @@ export * from './goalVerdict.js';
 export * from './interaction.js';
 export * from './internalCitation.js';
 export * from './liveTaskPriority.js';
+export * from './offlineInboxIntent.js';
 export * from './mathMarkdown.js';
 export * from './mermaidAutofix.js';
 export * from './messageRender.js';
@@ -29,6 +33,7 @@ export * from './messageSearch.js';
 export * from './messageWindow.js';
 export * from './mobileHome.js';
 export * from './payloadSummary.js';
+export * from './projectAliasSync.js';
 export * from './projectOrderSync.js';
 export * from './pathText.js';
 export * from './permissionMode.js';
@@ -62,8 +67,15 @@ export * from './urlTextBoundary.js';
 export * from './workActivityProjection.js';
 export * from './worktreePaths.js';
 export * from './sessionPrRefs.js';
+export * from './githubRead.js';
+export * from './externalLink.js';
 export * from './taskTags';
 
 export * from './workingStatus.js';
 export * from './runningTokenRateHistory.js';
+export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';
+
+export type { BotDmThreadSummary } from './botDmThread.js';
+
+export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';

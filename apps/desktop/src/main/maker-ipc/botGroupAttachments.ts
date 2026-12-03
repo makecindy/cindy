@@ -1,3 +1,5 @@
+import { safeAttachmentFileName } from './chatAttachmentName.js';
+export { safeAttachmentFileName } from './chatAttachmentName.js';
 /**
  * Attachments on group chat messages (docs/product-rules/bot-group-chat.md §3.1,
  * docs/dev-rules/media-storage-and-protocols.md).
@@ -17,11 +19,11 @@ import path from 'node:path';
 
 import type { AttachmentIntegrity } from '@cindy/device-link';
 
-import * as blobStore from '../cindy-media/blobStore.js';
+import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
 import * as ledger from '../cindy-media/ledger.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { removeRemote } from '../device-link/mediaTransfer.js';
+import { removeRemote } from '../device-link/mediaTransfer.desktop.js';
 import {
   materializeRemoteAttachment,
   parseRemoteAttachmentRef,
@@ -76,12 +78,7 @@ function readEntry(value: unknown): AttachmentEntry | null {
 }
 
 /** A name that is safe as the last segment of a path on every platform. */
-export function safeAttachmentFileName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? '';
-  // eslint-disable-next-line no-control-regex
-  const cleaned = base.replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
-  return (cleaned || 'attachment').slice(0, 120);
-}
+
 
 function integrityFor(ref: RemoteAttachment): AttachmentIntegrity | undefined {
   return ref.size === undefined ? undefined : { size: ref.size, sha256: ref.sha256! };

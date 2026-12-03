@@ -14,9 +14,37 @@
  */
 
 export { createAnthropicCompatProxy } from './server.js';
-export { recoverInlineAttachments } from './oversized-attachments.js';
+export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
+export { recoverInlineAttachments, recoverOversizedMessage } from './oversized-attachments.js';
 export type { OversizedBody, RecoveredAttachment, AttachmentKeeper } from './oversized-attachments.js';
 export type { OversizedRequestRecovery } from './types.js';
+export {
+  controlRequestSize,
+  countInlineRequestImages,
+  hasRequestMediaMarkers,
+  mergeRequestSizeBudgets,
+  readInlineImageBase64Hint,
+  requestSizeBudgetAfterRejection,
+  requestSizeModelFamily,
+  hashImageBytes,
+  routeInfoFor,
+  DEFAULT_QUICK_PATH_BYTES,
+  DEFAULT_REQUEST_SIZE_TARGET,
+  DEFAULT_REQUEST_SIZE_TRIGGER,
+  NOOP_IMAGE_PREPROCESSOR,
+} from './request-size-control.js';
+export type {
+  ImageRouteInfo,
+  InlineImagePrepareInput,
+  InlineImagePreprocessor,
+  PreparedImage,
+  RequestSizePolicy,
+  RequestSizeBudget,
+  RequestSizeResult,
+  WireFormat,
+} from './request-size-control.js';
+export { classifyRequestSizeError } from './request-size-errors.js';
+export type { RequestSizeError, RequestSizeErrorKind } from './request-size-errors.js';
 export {
   createEnvOutboundProxyResolver,
   hasProxyEnvConfig,
@@ -38,11 +66,18 @@ export {
 } from './instructions-injection.js';
 export {
   createActiveStripTransform,
+  createToolReferenceRecoveryRule,
+  createNativeMcpHistoryRecoveryRule,
+  lowerToolReferencesFromBody,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyThinkingRecoveryRule,
+  createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
+  createResponsesReasoningContentRecoveryRule,
+  createResponsesToolAudioRecoveryRule,
+  stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createResponsesItemIdPrefixRecoveryRule,
   createResponsesItemIdLengthRecoveryRule,
@@ -59,6 +94,7 @@ export {
   stripEmptyTextFromBody,
   stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
+  stripResponsesReasoningContentFromBody,
   stripImageGenerationItemsWithoutIdFromBody,
   stripNonAnthropicFields,
   stripNonCanonicalResponsesItemIdsFromBody,
@@ -78,7 +114,6 @@ export {
 } from './xai-model-input.js';
 export { createVllmResponsesCompatibilityRule } from './vllm-responses-compatibility.js';
 export { createAnthropicEffortCompatibilityRule } from './anthropic-effort-compatibility.js';
-export { createVisionBridgeTransform } from './vision-bridge-transform.js';
 export { createThreadStripController } from './thread-strip-controller.js';
 export type { ThreadStripController } from './thread-strip-controller.js';
 export {
@@ -93,8 +128,11 @@ export type {
 export type {
   ForwardLifecycleObserver,
   ForwardLifecycleFailure,
+  InboundAdmissionCtx,
+  InboundRejection,
   LocalRequestHandler,
   OversizedRequestCompactor,
+  RequestSizeController,
   ProxyHandle,
   ProxyLogger,
   ProxyOptions,
@@ -110,3 +148,4 @@ export type {
 } from './types.js';
 
 export { createWebSocketMessageTransform } from './websocket-message-transform.js';
+export { reserveAttachmentTransferDisk } from './oversized-attachments.js';

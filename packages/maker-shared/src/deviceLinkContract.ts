@@ -1,5 +1,25 @@
 import { BRAND_NAME } from './branding.js';
 
+export type SessionDeleteTarget = 'side-chat' | 'task';
+
+/** A legacy host rejects this key before writing anything. A timeout is never equivalent. */
+export async function patchSessionWithDeleteTarget<T, P extends { status?: string }>(
+  patch: P,
+  target: SessionDeleteTarget | undefined,
+  invoke: (patch: P & { deleteTarget?: SessionDeleteTarget }) => Promise<T>,
+): Promise<T> {
+  if (patch.status !== 'deleted' || !target) return invoke(patch);
+  try {
+    return await invoke({ ...patch, deleteTarget: target });
+  } catch (err) {
+    if (target === 'side-chat' && err instanceof Error &&
+        /(?:^|: Error: )\[INVALID_PARAMS\] field not allowed in patch-meta: deleteTarget$/.test(err.message)) {
+      return invoke(patch);
+    }
+    throw err;
+  }
+}
+
 export const DEVICE_LINK_SUBSCRIBE_CHANNEL = 'device-link:subscribe';
 export const DEVICE_LINK_UNSUBSCRIBE_CHANNEL = 'device-link:unsubscribe';
 /** Marker passed as sessions:get arg[1] only by background list reconciliation probes. */
@@ -10,9 +30,95 @@ export const DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL = 'device-link:voice:transcrib
 export const DEVICE_LINK_VOICE_CREDENTIAL_SYNC_CHANNEL = 'device-link:voice:credential-sync';
 export const DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL = 'device-link:voice:dictionary-learning';
 export const DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL = 'device-link:voice:dictionary:get';
+/** 手机端通过同账号在线桌面编辑语音词典（增/改/删，含别名），由桌面 CRDT 落盘并同步全端。 */
+export const DEVICE_LINK_VOICE_DICTIONARY_MUTATE_CHANNEL = 'device-link:voice:dictionary:mutate';
 /** 桌面主动推给手机的只读词典快照；push 不受 remoteControlEnabled 控制门禁。 */
 export const DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL =
   'device-link:voice:dictionary:snapshot';
+/** iPhone 桌面小组件读取被控端菜单栏同源的余量与每日用量快照（只读）。 */
+export const DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL = 'device-link:usage-widget:snapshot:v1';
+
+/** One measured quota source, as the macOS menu bar panel draws it. */
+export interface MobileUsageWidgetSource {
+  id: string;
+  kind: 'subscription' | 'balance';
+  /** Account or brand label, already masked when the desktop hides personal information. */
+  name: string;
+  /** Bundled monochrome mark; null draws `monogram`. */
+  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | null;
+  monogram: string;
+  /** Number above the tube; null shows `label` instead (credits). */
+  value: string | null;
+  unit: string | null;
+  label: string | null;
+  level: 'normal' | 'warn' | 'error';
+  /** Liquid height 0...1. */
+  fill: number;
+  reserve: boolean;
+  emphasized: boolean;
+  /** Text under the tube at build time ("5天9时", "约20天"). */
+  when: string;
+  /** Reset of the window the tube shows, so the widget can keep the countdown current. */
+  resetsAtMs: number | null;
+  /** Last reading of a computer that is offline now; `when` says how old it is. */
+  stale?: boolean;
+  /** Will reset with quota unused at the current pace: the widget colors the reset time by how
+   * soon that is (a day or less yellow, six hours or less red). */
+  unusedAtReset?: boolean;
+  /** The panel's detail ring, drawn when the widget has a single source. */
+  detail?: MobileUsageWidgetDetail;
+}
+
+export interface MobileUsageWidgetDetail {
+  title: string;
+  plan: string;
+  /** 0...1 remaining per window, outermost first; colors are panel color names. */
+  rings: { fraction: number; color: string }[];
+  bigValue: string;
+  bigUnit: string | null;
+  bigColor: string | null;
+  bigCompact: boolean;
+  bigCaption: string;
+  legend: { label: string; color: string }[];
+}
+
+export interface MobileUsageWidgetDay {
+  /** Subscription-equivalent value by harness: claude-code, codex, pi. */
+  money: [number, number, number];
+  acpEstimate?: number;
+  acpMissingPrice?: boolean;
+  paid: number;
+  tokens: [number, number, number, ...number[]];
+  /** Value per `usage.models` entry, then everything else (one more than the model count). */
+  models?: number[];
+  /** Tokens per `usage.models` entry, then everything else. */
+  modelTokens?: number[];
+}
+
+export interface MobileUsageWidgetSnapshot {
+  version: 1;
+  generatedAtMs: number;
+  /** When the quota readings were taken; null before the first read. */
+  updatedAtMs: number | null;
+  locale: string;
+  moneySymbol: string;
+  sources: MobileUsageWidgetSource[];
+  usage: {
+    scope: 'local' | 'all';
+    /** ISO dates, oldest first, ending today (desktop local date); at most 30. */
+    days: string[];
+    daily: MobileUsageWidgetDay[];
+    /** Models with the most tokens in the window, in color order; absent from older desktops. */
+    models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
+  };
+  /** Localized labels and templates from the desktop's menu bar strings. */
+  strings: Record<string, string>;
+}
+
+export type MobileUsageWidgetSnapshotResult =
+  | { ok: true; snapshot: MobileUsageWidgetSnapshot }
+  /** `unavailable`: the desktop has no menu bar data yet (signed out, panel off, or not macOS). */
+  | { ok: false; reason: 'unavailable' };
 
 export type MobileVoiceCredentialSyncAsr = {
   provider: string;
@@ -97,6 +203,33 @@ export type MobileVoiceDictionarySnapshotResult =
        * 老版本被控端不带这个字段。
        */
       emittedAt?: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export type MobileVoiceDictionaryMutateRequest =
+  | {
+      action: 'add';
+      text: string;
+      aliases?: string[];
+    }
+  | {
+      action: 'edit';
+      originalText: string;
+      text: string;
+      aliases: string[];
+    }
+  | {
+      action: 'delete';
+      text: string;
+    };
+
+export type MobileVoiceDictionaryMutateResult =
+  | {
+      ok: true;
+      snapshot: MobileVoiceDictionarySnapshotResult;
     }
   | {
       ok: false;
@@ -228,6 +361,8 @@ export interface MobileCodexRateLimitResetOffer {
 
 /** Full read-only Codex quota view plus an optional manually redeemable reset offer. */
 export interface MobileCodexRateLimitsResult {
+  /** Absent on older hosts. Settings belong to this computer and exact ChatGPT account. */
+  autoUse?: CodexResetAutoUseState;
   /** Echoed account scope; custom-account clients reject unscoped legacy responses. */
   providerId?: string;
   account: MobileCodexRateLimitAccount;
@@ -240,6 +375,23 @@ export interface MobileCodexRateLimitsResult {
   resetOffer: MobileCodexRateLimitResetOffer | null;
 }
 
+export interface CodexResetAutoUseSettings {
+  enabled: boolean;
+  lowQuota: boolean;
+  /** Inclusive days until the weekly quota resets; zero means no time condition. */
+  minimumDays: number;
+  expiring: boolean;
+  expiryMinutes: number;
+}
+
+export interface CodexResetAutoUseState {
+  /** Opaque account binding, never an auth credential. Required when saving. */
+  accountKey: string;
+  settings: CodexResetAutoUseSettings;
+  customized: boolean;
+  lastUsedAt: number | null;
+}
+
 /** Stable terminal result for one desktop-issued reset offer. */
 export interface MobileCodexRateLimitResetResult {
   providerId?: string;
@@ -250,11 +402,13 @@ export interface MobileCodexRateLimitResetResult {
 
 /** 下一条消息发送时才会应用的跨 Agent 切换意图。 */
 export interface MobileSessionAgentSwitchIntent {
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
   targetAgentKind: 'claude-code' | 'codex' | 'pi';
   model: string;
   providerId: string | null;
   effort?: string;
-  fastMode?: boolean;
+  fastMode?: boolean | 'ultrafast';
 }
 
 /** desktop 登记 / 取消跨 Agent 意图后的稳定结果。 */
@@ -325,11 +479,14 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   // reset 使用 desktop 预签发、账号绑定的幂等 offer,手机不能自行指定 creditId。
   'maker:usage:codex-rate-limits',
   'maker:usage:codex-rate-limit-reset',
+  'maker:usage:codex-reset-auto-use',
   // 订阅账号余量快照(只读;Claude / SuperGrok)与 cc 默认路由会话的生效计费路由。
   // 老被控端 CHANNEL_NOT_ALLOWED → 任务菜单保留「暂未获取账号配额」。
   'maker:usage:claude-subscription',
   'maker:usage:xai-subscription',
   'maker:claude-session-route:get',
+  // iPhone 桌面小组件：余量与每日用量快照（只读；老被控端 CHANNEL_NOT_ALLOWED → 组件提示更新电脑）。
+  DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL,
   // 网关 API key presence-only 探测(只回 boolean;拉不到 → unknown,折扣版不置灰)。
   'maker:api-key:present',
   'maker:list-agent-commands',
@@ -339,6 +496,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL,
+  DEVICE_LINK_VOICE_DICTIONARY_MUTATE_CHANNEL,
   'maker:get-pending-interactions',
   'maker:resolve-interaction',
   'maker:get-context-usage',
@@ -349,6 +507,8 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:goal:resume',
   'maker:goal:update',
   'maker:fork',
+  'maker:side-chat:v1',
+  'maker:side-chat:list:v1',
   'maker:fork-strip-encrypted',
   'maker:get-session-tree',
   'maker:navigate-session-tree',
@@ -370,6 +530,11 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:worker:acknowledge-done',
   'maker:worker:archive',
   'maker:collaboration-settings:get',
+  // 创建 Worker 的角色清单与每个角色记的内容：只存在任务所在的电脑上，手机不留副本。
+  // 旧端拒绝时只列内置角色，不能增删也不记忆。
+  'maker:worker-roles:get',
+  'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   'local-db:orca-workflows:list-workers-by-lead',
   'local-db:orca-workflows:get-by-worker-session',
   'maker:schedule:list',
@@ -410,6 +575,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:input:set-expanded',
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
+  'maker:input:set-hold',
   'maker:input:clear-session',
   'fs:list-dir',
   'fs:stat-path',
@@ -649,6 +815,20 @@ export function isDeviceUnresponsiveRemoteError(error: unknown): boolean {
   if (code === 'DEVICE_UNRESPONSIVE') return true;
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return message.includes('DEVICE_UNRESPONSIVE');
+}
+
+/**
+ * Interpret only a known create refusal within the existing IPC error envelope.
+ * Desktop can supply the code separately after decoding the Electron wrapper.
+ */
+export function remoteCreateEngineFailureReason(error: string, code?: string): 'binary_not_ready' | 'pi_selection_invalid' | null {
+  if (code !== undefined && code !== 'PRECONDITION_FAILED') return null;
+  const envelope = /^(?:\[IPC_ERROR\]\s*)?\[PRECONDITION_FAILED\]\s*/.exec(error);
+  if (!envelope && code === undefined) return null;
+  const message = envelope ? error.slice(envelope[0].length) : error;
+  if (message.startsWith('binary_not_ready:')) return 'binary_not_ready';
+  if (message.startsWith('pi_selection_invalid:')) return 'pi_selection_invalid';
+  return null;
 }
 
 export function isPreconditionFailedRemoteError(error: unknown): boolean {

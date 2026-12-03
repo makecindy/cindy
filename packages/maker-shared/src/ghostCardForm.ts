@@ -27,11 +27,7 @@ export function parseMailAttachmentItems(value: string): MailAttachmentItem[] | 
       ...(typeof i.previewUrl === 'string' && /^cindy-media:\/\/blobs\/[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp)$/.test(i.previewUrl) ? { previewUrl: i.previewUrl } : {}) }));
   } catch { return null; }
 }
-/** Presentation only: body images keep their MIME parts and preview URLs, but
- * do not also appear as attachments. Removing the reference reveals them again. */
-export function visibleMailAttachments(values: Record<string, string>, field = 'attachmentItems'): MailAttachmentItem[] {
-  const files = parseMailAttachmentItems(values[field]) || [];
-  if (!files.some(file => file.contentId)) return files;
+function usedMailImageCids(values: Record<string, string>): Set<string> {
   const used = new Set<string>();
   const walk = (node: DefaultTreeAdapterTypes.Node) => {
     if ('tagName' in node) {
@@ -44,6 +40,14 @@ export function visibleMailAttachments(values: Record<string, string>, field = '
     if ('childNodes' in node) for (const child of node.childNodes) walk(child);
   };
   for (const name of ['bodyHtml', 'quoteHtml']) if (values[name]) walk(parse(values[name]));
+  return used;
+}
+/** Presentation only: body images keep their MIME parts and preview URLs, but
+ * do not also appear as attachments. Removing the reference reveals them again. */
+export function visibleMailAttachments(values: Record<string, string>, field = 'attachmentItems'): MailAttachmentItem[] {
+  const files = parseMailAttachmentItems(values[field]) || [];
+  if (!files.some(file => file.contentId)) return files;
+  const used = usedMailImageCids(values);
   return files.filter(file => !file.contentId || !used.has(file.contentId.replace(/^<|>$/g, '')));
 }
 /** Remove the MIME part and its visible CID image together, preserving the rest
@@ -64,7 +68,7 @@ export function removeMailAttachment(values: Record<string, string>, field: stri
 export function canInsertMailImage(values: Record<string, string>, file: MailAttachmentItem): boolean {
   if (typeof values.bodyHtml !== 'string' || !/^image\/(png|jpeg|gif|webp)$/i.test(file.mimeType || '')) return false;
   const cid = file.contentId?.replace(/^<|>$/g, '');
-  return !cid || !(values.bodyHtml + (values.quoteHtml || '')).includes('cid:' + cid);
+  return !cid || !usedMailImageCids(values).has(cid);
 }
 /** Reuse an existing MIME part. Only its CID/disposition changes; its bytes
  * remain at the provider. Preview URLs are never written into the HTML. */
@@ -113,6 +117,8 @@ export interface MailCardData {
   fromLabel: string;
   continueLabel?: string;
   deleteLabel?: string;
+  addQuoteLabel?: string;
+  cancelLabel?: string;
   supersededBy?: string;
   pendingSend?: { deadline: number; label: string; cancelLabel: string; sendNowLabel: string };
 }
@@ -132,6 +138,7 @@ export function parseMailCard(value: unknown): MailCardData | null {
       !Array.isArray(p.attachments) || p.attachments.length > 100 ||
       p.attachments.some(a => typeof a !== 'string' || a.length > 1024) ||
       (p.continueLabel !== undefined && (typeof p.continueLabel !== 'string' || p.continueLabel.length > 128)) ||
+      (p.addQuoteLabel !== undefined && (typeof p.addQuoteLabel !== 'string' || p.addQuoteLabel.length > 128)) ||
       (p.deleteLabel !== undefined && (typeof p.deleteLabel !== 'string' || p.deleteLabel.length > 128)) ||
       (p.supersededBy !== undefined && (typeof p.supersededBy !== 'string' || p.supersededBy.length > 128))) return null;
   const pending = p.pendingSend as MailCardData['pendingSend'];
@@ -140,13 +147,17 @@ export function parseMailCard(value: unknown): MailCardData | null {
   if (pending !== undefined && (!pending || p.state !== 'sending' ||
       !Number.isSafeInteger(pending.deadline) || pending.deadline <= 0 ||
       [pending.label, pending.cancelLabel, pending.sendNowLabel].some(v => typeof v !== 'string' || !v || v.length > 128))) return null;
+  if (p.cancelLabel !== undefined && (p.state !== 'sending' || pending !== undefined ||
+      typeof p.cancelLabel !== 'string' || !p.cancelLabel || p.cancelLabel.length > 128)) return null;
   return { accountId: p.accountId as string, draftId: p.draftId as string, key: p.key as string,
     from: p.from as string, fields, attachments: p.attachments as string[], state: p.state as MailCardData['state'],
     ...(baseValues ? { baseValues } : {}),
     status: p.status as string, sendLabel: p.sendLabel as string, fromLabel: p.fromLabel as string,
     ...(images ? { images: images.map(i => ({ cid: i.cid, url: i.url })) } : {}),
     ...(p.continueLabel ? { continueLabel: p.continueLabel as string } : {}),
+    ...(p.addQuoteLabel ? { addQuoteLabel: p.addQuoteLabel as string } : {}),
     ...(p.deleteLabel ? { deleteLabel: p.deleteLabel as string } : {}),
+    ...(p.cancelLabel ? { cancelLabel: p.cancelLabel as string } : {}),
     ...(pending ? { pendingSend: { deadline: pending.deadline, label: pending.label, cancelLabel: pending.cancelLabel, sendNowLabel: pending.sendNowLabel } } : {}),
     ...(p.supersededBy ? { supersededBy: p.supersededBy as string } : {}) };
 }
@@ -164,6 +175,16 @@ export function readMailCard(html: string): MailCardData | null {
   if (!value) return null;
   try { return parseMailCard(JSON.parse(value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))); }
   catch { return null; }
+}
+/** Host-owned marker on a plugin card that a newer card of the same plugin in the same task replaced.
+ * The Host prepends it after sanitizing; plugin HTML cannot carry data-cindy-* attributes. */
+const SUPERSEDED_MARKER = /^<div data-cindy-superseded-by="([A-Za-z0-9_:.-]{1,128})" hidden><\/div>/;
+export function markGhostCardSuperseded(html: string, by: string): string {
+  return `<div data-cindy-superseded-by="${by}" hidden></div>${html}`;
+}
+/** The card that replaced this one (a generic plugin card or a mail view); views hide replaced cards. */
+export function readGhostCardSupersededBy(html: string): string | undefined {
+  return SUPERSEDED_MARKER.exec(html)?.[1] ?? readMailCard(html)?.supersededBy;
 }
 export function isLegacyMailCard(html: string): boolean {
   return !readMailCard(html) && !!readGhostCardFormChange(html)?.startsWith('mail:change:');
@@ -200,10 +221,19 @@ export function trackGhostCardFormDelivery(
   });
 }
 /** Retire an editor's failed barrier without letting chat overtake an in-flight edit. */
-export function releaseGhostCardFormDelivery(scope: string, key: string): void {
+export function releaseGhostCardFormDelivery(
+  scope: string,
+  key: string,
+  expected?: Promise<boolean>,
+): void {
   const entries = deliveries.get(scope);
   const delivery = entries?.get(key);
-  if (!delivery) return;
+  if (!delivery || (expected && delivery !== expected)) return;
+  if (expected) {
+    entries!.delete(key);
+    if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
+    return;
+  }
   void delivery.then(() => {
     if (entries!.get(key) === delivery) entries!.delete(key);
     if (!entries!.size && deliveries.get(scope) === entries) deliveries.delete(scope);
@@ -211,13 +241,17 @@ export function releaseGhostCardFormDelivery(scope: string, key: string): void {
 }
 export function pendingGhostCardFormDelivery(
   scope: string,
+  excludeKey?: string,
 ): Promise<boolean> | undefined {
   const entries = deliveries.get(scope);
   if (!entries?.size) return undefined;
-  const snapshot = [...entries.values()];
+  const snapshot = excludeKey
+    ? [...entries].filter(([key]) => key !== excludeKey).map(([, delivery]) => delivery)
+    : [...entries.values()];
+  if (!snapshot.length) return undefined;
   return Promise.all(snapshot).then(async (results) => {
     if (results.some((ok) => !ok)) return false;
-    return (await pendingGhostCardFormDelivery(scope)) ?? true;
+    return (await pendingGhostCardFormDelivery(scope, excludeKey)) ?? true;
   });
 }
 export function parseGhostCardForm(
@@ -422,4 +456,9 @@ export function omitGhostCardFormPreview(html: string): string {
   };
   visit(doc);
   return removed ? serialize(doc) : html;
+}
+
+/** Narrow navigation-only card links; never accept arbitrary Cindy commands or URL parameters. */
+export function ghostCardSessionLinkId(url: string): string | null {
+  return typeof url === 'string' ? /^cindy:\/\/session\/([A-Za-z0-9_-]{1,128})$/.exec(url)?.[1] ?? null : null;
 }

@@ -137,13 +137,13 @@ export function ThinkingCard({
                 className="text-[var(--msg-tool-card-chevron)]"
               />
             </span>
-            <span className="text-14 italic text-[var(--msg-tool-card-chevron)] opacity-90 translate-y-[1px]">
+            <span className="text-14 italic text-[var(--msg-tool-card-chevron)] translate-y-[1px]">
               Thinking hidden
             </span>
             <div className="flex-1" />
             <Lock
               size={14}
-              className="shrink-0 text-[var(--msg-tool-card-chevron)] opacity-75"
+              className="shrink-0 text-[var(--text-secondary)]"
             />
           </div>
         </div>
@@ -181,7 +181,7 @@ export function ThinkingCard({
             <span className="text-14 text-[var(--msg-tool-card-chevron)] translate-y-[1px]">
               Thinking
             </span>
-            <div className="flex items-center gap-[3px] translate-y-[2px]">
+            <div className="flex items-center gap-0.5 translate-y-[2px]">
               <span className="thinking-dot thinking-dot-1" />
               <span className="thinking-dot thinking-dot-2" />
               <span className="thinking-dot thinking-dot-3" />
@@ -207,7 +207,7 @@ export function ThinkingCard({
                   <ThinkingText content={content} />
                 </p>
               ) : (
-                <p className="italic text-14 leading-[1.6] text-[var(--thinking-body-text)] opacity-70">
+                <p className="italic text-14 leading-[1.6] text-[var(--thinking-body-text)]">
                   (no thinking content captured yet)
                 </p>
               )}
@@ -267,7 +267,7 @@ export function ThinkingCard({
                 <ThinkingText content={content} />
               </p>
             ) : (
-              <p className="italic text-14 leading-[1.6] text-[var(--thinking-body-text)] opacity-70">
+              <p className="italic text-14 leading-[1.6] text-[var(--thinking-body-text)]">
                 (no thinking content captured)
               </p>
             )}

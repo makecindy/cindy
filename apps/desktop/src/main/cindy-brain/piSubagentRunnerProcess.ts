@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+import { exitWhenEventLoopIdle } from './utilityProcessIdleExit.js';
+
 interface ParentPortLike {
   postMessage(message: unknown): void;
 }
@@ -33,4 +35,8 @@ try {
 }
 
 process.argv = [process.argv[0], runnerFile, configFile];
+// Not in the Host entry: a Node fork exits once its loop drains, a utilityProcess never does.
+// The runner exits by itself after its terminal status; this also ends a runner.cjs written by
+// an older Cindy (relaunched or resumed from its run directory) that relied on draining.
+exitWhenEventLoopIdle();
 createRequire(__filename)(runnerFile);

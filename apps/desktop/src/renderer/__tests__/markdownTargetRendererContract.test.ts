@@ -12,6 +12,11 @@ const localPathResolver = readFileSync(
   'utf8',
 ).replace(/\r\n?/g, '\n');
 
+const githubLinkChip = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'GithubLinkChip.tsx'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
+
 const textLightbox = readFileSync(
   resolve(__dirname, '..', 'components', 'chat', 'TextLightbox.tsx'),
   'utf8',
@@ -25,12 +30,9 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).toContain('<InlineCodeWithTarget');
   });
 
-  it('only renders a chip for uniquely-resolved local files — everything else is plain text', () => {
-    // Design (chosen 2026-05-29 after follow-up review): the chip visual is
-    // ONLY a confirmation that the path resolved to a single existing file
-    // in workingDir. Unresolved / ambiguous / not-found / directory /
-    // unsupported-scheme cases render as plain <span> or vanilla <code>, not
-    // as a non-interactive chip. The chip is always interactive when shown.
+  it('only upgrades verified references to file chips, while authored links retain their action', () => {
+    // Auto-detected references need a uniquely resolved target. Explicit
+    // unresolved links keep an ordinary anchor, never a non-interactive chip.
     expect(markdownRenderer).toContain('FileTargetChip');
     expect(markdownRenderer).toContain("target.kind === 'resolved-local'");
     expect(markdownRenderer).toContain('shouldRenderCodeReferenceLabel');
@@ -42,10 +44,10 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).not.toContain('cursor-default');
     expect(markdownRenderer).not.toContain('interactive: boolean');
     expect(markdownRenderer).not.toContain('interactive={interactive}');
-    // Non-resolved local kinds fall through to plain text — assert MarkdownTargetLink
-    // explicitly handles code-reference / local-candidate as <span>.
+    // Auto-detected unresolved paths remain plain text; authored links retain
+    // their click action (the UI fixture covers missing-file feedback/retry).
     expect(markdownRenderer).toContain(
-      "if (target.kind === 'code-reference' || target.kind === 'local-candidate')",
+      "if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && fromBarePath))",
     );
     // InlineCodeWithTarget only chips on resolved-local; everything else is a
     // vanilla <code>. The guard must use !== 'resolved-local'.
@@ -96,7 +98,13 @@ describe('Markdown target rendering contract', () => {
     // misses through the de-duped cached wrapper — not call the raw resolver.
     expect(markdownRenderer).toContain('peekResolveLocalPathSmart');
     expect(markdownRenderer).toContain('resolveLocalPathSmartCached');
-    expect(markdownRenderer).not.toContain('resolveLocalPathSmart(');
+    // Explicit clicks intentionally retry uncached resolution after a move or
+    // restoration; only render-time resolution must use the cache.
+    const hook = markdownRenderer.slice(
+      markdownRenderer.indexOf('function useResolvedMarkdownTarget('),
+      markdownRenderer.indexOf('async function activateResolvedLocalTarget('),
+    );
+    expect(hook).not.toContain('resolveLocalPathSmart(');
   });
 
   it('allows file:// through urlTransform so local file links can be classified safely', () => {
@@ -133,8 +141,12 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).toContain('[overflow-wrap:anywhere]');
     expect(markdownRenderer).toContain('const MARKDOWN_LINK_CLASS');
     // 2 处:anchor 链接 + MarkdownTargetLink;xdt-maker://session/ 分支已升级为
-    // SessionLinkChip(自带 chip 样式),不再计入。
-    expect(markdownRenderer.match(/className=\{MARKDOWN_LINK_CLASS\}/g) ?? []).toHaveLength(2);
+    // SessionLinkChip(自带 chip 样式),不再计入。MarkdownTargetLink 的裸 GitHub 链接改用
+    // 行内 chip 类,chip 自身限宽并截断,同样不会撑宽消息列。
+    expect(markdownRenderer.match(/className=\{MARKDOWN_LINK_CLASS\}/g) ?? []).toHaveLength(1);
+    expect(markdownRenderer).toContain('className={chip ? GITHUB_LINK_CHIP_CLASS : MARKDOWN_LINK_CLASS}');
+    expect(githubLinkChip).toMatch(/GITHUB_LINK_CHIP_CLASS = \[[\s\S]*max-w-\[min\(480px,100%\)\]/);
+    expect(githubLinkChip).toContain('min-w-0 truncate');
   });
 
   it('passes parsed line numbers into TextLightbox and TextLightbox scrolls on open', () => {

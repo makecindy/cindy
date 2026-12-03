@@ -7,7 +7,20 @@
  * 隐藏、会话列表预览排除、排队区显示替代标签。漏一处就会把隐藏英文指令暴露给
  * 用户(桌面 review P2 口径,手机端 2026-07 实踩:续跑 prompt 直接显示在会话里)。
  */
+import { requiresAgentErrorConfigurationChange } from './errorRedaction.js';
+
 export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
+
+/**
+ * 远程执行器（`cindy_exec`）后台命令自然退出时自动唤醒的隐藏队列项 clientId 前缀。
+ * 它只负责把后台命令退出事件交回模型继续处理，不是用户发出的消息；排队期间不在桌面
+ * 或手机的消息流与队列 UI 里显示为「系统指令」气泡，避免用户误解。
+ */
+export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
+
+export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
+  return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
+}
 
 /**
  * 旧版桌面启动扫尾给中断会话补写的 role='error' 行的 content.reason 值(现行桌面
@@ -16,9 +29,37 @@ export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
  */
 export const APP_EXIT_INTERRUPTED_REASON = 'app-exit-interrupted';
 
+/** A settled turn can continue from its conversation even after a scheduler
+ * releases its retry record. This is a new manual input, never a replay of the
+ * old scheduled run. The error UI still applies its auth/configuration gates. */
+export function canContinueFailedTurn(input: {
+  error: string | null;
+  retryText: string | null;
+  running: boolean;
+  hostCanContinue: boolean;
+}): boolean {
+  return Boolean(input.error && !input.retryText && !input.running && input.hostCanContinue
+    && !requiresAgentErrorConfigurationChange(input.error));
+}
+
 /** 已解析出的 user 文本是否是合成 UI 指令(所有面向用户的文本消费的统一判定)。 */
 export function isSyntheticTriggerText(text: string): boolean {
   return text.startsWith(UI_ACTION_TRIGGER_PREFIX);
+}
+
+/** Raw history may hold plain text or the outer persisted attachment envelope. */
+export function isSyntheticTriggerContent(content: unknown): boolean {
+  return isSyntheticTriggerText(readUserText(content));
+}
+
+function readUserText(content: unknown): string {
+  if (typeof content === 'string' && content.trimStart().startsWith('{')) {
+    try { content = JSON.parse(content) as unknown; }
+    catch { return ''; }
+  }
+  const text = typeof content === 'string' ? content
+    : (content as { text?: unknown } | null)?.text;
+  return typeof text === 'string' ? text : '';
 }
 
 /**
@@ -78,14 +119,7 @@ export function isContinuationMessage(message: {
     || message.systemCardType === 'auto-resume') return true;
   // Mobile persists user text as a JSON envelope; live/desktop rows may already
   // contain the decoded object or plain text. Only unwrap the outer envelope.
-  let content = message.content;
-  if (typeof content === 'string' && content.trimStart().startsWith('{')) {
-    try { content = JSON.parse(content) as unknown; }
-    catch { return false; }
-  }
-  const text = typeof content === 'string' ? content
-    : (content as { text?: unknown } | null)?.text;
-  return typeof text === 'string' && syntheticTriggerKind(text) === 'continue';
+  return syntheticTriggerKind(readUserText(message.content)) === 'continue';
 }
 
 /**

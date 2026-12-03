@@ -4,6 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { TASK_MIGRATION_CHANNEL } from '../taskMigration.js';
+import { PEER_APP_UPDATE_CHANNEL } from '../peerAppUpdate.js';
 import {
   REMOTE_INVOKE_ALLOWLIST,
   REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS,
@@ -16,23 +17,75 @@ import {
   DL_VOICE_TRANSCRIBE_CHANNEL,
   DL_VOICE_CREDENTIAL_SYNC_CHANNEL,
   DL_VOICE_DICTIONARY_LEARNING_CHANNEL,
+  DL_VOICE_DICTIONARY_GET_CHANNEL,
+  DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
   DL_HISTORY_MESSAGES_CHANNEL,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
 } from '../allowlist.js';
-import { SESSION_ACTIVITY_CHANNEL, topicForPush } from '../topics.js';
+import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  SESSION_ACTIVITY_CHANNEL,
+  topicForPush,
+} from '../topics.js';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from '../remoteResources.js';
 
 describe('REMOTE_INVOKE_ALLOWLIST', () => {
+  it('allows the scoped same-account peer app update channel while keeping raw update IPCs forbidden', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(PEER_APP_UPDATE_CHANNEL)).toBe(true);
+    for (const raw of ['update-check-now', 'update-get-status', 'update-auto-settings-set', 'relaunch-to-update']) {
+      expect(REMOTE_INVOKE_ALLOWLIST.has(raw)).toBe(false);
+    }
+  });
+
+  it('allows scoped voice dictionary snapshot and mutation channels while keeping raw voice settings local', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DL_VOICE_DICTIONARY_GET_CHANNEL)).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DL_VOICE_DICTIONARY_MUTATE_CHANNEL)).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('voice-input:update-settings')).toBe(false);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('voice-input:dictionary:import')).toBe(false);
+  });
+
   it('allows the public composer projection without exposing the full installed plugin records', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('ghosts:composer-list')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('ghosts:list')).toBe(false);
   });
   it('allows Review start to run on the data-owning Desktop', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:review:start')).toBe(true);
+  });
+
+  it('allows the read-only OpenCode Go quota query', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:opencode-go')).toBe(true);
+  });
+
+  it('allows the read-only task context-window bounds query but no generic session write', () => {
+    // 只读边界查询：控制端据此才能在远程任务上给出「更大」的档位。
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:get-context-window-bounds')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:set-context-window-budget')).toBe(true);
+    // 通用写入口不因这条查询放开。
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:sessions:update')).toBe(false);
+  });
+  it('allows native window numbers without exposing model preference mutations', () => {
+    // #11716/#4477 protocol boundary: only this structured numeric read is remote.
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:model-context-limit:get')).toBe(true);
+    for (const channel of ['maker:model-context-limit:set', 'maker:model-context-limit:reset', 'maker:model-compaction:set']) {
+      expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(false);
+    }
+  });
+  it('lets owner controllers use the host model groups but never edit them remotely', () => {
+    // model-groups.md §6.3：读、选路、提交、记绑定、代写说明在被控端执行；改模式只在本机。
+    // 放开 set 等于让手机或另一台电脑改写这台电脑的全局配置。
+    for (const channel of [
+      'model-groups:get', 'model-groups:resolve', 'model-groups:commit', 'model-groups:bind-session', 'model-groups:route-note',
+    ]) {
+      expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
+    }
+    expect(REMOTE_INVOKE_ALLOWLIST.has('model-groups:set')).toBe(false);
+    // 说明由被控端代写，裸写消息仍然不开。
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:messages:create')).toBe(false);
   });
   it('allows the reduced teammate directory while keeping native configuration local', () => {
     for (const channel of ['local-db:bots:list', 'local-db:bots:get']) {
@@ -63,6 +116,15 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     })).toBe('sessions');
   });
 
+  it('allows the empty plugin-engines invalidation push while keeping the full local view push off the wire', () => {
+    expect(PUSH_FORWARD_ALLOWLIST.has(PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    expect(PUSH_FORWARD_ALLOWLIST.has(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)).toBe(true);
+    expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    // The local Electron push carries icons and settings-only fields; it must never cross device-link.
+    expect(PUSH_FORWARD_ALLOWLIST.has('maker:plugin-engines-changed')).toBe(false);
+  });
+
   it('放行核心会话链路', () => {
     for (const ch of [
       'maker:create-session',
@@ -87,10 +149,11 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     }
   });
 
-  it('允许远程会话读取被控端 Git / GitHub 上下文', () => {
+  it('允许同账号远程任务读取 Git / GitHub 上下文并管理 PR 关联', () => {
     for (const ch of [
       'git-context:get-for-session',
       'git-context:pr-refs:list',
+      'git-context:pr-refs:manage',
       'git-context:pr-status',
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(ch)).toBe(true);
@@ -108,6 +171,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
 
   it('放行会话未读已读回执(控制端看完会话,清被控端灵动岛 / 角标 / 侧栏未读)', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('notification:clear-session-attention')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('agent-island:completion-action')).toBe(true);
     // mark 方向不放行:未读的产生真相只在被控端 main,远程不得凭空标未读。
     expect(REMOTE_INVOKE_ALLOWLIST.has('notification:mark-session-attention')).toBe(false);
   });
@@ -118,6 +182,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
       'maker:schedule:get-runtime-state',
       'maker:worker:create',
       'maker:worker:dispatch-ui-assignment',
+      'maker:worker:update',
       'maker:session:enable-orca',
       'maker:rewind:commit',
       'maker:fork',
@@ -193,6 +258,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   it('放行 Codex 官方额度读取与 desktop 绑定的人工 reset offer', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:codex-rate-limits')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:codex-rate-limit-reset')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('maker:usage:codex-reset-auto-use')).toBe(true);
   });
 
   it('放行 Claude 订阅余量快照只读(远程订阅会话 chip 镜像被控端窗口剩余)', () => {
@@ -208,9 +274,21 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
   });
 
   it('放行被控端项目顺序读写(显示偏好,真相在被控端)', () => {
+    // #6916: only the host display-name read is remotely callable; local preferences stay local.
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:list')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:set')).toBe(false);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:delete')).toBe(false);
     expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:get-project-order')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:apply-project-order')).toBe(true);
     expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:set-project-order')).toBe(false);
+  });
+
+  it('exposes host project aliases as a read-only snapshot and forwards invalidations', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has('sidebar-settings:get-project-aliases')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:list')).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:set')).toBe(false);
+    expect(REMOTE_INVOKE_ALLOWLIST.has('local-db:project-aliases:delete')).toBe(false);
+    expect(PUSH_FORWARD_ALLOWLIST.has('local-db:project-aliases:changed')).toBe(true);
   });
 
   it('放行 Git safety 只读查询(远程 Codex Rewind 按被控端 snapshot 设置 gate)', () => {
@@ -274,11 +352,15 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     for (const ch of [
       'worktree:detect-cwd',
       'worktree:list-branches',
+      'worktree:branch-sync-status',
+      'worktree:sync-branch',
       'worktree:suggest-name',
       'worktree:create',
       'worktree:discard-precreated',
       'worktree:cancel-precreated',
       'worktree:removal-preview',
+      'worktree:restore-status',
+      'worktree:restore-for-session',
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(ch)).toBe(true);
     }
@@ -430,6 +512,7 @@ describe('PUSH_FORWARD_ALLOWLIST', () => {
       'local-db:messages:deleted',
       'local-db:session:error-persisted',
       'sidebar-settings:project-order-changed',
+      'local-db:project-aliases:changed',
       SESSION_ACTIVITY_CHANNEL,
     ]) {
       expect(PUSH_FORWARD_ALLOWLIST.has(ch)).toBe(true);

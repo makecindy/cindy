@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { captureNewSessionOwner } from '@/session/newSessionForm';
 import { accountVaultKey } from '@cindy/auth-client';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,26 +85,13 @@ describe('newSessionPreferenceStore', () => {
 
   it('keeps the bare owner ID accepted by both live creation guards and recovery namespaces', () => {
     setMobileAuthOwner('shared-member', 'cn');
-    // These are the actual normal/goal creation predicates, not a copied guard.
-    const source = readFileSync(resolve(process.cwd(), 'app/sessions/new.tsx'), 'utf8');
-    const guards = [...source.matchAll(/const isCurrentOwner = \(\) => \(([\s\S]*?)\n    \);/g)];
-    if (guards.length !== 2) throw new Error('Missing production creation guards');
-    for (const [, predicate] of guards) {
-      const accepts = new Function('authOwnerAtCreate', 'accountIdAtCreate', 'isMobileAuthOwnerCurrent', `return (${predicate});`);
-      const currentOwner = getMobileAuthOwner();
-      expect(accepts(currentOwner, 'shared-member', isMobileAuthOwnerCurrent)).toBe(true);
-      setMobileAuthOwner('shared-member', 'global');
-      expect(accepts(currentOwner, 'shared-member', isMobileAuthOwnerCurrent)).toBe(false);
-      setMobileAuthOwner('shared-member', 'cn');
-    }
-    // Existing recovery entries are namespaced by the bare membership ID.
-    expect(getMobileAuthOwner().accountId).toBe('shared-member');
-    const namespaces = [...source.matchAll(/const worktreeAccountId = ([^;]+);/g)];
-    if (namespaces.length !== 2) throw new Error('Missing production recovery namespaces');
-    for (const [, expression] of namespaces) {
-      const recoveryNamespace = new Function('authOwnerAtCreate', `return (${expression});`);
-      expect(recoveryNamespace(getMobileAuthOwner())).toBe('shared-member');
-    }
+    const currentOwner = getMobileAuthOwner();
+    const creation = captureNewSessionOwner(currentOwner, 'shared-member');
+    expect(creation.isCurrentOwner()).toBe(true);
+    expect(creation.worktreeAccountId).toBe('shared-member');
+    setMobileAuthOwner('shared-member', 'global');
+    expect(creation.isCurrentOwner()).toBe(false);
+    expect(captureNewSessionOwner(getMobileAuthOwner(), 'another-member').isCurrentOwner()).toBe(false);
   });
 
   it('stores the last selected device and agent for new sessions', async () => {
@@ -126,7 +112,9 @@ describe('newSessionPreferenceStore', () => {
       workspaceKind: null,
       permissionModeByAgent: {},
       workingDirByDevice: {},
+      workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       agentKind: 'codex',
@@ -154,7 +142,9 @@ describe('newSessionPreferenceStore', () => {
       workspaceKind: null,
       permissionModeByAgent: {},
       workingDirByDevice: {},
+      workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
 
     store.set(__testing.storageKey, '{broken');
@@ -164,7 +154,9 @@ describe('newSessionPreferenceStore', () => {
       workspaceKind: null,
       permissionModeByAgent: {},
       workingDirByDevice: {},
+      workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
 
     await saveNewSessionPreferences({
@@ -176,11 +168,13 @@ describe('newSessionPreferenceStore', () => {
       workspaceKind: null,
       permissionModeByAgent: {},
       workingDirByDevice: {},
+      workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
   });
 
-  it('remembers per-agent permission modes and drops plan / stale entries', async () => {
+  it('remembers unified lastPermissionMode alongside per-agent entries and drops plan / stale entries', async () => {
     const {
       __testing,
       readNewSessionPreferences,
@@ -193,7 +187,7 @@ describe('newSessionPreferenceStore', () => {
     await saveNewSessionPreferences({
       permissionModeForAgent: { agentKind: 'codex', mode: 'ask' },
     });
-    // plan 是计划模式实现细节,不入记忆(忽略而非报错)。
+    // plan 是计划模式实现细节,不入 built-in per-agent 记忆(忽略而非报错)。
     await saveNewSessionPreferences({
       permissionModeForAgent: { agentKind: 'claude-code', mode: 'plan' },
     });
@@ -202,9 +196,19 @@ describe('newSessionPreferenceStore', () => {
       agentKind: null,
       device: null,
       workspaceKind: null,
-      permissionModeByAgent: { 'claude-code': 'bypassPermissions', codex: 'ask' },
+      lastPermissionMode: 'ask',
+      permissionModeByAgent: { 'claude-code': 'ask', codex: 'ask' },
       workingDirByDevice: {},
+      workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
+    });
+
+    // 插件引擎写入 lastPermissionMode 时同步保留给内置与插件引擎沿用（default -> ask）。
+    await saveNewSessionPreferences({ lastPermissionMode: 'bypassPermissions' });
+    await expect(readNewSessionPreferences()).resolves.toMatchObject({
+      lastPermissionMode: 'bypassPermissions',
+      permissionModeByAgent: { 'claude-code': 'bypassPermissions', codex: 'bypassPermissions', pi: 'bypassPermissions' },
     });
 
     // 落盘的 plan / 非法 agent 键在读取时被清洗。
@@ -217,7 +221,9 @@ describe('newSessionPreferenceStore', () => {
       workspaceKind: null,
       permissionModeByAgent: { codex: 'auto' },
       workingDirByDevice: {},
+      workspaceKindByDevice: {},
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
   });
 
@@ -230,7 +236,8 @@ describe('newSessionPreferenceStore', () => {
 
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/third' } });
     // 路径原样保存:首尾空格可能是目录名的一部分(review:Greptile P1)
-    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devB', workingDir: ' /other/app ' } });
+    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devB', workingDir: ' /other/app#1? ' } });
+    await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devC', workingDir: '\\\\Server\\Share\\repo' } });
     // 同设备再次选择覆盖上次;空值 / 空设备被忽略,不清掉已有记忆。
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/fourth' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '   ' } });
@@ -242,22 +249,39 @@ describe('newSessionPreferenceStore', () => {
       device: null,
       workspaceKind: 'dialogue',
       permissionModeByAgent: {},
-      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app ' },
+      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app#1? ', devC: '\\\\Server\\Share\\repo' },
+      workspaceKindByDevice: { devA: 'project', devB: 'project', devC: 'project' },
       remoteAgentByDevice: {},
+      pluginEngineByDevice: {},
     });
     expect(JSON.parse(store.get(__testing.storageKey) ?? '{}')).toEqual({
       workspaceKind: 'dialogue',
     });
-    expect(JSON.parse(store.get(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({ devA: '/repo/fourth', devB: ' /other/app ' });
+    expect(JSON.parse(store.get(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({
+      devA: '/repo/fourth', devB: ' /other/app#1? ', devC: '\\\\Server\\Share\\repo',
+    });
+    expect(JSON.parse(store.get(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a'))) ?? '{}')).toEqual({
+      devA: 'project', devB: 'project', devC: 'project',
+    });
+
+    // Switching one device explicitly to dialogue records that device without clearing another device's project.
+    await saveNewSessionPreferences({ workspaceKindForDevice: { deviceId: 'devB', workspaceKind: 'dialogue' } });
+    await expect(readNewSessionPreferences()).resolves.toMatchObject({
+      workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app#1? ' },
+      workspaceKindByDevice: { devA: 'project', devB: 'dialogue' },
+    });
 
     // 落盘里的非法条目(非字符串 / 空)在读取时被清洗,旧存储没有该字段也不报错。
     store.set(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify({ devA: '/repo/ok', devB: 42, ' ': '/x', devC: '', devD: ' /keep me ' }));
+    store.set(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify({ devA: 'project', devB: 'dialogue', devC: 'invalid', ' ': 'project' }));
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
       workingDirByDevice: { devA: '/repo/ok', devD: ' /keep me ' },
+      workspaceKindByDevice: { devA: 'project', devB: 'dialogue' },
       remoteAgentByDevice: {},
     });
     store.set(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify('bad'));
-    await expect(readNewSessionPreferences()).resolves.toMatchObject({ workingDirByDevice: {} });
+    store.set(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify('bad'));
+    await expect(readNewSessionPreferences()).resolves.toMatchObject({ workingDirByDevice: {}, workspaceKindByDevice: {} });
   });
 
   // 回归:新建页选了其他电脑 / 分享来的模型，下次打开就回到被控电脑默认。按(账号, 被控电脑, agent)记,
@@ -277,6 +301,26 @@ describe('newSessionPreferenceStore', () => {
     await saveNewSessionPreferences({ remoteAgentForDevice: { deviceId: 'mac', agentKind: 'codex', pick: null } });
     await saveNewSessionPreferences({ remoteAgentForDevice: { deviceId: 'mac', agentKind: 'pi', pick: null } });
     expect((await readNewSessionPreferences()).remoteAgentByDevice).toEqual({});
+  });
+
+  it('remembers and isolates the selected plugin engine per controlled device and account', async () => {
+    const { readNewSessionPreferences, saveNewSessionPreferences } =
+      await import('@/session/newSessionPreferenceStore');
+    const pick = {
+      providerId: 'acp-plugin:dsh:dsh',
+      modelId: 'deepseek-v4',
+      effort: 'high' as const,
+      deviceId: 'share:s1',
+    };
+    await saveNewSessionPreferences({ pluginEngineForDevice: { deviceId: 'mac', selection: pick } });
+    expect((await readNewSessionPreferences()).pluginEngineByDevice).toEqual({ mac: pick });
+
+    setMobileAuthOwner('account-b');
+    expect((await readNewSessionPreferences()).pluginEngineByDevice).toEqual({});
+
+    setMobileAuthOwner('account-a');
+    await saveNewSessionPreferences({ pluginEngineForDevice: { deviceId: 'mac', selection: null } });
+    expect((await readNewSessionPreferences()).pluginEngineByDevice).toEqual({});
   });
 
   it('remembers either workspace mode across reloads without losing other preferences', async () => {

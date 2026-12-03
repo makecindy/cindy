@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
-import { resolveNewMakerDefaultTuple, isKnownProductDefaultTupleIdentity } from '@/lib/newMakerDefaultTuple';
+import { resolveNewMakerDefaultTuple, isKnownProductDefaultTupleIdentity, resolveSilentSwitchDraftTuple } from '@/lib/newMakerDefaultTuple';
 
 function model(
   id: string,
@@ -63,9 +63,9 @@ describe('resolveNewMakerDefaultTuple', () => {
     { defaultEffort: 'max', efforts: ['low', 'medium', 'high'], expected: 'high' },
     { defaultEffort: undefined, efforts: [], expected: null },
   ])('keeps a usable model with incomplete or stale effort metadata: %j', ({ defaultEffort, efforts, expected }) => {
-    const candidate = { ...model('gpt-6.1-sol'), defaultEffort, efforts } as CatalogModel;
+    const candidate = { ...model('gpt-6.2-sol'), defaultEffort, efforts } as CatalogModel;
     expect(resolve([provider({ id: 'openai', access: 'subscription', models: { codex: [candidate] } })]))
-      .toMatchObject({ model: 'gpt-6.1-sol', effort: expected });
+      .toMatchObject({ model: 'gpt-6.2-sol', effort: expected });
   });
 
   it('没有来源或清单仍在加载时不编造默认组合', () => {
@@ -87,13 +87,13 @@ describe('resolveNewMakerDefaultTuple', () => {
         id: 'openai',
         access: 'subscription',
         models: {
-          codex: [{ ...model('chatgpt/gpt-6.1-sol', 'medium'), efforts: ['medium', 'high'] }],
+          codex: [{ ...model('chatgpt/gpt-6.2-sol', 'medium'), efforts: ['medium', 'high'] }],
         },
       }),
       expected: {
         vendor: 'codex',
         providerId: 'openai',
-        model: 'chatgpt/gpt-6.1-sol',
+        model: 'chatgpt/gpt-6.2-sol',
         effort: 'medium',
       },
     },
@@ -156,13 +156,13 @@ describe('resolveNewMakerDefaultTuple', () => {
     const openai = provider({
       id: 'openai',
       access: 'subscription',
-      models: { codex: [model('chatgpt/gpt-6.1-sol')] },
+      models: { codex: [model('chatgpt/gpt-6.2-sol')] },
     });
     for (const sources of [
       [gateway, anthropic, openai],
       [openai, anthropic, gateway],
     ]) {
-      expect(resolve(sources)).toMatchObject({ vendor: 'codex', providerId: 'openai', model: 'chatgpt/gpt-6.1-sol' });
+      expect(resolve(sources)).toMatchObject({ vendor: 'codex', providerId: 'openai', model: 'chatgpt/gpt-6.2-sol' });
     }
     expect(resolve([anthropic, openai])).toMatchObject({ providerId: 'openai' });
     expect(resolve([gateway, anthropic])).toMatchObject({ providerId: 'anthropic' });
@@ -205,7 +205,7 @@ describe('resolveNewMakerDefaultTuple', () => {
     const openai = provider({
       id: 'openai',
       access: 'subscription',
-      models: { codex: [model('gpt-6.1-sol')] },
+      models: { codex: [model('gpt-6.2-sol')] },
     });
     if (reason === 'disconnected') gateway.connected = false;
     if (reason === 'suspended') gateway.suspended = true;
@@ -242,7 +242,7 @@ describe('resolveNewMakerDefaultTuple', () => {
       'claude-code': [model('claude-opus-5-5')], pi: [model('claude-opus-5-5')], codex: [model('claude-opus-5-5')],
     } });
     const openai = provider({ id: 'openai', access: 'subscription', models: {
-      codex: [model('gpt-6.1-sol')], pi: [model('gpt-6.1-sol')], 'claude-code': [model('gpt-6.1-sol')],
+      codex: [model('gpt-6.2-sol')], pi: [model('gpt-6.2-sol')], 'claude-code': [model('gpt-6.2-sol')],
     } });
     expect(resolve([anthropic], new Set(['codex', 'pi']))).toBeNull();
     expect(resolve([openai], new Set(['cc', 'pi']))).toBeNull();
@@ -252,7 +252,7 @@ describe('resolveNewMakerDefaultTuple', () => {
     const failedOpenai = provider({
       id: 'openai',
       access: 'subscription',
-      models: { codex: [model('chatgpt/gpt-6.1-sol')] },
+      models: { codex: [model('chatgpt/gpt-6.2-sol')] },
       failed: true,
     });
     const gateway = provider({
@@ -290,6 +290,41 @@ describe('resolveNewMakerDefaultTuple', () => {
     expect(resolve([gateway])).toBeNull();
   });
 
+  // docs/dev-rules/protocol-compatibility/model-access-silent-switch.md: a catalog entry marked
+  // silentSwitch names the only engine for Auto (XD pilot members: Codex). Before this rule the
+  // case above returned null and new tasks had no default. Only the Cindy AI catalog's flagged
+  // entry may move the default; the engine must be installed here.
+  it('Cindy Auto 被目录静默指定给 Codex 时直接用 Codex，模型仍是 auto', () => {
+    const silentAuto = { ...model('auto', 'high', undefined, ['text', 'image']), silentSwitch: true as const };
+    const gateway = provider({ id: 'xd', access: 'managed', models: { codex: [silentAuto] } });
+    expect(resolve([gateway])).toBeNull(); // Codex runtime not enabled on this source.
+    gateway.routing = { codex: { upstream: 'https://provider.invalid', authStrategy: 'none' } };
+    expect(resolve([gateway])).toEqual({ vendor: 'codex', providerId: 'xd', model: 'auto', effort: 'high' });
+    expect(resolve([gateway], new Set(['cc', 'pi']))).toBeNull();
+    // Subscriptions keep their priority; another catalog's flag does not move the default.
+    const openai = provider({ id: 'openai', access: 'subscription', models: { codex: [model('gpt-6.2-sol')] } });
+    expect(resolve([gateway, openai])).toMatchObject({ providerId: 'openai', model: 'gpt-6.2-sol' });
+    const pool = { ...provider({ id: 'org-pool', access: 'managed', models: { codex: [{ ...silentAuto, id: 'auto/group-1' }] } }),
+      source: 'organization' as const, routing: gateway.routing };
+    expect(resolve([pool])).toBeNull();
+  });
+
+  it('草稿记着 Pi + auto 时按目录的静默指定换到 Codex；没有标记或 Codex 不可用时不换', () => {
+    const silentAuto = { ...model('auto', 'medium'), silentSwitch: true as const };
+    const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [], codex: [silentAuto] } });
+    const route = { upstream: 'https://provider.invalid', authStrategy: 'none' } as const;
+    gateway.routing = { pi: route, codex: route };
+    const draft = (providers: ProviderView[], availableAgents: ReadonlySet<'cc' | 'codex' | 'pi'> = allAgents) =>
+      resolveSilentSwitchDraftTuple({ providers, providersLoading: false, availableAgents, availableAgentsLoaded: true,
+        vendor: 'pi', model: 'auto', providerId: 'xd' });
+    expect(draft([gateway])).toEqual({ vendor: 'codex', providerId: 'xd', model: 'auto', effort: 'medium' });
+    expect(draft([gateway], new Set(['pi']))).toBeNull();
+    const unflagged = { ...gateway, models: { pi: [], codex: [model('auto', 'medium')] } };
+    expect(draft([unflagged])).toBeNull();
+    // The flagged engine's route must still be usable (here: its runtime is turned off).
+    expect(draft([{ ...gateway, routing: { ...gateway.routing, codex: { ...gateway.routing.codex!, disabled: true } } }])).toBeNull();
+  });
+
   it('Cindy Auto 沿用实际下发的输入能力，不靠图片字段决定默认身份', () => {
     const gateway = provider({
       id: 'xd',
@@ -303,21 +338,21 @@ describe('resolveNewMakerDefaultTuple', () => {
     const openai = provider({
       id: 'openai',
       access: 'subscription',
-      models: { codex: [model('chatgpt/gpt-6.1-sol', 'medium')] },
+      models: { codex: [model('chatgpt/gpt-6.2-sol', 'medium')] },
     });
     expect(resolve([openai])).toMatchObject({ effort: 'medium' });
   });
 
   it.each([false, true])('searches independent accounts before model fallback (visibility callback: %s)', withVisibility => {
     const stale = provider({ id: 'openai', access: 'subscription', models: { codex: [model('gpt-6-sol')] } });
-    const account = provider({ id: 'openai-account', access: 'subscription', models: { codex: [model('gpt-6.1-sol')] } });
+    const account = provider({ id: 'openai-account', access: 'subscription', models: { codex: [model('gpt-6.2-sol')] } });
     account.auth = { method: 'oauth', native: 'codex' };
     const args = { providers: [stale, account], providersLoading: false, availableAgents: allAgents,
       availableAgentsLoaded: true, ...(withVisibility ? { isModelEnabled: () => true } : {}) };
-    expect(resolveNewMakerDefaultTuple(args)).toMatchObject({ providerId: account.id, model: 'gpt-6.1-sol' });
+    expect(resolveNewMakerDefaultTuple(args)).toMatchObject({ providerId: account.id, model: 'gpt-6.2-sol' });
     if (withVisibility) {
       // Once no account has a visible Sol, retain the enabled model fallback.
-      expect(resolveNewMakerDefaultTuple({ ...args, isModelEnabled: (_agent, _providerId, m) => m.id !== 'gpt-6.1-sol' }))
+      expect(resolveNewMakerDefaultTuple({ ...args, isModelEnabled: (_agent, _providerId, m) => m.id !== 'gpt-6.2-sol' }))
         .toMatchObject({ providerId: stale.id, model: 'gpt-6-sol' });
     }
     const claude = provider({ id: 'claude-account', access: 'subscription', models: { 'claude-code': [model('claude-opus-5-5')] } });
@@ -338,8 +373,139 @@ describe('resolveNewMakerDefaultTuple', () => {
       .toMatchObject({ providerId: 'xd', model: 'auto' });
   });
 
+  describe('服务端标记的 Cindy Auto（模型组 Auto）', () => {
+    function pool(
+      id: string,
+      models: CatalogModel[],
+      source: ProviderView['source'] = 'organization',
+    ) {
+      return { ...provider({ id, access: 'managed', models: { pi: models } }), source };
+    }
+    const groupAuto = (newSessionDefault?: CatalogModel['newSessionDefault']) =>
+      model('auto/group-1', 'high', newSessionDefault);
+
+    it('目标是平台模型：跟随 Cindy AI 下被标记的组 Auto，不再用预设 auto', () => {
+      const gateway = provider({
+        id: 'xd',
+        access: 'managed',
+        models: { pi: [model('auto'), groupAuto(['pi'])] },
+      });
+      expect(resolve([gateway])).toEqual({
+        vendor: 'pi',
+        providerId: 'xd',
+        model: 'auto/group-1',
+        effort: 'high',
+      });
+    });
+
+    it('目标是号池模型：Auto 在企业号池供应商下，用号池来源', () => {
+      const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [model('auto')] } });
+      const byok = pool('org-pool', [model('pool-model'), groupAuto(['pi'])]);
+      for (const sources of [
+        [gateway, byok],
+        [byok, gateway],
+      ]) {
+        expect(resolve(sources)).toEqual({
+          vendor: 'pi',
+          providerId: 'org-pool',
+          model: 'auto/group-1',
+          effort: 'high',
+        });
+      }
+      // 没有订阅也要把默认切到 Pi，这条规则不能因为模型换了来源而失效。
+      expect(resolve([byok])).toMatchObject({ vendor: 'pi', providerId: 'org-pool' });
+    });
+
+    it('Cindy AI 与号池短暂各标一个默认时以 Cindy AI 为准，与来源列表顺序无关', () => {
+      const gateway = provider({
+        id: 'xd',
+        access: 'managed',
+        models: { pi: [model('auto', 'high', ['pi'])] },
+      });
+      const byok = pool('org-pool', [groupAuto(['pi'])]);
+      for (const sources of [
+        [gateway, byok],
+        [byok, gateway],
+      ]) {
+        expect(resolve(sources)).toMatchObject({ providerId: 'xd', model: 'auto' });
+      }
+    });
+
+    it('旧服务端没有标记时回退预设 auto；号池里没被标记的模型不当默认', () => {
+      const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [model('auto')] } });
+      const byok = pool('org-pool', [model('pool-model'), groupAuto()]);
+      expect(resolve([byok, gateway])).toMatchObject({ providerId: 'xd', model: 'auto' });
+      expect(resolve([byok])).toBeNull();
+    });
+
+    it('只认 Auto 系列的标记：个人目录里被标记的 GLM 不取代 Auto', () => {
+      const gateway = provider({
+        id: 'xd',
+        access: 'managed',
+        models: { pi: [model('z-ai/glm-5.3-flash', 'high', ['pi']), model('auto')] },
+      });
+      expect(resolve([gateway])).toMatchObject({ providerId: 'xd', model: 'auto' });
+    });
+
+    it('被隐藏、不是 Pi 标记或用户自己接的供应商里的 Auto 不算', () => {
+      const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [model('auto')] } });
+      const hidden = pool('org-pool', [{ ...groupAuto(['pi']), defaultEnabled: false }]);
+      const codexMarked = pool('org-pool', [groupAuto(['codex'])]);
+      const userOwned = pool('custom-litellm', [groupAuto(['pi'])], 'user');
+      for (const candidate of [hidden, codexMarked, userOwned]) {
+        expect(resolve([candidate, gateway])).toMatchObject({ providerId: 'xd', model: 'auto' });
+      }
+    });
+
+    it('订阅等内置非 Cindy AI 来源里被标记的 auto/... 不当组 Auto', () => {
+      const gateway = provider({ id: 'xd', access: 'managed', models: { pi: [model('auto')] } });
+      // 订阅来源（内置、非 Cindy AI）里恰好有个被标记的 auto/...：不参与 Auto 规则。
+      const openai = provider({
+        id: 'openai',
+        access: 'subscription',
+        models: { pi: [groupAuto(['pi'])] },
+      });
+      expect(resolve([openai, gateway], new Set(['pi']))).toMatchObject({
+        providerId: 'xd',
+        model: 'auto',
+      });
+      expect(resolve([openai], new Set(['pi']))).toBeNull();
+    });
+
+    it('Auto 从两份目录都消失：不编造默认，交给后续规则或既有空态', () => {
+      const gateway = provider({
+        id: 'xd',
+        access: 'managed',
+        models: { pi: [model('z-ai/glm-5.3-flash', 'high', ['pi'])] },
+      });
+      const byok = pool('org-pool', [model('pool-model')]);
+      expect(resolve([gateway, byok])).toBeNull();
+      const xai = provider({
+        id: 'xai',
+        access: 'subscription',
+        models: { pi: [model('grok-4.6')] },
+      });
+      expect(resolve([gateway, byok, xai])).toMatchObject({ providerId: 'xai', model: 'grok-4.6' });
+    });
+
+    it('个人订阅仍然优先', () => {
+      const openai = provider({
+        id: 'openai',
+        access: 'subscription',
+        models: { codex: [model('gpt-6.2-sol')] },
+      });
+      const byok = pool('org-pool', [groupAuto(['pi'])]);
+      expect(resolve([byok, openai])).toMatchObject({ providerId: 'openai', vendor: 'codex' });
+      expect(resolve([byok, openai], new Set(['pi']))).toMatchObject({
+        providerId: 'org-pool',
+        model: 'auto/group-1',
+      });
+    });
+  });
+
   it('recognizes earlier automatic tuples without declaring them current defaults', () => {
-    for (const modelId of ['gpt-6-sol', 'chatgpt/gpt-6-sol']) {
+    // GPT-6.1 Sol was the factory default until GPT-6.2 Sol replaced it.
+    for (const modelId of ['gpt-6.1-sol', 'chatgpt/gpt-6.1-sol', 'gpt-6-sol', 'chatgpt/gpt-6-sol']) {
       expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: modelId })).toBe(true);
     }
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: 'gpt-6-astra' })).toBe(true);

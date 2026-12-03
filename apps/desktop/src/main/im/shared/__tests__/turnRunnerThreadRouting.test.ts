@@ -8,15 +8,19 @@
  *  4. 出站串 thread: 流式首发 / 排队提示带 threadTs = scopeKey
  *  5. binding(identity+scopeKey)命中 → attached 路由到 desktop session
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../../i18n.desktop';
 import path from 'node:path';
+import { activateTelegramQuestionReply } from '../../../maker-ipc/telegramQuestionReply';
+import { readTelegramReplyMediaScope, readChannelToolScope } from '../channelToolScope';
 
-import type { AgentEvent, Session, SessionSendResult } from '@cindy/maker-core';
+import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
 import type { ChannelIM } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   slackIm: {
+    getStatus: () => ({ kind: 'connected' as const, appId: 'bot-1' }),
     reactToMessage: vi.fn(),
     removeMessageReaction: vi.fn(),
     sendText: vi.fn(),
@@ -25,6 +29,7 @@ const mocks = vi.hoisted(() => ({
     startStreamingText: vi.fn(),
     patchMarkdownCard: vi.fn(),
     sendInteractiveCard: vi.fn(),
+    onCardAction: vi.fn((_handler: (event: { messageId: string; senderId: string; buttonId: string }) => void) => vi.fn()),
     updateInteractiveCard: vi.fn(),
     threadKeyForMessage: vi.fn((id: string) => id.split('|')[1] ?? id),
   },
@@ -57,6 +62,10 @@ const mocks = vi.hoisted(() => ({
   generateAndPersistFbotTitle: vi.fn(),
   dbSelect: vi.fn(),
   readRemoteRoute: vi.fn(),
+  materializeLocalMarkdownImages: vi.fn(),
+}));
+vi.mock('../localMarkdownImages', () => ({
+  materializeLocalMarkdownImages: mocks.materializeLocalMarkdownImages,
 }));
 vi.mock('../../remoteProviderRoute', () => ({ readImRemoteProviderRoute: mocks.readRemoteRoute }));
 
@@ -71,10 +80,10 @@ vi.mock('../../../localDb/client/current', () => ({
   })),
 }));
 vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
-vi.mock('../../../imageCacheStore', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
+vi.mock('../../../imageCacheStore.desktop', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
 vi.mock('../sessionRepo', () => ({
   touchUserSent: mocks.touchUserSent,
-  toCoreAgentKind: (kind: string) => (kind === 'codex' ? 'codex' : 'claude-code'),
+  toCoreEngineKind: (kind: string) => (kind === 'acp' ? 'acp' : kind === 'codex' ? 'codex' : 'claude-code'),
 }));
 vi.mock('../../messagePersistence', () => ({
   persistUserMessage: mocks.persistUserMessage,
@@ -111,7 +120,26 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { ImAccountScopeClosedError } from '../../accountBoundary';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { readXdGatewayApiKey } from '../apiKey';
+import { persistUserMessage } from '../../messagePersistence';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  createSession: options => getMaker().createSession(options),
+  sessionControl: control,
+  listProviders: mocks.listProviders,
+  persistUserMessage,
+  readGatewayKey: readXdGatewayApiKey,
+  pendingHandoff: { peek: async () => null, consume: () => undefined },
+  readRemoteProviderRoute: mocks.readRemoteRoute,
+  resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+});
+
 import { createTurnRunner, type ImTurnRunner } from '../turnRunner';
+import { installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
 import { setSilencedRunProbe } from '../../../scheduler-host/silent-output';
 import type { ImCardBuilders } from '../cardBuilders';
 import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';
@@ -139,6 +167,7 @@ function makeSessionHarness(sessionId: string): SessionHarness {
   );
   const session = {
     id: sessionId,
+    instanceId: `${sessionId}-instance`,
     workDir: '/tmp/slack-wd',
     agentKind: 'claude-code',
     abort: vi.fn(async () => undefined),
@@ -248,7 +277,7 @@ function streamingHandleStub() {
     messageId: 'C1|9.9',
     append: vi.fn(),
     replace: vi.fn(),
-    finalize: vi.fn(async (): Promise<void> => undefined),
+    finalize: vi.fn<(text: string) => Promise<void>>(async () => undefined),
     addExtraImageAbsPath: vi.fn(),
     close: vi.fn(),
   };
@@ -286,6 +315,9 @@ beforeEach(() => {
   mocks.bindingGetAttachCardMessageId.mockReturnValue(null);
   mocks.generateAndPersistFbotTitle.mockResolvedValue(null);
   mocks.takePendingInteractionsForSession.mockReturnValue([]);
+  mocks.materializeLocalMarkdownImages.mockImplementation(async ({ text }: { text: string }) => ({
+    text, absPaths: [],
+  }));
   // maker.createSession: 按 id 返回独立 harness(多 session 并行的关键)
   mocks.getMaker.mockReturnValue({
     getSession: vi.fn((id: string) => harnesses.get(id)?.session),
@@ -311,8 +343,53 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
     text,
     attachments: [],
     scopeKey,
+    questionRespondentId: '222',
   });
 }
+
+
+// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
+
+// Integration regression: the personal Telegram runner reaches the real interaction router.
+const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>
+  (['async', 'blocking'] as const).flatMap(mode =>
+    (['button', 'text'] as const).map(method => ({ channel, mode, method }))));
+it.each(questionCases)('$channel $mode question accepts $method through the requester-bound App answer gate', async ({ channel, mode, method }) => {
+  let listener: InteractionResolver | null = null;
+  let answer!: (decision: InteractionDecision) => void;
+  mocks.wireSessionToIpcExternal.mockImplementationOnce((session: Session) => {
+    session.setInteractionListener = next => { listener = next; };
+    installDesktopInteractionHandler(session, () => new Promise(resolve => { answer = resolve; }), undefined, (_id, decision) => { answer(decision); });
+    vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      return { accepted: true } as SessionSendResult;
+    });
+  });
+  runner = createTurnRunner({ ...fakeAdapter, channel }, fakeRepo, fakeCards);
+  await runTurn('100.1');
+  expect(listener).not.toBeNull();
+  const request: InteractionRequest = {
+    kind: 'ask_user_question', requestId: 'telegram-question', ...(mode === 'async' ? { delivery: 'async' as const } : {}),
+    questions: [{ question: 'Which format?', options: [{ label: 'PDF' }, { label: 'Text' }] }],
+  };
+  const pending = (listener as unknown as InteractionResolver)(request);
+  await vi.waitFor(() => expect(mocks.slackIm.sendInteractiveCard).toHaveBeenCalledWith(
+    'U1', expect.objectContaining({ body: expect.stringContaining('Which format?'), buttons: expect.any(Array) }),
+    { threadTs: '100.1', questionRespondentId: '222' },
+  ));
+  if (mode === 'async') harnesses.get('slack_T1_U1_100_1')!.emit({ type: 'done', data: null } as AgentEvent);
+  await Promise.resolve();
+  const spec = mocks.slackIm.sendInteractiveCard.mock.calls.at(-1)![1];
+  const action = mocks.slackIm.onCardAction.mock.calls.at(-1)![0] as unknown as (event: unknown) => void;
+  action({ messageId: 'C1|hdr', senderId: 'U1', actorId: '222', buttonId: method === 'text' ? 'question:reply' : spec.buttons[0].id,
+    payload: method === 'text' ? { answerText: 'PDF' } : {} });
+  await expect(pending).resolves.toMatchObject({ answers: { 'Which format?': 'PDF' } });
+  expect(mocks.registerPending).not.toHaveBeenCalled();
+  if (mode === 'blocking') harnesses.get('slack_T1_U1_100_1')!.emit({ type: 'done', data: null } as AgentEvent);
+});
 
 describe('turnRunner thread = session 路由(slack threadScoped)', () => {
   it('顶层消息: 不同 scopeKey 各建独立 session', async () => {
@@ -510,6 +587,8 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
       'slack_T1_U1_100_1',
       'hello',
       'Slack · ',
+      'Slack · U1',
+      undefined,
     );
   });
 
@@ -556,6 +635,8 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
       'desktop-new-1',
       '帮我做个新功能',
       'Slack · ',
+      'FBot · New',
+      undefined,
     );
   });
 });
@@ -855,7 +936,31 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       h.emit({ type: 'done', data: { silentStop: true }, turnOrigin: origin('exhausted') });
       settle(h.session.id, 'exhausted');
       await vi.waitFor(() => expect(delivered()).toHaveLength(3));
-      expect(delivered()[2]).toContain(slackUi.agent.runtimeError('模型连续多次返回空响应，自动续跑已暂停。'));
+      expect(delivered()[2]).toContain(slackUi.agent.runtimeError('检测到空响应，自动续跑已暂停。'));
+    } finally {
+      setSilencedRunProbe(null);
+      await runner.disposeAllSessions();
+    }
+  });
+
+  // Regression (owner 2026-11-22): a teammate's daily summary scheduled in a private-chat channel lane
+  // was marked silent, finished with a summary and never reached the chat. A channel lane exists to
+  // talk in that chat, so its scheduled results are posted; silence only quiets desktop notifications.
+  it('伙伴渠道专线上静默的自动任务轮次照样回传终稿', async () => {
+    const silencedRuns = new Set<string>(['quiet']);
+    setSilencedRunProbe((runId) => silencedRuns.has(runId));
+    try {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+      const h = makeSessionHarness('silent-lane');
+      runner.attachSessionOutput(h.session, 'U1', { attached: false, companionChannel: true });
+      const turnOrigin = { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily', runId: 'quiet' };
+      h.emit({ type: 'text', data: { text: '今天没有新的重要邮件', isFinal: true }, turnOrigin });
+      h.emit({ type: 'done', data: {}, turnOrigin });
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith(
+        'U1', '🤖 自动任务「daily」\n\n今天没有新的重要邮件', { threadTs: undefined },
+      ));
     } finally {
       setSilencedRunProbe(null);
       await runner.disposeAllSessions();
@@ -921,6 +1026,35 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     return h;
   }
 
+  // Unit regression: background results acquire only media delivery, and lose it on terminal/local turns.
+  it('后台媒体发送仅随已接线的回报轮次存活', async () => {
+    const h = await channelAndIdle('desktop');
+    let botId = 'bot-1';
+    const transport = { getStatus: () => ({ kind: 'connected' as const, appId: 'bot-1' }) };
+    const adapter = {
+      ...fakeAdapter,
+      im: { ...fakeAdapter.im, ...transport },
+      replyMediaScopeFor: (laneUserId: string) => ({ im: { getBotId: () => botId } as never, laneUserId }),
+    };
+    const mediaRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+    const ctx = { sessionId: h.session.id, sessionInstanceId: h.session.instanceId };
+    try {
+      mediaRunner.attachSessionOutput(h.session, 'g/-100/7', undefined, 'other-task');
+      expect(readTelegramReplyMediaScope(ctx)?.laneUserId).toBe('g/-100/7');
+      expect(readChannelToolScope(ctx)).toBeNull();
+      h.emit({ type: 'done', data: {} });
+      expect(readTelegramReplyMediaScope(ctx)).toBeNull();
+      mediaRunner.noteChannelTurnSource(h.session, 'provider-wake');
+      expect(readTelegramReplyMediaScope(ctx)).not.toBeNull();
+      botId = 'replacement-bot';
+      expect(readTelegramReplyMediaScope(ctx)).toBeNull();
+      mediaRunner.noteChannelTurnSource(h.session, undefined);
+      expect(readTelegramReplyMediaScope(ctx)).toBeNull();
+      mediaRunner.noteChannelTurnSource(h.session, 'other-task');
+    } finally { await mediaRunner.disposeAllSessions(); }
+    expect(readTelegramReplyMediaScope(ctx)).toBeNull();
+  });
+
   it('桌面输入发起的轮次不回传，下一次其它任务来信仍回传', async () => {
     const h = await channelAndIdle('desktop');
     const stub = streamingHandleStub();
@@ -958,6 +1092,33 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(stub.finalize).toHaveBeenCalledWith(turnOrigin ? '🤖 自动任务「检查进度」\n\n处理结果' : '处理结果');
   });
 
+  // Unit regression: answering a Telegram question after the original turn finished
+  // opens one reply in its original topic, and loses delivery on bot replacement.
+  it('delivers a late question answer only to the originating Telegram account and topic', async () => {
+    let appId = 'bot-1';
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'telegram',
+      im: { ...fakeAdapter.im, getStatus: () => ({ kind: 'connected', appId }) },
+      replyMediaScopeFor: laneUserId => ({ laneUserId, im: { getBotId: () => appId } as never }),
+    }, fakeRepo, fakeCards);
+    const h = await channelAndIdle('desktop');
+    const origin = h.send.mock.calls[0][1].origin;
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    const emitReply = () => {
+      h.emit({ type: 'text', data: { text: 'answer result', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+    };
+    activateTelegramQuestionReply(origin, h.session);
+    expect(readTelegramReplyMediaScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId }))
+      .toMatchObject({ requesterIsOwner: false });
+    emitReply();
+    await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('answer result'));
+    appId = 'replacement-bot';
+    activateTelegramQuestionReply(origin, h.session);
+    emitReply();
+    expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { threadTs: '100.1' });
+  });
+
   it('Agent 自己唤醒的轮次(后台任务完成)回到原聊天，子代理与桌面轮次仍不回传', async () => {
     const h = await channelAndIdle('desktop');
     const stub = streamingHandleStub();
@@ -972,7 +1133,8 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('最终报告'));
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { threadTs: '100.1' });
 
-    // The mark ends with that turn: the next desktop-typed turn stays in the app.
+    // The mark ends with that turn: a desktop-origin wake stays in the app too.
+    runner.noteChannelTurnSource(h.session, 'provider-wake-local');
     h.emit({ type: 'text', data: { text: '桌面里的回复', isFinal: true } });
     h.emit({ type: 'done', data: {} });
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -1103,6 +1265,77 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
   const schedulerOrigin = { kind: 'scheduler', scheduleId: 's1', scheduleName: 'PR #118 跟进' };
   const withOrigin = (e: Partial<AgentEvent>): AgentEvent =>
     ({ ...e, turnOrigin: schedulerOrigin }) as AgentEvent;
+
+  // #7125 review, unit: a lone image component used to miss attachment collection.
+  // Exercise background delivery through the runner; only file import is stubbed.
+  it('delivers background image components as chunked-text attachments', async () => {
+    const previousOutput = fakeAdapter.output;
+    fakeAdapter.output = {
+      kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined),
+    };
+    await runner.disposeAllSessions();
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+    try {
+      const h = await attachAndIdle();
+      const imagePath = path.join('/tmp', 'desktop-wd', 'chart.png');
+      const managedPath = path.join('/tmp', 'test-media', 'chart.png');
+      mocks.materializeLocalMarkdownImages.mockResolvedValue({ text: 'Chart', absPaths: [managedPath] });
+      const source = '```cindy-ui\n' + JSON.stringify({
+        version: 1, seq: 1, op: 'create', id: 'image', kind: 'image', props: { src: imagePath, alt: 'Chart' },
+      }) + '\n```';
+      h.emit(withOrigin({ type: 'text', data: { text: source, isFinal: true } }));
+      h.emit(withOrigin({ type: 'done', data: {} }));
+      await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledWith(
+        'U1', managedPath, undefined, { threadTs: '300.3' },
+      ));
+      expect(mocks.materializeLocalMarkdownImages).toHaveBeenCalledWith(expect.objectContaining({
+        text: `![Chart](<${imagePath}>)`,
+      }));
+      expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', expect.stringContaining('Chart'), { threadTs: '300.3' },
+      );
+    } finally {
+      await runner.disposeAllSessions();
+      fakeAdapter.output = previousOutput;
+    }
+  });
+
+  // #6884, unit: the same component fence must be projected for background
+  // streaming/final delivery. Existing relay tests only covered plain Markdown.
+  it.each(['rich-card', 'chunked-text'] as const)('projects background rich answers for %s', async (kind) => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    const previousOutput = fakeAdapter.output;
+    if (kind === 'chunked-text') fakeAdapter.output = {
+      kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined),
+    };
+    await runner.disposeAllSessions();
+    runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+    try {
+      const h = await attachAndIdle();
+      const source = '```cindy-ui\n' + JSON.stringify({
+        version: 1, seq: 1, op: 'create', id: 'result', kind: 'text', props: { text: 'Readable background result' },
+      }) + '\n```';
+      h.emit(withOrigin({ type: 'text', data: { text: '```cindy-ui\n{"version":', isFinal: false } }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(JSON.stringify(stub.replace.mock.calls)).not.toContain('cindy-ui');
+      h.emit(withOrigin({ type: 'text', data: { text: source, isFinal: true } }));
+      if (kind === 'rich-card') {
+        await vi.waitFor(() => expect(stub.replace).toHaveBeenCalledWith(expect.stringContaining('Readable background result')));
+      }
+      h.emit(withOrigin({ type: 'done', data: {} }));
+      await vi.waitFor(() => {
+        const text = kind === 'chunked-text' ? mocks.slackIm.sendMarkdownText.mock.calls.at(-1)?.[1]
+          : stub.finalize.mock.calls.at(-1)?.[0];
+        expect(text).toContain('Readable background result');
+        expect(text).not.toContain('cindy-ui');
+        expect(text).not.toContain('"op"');
+      });
+    } finally {
+      await runner.disposeAllSessions();
+      fakeAdapter.output = previousOutput;
+    }
+  });
 
   it('successful background work without a reply removes the progress card and its title', async () => {
     const stub = streamingHandleStub();

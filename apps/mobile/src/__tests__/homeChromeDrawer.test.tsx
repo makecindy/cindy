@@ -50,7 +50,7 @@ vi.mock('react-native', async () => {
     }, children);
   return {
     View,
-    Pressable: View,
+    ScrollView: View, Pressable: View,
     Image: () => null,
     AccessibilityInfo: { setAccessibilityFocus: vi.fn() },
     Alert: { alert: vi.fn() },
@@ -104,7 +104,7 @@ vi.mock('react-native-safe-area-context', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 vi.mock('lucide-react-native', () => ({
-  LogOut: () => null, Monitor: () => null, Search: () => null, Settings: () => null, UsersRound: () => null,
+  LogOut: () => null, Monitor: () => null, Search: () => null, Settings: () => null, Timer: () => null, UsersRound: () => null,
 }));
 
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
@@ -127,7 +127,6 @@ vi.mock('@/platform/gestureHandler', () => {
 
 // Keep native device polling outside the drawer window/lifecycle fixture.
 vi.mock('@/plugins/PluginMenuUnreadDot', () => ({ PluginMenuUnreadDot: () => null }));
-vi.mock('@/session/HomeModeSwitch', () => ({ HomeModeSwitch: () => null }));
 
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
@@ -137,7 +136,6 @@ vi.mock('@/session/AccountSwitcherSheet', () => ({ AccountSwitcherSheet: () => n
 vi.mock('@/session/remoteSessionStore', () => ({
   remoteSessionStore: { subscribe: () => () => {}, getSessions: () => [], isSessionRunning: () => false },
 }));
-vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ chooseMode: vi.fn() }) }));
 
 const drawerProps = (over: Partial<Parameters<typeof HomeChromeDrawer>[0]> = {}) => ({
   onClose: vi.fn(),

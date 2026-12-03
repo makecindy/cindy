@@ -1,3 +1,13 @@
+import { projectKeyForDeepLink } from '../../../shared/projectKeys';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
+import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { HeaderProjectDropdown } from './sidebar/HeaderProjectDropdown';
+import { InboxUnreadReporter, useTaskListMode } from '@/hooks/useTaskListMode';
+import {
+  useTaskCreatorIndex,
+  useTaskCreatorOptions,
+} from '@/features/bots/botFollowScopes';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ErrorNotice } from '@/components/ui/error-notice';
 /**
@@ -20,6 +30,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -27,7 +38,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ReactNode } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import { createPortal } from 'react-dom';
 import {
@@ -39,6 +50,7 @@ import {
   Folder,
   Hammer,
   Loader2,
+  Settings,
   SquarePen,
   Trash2,
   X,
@@ -47,14 +59,18 @@ import { useNavigate, useMatch, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
+import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
 
 import { cn } from '@/lib/utils';
+import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
+import { useProvisionalDraftProjectTaskId } from './hooks/useProvisionalDraftProjectTaskId';
 import { toast } from '@/lib/toast';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useModifierHold } from '@/hooks/useModifierHold';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { getAppShortcutCombos, getAppShortcutPlatform } from '@/lib/appShortcutStore';
@@ -63,19 +79,24 @@ import {
   matchesKeyboardEvent,
   SWITCH_SESSION_SHORTCUT_IDS,
 } from '../../../shared/appShortcuts';
-import { WORKLOUDER_CODEX_AGENT_SLOT_COUNT } from '../../../shared/workLouderCodex';
+import { WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT } from '../../../shared/workLouderCodex';
 import { setSessionOrdinalBadges } from './sidebar/sessionOrdinalBadges';
 import { useOwnTopNavScrollableRows, useSidebarCollapsedState } from '../feature-context';
 import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/SidebarTopNav';
-import { SidebarFilterPopover } from './sidebar/SidebarFilterPopover';
+import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
+import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
+import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { TeammatesSection } from '@/features/bots/TeammatesSection';
 import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots/TeammateSearchResults';
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
-import { NavigationCountBadge } from '@/components/sidebar/NavigationCountBadge';
+import { CountBadge } from '@/components/ui/badge';
 import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { sharedTaskErrorKey } from '@/features/device-link/sharedTaskCompatibility';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { stripTrailingPathSeparators } from '../../../shared/pathText';
@@ -85,23 +106,26 @@ import {
 } from './contexts/SessionAttentionUrgencyContext';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { useConfirmTaskArchive } from './hooks/useConfirmTaskArchive';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip, Tooltip } from '@/components/ui/tooltip';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import {
-  countDirtyWorktreesForRemoval,
+  deleteWorktreeWarningKey,
   resolveWorktreeRemovalPreflight,
+  summarizeWorktreesForRemoval,
+  type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
-import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import {
   BOT_GROUP_LANE_SESSION,
@@ -114,13 +138,14 @@ import {
 import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  clearSessionAttentionMany,
   clearSystemSessionAttention,
   useSessionAttentionSnapshot,
+  useViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
 import {
   findOrcaLeadSessionIdForWorker,
   formatOrcaWorkerNotificationTitle,
+  pendingOrcaWorkerQuestion,
   mergeOrcaLeadNotifications,
   shouldNotifyOrcaWorkerEvent,
   useOrcaLeadWorkerAttention,
@@ -141,12 +166,15 @@ import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
-import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
+import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
+import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
-import { useSidebarFilter, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
+import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
 import {
+  deviceLinkProjectKey,
   buildPersistentLocalProjects,
   filterPersistentLocalProjectsByLastActivity,
   normalizeProjectKey,
@@ -155,17 +183,20 @@ import {
   projectIdentityKeyForSession,
   pinnedSessionIdsInDisplayOrder,
   persistentProjectMatchesVendor,
+  withProjectSessions,
   type PersistentLocalProject,
   type ProjectNode,
 } from './lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
-import {
-  projectBulkArchiveActionForStatus,
-  selectProjectBulkArchiveCandidates,
-} from './lib/projectBulkArchiveAction';
-import { sessionActivityMs } from './lib/dateSessionGrouping';
+import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
+import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
+import { cutoffForLastActivity, filterSidebarTasks } from './lib/sidebarTaskFilters';
 import { matchesSidebarSessionStatus } from './lib/sidebarSessionStatusFilter';
 import { observeSidebarTaskChanges } from './lib/sidebarTaskObserver';
+import {
+  createSidebarTaskPublisher,
+  type SidebarTaskPublisher,
+} from './lib/sidebarTaskPublication';
 import { sortProjectsForSidebar, sortSessionsForSidebar } from './lib/sidebarProjectSorting';
 import { resolveDisplayedProjectOrder } from '@cindy/maker-shared/project-order-sync';
 import {
@@ -174,7 +205,7 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
@@ -182,6 +213,7 @@ import {
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
   visibleSidebarProjects,
+  withoutTeammateProjectsElsewhere,
 } from './lib/sidebarProjectVisibility';
 import {
   collectRestorableProjectKeys,
@@ -190,10 +222,11 @@ import {
   restoreSelectedHiddenProject,
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
+import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -203,7 +236,9 @@ import {
 import { advanceViewedPriorityHold, partitionCindyMakeSessions, sortSessionsForMainList } from './lib/mainListModel';
 import { toStoredSessionTitle } from './lib/sessionDisplayTitle';
 import {
+  getVisibleInboxTargets,
   getVisibleSidebarSessionIds,
+  isSessionRemovalRouteCurrent,
   pickSessionIdAfterRemoval,
 } from './lib/sessionRemovalNavigation';
 import { onRequestSessionSwitch, pickAdjacentSessionId } from './lib/sessionSwitchCommands';
@@ -217,6 +252,7 @@ import {
   getSessionDeviceId,
   remoteProjectsStore,
   useRemoteScheduleIndex,
+  useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -227,10 +263,16 @@ import { resolveCollapsedProjectAttentionTone } from './sidebar/projectCollapsed
 import { WorkdirBrowseSidebar } from './workdir-browse/WorkdirBrowseSidebar';
 import {
   buildDocModeSwitchProjects,
+  projectFilesRoute,
   resolveDocModeFilesSession,
 } from './workdir-browse/lib/docModeSwitchProjects';
 import { ConversationSearchBox, SearchResultsBody } from './sidebar/ConversationSearchBox';
-import { useConversationSearchContext } from './sidebar/conversationSearchContext';
+import {
+  CONVERSATION_SEARCH_KEEPALIVE_SELECTOR,
+  createSearchResultTaskMenuActions,
+  type SearchResultTaskMenuActions,
+} from './sidebar/SearchResultTaskMenu';
+import { useConversationSearchContext, useSidebarSearchSources } from './sidebar/conversationSearchContext';
 import {
   SidebarIconButton,
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
@@ -243,6 +285,9 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
+import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
+import { sessionRowKey } from './sidebar/sessionRowKey';
+import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   getDialogueCollapseLimit,
@@ -250,25 +295,38 @@ import {
   getProjectSessionCollapseLimit,
 } from './lib/sidebarCollapseConfig';
 import { getSessionListCollapseView } from './lib/sessionListCollapse';
-import { hasSessionSelectionModifier, type SessionClickModifiers } from './sidebar/SessionItem';
+import { type SessionClickModifiers } from './sidebar/SessionItem';
+import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
+import {
+  openTargetInNewWindow,
+  resolveRailPanelClickModifiers,
+  resolveSidebarSessionClickAction,
+} from '@/lib/sidebarNewWindowActivation';
+import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
+import type { CreateProjectFromTaskResult } from '../../../shared/projectsRoot';
+import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
+  sidebarContentFilterCount,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
-  mergeVisibleReorder,
-  normalizeManualPinnedOrder,
+  buildManualPinnedReorder,
+  harnessFilterPredicate,
+  isPluginHarnessKey,
+  sessionHarnessKey,
 } from './hooks/helpers/sidebarFilterCore';
 import {
   activePinnedSidebarEntryIds,
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
+  sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
 } from './lib/pinnedSidebarOrder';
 import { createLogger } from '@/lib/logger';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
-import { evictDeviceCapabilities, prefetchDeviceCapabilities } from '@/hooks/useAgentCapabilities';
-import { evictDeviceProviders, prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
+import { prefetchDeviceCapabilities } from '@/hooks/useAgentCapabilities';
+import { prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 import {
   evictDeviceGitSafetySettings,
   prefetchDeviceGitSafetySettings,
@@ -293,13 +351,18 @@ import {
   isRemoteSessionWriteBlocked,
 } from './lib/remoteSessionWriteGuard';
 import {
+  getOfflineInboxIntent,
+  queueOfflineInboxComplete,
+  removeOfflineInboxIntent,
+} from '@/features/device-link/offlineInboxIntentsStore';
+import {
   selectRemoteSessionBootstrapFailures,
   selectRemoteSessionBootstrapLoadingDevices,
   useEffectiveSelectedMachineId,
   useRemoteSessionBootstrapFailures,
   useRemoteSessionBootstrapLoading,
   useRemoteSessionBootstrapLoadingDevices,
-  useSelectedMachineConnecting,
+  useSelectedMachinePlaceholder,
   useSwitcherDevices,
 } from '@/features/device-link/useMachineSwitcher';
 import { buildSidebarDeviceIndex } from './lib/sidebarDeviceGrouping';
@@ -311,9 +374,17 @@ import {
   useDeleteScheduleWithSessions,
   type DeletedScheduleGeneratedSessionResult,
 } from '@/features/scheduler/hooks/useDeleteScheduleWithSessions';
+import {
+  loadActiveBoundSchedules,
+} from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
 import { makeDialogueNewMakerRouteState } from './lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from './lib/genericNewMakerRouteState';
+import {
+  isNewWindowClickModifier,
+  openNewTaskInNewWindow,
+} from './lib/newTaskSecondaryWindow';
+import { useNewTaskWindowContextMenu } from '@/components/sidebar/useNewTaskWindowContextMenu';
 
 const log = createLogger('CCAgentSidebarUpper');
 // perf-baseline(与 MessageStream 的 perf/session-switch 探针同通道):
@@ -332,18 +403,6 @@ function basenameOfPath(p: string): string {
   const slash = Math.max(norm.lastIndexOf('/'), norm.lastIndexOf('\\'));
   return slash < 0 ? norm : norm.slice(slash + 1);
 }
-
-const LAST_ACTIVITY_DAY_COUNTS: Record<
-  Exclude<UseSidebarFilterReturn['lastActivity'], 'all'>,
-  number
-> = {
-  '1d': 1,
-  '3d': 3,
-  '7d': 7,
-  '30d': 30,
-};
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 type BulkSessionAction = 'archive' | 'delete';
 
@@ -388,8 +447,8 @@ function RemoteSidebarLoadNotice({
           'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-secondary)]',
         !quietDeviceLoading &&
           (partial
-            ? 'mx-3 flex items-start gap-2 rounded-[8px] px-3 py-2'
-            : 'mx-3 flex flex-col items-center gap-3 rounded-[12px] px-4 py-8 text-center'),
+            ? 'mx-3 flex items-start gap-2 rounded-lg px-3 py-2'
+            : 'mx-3 flex flex-col items-center gap-3 rounded-xl px-4 py-8 text-center'),
       )}
     >
       {isError ? (
@@ -416,13 +475,6 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
   return true;
 }
 
-function cutoffForLastActivity(
-  lastActivity: UseSidebarFilterReturn['lastActivity'],
-): number | null {
-  if (lastActivity === 'all') return null;
-  return Date.now() - LAST_ACTIVITY_DAY_COUNTS[lastActivity] * DAY_MS;
-}
-
 /* ============================== Root ============================== */
 
 export function CCAgentSidebarUpper() {
@@ -437,10 +489,13 @@ export function CCAgentSidebarUpper() {
   // F-PJ-10：filter.status 决定后端 fetch 时是否带 ?status=archived|all
   const hiddenProjects = useHiddenProjects();
   const { hiddenProjectKeys, initialSnapshot: sidebarSettingsSnapshot } = hiddenProjects;
-  const filter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot);
-  const includeArchived = filter.status;
+  const creatorOptions = useTaskCreatorOptions();
+  const searchSources = useSidebarSearchSources();
+  const sidebarFilter = useSidebarFilter(hiddenProjectKeys, sidebarSettingsSnapshot, creatorOptions, searchSources);
+  const { mode: taskListMode } = useTaskListMode();
+  const includeArchived = sidebarFilter.status;
   const sessionsHook = useCCSessions({ includeArchived });
-  const { sessions: allSessionsForAttentionRaw } = useCCSessions({ includeArchived: 'all' });
+  const allSessionsForAttentionRaw = useCCSessionsAllStatuses();
   const allSessionsForAttention = useMemo(
     () => CINDY_MAKE_ENABLED
       ? allSessionsForAttentionRaw
@@ -451,14 +506,74 @@ export function CCAgentSidebarUpper() {
     remoteProjectsStore.subscribe,
     remoteProjectsStore.getMergedRemoteSessions,
   );
-  const remoteProjectSessions = useMemo(
-    () => CINDY_MAKE_ENABLED
-      ? remoteProjectSessionsRaw
-      : remoteProjectSessionsRaw.filter((session) => !isCindyMakeSource(session.source)),
-    [remoteProjectSessionsRaw],
-  );
+  const remoteProjectSessions = useRemoteProjectSessions();
+  const pluginSourceOptions = useMemo(() => [...new Map(
+    [...allSessionsForAttention, ...remoteProjectSessions].flatMap(session => session.pluginSession
+      ? [[session.pluginSession.instanceId, session.pluginSession] as const] : []),
+  ).values()], [allSessionsForAttention, remoteProjectSessions]);
+  const filter = { ...sidebarFilter, pluginSourceOptions };
   const remoteDevices = useRemoteDevices();
+  const projectPickerOptions = useProjectPickerOptions();
+  const searchTaskMenuHandlersRef = useRef<Pick<
+    SearchResultTaskMenuActions,
+    'onAction' | 'onRename' | 'onTogglePin' | 'onMoveSession'
+  > | null>(null);
+  const searchLiveSessionByKey = useMemo(() => {
+    const byKey = new Map<string, Session>();
+    for (const session of allSessionsForAttention) {
+      byKey.set(`:${session.id}`, session);
+    }
+    for (const session of sessionsHook.sessions) {
+      if (!byKey.has(`:${session.id}`)) byKey.set(`:${session.id}`, session);
+    }
+    for (const session of remoteProjectSessions) {
+      byKey.set(`${session.deviceLinkDeviceId ?? ''}:${session.id}`, session);
+    }
+    return byKey;
+  }, [allSessionsForAttention, remoteProjectSessions, sessionsHook.sessions]);
+  const remoteConnectionStatusByDeviceId = useMemo(() => {
+    const byDevice = new Map<string, Session['deviceLinkConnectionStatus']>();
+    for (const session of remoteProjectSessions) {
+      if (session.deviceLinkDeviceId && session.deviceLinkConnectionStatus) {
+        byDevice.set(session.deviceLinkDeviceId, session.deviceLinkConnectionStatus);
+      }
+    }
+    for (const device of remoteDevices) {
+      if (!byDevice.has(device.deviceId)) {
+        byDevice.set(device.deviceId, device.connected ? 'connected' : 'disconnected');
+      }
+    }
+    return byDevice;
+  }, [remoteDevices, remoteProjectSessions]);
+  const searchResultTaskMenu = useMemo<SearchResultTaskMenuActions>(
+    () =>
+      createSearchResultTaskMenuActions({
+        resolveSession: (summary) =>
+          searchLiveSessionByKey.get(`${summary.deviceLinkDeviceId ?? ''}:${summary.id}`) ?? null,
+        getRemoteConnectionStatus: (deviceId) =>
+          remoteConnectionStatusByDeviceId.get(deviceId) ?? null,
+        onAction: (sessionId, action, session) =>
+          searchTaskMenuHandlersRef.current?.onAction(sessionId, action, session),
+        onRename: (sessionId, newTitle, session) =>
+          searchTaskMenuHandlersRef.current?.onRename(sessionId, newTitle, session),
+        onTogglePin: (sessionId, currentlyPinned, session) =>
+          searchTaskMenuHandlersRef.current?.onTogglePin(sessionId, currentlyPinned, session),
+        onMoveSession: (sessionId, target, session) =>
+          searchTaskMenuHandlersRef.current?.onMoveSession?.(sessionId, target, session),
+        projectOptions: projectPickerOptions,
+      }),
+    [projectPickerOptions, remoteConnectionStatusByDeviceId, searchLiveSessionByKey],
+  );
   const selectedMachineId = useEffectiveSelectedMachineId();
+  const remotePluginDevices = useMemo(() => [...new Set(remoteProjectSessions.flatMap(session =>
+    session.source === 'plugin-page' && session.deviceLinkDeviceId &&
+      (selectedMachineId === MACHINE_ALL || selectedMachineId.includes(session.deviceLinkDeviceId))
+      ? [session.deviceLinkDeviceId] : [],
+  ))].sort(), [remoteProjectSessions, selectedMachineId]);
+  const projectAliasMembers = useMemo(
+    () => [...allSessionsForAttention, ...remoteProjectSessions],
+    [allSessionsForAttention, remoteProjectSessions],
+  );
   const searchProjectSessions = useMemo(
     () =>
       selectVisibleSessions(
@@ -487,6 +602,8 @@ export function CCAgentSidebarUpper() {
     false,
     searchPersistentLocalProjects,
     localPlatform,
+    undefined,
+    projectAliasMembers,
   );
   const restorableSelectionProjectKeys = useMemo(
     () => new Set(searchProjectGroups.projects.map((project) => project.projectKey)),
@@ -526,7 +643,13 @@ export function CCAgentSidebarUpper() {
       ).map((session) => session.id),
     [searchProjectSessions, hiddenProjectKeys, localPlatform],
   );
-  const rawAttentionNotifications = useSessionAttentionSnapshot();
+  const chatAttentionNotifications = useSessionAttentionSnapshot();
+  const activityBySession = useAgentIslandActivityMap();
+  const rawAttentionNotifications = useMemo(() => {
+    const unread = allSessionsForAttention.filter(session =>
+      session.source === 'plugin-page' && activityBySession.get(session.id)?.attention).map(session => session.id);
+    return unread.length ? new Set([...chatAttentionNotifications, ...unread]) : chatAttentionNotifications;
+  }, [activityBySession, allSessionsForAttention, chatAttentionNotifications]);
   // Orca Lead 汇总其 Worker 的出错 / 等待确认(只读派生,不写回 attention store)。
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
   const attentionNotifications = useMemo(
@@ -538,10 +661,20 @@ export function CCAgentSidebarUpper() {
   const match = useMatch('/cc-agent/:sessionId');
   const orcaMatch = useMatch('/cc-agent/orca/:sessionId');
   const filesMatch = useMatch('/cc-agent/files/:sessionId');
-  const activeSessionId = orcaMatch?.params.sessionId ?? match?.params.sessionId;
+  // 新建页上：它的未发送任务在列表里显示为当前项。
+  const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTask, provisionalDraftTaskId);
+  const routeSessionId = orcaMatch?.params.sessionId ?? match?.params.sessionId;
+  const activeSessionId =
+    routeSessionId === 'new' && provisionalDraftId ? provisionalDraftId : routeSessionId;
   const filesSessionId = filesMatch?.params.sessionId;
   // /bots/* 与任务列表共用本侧栏:正在看的伙伴会话同样算「注视中」,不记未读、不发通知。
   const viewedBotSessionId = useViewedBotSessionId();
+  const viewedSessionId = activeSessionId ?? filesSessionId;
+  const viewedDetailSource = useViewedSessionSource(viewedSessionId);
+  const viewedListRow = viewedSessionId ? remoteProjectSessions.find(session => session.id === viewedSessionId)
+    ?? allSessionsForAttention.find(session => session.id === viewedSessionId) : undefined;
+  const viewedSessionSource = viewedDetailSource !== undefined ? viewedDetailSource
+    : viewedListRow ? viewedListRow.source ?? null : viewedSessionId ? undefined : null;
   const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
   const remoteScheduleIndex = useRemoteScheduleIndex();
   // 侧栏右侧 urgent 红点的"额外"来源:定时任务未读且失败(status != 'success')。
@@ -561,9 +694,11 @@ export function CCAgentSidebarUpper() {
   // Workdir-browse mode (skillhub Market sidebar pattern). When the user
   // clicked the file-text button on a Project, we swap sidebar contents to
   // the lazy file tree of that session's workdir.
+  const { search } = useLocation();
+  const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
   const filesSession = useMemo(
-    () => resolveDocModeFilesSession(allSessionsForAttention, filesSessionId),
-    [allSessionsForAttention, filesSessionId],
+    () => resolveDocModeFilesSession(allSessionsForAttention, filesSessionId, remoteProjectSessions, filesDeviceId),
+    [allSessionsForAttention, filesSessionId, remoteProjectSessions, filesDeviceId],
   );
   const hiddenProjectComparisonKeys = useMemo(
     () => buildProjectKeyComparisonSet(hiddenProjectKeys, localPlatform),
@@ -599,7 +734,8 @@ export function CCAgentSidebarUpper() {
   // 机器切换栏选中某机器后按 selectedMachineId 整体过滤(本机 → 只本地;远程 → 只该机器),
   // rail 与展开态共用同一选择态,保证 rail 折叠后仍尊重选中机器。
   useEffect(() => {
-    if (filter.status === 'active') return;
+    // Only inbox mode needs processed tasks independently of the regular status filter.
+    if (taskListMode !== 'inbox' && filter.status === 'active') return;
     const selectedRemoteIds =
       selectedMachineId === MACHINE_ALL
         ? null
@@ -609,7 +745,7 @@ export function CCAgentSidebarUpper() {
       if (selectedRemoteIds && !selectedRemoteIds.has(device.deviceId)) continue;
       requestRemoteSessionStatus(device.deviceId, 'archived');
     }
-  }, [filter.status, remoteDevices, selectedMachineId]);
+  }, [taskListMode, filter.status, remoteDevices, selectedMachineId]);
   const sessionsWithRemote = useMemo(
     () => selectVisibleSessions(sessionsHook.sessions, remoteProjectSessions, selectedMachineId)
       .filter((session) => CINDY_MAKE_ENABLED || !isCindyMakeSource(session.source))
@@ -642,7 +778,7 @@ export function CCAgentSidebarUpper() {
    * 与项目分组,和用户眼里看到的顺序对不上,AG00 会指向列表里根本不在第一行的任务。
    * 不限定容器:展开态与 rail 折叠态是两个不同组件,扫整个 document 才能两种形态
    * 都覆盖。只送键盘需要的三个字段,不整份 session 过 IPC。 */
-  const publishedTaskKeyRef = useRef<string>('');
+  const taskPublisherRef = useRef<SidebarTaskPublisher | null>(null);
   const sidebarRootRef = useRef<HTMLDivElement>(null);
   const publishSidebarTasks = useCallback(() => {
     if (isSecondaryWindow()) return;
@@ -651,13 +787,35 @@ export function CCAgentSidebarUpper() {
     // 空可见列表也要上报:换机器、折叠或搜索把可见行清掉时,侧栏映射必须让位,
     // 否则 AG 键还会打开上一份已经看不见的任务。完整活动表仍要带上,最近发送
     // / 优先 / 自定义不能被折叠裁掉。
-    const catalogSessions = sessionsWithRemote.filter((session) => session.status === 'active');
-    const catalogSessionIds = new Set(catalogSessions.map((session) => session.id));
+    // active 表示未归档，不表示正在运行；可见的非 active 任务另作侧栏映射投影。
+    // 键盘目录只按任务 ID 寻址，同 ID 保留首条；本机在前时优先保留本机，避免重复占键。
+    const catalogSessionIds = new Set<string>();
+    const catalogSessions = sessionsWithRemote.filter((session) => {
+      if (session.status !== 'active' || catalogSessionIds.has(session.id)) return false;
+      catalogSessionIds.add(session.id);
+      return true;
+    });
     const visibleProjection = visibleSessionsWithRemote
       .filter((session) => !catalogSessionIds.has(session.id))
-      .slice(0, WORKLOUDER_CODEX_AGENT_SLOT_COUNT);
+      .slice(0, WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT);
     const remainingCatalogSlots = Math.max(0, 100 - visibleProjection.length);
-    const tasks = [...visibleProjection, ...catalogSessions.slice(0, remainingCatalogSlots)].map(
+    const remoteCount = catalogSessions.filter((session) => session.deviceLinkDeviceId).length;
+    // 为远程候选预留最多 36 条空间，避免本机任务先占满预算。
+    // 只限制本机条数；本机不足时，远程仍可填满剩余空间。这不是实体灯位配额。
+    const localQuota = remainingCatalogSlots - Math.min(remoteCount, 36);
+    // 置顶、项目分组可能让较旧任务出现在侧栏前 13 行，先计入额度以免截断后任务键错位。
+    const visibleLocal = new Set(
+      catalogSessions.filter(
+        (session) => !session.deviceLinkDeviceId && (sidebarOrder.get(session.id) ?? 13) < 13,
+      ),
+    );
+    let remainingLocalSlots = localQuota - visibleLocal.size;
+    // 仅其余本机候选消耗剩余额度，过滤不改变原有顺序，之后仍按总预算截断。
+    const publishedCatalog = catalogSessions.filter(
+      (session) =>
+        session.deviceLinkDeviceId || visibleLocal.has(session) || remainingLocalSlots-- > 0,
+    );
+    const tasks = [...visibleProjection, ...publishedCatalog.slice(0, remainingCatalogSlots)].map(
       (session) => {
         const pinnedAtMs = session.pinnedAt ? Date.parse(session.pinnedAt) : Number.NaN;
         const userSendAtMs = session.userSendAt ? Date.parse(session.userSendAt) : Number.NaN;
@@ -673,14 +831,11 @@ export function CCAgentSidebarUpper() {
         };
       },
     );
-    // 侧栏会因为各种无关状态重算;内容没变就不打扰主进程。
-    const key = JSON.stringify(tasks);
-    if (key === publishedTaskKeyRef.current) return;
-    publishedTaskKeyRef.current = key;
-    void window.electronAPI?.workLouderCodex?.publishTasks?.(tasks)?.catch(() => {
-      // 键盘没接或 IPC 不可用都不影响侧栏本身。
-      publishedTaskKeyRef.current = '';
+    // 侧栏会因为各种无关状态重算;内容没变就不打扰主进程,标题也按设备上限截断。
+    taskPublisherRef.current ??= createSidebarTaskPublisher({
+      publish: (rows) => window.electronAPI?.workLouderCodex?.publishTasks?.(rows),
     });
+    taskPublisherRef.current.publish(tasks);
   }, [sessionsWithRemote, visibleSessionsWithRemote]);
   useEffect(() => {
     publishSidebarTasks();
@@ -722,13 +877,13 @@ export function CCAgentSidebarUpper() {
       );
       const comparisonKey = (entryId: string) =>
         pinnedSidebarEntryComparisonKey(entryId, localPlatform);
-      const baseOrder = normalizeManualPinnedOrder(
+      const { baseOrder, order } = buildManualPinnedReorder(
         filter.manualPinnedOrder,
         fullActivePinnedIds,
+        visibleNewOrder,
         comparisonKey,
       );
-      const merged = mergeVisibleReorder(baseOrder, visibleNewOrder, comparisonKey);
-      void filter.setManualPinnedOrder(merged, fullActivePinnedIds, baseOrder).catch((err) => {
+      void filter.setManualPinnedOrder(order, fullActivePinnedIds, baseOrder).catch((err) => {
         log.warn('failed to persist rail pinned order', err);
         toast.error(t('ccAgent.sidebar.pinFailed'));
       });
@@ -742,6 +897,7 @@ export function CCAgentSidebarUpper() {
     // 保持"热态"即时切换——PR tips 行间穿插着无 tip 的普通行,默认窗口太短,
     // 路过几行热态就丢了,体感退回"每行都要重新等 500ms"(session-git-pr-context)。
     <Tooltip.Provider skipDelayDuration={1500}>
+      <PluginSessionCatalog devices={remotePluginDevices}>
       <SessionAttentionUrgencyProvider urgentSessionIds={unreadFailedScheduleSessionIds}>
         <div ref={sidebarRootRef} className="relative flex flex-1 flex-col overflow-hidden">
           {/* Expanded — fade out when collapsed.
@@ -762,10 +918,11 @@ export function CCAgentSidebarUpper() {
               远端文件树入口。 */}
             {filesSession && filesSession.workingDir ? (
               <WorkdirBrowseSidebar
+                key={filesProjectKey}
                 sessionId={filesSession.id}
                 workdir={filesSession.workingDir}
-                remoteHostId={filesSession.remoteHostId ?? null}
-                deviceId={getSessionDeviceId(filesSession.id) ?? null}
+                remoteHostId={filesSession.deviceLinkDeviceId ? null : filesSession.remoteHostId ?? null}
+                deviceId={filesSession.deviceLinkDeviceId ?? null}
                 displayName={basenameOfPath(filesSession.workingDir)}
                 projectKey={filesProjectKey}
                 switchProjects={docModeSwitchProjects}
@@ -791,17 +948,17 @@ export function CCAgentSidebarUpper() {
                 remoteSessionsForNotification={remoteProjectSessionsRaw}
                 navigate={navigate}
                 activeSessionId={activeSessionId}
-                // 兜底直接用路由参数而非 filesSession?.id:filesSession 只从本地
-                // 会话表解析,device-link 远程会话的文件视图(WorkdirBrowseRoute
-                // 按远程镜像解析)会解析不到,面板豁免/高亮与重定向判定就会丢
-                // (codex review)。id 相等性语义不需要完整 Session 对象。
-                viewedSessionId={activeSessionId ?? filesSessionId}
-                attentionSessionId={activeSessionId ?? filesSessionId ?? viewedBotSessionId}
+                viewedSessionId={viewedSessionId}
+                viewedSessionSource={viewedSessionSource}
+                attentionSessionId={viewedSessionId ?? viewedBotSessionId}
                 filter={filter}
                 hiddenProjects={hiddenProjects}
                 projectAliases={projectAliases}
                 scheduleSessionIndex={scheduleSessionIndex}
                 persistentLocalProjects={persistentLocalProjects}
+                projectPickerOptions={projectPickerOptions}
+                searchResultTaskMenu={searchResultTaskMenu}
+                searchTaskMenuHandlersRef={searchTaskMenuHandlersRef}
               />
             </div>
           </div>
@@ -817,18 +974,24 @@ export function CCAgentSidebarUpper() {
             <CollapsedView
               navigate={navigate}
               allSearchProjects={visibleSearchProjects}
+              pinnedSearchSessions={searchProjectGroups.pinned}
               searchableSessionIds={visibleSearchSessionIds}
+              pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
               sessions={visibleSessionsWithRemote}
               activeSessionId={activeSessionId}
-              attentionSessionId={activeSessionId ?? filesSessionId ?? viewedBotSessionId}
+              viewedSessionSource={viewedSessionSource}
+              attentionSessionId={viewedSessionId ?? viewedBotSessionId}
               notifications={railNotifications}
               manualPinnedOrder={filter.manualPinnedOrder}
+              pinnedSortBy={filter.pinnedSortBy}
               onReorderPinned={handleRailPinnedReorder}
+              searchResultTaskMenu={searchResultTaskMenu}
             />
           </div>
         </div>
       </SessionAttentionUrgencyProvider>
+      </PluginSessionCatalog>
     </Tooltip.Provider>
   );
 }
@@ -851,36 +1014,46 @@ interface ExpandedProps {
    *  与 activeSessionId 分开传:后者还承担选中高亮与「点击同会话早退」语义,
    *  files 模式下从面板点击该会话仍要能导航回聊天视图。 */
   viewedSessionId: string | undefined;
+  viewedSessionSource: string | null | undefined;
   /** 通知与未读的「注视中」会话:viewedSessionId 之外再包含主区域正在看的伙伴会话。
    *  只用于 useSessionRunningStatus,不参与归档重定向与选中高亮。 */
   attentionSessionId: string | undefined;
-  filter: UseSidebarFilterReturn;
+  filter: ReturnType<typeof useSidebarFilter>;
   hiddenProjects: UseHiddenProjectsReturn;
   projectAliases: ReturnType<typeof useProjectAliases>;
   scheduleSessionIndex: ReturnType<typeof usePublishedAutomationScheduleSessionIndex>;
   persistentLocalProjects: readonly PersistentLocalProject[];
+  projectPickerOptions: ReturnType<typeof useProjectPickerOptions>;
+  searchResultTaskMenu: SearchResultTaskMenuActions;
+  searchTaskMenuHandlersRef: React.MutableRefObject<Pick<
+    SearchResultTaskMenuActions,
+    'onAction' | 'onRename' | 'onTogglePin' | 'onMoveSession'
+  > | null>;
 }
 
 /** rail 未分类隐藏态的空列表(引用稳定,免得 lampScope 发布 effect 空转)。 */
 const EMPTY_SESSION_LIST: Session[] = [];
 
-/** State for the delete/archive confirm dialog. */
+/** State for the controlled delete confirmation. Archive awaits confirmDialog. */
 interface ConfirmState {
   open: boolean;
   sessionId: string;
-  action: 'delete' | 'archive';
-  /** P1: 会话 worktree 有未提交更改 → 确认文案追加警告(打开前预检)。 */
-  dirtyWorktree: boolean;
-  /** Owned shared task to close before the confirmed archive/delete. */
+  action: 'delete';
+  /** P1: 删除前预检对应的警告文案键（区分文件改动、进行中 Git 操作、未确认状态）。 */
+  worktreeWarningKey: DeleteWorktreeWarningKey | null;
+  /** Owned shared task to close before the confirmed delete. */
   sharedTaskId?: string;
+  /** Fallback session snapshot for search results outside the loaded sidebar buckets. */
+  session?: Session;
 }
 
 const CONFIRM_INITIAL: ConfirmState = {
   open: false,
   sessionId: '',
   action: 'delete',
-  dirtyWorktree: false,
+  worktreeWarningKey: null,
   sharedTaskId: undefined,
+  session: undefined,
 };
 
 function ExpandedView({
@@ -891,12 +1064,16 @@ function ExpandedView({
   navigate,
   activeSessionId,
   viewedSessionId,
+  viewedSessionSource,
   attentionSessionId,
   filter,
   hiddenProjects,
   projectAliases,
   scheduleSessionIndex,
   persistentLocalProjects,
+  projectPickerOptions,
+  searchResultTaskMenu,
+  searchTaskMenuHandlersRef,
 }: ExpandedProps) {
   const { t, i18n } = useTranslation();
   const location = useLocation();
@@ -913,7 +1090,6 @@ function ExpandedView({
     setProjectHidden,
     initialSnapshot: sidebarSettingsSnapshot,
   } = hiddenProjects;
-  const projectPickerOptions = useProjectPickerOptions();
 
   // 自动化任务本身仍在顶部 Automations 入口管理；自动化任务 fire 后创建出的
   // session 是普通会话,按 project/dialogue 与普通排序/红点逻辑进入 sidebar。
@@ -933,9 +1109,19 @@ function ExpandedView({
       deviceLinkDeviceId: project.deviceLinkDeviceId,
     });
   }, []);
-  // Archived All（右键菜单）走全局 ConfirmDialogProvider —— 与单条 archive 的 inline
-  // ConfirmDialog 解耦，避免共用 confirm state 时语义混乱。
-  const { confirm: confirmDialog } = useConfirmDialog();
+  const handleSearchDialogues = useCallback(
+    (groupSessions: readonly Session[]) => {
+      requestConversationSearch({
+        kind: 'session-group',
+        groupName: t('ccAgent.sidebar.dialogues'),
+        sessionIds: groupSessions.map((session) => session.id),
+      });
+    },
+    [t],
+  );
+  // 归档和批量菜单共用可等待的确认弹窗；删除保留受控 ConfirmDialog。
+  const { confirm: confirmDialog, confirmWithCheckbox } = useConfirmDialog();
+  const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
       await refreshSessions();
@@ -966,8 +1152,10 @@ function ExpandedView({
     };
   }, []);
 
-  const handleScheduleAction = useCallback(
-    async (group: AutomationSessionGroup, action: AutomationScheduleAction) => {
+  const markSessionsRead = useMarkSessionsRead();
+
+  const handleAutomationScheduleAction = useCallback(
+    async (group: AutomationSessionGroup, action: Exclude<AutomationScheduleAction, 'archive-all'>) => {
       // 远程分组的操作发到任务所属电脑执行；本机分组仍走本机 IPC。
       const deviceId = group.deviceLinkDeviceId;
       const invokeSchedule = <T,>(channel: string, localCall: () => Promise<T>, id: string) =>
@@ -976,44 +1164,8 @@ function ExpandedView({
           : localCall();
 
       if (action === 'mark-read') {
-        const sessionIds = group.sessions.map((session) => session.id);
-        // 远程分组拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-        // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
-        clearSessionAttentionMany(sessionIds, deviceId ? { intent: 'explicit' } : undefined);
-        if (!deviceId) {
-          try {
-            const { processed, failed } =
-              await window.electronAPI.localDb.sessions.dismissPendingAlerts(sessionIds);
-            clearSessionAttentionMany(processed, { intent: 'explicit' });
-            if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
-          } catch (e) {
-            log.warn('dismiss pending alerts failed', e);
-          }
-          void refreshPendingAlerts();
-        }
-        const unreadRunIds = sessionIds.flatMap(
-          (sessionId) =>
-            (deviceId
-              ? remoteProjectsStore.getSessionScheduleInfo(sessionId)
-              : scheduleSessionIndex.get(sessionId)
-            )?.unreadRunIds ?? [],
-        );
-        if (unreadRunIds.length > 0) {
-          const { processed, failed, firstError } = await markScheduleRunsReadAndSync(
-            unreadRunIds,
-            deviceId,
-          );
-          if (processed.length > 0) {
-            toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
-          }
-          if (failed.length > 0) {
-            toast.error(
-              t('ccAgent.layout.markAllReadFailed', {
-                error: firstError ?? String(failed.length),
-              }),
-            );
-          }
-        }
+        // The shared read action owns this success announcement: t('ccAgent.layout.markedAsRead', { count: processed.length }).
+        await markSessionsRead(group.sessions.map((session) => session.id), deviceId, { announce: true });
         return;
       }
 
@@ -1167,7 +1319,7 @@ function ExpandedView({
         knownSessionIds: group.sessions.map((session) => session.id),
       });
     },
-    [confirmDialog, navigate, requestDeleteSchedule, scheduleSessionIndex, t],
+    [confirmDialog, markSessionsRead, navigate, requestDeleteSchedule, scheduleSessionIndex, t],
   );
 
   const [confirm, setConfirm] = useState<ConfirmState>(CONFIRM_INITIAL);
@@ -1187,7 +1339,11 @@ function ExpandedView({
   const unnamedLabelRef = useRef('');
   unnamedLabelRef.current = t('ccAgent.common.unnamedSession');
   const fireSessionNotification = useCallback(
-    (sessionId: string, kind: 'done' | 'error' | 'needs-reply') => {
+    (sessionId: string, kind: 'done' | 'error' | 'needs-reply', options?: {
+      inputHandoff?: true;
+      inputHandoffRequestId?: string;
+      alertEventId?: string;
+    }) => {
       const session = findSessionNotificationSession(sessionId, [
         sessionsRef.current,
         allSessionsForNotificationRef.current,
@@ -1210,7 +1366,8 @@ function ExpandedView({
           projectDraftSessionTitle(session.title, unnamedLabelRef.current),
           leadSession ? projectDraftSessionTitle(leadSession.title, unnamedLabelRef.current) : null,
         );
-        sendSessionEventNotification(sessionId, title, kind);
+        if (options) sendSessionEventNotification(sessionId, title, kind, options);
+        else sendSessionEventNotification(sessionId, title, kind);
         return;
       }
       // /review 审查任务不单独通知:结果回到来源任务,由来源任务的轮次收尾通知。
@@ -1218,10 +1375,14 @@ function ExpandedView({
       // 插件后台隐藏任务不单独通知;显示到任务列表后恢复。
       if (session && isBackgroundTaskNotificationTarget(session)) return;
       if (session) {
+        // Listed group/IM lanes must stay silent just like the hidden-lane fallback.
+        // Main independently owns their Island errors and interaction requests.
+        if (session.companion?.role === 'group' || session.companion?.role === 'channel') return;
         const title = projectDraftSessionTitle(session.title, unnamedLabelRef.current);
         sendSessionEventNotification(sessionId, title, kind, {
           remoteDevice: !!session.deviceLinkDeviceId,
           remoteDeviceId: session.deviceLinkDeviceId,
+          ...options,
         });
         return;
       }
@@ -1230,7 +1391,8 @@ function ExpandedView({
         const botTitle = await botOwnedSessionNotificationTitle(sessionId);
         // 伙伴群专线不发系统通知,确认请求在群聊里提示(docs/product-rules/bot-group-chat.md §3)。
         if (botTitle === BOT_GROUP_LANE_SESSION) return;
-        sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind);
+        if (options) sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind, options);
+        else sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind);
       })();
     },
     [],
@@ -1240,11 +1402,17 @@ function ExpandedView({
     [fireSessionNotification],
   );
   const handleSessionError = useCallback(
-    (sessionId: string) => fireSessionNotification(sessionId, 'error'),
+    (sessionId: string, alertEventId?: string) => fireSessionNotification(
+      sessionId, 'error', alertEventId ? { alertEventId } : undefined,
+    ),
     [fireSessionNotification],
   );
   const handleSessionNeedsReply = useCallback(
-    (sessionId: string) => fireSessionNotification(sessionId, 'needs-reply'),
+    (sessionId: string, options?: {
+      inputHandoff?: true;
+      inputHandoffRequestId?: string;
+      alertEventId?: string;
+    }) => fireSessionNotification(sessionId, 'needs-reply', options),
     [fireSessionNotification],
   );
 
@@ -1259,12 +1427,15 @@ function ExpandedView({
   const { runningSessionIds, notifications, clearNotification } = useSessionRunningStatus(
     attentionSessionId,
     {
+      viewedSessionSource,
       onSessionDone: handleSessionDone,
       onSessionError: handleSessionError,
       onSessionNeedsReply: handleSessionNeedsReply,
     },
   );
   const remoteScheduleIndex = useRemoteScheduleIndex();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteWaitingRows = useRemoteSidebarWaitingRows();
   // Lead 的 kind / 未读已并入其 Worker 的出错 / 等待确认(lib/orcaLeadWorkerAttention.ts)。
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -1285,11 +1456,14 @@ function ExpandedView({
         : new Map([...remoteScheduleIndex, ...scheduleSessionIndex]),
     [scheduleSessionIndex, remoteScheduleIndex],
   );
+  const activityBySession = useAgentIslandActivityMap();
   const sidebarNotifications = useMemo(() => {
     const withOrcaLeads = mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention);
-    if (unreadScheduleSessionIds.size === 0) return withOrcaLeads;
-    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds]);
-  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds]);
+    const unreadPages = allSessionsForAttention.filter(session =>
+      session.source === 'plugin-page' && activityBySession.get(session.id)?.attention).map(session => session.id);
+    if (unreadScheduleSessionIds.size === 0 && !unreadPages.length) return withOrcaLeads;
+    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPages]);
+  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, activityBySession, allSessionsForAttention]);
   const remoteActivityRevision = useRemoteSessionActivityRevision();
 
   const markAutomationSessionRunsRead = useCallback(
@@ -1524,8 +1698,7 @@ function ExpandedView({
     sessionsHook.isLoading ||
     remoteSessionBootstrapLoading ||
     remoteDeviceDirectoryStatus === 'loading';
-  // 选中的远程机器尚在连接中(会话未同步)→ 用「连接中」占位替换空列表的「暂无对话」。
-  const selectedMachineConnecting = useSelectedMachineConnecting();
+  const selectedMachinePlaceholder = useSelectedMachinePlaceholder();
   // orca worker + status 过滤(**不含**机器过滤)—— 抽出给「机器过滤后渲染」与「全量项目宇宙」共用。
   const passesOrcaAndStatus = useCallback(
     (s: Session) => {
@@ -1533,6 +1706,10 @@ function ExpandedView({
       return matchesSidebarSessionStatus(s, filter.status, effectiveIncludeArchived);
     },
     [filter.status, effectiveIncludeArchived],
+  );
+  const projectAliasMembers = useMemo(
+    () => [...allSessionsForAttention, ...remoteProjectSessions],
+    [allSessionsForAttention, remoteProjectSessions],
   );
   const scopedSidebarSessions = useMemo(
     () =>
@@ -1552,37 +1729,69 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, localPlatform],
   );
 
+  const taskCreatorIndex = useTaskCreatorIndex();
+  const { hideAutomations, hideTaskCreated, creators, lastActivity } = filter;
+  const filterTaskSessions = useCallback(
+    (source: Session[]) => filterSidebarTasks(source, { hideAutomations, hideTaskCreated, creators, lastActivity }, taskCreatorIndex),
+    [hideAutomations, hideTaskCreated, creators, lastActivity, taskCreatorIndex],
+  );
   const activityFilteredSessions = useMemo(() => {
-    const cutoff = cutoffForLastActivity(filter.lastActivity);
-    if (cutoff === null) return sidebarSessions;
-    return sidebarSessions.filter((s) => sessionActivityMs(s) >= cutoff);
-  }, [sidebarSessions, filter.lastActivity]);
+    const tasks = filterTaskSessions(sidebarSessions);
+    return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
+      : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
+  }, [filterTaskSessions, sidebarSessions, filter.pluginSources]);
+  const statusIndependentSidebarSessions = useMemo(() => {
+    const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
+      .filter(session => !isOrcaWorkerSession(session)
+        && session.status !== 'deleted'
+        && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
+    return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
+  }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
+  const inboxFilter = filter.inbox;
+  const inboxSourceSessions = useMemo(
+    () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
+      .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
+  );
+  // A teammate's own conversations and its project's tasks stay out of the inbox until they need the
+  // owner; a task it opened elsewhere is ordinary work (shared with the phone).
+  const isInboxTeammateTask = isTeammateOwnInboxTask;
+  // Pins are shortcuts. Classify the task through its own project or dialogue in the inbox.
+  const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
+    undefined, localPlatform, undefined, projectAliasMembers);
+
   const activityFilteredPersistentLocalProjects = useMemo(
     () =>
       filterPersistentLocalProjectsByLastActivity(
-        visiblePersistentLocalProjects,
+        filter.creators === 'all' ? visiblePersistentLocalProjects : [],
         cutoffForLastActivity(filter.lastActivity),
       ),
-    [filter.lastActivity, visiblePersistentLocalProjects],
+    [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
 
   /* ---- Grouping & collapse ---- */
+  const { mode: taskListMode } = useTaskListMode();
+  const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   const allGroups = useProjectGroups(
-    sidebarSessions,
+    pinnedSourceSessions,
     projectAliases.aliases,
     false,
     visiblePersistentLocalProjects,
     localPlatform,
+    undefined,
+    projectAliasMembers,
   );
   // Project pinning is independent from conversation pinning. This catalogue
   // keeps pinned conversations inside their project solely for project identity
   // and project-level actions; the normal project tree above remains deduped.
   const allProjectGroups = useProjectGroups(
-    sidebarSessions,
+    pinnedSourceSessions,
     projectAliases.aliases,
     true,
     visiblePersistentLocalProjects,
     localPlatform,
+    undefined,
+    projectAliasMembers,
   );
   const groups = useProjectGroups(
     activityFilteredSessions,
@@ -1594,6 +1803,7 @@ function ExpandedView({
       activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects
       ? allGroups
       : undefined,
+    projectAliasMembers,
   );
   // 普通项目目录也需要保留「所有会话都已单独置顶」的项目身份，供用户继续
   // 从 ProjectNode 菜单置顶整个项目；实际项目子行在渲染前仍会排除已置顶会话。
@@ -1607,6 +1817,7 @@ function ExpandedView({
       activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects
       ? allProjectGroups
       : undefined,
+    projectAliasMembers,
   );
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
@@ -1623,8 +1834,10 @@ function ExpandedView({
   // 并非不存在;codex)。collapse 仍用机器过滤后的 activeWorkingDirs(collapseAll / isAllCollapsed
   // 针对当前可见项目),渲染也仍走机器过滤后的 allGroups / groups。
   const unfilteredProjectSessions = useMemo(
-    () => [...sessions, ...remoteProjectSessions].filter(passesOrcaAndStatus),
-    [sessions, remoteProjectSessions, passesOrcaAndStatus],
+    () => taskListMode === 'inbox'
+      ? projectAliasMembers.filter(s => !isOrcaWorkerSession(s) && s.status !== 'deleted')
+      : [...sessions, ...remoteProjectSessions].filter(passesOrcaAndStatus),
+    [taskListMode, projectAliasMembers, sessions, remoteProjectSessions, passesOrcaAndStatus],
   );
   const projectUniverse = useProjectGroups(
     unfilteredProjectSessions,
@@ -1632,6 +1845,8 @@ function ExpandedView({
     true,
     persistentLocalProjects,
     localPlatform,
+    undefined,
+    projectAliasMembers,
   );
   // Visibility is a negative overlay only. Keep the raw universe above for
   // filter/manual-order GC, and expose a separate catalogue to sidebar UI.
@@ -1644,7 +1859,7 @@ function ExpandedView({
   // query 非空时同一份顶部导航 sticky 钉住,结果替换下方列表,不再用 overlay 盖输入框。
   const { search, openSignal } = useConversationSearchContext();
   // 伙伴 / 群聊并入侧栏总搜索,命中排在会话结果之前。
-  const teammateMatches = useTeammateSearchMatches(search.trimmed);
+  const teammateMatches = useTeammateSearchMatches(search.pinnedOnly ? '' : search.trimmed, search.lockedSessionGroupName);
   const gcProjectKeys = useMemo(
     () => projectUniverse.projects.map((p) => p.projectKey),
     [projectUniverse.projects],
@@ -1661,12 +1876,13 @@ function ExpandedView({
    *   - 仍不命中 → toast 提示 + consume(避免 effect 循环)
    */
   const pendingFocus = usePendingProjectFocus();
+  const selfDeviceId = useOptionalAuthDeviceId();
   const isLoadingSessions = sessionsHook.isLoading;
   useEffect(() => {
     if (!pendingFocus) return;
     if (isLoadingSessions) return; // 等首次加载完
     const targetDir = pendingFocus.workingDir;
-    const targetKey = normalizeProjectKey(targetDir) ?? `local:${targetDir}`;
+    const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
     const representativeKey = findProjectRepresentativeKey(
       groupsWithPinnedProjects.projects,
       targetKey,
@@ -1690,12 +1906,16 @@ function ExpandedView({
       // 不能把用户持久化的机器多选集永久冲掉(重启后仍恢复原勾选)。
       setSelectedMachineIdTransient(MACHINE_ALL);
       return;
+    } else if (targetKey.startsWith('device:') && isLoadingSidebarSessions) {
+      return;
     } else {
       toast.warning(t('ccAgent.sidebar.deepLink.projectNotFound'));
     }
     consumePendingProjectFocus();
   }, [
     pendingFocus,
+    selfDeviceId,
+    isLoadingSidebarSessions,
     groupsWithPinnedProjects.projects,
     collapse,
     isLoadingSessions,
@@ -1728,40 +1948,32 @@ function ExpandedView({
     [collapse],
   );
 
-  /* ---- F-PJ-10: filter GC ----
-   * 等"至少 1 个 project 出现"再触发一次 filter.gc(activeWorkingDirs) 即可 ——
-   * 这一条件天然蕴含"sessions 已加载"。ref guard 保证只跑一次
-   * （ADR-6：避免循环依赖，GC 由编排层显式触发）。
-   */
-  const gcDoneRef = useRef(false);
-  useEffect(() => {
-    if (gcDoneRef.current) return;
-    if (projectUniverse.projects.length === 0) return;
-    // 用**全量**项目键 GC,不用机器过滤后的 activeWorkingDirs —— 否则某机器作用域下会把其它机器的
-    // 项目从已保存的项目过滤里误删(它们只是被隐藏、并非不存在)。
-    filter.gc(gcProjectKeys);
-    gcDoneRef.current = true;
-  }, [projectUniverse.projects.length, gcProjectKeys, filter]);
+  // GC uses the complete project catalogue for the current list mode, before
+  // machine/content filters, so temporarily hidden projects remain selected.
+  useSidebarFilterGc(taskListMode, gcProjectKeys, filter.gc);
 
   /* ---- F-PJ-10: 在 render 阶段把 filter.projects 应用到 ProjectNode 列表 ---- */
+  // A teammate handed to another computer: its project here is hidden until it comes back.
+  const teammatesElsewhere = useCompanionCloud().demotedBotIds;
   const visibleProjects = useMemo(() => {
     const notHidden = visibleSidebarProjects(
-      groupsWithPinnedProjects.projects,
+      withoutTeammateProjectsElsewhere(groupsWithPinnedProjects.projects, teammatesElsewhere),
       hiddenProjectKeys,
       localPlatform,
     );
     if (filter.projectsAsSet === null) return notHidden;
     const allowed = filter.projectsAsSet;
+    // A teammate's project is not a project choice; the teammate filter decides its tasks.
     return notHidden.filter((project) =>
-      projectFilterIncludes(allowed, project.projectKey, localPlatform),
+      isTeammateProjectPath(project.workingDir)
+      || projectFilterIncludes(allowed, project.projectKey, localPlatform),
     );
-  }, [groupsWithPinnedProjects.projects, hiddenProjectKeys, filter.projectsAsSet, localPlatform]);
+  }, [groupsWithPinnedProjects.projects, hiddenProjectKeys, filter.projectsAsSet, localPlatform, teammatesElsewhere]);
 
   /* ---- M41: Vendor 过滤 — 应用到 pinned / unclassified / project sessions ---- */
   const vendorPredicate = useMemo(() => {
-    if (filter.vendor === 'all') return null;
-    const v = filter.vendor;
-    return (s: { agentKind?: string | null }) => (s.agentKind ?? 'cc') === v;
+    const matchesHarness = harnessFilterPredicate(filter.vendor);
+    return matchesHarness ? (session: Parameters<typeof matchesHarness>[0] & { source?: string | null }) => session.source !== 'plugin-page' && matchesHarness(session) : null;
   }, [filter.vendor]);
 
   const pinnedProjectKeys = useMemo(() => {
@@ -1777,10 +1989,14 @@ function ExpandedView({
     [pinnedProjectKeys, localPlatform],
   );
 
-  const restorableProjectKeys = useMemo(
+  const provisionalProjectTaskId = useProvisionalDraftProjectTaskId();
+  // Only a restore operation needs this catalogue. Read current inputs after
+  // the awaited IPC instead of grouping twice on every sidebar update.
+  const getRestorableProjectKeys = useCallback(
     () =>
       collectRestorableProjectKeys({
         sessions: scopedSidebarSessions,
+        provisionalDraftTaskId: provisionalProjectTaskId,
         persistentLocalProjects: visiblePersistentLocalProjects,
         lastActivityCutoff: cutoffForLastActivity(filter.lastActivity),
         pinnedProjectKeys,
@@ -1789,6 +2005,7 @@ function ExpandedView({
       }),
     [
       filter.lastActivity,
+      provisionalProjectTaskId,
       localPlatform,
       pinnedProjectKeys,
       scopedSidebarSessions,
@@ -1796,8 +2013,8 @@ function ExpandedView({
       visiblePersistentLocalProjects,
     ],
   );
-  const restorableProjectKeysRef = useRef(restorableProjectKeys);
-  restorableProjectKeysRef.current = restorableProjectKeys;
+  const restorableProjectKeysRef = useRef(getRestorableProjectKeys);
+  restorableProjectKeysRef.current = getRestorableProjectKeys;
   const hiddenProjectComparisonKeys = useMemo(
     () => buildProjectKeyComparisonSet(hiddenProjectKeys, localPlatform),
     [hiddenProjectKeys, localPlatform],
@@ -1909,6 +2126,35 @@ function ExpandedView({
     if (filter.projectsAsSet === null) return sessions;
     return filter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? sessions : [];
   }, [groups.dialogues, vendorPredicate, filter.projectsAsSet]);
+  // Group actions include pinned and content-filtered members;
+  // allProjectGroups still respects device scope and task status.
+  const dialogueActionSessions = allProjectGroups.dialogues;
+  const dialogueFilterCount = taskListMode === 'inbox' ? dialogueActionSessions.length : allGroups.dialogues.length;
+  // Harness 筛选里的插件 Harness：当前范围内任务实际用到的；已勾选但暂时没有任务的也保留，
+  // 否则用户没有地方取消勾选。
+  const harnessOptionSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
+  const pluginHarnessOptions = useMemo(() => {
+    const options = new Map<string, SidebarPluginHarness>();
+    for (const session of harnessOptionSessions) {
+      const key = sessionHarnessKey(session);
+      if (!isPluginHarnessKey(key) || options.has(key)) continue;
+      options.set(key, {
+        key,
+        providerId: session.providerId ?? null,
+        deviceId: session.deviceLinkDeviceId,
+        agentDeviceId: session.agentDeviceId ?? undefined,
+        remoteHostId: session.remoteHostId,
+        deviceConnected: session.deviceLinkConnectionStatus !== 'disconnected'
+          && session.deviceLinkConnectionStatus !== 'connecting',
+      });
+    }
+    if (filter.vendor !== 'all') {
+      for (const key of filter.vendor) {
+        if (isPluginHarnessKey(key) && !options.has(key)) options.set(key, { key, providerId: key });
+      }
+    }
+    return [...options.values()];
+  }, [harnessOptionSessions, filter.vendor]);
 
   // 对话段排序状态提升到此处:DialogueSection(展开态)受控消费,rail 对话
   // 面板按同一排序渲染——否则折叠后面板的前 N 条/折叠溢出与展开态刚排好的
@@ -1953,15 +2199,17 @@ function ExpandedView({
     for (const [sessionId, kind] of attentionKinds) {
       if (kind === 'awaiting' || kind === 'error') waiting.add(sessionId);
     }
+    const base = {
+      runningSessionIds: displayRunningSessionIds,
+      attentionSessionIds: sidebarNotifications,
+      waitingSessionIds: waiting,
+      remoteUnreadScheduleRows,
+      remoteWaitingRows,
+    };
     const natural = sidebarPriorityContext(
-      {
-        runningSessionIds: displayRunningSessionIds,
-        attentionSessionIds: sidebarNotifications,
-        waitingSessionIds: waiting,
-      },
+      base,
       [
-        ...visibleProjects.flatMap((project) => project.sessions),
-        ...groups.bots.flatMap((bot) => bot.sessions),
+        ...allProjectGroups.projects.flatMap((project) => project.sessions),
         ...visibleDialogues,
         ...visibleUnclassified,
       ],
@@ -1978,6 +2226,7 @@ function ExpandedView({
       Date.now(),
     );
     return {
+      base,
       context: {
         ...natural,
         heldPriorityRanks: hold.heldPriorityRanks,
@@ -1989,16 +2238,34 @@ function ExpandedView({
     activeSessionId,
     attentionKinds,
     displayRunningSessionIds,
-    groups.bots,
     remoteActivityRevision,
+    remoteUnreadScheduleRows,
+    remoteWaitingRows,
     sidebarNotifications,
     urgentSet,
     viewedSessionId,
     visibleDialogues,
-    visibleProjects,
+    allProjectGroups.projects,
     visibleUnclassified,
   ]);
   const projectPriorityContext = projectPriorityProjection.context;
+  // 置顶区的顶层顺序独立；项目子任务继续遵循主列表排序。
+  const pinnedSortContext = filter.sortBy === 'priority' ? projectPriorityContext : undefined;
+  const sortedPinnedEntries = useMemo(
+    () => sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) =>
+      entry.kind === 'project'
+        ? {
+            ...entry,
+            displaySessions: sortSessionsForMainList(
+              entry.displaySessions ?? entry.project.sessions,
+              filter.sortBy,
+              pinnedSortContext,
+            ),
+          }
+        : entry,
+    ),
+    [visiblePinnedEntries, filter.pinnedSortBy, filter.sortBy, pinnedSortContext],
+  );
 
   const visibleProjectsWithVendor = useMemo(() => {
     const unpinnedProjects = visibleProjects.filter(
@@ -2012,14 +2279,11 @@ function ExpandedView({
       if (
         matchingSessions.length === 0 &&
         (!project.isPersistentLocal ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, filter.vendor)))
+          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
       )
         return [];
       return [
-        {
-          ...project,
-          sessions: matchingSessions.filter((session) => session.pinnedAt == null),
-        },
+        withProjectSessions(project, matchingSessions.filter((session) => session.pinnedAt == null)),
       ];
     });
     return sortProjectsForSidebar(
@@ -2035,10 +2299,79 @@ function ExpandedView({
     pinnedProjectComparisonKeys,
     localPlatform,
     vendorPredicate,
-    filter.vendor,
     hostProjectSort,
     projectPriorityContext,
   ]);
+
+  const inboxSessions = useMemo(() => {
+    const projects = visibleSidebarProjects(
+      withoutTeammateProjectsElsewhere(inboxGroups.projects, teammatesElsewhere),
+      hiddenProjectKeys, localPlatform,
+    ).filter(project =>
+      (inboxFilter.projectsAsSet === null || isTeammateProjectPath(project.workingDir)
+        || projectFilterIncludes(inboxFilter.projectsAsSet, project.projectKey, localPlatform)));
+    const scoped = [
+      ...projects.flatMap(project => project.sessions),
+      ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? inboxGroups.dialogues : []),
+      ...(inboxFilter.projects === 'all' ? inboxGroups.unclassified : []),
+    ];
+    const inboxVendorPredicate = harnessFilterPredicate(inboxFilter.vendor);
+    return inboxVendorPredicate ? scoped.filter(inboxVendorPredicate) : scoped;
+  }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, localPlatform,
+    inboxFilter]);
+
+  const inboxLocalUrgentSessionIds = useMemo(() => new Set(
+    [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
+  ), [scheduleSessionIndex]);
+  const inboxPriorityContext = useMemo(() => {
+    const base = projectPriorityProjection.context;
+    const attention = new Set(mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention));
+    const waiting = new Set(inboxLocalUrgentSessionIds);
+    for (const [id, kind] of attentionKinds) {
+      if (kind === 'awaiting' || kind === 'error') waiting.add(id);
+    }
+    for (const [id, info] of scheduleSessionIndex) {
+      if (info.hasUnreadRun) attention.add(id);
+    }
+    const seen = new Set<string>();
+    const held = new Map(base.heldPriorityRanks);
+    for (const { id } of inboxSessions) {
+      // A hold keyed only by task ID cannot identify a row when IDs collide.
+      if (seen.has(id)) held.delete(id);
+      seen.add(id);
+    }
+    return {
+      ...base,
+      runningSessionIds: displayRunningSessionIds,
+      attentionSessionIds: attention,
+      waitingSessionIds: waiting,
+      heldPriorityRanks: held,
+    };
+  }, [projectPriorityProjection.context, notifications, orcaLeadWorkerAttention,
+    attentionKinds, scheduleSessionIndex, inboxSessions, displayRunningSessionIds, inboxLocalUrgentSessionIds]);
+  const { now: inboxNow, hasUnread } = useInboxUnread(
+    inboxSessions, inboxPriorityContext, isInboxTeammateTask,
+  );
+  const inboxErrorSessionIds = useMemo(() => {
+    if (taskListMode !== 'inbox') return undefined;
+    const ids = new Set<string>();
+    for (const [sessionId, kind] of attentionKinds) {
+      if (kind === 'error') ids.add(sessionId);
+    }
+    return ids;
+  }, [taskListMode, attentionKinds]);
+
+  const inboxEnvironmentHealth = useEnvironmentHealthAlerts({
+    enabled: taskListMode === 'inbox',
+    localSessions: inboxSessions,
+    scheduleSessions: sessions,
+    errorSessionIds: inboxErrorSessionIds,
+  });
+  const reportUnread = useContext(InboxUnreadReporter);
+  useLayoutEffect(() => {
+    reportUnread?.(hasUnread);
+    return () => reportUnread?.(false);
+  }, [reportUnread, hasUnread]);
 
   // 折叠 rail 没有独立的 Pinned 项目瓷砖，因此项目面板必须保留置顶项目，
   // 否则侧栏折叠后这些项目及其取消置顶入口都会完全不可达。
@@ -2050,7 +2383,7 @@ function ExpandedView({
       if (
         matchingSessions.length === 0 &&
         (!project.isPersistentLocal ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, filter.vendor)))
+          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
       )
         return [];
       return [
@@ -2068,7 +2401,7 @@ function ExpandedView({
       localPlatform,
       projectPriorityContext,
     );
-  }, [visibleProjects, vendorPredicate, filter.vendor, hostProjectSort, localPlatform, projectPriorityContext]);
+  }, [visibleProjects, vendorPredicate, hostProjectSort, localPlatform, projectPriorityContext]);
 
   /**
    * Pinned 拖拽落定回调。SortableList 给的是当前 visible（含 vendor / projectsFilter
@@ -2094,13 +2427,13 @@ function ExpandedView({
       );
       const comparisonKey = (entryId: string) =>
         pinnedSidebarEntryComparisonKey(entryId, localPlatform);
-      const baseOrder = normalizeManualPinnedOrder(
+      const { baseOrder, order } = buildManualPinnedReorder(
         filter.manualPinnedOrder,
         fullActivePinnedIds,
+        visibleNewOrder,
         comparisonKey,
       );
-      const merged = mergeVisibleReorder(baseOrder, visibleNewOrder, comparisonKey);
-      void filter.setManualPinnedOrder(merged, fullActivePinnedIds, baseOrder).catch((err) => {
+      void filter.setManualPinnedOrder(order, fullActivePinnedIds, baseOrder).catch((err) => {
         log.warn('failed to persist pinned order', err);
         toast.error(t('ccAgent.sidebar.pinFailed'));
       });
@@ -2118,7 +2451,7 @@ function ExpandedView({
       (device) => device.deviceId,
     ),
   );
-  const hasVisibleSidebarContent =
+  const hasTaskListContent =
     (deviceGroupingAvailable &&
       filter.groupDevice &&
       hasSettledOnlineDeviceSection(
@@ -2126,10 +2459,11 @@ function ExpandedView({
         selectedMachineId,
         unsettledRemoteDeviceIds,
       )) ||
-    visiblePinnedEntries.length > 0 ||
     visibleUnclassified.length > 0 ||
     visibleProjectsWithVendor.length > 0 ||
     visibleDialogues.length > 0;
+  const hasVisibleSidebarContent = visiblePinnedEntries.length > 0
+    || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
   const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
@@ -2149,6 +2483,8 @@ function ExpandedView({
   runningSessionIdsRef.current = displayRunningSessionIds;
   const sidebarNotificationsRef = useRef(sidebarNotifications);
   sidebarNotificationsRef.current = sidebarNotifications;
+  const remoteWaitingRowsRef = useRef(remoteWaitingRows);
+  remoteWaitingRowsRef.current = remoteWaitingRows;
   // viewedSessionId 同理:handleActionClick 只在触发归档那一刻用它算重定向目标。
   const viewedSessionIdRef = useRef(viewedSessionId);
   viewedSessionIdRef.current = viewedSessionId;
@@ -2166,8 +2502,8 @@ function ExpandedView({
    * 任意扩展主题天然正确,不需要按主题取色。
    */
   /**
-   * 空白处右键打开的整理菜单(2026-08-12 用户裁决)。会话行 / 项目行 / 对话组头
-   * 都在自己的 onContextMenu 里 stopPropagation,冒泡到滚动容器的必然是空白区域。
+   * 空白处右键打开的整理菜单(2026-08-12 用户裁决)。任务行 / 项目行 / 对话组头
+   * 各自处理菜单，并在自己的 onContextMenu 里 stopPropagation。
    */
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useCallback((event: React.MouseEvent) => {
@@ -2255,8 +2591,7 @@ function ExpandedView({
     const isOutsideSearch = (event: Event) => {
       const target = event.target as Element | null;
       if (!target) return false;
-      if (target.closest('[data-conversation-search-surface]')) return false;
-      if (target.closest('[data-radix-popper-content-wrapper]')) return false;
+      if (target.closest(CONVERSATION_SEARCH_KEEPALIVE_SELECTOR)) return false;
       return true;
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -2277,8 +2612,9 @@ function ExpandedView({
   // 搜索结果替换同一滚动容器里的列表:打开 / 换词 / 换筛选时滚回顶部;
   // 清查询时还原搜索前记下的列表位置。
   const wasSearchActiveRef = useRef(false);
-  const searchProjectKey =
-    search.projectSelection === 'all' ? 'all' : search.projectSelection.join('\0');
+  const searchProjectKey = Array.isArray(search.projectSelection)
+    ? search.projectSelection.join('\0')
+    : search.projectSelection;
   useLayoutEffect(() => {
     const el = sidebarScrollRef.current;
     if (!el) return;
@@ -2303,8 +2639,8 @@ function ExpandedView({
   // 含远程会话:device-link 远程行也渲染在可选行里,bulk 选择/归档/删除必须能解析到它们
   // (否则选中远程行 → 计数加了但 archive/delete 查 sessionsById 落空、静默忽略)。
   const sessionsById = useMemo(
-    () => new Map([...sessions, ...remoteProjectSessions].map((session) => [session.id, session])),
-    [sessions, remoteProjectSessions],
+    () => new Map([...allSessionsForAttention, ...sessions, ...remoteProjectSessions].map((session) => [session.id, session])),
+    [allSessionsForAttention, sessions, remoteProjectSessions],
   );
   // 与 sessionsRef 同理:行级 handler 只在「点击那一刻」查表,不该因为表换了引用就
   // 重建自身 —— 否则 SessionItem 的 memo 会被整表打穿(SessionItem.tsx 不变量第 3 条)。
@@ -2380,7 +2716,39 @@ function ExpandedView({
     if (onScheduleMatch || onNewMakerMatch) handleClearSelection();
   }, [onScheduleMatch, onNewMakerMatch, handleClearSelection]);
 
-  const [linkingCodexProject, setLinkingCodexProject] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hasSidebarSelection) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.repeat ||
+        event.keyCode === 229 ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      if (isEditableKeyboardTarget(event.target)) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]',
+        )
+      ) {
+        return;
+      }
+      if (document.querySelector('[data-morph-side]')) return;
+      event.preventDefault();
+      handleClearSelection();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasSidebarSelection, handleClearSelection]);
+
 
   // 远程会话的已读回执有两类首发即失的场景,都靠本 memo 的 key 变化驱动重跑补发:
   //  1. 恢复 / 深链直开:effect 先于 remoteProjectsStore 完成 sessionId→deviceId 起源
@@ -2420,8 +2788,9 @@ function ExpandedView({
     }
     prevActiveRemoteActivitySigRef.current = activeRemoteActivitySig;
   }, [activeRemoteActivitySig, activeRemoteAttention]);
+  const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
   useEffect(() => {
-    if (!viewedSessionId) return;
+    if (!viewedSessionId || !viewingOrdinarySession) return;
     markAutomationSessionRunsRead(viewedSessionId);
     clearSystemSessionAttention(viewedSessionId);
   }, [
@@ -2429,73 +2798,54 @@ function ExpandedView({
     activeSessionRemoteReceiptKey,
     activeRemoteAttentionRev,
     markAutomationSessionRunsRead,
+    viewingOrdinarySession,
   ]);
 
   // 用户从 Dock badge / taskbar flash 点回 app 时,如果 viewedSessionId 没变,
   // route-driven effect 不会重跑,系统角标会残留。监听 window focus 兜底清当前
   // 注视中会话的角标,正好覆盖这一回流场景。
   useEffect(() => {
-    if (!viewedSessionId) return;
+    if (!viewedSessionId || !viewingOrdinarySession) return;
     const handler = () => {
       clearSystemSessionAttention(viewedSessionId);
     };
     window.addEventListener('focus', handler);
     return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId]);
+  }, [viewedSessionId, viewingOrdinarySession]);
 
   const handleSessionClick = useCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {
-      if (hasSessionSelectionModifier(modifiers)) {
-        if (modifiers?.shiftKey) {
-          const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
-          const visibleIdSet = new Set(visibleIds);
-          const anchorSessionId = selectionAnchorSessionIdRef.current;
-          const anchor =
-            anchorSessionId && visibleIds.includes(anchorSessionId) ? anchorSessionId : id;
-          const anchorIndex = visibleIds.indexOf(anchor);
-          const targetIndex = visibleIds.indexOf(id);
-          const rangeIds =
-            anchorIndex >= 0 && targetIndex >= 0
-              ? visibleIds.slice(
-                  Math.min(anchorIndex, targetIndex),
-                  Math.max(anchorIndex, targetIndex) + 1,
-                )
-              : [id];
-          setSelectedSessionIds((prev) => {
-            const next = modifiers.metaKey || modifiers.ctrlKey ? new Set(prev) : new Set<string>();
-            for (const rangeId of rangeIds) {
-              if (visibleIdSet.has(rangeId)) next.add(rangeId);
-            }
-            return next;
-          });
-          setSelectionAnchorSessionId((prev) => prev ?? id);
-          return;
-        }
-
-        setSelectedSessionIds((prev) => {
-          const next = new Set(prev);
-          if (next.has(id)) {
-            next.delete(id);
-          } else {
-            next.add(id);
-          }
-          return next;
-        });
-        setSelectionAnchorSessionId(id);
+      const action = resolveSidebarSessionClickAction({
+        id,
+        modifiers,
+        selectedIds: selectedSessionIdsRef.current,
+        anchorId: selectionAnchorSessionIdRef.current,
+        getVisibleIds: () => getVisibleSidebarSessionIds(sidebarScrollRef.current),
+      });
+      if (action.kind === 'update-selection') {
+        setSelectedSessionIds(action.selectedIds);
+        setSelectionAnchorSessionId(action.anchorId);
         return;
       }
-
-      if (selectedSessionIdsRef.current.size > 0) {
+      const target = sessionsByIdRef.current.get(id);
+      if (action.kind === 'open-new-window') {
+        if (target && isRemoteSessionWriteBlocked(target)) {
+          toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
+          return;
+        }
+        void openTargetInNewWindow(id, target?.deviceLinkDeviceId);
+        return;
+      }
+      if (action.clearSelection) {
         setSelectedSessionIds(new Set());
       }
-      setSelectionAnchorSessionId(id);
+      setSelectionAnchorSessionId(action.anchorId);
       // 清点会先于路由更新抹掉 attention。必须先按当前档位钉住,否则
       // ProjectsSection 首次 hold 只能读到 rest,刚打开的完成未读仍会立刻沉底。
       const waiting = new Set(urgentSetRef.current);
       for (const [sessionId, kind] of attentionKindsRef.current) {
         if (kind === 'awaiting' || kind === 'error') waiting.add(sessionId);
       }
-      const target = sessionsByIdRef.current.get(id);
       holdSidebarViewedPriority(
         id,
         sidebarPriorityContext(
@@ -2503,20 +2853,35 @@ function ExpandedView({
             runningSessionIds: runningSessionIdsRef.current,
             attentionSessionIds: sidebarNotificationsRef.current,
             waitingSessionIds: waiting,
+            remoteWaitingRows: remoteWaitingRowsRef.current,
           },
           target ? [target] : [],
           (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
         ),
       );
       // F-SB-7: Clear done notification on click
-      clearNotification(id);
-      markAutomationSessionRunsRead(id);
-      clearSystemSessionAttention(id);
+      if (target && target.source !== 'plugin-page') {
+        clearNotification(id);
+        markAutomationSessionRunsRead(id);
+        clearSystemSessionAttention(id);
+      }
+      if (target?.orcaRole === 'lead') {
+        const worker = pendingOrcaWorkerQuestion(id);
+        if (worker) {
+          makerChatStore.setAskUserViewerState(worker.chatSessionId, 'expanded');
+          const search = target.deviceLinkDeviceId ? new URLSearchParams({ device: target.deviceLinkDeviceId }).toString() : '';
+          navigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
+          return;
+        }
+        if (makerChatStore.getRunningSnapshot().get(id)?.hasPendingAskUser) {
+          makerChatStore.setAskUserViewerState(id, 'expanded');
+        }
+      }
       if (id === activeSessionIdRef.current) return; // No duplicate navigate.
       if (import.meta.env.DEV) perfLog.debug(`sidebar:click sid=${id}`); // 纯诊断,生产剔除
       navigate(await resolveSessionRoute(id, target));
     },
-    [navigate, clearNotification, markAutomationSessionRunsRead],
+    [navigate, clearNotification, markAutomationSessionRunsRead, t],
   );
 
   /* ---- mod+1..9 快速切换对话 + 按住修饰键浮现序号徽标(复刻 Codex 桌面版) ----
@@ -2661,29 +3026,10 @@ function ExpandedView({
       // device-link 远程项目:与本地一致先跳草稿页(主页)。草稿带上 deviceLink 目标
       // (workingDir + deviceId),草稿页显示"为远程设备新建"横幅,首条消息发出时再经
       // 隧道在被控端建会话(NewMakerDraftRoute 的 handleSend 远程分支)。
-      // 与创建页两条换设备路径同口径:被控端的能力 / 供应商 / Git safety 快照「拉一次、无 TTL、
-      // 只在设备下线才 evict」,它一直在线期间装了新模型或改了供应商,控制端不会知道 —— 草稿页
-      // 挂载时 hook 直接命中旧缓存,composer 会显示并向它提交可能已不支持的 model / provider。
-      // 这条路径是既有的(#807 未改动它),但缺口同类,一并补上,免得只有创建页那两条是对的。
-      //
-      // **evict 必须配对一次 fetch**(Codex review 第 32 轮 P1)。evict 不是幂等清理:
-      // evictDeviceCapabilities / evictDeviceProviders 会 notify `{ status: 'loading' }`,好让已挂载
-      // 的 hook 立刻知道旧快照失效。而两个 hook 的 fetch effect deps 是 `[agentKind, deviceId]` ——
-      // 用户**已经在** /cc-agent/new 且目标就是这台设备时,patchNewMakerDraft 保持同一 deviceId、
-      // navigate 到同一路由,deps 都不变,于是没有任何东西会去重拉:capabilitiesLoading 永久为真,
-      // 发送与新建目标的 gate 永久拒绝创建,用户只能切设备或重进路由才能恢复。
-      //
-      // 这里选 prefetch 而不是「同设备就跳过 evict」:刷新本身正是这条路径想要的(见上一段),
-      // 只是刷新 = 作废 + 重取,不能只做前一半。同款做法见 useDeviceLinkRemoteProjects 处理
-      // `maker:provider:changed` push 的那段(evict 紧跟 prefetch),那是本仓这条规则的既有范例。
-      //
-      // gitSafety 的 evict 不 notify loading,所以它不会卡住发送;但它的 effect deps 也是
-      // `[deviceId]`、同样不会自动重拉,不 prefetch 会让 Codex Rewind 的入口一直隐藏,
-      // 所以三个一并补齐。fire-and-forget:三个 prefetch 内部都自行 swallow 错误。
+      // Prefetch shares valid catalog entries and in-flight reads. Catalog changes,
+      // disconnects and permission expiry already invalidate the device snapshot.
       if (project.deviceLinkDeviceId) {
         const targetDeviceId = project.deviceLinkDeviceId;
-        evictDeviceCapabilities(targetDeviceId);
-        evictDeviceProviders(targetDeviceId);
         evictDeviceGitSafetySettings(targetDeviceId);
         void Promise.all([
           prefetchDeviceCapabilities(targetDeviceId),
@@ -2691,6 +3037,14 @@ function ExpandedView({
           prefetchDeviceGitSafetySettings(targetDeviceId),
         ]);
       }
+      rememberDeviceTaskWorkspace(
+        getDataOwnerGeneration().dataOwnerId,
+        project.deviceLinkDeviceId ?? null,
+        {
+          remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
+          workingDir: project.workingDir,
+        },
+      );
       patchNewMakerDraft({
         workingDir: project.workingDir,
         remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
@@ -2702,42 +3056,13 @@ function ExpandedView({
     [handleClearSelection, navigate, t],
   );
 
-  const handleCreateProject = useCallback(async () => {
-    const hiddenProjectKeysAtPickerOpen = new Set(hiddenProjectKeys);
-    try {
-      const result = await window.electronAPI.showOpenDirectoryDialog();
-      if (result.canceled || !result.path) return;
-      const localProjectKey = normalizeProjectKey(result.path);
-      if (localProjectKey?.startsWith('local:')) {
-        const restored = await restoreHiddenProjectIfPresent({
-          projectKey: localProjectKey,
-          wasHiddenAtPickerOpen: isProjectHidden(
-            localProjectKey,
-            hiddenProjectKeysAtPickerOpen,
-            localPlatform,
-          ),
-          setProjectHidden,
-          getCurrentProjectKeys: () => restorableProjectKeysRef.current,
-          ensureProjectIncluded: filter.ensureProjectIncluded,
-          localPlatform,
-        });
-        if (restored) return;
-      }
-      handleClearSelection();
-      patchNewMakerDraft({ workingDir: result.path, remoteHostId: null });
-      navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
-    } catch (err) {
-      log.warn('create project directory picker failed', err);
-      toast.error(t('ccAgent.sidebar.createProjectFailed'));
-    }
-  }, [
-    filter.ensureProjectIncluded,
-    handleClearSelection,
-    hiddenProjectKeys,
-    navigate,
-    setProjectHidden,
-    t,
-  ]);
+  const [creatingProject, setCreatingProject] = useState<{
+    target: DialogueDeviceTarget | null;
+  } | null>(null);
+  const handleCreateProject = useCallback(
+    (target: DialogueDeviceTarget | null) => setCreatingProject({ target }),
+    [],
+  );
 
   /**
    * 新建对话。目标设备两种来源:
@@ -2766,39 +3091,11 @@ function ExpandedView({
     [handleClearSelection, navigate, selectedDialogueDeviceResolution],
   );
 
-  const handleLinkCodexProject = useCallback(
-    async (project: ProjectNode) => {
-      if (linkingCodexProject) return;
-      setLinkingCodexProject(project.projectKey);
-      try {
-        const result = await window.electronAPI.localDb.sessionImport.linkCodexProject(
-          project.workingDir,
-        );
-        if (result.inserted > 0 || result.updated > 0) {
-          toast.success(
-            t('ccAgent.sidebar.projectAction.syncCodexDone', {
-              inserted: result.inserted,
-              updated: result.updated,
-            }),
-          );
-          emitRefresh();
-        } else if (result.matched > 0) {
-          toast.warning(t('ccAgent.sidebar.projectAction.syncCodexAlreadyLinked'));
-        } else {
-          toast.warning(t('ccAgent.sidebar.projectAction.syncCodexNone'));
-        }
-      } catch (err) {
-        log.error('[link codex project]', err);
-        toast.error(
-          t('ccAgent.sidebar.projectAction.syncCodexFailed', {
-            error: err instanceof Error ? err.message : String(err),
-          }),
-        );
-      } finally {
-        setLinkingCodexProject(null);
-      }
+  const handleImportFromTools = useCallback(
+    (project: ProjectNode) => {
+      navigate(`/settings?tab=import&project=${encodeURIComponent(project.workingDir)}`);
     },
-    [linkingCodexProject, t],
+    [navigate],
   );
 
   /* ---- Project 行内的 Open Explorer 按钮：在系统文件管理器中打开 workingDir ----
@@ -2820,54 +3117,26 @@ function ExpandedView({
     [t],
   );
 
-  /* ---- Project 行内的 Browse Files 按钮：进入 workdir 文件浏览模式 ----
-   * 策略:
-   *   1. 当前 active session 在该 project → 直接 navigate('/cc-agent/files/<active>')
-   *      (chat rail 自然继承当前会话上下文,符合设计稿"继承当前打开的 session"行为)。
-   *   2. 否则挑该 project 下最近活跃的非 archived session → navigate(...)
-   *   3. 完全没有 session → toast 提示先建一个会话。
-   * 二次确认对话框(设计稿里的 "switch session?" 弹窗)留待后续迭代,先以静默切换 + toast
-   * 提示落地最小可用版。
-   */
   const handleBrowseFiles = useCallback(
     (project: ProjectNode) => {
-      const targetProjectKey = project.projectKey;
-      const inProject = (s: (typeof sessions)[number]): boolean =>
-        projectIdentityKeyForSession(s) === targetProjectKey && s.status !== 'deleted';
-      const navigateToProjectSession = (id: string) => {
-        if (project.scope === 'remote') {
-          navigate(`/cc-agent/${id}`);
-          return;
-        }
-        navigate(`/cc-agent/files/${id}`);
-      };
-
-      // 优先用 active session(若属于这个 project)。
-      if (activeSessionId) {
-        const active = sessions.find((s) => s.id === activeSessionId);
-        if (active && inProject(active)) {
-          navigateToProjectSession(activeSessionId);
-          return;
-        }
-      }
-      // 否则取该 project 下 updatedAt 最大的 session(sessions 已按 updatedAt desc 排好)。
-      const fallback = sessions.find(inProject);
-      if (fallback) {
-        navigateToProjectSession(fallback.id);
-        return;
-      }
-      toast.warning(t('ccAgent.sidebar.browseEmpty'));
+      const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
+      const href = projectFilesRoute(project, activeSessionId, candidates);
+      if (href) navigate(href);
+      else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     },
-    [activeSessionId, sessions, navigate, t],
+    [activeSessionId, remoteProjectSessions, sessions, navigate, t],
   );
 
   /* ---- Rename handler ---- */
   const handleRename = useCallback(
-    async (sessionId: string, editedTitle: string) => {
-      const session = sessionsByIdRef.current.get(sessionId);
+    async (sessionId: string, editedTitle: string, sessionOverride?: Session) => {
+      const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       if (isRemoteSessionWriteBlocked(session)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-        return;
+        return false;
+      }
+      if (session?.deviceLinkDeviceId) {
+        remoteProjectsStore.pinSessionOrigin(session.deviceLinkDeviceId, session.id);
       }
       // SessionItem / SessionCard 的重命名输入框预填的是**显示标题**(legacy automation
       // 会话已剥掉 `[Schedule] ` 前缀),直接落库会让它从 automation 分组里消失。提交前
@@ -2876,15 +3145,19 @@ function ExpandedView({
       // 取旧值用于失败回滚，乐观先 patch（不刷整列表，列表顺序保持稳定）
       // 保持读 sessions(而非 sessionsById):后者含 remoteProjectSessions,换源会连带
       // 改变远程会话的回滚行为,不在本次修复范围内。
-      const oldTitle = sessionsRef.current.find((s) => s.id === sessionId)?.title;
+      const oldTitle =
+        sessionsRef.current.find((s) => s.id === sessionId)?.title ??
+        (!session?.deviceLinkDeviceId ? session?.title : undefined);
       patchLocal(sessionId, { title: newTitle });
       try {
         // 远程会话:patch-meta 经隧道写被控端 → 广播 sessions:patched → applyPatch 更新远程分片(纯镜像)。
         await sessionService.patchMeta(sessionId, { title: newTitle });
+        return true;
       } catch (err) {
         log.error('[session rename]', err);
         toast.error(t('ccAgent.sidebar.renameFailed'));
         if (oldTitle !== undefined) patchLocal(sessionId, { title: oldTitle });
+        return false;
       }
     },
     [patchLocal, t],
@@ -2900,45 +3173,24 @@ function ExpandedView({
         throw err;
       }
     },
-    [projectAliases, t],
-  );
-
-  const handleRemoveProjectFromSidebar = useCallback(
-    async (project: ProjectNode) => {
-      // Add Project currently restores local directories only, so remote
-      // projects do not expose this action until they have a symmetric path.
-      if (project.scope !== 'local') return;
-      const confirmed = await confirmDialog({
-        title: t('ccAgent.sidebar.projectAction.removeFromSidebarConfirmTitle', {
-          name: project.displayName,
-        }),
-        description: t('ccAgent.sidebar.projectAction.removeFromSidebarConfirmDescription'),
-        confirmText: t('ccAgent.sidebar.projectAction.removeFromSidebarConfirmAction'),
-        autoFocusConfirm: true,
-      });
-      if (!confirmed) return;
-      try {
-        await setProjectHidden(project.projectKey, true);
-        handleClearSelection();
-        railPanelStore.closeAll();
-      } catch (err) {
-        log.warn('remove project from sidebar failed', err);
-        toast.error(t('ccAgent.sidebar.projectAction.removeFromSidebarFailed'));
-      }
-    },
-    [confirmDialog, handleClearSelection, setProjectHidden, t],
+    [projectAliases.updateAlias, t],
   );
 
   /* ---- Pin / Unpin handler ---- */
   const handleTogglePin = useCallback(
-    async (sessionId: string, currentlyPinned: boolean) => {
-      const session = sessionsByIdRef.current.get(sessionId);
+    async (sessionId: string, currentlyPinned: boolean, sessionOverride?: Session) => {
+      const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       if (isRemoteSessionWriteBlocked(session)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-        return;
+        return false;
+      }
+      if (session?.deviceLinkDeviceId) {
+        remoteProjectsStore.pinSessionOrigin(session.deviceLinkDeviceId, session.id);
       }
       // 同 handleRename:回滚值刻意仍读 sessions,不换成 sessionsById。
-      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      const current =
+        sessionsRef.current.find((s) => s.id === sessionId) ??
+        (!session?.deviceLinkDeviceId ? session : undefined);
       const oldPinnedAt = current?.pinnedAt ?? null;
       const oldSummary = current?.summary ?? null;
       const newPinnedAt = currentlyPinned ? null : new Date().toISOString();
@@ -2957,6 +3209,7 @@ function ExpandedView({
       try {
         // 远程会话:patch-meta → 广播 sessions:patched → applyPatch 更新远程分片(纯镜像)。
         await sessionService.patchMeta(sessionId, { pinnedAt: newPinnedAt });
+        return true;
       } catch (err) {
         log.error('[session pin]', err);
         toast.error(t('ccAgent.sidebar.pinFailed'));
@@ -2966,6 +3219,7 @@ function ExpandedView({
             ? { pinnedAt: oldPinnedAt, summary: oldSummary }
             : { pinnedAt: oldPinnedAt },
         );
+        return false;
       }
     },
     // 只依赖 filter.promotePin(useCallback 稳定),不要整个 filter ——
@@ -2988,7 +3242,7 @@ function ExpandedView({
         toast.error(t('ccAgent.sidebar.pinFailed'));
       }
     },
-    [filter, t],
+    [filter.removePin, filter.promotePin, t],
   );
 
   // Event-only state: metadata updates recreate the collapsed Set even when
@@ -2997,9 +3251,23 @@ function ExpandedView({
   useLayoutEffect(() => {
     collapsedProjectsForMoveRef.current = collapse.collapsed;
   }, [collapse.collapsed]);
+  const [newProjectSessionId, setNewProjectSessionId] = useState<string | null>(null);
+  const closeNewProjectDialog = useCallback((open: boolean) => {
+    if (!open) setNewProjectSessionId(null);
+  }, []);
+  const handleProjectCreated = useCallback(
+    (sessionId: string, result: CreateProjectFromTaskResult) => {
+      patchLocal(sessionId, { ...result.session, workspaceKind: 'project' });
+      const normalized = normalizeWorkingDir(result.workingDir);
+      if (normalized) collapse.expand(projectIdentityKey('local', normalized, null));
+      void recentWorkdirsStore.forceRefresh().catch(() => undefined);
+      toast.success(t('ccAgent.sidebar.newProjectDialog.done'));
+    },
+    [collapse.expand, patchLocal, t],
+  );
   const handleMoveSession = useCallback(
-    async (sessionId: string, target: SessionMoveTarget) => {
-      const session = sessionsByIdRef.current.get(sessionId);
+    async (sessionId: string, target: SessionMoveTarget, sessionOverride?: Session) => {
+      const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       if (!session) return;
       if (session.remoteHostId || session.deviceLinkDeviceId) {
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRemoteUnsupported'));
@@ -3019,6 +3287,11 @@ function ExpandedView({
         // resolveSession 失败时不阻断移动；它只是 IM 接管保护的额外检查。
       }
 
+      if (target.kind === 'newProject') {
+        setNewProjectSessionId(sessionId);
+        return;
+      }
+
       let targetWorkingDir = target.kind === 'project' ? target.workingDir : undefined;
       if (target.kind === 'browseProject') {
         try {
@@ -3034,14 +3307,14 @@ function ExpandedView({
 
       const oldPatch = {
         workingDir: session.workingDir,
+        projectDir: session.projectDir,
         workspaceKind: session.workspaceKind,
       };
       if (target.kind !== 'dialogue' && !targetWorkingDir) return;
-      const nextPatch =
-        target.kind === 'dialogue'
-          ? { workspaceKind: 'dialogue' as const }
-          : { workingDir: targetWorkingDir, workspaceKind: 'project' as const };
-      patchLocal(sessionId, nextPatch);
+      const request = target.kind === 'dialogue'
+        ? { workspaceKind: 'dialogue' as const }
+        : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
+      patchLocal(sessionId, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
       let expandedProjectKey: string | null = null;
       let wasExpandedProjectCollapsed = false;
       if (targetWorkingDir) {
@@ -3053,7 +3326,8 @@ function ExpandedView({
         }
       }
       try {
-        await sessionService.update(sessionId, nextPatch);
+        const moved = await sessionService.update(sessionId, request);
+        patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
         if (target.kind !== 'dialogue') {
           void recentWorkdirsStore.forceRefresh().catch(() => undefined);
         }
@@ -3070,13 +3344,12 @@ function ExpandedView({
         if (expandedProjectKey && wasExpandedProjectCollapsed) {
           collapse.setCollapsed(expandedProjectKey, true);
         }
-        toast.error(
-          t(
-            target.kind === 'dialogue'
-              ? 'ccAgent.sidebar.sessionMenu.moveToDialogueFailed'
-              : 'ccAgent.sidebar.sessionMenu.moveToProjectFailed',
-          ),
-        );
+        // 归属守卫在主进程唯一权威地拒绝跨根移动（在关 runtime / 写库 / 转录迁移之前，
+        // 不留部分写入）；被它拒绝时给产品既定的「暂不支持移出 worktree」说明，其它
+        // 失败照旧用通用报错文案。
+        const feedback = sessionMoveFailureFeedback(target.kind, err);
+        if (feedback.level === 'warning') toast.warning(t(feedback.key));
+        else toast.error(t(feedback.key));
       }
     },
     [collapse.expand, collapse.setCollapsed, effectiveRunningSessionIds, patchLocal, t],
@@ -3085,9 +3358,9 @@ function ExpandedView({
   /* ---- Delete / Archive / Unarchive action handlers ----
    * delete 走 ConfirmDialog —— 不可逆，必须确认；
    * archive / archive-now 都直接执行，不弹确认框：归档可逆（菜单里就有「恢复」），
-   *   行内入口本身已经是两步确认，菜单入口再弹一次纯属多余摩擦。唯一例外是
-   *   worktree 有未提交改动 —— 归档会顺带回收 worktree，这时升级到 ConfirmDialog
-   *   展示 dirty warning；
+   *   行内入口本身已经是两步确认，菜单入口再弹一次纯属多余摩擦。例外有两个：
+   *   worktree 有未提交改动 —— 归档会顺带回收 worktree；任务绑定了 active 自动化
+   *   —— 后续运行会恢复原任务。这两种情况升级到 ConfirmDialog 展示对应提醒；
    * unarchive 是 archive 的反向操作，无副作用，直接 patch 即可，不弹确认。
    *
    * 执行序列（关子进程 / 写库 / 乐观补丁 / 释放内存 / refresh / 跳转）抽在
@@ -3121,15 +3394,69 @@ function ExpandedView({
   const handleActionClick = useCallback(
     async (
       sessionId: string,
-      action: 'delete' | 'archive' | 'archive-now' | 'unarchive',
+      action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
       sharedTaskId?: string,
+      sessionOverride?: Session,
     ) => {
-      const session = sessionsByIdRef.current.get(sessionId);
-      if (isRemoteSessionWriteBlocked(session)) {
+      const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
+      const offlineDeviceId = session?.deviceLinkDeviceId;
+      const statusWriteTarget: sessionService.SessionStatusWriteTarget | undefined = sessionOverride
+        ? (offlineDeviceId ? { kind: 'device-link', deviceId: offlineDeviceId } : { kind: 'local' })
+        : undefined;
+      const canHandleOfflineInbox =
+        Boolean(offlineDeviceId) &&
+        isRemoteSessionWriteBlocked(session) &&
+        !isSharedTaskPeer(offlineDeviceId ?? '');
+      if (action === 'unarchive' && canHandleOfflineInbox && offlineDeviceId) {
+        if (getOfflineInboxIntent(offlineDeviceId, sessionId)?.kind === 'complete') {
+          try {
+            await removeOfflineInboxIntent(offlineDeviceId, sessionId);
+          } catch {
+            toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+          }
+          return;
+        }
+      }
+      if (isRemoteSessionWriteBlocked(session) && !(action === 'complete' && canHandleOfflineInbox)) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
-      const isArchiveLike = action === 'archive' || action === 'archive-now';
+      // Snapshot the displayed queue before the inbox hides the clicked row. At commit,
+      // skip siblings the user has since completed and respect any intervening navigation.
+      const inbox = action === 'complete' && viewedSessionIdRef.current === sessionId
+        ? sidebarScrollRef.current?.querySelector('[data-task-inbox-section="inbox"]')
+        : null;
+      const anchor = `session:${sessionId}`;
+      const order = inbox ? [...getVisibleInboxTargets(inbox).keys()] : [];
+      const advanceInbox = () => {
+        if (!inbox?.isConnected || !isSessionRemovalRouteCurrent(sessionId)) return;
+        const available = getVisibleInboxTargets(inbox);
+        available.delete(anchor);
+        const remaining = [...available.keys()];
+        const removed = new Set(order.filter(id => !available.has(id)));
+        // Removing the last of the first 20 rows can reveal another task below it.
+        const original = new Set(order);
+        const queue = [...order, ...remaining.filter(id => !original.has(id))];
+        const key = pickSessionIdAfterRemoval(queue, removed, anchor) ?? remaining[0];
+        const next = key ? available.get(key) : undefined;
+        if (next) void handleSessionClick(next.sessionId);
+        else navigate('/cc-agent/new', { state: { workspacePrompt: 'generic' } });
+      };
+      if (action === 'complete' && canHandleOfflineInbox && offlineDeviceId && session) {
+        const rawHostSession =
+          remoteProjectsStore
+            .getDeviceSessions(offlineDeviceId)
+            .find((row) => row.id === sessionId) ?? session;
+        try {
+          await queueOfflineInboxComplete(offlineDeviceId, sessionId, rawHostSession);
+          advanceInbox();
+          return 'handled' as const;
+        } catch {
+          toast.error(t('ccAgent.sidebar.archiveFailed'));
+        }
+        return;
+      }
+      const isArchiveLike = action === 'archive' || action === 'archive-now' || action === 'complete';
       // 执行中的 session 不允许归档 —— 让用户先停下当前任务
       if (isArchiveLike && archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) return;
       // 被 IM 接管中的 session 不允许归档 —— 接管方还在操控，先收回再归档。
@@ -3156,92 +3483,227 @@ function ExpandedView({
         toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
         return true;
       };
+      // For a pinned task or an active automation, Done settles this round without archiving.
+      if (action === 'complete') {
+        const keepActive = await shouldKeepCompletedTaskActive(sessionId, session);
+        if (keepActive) {
+          if (await blockedByAttachment()) return;
+          const read = await markSessionsRead([sessionId], session?.deviceLinkDeviceId ?? undefined, { announce: false });
+          if (!read) return;
+          advanceInbox();
+          // The inbox owns the reactive placement of this explicit successful action.
+          return 'marked-read' as const;
+        }
+      }
       // 归档一律不弹确认框:它是可逆的(菜单里就有「恢复」),菜单入口与行内
       // 快捷按钮同一口径直接执行 —— 行内那个本身已经是两步确认。
-      // 唯一例外是 worktree 有未提交改动:归档会顺带回收 worktree,这时升级到
-      // 确认弹窗展示 dirty warning,不让改动被静默带走。
+      // 例外:worktree 有未提交改动(归档会顺带回收 worktree)、或任务绑定了
+      // active 自动化(后续运行会恢复原任务),这时升级到确认弹窗展示对应提醒。
       if (isArchiveLike) {
-        // 接管拦截先结算:被接管时不该弹任何归档确认。
-        if (await blockedByAttachment()) return;
-        // **worktree 预检必须是最后一个前置条件**(codex review):它之后再 await
-        // 任何东西(比如原来排在后面的接管查询),都会给「clean 结论」留一段失效
-        // 窗口 —— 编辑器或收尾中的 agent 在那段时间写脏工作区,归档就不带警告地
-        // 过去了。并行没有丢:菜单打开 / 亮出 Confirm 胶囊时的 prefetch 已经把查询
-        // 发出去并热了 git cache,而这里 resolve 对 clean 一律重查(见
-        // worktreeRemovalWarning 的非对称复用),拿到的是此刻的结论。
-        //
-        // 窗口不可能压到零 —— 从这次查询返回到 main 侧真正 `git worktree remove`
-        // 之间还有写库和回收链;那一段由 main 在删除前重新检测 + auto-stash 兜住
-        // (WorktreeManager.removeWorktreeForSession),renderer 这层负责的是「别拿
-        // 明显过期的结论免掉确认」。
-        //
-        // 预检与确认期间保留列表行和当前任务；只有确定归档后才隐藏并跳离。
-        const preflight = await resolveWorktreeRemovalPreflight(
-          sessionId,
-          session?.deviceLinkDeviceId,
-        );
-        // 免确认的判据是「**确认**干净」,不是「不是脏的」:'unknown'(预检失败)
-        // 同样要弹确认框,否则归档会静默回收可能带着未提交改动的 worktree
-        // (greptile review)。'unknown' 时不摆 dirty 警告文案 —— 那会谎称有改动,
-        // 走的是普通归档确认。
-        if (preflight !== 'clean') {
-          setConfirm({
-            open: true,
-            sessionId,
-            action: 'archive',
-            dirtyWorktree: preflight === 'dirty',
-            sharedTaskId,
-          });
-          return;
-        }
-        // 重定向判定用 viewedSessionId:files 路由下归档「正在浏览的会话」也要
-        // 跳离失效的文件视图(codex review;正常路由下两者恒等)。经 ref 读:它随
-        // 路由切换而变,留在 deps 里会让本 handler 每次切换都重建、打穿整表 memo。
-        // Preflight may have outlived the idle state; sharing must stay open when blocked.
-        if (archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) return;
-        if (!(await closeOwnedSharedTask(sharedTaskId))) {
-          return;
-        }
-        await runSessionAction(sessionId, 'archive', {
-          activeSessionId: viewedSessionIdRef.current,
+        const archived = await runSessionAction(sessionId, 'archive', {
+          activeSessionId: inbox ? null : viewedSessionIdRef.current,
+          ...(statusWriteTarget && { statusWriteTarget }),
+          prepareArchive: async (isCurrent) => {
+            // 接管拦截先结算:被接管时不该弹任何归档确认。
+            if (await blockedByAttachment()) return false;
+            // 自动化绑定读本地缓存,放在 worktree 预检之前,不占用预检之后的窗口。
+            // 收件箱「完成」单击生效:不再提醒自动化会恢复任务(安静的一轮会放回已处理,
+            // archive-pauses-automations.md);未提交改动的确认照常保留。
+            const boundSchedules = action === 'complete'
+              ? []
+              : (await loadActiveBoundSchedules([
+                  { id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole },
+                ])).get(sessionId) ?? [];
+            // **worktree 预检必须是最后一个前置条件**(codex review):它之后再 await
+            // 任何东西(比如原来排在后面的接管查询),都会给「clean 结论」留一段失效
+            // 窗口 —— 编辑器或收尾中的 agent 在那段时间写脏工作区,归档就不带警告地
+            // 过去了。并行没有丢:菜单打开 / 亮出 Confirm 胶囊时的 prefetch 已经把查询
+            // 发出去并热了 git cache,而这里 resolve 对 clean 一律重查(见
+            // worktreeRemovalWarning 的非对称复用),拿到的是此刻的结论。
+            //
+            // 窗口不可能压到零 —— 从这次查询返回到 main 侧真正 `git worktree remove`
+            // 之间还有写库和回收链;那一段由 main 在删除前重新检测 + auto-stash 兜住
+            // (WorktreeManager.removeWorktreeForSession),renderer 这层负责的是「别拿
+            // 明显过期的结论免掉确认」。
+            //
+            // 远程列表行已经乐观换桶；确认期间保持叠加层，取消或拦截才恢复。
+            const preflight = await resolveWorktreeRemovalPreflight(
+              sessionId,
+              session?.deviceLinkDeviceId,
+            );
+            if (!isCurrent()) return false;
+            // 免确认的判据是「**确认**干净」,不是「不是脏的」:'unknown'(预检失败)
+            // 同样要弹确认框,否则归档会静默回收可能带着未提交改动的 worktree
+            // (greptile review)。'unknown' 时不摆 dirty 警告文案 —— 那会谎称有改动,
+            // 走的是普通归档确认。
+            const confirmed = preflight === 'clean' && boundSchedules.length === 0
+              ? true
+              : await confirmTaskArchive(preflight, boundSchedules);
+            if (!confirmed || !isCurrent()) return false;
+            // 重定向判定用 viewedSessionId:files 路由下归档「正在浏览的会话」也要
+            // 跳离失效的文件视图(codex review;正常路由下两者恒等)。经 ref 读:它随
+            // 路由切换而变,留在 deps 里会让本 handler 每次切换都重建、打穿整表 memo。
+            // Preflight may have outlived the idle state; sharing must stay open when blocked.
+            if (archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) return false;
+            if (!(await closeOwnedSharedTask(sharedTaskId))) {
+              return false;
+            }
+            return confirmed;
+          },
         });
-        return;
+        if (archived) advanceInbox();
+        return archived ? 'handled' as const : undefined;
       }
       if (action === 'delete') {
-        // 删除不可逆,始终弹确认框 —— 所以这里用不到三态:预检失败时少一行警告文案,
-        // 不会变成静默放行。
-        // P1 预检:worktree 有未提交更改时确认文案追加警告(查询失败降级为不提示)
-        const dirtyWorktree =
-          (await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId)) ===
-          'dirty';
+        const worktreeWarningKey = deleteWorktreeWarningKey(
+          await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
+        );
         // Keep the existing confirm-state shape for the normal delete flow, then attach
-        // the shared-task scope in a functional update so cancellation still leaves it open.
-        setConfirm({ open: true, sessionId, action, dirtyWorktree });
-        if (sharedTaskId) {
-          setConfirm((previous) => ({ ...previous, sharedTaskId }));
+        // optional shared-task or out-of-window session scope in a functional update.
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey });
+        if (sharedTaskId || sessionOverride) {
+          setConfirm((previous) => ({
+            ...previous,
+            ...(sharedTaskId ? { sharedTaskId } : {}),
+            ...(sessionOverride ? { session: sessionOverride } : {}),
+          }));
         }
         return;
       }
-      await unarchiveSession(sessionId);
+      await unarchiveSession(sessionId, statusWriteTarget);
     },
     [
       closeOwnedSharedTask,
       archiveBlockedByRunning,
+      confirmTaskArchive,
+      handleSessionClick,
+      navigate,
+      markSessionsRead,
       runSessionAction,
       unarchiveSession,
       t,
     ],
   );
 
+  const handleInboxAction = useCallback(
+    (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
+      handleActionClick(id, action, undefined, session),
+    [handleActionClick],
+  );
+
+  const taskListModeRef = useRef(taskListMode);
+  taskListModeRef.current = taskListMode;
+  useEffect(() => {
+    if (isSecondaryWindow()) return;
+    return subscribeDesktopShortcutCommand(
+      (command) => {
+        if (command.type === 'archive-or-complete-task') {
+          const sessionId = viewedSessionIdRef.current ?? activeSessionIdRef.current;
+          if (!sessionId) return false;
+          const session = sessionsByIdRef.current.get(sessionId);
+          if (session?.status === 'archived') return false;
+          const isInbox = taskListModeRef.current === 'inbox';
+          const action = isInbox ? 'complete' : 'archive';
+          const rowKey = sessionRowKey(session ?? { id: sessionId });
+          const attempt = isInbox ? markInboxDisposition(rowKey) : null;
+          let succeeded = false;
+          void (async () => {
+            try {
+              const result = await handleActionClick(sessionId, action, undefined, session);
+              succeeded = result === 'handled' || result === 'marked-read';
+              if (result === 'handled') {
+                toast.info(
+                  t(
+                    isInbox
+                      ? 'shortcuts.toast.taskCompleted'
+                      : 'shortcuts.toast.taskArchived',
+                  ),
+                  {
+                    duration: 5000,
+                    action: {
+                      label: t('shortcuts.toast.undo'),
+                      onClick: () => {
+                        void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                          () => {
+                            void handleSessionClick(sessionId);
+                          },
+                        );
+                      },
+                    },
+                  },
+                );
+              } else if (result === 'marked-read') {
+                toast.info(t('shortcuts.toast.taskMarkedDone'));
+              }
+            } finally {
+              if (attempt) settleInboxDisposition(rowKey, attempt, succeeded);
+            }
+          })();
+          return true;
+        }
+        if (command.type === 'session-next-attention') {
+          const hasAttention = (session: Session) =>
+            urgentSetRef.current.has(session.id) ||
+            sidebarNotificationsRef.current.has(session.id) ||
+            remoteWaitingRowsRef.current.has(sessionRowKey(session));
+          const sessionsById = sessionsByIdRef.current;
+          const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
+          let candidates = visibleIds.filter((id) => {
+            const session = sessionsById.get(id);
+            return session && hasAttention(session);
+          });
+          if (candidates.length === 0) {
+            candidates = [...sessionsById.values()]
+              .filter((session) => session.status !== 'archived' && hasAttention(session))
+              .map((session) => session.id);
+          }
+          if (candidates.length === 0) {
+            toast.info(t('shortcuts.toast.noAttentionTasks'));
+            return true;
+          }
+          const activeId = activeSessionIdRef.current;
+          const currentIdx = activeId ? candidates.indexOf(activeId) : -1;
+          const nextId = candidates[(currentIdx + 1) % candidates.length];
+          if (nextId) void handleSessionClick(nextId);
+          return true;
+        }
+        return false;
+      },
+      { priority: 'primary' },
+    );
+  }, [handleActionClick, handleSessionClick, t]);
+
+  useLayoutEffect(() => {
+    const pinIfRemote = (session?: Session) => {
+      if (session?.deviceLinkDeviceId) {
+        remoteProjectsStore.pinSessionOrigin(session.deviceLinkDeviceId, session.id);
+      }
+    };
+    searchTaskMenuHandlersRef.current = {
+      onAction: (sessionId, action, session) => {
+        pinIfRemote(session);
+        return handleActionClick(sessionId, action, undefined, session);
+      },
+      onRename: (sessionId, newTitle, session) => {
+        pinIfRemote(session);
+        return handleRename(sessionId, newTitle, session);
+      },
+      onTogglePin: (sessionId, currentlyPinned, session) => {
+        pinIfRemote(session);
+        return handleTogglePin(sessionId, currentlyPinned, session);
+      },
+      onMoveSession: (sessionId, target, session) => {
+        pinIfRemote(session);
+        return handleMoveSession(sessionId, target, session);
+      },
+    };
+  }, [handleActionClick, handleMoveSession, handleRename, handleTogglePin, searchTaskMenuHandlersRef]);
+
   const handleConfirm = useCallback(async () => {
-    const { sessionId, action, sharedTaskId } = confirm;
-    const session = sessionsById.get(sessionId);
+    const { sessionId, action, sharedTaskId, session: confirmSession } = confirm;
+    const session = confirmSession ?? sessionsById.get(sessionId);
     if (isRemoteSessionWriteBlocked(session)) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-      setConfirm(CONFIRM_INITIAL);
-      return;
-    }
-    if (action === 'archive' && archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) {
       setConfirm(CONFIRM_INITIAL);
       return;
     }
@@ -3249,18 +3711,29 @@ function ExpandedView({
       return;
     }
     // 重定向判定统一用 viewedSessionId(files 路由下 = 被浏览文件的会话,
-    // 正常路由下与 activeSessionId 恒等):从面板删除/归档正在浏览的会话时
+    // 正常路由下与 activeSessionId 恒等):从面板删除正在浏览的会话时
     // 也要跳离失效的 /cc-agent/files/:id(codex review)。
     const deleteRedirectRoute =
-      action === 'delete' && sessionId === viewedSessionId
+      sessionId === viewedSessionId
         ? await resolveSessionRemovalRedirect(new Set([sessionId]), sessionId)
         : null;
     await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
+      ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
+        ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
+        : { kind: 'local' } as const }),
       deleteRedirectRoute,
+      deleteTarget:
+        action === 'delete'
+          ? session?.sideChatPromoted
+            ? 'task'
+            : session?.source === 'side-chat'
+              ? 'side-chat'
+              : undefined
+          : undefined,
     });
     setConfirm(CONFIRM_INITIAL);
-  }, [closeOwnedSharedTask, archiveBlockedByRunning, viewedSessionId, confirm, resolveSessionRemovalRedirect, runSessionAction, sessionsById, t]);
+  }, [closeOwnedSharedTask, viewedSessionId, confirm, resolveSessionRemovalRedirect, runSessionAction, sessionsById, t]);
 
   const handleCancelConfirm = useCallback(() => {
     setConfirm(CONFIRM_INITIAL);
@@ -3278,29 +3751,44 @@ function ExpandedView({
       return;
     }
 
-    // P1 预检:统计有未提交更改 worktree 的会话数,确认文案追加警告
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
+    // P1 预检:汇总有未提交更改、进行中 Git 操作与未确认状态的 worktree 数
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
-      description:
+      description: [
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
           count: candidates.length,
-        }) +
-        (dirtyCount > 0
-          ? ' ' +
-            t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
+        }),
+        dirtyCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
               count: dirtyCount,
             })
-          : ''),
+          : '',
+        gitOperationCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.gitOperationWorktreeWarning', {
+              count: gitOperationCount,
+            })
+          : '',
+        unverifiedCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.unverifiedWorktreeWarning', {
+              count: unverifiedCount,
+            })
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
       confirmText: t('ccAgent.sidebar.bulkSelection.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
+      confirmVariant: 'destructive',
     });
     if (!ok) return;
 
     const orderedSessionIdsBeforeDelete = getVisibleSidebarSessionIds(sidebarScrollRef.current);
     setBulkActionPending('delete');
-    const failed: string[] = [];
+    const failed = new Set<string>();
+    const unconfirmed = new Set<string>();
+    let localTaskDeleted = false;
     try {
       for (const session of candidates) {
         makerChatStore.closeSessionQuery(session.id);
@@ -3308,7 +3796,11 @@ function ExpandedView({
           // 先固定本次状态写目标:关闭远端控制后,复制库里与 sticky origin 同 ID 的任务
           // 必须按本地任务删除；真正远端任务仍固定经隧道写被控端。
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
-          await sessionService.setStatus(session.id, 'deleted', statusWriteTarget);
+          await sessionService.setStatus(session.id, 'deleted', statusWriteTarget, undefined,
+            session.sideChatPromoted ? 'task' : undefined);
+          if (statusWriteTarget.kind === 'device-link') {
+            remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, session.id, { status: 'deleted' });
+          }
           makerChatStore.purgeSession(session.id);
           discardComposerDraft(session.id);
           // RSB 布局偏好(fraction / treeWidth / collapsed)走 localStorage 是
@@ -3316,21 +3808,22 @@ function ExpandedView({
           cleanupSessionLayoutPrefs(session.id);
           // 图片缓存清理是本机概念;远程会话的图在被控端,由被控端自己的删除流程处理。
           if (statusWriteTarget.kind === 'local') {
+            localTaskDeleted = true;
             void window.electronAPI.cleanupSessionImages(session.id).catch((err: unknown) => {
               log.warn('[bulk session delete] cleanup images failed', err);
             });
           }
         } catch (err) {
           log.error('[bulk session delete]', err);
-          failed.push(session.id);
+          if (isRemoteSessionDeletionUnknown(err)) unconfirmed.add(session.id);
+          failed.add(session.id);
         }
       }
 
-      const failedIds = new Set(failed);
       const succeededIds = new Set(
-        candidates.filter((session) => !failedIds.has(session.id)).map((session) => session.id),
+        candidates.filter((session) => !failed.has(session.id)).map((session) => session.id),
       );
-      await refreshSessions();
+      if (localTaskDeleted) await refreshSessions();
 
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         const redirectRoute = await resolveSessionRemovalRedirect(
@@ -3344,17 +3837,20 @@ function ExpandedView({
       setSelectedSessionIds((prev) => {
         const next = new Set(prev);
         for (const id of succeededIds) next.delete(id);
+        for (const id of unconfirmed) next.delete(id);
         return next;
       });
-      setSelectionAnchorSessionId((prev) => (prev && succeededIds.has(prev) ? null : prev));
+      setSelectionAnchorSessionId((prev) => (prev && (succeededIds.has(prev) || unconfirmed.has(prev)) ? null : prev));
 
-      if (failed.length === 0) {
+      if (unconfirmed.size > 0) {
+        toast.warning(t('ccAgent.sidebar.deleteUnconfirmed'));
+      } else if (failed.size === 0) {
         toast.success(t('ccAgent.sidebar.bulkSelection.deleted', { count: succeededIds.size }));
       } else {
         toast.error(
           t('ccAgent.sidebar.bulkSelection.partialDeleteFailure', {
             ok: succeededIds.size,
-            fail: failed.length,
+            fail: failed.size,
           }),
         );
       }
@@ -3373,316 +3869,82 @@ function ExpandedView({
     t,
   ]);
 
-  const handleBulkArchive = useCallback(async () => {
-    if (bulkActionPending !== null) return;
-    if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
-      toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-      return;
-    }
-    const skippedNotActive = selectedSessions.filter(
-      (session) => session.status !== 'active',
-    ).length;
-    const skippedRunning = selectedSessions.filter(
-      (session) => session.status === 'active' && runningSessionIds.has(session.id),
-    ).length;
-    const preflightCandidates = selectedSessions.filter(
-      (session) => session.status === 'active' && !runningSessionIds.has(session.id),
-    );
-    const attachedIds = new Set(
-      (
-        await Promise.all(
-          preflightCandidates.map(async (session) => {
-            try {
-              const binding = await window.electronAPI.binding.resolveSession(session.id);
-              return binding.attached ? session.id : null;
-            } catch {
-              // resolveSession 失败时与单条归档一致:不阻断归档。
-              return null;
-            }
-          }),
-        )
-      ).filter((id): id is string => id != null),
-    );
-    const candidates = preflightCandidates.filter((session) => !attachedIds.has(session.id));
+  const handleBulkArchive = useBulkSessionArchive({
+    bulkActionPending, selectedSessions, runningSessionIds, confirmDialog,
+    patchLocal, refreshSessions, viewedSessionId, navigate, setBulkActionPending,
+    setSelectedSessionIds, setSelectionAnchorSessionId,
+  });
 
-    if (candidates.length === 0) {
-      toast.warning(t('ccAgent.sidebar.bulkSelection.archiveNone'));
-      return;
-    }
-
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
-
-    const skipNotes: string[] = [];
-    if (skippedRunning > 0)
-      skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipRunning', { count: skippedRunning }));
-    if (attachedIds.size > 0)
-      skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipAttached', { count: attachedIds.size }));
-    if (skippedNotActive > 0)
-      skipNotes.push(t('ccAgent.sidebar.bulkSelection.skipNotActive', { count: skippedNotActive }));
-    const baseDescription =
-      skipNotes.length > 0
-        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.descriptionWithSkip', {
-            count: candidates.length,
-            skip: skipNotes.join(t('ccAgent.sidebar.bulkSelection.skipSeparator')),
-          })
-        : t('ccAgent.sidebar.bulkSelection.confirmArchive.description', {
-            count: candidates.length,
-          });
-    const description =
-      baseDescription +
-      (dirtyCount > 0
-        ? ' ' +
-          t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
-            count: dirtyCount,
-          })
-        : '');
-
-    const ok = await confirmDialog({
-      title: t('ccAgent.sidebar.bulkSelection.confirmArchive.title'),
-      description,
-      confirmText: t('ccAgent.sidebar.bulkSelection.confirmArchive.confirm'),
-      cancelText: t('ccAgent.sidebar.bulkSelection.confirmArchive.cancel'),
-    });
-    if (!ok) return;
-
-    setBulkActionPending('archive');
-    const failed: string[] = [];
-    try {
-      for (const session of candidates) {
-        makerChatStore.closeSessionQuery(session.id);
-        try {
-          // 与单条归档共用同一目标判定,避免复制数据库后的 sticky sessionId 冲突
-          // 被误送往已经关闭控制的设备。
-          const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
-          await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
-          // 乐观本地 patch 只对本机会话;远程会话由隧道广播 sessions:patched → applyPatch 更新远程分片。
-          if (statusWriteTarget.kind === 'local') {
-            patchLocal(session.id, { status: 'archived', pinnedAt: null });
-          }
-          makerChatStore.purgeSession(session.id);
-          discardComposerDraft(session.id);
-        } catch (err) {
-          log.error('[bulk session archive]', err);
-          failed.push(session.id);
-        }
-      }
-
-      const failedIds = new Set(failed);
-      const succeededIds = new Set(
-        candidates.filter((session) => !failedIds.has(session.id)).map((session) => session.id),
-      );
-      await refreshSessions();
-
-      if (viewedSessionId && succeededIds.has(viewedSessionId)) {
-        navigate('/cc-agent');
-      }
-
-      setSelectedSessionIds((prev) => {
-        const next = new Set(prev);
-        for (const id of succeededIds) next.delete(id);
-        return next;
-      });
-      setSelectionAnchorSessionId((prev) => (prev && succeededIds.has(prev) ? null : prev));
-
-      if (failed.length === 0) {
-        toast.success(t('ccAgent.sidebar.bulkSelection.archived', { count: succeededIds.size }));
-      } else {
-        toast.error(
-          t('ccAgent.sidebar.bulkSelection.partialArchiveFailure', {
-            ok: succeededIds.size,
-            fail: failed.length,
-          }),
-        );
-      }
-    } finally {
-      setBulkActionPending(null);
-    }
-  }, [
-    viewedSessionId,
-    bulkActionPending,
-    confirmDialog,
-    navigate,
-    patchLocal,
-    refreshSessions,
+  const archiveSessionGroup = useSessionGroupArchive({
+    sessions,
     runningSessionIds,
-    selectedSessions,
-    t,
-  ]);
+    status: filter.status,
+    confirmDialog,
+    refreshSessions,
+    patchLocal,
+    viewedSessionId,
+    navigate,
+  });
 
-  /* ---- Project 批量归档动作 ----
-   * active / all 筛选：归档该 project 下所有可归档的 active session；
-   * archived 筛选：恢复该 project 下所有 archived session。
-   * 两个方向都逐条写入，单条失败不会阻断其余会话，最后统一 refresh。
-   */
-  const handleArchiveAllInProject = useCallback(
-    async (project: ProjectNode) => {
-      if (isDeviceLinkWriteBlocked(project)) {
-        toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
-        return;
-      }
-      const targetProjectKey = project.projectKey;
-      const action = projectBulkArchiveActionForStatus(filter.status);
-      const belongsToProject = (session: Session): boolean =>
-        projectIdentityKeyForSession(session) === targetProjectKey;
-
-      // 只对**本地** sessions 归档:device-link 远程会话的运行态不在本渲染进程(runningSessionIds 是
-      // 本地 makerChatStore 的),无法像本地那样把「正在运行」的排除掉 —— 批量归档时可能把被控端正在
-      // 跑的会话也归档掉。安全起见远程项目的「归档全部」维持 #331 前的本地口径(对纯远程项目即空操作);
-      // 要安全支持远程批量归档需被控端侧的「运行态感知批量归档」命令,留作 follow-up。
-      // pinned 是用户主动表达 "留住这个会话"，archive all 必须排除（跟 running 是两个独立维度）。
-      // 既 pinned 又 running 的：归到 pinned 那类（用户意图明确，running 只是临时状态）。
-      const { candidates, skippedPinned, skippedRunning } = selectProjectBulkArchiveCandidates(
-        sessions,
-        action,
-        runningSessionIds,
-        belongsToProject,
-      );
-
-      if (action === 'unarchive') {
-        if (candidates.length === 0) {
-          toast.warning(t('ccAgent.sidebar.unarchiveAll.empty'));
-          return;
-        }
-
-        const ok = await confirmDialog({
-          title: t('ccAgent.sidebar.unarchiveAll.title'),
-          description: t('ccAgent.sidebar.unarchiveAll.description', { count: candidates.length }),
-          confirmText: t('ccAgent.sidebar.unarchiveAll.confirm'),
-          cancelText: t('ccAgent.sidebar.unarchiveAll.cancel'),
-        });
-        if (!ok) return;
-
-        const failed: string[] = [];
-        for (const session of candidates) {
-          try {
-            // 确认框是异步边界：由持久层在单条 UPDATE 中同时校验 archived 状态和
-            // 原项目身份，避免 get + update 在两次异步调用之间仍可被并发写穿。
-            const restored = await sessionService.restoreIfArchived(session.id, session);
-            if (!restored) {
-              failed.push(session.id);
-              continue;
-            }
-            patchLocal(restored.id, { status: 'active' });
-          } catch (err) {
-            log.error('[unarchive all]', err);
-            failed.push(session.id);
-          }
-        }
-
-        const succeededCount = candidates.length - failed.length;
-        await refreshSessions();
-        // 批量恢复跨 archived → active 桶，强制刷新其余缓存桶，确保 active / all
-        // 视图切换后立即看到恢复结果。
-        emitRefresh();
-
-        if (failed.length === 0) {
-          toast.success(t('ccAgent.sidebar.unarchiveAll.unarchived', { count: succeededCount }));
-        } else {
-          toast.error(
-            t('ccAgent.sidebar.unarchiveAll.partialFailure', {
-              ok: succeededCount,
-              fail: failed.length,
-            }),
-          );
-        }
-        return;
-      }
-
-      if (candidates.length === 0) {
-        if (skippedPinned > 0 && skippedRunning > 0) {
-          toast.warning(t('ccAgent.sidebar.archiveAll.allPinnedOrRunning'));
-        } else if (skippedPinned > 0) {
-          toast.warning(t('ccAgent.sidebar.archiveAll.allPinned'));
-        } else if (skippedRunning > 0) {
-          toast.warning(t('ccAgent.sidebar.archiveAll.allRunning'));
-        } else {
-          toast.warning(t('ccAgent.sidebar.archiveAll.empty'));
-        }
-        return;
-      }
-
-      const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
-
-      const skipNotes: string[] = [];
-      if (skippedRunning > 0)
-        skipNotes.push(t('ccAgent.sidebar.archiveAll.skipRunning', { count: skippedRunning }));
-      if (skippedPinned > 0)
-        skipNotes.push(t('ccAgent.sidebar.archiveAll.skipPinned', { count: skippedPinned }));
-      const skipSep = t('ccAgent.sidebar.archiveAll.skipSeparator');
-      const baseDescription =
-        skipNotes.length > 0
-          ? t('ccAgent.sidebar.archiveAll.descriptionWithSkip', {
-              count: candidates.length,
-              skip: skipNotes.join(skipSep),
-            })
-          : t('ccAgent.sidebar.archiveAll.description', { count: candidates.length });
-      const description =
-        baseDescription +
-        (dirtyCount > 0
-          ? ' ' +
-            t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
-              count: dirtyCount,
-            })
-          : '');
-
-      const ok = await confirmDialog({
-        title: t('ccAgent.sidebar.archiveAll.title'),
-        description,
-        confirmText: t('ccAgent.sidebar.archiveAll.confirm'),
-        cancelText: t('ccAgent.sidebar.archiveAll.cancel'),
+  const handleRemoveProject = useCallback(async (project: ProjectNode) => {
+    if (project.scope !== 'local') return;
+    const owner = getDataOwnerGeneration();
+    try {
+      await archiveSessionGroup({
+        kind: 'project',
+        project,
+        removal: {
+          confirm: confirmWithCheckbox,
+          finish: async () => {
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            await window.electronAPI.localDb.projectAliases.updateInfo({
+              projectKey: project.projectKey,
+              field: 'profile',
+              value: { name: '', icon: null },
+              dataOwnerId: owner.dataOwnerId,
+              ownerGeneration: owner.generation,
+            });
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            await filter.removePin(pinnedProjectEntryId(project.projectKey));
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            await window.electronAPI.localDb.recentWorkdirs.remove({ path: project.workingDir });
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            await setProjectHidden(project.projectKey, true);
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            handleClearSelection();
+            railPanelStore.closeAll();
+          },
+        },
       });
-      if (!ok) return;
+    } catch (error) {
+      log.warn('remove project failed', error);
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.projectAction.removeFromSidebarFailed'));
+    }
+  }, [archiveSessionGroup, confirmWithCheckbox, filter.removePin, setProjectHidden, handleClearSelection, t]);
 
-      // 失败的 id 收集起来，最后统一 toast；其余继续走完，不让一条失败拖累整批。
-      const failed: string[] = [];
-      for (const s of candidates) {
-        // 关掉 SDK subprocess + 清 in-memory state，与单条 archive 行为一致
-        makerChatStore.closeSessionQuery(s.id);
-        try {
-          await sessionService.setStatus(s.id, 'archived');
-          // 跨 bucket 同步:见 handleConfirm 同位置注释。
-          patchLocal(s.id, { status: 'archived', pinnedAt: null });
-          makerChatStore.purgeSession(s.id);
-          discardComposerDraft(s.id);
-        } catch (err) {
-          log.error('[archive all]', err);
-          failed.push(s.id);
-        }
-      }
-
-      const failedIds = new Set(failed);
-      const succeededIds = new Set(candidates.filter((s) => !failedIds.has(s.id)).map((s) => s.id));
-
-      await refreshSessions();
-
-      // 当前注视中的 session 被归档了 → 走 /cc-agent 让 CCAgentIndexRedirect
-      // 做 Orca-aware 的「选下一条 / 空则跳 new」决策(见 runSessionAction 同位置注释)。
-      if (viewedSessionId && succeededIds.has(viewedSessionId)) {
-        navigate('/cc-agent');
-      }
-
-      if (failed.length === 0) {
-        toast.success(t('ccAgent.sidebar.archiveAll.archived', { count: succeededIds.size }));
-      } else {
-        toast.error(
-          t('ccAgent.sidebar.archiveAll.partialFailure', {
-            ok: succeededIds.size,
-            fail: failed.length,
-          }),
-        );
-      }
-    },
-    [
-      sessions,
-      runningSessionIds,
-      confirmDialog,
-      refreshSessions,
-      viewedSessionId,
-      navigate,
-      patchLocal,
-      filter.status,
-      t,
-    ],
+  const handleScheduleAction = useCallback(
+    (group: AutomationSessionGroup, action: AutomationScheduleAction) =>
+      action === 'archive-all'
+        ? archiveSessionGroup({ kind: 'automation', group, scheduleSessionIndex })
+        : handleAutomationScheduleAction(group, action),
+    [archiveSessionGroup, handleAutomationScheduleAction, scheduleSessionIndex],
+  );
+  const settingsProject = useProjectSettings();
+  const setSettingsProject = setProjectSettings;
+  useEffect(() => () => setProjectSettings(null), []);
+  const headerMenu = useHeaderProjectMenu();
+  const headerProject = headerMenu && (
+    projectUniverse.projects.find(project => project.projectKey === headerMenu.project.projectKey)
+      ?? headerMenu.project
+  );
+  const handleArchiveAllInProject = useCallback(
+    (project: ProjectNode) => archiveSessionGroup({ kind: 'project', project }),
+    [archiveSessionGroup],
+  );
+  const handleArchiveAllDialogues = useCallback(
+    (groupSessions: readonly Session[]) =>
+      archiveSessionGroup({ kind: 'dialogue', sessions: groupSessions }),
+    [archiveSessionGroup],
   );
   const bulkActionInProgressLabel = t('ccAgent.sidebar.bulkSelection.actionInProgress');
   const bulkArchiveActionLabel = t('ccAgent.sidebar.bulkSelection.archive');
@@ -3707,6 +3969,41 @@ function ExpandedView({
 
   return (
     <>
+      {creatingProject && (
+        <ProjectSettingsDialog
+          create
+          project={{
+            projectKey: 'local:',
+            scope: 'local',
+            workingDir: '',
+            remoteHostId: null,
+            deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
+            deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
+            deviceLinkConnectionStatus: null,
+            displayName: '',
+            segments: 1,
+            sessions: [],
+            latestActivityAt: '',
+          }}
+          onClose={() => setCreatingProject(null)}
+          onCreated={(directory) => {
+            filter.ensureProjectIncluded(
+              creatingProject.target
+                ? deviceLinkProjectKey(creatingProject.target.deviceId, directory)
+                : `local:${directory}`,
+            );
+            handleClearSelection();
+            patchNewMakerDraft({
+              workingDir: directory,
+              remoteHostId: null,
+              deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
+              deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
+            });
+            navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
+          }}
+        />
+      )}
+
       {/* 顶部动作(新建 / 搜索 / 自动任务)已上移到 shell 的 SidebarTopNav 常驻列表;
           这里直接从多选操作条 / 列表内容开始。 */}
       {selectedSessionIds.size > 0 && (
@@ -3808,9 +4105,8 @@ function ExpandedView({
         <div
           ref={sidebarScrollRef}
           className="flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1"
-          // 空白处右键 = 打开整理菜单(2026-08-12 用户裁决)。命中会话行 / 项目行 /
-          // 对话组头时不接管——那些行有各自的右键菜单,由它们 stopPropagation 后
-          // 自行处理;这里只兜「没有任何行响应」的空白区域。
+          // 空白处右键 = 打开整理菜单(2026-08-12 用户裁决)。任务行 / 项目行 /
+          // 对话组头各自处理菜单，由各自的 stopPropagation 阻止这里接管。
           onContextMenu={handleSidebarBlankContextMenu}
           style={
             {
@@ -3836,12 +4132,15 @@ function ExpandedView({
               onContextMenu={(event) => event.stopPropagation()}
             >
               <SearchResultsBody
+                poolCapped={search.poolCapped}
                 trimmed={search.trimmed}
                 status={search.status}
                 results={search.results}
                 onSelect={search.handleSelect}
                 leading={<TeammateSearchResults matches={teammateMatches} />}
                 leadingCount={teammateMatches.length}
+                taskMenu={searchResultTaskMenu}
+                statusFilter={search.statusFilter}
               />
             </div>
           ) : null}
@@ -3861,7 +4160,8 @@ function ExpandedView({
                 <MainListScopeHeader
                   filter={filter}
                   allKnownProjects={visibleProjectUniverse}
-                  dialogueCount={allGroups.dialogues.length}
+                  dialogueCount={dialogueFilterCount}
+                  pluginHarnesses={pluginHarnessOptions}
                   hasRemoteDevices={deviceGroupingAvailable}
                 />
                 <RemoteSidebarLoadNotice
@@ -3876,7 +4176,8 @@ function ExpandedView({
                 <MainListScopeHeader
                   filter={filter}
                   allKnownProjects={visibleProjectUniverse}
-                  dialogueCount={allGroups.dialogues.length}
+                  dialogueCount={dialogueFilterCount}
+                  pluginHarnesses={pluginHarnessOptions}
                   hasRemoteDevices={deviceGroupingAvailable}
                 />
                 <RemoteSidebarLoadNotice kind="devices" status="loading" partial={false} />
@@ -3886,7 +4187,8 @@ function ExpandedView({
                 <MainListScopeHeader
                   filter={filter}
                   allKnownProjects={visibleProjectUniverse}
-                  dialogueCount={allGroups.dialogues.length}
+                  dialogueCount={dialogueFilterCount}
+                  pluginHarnesses={pluginHarnessOptions}
                   hasRemoteDevices={deviceGroupingAvailable}
                 />
                 <RemoteSidebarLoadNotice
@@ -3896,20 +4198,26 @@ function ExpandedView({
                   partial={false}
                 />
               </>
-            ) : selectedMachineConnecting ? (
-              // 选中机器连接中:会话还没同步,显示「连接中」而非「暂无对话」。
+            ) : selectedMachinePlaceholder ? (
               // 范围标题恒在,可从菜单切回「所有 / 本机」,不会被困在占位页。
               <>
                 <MainListScopeHeader
                   filter={filter}
                   allKnownProjects={visibleProjectUniverse}
-                  dialogueCount={allGroups.dialogues.length}
+                  dialogueCount={dialogueFilterCount}
+                  pluginHarnesses={pluginHarnessOptions}
                   hasRemoteDevices={deviceGroupingAvailable}
                 />
                 <div className="flex flex-col items-center justify-center px-3 py-12 text-center">
-                  <span className="animate-pulse text-xs text-[var(--text-tertiary)]">
-                    {t('ccAgent.sidebar.machineSwitcher.connecting')}
-                  </span>
+                  {selectedMachinePlaceholder === 'offline' ? (
+                    <span role="status" className="text-xs text-[var(--text-tertiary)]">
+                      {t('ccAgent.sidebar.deviceGroup.offline')}
+                    </span>
+                  ) : (
+                    <span className="animate-pulse text-xs text-[var(--text-tertiary)]">
+                      {t('ccAgent.sidebar.machineSwitcher.connecting')}
+                    </span>
+                  )}
                 </div>
               </>
             ) : (
@@ -3929,7 +4237,10 @@ function ExpandedView({
                  * 同样不展示，继续使用本地与已缓存内容即可。
                  */}
                 <PinnedSection
-                  entries={visiblePinnedEntries}
+                  inboxMode={taskListMode === 'inbox'}
+                  sortBy={filter.pinnedSortBy}
+                  onSortByChange={filter.setPinnedSortBy}
+                  entries={sortedPinnedEntries}
                   allKnownProjects={visibleProjectUniverse}
                   renderProject={(
                     project,
@@ -3940,6 +4251,8 @@ function ExpandedView({
                     <ProjectNodeView
                       project={project}
                       displaySessions={displaySessions}
+                      inboxMode={taskListMode === 'inbox'}
+                      hideInboxActions={taskListMode === 'inbox'}
                       sessionVariant={sessionVariant}
                       statusFilter={filter.status}
                       isCollapsed={collapse.collapsed.has(project.projectKey)}
@@ -3959,10 +4272,8 @@ function ExpandedView({
                       selectedSessionIds={selectedSessionIds}
                       disableSessionCollapse={false}
                       onToggle={collapse.toggle}
-                      isProjectPinned
-                      onToggleProjectPin={handleToggleProjectPin}
+                      onSettings={setSettingsProject}
                       onRenameProject={handleProjectAliasChange}
-                      onRemoveFromSidebar={handleRemoveProjectFromSidebar}
                       onSessionClick={handleSessionClick}
                       onAction={handleActionClick}
                       onRename={handleRename}
@@ -3973,8 +4284,6 @@ function ExpandedView({
                       onCreateInProject={handleCreateInProject}
                       onOpenConversationSearch={handleOpenConversationSearch}
                       onOpenInExplorer={handleOpenInExplorer}
-                      onLinkCodexProject={handleLinkCodexProject}
-                      linkingCodexProject={linkingCodexProject === project.projectKey}
                       onBrowseFiles={handleBrowseFiles}
                       onArchiveAll={handleArchiveAllInProject}
                     />
@@ -3995,13 +4304,28 @@ function ExpandedView({
                 {/* D 期:主列表 = 混排模型(项目行 + 散排对话 / 对话组,ProjectsSection
                   内部按 mainListModel 统一排序)。按日期分组与固定 Dialogue 段已删除。 */}
                 <ProjectsSection
+                  inboxSessions={inboxSessions}
+                  inboxNow={inboxNow}
+                  inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
+                  inboxPriorityContext={inboxPriorityContext}
+                  onInboxAction={handleInboxAction}
+                  inboxCelebrationScope={JSON.stringify([
+                    sidebarSettingsSnapshot.dataOwnerId ?? '',
+                    sidebarSettingsSnapshot.ownerGeneration,
+                    selectedMachineId,
+                  ])}
+                  inboxSearchActive={searchActive}
+                  isInboxTeammateTask={isInboxTeammateTask}
+                  inboxHealthAlerts={inboxEnvironmentHealth.alerts}
+                  onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
+                  onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}
                   unclassified={visibleUnclassified}
                   projects={visibleProjectsWithVendor}
                   dialogues={visibleDialogues}
-                  bots={groups.bots}
-                  onOpenBot={(botId) => navigate(`/bots/${botId}`)}
+                  dialogueActionSessions={dialogueActionSessions}
                   allKnownProjects={visibleProjectUniverse}
-                  dialogueCount={allGroups.dialogues.length}
+                  dialogueCount={dialogueFilterCount}
+                  pluginHarnesses={pluginHarnessOptions}
                   allProjectKeysForOrder={gcProjectKeys}
                   filter={filter}
                   collapsed={collapse.collapsed}
@@ -4023,19 +4347,18 @@ function ExpandedView({
                   projectOptions={projectPickerOptions}
                   onScheduleAction={handleScheduleAction}
                   onToggleProject={collapse.toggle}
-                  onToggleProjectPin={handleToggleProjectPin}
+                  onSettings={setSettingsProject}
                   onRenameProject={handleProjectAliasChange}
-                  onRemoveFromSidebar={handleRemoveProjectFromSidebar}
                   onCollapseAll={collapse.collapseAll}
                   onExpandAll={collapse.expandAll}
                   onCreateProject={handleCreateProject}
                   onCreateInProject={handleCreateInProject}
                   onOpenConversationSearch={handleOpenConversationSearch}
                   onOpenInExplorer={handleOpenInExplorer}
-                  onLinkCodexProject={handleLinkCodexProject}
-                  linkingCodexProject={linkingCodexProject}
                   onBrowseFiles={handleBrowseFiles}
                   onArchiveAll={handleArchiveAllInProject}
+                  onSearchDialogues={handleSearchDialogues}
+                  onArchiveAllDialogues={handleArchiveAllDialogues}
                   remoteDeviceIndex={remoteDeviceIndex}
                   onCreateDialogue={handleCreateDialogue}
                   isCreateDialogueDisabled={dialogueCreatePending}
@@ -4051,7 +4374,8 @@ function ExpandedView({
       <SidebarFilterPopover
         filter={filter}
         allKnownProjects={visibleProjectUniverse}
-        dialogueCount={allGroups.dialogues.length}
+        dialogueCount={dialogueFilterCount}
+        pluginHarnesses={pluginHarnessOptions}
         // 与段头实例同一门控(详见 ProjectsSection.deviceGroupingAvailable)。
         hasRemoteDevices={deviceGroupingAvailable}
         contextMenuPos={organizeMenuPos}
@@ -4060,41 +4384,58 @@ function ExpandedView({
         }}
       />
 
-      {/* Delete / Archive confirm dialog */}
+      {inboxEnvironmentHealth.githubSetupDialog}
+      {newProjectSessionId && (
+        <NewProjectFromTaskDialog
+          sessionId={newProjectSessionId}
+          onOpenChange={closeNewProjectDialog}
+          onCreated={(result) => handleProjectCreated(newProjectSessionId, result)}
+        />
+      )}
+
+      {/* Delete confirm dialog */}
       <ConfirmDialog
         open={confirm.open}
         onOpenChange={(open) => {
           if (!open) handleCancelConfirm();
         }}
-        title={
-          confirm.action === 'delete'
-            ? t('ccAgent.sidebar.confirmDelete.title')
-            : t('ccAgent.sidebar.confirmArchive.title')
-        }
+        title={t('ccAgent.sidebar.confirmDelete.title')}
         description={
-          (confirm.action === 'delete'
-            ? t('ccAgent.sidebar.confirmDelete.description')
-            : t('ccAgent.sidebar.confirmArchive.description')) +
-          (confirm.dirtyWorktree
-            ? ' ' +
-              (confirm.action === 'delete'
-                ? t('ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning')
-                : t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning'))
-            : '')
+          t('ccAgent.sidebar.confirmDelete.description') +
+            (confirm.worktreeWarningKey
+              ? ' ' + t(confirm.worktreeWarningKey)
+              : '')
         }
-        confirmText={
-          confirm.action === 'delete'
-            ? t('ccAgent.sidebar.confirmDelete.confirm')
-            : t('ccAgent.sidebar.confirmArchive.confirm')
-        }
-        cancelText={
-          confirm.action === 'delete'
-            ? t('ccAgent.sidebar.confirmDelete.cancel')
-            : t('ccAgent.sidebar.confirmArchive.cancel')
-        }
+        confirmText={t('ccAgent.sidebar.confirmDelete.confirm')}
+        cancelText={t('ccAgent.sidebar.confirmDelete.cancel')}
+        confirmVariant="destructive"
         onConfirm={handleConfirm}
         onCancel={handleCancelConfirm}
       />
+      {settingsProject && (
+        <ProjectSettingsDialog
+          key={settingsProject.projectKey}
+          project={settingsProject}
+          isPinned={projectKeyComparisonSetHas(pinnedProjectComparisonKeys, settingsProject.projectKey, localPlatform)}
+          onTogglePin={handleToggleProjectPin}
+          onImport={handleImportFromTools}
+          onRemove={handleRemoveProject}
+          onClose={() => setSettingsProject(null)}
+        />
+      )}
+      {headerMenu && headerProject && (
+        <HeaderProjectDropdown
+          project={headerProject}
+          statusFilter={filter.status}
+          request={headerMenu}
+          onCreateInProject={handleCreateInProject}
+          onSettings={setSettingsProject}
+          onOpenConversationSearch={handleOpenConversationSearch}
+          onBrowseFiles={handleBrowseFiles}
+          onOpenInExplorer={handleOpenInExplorer}
+          onArchiveAll={handleArchiveAllInProject}
+        />
+      )}
       {/* 折叠 rail 的项目/对话二级面板 —— 瓷砖在 CollapsedView(RailNav),内容在
           本视图渲染(portal 不受隐藏 wrapper 影响):零复制复用展开态全套会话
           行为(hover 操作钮 / 右键菜单 / 重命名 / 移动 / schedule 操作 / 折叠上限
@@ -4102,7 +4443,6 @@ function ExpandedView({
       <RailPanels
         projects={visibleRailProjectsWithVendor}
         sortBy={filter.sortBy}
-        pinnedProjectKeys={pinnedProjectKeys}
         unclassified={railUnclassified}
         dialogues={railDialogues}
         activeSessionId={activeSessionId}
@@ -4122,8 +4462,7 @@ function ExpandedView({
         onCreateDialogue={handleCreateDialogue}
         isCreateDialogueDisabled={dialogueCreatePending}
         onCreateInProject={handleCreateInProject}
-        onToggleProjectPin={handleToggleProjectPin}
-        onRemoveProjectFromSidebar={handleRemoveProjectFromSidebar}
+        onSettings={setSettingsProject}
       />
       {deleteScheduleDialog}
     </>
@@ -4136,19 +4475,25 @@ interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
   /** 全量项目(供 rail 搜索图标钮的 ConversationSearchBox 用)。 */
   allSearchProjects: ProjectNode[];
+  pinnedSearchSessions: readonly Session[];
   searchableSessionIds: string[];
+  pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
   /** rail 数据源——全量可见 sessions(本地 + 远程镜像合并),RailNav 内部切片。 */
   sessions: Session[];
   activeSessionId: string | undefined;
+  viewedSessionSource: string | null | undefined;
   /** 与 ExpandedView 同口径的「注视中」会话(含正在看的伙伴会话),只用于运行状态 hook。 */
   attentionSessionId: string | undefined;
   /** 未读集 = attention 快照 ∪ 定时任务未读运行——段瓷砖/面板行角标依据。 */
   notifications: ReadonlySet<string>;
   /** 与展开态共用的置顶顺序(置顶面板同序)。 */
   manualPinnedOrder: readonly string[];
+  pinnedSortBy: UseSidebarFilterReturn['pinnedSortBy'];
   /** 置顶瓷砖拖拽落定(写回 manualPinnedOrder,与展开态同一持久化语义)。 */
   onReorderPinned: (newOrderIds: string[]) => void;
+  /** 搜索结果行的任务右键菜单动作（与展开态共用同一套 handler）。 */
+  searchResultTaskMenu: SearchResultTaskMenuActions;
 }
 
 /**
@@ -4160,14 +4505,19 @@ interface CollapsedProps {
 function CollapsedView({
   navigate,
   allSearchProjects,
+  pinnedSearchSessions,
   searchableSessionIds,
+  pluginSources,
   hiddenProjectKeys,
   sessions,
   activeSessionId,
+  viewedSessionSource,
   attentionSessionId,
   notifications,
   manualPinnedOrder,
+  pinnedSortBy,
   onReorderPinned,
+  searchResultTaskMenu,
 }: CollapsedProps) {
   const location = useLocation();
   const isCollapsed = useSidebarCollapsedState();
@@ -4185,11 +4535,11 @@ function CollapsedView({
     [switcherDevices],
   );
   const { t } = useTranslation();
-  // 只读 running 快照——**不传 options**：通知副作用（onSessionDone 等）由
+  // 只读 running 快照——不传通知回调，通知副作用（onSessionDone 等）由
   // ExpandedView 的实例独家持有，两个视图常驻挂载，双回调会重复发桌面通知。
   // 「注视中」与 ExpandedView 同口径:该 hook 即使不传回调也会写未读,伙伴页上
   // 正在看的伙伴会话不能被这个常驻实例当成后台会话记未读。
-  const { runningSessionIds } = useSessionRunningStatus(attentionSessionId);
+  const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, { viewedSessionSource });
   // 瓷砖未读点颜色按 attention kind(done 绿 / awaiting TapTap 蓝 / error 红);组件层
   // 取一次,renderItem 里查表(renderItem 非组件,不能 per-item 用 hook)。
   // Lead 的 kind 已并入其 Worker 的出错 / 等待确认(notifications 由上层同口径合并)。
@@ -4198,10 +4548,23 @@ function CollapsedView({
   // 让"失败的定时任务"落到默认绿色 done tone(否则和 SessionItem 不一致,
   // 折叠视图会把失败误传成"完成了")。
   const urgentSet = useSessionAttentionUrgencySet();
-  // 与展开态同口径：继承当前任务的电脑，同机保留草稿项目。
-  const handleNewCCS = useCallback(() => {
-    navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
-  }, [location.pathname, navigate]);
+  const handleOpenNewInNewWindow = useCallback(() => {
+    void openNewTaskInNewWindow(location.pathname, () => {
+      toast.error(t('ccAgent.common.openFailed'));
+    });
+  }, [location.pathname, t]);
+  const newTaskMenu = useNewTaskWindowContextMenu(handleOpenNewInNewWindow);
+  const handleNewCCS = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      if (isNewWindowClickModifier(event)) {
+        event.preventDefault();
+        handleOpenNewInNewWindow();
+        return;
+      }
+      navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
+    },
+    [handleOpenNewInNewWindow, location.pathname, navigate],
+  );
 
   // 接管中的会话(/ctr)——面板行沿用 SessionStatusIcon 的 RadioTower 表达。
   const attachedSessionIds = useAttachedSessionIds();
@@ -4218,7 +4581,7 @@ function CollapsedView({
   return (
     <div
       className={cn(
-        'flex min-h-0 flex-1 flex-col items-center gap-[3px] overflow-y-auto px-2 pt-3 pb-2',
+        'flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto px-2 pt-3 pb-2',
         // rail 太窄，原生 scrollbar 会吃掉瓷砖宽度——隐藏，滚动靠 wheel/trackpad
         '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
       )}
@@ -4229,7 +4592,12 @@ function CollapsedView({
         icon={CirclePlus}
         label={t('ccAgent.layout.new')}
         onClick={handleNewCCS}
+        onContextMenu={newTaskMenu.onContextMenu}
+        onKeyDown={newTaskMenu.onKeyDown}
+        aria-haspopup="menu"
+        className={newTaskMenu.menuOpen ? '[--button-face-bg:hsl(var(--sidebar-item-hover))]' : undefined}
       />
+      {newTaskMenu.contextMenu}
       {/* 自动化 / 插件 / 搜索按「自定义」的顺序与勾选排列,未勾选项收进「更多」
           (与展开态 SidebarTopNav 同一份偏好)。搜索在 project-menu 锁定请求时临时出现。 */}
       <SidebarRailNavigation
@@ -4238,7 +4606,9 @@ function CollapsedView({
           <ConversationSearchBox
             navigate={navigate}
             allKnownProjects={allSearchProjects}
+            pinnedSessions={pinnedSearchSessions}
             allowedSessionIds={searchableSessionIds}
+            pluginSources={pluginSources}
             hiddenProjectKeys={hiddenProjectKeys}
             projectFilterRequest={isCollapsed ? projectFilterRequest : null}
             machineSelection={selectedMachineId}
@@ -4246,6 +4616,7 @@ function CollapsedView({
             triggerClassName={SIDEBAR_RAIL_ICON_BUTTON_CLASS}
             defaultOpen={defaultOpen}
             onOpenChange={onOpenChange}
+            taskMenu={searchResultTaskMenu}
           />
         )}
       />
@@ -4256,12 +4627,12 @@ function CollapsedView({
         active={onBotsRoute}
         aria-description={teammateUnread > 0 ? t('sidebar.teammateUnreadCount', { count: teammateUnread }) : undefined}
         badge={teammateUnread > 0 ? (
-          <NavigationCountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
+          <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
         onClick={() => navigateToView('bots')}
       />
 
-      <div className="my-[7px] h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
+      <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
       {/* 置顶 / 项目 / 对话 三段导航(hover 出可交互二级面板,项目段三级级联)。 */}
       <RailNav
@@ -4269,6 +4640,7 @@ function CollapsedView({
         sessions={sessions}
         activeSessionId={activeSessionId}
         manualPinnedOrder={manualPinnedOrder}
+        pinnedSortBy={pinnedSortBy}
         runningSessionIds={railRunningIds}
         notifications={notifications}
         attentionKinds={attentionKinds}
@@ -4343,8 +4715,8 @@ function RailPanelShell({
       className={cn(
         'fixed w-[264px] rounded-xl border border-sidebar-border bg-[var(--surface-elevated)] p-1.5',
         // 阴影走主题 token(AGENTS.md #16,与菜单同语言);z 必须低于 DropdownMenu
-        // 的 z-50 —— 行内右键/移动菜单要画在面板之上(review P2)。
-        'shadow-[var(--shadow-menu)]',
+        // 的 dropdown 层(10010)—— 行内右键/移动菜单要画在面板之上(review P2)。
+        'shadow-[shadow:var(--shadow-menu)]',
         level === 1 ? 'z-[48]' : 'z-[49]',
       )}
       style={{
@@ -4362,7 +4734,6 @@ function RailPanelShell({
 interface RailPanelsProps {
   sortBy: Parameters<typeof sortSessionsForMainList>[1];
   projects: ProjectNode[];
-  pinnedProjectKeys: ReadonlySet<string>;
   /** 未分类(草稿等)会话——展开态 UnclassifiedSection 同源,面板内平铺在项目列表之上。 */
   unclassified: Session[];
   dialogues: Session[];
@@ -4389,10 +4760,7 @@ interface RailPanelsProps {
   /** 在此项目内新建(项目行右键菜单 + 三级面板头部)——展开态 ProjectNode
    *  的 newInDirectory 主操作同源 handler(内置远程写保护)。 */
   onCreateInProject: (project: ProjectNode) => void;
-  /** 折叠态项目菜单仍需提供置顶/取消置顶，避免置顶项目只能展开侧栏后管理。 */
-  onToggleProjectPin: (project: ProjectNode, currentlyPinned: boolean) => void;
-  /** 与展开态同源的本地项目侧栏移除动作。 */
-  onRemoveProjectFromSidebar: (project: ProjectNode) => void;
+  onSettings: (project: ProjectNode) => void;
 }
 
 /**
@@ -4406,7 +4774,6 @@ interface RailPanelsProps {
  */
 function RailPanels({
   projects: inputProjects,
-  pinnedProjectKeys,
   unclassified: inputUnclassified,
   dialogues: inputDialogues,
   sortBy,
@@ -4427,8 +4794,7 @@ function RailPanels({
   onCreateDialogue,
   isCreateDialogueDisabled,
   onCreateInProject,
-  onToggleProjectPin,
-  onRemoveProjectFromSidebar,
+  onSettings,
 }: RailPanelsProps) {
   const { t } = useTranslation();
   const { projects, dialogues, unclassified, cindyMake } = useMemo(
@@ -4618,15 +4984,16 @@ function RailPanels({
     };
   }, [panelState.openSection]);
 
-  // 行点击一律按普通导航处理:多选的范围剪枝按 sidebarScrollRef(展开态 DOM)
-  // 计算,面板 portal 行不在其中,带修饰键会得到错误的选择集(review P2)——
-  // 面板是导航面,多选留在展开态。点击**不**关面板:SessionItem 的双击重命名
-  // 依赖「首击导航、行保持挂载、第二击早退、dblclick 进编辑」链路(见其头注),
-  // 首击就 closeAll 会把行卸载、重命名永远进不去(codex review);面板由指针
-  // 离开的 hover 宽限 / Esc / 外点自然收回,与展开态「点击不收侧栏」同语义。
+  // 面板是导航面,多选留在展开态(范围剪枝按展开态 sidebarScrollRef DOM 计算,
+  // 面板 portal 行不在其中,带 Shift 会得到错误的选择集,review P2);但主修饰键
+  // 点击与中键点击仍走新窗口打开(复用 onSessionClick 里的离线远控守卫)。
+  // 普通点击**不**关面板:SessionItem 的双击重命名依赖「首击导航、行保持挂载、
+  // 第二击早退、dblclick 进编辑」链路(见其头注),首击就 closeAll 会把行卸载、
+  // 重命名永远进不去(codex review);面板由指针离开的 hover 宽限 / Esc / 外点
+  // 自然收回,与展开态「点击不收侧栏」同语义。
   const handlePanelSessionClick = useCallback<NonNullable<RailPanelsProps['onSessionClick']>>(
-    (id) => {
-      onSessionClick(id);
+    (id, modifiers) => {
+      onSessionClick(id, resolveRailPanelClickModifiers(modifiers));
     },
     [onSessionClick],
   );
@@ -4749,7 +5116,7 @@ function RailPanels({
           aria-disabled={disabled ? true : undefined}
           aria-label={disabled ? label : undefined}
           tabIndex={disabled ? 0 : undefined}
-          className="inline-flex self-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          className="inline-flex self-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           <button
             type="button"
@@ -4761,7 +5128,7 @@ function RailPanels({
               onCreate();
             }}
             className={cn(
-              'flex h-6 w-6 shrink-0 items-center justify-center rounded-md -my-1',
+              'flex h-6 w-6 shrink-0 items-center justify-center rounded-lg -my-1',
               'text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-secondary)]',
               // globals.css 移除了 Chromium 默认 outline,键盘可达按钮必须自带
               // token 化 focus 环(DESIGN.md §10;codex review)。
@@ -5029,14 +5396,11 @@ function RailPanels({
                   onSelect={() => {
                     setProjectMenu(null);
                     if (!menuTarget) return;
-                    onToggleProjectPin(menuTarget, pinnedProjectKeys.has(menuTarget.projectKey));
+                    onSettings(menuTarget);
                   }}
                 >
-                  {t(
-                    menuTarget && pinnedProjectKeys.has(menuTarget.projectKey)
-                      ? 'ccAgent.sidebar.projectAction.unpin'
-                      : 'ccAgent.sidebar.projectAction.pin',
-                  )}
+                  <Settings size={16} aria-hidden="true" />
+                  {t('projectSettings.title')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={menuTarget == null || menuTargetBlocked}
@@ -5047,23 +5411,11 @@ function RailPanels({
                     onCreateInProject(menuTarget);
                   }}
                 >
+                  <SquarePen size={16} aria-hidden="true" />
                   {menuTargetBlocked
                     ? t('ccAgent.remoteSession.actionsUnavailable')
                     : t('ccAgent.sidebar.projectAction.newInDirectory')}
                 </DropdownMenuItem>
-                {menuTarget?.scope === 'local' && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        setProjectMenu(null);
-                        onRemoveProjectFromSidebar(menuTarget);
-                      }}
-                    >
-                      {t('ccAgent.sidebar.projectAction.removeFromSidebar')}
-                    </DropdownMenuItem>
-                  </>
-                )}
               </>
             );
           })()}
