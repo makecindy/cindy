@@ -1575,7 +1575,11 @@ function parseOversizedStructuredClipboard(
     const paragraph = schema.nodes.paragraph?.create(null, atom);
     if (!paragraph) return null;
     try {
-      const projection = serializeEditorSlice(editor, new Slice(Fragment.from(paragraph), 0, 0));
+      const projection = serializeEditorSlice(
+        editor,
+        new Slice(Fragment.from(paragraph), 0, 0),
+        { includeSelectionListContext: false },
+      );
       if (!projection) return null;
       atomProjections.push(projection);
     } catch {
@@ -1665,7 +1669,10 @@ function parseOversizedStructuredClipboard(
   const paragraph = schema.nodes.paragraph?.create(null, Fragment.fromArray(output));
   if (!paragraph) return null;
   const candidate = new Slice(Fragment.from(paragraph), 0, 0);
-  if (serializeEditorSlice(editor, candidate) !== text) return null;
+  if (
+    serializeEditorSlice(editor, candidate, { includeSelectionListContext: false }) !== text
+  )
+    return null;
   // The paragraph is only a serialization context. Keep its contents open so
   // the paste joins an existing paragraph at the caret like a pasted inline
   // chip, rather than splitting the surrounding paragraph into blocks.
