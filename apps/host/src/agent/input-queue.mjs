@@ -990,7 +990,7 @@ export function createInputQueue(deps) {
             assertLive();
             // Keep the inner durable admission locked until file ownership also reaches disk.
             pausedBeforeWrite = pauseForWrite(id);
-            coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
+            await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
             });
             await attachmentOwnership.markDurable(id, clientId, prepared.ownerId ?? undefined);

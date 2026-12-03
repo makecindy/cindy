@@ -232,9 +232,25 @@ test('an input written while the task is paused keeps the user pause', async t =
   session.emit({ type: 'done', data: {} });
   await settleUntil(() => !h.queue.projection(id).turnInProgress, 'the paused turn settled');
   assert.deepEqual(session.sent, ['long job'], 'the paused queue is not auto-dispatched when the turn ends');
-  // The explicit Resume still delivers the retained input, exactly once.
+  // The explicit Resume still delivers the retained input, exactly once. Wait for
+  // the send event rather than a poll budget: a send checks the working directory on disk.
+  const delivered = new Promise((resolve, reject) => {
+    // A hanging guard, never the expected wait: the send event clears it.
+    // real-wait: only fires when the resumed input never reaches the engine.
+    const limit = setRealTimeout(() => {
+      off();
+      reject(new Error(`the resumed input did not reach the engine: ${JSON.stringify(h.queue.projection(id))}`));
+    }, ENQUEUE_EVENT_LIMIT_MS);
+    const off = h.maker.onSent(sessionId => {
+      if (sessionId !== id || session.sent.length < 2) return;
+      clearRealTimeout(limit);
+      off();
+      resolve();
+    });
+  });
+  delivered.catch(() => {});
   await h.queue.resume(id);
-  await waitFor(() => session.sent.length === 2);
+  await delivered;
   assert.deepEqual(session.sent, ['long job', 'stays queued']);
 });
 
