@@ -419,12 +419,15 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
     for (const { reservedAt, parentToolUseId, ...request } of billing.segments) {
       if (!request.id) continue;
       const sameId = segmentsByMessageId.get(request.id) ?? [];
-      const matches = sameId.filter(id => ctx.turn.subagentTasks?.get(sdkParent(id))?.taskId === taskId);
-      if (matches.length > 1) continue;
-      const sdkId = matches[0];
-      // A known different owner can independently use the same provider ID.
-      // An unidentified SDK stream could already contain this request.
-      if (!sdkId && sameId.some(id => !ctx.turn.subagentTasks?.get(sdkParent(id))?.taskId)) continue;
+      // Only a known different owner rules out a same-ID SDK segment. A
+      // previous invocation can still emit usage after its turn registry clears.
+      const possible = sameId.filter(id => {
+        const owner = ctx.turn.subagentTasks?.get(sdkParent(id))?.taskId;
+        return !owner || owner === taskId;
+      });
+      if (possible.length > 1) continue;
+      const sdkId = possible[0];
+      if (sdkId && ctx.turn.subagentTasks.get(sdkParent(sdkId))?.taskId !== taskId) continue;
       const parent = sdkId ? sdkParent(sdkId) : onlyParent;
       if (!parent) continue;
       const invocation = ctx.turn.subagentTasks.get(parent);
