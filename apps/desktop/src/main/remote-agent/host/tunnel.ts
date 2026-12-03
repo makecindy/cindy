@@ -12,6 +12,11 @@ import type { AddressInfo, Socket } from 'node:net';
 import type { DeviceHostedLinkActivity } from '@cindy/maker-core';
 import { WebSocketServer, type WebSocket } from 'ws';
 
+import {
+  isExecMcpHandshakeResponseOk,
+  parseExecMcpHandshakeRequest,
+  type ExecMcpHandshakeSnapshot,
+} from '../execMcpHandshake';
 import { TunnelLinkActivity } from './linkActivity';
 
 /** 单个请求体上限(与反向请求载荷上限一致)。 */
@@ -64,6 +69,8 @@ export interface RunTunnel {
   closeWs(connId: string): void;
   /** 这条隧道上的往来记录(见 linkActivity.ts)。 */
   linkActivity(): DeviceHostedLinkActivity;
+  /** 本条隧道上 `/mcp/cindy_exec` 握手请求（initialize / tools/list）的观测快照。 */
+  execMcpHandshake?(): ExecMcpHandshakeSnapshot;
   close(): Promise<void>;
 }
 
@@ -133,6 +140,13 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   let nextConn = 0;
   let closed = false;
   const activity = new TunnelLinkActivity();
+  const execMcp: ExecMcpHandshakeSnapshot = {
+    attempted: 0,
+    failed: 0,
+    initialized: false,
+    toolsListAttempted: false,
+    toolsListed: false,
+  };
 
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -207,6 +221,12 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       };
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
+      const handshake = parseExecMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
+      let handshakeSettled = false;
+      if (handshake) {
+        execMcp.attempted += 1;
+        if (handshake.hasToolsList) execMcp.toolsListAttempted = true;
+      }
       activity.httpStarted();
       try {
         const response = await handlers.http({
@@ -226,6 +246,15 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         }
         res.writeHead(response.status, Object.fromEntries(response.headers));
         res.end(response.body);
+        if (handshake && !abort.signal.aborted) {
+          handshakeSettled = true;
+          if (isExecMcpHandshakeResponseOk(response.status, response.body)) {
+            if (handshake.hasInitialize) execMcp.initialized = true;
+            if (handshake.hasToolsList) execMcp.toolsListed = true;
+          } else {
+            execMcp.failed += 1;
+          }
+        }
       } catch (error) {
         if (res.destroyed || res.writableEnded) return;
         if (streamId !== undefined) {
@@ -240,6 +269,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         res.writeHead(502, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 'REMOTE_AGENT_TUNNEL', message } }));
       } finally {
+        if (handshake && !handshakeSettled) execMcp.failed += 1;
         release();
         activity.httpFinished();
       }
@@ -305,6 +335,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       ws.close();
     },
     linkActivity: () => activity.snapshot(),
+    execMcpHandshake: () => ({ ...execMcp }),
     async close() {
       if (closed) return;
       closed = true;
