@@ -241,7 +241,11 @@ export function getInstallerProxySetup(host: RemoteHost): (() => Promise<string>
   if (!getSshHostAgentProxy(host.id)?.enabled) return undefined;
   return async () => {
     const url = await ensureAgentProxyReady(host);
-    return url ? buildAgentProxyMarkerContent(url) : '';
+    if (!url) return '';
+    const setup = buildAgentProxyMarkerContent(url);
+    // Wget owns ambient proxy policy (including wgetrc). Only enforce a
+    // SOCKS route here when the user selected that route in Cindy.
+    return /^socks5h?:/i.test(url) ? setup + 'CINDY_INSTALL_SOCKS=1\n' : setup;
   };
 }
 

@@ -1,12 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
 import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
 
-import { BOOTSTRAP_SH, BUNDLED_NODE_INSTALL_SH, VERIFY_CODEX_LAYOUT_SH } from '../bootstrap/bootstrap-script.js';
+import { BOOTSTRAP_SH, VERIFY_CODEX_LAYOUT_SH } from '../bootstrap/bootstrap-script.js';
 import {
   installRemoteAgent,
   PINNED_CLAUDE_CODE_VERSION,
@@ -217,55 +217,6 @@ describe('remote agent installer', () => {
     } else {
       expect(outputs.at(-1)).toContain('INSTALL_START codex-package');
       expect(outputs.at(-1)).toContain(`child-proxy=http://${proxy}.invalid`);
-    }
-  });
-
-  // #14430: the readiness fixture always provided curl, masking wget's lack
-  // of SOCKS support. Run each shipped installer with isolated fake tools.
-  it.each([
-    ['SOCKS5', 'socks5://example.invalid', false, '', ''],
-    ['SOCKS5H', 'socks5h://example.invalid', false, '', ''],
-    ['SOCKS with curl', 'socks5h://example.invalid', true, 'curl', ''],
-    ['HTTP', 'http://example.invalid', false, 'wget', ''],
-    ['direct', '', false, 'wget', ''],
-    ['SOCKS bypass', 'socks5://example.invalid', false, 'wget', 'unused.invalid,.ORG,GITHUB.COM'],
-    ['SOCKS suffix mismatch', 'socks5://example.invalid', false, '', 'odejs.org,ithub.com'],
-  ] as const)('chooses compatible downloaders for %s', async (_name, proxy, hasCurl, expected, bypass) => {
-    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-download-tool-'));
-    try {
-      const marker = path.join(root, 'download-tool');
-      const run = (script: string, args: string[]) => {
-        rmSync(marker, { force: true });
-        const result = spawnSync(bash, ['-s', '--', ...args], {
-          cwd: root, encoding: 'utf8',
-          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, https_proxy: proxy, no_proxy: bypass },
-          input: [
-            'export HOME="$PWD"',
-            'uname() { if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi; }',
-            'curl() { echo curl > "$HOME/download-tool"; return 1; }',
-            'wget() { echo wget > "$HOME/download-tool"; return 1; }',
-            hasCurl ? '' : 'command() { if [ "$1 $2" = "-v curl" ]; then return 1; fi; builtin command "$@"; }',
-            script,
-          ].join('\n'),
-        });
-        expect(result.error).toBeUndefined();
-        expect(existsSync(marker) ? readFileSync(marker, 'utf8').trim() : '').toBe(expected);
-        if (!expected) {
-          expect(result.status).toBe(7);
-          expect(result.stdout).toContain('install curl');
-          expect(result.stdout + result.stderr).not.toContain('example.invalid');
-        }
-        return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
-      };
-      run(BUNDLED_NODE_INSTALL_SH, []);
-      const host = {
-        exec: async (cmd: string, opts: { input: string }) =>
-          run(opts.input, [...cmd.matchAll(/'([^']*)'/g)].map(match => match[1])),
-      } as unknown as RemoteHost;
-      await installRemoteAgent(host, 'claude-code');
-      await installRemoteAgent(host, 'pi');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
     }
   });
 

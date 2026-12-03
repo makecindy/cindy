@@ -51,31 +51,30 @@ export const REMOTE_INSTALL_ROOT = '$HOME/.xdt-server';
 export const SELECT_DOWNLOADER_SH = String.raw`if command -v curl >/dev/null 2>&1; then
   DL=curl
 else
-  case "${'$'}{https_proxy:-${'$'}{HTTPS_PROXY:-${'$'}{all_proxy:-${'$'}{ALL_PROXY:-}}}}" in
-    [sS][oO][cC][kK][sS]5://*|[sS][oO][cC][kK][sS]5[hH]://*)
-      # Wget can still serve this HTTPS URL directly when no_proxy covers
-      # its host. Leave the actual request (including redirects) to wget.
-      authority="${'$'}{URL#*://}"
-      authority="${'$'}{authority%%/*}"
-      case "$authority" in
-        \[*\]*) host="${'$'}{authority#\[}"; host="${'$'}{host%%\]*}" ;;
-        *) host="${'$'}{authority%%:*}" ;;
-      esac
-      if ! awk -v host="$host" -v bypass="${'$'}{no_proxy:-}" 'BEGIN {
-        host = tolower(host)
-        n = split(tolower(bypass), domains, ",")
-        for (i = 1; i <= n; i++) {
-          domain = domains[i]
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", domain)
-          sub(/^\./, "", domain)
-          if (domain != "" && (host == domain ||
-              substr(host, length(host) - length(domain)) == "." domain)) exit 0
-        }
-        exit 1
-      }'; then
-        printf 'ERROR install curl on the remote host to download through a SOCKS proxy\n'; exit 7
-      fi ;;
-  esac
+  if [ "${'$'}{CINDY_INSTALL_SOCKS:-}" = 1 ]; then
+    # Wget can still serve this HTTPS URL directly when no_proxy covers
+    # its host. Leave the actual request (including redirects) to wget.
+    authority="${'$'}{URL#*://}"
+    authority="${'$'}{authority%%/*}"
+    case "$authority" in
+      \[*\]*) host="${'$'}{authority#\[}"; host="${'$'}{host%%\]*}" ;;
+      *) host="${'$'}{authority%%:*}" ;;
+    esac
+    if ! awk -v host="$host" -v bypass="${'$'}{no_proxy:-}" 'BEGIN {
+      host = tolower(host)
+      n = split(tolower(bypass), domains, ",")
+      for (i = 1; i <= n; i++) {
+        domain = domains[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", domain)
+        sub(/^\./, "", domain)
+        if (domain != "" && (host == domain ||
+            substr(host, length(host) - length(domain)) == "." domain)) exit 0
+      }
+      exit 1
+    }'; then
+      printf 'ERROR install curl on the remote host to download through a SOCKS proxy\n'; exit 7
+    fi
+  fi
   if ! command -v wget >/dev/null 2>&1; then
     printf 'ERROR neither curl nor wget found\n'; exit 7
   fi

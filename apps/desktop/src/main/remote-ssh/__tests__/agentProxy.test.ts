@@ -227,6 +227,8 @@ describe('getRemoteAgentProxyEnv', () => {
     const env = await getRemoteAgentProxyEnv(host);
     expect(env?.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
     expect(await getInstallerProxySetup(host)?.()).toBe(buildAgentProxyMarkerContent('http://127.0.0.1:7890'));
+    setSshHostAgentProxy('test-host', { ...ENV_PREF, proxyUrl: 'socks5h://localhost:1080' });
+    expect(await getInstallerProxySetup(host)?.()).toContain('CINDY_INSTALL_SOCKS=1\n');
     expect(state.execCalls).toHaveLength(0);
   });
 
