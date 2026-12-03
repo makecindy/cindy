@@ -17,6 +17,7 @@ import {
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
 import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 import type { OrcaWorkerFormValue } from '@/session/orcaTeam';
 import type { RegisteredProjectRow } from '@/session/newSession';
@@ -467,6 +468,29 @@ describe('new task page reads the host project catalog', () => {
 
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it('reads the catalog again after the unresponsive breaker recovers', async () => {
+    // 熔断打开时 invoke 会本地直拒 DEVICE_UNRESPONSIVE(永久失败,不重试);
+    // 熔断恢复后既没有 presence 变化也没有链路代次变化,不订阅这个信号就一直补不上读,
+    // 熔断期间打开的新建页会一直是空的登记清单(Codex inline 4778798162)。
+    unresponsiveDevicesStore.markUnresponsive('a');
+    try {
+      const invoke = vi.fn(async (): Promise<unknown> => {
+        throw Object.assign(new Error('circuit open'), { code: 'DEVICE_UNRESPONSIVE' });
+      });
+      const page = await mountRegisteredProjects(invoke, { availability: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(page.rows).toEqual([]);
+
+      invoke.mockResolvedValue([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+      await act(async () => { unresponsiveDevicesStore.clearUnresponsive('a'); });
+
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+    } finally {
+      unresponsiveDevicesStore.clearUnresponsive('a');
+    }
   });
 
   it('stops the abandoned read chain after a presence flap', async () => {

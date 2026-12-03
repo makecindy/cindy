@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type RefObject,
   type SetStateAction,
@@ -23,6 +24,7 @@ import {
 } from "./newSessionPreferenceStore";
 import type { DeviceLinkInvokeOptions } from "../device-link/DeviceLinkContext";
 import { withTransientRemoteRetry } from "../device-link/remoteRetry";
+import { unresponsiveDevicesStore } from "../device-link/unresponsiveDevicesStore";
 import { isHostProjectOrderChannelMissing } from "@cindy/maker-shared/project-order-sync";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
@@ -506,6 +508,14 @@ export function useRegisteredProjects(
     rows: RegisteredProjectRow[];
     settled: boolean;
   } | null>(null);
+  // 熔断打开时 invoke 会本地直拒 DEVICE_UNRESPONSIVE(永久失败,不重试);熔断恢复
+  // 后既没有 presence 变化也没有链路代次变化,不订阅这个信号就永远补不上这次读,
+  // 熔断期间打开的新建页会一直是空的登记清单。
+  const unresponsiveDevices = useSyncExternalStore(
+    unresponsiveDevicesStore.subscribe,
+    unresponsiveDevicesStore.getSnapshot,
+  );
+  const breakerOpen = deviceId ? unresponsiveDevices.has(deviceId) : false;
   // 同一台电脑的重跑接上在途读,不向被控端发第二份(那份读要 stat 每条登记路径、
   // 还会扫会话行)。按电脑记:切走再切回同一台电脑时复用原来那次。
   const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
@@ -599,7 +609,7 @@ export function useRegisteredProjects(
     return () => {
       disposed = true;
     };
-  }, [deviceId, invoke, availability, connectionEpoch]);
+  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen]);
   // 换电脑时旧电脑的行不能留在清单里;这台电脑还没读到时也别当成「没有项目」。
   if (!state || state.deviceId !== deviceId) {
     return {
