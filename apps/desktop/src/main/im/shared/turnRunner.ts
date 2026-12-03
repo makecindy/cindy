@@ -901,16 +901,10 @@ export function createTurnRunner(
   /** 接线前跟随切换期间, 切换重建会话要用的渠道 vendorOptions(见 vendorOptionsForSession)。 */
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
   /** Agent-switch close suppression is scoped to its guarded preparation. */
-  const expectedSessionCloses = new Map<string, MakerSession>();
+  const expectedSessionCloses = new Map<string, { expectedSession: MakerSession }>();
   type MakerInstance = ReturnType<typeof getMaker>;
   let subscribedMaker: MakerInstance | null = null;
   let unsubscribeMakerEvents: (() => void) | null = null;
-
-  function expectAgentSwitchClose(sessionId: string, cachedSession: MakerSession): void {
-    // An out-of-band runtime refresh can leave the queue wired to the retired
-    // instance. The switch closes Maker's live instance, not the cached one.
-    expectedSessionCloses.set(sessionId, getMaker().getSession(sessionId) ?? cachedSession);
-  }
 
   function ensureMakerCloseSubscription(maker: MakerInstance): void {
     if (subscribedMaker === maker && unsubscribeMakerEvents) return;
@@ -931,11 +925,20 @@ export function createTurnRunner(
         state && event.reason === 'runtime-refresh' &&
         deps.acquirePendingAgentSwitch
       ) return;
+      const suppression = expectedSessionCloses.get(event.sessionId);
       if (
-        expectedSessionCloses.get(event.sessionId) === event.session &&
+        suppression?.expectedSession === event.session &&
         event.reason === 'agent-switch'
       ) return;
       forgetClosedSession(event.sessionId, 'maker session closed');
+    });
+  }
+
+  function expectAgentSwitchClose(sessionId: string, cachedSession: MakerSession): void {
+    // An out-of-band runtime refresh can leave the queue wired to the retired
+    // instance. The switch closes Maker's live instance, not the cached one.
+    expectedSessionCloses.set(sessionId, {
+      expectedSession: getMaker().getSession(sessionId) ?? cachedSession,
     });
   }
 
