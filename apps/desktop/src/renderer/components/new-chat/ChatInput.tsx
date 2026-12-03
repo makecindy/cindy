@@ -6112,6 +6112,7 @@ export function ChatInput({
           }
           if (sourceStorageKey) {
             if (
+              existingDraft?.permissionModeOverride !== undefined ||
               shouldPreservePlanModeComposerDraft(attachmentsForSend.length, commentsForSend.length)
             ) {
               saveComposerDraft(

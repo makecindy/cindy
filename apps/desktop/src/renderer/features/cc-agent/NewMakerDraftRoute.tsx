@@ -216,6 +216,8 @@ import {
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
+  setDraftPermissionOverride,
+  subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
@@ -1473,7 +1475,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readDevicePluginEngines();
   }, [controlledPluginEnginesAllowed, controlledPluginRefresh, readDevicePluginEngines]);
-  const draftPermissionPreference = getDraftPermissionPreference(draft);
+  const subscribePermissionOverride = useCallback(
+    (listener: () => void) => subscribeDraftContent(NEW_MAKER_DRAFT_KEY, listener),
+    [NEW_MAKER_DRAFT_KEY, dataOwnerId],
+  );
+  const getPermissionOverride = useCallback(
+    () => getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride,
+    [NEW_MAKER_DRAFT_KEY],
+  );
+  const permissionOverride = useSyncExternalStore(subscribePermissionOverride, getPermissionOverride);
+  const draftPermissionPreference = permissionOverride ?? getDraftPermissionPreference(draft);
   const activePluginEngine = useMemo(() => {
     if (controlledPluginEnginesAllowed) {
       return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice);
@@ -4303,9 +4314,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       // 新建任务的权限选择跨内置 Harness 与插件引擎统一记住：
       // 无论当前选着内置模型还是插件引擎，切换其他 Harness / 插件模型时都沿用这次选择。
+      setDraftPermissionOverride(NEW_MAKER_DRAFT_KEY, newMode);
       setDraftPermissionMode(newMode);
     },
-    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId],
+    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
   );
   // 计划模式草稿开关:写当前 vendor prefs(发送建会话时经 planModeEnabled 落库)。
   // 远程草稿随创建参数提交，不修改被控端的新建默认值。
@@ -5467,6 +5479,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                if (!remoteDeviceId) setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 clearComposerDraftAndNotify(presetSessionId);
                 patchDraft({
                   workingDir: targetDraft.workingDir,
