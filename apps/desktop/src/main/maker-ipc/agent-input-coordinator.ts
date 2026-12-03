@@ -4561,6 +4561,8 @@ export class AgentInputCoordinator {
       }
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
+      // A retry continues a turn that already started. Do not persist its original start deadline.
+      delete item.expiresAtMs;
       this.acceptedHistoryReplays.add(item);
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       inheritTelegramQuestionRetry(recovery.item, item);

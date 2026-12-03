@@ -135,6 +135,27 @@ const mocks = vi.hoisted(() => {
 // #15217, unit tier. A deadline can pass while the receiver is paused or running.
 // Older tests only settle explicit withdrawals and do not exercise dispatch at equality.
 describe('session delivery deadline', () => {
+  // #15217 review: both recovery paths copy the accepted input back to the queue.
+  it.each([false, true])('recovers an accepted turn after its deadline (progress=%s)', async progress => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setHasAssistantProgressAfter(async () => progress);
+    const sid = 'deadline-recovery';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('accepted', 'original', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'original' } }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    now = 1000;
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+  });
+
   it('skips an already expired delivery admitted to an idle queue', async () => {
     const h = createHarness({ now: () => 1000 });
     const sid = 'idle-deadline-target';
