@@ -1024,9 +1024,18 @@ async function collectTasks(
   }
   const meta = new Map((usage?.tasks ?? []).filter((task) => task.deviceId === 'local').map((task) => [task.sessionId, task]));
   const rates = new Map<string, { money: number; tokens: number; harness: MenubarHarness }>();
+  // 插件引擎(ACP)的参考估值按模型单独记,不与内置引擎的同名模型混算(#14802)。
+  const acpRates = new Map<string, { money: number; tokens: number }>();
   for (const row of usage?.modelDaily ?? []) {
-    if (row.agentKind === 'auxiliary' || row.agentKind === 'acp') continue;
+    if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
+    if (row.agentKind === 'acp') {
+      const acpRate = acpRates.get(row.model) ?? { money: 0, tokens: 0 };
+      acpRate.money += finite(row.money?.amount);
+      acpRate.tokens += finite(row.tokens);
+      acpRates.set(row.model, acpRate);
+      continue;
+    }
     const model = usageModelIdentity(row.model);
     const rate = rates.get(model) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
     rate.money += finite(row.money?.amount);
@@ -1063,6 +1072,7 @@ async function collectTasks(
         const identity = resolveModel(model);
         const rate = rates.get(identity.model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
+        const valueRate = harness === 'acp' ? acpRates.get(model) : rate;
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
@@ -1070,7 +1080,7 @@ async function collectTasks(
           harness,
           model: info?.modelLabel ?? identity.modelLabel ?? (model ? formatModelShort(model) : ''),
           tokensToday: tokens,
-          valueToday: harness !== 'acp' && rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
+          valueToday: valueRate && valueRate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * valueRate.money) / valueRate.tokens : 0,
           contextPercent: info && info.contextWindow > 0 ? clampPercent((info.contextTokens / info.contextWindow) * 100) : null,
           running,
           startedAtMs: running ? (activity?.startedAtMs ?? null) : null,

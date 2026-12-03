@@ -379,6 +379,22 @@ describe('collectMenubarInputs', () => {
     expect(collected.tasks[0].valueToday).toBeCloseTo(0.1);
   });
 
+  // #14802, unit: a plugin engine (ACP) task records a reference-price estimate per
+  // model. The task list must price the task's tokens at that rate instead of
+  // showing no amount at all, and must not borrow a built-in engine's rate for a
+  // model of the same name.
+  it('prices a plugin engine task at its own reference estimate rate', async () => {
+    const input = usage([task('acp-task')]);
+    const estimate = { ...input.modelDaily[0].money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...input.modelDaily[0], agentKind: 'acp', money: estimate, apiMoney: { ...estimate, amount: 0 } }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'gpt-5.5', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    expect(collected.tasks[0].valueToday).toBeCloseTo(0.2);
+  });
+
   it('keeps the other sources when one reader fails', async () => {
     const errors: string[] = [];
     const collected = await collectMenubarInputs(deps({ onError: (scope) => errors.push(scope) }));

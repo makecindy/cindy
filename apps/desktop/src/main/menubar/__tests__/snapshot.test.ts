@@ -902,4 +902,28 @@ describe('plugin engine menubar and widget projection', () => {
     expect(claudeDetail.footnote).toBeUndefined();
     expect(claudeDetail.rings.map((ring) => ring.color)).toEqual(['claude', 'claude2', 'claude3']);
   });
+
+  // #14802, unit: the plugin engine's reference price lands in `daily.acpEstimate`, but the
+  // headline "today" total only summed the three built-in harness slots, so a day with real
+  // plugin-engine value still read $0.00. The estimate belongs in the same total as the
+  // subscription values; the actually-paid part stays in `paid`.
+  it('counts the plugin engine reference estimate in today\'s total', () => {
+    const data = input([]);
+    const scope = data.usage.scopes.local;
+    const today = scope.daily[scope.daily.length - 1];
+    scope.daily[scope.daily.length - 1] = { ...today, money: [0, 1, 0], acpEstimate: 2 };
+    const view = buildMenubarView(data);
+    expect(view.statusTextByMode.today).toBe('$3.00');
+  });
+
+  // #14802, unit: a plugin engine day whose reference price is missing has no value to add.
+  // The total must stay at the built-in engines' value instead of inventing one.
+  it('leaves today\'s total alone when the plugin engine day has no estimate', () => {
+    const data = input([]);
+    const scope = data.usage.scopes.local;
+    const today = scope.daily[scope.daily.length - 1];
+    scope.daily[scope.daily.length - 1] = { ...today, money: [0, 1, 0], acpMissingPrice: true };
+    const view = buildMenubarView(data);
+    expect(view.statusTextByMode.today).toBe('$1.00');
+  });
 });
