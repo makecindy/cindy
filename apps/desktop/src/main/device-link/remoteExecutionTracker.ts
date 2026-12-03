@@ -10,6 +10,7 @@
 
 import { DL_SESSION_HANDOFF_CHANNEL, SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
+import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { ActiveController } from './subscriptions.js';
 
@@ -149,9 +150,10 @@ export interface RemoteDesktopSessionActivity {
 
 interface SessionExecutionEntry {
   deviceId: string;
-  state: 'starting' | 'running';
   timer?: ReturnType<typeof setTimeout>;
 }
+
+type SessionExecutionPhase = 'running' | 'waiting';
 
 interface InFlightCommandEntry {
   deviceId: string;
@@ -184,7 +186,7 @@ export function createRemoteExecutionTracker(options: {
   const startupGraceMs = options.startupGraceMs ?? DEFAULT_STARTUP_GRACE_MS;
   const inFlightCommands = new Map<symbol, InFlightCommandEntry>();
   const sessionOwners = new Map<string, SessionExecutionEntry>();
-  const runningSessions = new Set<string>();
+  const sessionPhases = new Map<string, SessionExecutionPhase>();
   const interactionSessionByRequestId = new Map<string, string>();
   let remoteDesktopSession: RemoteDesktopSessionActivity | null = null;
   let lastSignature = '';
@@ -204,17 +206,21 @@ export function createRemoteExecutionTracker(options: {
   const computeExecutingDeviceIds = (): Set<string> => {
     const out = new Set<string>();
     for (const entry of inFlightCommands.values()) out.add(entry.deviceId);
-    for (const entry of sessionOwners.values()) out.add(entry.deviceId);
+    for (const [sessionId, entry] of sessionOwners) {
+      if (sessionPhases.get(sessionId) !== 'waiting') out.add(entry.deviceId);
+    }
     if (remoteDesktopSession?.controlling) out.add(remoteDesktopSession.peer);
     return out;
   };
+
+  const needsBroadcastTap = (): boolean => inFlightCommands.size > 0 || sessionOwners.size > 0;
 
   const computeSignature = (): string => {
     const executing = [...computeExecutingDeviceIds()].sort().join(',');
     const rd = remoteDesktopSession
       ? `${remoteDesktopSession.peer}:${remoteDesktopSession.controlling ? '1' : '0'}`
       : '';
-    return `${executing}|${rd}`;
+    return `${executing}|${rd}|${needsBroadcastTap()}`;
   };
 
   const emitIfChanged = (): void => {
@@ -224,18 +230,17 @@ export function createRemoteExecutionTracker(options: {
     options.onChanged();
   };
 
-  const clearSessionOwner = (sessionId: string): boolean => {
+  const clearSessionOwner = (sessionId: string): void => {
     const existing = sessionOwners.get(sessionId);
-    if (!existing) return false;
+    if (!existing) return;
     if (existing.timer !== undefined) clearTimeout(existing.timer);
     sessionOwners.delete(sessionId);
-    return true;
   };
 
   const markSessionDispatched = (deviceId: string, sessionId: string): void => {
     clearSessionOwner(sessionId);
-    if (runningSessions.has(sessionId)) {
-      sessionOwners.set(sessionId, { deviceId, state: 'running' });
+    if (sessionPhases.has(sessionId)) {
+      sessionOwners.set(sessionId, { deviceId });
       return;
     }
     const timer = setTimeout(() => {
@@ -245,32 +250,25 @@ export function createRemoteExecutionTracker(options: {
       emitIfChanged();
     }, startupGraceMs);
     (timer as { unref?: () => void }).unref?.();
-    sessionOwners.set(sessionId, { deviceId, state: 'starting', timer });
+    sessionOwners.set(sessionId, { deviceId, timer });
   };
 
-  const observeSessionRunning = (sessionId: string, running: boolean, terminal = false): void => {
-    if (running) {
-      runningSessions.add(sessionId);
-      const entry = sessionOwners.get(sessionId);
-      if (entry && entry.state === 'starting') {
-        if (entry.timer !== undefined) clearTimeout(entry.timer);
-        entry.timer = undefined;
-        entry.state = 'running';
-      }
-      return;
-    }
-    runningSessions.delete(sessionId);
-    if (terminal) {
+  const observeSessionPhase = (sessionId: string, phase: SessionExecutionPhase | 'ended'): void => {
+    if (phase === 'ended') {
+      sessionPhases.delete(sessionId);
       for (const cmd of inFlightCommands.values()) {
         cmd.terminalSessions.add(sessionId);
       }
-    }
-    const entry = sessionOwners.get(sessionId);
-    if (!entry) return;
-    if (entry.state === 'running' || terminal) {
       clearSessionOwner(sessionId);
-      emitIfChanged();
+    } else {
+      sessionPhases.set(sessionId, phase);
+      const entry = sessionOwners.get(sessionId);
+      if (entry?.timer !== undefined) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
     }
+    emitIfChanged();
   };
 
   return {
@@ -306,7 +304,7 @@ export function createRemoteExecutionTracker(options: {
           result,
           resolveInteractionSession,
         ) ?? entry.sessionId;
-        if (sessionId && !(entry.terminalSessions.has(sessionId) && !runningSessions.has(sessionId))) {
+        if (sessionId && !(entry.terminalSessions.has(sessionId) && !sessionPhases.has(sessionId))) {
           markSessionDispatched(entry.deviceId, sessionId);
         }
       }
@@ -316,10 +314,7 @@ export function createRemoteExecutionTracker(options: {
     observeStopCommand(channel, args) {
       const sessionId = extractRemoteStopSessionId(channel, args);
       if (!sessionId) return;
-      runningSessions.delete(sessionId);
-      if (clearSessionOwner(sessionId)) {
-        emitIfChanged();
-      }
+      observeSessionPhase(sessionId, 'ended');
     },
 
     observeBroadcast(channel, payload) {
@@ -338,32 +333,35 @@ export function createRemoteExecutionTracker(options: {
       if (channel === SESSION_ACTIVITY_CHANNEL) {
         const phase = nonEmptyString(obj.phase);
         if (phase === 'running') {
-          observeSessionRunning(sessionId, true);
+          observeSessionPhase(sessionId, 'running');
         } else if (phase === 'completed' || phase === 'error') {
-          observeSessionRunning(sessionId, false, true);
+          observeSessionPhase(sessionId, 'ended');
         } else if (phase === 'needs-interaction') {
-          observeSessionRunning(sessionId, false, false);
+          observeSessionPhase(sessionId, 'waiting');
         }
         return;
       }
 
       if (channel === MAKER_PUSH.EVENT) {
         const event = recordOf(obj.event);
-        const type = nonEmptyString(event?.type);
+        if (!event || event.turnScope === 'background' || isTurnContinuationBoundaryEvent(event)) return;
+        const { type, data } = event;
         if (type === 'status') {
-          const data = recordOf(event?.data);
-          if (typeof data?.isRunning === 'boolean') {
-            observeSessionRunning(sessionId, data.isRunning, !data.isRunning);
+          const isRunning = recordOf(data)?.isRunning;
+          if (isRunning === false) {
+            observeSessionPhase(sessionId, 'ended');
+          } else if (isRunning === true && sessionPhases.get(sessionId) !== 'waiting') {
+            observeSessionPhase(sessionId, 'running');
           }
-        } else if (type === 'done' || (type === 'error' && isTerminalAgentErrorEvent({ type, data: event?.data }))) {
-          observeSessionRunning(sessionId, false, true);
+        } else if (type === 'done' || (type === 'error' && isTerminalAgentErrorEvent({ type, data }))) {
+          observeSessionPhase(sessionId, 'ended');
         }
         return;
       }
 
       if (channel === MAKER_PUSH.STATUS_CHANGED) {
         if (obj.status === 'closed') {
-          observeSessionRunning(sessionId, false, true);
+          observeSessionPhase(sessionId, 'ended');
         }
       }
     },
@@ -380,12 +378,10 @@ export function createRemoteExecutionTracker(options: {
       emitIfChanged();
     },
 
-    needsBroadcastTap() {
-      return inFlightCommands.size > 0 || sessionOwners.size > 0;
-    },
+    needsBroadcastTap,
 
     onBroadcastTapDetached() {
-      runningSessions.clear();
+      sessionPhases.clear();
     },
 
     mergeControllers(subscribedControllers, resolveName) {
@@ -440,7 +436,7 @@ export function createRemoteExecutionTracker(options: {
         if (entry.timer !== undefined) clearTimeout(entry.timer);
       }
       sessionOwners.clear();
-      runningSessions.clear();
+      sessionPhases.clear();
       interactionSessionByRequestId.clear();
       remoteDesktopSession = null;
       lastSignature = '';

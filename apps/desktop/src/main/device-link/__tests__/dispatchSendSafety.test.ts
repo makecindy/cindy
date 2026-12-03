@@ -1855,6 +1855,75 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     expect(getUpdateRelaunchControllers()).toEqual([]);
   });
 
+  it.each([false, true])('restores remote execution after a local interaction response (wait before invoke returns: %s)', async (waitBeforeReturn) => {
+    vi.useFakeTimers();
+    try {
+      __testing.setActiveClient(mkClient() as never);
+      const sessionId = 's-interaction';
+      const deviceId = 'mac-3';
+      const controller = { deviceId, name: deviceId };
+      const activity = (phase: string) => __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase });
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: [`session:${sessionId}`], controllerName: deviceId }],
+      });
+      registry.register('maker:input:enqueue', () => {
+        activity('running');
+        if (waitBeforeReturn) activity('needs-interaction');
+        return { ok: true };
+      });
+      await expect(runInvoke(deviceId, { channel: 'maker:input:enqueue', args: [sessionId, { text: 'run tests' }] }))
+        .resolves.toMatchObject({ ok: true });
+      if (!waitBeforeReturn) activity('needs-interaction');
+      expect(getActiveControllers()).toEqual([controller]);
+      __testing.forwardPush('maker:event', { sessionId, event: { type: 'status', data: { isRunning: true } } });
+      expect(getActiveControllers()).toEqual([controller]);
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_UNSUBSCRIBE_CHANNEL,
+        args: [{ topics: [`session:${sessionId}`] }],
+      });
+      vi.advanceTimersByTime(15_001);
+      expect(getActiveControllers()).toEqual([]);
+
+      activity('running');
+      const executing = [{ ...controller, activity: 'executing' }];
+      expect(getActiveControllers()).toEqual(executing);
+      expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+      activity('needs-interaction');
+      activity('completed');
+      activity('running');
+      expect(getActiveControllers()).toEqual([]);
+      expect(getUpdateRelaunchControllers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps execution through both continuation markers and late background events until product completion', async () => {
+    __testing.setActiveClient(mkClient() as never);
+    const sessionId = 's-continuation';
+    registry.register('maker:input:enqueue', () => ({ ok: true }));
+    await expect(runInvoke('mac-3', { channel: 'maker:input:enqueue', args: [sessionId, { text: 'run tests' }] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+    const executing = [{ deviceId: 'mac-3', name: 'mac-3', activity: 'executing' }];
+    for (const event of [
+      { type: 'status', data: { isRunning: false }, turnContinuationId: 0 },
+      { type: 'done', turnContinuationId: 0 },
+      { type: 'status', data: { isRunning: false }, turnScope: 'background' },
+      { type: 'done', turnScope: 'background' },
+      { type: 'error', turnScope: 'background', data: { message: 'previous turn failed' } },
+    ]) {
+      __testing.forwardPush('maker:event', { sessionId, event });
+      expect(getActiveControllers()).toEqual(executing);
+      expect(getUpdateRelaunchControllers()).toEqual(executing);
+    }
+    __testing.forwardPush('maker:event', { sessionId, event: { type: 'done' } });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
   it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {
     setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: false });
     expect(getActiveControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);
