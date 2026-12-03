@@ -476,8 +476,16 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     availability !== null &&
     (!availability.detected || availability.snapPackaged === true);
 
+  const previousBackendKindRef = useRef(browserBackendKind);
+
   useEffect(() => {
+    const previousBackendKind = previousBackendKindRef.current;
+    previousBackendKindRef.current = browserBackendKind;
     if (!shouldRefreshAvailabilityOnReturn) return;
+    // 从侧边栏等其它后端切回独立浏览器时，旧的探测结果可能已过期（期间可能装了原生浏览器），补读一次。
+    if (previousBackendKind !== null && previousBackendKind !== 'external') {
+      refreshAvailability();
+    }
     const handleReturn = () => {
       if (document.visibilityState === 'hidden') return;
       refreshAvailability();
@@ -488,7 +496,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       window.removeEventListener('focus', handleReturn);
       document.removeEventListener('visibilitychange', handleReturn);
     };
-  }, [refreshAvailability, shouldRefreshAvailabilityOnReturn]);
+  }, [browserBackendKind, refreshAvailability, shouldRefreshAvailabilityOnReturn]);
   const setBrowserBackendKind = useCallback(
     (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
       setBackendConfig((current) => (current && active ? { ...current, active } : current));

@@ -806,4 +806,43 @@ describe('ComputerUseSection browser backend health loading', () => {
     });
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
   });
+
+  // 依据：评审 #14385 (discussion_r4783570699) 指出先切到侧边栏、安装原生浏览器后再切回独立浏览器时，
+  // 返回窗口时因不是 external 不会刷新，切回后旧的 snapPackaged 仍会隐藏登录入口。
+  // 覆盖缺口：上一用例只覆盖停留在 external 时窗口聚焦刷新，未覆盖后端切换回 external 的路径。
+  // 最小失败输入：external + Snap → 切到 rsb-webview → 再选独立浏览器，二次探测返回原生 Chrome。
+  // tier: unit/jsdom。
+  it('re-probes stale Snap availability when switching back to the standalone browser', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chromium',
+        executablePath: '/snap/bin/chromium',
+        snapPackaged: true,
+      })
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chrome',
+        executablePath: '/usr/bin/google-chrome',
+      });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.computerUse.browser.switchToSidebarBrowser' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('external'));
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
 });
