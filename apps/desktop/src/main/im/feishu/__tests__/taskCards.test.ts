@@ -6,7 +6,7 @@ import { FeishuApiError, type FeishuIM } from '@cindy/im';
 import { beginInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { beginChannelToolScope } from '../../shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../personalCards';
-import { createOfficialCardRequests } from '../../../hook-control/taskCards';
+import { createCardReplySender, createOfficialCardRequests } from '../../../hook-control/taskCards';
 import { applyCardKit } from '../cardKit';
 import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller, type CardInput } from '../taskCards';
 
@@ -230,4 +230,19 @@ it('reports a personal app permission hint only on a confirmed CardKit refusal',
     if (mapped) await expect(operation).rejects.toThrow('CARD_PERMISSION_MISSING_PERSONAL_APP');
     else await expect(operation).rejects.toBe(error);
   }
+});
+
+// Official group main and topic lanes share the same prefix. Sending to the main chat
+// for a topic submit discloses the reply outside its thread (F3, unit, actual gateway frame).
+it.each([['oc_room', null], ['om_root', 'om_root']])('returns the final to its original group lane %s', async (root, threadId) => {
+  const sender = createCardReplySender();
+  const record = { route: { ...route, channel: 'official' as const, conversation: `feishu:topic:cli_test:oc_room:${root}:alice:g1` } };
+  await sender.send(record, 'answer', 'input-key', frame => {
+    if (frame.type !== 'tool.request') throw new Error('Expected outbound gateway request');
+    expect(frame.payload).toMatchObject({ tool: 'im.send_message', args: {
+      bindingId: 'binding', kind: 'group', chatId: 'oc_room', threadId, text: 'answer', idempotencyKey: 'input-key-0',
+    } });
+    sender.result({ replyTo: frame.payload.requestId, ok: true });
+    return true;
+  });
 });

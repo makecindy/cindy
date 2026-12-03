@@ -96,7 +96,7 @@ import type {
   RecoveryCheckpoint,
 } from '../../shared/agentInputQueue.js';
 import {
-  HOST_ONLY_AGENT_PREFIX,
+  FEISHU_CARD_REPLY, HOST_ONLY_AGENT_PREFIX,
   appendNoteToMakerUserMessage,
   buildMakerUserMessage,
   getAgentInputAttachmentBlockType,
@@ -267,6 +267,7 @@ export interface AgentInputSendOpts {
   /** Main-only authorization recheck after async steer preparation, before provider dispatch. */
   beforeProviderStart?: () => Promise<void>;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   /** Main-only App grant, checked by the send/steer transaction at dispatch. */
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
@@ -6232,6 +6233,7 @@ export class AgentInputCoordinator {
     delete projected.orcaReportDeliveryFence;
     delete projected.mergedDeliveryClientIds;
     delete projected.autoReviewUserText;
+    delete projected.feishuCardReply;
     delete projected.directSessionRecovery;
     delete projected.botTaskCoordination;
     // Model-only reference attachments carry Host paths and are not part of the visible message.
@@ -6983,6 +6985,9 @@ export class AgentInputCoordinator {
         messageUuid: active.messageUuid,
         userName: head.userName,
         ...(head.toolsDisabled === true ? { toolsDisabled: true } : {}),
+        ...(head.feishuCardReply && head.text === head.persistedContent && !head.files?.length &&
+          !head.sessionRefs?.length && !head.mentions?.length && !head.agentReferences?.length &&
+          !head.contextFiles?.length && !head.mergedDeliveryClientIds?.length && { [FEISHU_CARD_REPLY]: head.feishuCardReply }),
         ...(head.feishuGuestScope && { feishuGuestScope: head.feishuGuestScope }),
         throwOnStartFailure: true,
         onVendorTurnReserved: (generation) =>

@@ -301,6 +301,7 @@ export interface RecoveryCheckpoint {
   }>;
 }
 
+export const FEISHU_CARD_REPLY = Symbol('official-feishu-card-reply');
 /** Same-process model source prefix; cannot be supplied by JSON or survive queue persistence. */
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
@@ -319,6 +320,8 @@ export interface AgentInputQueuedMessage {
   autoReviewUserText?: string | AgentRequestReceipt;
   /** Host-owned text-only input; retained by queue persistence and retry. */
   toolsDisabled?: boolean;
+  /** Local receipt for sending this exact input's final back to its official Feishu card. */
+  feishuCardReply?: { cardId: string; inputDigest: string };
   /** Host-verified Feishu group input. Rebuild its restrictive policy when the turn actually runs. */
   feishuGuestScope?: 'mutating' | 'destructive';
   clientId: string;
