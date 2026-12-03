@@ -604,30 +604,43 @@ it.each(['live', 'tail'] as const)('renders quota guidance in the mobile %s surf
   expect(normalizeRemoteMessages([row(message)])[0].body).toBe(i18n.t('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA'));
 });
 
-it.each(['live', 'tail'] as const)('classifies Codex premature SSE close as streamInterrupted with explain on mobile %s', async surface => {
+it.each([
+  ['live', 'stream disconnected before completion: stream closed before response.completed', true],
+  ['tail', 'stream disconnected before completion: stream closed before response.completed', true],
+  ['live', 'The request failed during streaming.', false],
+  ['tail', 'The request failed during streaming.', false],
+] as const)('classifies Codex stream-interrupt as streamInterrupted with explain on mobile %s (%s)', async (surface, error, expectsHistoryRecovery) => {
   await i18n.changeLanguage('zh-CN');
-  const error = 'stream disconnected before completion: stream closed before response.completed';
   const state = resolveSessionTailBanner({
     messages: [row(error)], session: null, projection: { error: null, credentialSwitchWait: null },
     isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
     interruptAcked: false, hiddenErrorClientIds: new Set(),
   });
+  const onRecoverHistory = expectsHistoryRecovery ? vi.fn() : undefined;
   await act(async () => root.render(surface === 'live'
     ? <InlineQueueSection projection={{ error, errorRetryText: 'original' } as InputProjection}
-        onRecoverHistory={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
-    : <SessionTailBanner state={state!} onRecoverHistory={vi.fn()} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+        onRecoverHistory={onRecoverHistory} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
+    : <SessionTailBanner state={state!} onRecoverHistory={onRecoverHistory} onContinue={vi.fn()} onDismiss={vi.fn()} />));
   expect(host.textContent).toContain(
     i18n.t(surface === 'live' ? 'session.tail.streamInterrupted' : 'session.tail.streamInterruptedRetry'),
   );
   expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
-  expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
+  if (expectsHistoryRecovery) {
+    expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
+  } else {
+    expect(host.textContent).not.toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
+  }
   expect(host.querySelector('[data-testid="agentError.explain"]')).not.toBeNull();
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.streamInterrupted'));
 });
 
-it.each([502, 503, 504])('keeps Codex premature close with HTTP %i on the mobile network path', async status => {
+it.each([
+  'stream disconnected before completion: stream closed before response.completed',
+  'The request failed during streaming.',
+])('keeps Codex stream-interrupt with HTTP 502/503/504 on the mobile network path: %s', async message => {
   await i18n.changeLanguage('zh-CN');
-  const message = 'stream disconnected before completion: stream closed before response.completed';
   expect(localizeAgentError(undefined, null, `  ${message}  \n`)).toBe(i18n.t('session.tail.streamInterrupted'));
-  expect(localizeAgentError(undefined, null, `${message} (HTTP ${status})`)).toBe(i18n.t('session.tail.networkUnreachable'));
+  for (const status of [502, 503, 504]) {
+    expect(localizeAgentError(undefined, null, `${message} (HTTP ${status})`)).toBe(i18n.t('session.tail.networkUnreachable'));
+  }
 });
