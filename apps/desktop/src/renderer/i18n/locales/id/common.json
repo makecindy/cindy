@@ -10478,11 +10478,15 @@
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",
-        "removeRow": "Hapus baris ini"
+        "removeRow": "Hapus baris ini",
+        "localConfig": "Program lokal (JSON)",
+        "localHelp": "Setelah disimpan, Cindy bisa menjalankan perintah ini di komputer ini atas namamu, dimulai dari folder home-mu. Isi command, args (array) dan env (objek). Masukkan rahasia hanya di sini. Menyimpan bukan uji koneksi."
       },
       "errors": {
         "nameRequired": "Nama tampilan wajib diisi",
-        "urlInvalid": "Isi URL http(s) yang valid"
+        "urlInvalid": "Isi URL http(s) yang valid",
+        "localConfigInvalid": "Isi JSON yang valid dengan command tidak kosong, args berupa array string dan env berupa objek string-ke-string.",
+        "localUnreadable": "Konfigurasi tidak bisa dibaca dan belum dimuat. Periksa penyimpanan kunci sistem, atau hapus lalu tambahkan lagi."
       },
       "toast": {
         "created": "Server MCP ditambahkan",
