@@ -373,17 +373,42 @@ static bool is_excluded_window(const WindowEntry *w, const uint32_t *exclude,
          (w->frame != 0 && is_excluded_hwnd(w->frame, exclude, exclude_count));
 }
 
-static const WindowEntry *find_topmost_at(const WindowEntry *entries, size_t count,
-                                          int x, int y,
-                                          const uint32_t *exclude, size_t exclude_count) {
+static bool window_contains_point(const WindowEntry *w, int x, int y) {
+  return x >= w->left && x < w->right && y >= w->top && y < w->bottom;
+}
+
+typedef struct {
+  const WindowEntry *entry;
+  bool in_client; /* The input lands in the client's scrollable area, not its WM frame. */
+} InputOwner;
+
+/*
+ * Pick the snap candidate that owns the real X11 input window at (x, y). client_match[i]: the input
+ * window is entries[i]'s client or a descendant; frame_match[i]: it is inside entries[i]'s WM frame
+ * (titlebar/borders). The real input hit alone decides, never list order, so click-through windows
+ * and a _NET_CLIENT_LIST that is not in stacking order cannot pick a different window than the one
+ * XTest would deliver to. A frame shared by several candidates (virtual root, container) is ignored.
+ */
+static InputOwner pick_input_owner(const WindowEntry *entries, size_t count, int x, int y,
+                                   const uint32_t *exclude, size_t exclude_count,
+                                   const bool *client_match, const bool *frame_match) {
   for (size_t i = 0; i < count; i++) {
     const WindowEntry *w = &entries[i];
-    if (is_excluded_window(w, exclude, exclude_count)) continue;
-    if (x >= w->left && x < w->right && y >= w->top && y < w->bottom) {
-      return w;
-    }
+    if (!client_match[i] || is_excluded_window(w, exclude, exclude_count)) continue;
+    if (!window_contains_point(w, x, y)) continue;
+    return (InputOwner){w, point_in_client_rect(w, x, y)};
   }
-  return NULL;
+  for (size_t i = 0; i < count; i++) {
+    const WindowEntry *w = &entries[i];
+    if (!frame_match[i] || is_excluded_window(w, exclude, exclude_count)) continue;
+    if (!window_contains_point(w, x, y)) continue;
+    bool shared = false;
+    for (size_t j = 0; j < count && !shared; j++) {
+      shared = j != i && entries[j].frame == w->frame;
+    }
+    if (!shared) return (InputOwner){w, false};
+  }
+  return (InputOwner){NULL, false};
 }
 
 static int compute_scroll_clicks(long delta) {
@@ -741,6 +766,64 @@ static bool find_input_window_at(X11Context *ctx, int x, int y,
          INPUT_HIT_WINDOW;
 }
 
+/* The single hit-test used by window-at, scroll-target and scroll. */
+static InputOwner find_input_owner_at(X11Context *ctx, const WindowEntry *entries, size_t count,
+                                      int x, int y, const uint32_t *exclude,
+                                      size_t exclude_count) {
+  Window input_win = 0;
+  if (!find_input_window_at(ctx, x, y, exclude, exclude_count, &input_win)) {
+    return (InputOwner){NULL, false};
+  }
+  bool client_match[MAX_WINDOWS];
+  bool frame_match[MAX_WINDOWS];
+  for (size_t i = 0; i < count; i++) {
+    const WindowEntry *w = &entries[i];
+    bool inside = window_contains_point(w, x, y);
+    client_match[i] = inside && window_is_same_or_descendant(ctx, input_win, (Window)w->hwnd);
+    frame_match[i] = inside && !client_match[i] && w->frame != 0 && w->frame != w->hwnd &&
+                     window_is_same_or_descendant(ctx, input_win, (Window)w->frame);
+  }
+  return pick_input_owner(entries, count, x, y, exclude, exclude_count, client_match,
+                          frame_match);
+}
+
+/* _NET_CLIENT_LIST is in mapping order, not z-order: reorder by the frames' real root stacking. */
+static void sort_by_root_stacking(X11Context *ctx, WindowEntry *entries, size_t count) {
+  Window root_ret = 0, parent_ret = 0;
+  Window *children = NULL;
+  unsigned int nchildren = 0;
+  g_x11_last_error = 0;
+  if (!ctx->api.XQueryTree(ctx->dpy, ctx->root, &root_ret, &parent_ret, &children, &nchildren) ||
+      g_x11_last_error || !children) {
+    if (children) ctx->api.XFree(children);
+    return;
+  }
+  long rank[MAX_WINDOWS];
+  for (size_t i = 0; i < count; i++) {
+    rank[i] = -1;
+    for (unsigned int c = 0; c < nchildren; c++) {
+      if (children[c] == (Window)entries[i].frame) {
+        rank[i] = (long)c;
+        break;
+      }
+    }
+  }
+  ctx->api.XFree(children);
+  /* Stable insertion sort, topmost (highest root child index) first. */
+  for (size_t i = 1; i < count; i++) {
+    WindowEntry entry = entries[i];
+    long r = rank[i];
+    size_t j = i;
+    while (j > 0 && rank[j - 1] < r) {
+      entries[j] = entries[j - 1];
+      rank[j] = rank[j - 1];
+      j--;
+    }
+    entries[j] = entry;
+    rank[j] = r;
+  }
+}
+
 static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redirect,
                            WindowEntry *out) {
   if (win == 0 || win == ctx->root || win > 0xFFFFFFFFUL) return false;
@@ -814,7 +897,7 @@ static bool inspect_window(X11Context *ctx, Window win, bool allow_override_redi
 static size_t enumerate_windows(X11Context *ctx, WindowEntry *out, size_t max_out) {
   if (max_out == 0) return 0;
 
-  /* 1. Try EWMH _NET_CLIENT_LIST_STACKING, then _NET_CLIENT_LIST (bottom-to-top). */
+  /* 1. Try EWMH _NET_CLIENT_LIST_STACKING (bottom-to-top), then _NET_CLIENT_LIST (mapping order). */
   Atom props[2] = {ctx->a_client_list_stacking, ctx->a_client_list};
   for (int p = 0; p < 2; p++) {
     if (!props[p]) continue;
@@ -858,6 +941,7 @@ static size_t enumerate_windows(X11Context *ctx, WindowEntry *out, size_t max_ou
         }
       }
       ctx->api.XFree(data);
+      if (props[p] == ctx->a_client_list) sort_by_root_stacking(ctx, out, count);
       return count;
     }
     if (data) ctx->api.XFree(data);
@@ -1221,28 +1305,19 @@ static bool perform_scroll(X11Context *ctx, const Request *req) {
   int clicks = compute_scroll_clicks(req->delta);
   if (clicks <= 0) return false;
 
-  /* 1. Verify the target is a non-excluded, viewable snap candidate with matching PID
-   *    and that (x, y) lies inside its scrollable client area (not its WM titlebar). */
+  /* Verify the real X11 input window at (x, y) belongs to the target client's scrollable area
+   * (rejecting Docks, override-redirect popups/menus, InputOnly blockers and WM frames), and the
+   * client still has the PID that was captured. */
   WindowEntry windows[MAX_WINDOWS];
   size_t count = enumerate_windows(ctx, windows, MAX_WINDOWS);
-  const WindowEntry *hit = find_topmost_at(windows, count, x, y,
-                                           req->exclude, req->exclude_count);
-  if (!hit || hit->hwnd != req->hwnd) return false;
-  if (!point_in_client_rect(hit, x, y)) return false;
+  InputOwner owner = find_input_owner_at(ctx, windows, count, x, y,
+                                         req->exclude, req->exclude_count);
+  const WindowEntry *hit = owner.entry;
+  if (!hit || !owner.in_client || hit->hwnd != req->hwnd) return false;
   if (req->has_pid) {
     if (!hit->has_pid || hit->pid != req->pid) return false;
   } else if (req->pid_is_null) {
     if (hit->has_pid) return false;
-  }
-
-  /* 2. Verify the real X11 input window at (x, y) is the target client or a descendant,
-   *    rejecting Docks, override-redirect popups/menus, InputOnly blockers, and WM frames. */
-  Window input_win = 0;
-  if (!find_input_window_at(ctx, x, y, req->exclude, req->exclude_count, &input_win)) {
-    return false;
-  }
-  if (!window_is_same_or_descendant(ctx, input_win, (Window)req->hwnd)) {
-    return false;
   }
 
   /* Save pointer position so scrolling does not permanently move the user's cursor, and
@@ -1301,26 +1376,8 @@ static void handle_request(X11Context *ctx, const Request *req) {
     }
     WindowEntry windows[MAX_WINDOWS];
     size_t count = enumerate_windows(ctx, windows, MAX_WINDOWS);
-    const WindowEntry *hit = find_topmost_at(windows, count, x, y,
-                                             req->exclude, req->exclude_count);
-    if (hit) {
-      Window input_win = 0;
-      if (find_input_window_at(ctx, x, y, req->exclude, req->exclude_count, &input_win) &&
-          !window_is_same_or_descendant(ctx, input_win, (Window)hit->frame) &&
-          !window_is_same_or_descendant(ctx, input_win, (Window)hit->hwnd)) {
-        /* Reject if an occluder (e.g. Dock, override-redirect menu, or higher window) sits on top. */
-        size_t hit_idx = (size_t)(hit - windows);
-        bool input_is_below_hit = false;
-        for (size_t j = hit_idx + 1; j < count; j++) {
-          if (window_is_same_or_descendant(ctx, input_win, (Window)windows[j].frame) ||
-              window_is_same_or_descendant(ctx, input_win, (Window)windows[j].hwnd)) {
-            input_is_below_hit = true;
-            break;
-          }
-        }
-        if (!input_is_below_hit) hit = NULL;
-      }
-    }
+    const WindowEntry *hit = find_input_owner_at(ctx, windows, count, x, y,
+                                                 req->exclude, req->exclude_count).entry;
     print_id_prefix(req);
     printf("\"hwnd\":%" PRIu32 "}\n", hit ? hit->hwnd : 0u);
     return;
@@ -1333,18 +1390,12 @@ static void handle_request(X11Context *ctx, const Request *req) {
       printf("\"ok\":false}\n");
       return;
     }
-    Window input_win = 0;
-    if (!find_input_window_at(ctx, x, y, req->exclude, req->exclude_count, &input_win)) {
-      print_id_prefix(req);
-      printf("\"ok\":false}\n");
-      return;
-    }
     WindowEntry windows[MAX_WINDOWS];
     size_t count = enumerate_windows(ctx, windows, MAX_WINDOWS);
-    const WindowEntry *hit = find_topmost_at(windows, count, x, y,
-                                             req->exclude, req->exclude_count);
-    if (!hit || !point_in_client_rect(hit, x, y) ||
-        !window_is_same_or_descendant(ctx, input_win, (Window)hit->hwnd)) {
+    InputOwner owner = find_input_owner_at(ctx, windows, count, x, y,
+                                           req->exclude, req->exclude_count);
+    const WindowEntry *hit = owner.entry;
+    if (!hit || !owner.in_client) {
       print_id_prefix(req);
       printf("\"ok\":false}\n");
       return;
@@ -1430,15 +1481,30 @@ static int run_self_test(void) {
       {100, 100, true, 1000, 0, 0, 500, 500, 0, 0, 500, 500},         /* back window */
   };
   uint32_t excl[1] = {999};
-  const WindowEntry *hit = find_topmost_at(list, 3, 100, 100, excl, 1);
-  if (!hit || hit->hwnd != 200 || !point_in_client_rect(hit, 100, 100)) return 21;
-  /* Hovering SSD titlebar (100, 30) hits snap rect of window 200, NOT its scrollable client rect. */
-  hit = find_topmost_at(list, 3, 100, 30, excl, 1);
-  if (!hit || hit->hwnd != 200 || point_in_client_rect(hit, 100, 30)) return 40;
-  hit = find_topmost_at(list, 3, 20, 20, excl, 1);
-  if (!hit || hit->hwnd != 100) return 22;
-  hit = find_topmost_at(list, 3, 600, 500, excl, 1);
-  if (hit != NULL) return 23;
+  /* The real input owner decides, not list order: input in window 100's client at a point where
+   * window 200 is listed first (click-through front window, or a client list in mapping order). */
+  bool cm[3] = {false, true, true}, fm[3] = {false, false, false};
+  InputOwner owner = pick_input_owner(list, 3, 100, 100, excl, 1, cm, fm);
+  if (owner.entry != &list[1] || !owner.in_client) return 21;
+  bool cm_back[3] = {false, false, true};
+  owner = pick_input_owner(list, 3, 100, 100, excl, 1, cm_back, fm);
+  if (owner.entry != &list[2] || !owner.in_client) return 22;
+  /* Hovering SSD titlebar (100, 30): frame-only match snaps window 200 but is not scrollable. */
+  bool cm_none[3] = {false, false, false}, fm_title[3] = {false, true, false};
+  owner = pick_input_owner(list, 3, 100, 30, excl, 1, cm_none, fm_title);
+  if (owner.entry != &list[1] || owner.in_client) return 40;
+  /* Excluded overlay, points outside the window, or no input owner never match. */
+  bool cm_overlay[3] = {true, false, false};
+  if (pick_input_owner(list, 3, 100, 100, excl, 1, cm_overlay, fm).entry != NULL) return 23;
+  if (pick_input_owner(list, 3, 600, 500, excl, 1, cm_back, fm).entry != NULL) return 53;
+  if (pick_input_owner(list, 3, 100, 100, excl, 1, cm_none, fm).entry != NULL) return 54;
+  /* A frame shared by several candidates (virtual root / container) must not pick one of them. */
+  WindowEntry shared[2] = {
+      {300, 50, true, 1, 0, 0, 400, 400, 0, 0, 400, 400},
+      {301, 50, true, 2, 0, 0, 400, 400, 0, 0, 400, 400},
+  };
+  bool cm_s[2] = {false, false}, fm_s[2] = {true, true};
+  if (pick_input_owner(shared, 2, 10, 10, NULL, 0, cm_s, fm_s).entry != NULL) return 55;
 
   XRectangle shape_rects[1] = {{10, 10, 40, 20}};
   if (point_in_xrects(NULL, 0, 15, 15)) return 41;
