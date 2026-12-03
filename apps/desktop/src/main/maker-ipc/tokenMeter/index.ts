@@ -131,6 +131,11 @@ export class TokenMeter {
   } {
     return this.ledger.inspectRoute(route);
   }
+
+  /** 测试与诊断用：读取某会话某路由的截距残差池。 */
+  inspectInterceptPool(sessionId: string, route: TokenMeterRouteKey): number[] {
+    return this.ledger.inspectInterceptPool(sessionId, route);
+  }
 }
 
 let shared: TokenMeter | null = null;

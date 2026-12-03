@@ -25,7 +25,7 @@ const RESIDUAL_WINDOW = 40;
 /** 每会话截距重估所需的最小样本。 */
 const MIN_INTERCEPT_SAMPLES = 3;
 /** 每会话截距重估窗口。 */
-const INTERCEPT_WINDOW = 12;
+export const INTERCEPT_WINDOW = 12;
 /** 同时拟合的路由上限。 */
 const MAX_ROUTES = 64;
 /** 每会话最多留存的用量桶；超出视为流态异常，弃样防积累。 */
@@ -126,8 +126,8 @@ interface SessionState {
   pending: PendingEntry[];
   /** 每条路由各自的「真实用量 − 系数部分」窗口；跨路由混池会把切换前路由的残差算进切换后的结算。 */
   interceptByRoute: Map<string, number[]>;
-  /** 窗口里样本的估计基准：true=路由拟合、false=纯先验。基准翻转时清窗重估。 */
-  interceptBasis: boolean | null;
+  /** 每条路由窗口的估计基准：true=路由拟合、false=纯先验。该路由基准翻转时只清自己的窗。 */
+  interceptBasisByRoute: Map<string, boolean>;
   /** 已配对但尚未随 did-turn-end 下发的结算结果。 */
   ready: RequestSettlement[];
   /** 逐边界用量桶，结算时一次性配对。 */
@@ -272,13 +272,15 @@ export class TokenMeterLedger {
           state.residuals.push(Math.abs(actual - estimate) / actual);
           if (state.residuals.length > RESIDUAL_WINDOW) state.residuals.shift();
         }
-        // 截距基准翻转（路由拟合从无到有）就清窗重估：纯先验期的样本含固定基线，
-        // 混进拟合后的窗口会把同一段常量重复计进结算。
+        // 截距基准按路由记账：会话内拟合↔冷路由交替时，换代只影响自己的窗，
+        // 冷路由的池不被反复清空（否则永远攒不满 MIN_INTERCEPT_SAMPLES）。
         const basis = fit !== null;
-        if (session.interceptBasis !== basis) {
-          for (const pool of session.interceptByRoute.values()) pool.length = 0;
-          session.interceptBasis = basis;
+        const priorBasis = session.interceptBasisByRoute.get(key);
+        if (priorBasis !== undefined && priorBasis !== basis) {
+          const ownPool = session.interceptByRoute.get(key);
+          if (ownPool) ownPool.length = 0;
         }
+        session.interceptBasisByRoute.set(key, basis);
         // 残差按路由分池：会话内切换 provider/模型时，切换前路由的截距不得
         // 泄漏进切换后路由的结算（两者基线量级可以差一个数量级）。
         const pool = session.interceptByRoute.get(key) ?? [];
@@ -381,7 +383,7 @@ export class TokenMeterLedger {
     session = {
       pending: [],
       interceptByRoute: new Map(),
-      interceptBasis: null,
+      interceptBasisByRoute: new Map(),
       ready: [],
       buckets: [],
     };
@@ -398,11 +400,7 @@ export class TokenMeterLedger {
 
   /** 回合边界消费后调用：完全排干且无校准残余的会话即刻移除，不等到 LRU。 */
   private dropIfDrained(sessionId: string, session: SessionState): void {
-    if (
-      session.pending.length > 0 ||
-      session.buckets.length > 0 ||
-      session.ready.length > 0
-    ) {
+    if (session.pending.length > 0 || session.buckets.length > 0 || session.ready.length > 0) {
       return;
     }
     for (const pool of session.interceptByRoute.values()) {
@@ -529,6 +527,11 @@ export class TokenMeterLedger {
       }
     }
     return state;
+  }
+
+  /** 测试与诊断用：读取某会话某路由的截距残差池快照。 */
+  inspectInterceptPool(sessionId: string, route: TokenMeterRouteKey): number[] {
+    return [...(this.sessions.get(sessionId)?.interceptByRoute.get(routeKeyOf(route)) ?? [])];
   }
 
   /** 测试与诊断用：读取路由状态快照。 */

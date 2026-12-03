@@ -506,7 +506,12 @@ describe('token meter estimator', () => {
 
 /** 记一条请求样本：latin 正文、折叠 savedChars 个字符；派发时间递增，保证确定性。 */
 let recordAt = 1_700_000_000_000;
-function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false): void {
+function record(
+  ledger: TokenMeterLedger,
+  savedChars: number,
+  bodyOnly = false,
+  route: TokenMeterRouteKey = ROUTE,
+): void {
   recordAt += 1_000;
   const orig = emptyFeatureCounts();
   orig.latin = 10_000;
@@ -514,7 +519,7 @@ function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false):
   sent.latin = 10_000 - savedChars;
   ledger.record(
     'session-1',
-    ROUTE,
+    route,
     {
       orig,
       sent,
@@ -542,6 +547,63 @@ function snapshotRows(...entries: Array<[string, number]>): Array<{ key: string;
 }
 
 describe('token meter ledger', () => {
+  it('keeps a cold route intercept pool alive while alternating with a fitted route', () => {
+    const ledger = new TokenMeterLedger();
+    const fittedRoute: TokenMeterRouteKey = { ...ROUTE, model: 'model-fitted' };
+    const coldRoute: TokenMeterRouteKey = { ...ROUTE, model: 'model-cold' };
+    const countsFor = (seed: number) => {
+      const counts = emptyFeatureCounts();
+      counts.han = 200 + seed * 7;
+      counts.latin = 400 + seed * 3;
+      counts.ws = 150 + seed;
+      counts.punct = 40 + (seed % 13);
+      counts.digits = seed % 17;
+      return counts;
+    };
+    // 预热 fittedRoute：多维方差样本，actual = 1.3×先验，拟合可成型。
+    for (let n = 0; n < MIN_FIT_SAMPLES + 6; n += 1) {
+      const counts = countsFor(n);
+      ledger.record(
+        'session-1',
+        fittedRoute,
+        { orig: counts, sent: counts, unchanged: true, bodyOnly: false },
+        1_000 + n * 1_000,
+      );
+      ledger.noteTurnUsage('session-1', {
+        inputTokens: usageRows(Math.round(estimateTokens(counts) * 1.3)),
+      });
+      ledger.takeSettlements('session-1');
+    }
+    expect(ledger.inspectRoute(fittedRoute).fit).not.toBeNull();
+    // 交替派发：会话级基准标志会把冷路由的池每次都清空；按路由记账后冷路由能攒满窗口。
+    for (let n = 0; n < 5; n += 1) {
+      const coldCounts = countsFor(50 + n);
+      const fittedCounts = countsFor(80 + n);
+      ledger.record(
+        'session-1',
+        coldRoute,
+        { orig: coldCounts, sent: coldCounts, unchanged: true, bodyOnly: false },
+        2_000 + n * 2_000,
+      );
+      ledger.record(
+        'session-1',
+        fittedRoute,
+        { orig: fittedCounts, sent: fittedCounts, unchanged: true, bodyOnly: false },
+        2_100 + n * 2_000,
+      );
+      // 每条请求各自成单行用量桶（≥2 行窗口按 fail-closed 不进校准）。
+      ledger.noteTurnUsage('session-1', {
+        inputTokens: usageRows(Math.round(estimateTokens(coldCounts) * 0.9)),
+      });
+      ledger.noteTurnUsage('session-1', {
+        inputTokens: usageRows(Math.round(estimateTokens(fittedCounts) * 1.3)),
+      });
+      ledger.takeSettlements('session-1');
+    }
+    expect(ledger.inspectInterceptPool('session-1', coldRoute)).toHaveLength(5);
+    expect(ledger.inspectInterceptPool('session-1', fittedRoute).length).toBeGreaterThan(3);
+  });
+
   it('pairs each request with the usage segment of the same turn', () => {
     const ledger = new TokenMeterLedger();
     record(ledger, 4_000);
