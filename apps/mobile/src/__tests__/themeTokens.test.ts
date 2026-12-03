@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   darkColors,
   fontWeight,
+  homeAvatarRingGeometry,
   iconSize,
+  iconStroke,
   lightColors,
   lineHeight,
   motionDuration,
   palettes,
+  resolveHomeAvatarRingPalette,
   resolveThemeColors,
   textStyles,
   typeScale,
@@ -50,6 +53,52 @@ describe('theme tokens', () => {
           expect(contrastRatio(ink, surface)).toBeGreaterThanOrEqual(4.5);
         }
       }
+    }
+  });
+
+  // P2-5: the home avatar ring is the one registered mobile status gradient (DESIGN.md §2).
+  // Its core stop must stay the semantic ink so the ring keeps reading as that state; the
+  // other stops need graphic contrast (WCAG 1.4.11, 3:1) on the toolbar and drawer surfaces,
+  // and the friendly palette must stay in the blue / orange families instead of green / red.
+  it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
+    const hue = (hex: string) => {
+      const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+      const max = Math.max(r, g, b);
+      const delta = max - Math.min(r, g, b);
+      const h = max === r ? ((g - b) / delta) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+      return (h * 60 + 360) % 360;
+    };
+    for (const mode of ['light', 'dark'] as const) {
+      for (const friendly of [false, true]) {
+        const inks = resolveThemeColors(mode, friendly);
+        const ring = resolveHomeAvatarRingPalette(mode, friendly);
+        expect(ring.connected.core).toBe(inks.statusDone);
+        expect(ring.connecting.core).toBe(inks.warningFg);
+        expect(ring.sheen.opacity).toBeGreaterThan(0);
+        expect(ring.sheen.opacity).toBeLessThanOrEqual(1);
+        for (const [state, stops] of Object.entries({ connected: ring.connected, connecting: ring.connecting })) {
+          expect(new Set(Object.values(stops)).size, `${mode} ${state}`).toBe(4);
+          for (const stop of [stops.deep, stops.mid, stops.highlight]) {
+            for (const surface of [inks.surface, inks.surfaceElevated]) {
+              expect(contrastRatio(stop, surface), `${mode} ${state} ${stop}`).toBeGreaterThanOrEqual(3);
+            }
+          }
+          if (!friendly) continue;
+          const [low, high] = state === 'connected' ? [190, 230] : [25, 55];
+          for (const stop of Object.values(stops)) {
+            expect(hue(stop), `${mode} friendly ${state} ${stop}`).toBeGreaterThanOrEqual(low);
+            expect(hue(stop), `${mode} friendly ${state} ${stop}`).toBeLessThanOrEqual(high);
+          }
+        }
+      }
+    }
+    for (const geometry of Object.values(homeAvatarRingGeometry)) {
+      expect(Object.values(iconStroke)).toContain(geometry.stroke);
+      expect(geometry.inset).toBe(geometry.stroke + geometry.gap);
+      expect(geometry.gap).toBeGreaterThanOrEqual(1.75);
+      // The sheen arc stays inside the ring band, so neither layer clips the avatar edge.
+      expect(geometry.sheenOffset + geometry.sheenStroke / 2).toBeLessThanOrEqual(geometry.stroke / 2);
+      expect(geometry.sheenOffset - geometry.sheenStroke / 2).toBeGreaterThanOrEqual(-geometry.stroke / 2);
     }
   });
 
