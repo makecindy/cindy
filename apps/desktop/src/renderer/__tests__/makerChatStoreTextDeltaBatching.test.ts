@@ -3018,6 +3018,32 @@ describe('makerChatStore text delta batching', () => {
         expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
       });
 
+      // Merging upstream #14851 adds character-budget compaction below 300 rows.
+      // A surface-only visible archive has no active-view render floor; it must
+      // retain the displayed payload rather than taking the new idle branch.
+      it('keeps visible archived tool payloads under the upstream low-row character budget', () => {
+        const sessionId = backgroundSession('archive-visible-low-row');
+        const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);
+        const content = 'W'.repeat(1_100_000);
+        try {
+          for (let i = 0; i < 4; i += 1) {
+            emitDbMessageCreated({ clientId: `heavy-call-${i}`, role: 'tool_use', toolUseId: `heavy-${i}`,
+              content: { toolUseId: `heavy-${i}`, toolName: 'Write', input: { file_path: `file-${i}.ts`, content } },
+              createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, i * 2)).toISOString() }, sessionId);
+            emitDbMessageCreated({ clientId: `heavy-result-${i}`, role: 'tool_result', toolUseId: `heavy-${i}`,
+              content: 'ok', createdAt: new Date(Date.UTC(2026, 10, 12, 0, 0, i * 2 + 1)).toISOString() }, sessionId);
+          }
+          for (let i = 0; i < 60; i += 1) broadcastRow(sessionId, `tail-${i}`, 'tail', i + 8);
+          expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(68);
+          onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+          runMaintenance();
+          const call = makerChatStore.getSnapshot(sessionId).messages.find(row => row.clientId === 'heavy-call-0');
+          expect(call?.payloadCompacted).not.toBe(true);
+          expect(call?.toolInput).toEqual({ file_path: 'file-0.ts', content });
+        } finally { unpin(); }
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
       it('keeps a visible archive tool pair when automatic maintenance retires reloadable details', () => {
         const sessionId = backgroundSession('archive-visible-tools');
         const unpin = makerChatStore.pinVisibleSurfaceSession(sessionId);

@@ -298,6 +298,7 @@ export function installRemoteAgentHost(options: {
   });
   stopDelegationChecks = startProviderShareDelegationRechecks({
     leases: delegatedProviderShareLeases,
+    minRetryAt: providerShareDelegationRetryAt,
     async check(first) {
       const cloud = delegatedProviderShareLeases().find(item => item.peer === first.peer && item.sessionId === first.sessionId)?.lease.availability;
       if (cloud) {
