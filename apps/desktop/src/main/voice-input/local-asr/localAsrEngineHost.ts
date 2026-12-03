@@ -44,7 +44,7 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
   private worker: UtilityProcess | null = null;
   private stopping: Promise<void> | null = null;
   private generation = 0;
-  private loadedKey: string | null = null;
+  private requestedModel: { key: string; worker: UtilityProcess | null } | null = null;
   private readyPromise: Promise<void> | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
@@ -77,7 +77,7 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     const worker = this.worker;
     this.generation++;
     this.worker = null;
-    this.loadedKey = null;
+    this.requestedModel = null;
     this.readyPromise = null;
     this.rejectAll(new Error(`local ASR engine ${reason}`));
     if (!worker) return;
@@ -115,17 +115,20 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     }
     const normalizedLang = (language ?? '').trim().toLowerCase();
     const key = localAsrModelSpecKey(spec, normalizedLang === 'auto' ? '' : normalizedLang.split(/[-_]/)[0] ?? '');
-    if (this.readyPromise && this.loadedKey === key) {
+    if (this.readyPromise && this.requestedModel?.key === key) {
       return this.readyPromise;
     }
     // Init messages run in order on the same worker, including language changes
     // requested while the initial background warm is still loading the model.
-    this.loadedKey = key;
+    const model = { key, worker: null as UtilityProcess | null };
+    this.requestedModel = model;
     const previous = this.readyPromise ?? this.stopping;
     const generation = this.generation;
     const initialize = () => {
       if (generation !== this.generation) throw new Error('local ASR engine stopped before initialization');
-      return this.send({ op: 'init', spec, language }, Math.max(this.requestTimeoutMs, INIT_TIMEOUT_MS)).then(() => undefined);
+      const initialized = this.send({ op: 'init', spec, language }, Math.max(this.requestTimeoutMs, INIT_TIMEOUT_MS));
+      model.worker = this.worker;
+      return initialized.then(() => undefined);
     };
     // A slow background warm must not consume the next model's load timeout.
     const ready = previous ? previous.then(initialize, initialize) : initialize();
@@ -181,16 +184,19 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
       else pending.reject(new Error(response.error));
       if (this.pending.size === 0) this.scheduleIdleShutdown();
     });
-    worker.on('error', () => {
-      if (this.worker === worker) this.shutdown('process_error');
-    });
+    // Electron emits exit after a fatal error. Recover there so queued model
+    // requests never attach to a dying process or get cancelled as a shutdown.
+    let exitReason = 'exited';
+    worker.on('error', () => { exitReason = 'failed'; });
     worker.on('exit', (code) => {
       if (this.worker !== worker) return;
       this.worker = null;
-      this.loadedKey = null;
-      this.readyPromise = null;
+      if (this.requestedModel?.worker === worker) {
+        this.requestedModel = null;
+        this.readyPromise = null;
+      }
       this.clearIdleTimer();
-      this.rejectAll(new Error(`local ASR worker exited (${code})`));
+      this.rejectAll(new Error(`local ASR worker ${exitReason} (${code})`));
     });
     this.worker = worker;
     return worker;

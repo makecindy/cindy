@@ -70,6 +70,23 @@ it('finishes a language-specific first dictation across background warm and reco
   host.shutdown();
 });
 
+it.each([false, true])('continues queued dictation after prewarm exits (fatal event: %s)', async (fatal) => {
+  const child = new TestAsrProcess();
+  forkAsrProcess.mockReturnValueOnce(child);
+  const host = new LocalAsrEngineHost(() => ({ model: 'model', tokens: 'tokens' }));
+  try {
+    const warm = expect(host.warm()).rejects.toThrow();
+    const first = host.transcribe(new Float32Array(1), 16_000, 'en');
+    if (fatal) child.emit('error', 'FatalError');
+    child.emit('exit', 134);
+    await warm;
+    await expect(first).resolves.toBe('en');
+    expect(forkAsrProcess).toHaveBeenCalledTimes(2);
+  } finally {
+    host.shutdown();
+  }
+});
+
 it('gives a second model its full load timeout after slow prewarm', async () => {
   vi.useFakeTimers();
   const host = new LocalAsrEngineHost(() => ({ model: 'model', tokens: 'tokens' }));
