@@ -4,17 +4,22 @@
  * 目的：在发生监听器泄漏突破默认上限时，于 main 日志的 `process` scope 下记录
  * emitter 类型与脱敏后的调用栈，便于快速定位具体注册点（#14944）。
  *
- * 隐私边界（遵守 docs/dev-rules/log-upload-and-redaction.md）：
+ * 隐私边界（遵守 docs/dev-rules/log-upload-and-redaction.md，采用封闭白名单投影而非黑名单改写）：
  * - 绝不序列化 emitter 实例本身或其任意属性。
  * - 绝不原样透传 warning.message（可能携带动态事件名、路径或第三方文本）。
  * - emitter 类型、事件名与栈帧函数名均走严格标识符白名单；非安全形态回退为固定占位符。
- * - 调用栈由单一 V8 帧解析器校验并拆解结构：在帧位置边界内整段移除 URL query、fragment、
- *   userinfo 与内联/不透明协议载荷，再按路径段脱敏跨平台家目录用户名与敏感键值，最后经
- *   log-upload 红线脱敏器收口。
+ * - 调用栈由单一 V8 帧解析器校验并只保留最后一个连续真实帧块；帧位置采用封闭白名单投影：
+ *   1. 仅放行固定字面量（`native` / `<anonymous>` / `index N`）与严格字符集的 `node:` 内置模块；
+ *   2. 所有非 `file:` / `node:` URL（`http:`/`https:`/`ws:`/`data:`/`blob:` 等）直接折叠为
+ *      `<scheme>:<redacted>` 或 `<redacted>`，绝不输出任何域名、userinfo、路径、query 或 fragment；
+ *   3. 本地路径与 `file://` 路径先整串经红线 `redact()` 检查（命中任何敏感规则即整体回退 `<redacted>`），
+ *      再丢弃全部宿主/家目录/工作区前置目录，仅输出已知代码锚点（`<app>/...`、`<repo>/apps/...`、
+ *      `<repo>/packages/...`、`<node_modules>/...`）或安全单文件名（`<file>/<basename>`），
+ *      每个输出段均须通过严格安全段字符集与红线复检。
  */
 
 import os from 'node:os';
-import { homeUserName, redact } from './log-upload/redact.js';
+import { redact } from './log-upload/redact.js';
 
 export interface MaxListenersWarningLike {
   name?: unknown;
@@ -26,7 +31,7 @@ export interface MaxListenersWarningLike {
 }
 
 export interface FormatMaxListenersWarningOptions {
-  /** 显式传入用于用户名段脱敏的 home 目录；未传时读取 os.homedir()。 */
+  /** 显式传入用于家目录匹配与红线脱敏的 home 目录；未传时读取 os.homedir()。 */
   homeDir?: string;
 }
 
@@ -50,12 +55,34 @@ const INDEX_LOCATION_RE = /^index \d+$/;
 const URI_SCHEME_PREFIX_RE = /^([A-Za-z][A-Za-z0-9+.-]*):/;
 const EMBEDDED_SCHEME_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 const WINDOWS_DRIVE_SEGMENT_RE = /^[A-Za-z]:$/;
+const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:[/\\]/;
+const FILE_URL_LOCALHOST_RE = /^localhost(?=[/\\]|$)/i;
+
+const SAFE_NODE_BUILTIN_RE = /^node:[A-Za-z0-9_./-]{1,120}$/;
+const SAFE_CODE_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,80}$/;
+const SAFE_SCOPED_PKG_SEGMENT_RE = /^@?[A-Za-z0-9_.-]{1,80}$/;
+const SAFE_STANDALONE_FILENAME_RE = /^[A-Za-z0-9_.-]{1,64}\.(?:[cm]?[jt]sx?|json|node)$/;
+
+const SAFE_NON_FILE_SCHEMES = new Set([
+  'http',
+  'https',
+  'ws',
+  'wss',
+  'data',
+  'blob',
+  'javascript',
+  'eval',
+  'webpack',
+  'vite',
+]);
+const KNOWN_APP_DIRS = new Set(['desktop', 'mobile', 'host']);
 
 const MAX_STACK_LINE_LENGTH = 2048;
 const MAX_STACK_FRAMES = 12;
 const MAX_FRAME_LENGTH = 240;
 const MAX_FN_NAME_LENGTH = 120;
 const MAX_EVAL_DEPTH = 8;
+const MAX_ANCHOR_TAIL_SEGMENTS = 16;
 
 type ParsedLocation =
   | { kind: 'literal'; text: string }
@@ -86,6 +113,7 @@ function sanitizeEmitterName(raw: unknown, homeDir?: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed === 'Object') return null;
   if (!SAFE_EMITTER_NAME_RE.test(trimmed)) return null;
+  if (SENSITIVE_EVENT_KEYWORD_RE.test(trimmed)) return null;
   if (redact(trimmed, homeDir) !== trimmed) return null;
   return trimmed;
 }
@@ -281,10 +309,38 @@ function parseV8StackFrame(rawLine: string): ParsedStackFrame | null {
 
 function sanitizeFnName(raw: string, homeDir?: string): string {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_FN_NAME_LENGTH || !SAFE_FN_NAME_RE.test(trimmed)) {
+  if (
+    !trimmed ||
+    trimmed.length > MAX_FN_NAME_LENGTH ||
+    !SAFE_FN_NAME_RE.test(trimmed) ||
+    redact(trimmed, homeDir) !== trimmed
+  ) {
     return '<redacted>';
   }
-  return redact(trimmed, homeDir);
+  return trimmed;
+}
+
+function stripFileUrlQueryAndFragment(text: string): string {
+  const qIdx = text.indexOf('?');
+  const hIdx = text.indexOf('#');
+  if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
+    return text.slice(0, qIdx);
+  }
+  if (hIdx !== -1) {
+    return text.slice(0, hIdx);
+  }
+  return text;
+}
+
+function stripExtendedWinPrefix(text: string): string {
+  return text
+    .replace(/^\/+(?=\/\/\?\/|\\\\\?\\)/, '')
+    .replace(/^\\\\\?\\(?:UNC\\)?|^\/\/\?\/(?:UNC\/)?/i, '')
+    .replace(/^\/(?=[A-Za-z]:[/\\])/, '');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function encodeRfc3986(value: string): string {
@@ -294,174 +350,182 @@ function encodeRfc3986(value: string): string {
   );
 }
 
-function decodeUriComponentSafe(value: string): string {
-  if (!value.includes('%')) return value;
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+/**
+ * 将路径开头的已知 `homeDir` 前缀整体折叠为 `<home>`。
+ * 在 `redact()` 之后、`file://` 的 `?`/`#` 截断之前执行：
+ * - Windows 盘符路径按大小写不敏感匹配，避免 `D:\CustomHomes\Alice # Smith` 中的 `#`
+ *   被误判为 `file://` fragment 或因大小写差异漏匹配；
+ * - 即使 `homeDir` 本身包含 `apps/desktop` 或短用户名，也会先整体折叠，不会被误判为代码锚点。
+ */
+function maskHomeDirPrefix(text: string, homeDir: string | undefined, isFileUrl: boolean): string {
+  if (!homeDir) return text;
+  const homeSegs = stripExtendedWinPrefix(homeDir).split(/[/\\]+/).filter(Boolean);
+  if (homeSegs.length < 2) return text;
+
+  const caseInsensitive = WINDOWS_DRIVE_SEGMENT_RE.test(homeSegs[0]);
+  const segPatterns = homeSegs.map((seg, idx) => {
+    const alts = new Set<string>([seg]);
+    if (idx === homeSegs.length - 1) alts.add('<user>');
+    if (isFileUrl) {
+      alts.add(encodeURIComponent(seg));
+      alts.add(encodeRfc3986(seg));
+    }
+    return `(?:${Array.from(alts).map(escapeRegExp).join('|')})`;
+  });
+
+  const prefixRe = new RegExp(
+    `^([/\\\\]?)${segPatterns.join('[/\\\\]+')}(?=[/\\\\]|$)`,
+    caseInsensitive ? 'i' : '',
+  );
+  return text.replace(prefixRe, '$1<home>');
 }
 
-function stripQueryAndFragment(
-  text: string,
-  allowExtendedWinPrefix: boolean,
-): { base: string; suffix: string } {
-  const searchFrom =
-    allowExtendedWinPrefix && (text.startsWith('\\\\?\\') || text.startsWith('//?/')) ? 4 : 0;
-  const qIdx = text.indexOf('?', searchFrom);
-  const hIdx = text.indexOf('#', searchFrom);
-  if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
-    return { base: text.slice(0, qIdx), suffix: '?<redacted:url-query>' };
+function computeAnchorSearchStart(segments: readonly string[]): number {
+  let start = 0;
+  if (segments[0] === '<home>') {
+    start = 1;
   }
-  if (hIdx !== -1) {
-    return { base: text.slice(0, hIdx), suffix: '#<redacted:url-fragment>' };
+
+  // 跳过跨平台标准家目录前缀（/Users/<user>、/home/<user>、<drive>:/Users/<user>），
+  // 防止用户名本身恰好叫 `packages` 或 `node_modules` 时被误判为代码锚点。
+  if (segments.length >= 2 && (segments[0] === 'Users' || segments[0] === 'home')) {
+    start = Math.max(start, 2);
+  } else if (
+    segments.length >= 3 &&
+    WINDOWS_DRIVE_SEGMENT_RE.test(segments[0]) &&
+    segments[1].toLowerCase() === 'users'
+  ) {
+    start = Math.max(start, 3);
   }
-  return { base: text, suffix: '' };
+
+  return start;
 }
 
-function sanitizePathSegment(segment: string, homeDir?: string): string {
-  if (!segment || segment === '<user>') return segment;
-  let out = redact(segment, homeDir);
-  // 单个路径段内命中敏感键值（如 `token=PRIVATE SPACE`）时收口到段尾，避免空白后的私有值残留。
-  const sensitiveIdx = out.indexOf('<redacted:sensitive-field>');
-  if (sensitiveIdx !== -1) {
-    out = out.slice(0, sensitiveIdx + '<redacted:sensitive-field>'.length);
-  }
-  const userName = homeUserName(homeDir);
-  if (userName && userName.length >= 3) {
-    for (const encoded of new Set([encodeURIComponent(userName), encodeRfc3986(userName)])) {
-      if (encoded !== userName) {
-        out = out.split(encoded).join('<user>');
-      }
-    }
-    if (out.includes('%')) {
-      const decoded = decodeUriComponentSafe(out);
-      if (decoded !== out && decoded.includes(userName)) {
-        out = redact(decoded, homeDir);
-      }
-    }
-  }
-  return out;
+function isSafeCodeSegment(segment: string, allowScoped: boolean, homeDir?: string): boolean {
+  if (!segment || segment === '.' || segment === '..') return false;
+  const re = allowScoped ? SAFE_SCOPED_PKG_SEGMENT_RE : SAFE_CODE_SEGMENT_RE;
+  if (!re.test(segment)) return false;
+  return redact(segment, homeDir) === segment;
 }
 
-function sanitizePath(pathStr: string, homeDir?: string): string {
-  const tokens = pathStr.split(/([/\\])/);
-  const segCount = (tokens.length + 1) / 2;
+function isSafeStandaloneFilename(name: string, homeDir?: string): boolean {
+  if (!name || name.startsWith('.') || name.includes('..')) return false;
+  if (!SAFE_STANDALONE_FILENAME_RE.test(name)) return false;
+  return redact(name, homeDir) === name;
+}
 
-  // 1. 精确按段匹配已知 homeDir（支持自定义非 Users/home 根目录与任意标点/百分号编码用户名）。
-  if (homeDir) {
-    const homeSegs = homeDir.split(/[/\\]/).filter(Boolean);
-    if (homeSegs.length >= 2) {
-      const parentSegs = homeSegs.slice(0, -1);
-      const homeUser = homeSegs[homeSegs.length - 1];
-      const caseInsensitive = WINDOWS_DRIVE_SEGMENT_RE.test(homeSegs[0]);
-      const norm = (value: string) => (caseInsensitive ? value.toLowerCase() : value);
-      const targetParents = parentSegs.map(norm);
-      const targetUser = norm(homeUser);
+function sanitizeLocalPath(rawSource: string, isFileUrl: boolean, homeDir?: string): string {
+  let localBody: string;
+  if (isFileUrl) {
+    const afterPrefix = rawSource.slice('file://'.length);
+    if (EMBEDDED_SCHEME_RE.test(afterPrefix)) return '<redacted>';
+    if (afterPrefix.startsWith('/') || afterPrefix.startsWith('\\')) {
+      localBody = afterPrefix;
+    } else if (FILE_URL_LOCALHOST_RE.test(afterPrefix)) {
+      localBody = afterPrefix.slice('localhost'.length);
+    } else if (WINDOWS_DRIVE_PREFIX_RE.test(afterPrefix)) {
+      localBody = afterPrefix;
+    } else {
+      // 非本机 host/userinfo 的 file:// URL（如 file://user:pass@host/...）直接折叠。
+      return 'file:<redacted>';
+    }
+  } else {
+    if (EMBEDDED_SCHEME_RE.test(rawSource)) return '<redacted>';
+    localBody = rawSource;
+  }
 
-      for (let s = 0; s <= segCount - homeSegs.length; s++) {
-        let parentsMatch = true;
-        for (let j = 0; j < targetParents.length; j++) {
-          if (norm(tokens[2 * (s + j)]) !== targetParents[j]) {
-            parentsMatch = false;
-            break;
-          }
-        }
-        if (!parentsMatch) continue;
-        const userTokenIdx = 2 * (s + targetParents.length);
-        const rawUserSeg = tokens[userTokenIdx];
-        if (
-          rawUserSeg &&
-          (norm(rawUserSeg) === targetUser ||
-            norm(decodeUriComponentSafe(rawUserSeg)) === targetUser)
-        ) {
-          tokens[userTokenIdx] = '<user>';
-        }
-      }
+  // 先对完整未拆分的本地路径执行红线脱敏：保证跨斜杠引号敏感值（如 token='SECRET/home/alice'）、
+  // Authorization 整头以及真实 homeDir 用户名都在拆分或截断前被完整识别。
+  const normalized = maskHomeDirPrefix(
+    stripExtendedWinPrefix(redact(localBody, homeDir)),
+    homeDir,
+    isFileUrl,
+  );
+  const pathPart = isFileUrl ? stripFileUrlQueryAndFragment(normalized) : normalized;
+
+  // 红线扫描在路径主体内命中任意凭证/敏感规则时直接 fail-closed，不保留任何路径片段。
+  if (pathPart.includes('<redacted:')) {
+    return '<redacted>';
+  }
+
+  const segments = pathPart.split(/[/\\]+/).filter(Boolean);
+  if (segments.length === 0) return '<redacted>';
+
+  const searchStart = computeAnchorSearchStart(segments);
+
+  let anchor: { prefix: string; tail: string[]; allowScopedFirst: boolean } | null = null;
+  for (let i = searchStart; i < segments.length; i++) {
+    const seg = segments[i];
+    if ((seg === 'app.asar' || seg === 'app.asar.unpacked') && i + 1 < segments.length) {
+      anchor = { prefix: '<app>', tail: segments.slice(i + 1), allowScopedFirst: false };
+    } else if (
+      seg === 'apps' &&
+      i + 2 < segments.length &&
+      KNOWN_APP_DIRS.has(segments[i + 1])
+    ) {
+      anchor = { prefix: '<repo>', tail: segments.slice(i), allowScopedFirst: false };
+    } else if (seg === 'packages' && i + 2 < segments.length) {
+      anchor = { prefix: '<repo>', tail: segments.slice(i), allowScopedFirst: false };
+    } else if (seg === 'node_modules' && i + 1 < segments.length) {
+      anchor = { prefix: '<node_modules>', tail: segments.slice(i + 1), allowScopedFirst: true };
     }
   }
 
-  // 2. 按段匹配跨平台标准家目录前缀（/Users/<user>、/home/<user>、<drive>:[\/]Users[\/]<user>），
-  //    整段替换天然覆盖含空格、撇号、括号、& 及百分号编码的用户名。
-  for (let i = 0; i + 2 < tokens.length; i += 2) {
-    const seg = tokens[i];
-    const nextSeg = tokens[i + 2];
-    if (!nextSeg) continue;
-    const isPosixHomeParent = i >= 2 && (seg === 'Users' || seg === 'home');
-    const isWindowsHomeParent =
-      i >= 2 && WINDOWS_DRIVE_SEGMENT_RE.test(tokens[i - 2]) && seg.toLowerCase() === 'users';
-    if (isPosixHomeParent || isWindowsHomeParent) {
-      tokens[i + 2] = '<user>';
+  if (anchor) {
+    if (
+      anchor.tail.length <= MAX_ANCHOR_TAIL_SEGMENTS &&
+      anchor.tail.every((seg, idx) =>
+        isSafeCodeSegment(seg, idx === 0 && anchor.allowScopedFirst, homeDir),
+      )
+    ) {
+      return `${anchor.prefix}/${anchor.tail.join('/')}`;
     }
+    return '<redacted>';
   }
 
-  // 3. 对其余路径段执行红线脱敏与编码用户名收口。
-  for (let i = 0; i < tokens.length; i += 2) {
-    tokens[i] = sanitizePathSegment(tokens[i], homeDir);
+  const basename = segments[segments.length - 1];
+  if (isSafeStandaloneFilename(basename, homeDir)) {
+    return `<file>/${basename}`;
   }
-
-  return tokens.join('');
+  return '<redacted>';
 }
 
 function sanitizeSource(source: string, homeDir?: string): string {
+  if (source === '<anonymous>') return '<anonymous>';
+
   const schemeMatch = URI_SCHEME_PREFIX_RE.exec(source);
   if (schemeMatch) {
     const scheme = schemeMatch[1];
     const schemeLower = scheme.toLowerCase();
     const afterColon = source.slice(scheme.length + 1);
 
-    // Windows 盘符路径（如 C:\... / c:/...）按本地路径处理。
+    // Windows 盘符路径（如 C:\... / c:/...）按本地路径投影处理。
     if (scheme.length === 1 && (afterColon.startsWith('/') || afterColon.startsWith('\\'))) {
-      const { base, suffix } = stripQueryAndFragment(source, false);
-      return `${sanitizePath(base, homeDir)}${suffix}`;
+      return sanitizeLocalPath(source, false, homeDir);
     }
 
-    // 层级 URL（http://、https://、file://、ws:// 等）：先在帧位置边界内整段移除 query/fragment，
-    // 再去除 authority 中的 userinfo@ 并按段脱敏路径。
-    if (afterColon.startsWith('//')) {
-      const rest = afterColon.slice(2);
-      const { base, suffix } = stripQueryAndFragment(rest, schemeLower === 'file');
-      const slashIdx = base.search(/[/\\]/);
-      const rawAuthority = slashIdx === -1 ? base : base.slice(0, slashIdx);
-      const rawPath = slashIdx === -1 ? '' : base.slice(slashIdx);
-
-      if (
-        schemeLower === 'file' &&
-        (rawAuthority === '' || WINDOWS_DRIVE_SEGMENT_RE.test(rawAuthority))
-      ) {
-        return `${scheme}://${sanitizePath(base, homeDir)}${suffix}`;
-      }
-
-      const atIdx = rawAuthority.lastIndexOf('@');
-      const cleanAuthority =
-        atIdx !== -1
-          ? `<redacted:userinfo>@${sanitizePathSegment(rawAuthority.slice(atIdx + 1), homeDir)}`
-          : sanitizePathSegment(rawAuthority, homeDir);
-      const cleanPath = rawPath ? sanitizePath(rawPath, homeDir) : '';
-      return `${scheme}://${cleanAuthority}${cleanPath}${suffix}`;
-    }
-
-    // Node 内置模块（如 node:events / node:internal/timers）。
+    // Node / Electron 内置模块（严格字符集白名单，杜绝参数/路径注入）。
     if (schemeLower === 'node') {
-      const { base, suffix } = stripQueryAndFragment(source, false);
-      return `${sanitizePath(base, homeDir)}${suffix}`;
+      if (
+        SAFE_NODE_BUILTIN_RE.test(source) &&
+        !source.includes('..') &&
+        redact(source, homeDir) === source
+      ) {
+        return source;
+      }
+      return '<redacted>';
     }
 
-    // 其他不透明/内联协议（data:、blob:、javascript:、mailto: 等）整段隐藏载荷。
-    return `${schemeLower}:<redacted>`;
+    // ESM file:// URL 按本地路径投影处理。
+    if (schemeLower === 'file' && afterColon.startsWith('//')) {
+      return sanitizeLocalPath(source, true, homeDir);
+    }
+
+    // 所有网络/内联/第三方协议整段折叠，绝不输出任何域名、路径、query、fragment 或载荷。
+    return SAFE_NON_FILE_SCHEMES.has(schemeLower) ? `${schemeLower}:<redacted>` : '<redacted>';
   }
 
-  const { base, suffix } = stripQueryAndFragment(source, true);
-  // 兜底：若异常帧把 scheme:// 夹在非开头位置，拆开确保 URL userinfo/路径同样被结构化脱敏。
-  const embeddedScheme = EMBEDDED_SCHEME_RE.exec(base);
-  if (embeddedScheme && embeddedScheme.index > 0) {
-    const prefix = sanitizePath(base.slice(0, embeddedScheme.index), homeDir);
-    const urlPart = sanitizeSource(base.slice(embeddedScheme.index), homeDir);
-    return `${prefix}${urlPart}${suffix}`;
-  }
-
-  return `${sanitizePath(base, homeDir)}${suffix}`;
+  return sanitizeLocalPath(source, false, homeDir);
 }
 
 function formatSanitizedLocation(loc: ParsedLocation, homeDir?: string): string {

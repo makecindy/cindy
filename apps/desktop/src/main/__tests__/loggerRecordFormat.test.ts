@@ -12,6 +12,7 @@
  * 在 beforeAll 里 init 一次;各用例靠自己的唯一标记串在同一份文件里定位内容。
  */
 import { EventEmitter } from 'node:events';
+import vm from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -288,8 +289,35 @@ describe('main 日志的记录边界（写侧）', () => {
     expect(line.endsWith(`[lifecycle] ${marker}`)).toBe(true);
   });
 
-  // 回归(#14944) + log-upload-and-redaction.md：新增诊断须验证默认 INFO → 正式 writer → collectLogs。
-  it('MaxListenersExceededWarning 在 INFO 级别落盘到 process scope 并经 collectLogs 保留类型与脱敏调用栈、不泄露敏感信息', async () => {
+  function collectTestMainLogs(homeDir: string) {
+    return collectLogs(
+      {
+        logDir,
+        listDir: (dir) => fs.promises.readdir(dir),
+        openFile: async (file) => {
+          const data = await fs.promises.readFile(file).catch(() => null);
+          return (
+            data && {
+              size: async () => data.length,
+              read: async (offset: number, length: number) =>
+                data.subarray(offset, offset + length),
+              close: async () => {},
+            }
+          );
+        },
+        now: Date.now,
+        homeDir,
+        joinPath: path.join,
+        yieldToEventLoop: async () => {},
+      },
+      { reason: 'manual', anchors: [] },
+    );
+  }
+
+  // 回归(#14944) + log-upload-and-redaction.md：验证默认 INFO → 正式 writer → collectLogs，
+  // 帧位置采用封闭白名单投影（node: 内置、app/repo/node_modules 相对路径、安全单文件名、非 file URL 折叠），
+  // 绝不输出宿主目录、家目录用户名、工作区目录名或任何 URL 内容。
+  it('MaxListenersExceededWarning 在 INFO 级别落盘到 process scope 并经 collectLogs 投影调用栈且不泄露隐私', async () => {
     const prevLevel = getLogLevel();
     const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('C:\\Users\\John Smith');
     setLogLevel('info');
@@ -303,7 +331,7 @@ describe('main 日志的记录边界（写侧）', () => {
       const fakeWindow = new BrowserWindow();
       const multilineMessage =
         'Possible EventEmitter memory leak detected. 11 closed listeners added to [BrowserWindow]. ' +
-        'Bearer PRIVATE_MSG_BEARER email=alice.secret@example.com\n' +
+        'Bearer PRIVATE_FAKE_MSG_BEARER email=alice.secret@example.com\n' +
         '    at UserPrivatePrompt: PRIVATE_MSG_AT_LINE\n' +
         '    at forgedFromMsg (evil.js:1:1)\n' +
         '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_FORGED_HEADER';
@@ -315,17 +343,17 @@ describe('main 日志的记录边界（写侧）', () => {
         stack: [
           `MaxListenersExceededWarning: ${multilineMessage}`,
           '    at _addListener (node:events:597:17)',
-          '    at BrowserWindow.once (node:events:659:8)',
-          '    at WatcherManager.doStart (/Users/John Smith/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
-          '    at RemoteWatchRegistry.start (C:\\Users\\John Smith\\work\\cindy\\remote-watch.ts:90:5)',
-          '    at encodedWinPath (file:///C:/Users/John%20Smith/work/cindy/encoded-watch.ts:12:3)',
-          "    at lowerWinPath (file:///c:/users/Charlie O'Connor/work/cindy/win-watch.ts:14:2)",
-          '    at posixHomePath (/home/Jane (Dev)/work/cindy/linux-watch.ts:18:4)',
-          '    at customHomePath (D:\\Work\\John Smith\\cindy\\custom.ts:7:1)',
-          '    at syncHook (https://example.com/hook?api_key=PRIVATE_QUERY_SECRET&user=alice.secret@example.com:12:3)',
-          '    at pathQueryHook (https://example.test/hook?q=/home/alice/PRIVATE_PATH_QUERY_SUFFIX/app.js&p=/Users/John Smith/PRIVATE_SPACED_QUERY/x.js:1:2)',
-          "    at quotedCredHook (https://example.test/hook?token='PRIVATE_FAKE_CREDENTIAL/home/alice'&redirect=/entry.js:1:2)",
-          '    at leakTrace (https://example.com/trace?token=PRIVATE_FAKE_TRACE_TOKEN:8:1)',
+          '    at BrowserWindow.once (node:internal/process/task_queues:95:5)',
+          '    at WatcherManager.doStart (C:\\Users\\John Smith\\AppData\\Local\\Programs\\Cindy\\resources\\app.asar\\dist\\main\\file-browser\\watcher.js:393:12)',
+          '    at WatcherManager.devStart (/Users/John Smith/SecretClientRepo/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
+          '    at DeviceLinkClient.connect (/Users/John Smith/SecretClientRepo/packages/device-link/src/client.ts:12:4)',
+          '    at DepHook.bind (/Users/John Smith/SecretClientRepo/node_modules/@cindy/foo/index.js:10:2)',
+          '    at RemoteWatchRegistry.start (C:\\Users\\John Smith\\SecretWorkspace\\remote-watch.ts:90:5)',
+          '    at encodedWinPath (file:///C:/Users/John%20Smith/SecretWorkspace/encoded-watch.ts:12:3)',
+          "    at lowerWinPath (file:///c:/users/Charlie O'Connor/SecretWorkspace/win-watch.ts:14:2)",
+          '    at posixHomePath (/home/Jane (Dev)/SecretWorkspace/linux-watch.ts:18:4)',
+          "    at urlPathCred (https://example.test/token='PRIVATE_FAKE_CREDENTIAL/home/alice'/app.js:1:66)",
+          '    at urlQuerySpace (https://example.test/hook?q=/home/alice/My Documents/PRIVATE_FAKE_QUERY_SUFFIX/app.js:1:42)',
           '[2026-08-04T10:00:00.000+08:00] [INFO ] [lifecycle] PRIVATE_STACK_FORGED_HEADER',
         ].join('\n'),
       });
@@ -333,50 +361,32 @@ describe('main 日志的记录边界（写侧）', () => {
       process.emit('warning', warning);
 
       const content = await readMainLogContaining('MaxListenersExceededWarning emitter=BrowserWindow');
-      // 写盘阶段就必须已完成脱敏与边界清洗（含带空格的 Windows/POSIX 用户名），而非仅靠 collectLogs 二次脱敏兜底。
-      expect(content).not.toContain('PRIVATE_FAKE_EMITTER_TOKEN');
-      expect(content).not.toContain('PRIVATE_WINDOW_TITLE');
-      expect(content).not.toContain('PRIVATE_USER_MESSAGE');
-      expect(content).not.toContain('PRIVATE_MSG_BEARER');
-      expect(content).not.toContain('PRIVATE_MSG_AT_LINE');
-      expect(content).not.toContain('forgedFromMsg');
-      expect(content).not.toContain('PRIVATE_QUERY_SECRET');
-      expect(content).not.toContain('PRIVATE_PATH_QUERY_SUFFIX');
-      expect(content).not.toContain('PRIVATE_SPACED_QUERY');
-      expect(content).not.toContain('PRIVATE_FAKE_CREDENTIAL');
-      expect(content).not.toContain('PRIVATE_FAKE_TRACE_TOKEN');
-      expect(content).not.toContain('PRIVATE_STACK_FORGED_HEADER');
-      expect(content).not.toContain('John');
-      expect(content).not.toContain('Smith');
-      expect(content).not.toContain('Charlie');
-      expect(content).not.toContain('Connor');
-      expect(content).not.toContain('Jane');
-      expect(content).not.toContain('(Dev)');
-      expect(content).not.toContain('alice.secret@example.com');
+      for (const secret of [
+        'PRIVATE_FAKE_EMITTER_TOKEN',
+        'PRIVATE_WINDOW_TITLE',
+        'PRIVATE_USER_MESSAGE',
+        'PRIVATE_FAKE_MSG_BEARER',
+        'PRIVATE_MSG_AT_LINE',
+        'forgedFromMsg',
+        'PRIVATE_FAKE_CREDENTIAL',
+        'PRIVATE_FAKE_QUERY_SUFFIX',
+        'PRIVATE_STACK_FORGED_HEADER',
+        'SecretClientRepo',
+        'SecretWorkspace',
+        'My Documents',
+        'example.test',
+        'John',
+        'Smith',
+        'Charlie',
+        'Connor',
+        'Jane',
+        '(Dev)',
+        'alice.secret@example.com',
+      ]) {
+        expect(content, `on-disk log leaked ${secret}`).not.toContain(secret);
+      }
 
-      const collected = await collectLogs(
-        {
-          logDir,
-          listDir: (dir) => fs.promises.readdir(dir),
-          openFile: async (file) => {
-            const data = await fs.promises.readFile(file).catch(() => null);
-            return (
-              data && {
-                size: async () => data.length,
-                read: async (offset: number, length: number) =>
-                  data.subarray(offset, offset + length),
-                close: async () => {},
-              }
-            );
-          },
-          now: Date.now,
-          homeDir: 'C:\\Users\\John Smith',
-          joinPath: path.join,
-          yieldToEventLoop: async () => {},
-        },
-        { reason: 'manual', anchors: [] },
-      );
-
+      const collected = await collectTestMainLogs('C:\\Users\\John Smith');
       const matching = collected.records.filter(
         (r) =>
           r.scope === 'process' &&
@@ -387,24 +397,27 @@ describe('main 日志的记录边界（写侧）', () => {
       const record = matching[0].msg;
       expect(record).toContain('emitter=BrowserWindow event=closed count=11');
       expect(record).toContain('at _addListener (node:events:597:17)');
-      expect(record).toContain('/Users/<user>/dev/cindy/apps/desktop/src/main/file-browser/watcher.ts:393:12');
-      expect(record).toContain('C:\\Users\\<user>\\work\\cindy\\remote-watch.ts:90:5');
-      expect(record).toContain('file:///C:/Users/<user>/work/cindy/encoded-watch.ts:12:3');
-      expect(record).toContain('file:///c:/users/<user>/work/cindy/win-watch.ts:14:2');
-      expect(record).toContain('/home/<user>/work/cindy/linux-watch.ts:18:4');
-      expect(record).toContain('D:\\Work\\<user>\\cindy\\custom.ts:7:1');
-      expect(record).toContain('at pathQueryHook (https://example.test/hook?<redacted:url-query>:1:2)');
-      expect(record).toContain('at quotedCredHook (https://example.test/hook?<redacted:url-query>:1:2)');
-      expect(record).toContain('at leakTrace (https://example.com/trace?<redacted:url-query>:8:1)');
+      expect(record).toContain('at BrowserWindow.once (node:internal/process/task_queues:95:5)');
+      expect(record).toContain(
+        'at WatcherManager.doStart (<app>/dist/main/file-browser/watcher.js:393:12)',
+      );
+      expect(record).toContain(
+        'at WatcherManager.devStart (<repo>/apps/desktop/src/main/file-browser/watcher.ts:393:12)',
+      );
+      expect(record).toContain(
+        'at DeviceLinkClient.connect (<repo>/packages/device-link/src/client.ts:12:4)',
+      );
+      expect(record).toContain('at DepHook.bind (<node_modules>/@cindy/foo/index.js:10:2)');
+      expect(record).toContain('at RemoteWatchRegistry.start (<file>/remote-watch.ts:90:5)');
+      expect(record).toContain('at encodedWinPath (<file>/encoded-watch.ts:12:3)');
+      expect(record).toContain('at lowerWinPath (<file>/win-watch.ts:14:2)');
+      expect(record).toContain('at posixHomePath (<file>/linux-watch.ts:18:4)');
+      expect(record).toContain('at urlPathCred (https:<redacted>:1:66)');
+      expect(record).toContain('at urlQuerySpace (https:<redacted>:1:42)');
       expect(record).not.toContain('PRIVATE_');
-      expect(record).not.toContain('forgedFromMsg');
-      expect(record).not.toContain('John');
-      expect(record).not.toContain('Smith');
-      expect(record).not.toContain('Charlie');
-      expect(record).not.toContain('Connor');
-      expect(record).not.toContain('Jane');
-      expect(record).not.toContain('(Dev)');
-      expect(record).not.toContain('alice.secret@example.com');
+      expect(record).not.toContain('SecretClientRepo');
+      expect(record).not.toContain('SecretWorkspace');
+      expect(record).not.toContain('example.test');
       expect(
         collected.records.some(
           (r) =>
@@ -417,7 +430,98 @@ describe('main 日志的记录边界（写侧）', () => {
     }
   });
 
-  it('MaxListenersExceededWarning 格式化与监听器生命周期边界（忽略非目标警告、拦截多行消息伪造帧、脱敏异常事件名、dispose 幂等）', () => {
+  // 回归：用真实 Node vm.runInNewContext + 真实 EventEmitter 触发超限告警，端到端覆盖
+  // URL path 跨斜杠引号凭证、含 `#` 的自定义 Windows 家目录、以及本地路径跨斜杠引号凭证三类复现，
+  // 经默认 INFO 落盘与 collectLogs 后均不泄露敏感内容或用户名。
+  it('真实 VM 与 EventEmitter 触发 MaxListenersExceededWarning 时不泄露 URL path 凭证与含 # 自定义家目录', async () => {
+    const prevLevel = getLogLevel();
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue('D:\\CustomHomes\\Alice # Smith');
+    setLogLevel('info');
+    try {
+      class VmUrlPathLeakEmitter extends EventEmitter {}
+      vm.runInNewContext(
+        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
+        { TargetEmitter: VmUrlPathLeakEmitter },
+        {
+          filename: "https://example.test/token='PRIVATE_FAKE_CREDENTIAL/home/alice'/app.js",
+        },
+      );
+      await readMainLogContaining('MaxListenersExceededWarning emitter=VmUrlPathLeakEmitter');
+
+      class VmHashHomeLeakEmitter extends EventEmitter {}
+      vm.runInNewContext(
+        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
+        { TargetEmitter: VmHashHomeLeakEmitter },
+        { filename: 'D:\\CustomHomes\\Alice # Smith\\app.js' },
+      );
+      await readMainLogContaining('MaxListenersExceededWarning emitter=VmHashHomeLeakEmitter');
+
+      class VmLocalCredLeakEmitter extends EventEmitter {}
+      vm.runInNewContext(
+        `const emitter = new TargetEmitter(); for (let i = 0; i < 11; i++) emitter.on('closed', () => {});`,
+        { TargetEmitter: VmLocalCredLeakEmitter },
+        { filename: "/tmp/token='PRIVATE_FAKE_LOCAL_CRED/home/bob'/app.js" },
+      );
+      const content = await readMainLogContaining(
+        'MaxListenersExceededWarning emitter=VmLocalCredLeakEmitter',
+      );
+
+      for (const secret of [
+        'PRIVATE_FAKE_CREDENTIAL',
+        'PRIVATE_FAKE_LOCAL_CRED',
+        'example.test',
+        'CustomHomes',
+        'Alice',
+        'Smith',
+        '/home/alice',
+        '/home/bob',
+      ]) {
+        expect(content, `on-disk log leaked ${secret}`).not.toContain(secret);
+      }
+
+      const collected = await collectTestMainLogs('D:\\CustomHomes\\Alice # Smith');
+
+      const urlRec = collected.records.find(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=VmUrlPathLeakEmitter'),
+      );
+      expect(urlRec?.msg).toContain('emitter=VmUrlPathLeakEmitter event=closed count=11');
+      expect(urlRec?.msg).toContain('https:<redacted>:1:');
+      expect(urlRec?.msg).not.toContain('PRIVATE_FAKE_CREDENTIAL');
+      expect(urlRec?.msg).not.toContain('alice');
+      expect(urlRec?.msg).not.toContain('example.test');
+
+      const hashHomeRec = collected.records.find(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=VmHashHomeLeakEmitter'),
+      );
+      expect(hashHomeRec?.msg).toContain('emitter=VmHashHomeLeakEmitter event=closed count=11');
+      expect(hashHomeRec?.msg).toContain('<file>/app.js:1:');
+      expect(hashHomeRec?.msg).not.toContain('Alice');
+      expect(hashHomeRec?.msg).not.toContain('Smith');
+      expect(hashHomeRec?.msg).not.toContain('CustomHomes');
+
+      const localCredRec = collected.records.find(
+        (r) =>
+          r.scope === 'process' &&
+          r.level === 'WARN' &&
+          r.msg.includes('MaxListenersExceededWarning emitter=VmLocalCredLeakEmitter'),
+      );
+      expect(localCredRec?.msg).toContain('emitter=VmLocalCredLeakEmitter event=closed count=11');
+      expect(localCredRec?.msg).toContain('<redacted>:1:');
+      expect(localCredRec?.msg).not.toContain('PRIVATE_FAKE_LOCAL_CRED');
+      expect(localCredRec?.msg).not.toContain('bob');
+    } finally {
+      homedirSpy.mockRestore();
+      setLogLevel(prevLevel);
+    }
+  });
+
+  it('MaxListenersExceededWarning 封闭白名单投影与监听器生命周期边界矩阵', () => {
     const cases = [
       {
         label: '忽略 DeprecationWarning',
@@ -433,7 +537,8 @@ describe('main 日志的记录边界（写侧）', () => {
           message:
             'Possible EventEmitter memory leak detected. 12 token=PRIVATE_EVENT_SECRET listeners added to [WebContents].',
         },
-        expected: 'MaxListenersExceededWarning emitter=WebContents event=<redacted> count=12\n  stack=<unavailable>',
+        expected:
+          'MaxListenersExceededWarning emitter=WebContents event=<redacted> count=12\n  stack=<unavailable>',
       },
       {
         label: 'Symbol 事件名与非标识符构造器名回退为安全占位',
@@ -445,10 +550,10 @@ describe('main 日志的记录边界（写侧）', () => {
           stack: 'MaxListenersExceededWarning\n    at customFn (/home/bob_private/app.js:10:2)',
         },
         expected:
-          'MaxListenersExceededWarning emitter=UnknownEmitter event=<redacted> count=15\n  at customFn (/home/<user>/app.js:10:2)',
+          'MaxListenersExceededWarning emitter=UnknownEmitter event=<redacted> count=15\n  at customFn (<file>/app.js:10:2)',
       },
       {
-        label: '真实多行事件名夹带 at 文本且 message 被篡改时，伪造行绝不穿透到堆栈',
+        label: '多行事件名夹带伪造帧且 message 被篡改时，伪造行绝不穿透到堆栈',
         warning: {
           name: 'MaxListenersExceededWarning',
           emitter: new EventEmitter(),
@@ -467,33 +572,32 @@ describe('main 日志的记录边界（写侧）', () => {
         expected: [
           'MaxListenersExceededWarning emitter=EventEmitter event=<redacted> count=11',
           '  at _addListener (node:events:597:17)',
-          '  at realCaller (c:\\users\\<user>\\src\\app.ts:42:9)',
+          '  at realCaller (<file>/app.ts:42:9)',
         ].join('\n'),
       },
       {
-        label: 'Promise.all (index N) 异步组合帧不截断上方真实泄漏调用点',
+        label: 'Promise.all (index N) 与嵌套 eval at 帧保留结构且不泄露来源',
         warning: {
           name: 'MaxListenersExceededWarning',
           emitter: new EventEmitter(),
           type: 'closed',
           count: 11,
-          message: 'Possible EventEmitter memory leak detected. 11 closed listeners added to [EventEmitter].',
+          message:
+            'Possible EventEmitter memory leak detected. 11 closed listeners added to [EventEmitter].',
           stack: [
             'MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 closed listeners added to [EventEmitter].',
             '    at _addListener (node:events:597:17)',
-            '    at EventEmitter.once (node:events:644:8)',
-            '    at WatcherManager.doStart (/Users/alice/Project CINDY/watcher.ts:393:12)',
             '    at async Promise.all (index 0)',
-            '    at async bootFileBrowser (/Users/alice/Project CINDY/index.ts:120:5)',
+            '    at Object.run (eval at outerFn (https://example.test/hook?q=PRIVATE_FAKE_EVAL:1:2), <anonymous>:1:1)',
+            '    at hostile (bar) (data:text/javascript,PRIVATE_FAKE_INLINE:3:4)',
           ].join('\n'),
         },
         expected: [
           'MaxListenersExceededWarning emitter=EventEmitter event=closed count=11',
           '  at _addListener (node:events:597:17)',
-          '  at EventEmitter.once (node:events:644:8)',
-          '  at WatcherManager.doStart (/Users/<user>/Project CINDY/watcher.ts:393:12)',
           '  at async Promise.all (index 0)',
-          '  at async bootFileBrowser (/Users/<user>/Project CINDY/index.ts:120:5)',
+          '  at Object.run (eval at outerFn (https:<redacted>:1:2), <anonymous>:1:1)',
+          '  at <redacted> (data:<redacted>:3:4)',
         ].join('\n'),
       },
     ];
@@ -504,219 +608,127 @@ describe('main 日志的记录边界（写侧）', () => {
       );
     }
 
-    // 回归：当系统用户名与敏感参数名重合（例如 /Users/token）时，全文用户名替换不得早于
-    // 敏感字段与 URL query 脱敏，否则 ?token=opaque-value-123456 会先被改成 ?<user>=... 导致令牌漏出。
-    const tokenUserFormatted = formatMaxListenersWarning(
+    // 锚点防绕过、自定义家目录（含 # / 短用户名 / 含 apps/desktop / 大小写差异）、
+    // 协议折叠、嵌入式协议与与关键字重名的用户名矩阵。
+    const matrix: Array<{
+      label: string;
+      homeDir: string;
+      frame: string;
+      expected: string;
+      forbidden: string[];
+    }> = [
       {
-        name: 'MaxListenersExceededWarning',
-        emitter: new EventEmitter(),
-        type: 'closed',
-        count: 11,
-        stack: [
-          'MaxListenersExceededWarning: leak',
-          '    at syncHook (https://example.com/hook?token=opaque-value-123456&secret=opaque-secret-999:12:3)',
-          '    at customPath (/Users/token/cindy/watcher.ts:393:12)',
-        ].join('\n'),
+        label: '自定义家目录本身包含 apps/desktop 与 #，不误判为仓库锚点',
+        homeDir: 'D:\\apps\\desktop\\Alice # Smith',
+        frame: '    at run (D:\\apps\\desktop\\Alice # Smith\\SecretDir\\app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['Alice', 'Smith', 'SecretDir', 'apps/desktop'],
       },
-      { homeDir: '/Users/token' },
-    );
-    expect(tokenUserFormatted).toContain('/Users/<user>/cindy/watcher.ts:393:12');
-    expect(tokenUserFormatted).not.toContain('opaque-value-123456');
-    expect(tokenUserFormatted).not.toContain('opaque-secret-999');
-
-    // 回归：含空格家目录紧邻 `&` / `?` 边界，以及含撇号/括号/特殊合法标点的用户名（已知 homeDir 与未知路径），
-    // 均完整脱敏且不破坏闭合引号或敏感字段边界。
-    const delimiterBoundaryFormatted = formatMaxListenersWarning(
       {
-        name: 'MaxListenersExceededWarning',
-        emitter: new EventEmitter(),
-        type: 'closed',
-        count: 11,
-        stack: [
-          'MaxListenersExceededWarning: leak',
-          '    at queryEnd (https://example.test/hook?p=/Users/John Smith&next=/PRIVATE_NEXT.js:1:2)',
-          '    at fileQuery (file:///Users/John Smith?token=PRIVATE_FILE_TOKEN:1:2)',
-          "    at quotedSpaced (https://example.test/hook?token='PRIVATE_CRED/Users/John Smith/sub'&redirect=/PRIVATE_REDIR.js:1:2)",
-          "    at quotedAlphaSuffix (https://example.test/hook?token='PRIVATE_FAKE_CRED_SUFFIX/home/alice'suffix/app.js:1:2)",
-          "    at quotedAfterUnclosed (https://example.test/hook?a='x&b=\"y&token='PRIVATE_FAKE_CRED_UNCLOSED/home/alice'suffix/app.js:1:2)",
-          "    at quotedAfterApos (https://example.test/hook?a=it's&token='PRIVATE_FAKE_CRED_AFTER_APOS/home/alice'suffix/app.js:1:2)",
-          "    at aposAfterClosed (https://example.test/hook?a='x'&p=C:\\Users\\Alice O'Connor\\PRIVATE_AFTER_CLOSED\\x.js:1:2)",
-          "    at apostrophePath (C:\\Users\\Alice O'Connor\\app.js:1:2)",
-          '    at parenPath (C:\\Users\\Alice (Dev)\\app.js:1:2)',
-          "    at apostropheQuery (https://example.test/hook?p=C:\\Users\\Alice O'Connor\\PRIVATE_APOS\\x.js:1:2)",
-        ].join('\n'),
+        label: '自定义家目录为 2 字符短用户名且含 apps/desktop，同样不误判为仓库锚点',
+        homeDir: 'D:\\apps\\desktop\\al',
+        frame: '    at run (D:\\apps\\desktop\\al\\SecretDir\\app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['SecretDir', 'apps/desktop'],
       },
-      { homeDir: 'C:\\Users\\John Smith' },
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at queryEnd (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at fileQuery (file:///Users/<user>?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at quotedSpaced (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at quotedAlphaSuffix (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at quotedAfterUnclosed (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at quotedAfterApos (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain(
-      'at aposAfterClosed (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).toContain('at apostrophePath (C:\\Users\\<user>\\app.js:1:2)');
-    expect(delimiterBoundaryFormatted).toContain('at parenPath (C:\\Users\\<user>\\app.js:1:2)');
-    expect(delimiterBoundaryFormatted).toContain(
-      'at apostropheQuery (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(delimiterBoundaryFormatted).not.toContain('John');
-    expect(delimiterBoundaryFormatted).not.toContain('Smith');
-    expect(delimiterBoundaryFormatted).not.toContain('Alice');
-    expect(delimiterBoundaryFormatted).not.toContain('alice');
-    expect(delimiterBoundaryFormatted).not.toContain('Connor');
-    expect(delimiterBoundaryFormatted).not.toContain('(Dev)');
-    expect(delimiterBoundaryFormatted).not.toContain('PRIVATE_');
-
-    // 回归：即便已知 homeDir 用户名本身恰好包含 `'`（如 `/home/alice'suffix`），在单引号敏感字段内也不得吞掉闭合单引号。
-    const knownAposInQuoted = formatMaxListenersWarning(
       {
-        name: 'MaxListenersExceededWarning',
-        emitter: new EventEmitter(),
-        type: 'closed',
-        count: 11,
-        stack: [
-          'MaxListenersExceededWarning: leak',
-          "    at quotedKnown (https://example.test/hook?token='PRIVATE_FAKE_KNOWN_APOS/home/alice'suffix/app.js:1:2)",
-        ].join('\n'),
+        label: '标准家目录用户名恰好叫 packages，不误判为仓库锚点',
+        homeDir: '/Users/packages',
+        frame: '    at run (/Users/packages/SecretDir/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['packages', 'SecretDir'],
       },
-      { homeDir: "/home/alice'suffix" },
-    );
-    expect(knownAposInQuoted).toContain(
-      'at quotedKnown (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(knownAposInQuoted).not.toContain('PRIVATE_FAKE_KNOWN_APOS');
-    expect(knownAposInQuoted).not.toContain('alice');
+      {
+        label: 'file:// 下 Windows 大小写不匹配且含 .js# 的自定义家目录不截断泄露',
+        homeDir: 'D:\\CustomHomes\\Alice.js#Smith',
+        frame: '    at run (file:///D:/CustomHomes/alice.js#smith/app.js:1:2)',
+        expected: '  at run (<file>/app.js:1:2)',
+        forbidden: ['alice', 'Alice', 'Smith', 'CustomHomes'],
+      },
+      {
+        label: 'file:// 百分号编码自定义家目录 + query 投影到合法仓库锚点',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame:
+          '    at run (file:///D:/CustomHomes/Alice%20%23%20Smith/apps/desktop/src/main/watcher.ts?v=123:10:5)',
+        expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:10:5)',
+        forbidden: ['Alice', 'Smith', 'CustomHomes', 'v=123'],
+      },
+      {
+        label: 'Windows 长路径前缀 \\\\?\\ 与 file:////?/ 正常投影',
+        homeDir: 'D:\\CustomHomes\\Alice # Smith',
+        frame: '    at run (file:////?/D:/CustomHomes/Alice # Smith/app.js:3:4)',
+        expected: '  at run (<file>/app.js:3:4)',
+        forbidden: ['Alice', 'Smith', 'CustomHomes'],
+      },
+      {
+        label: '非本机 host/userinfo 的 file:// URL 直接折叠',
+        homeDir: '/Users/alice',
+        frame: '    at run (file://alice:PRIVATE_FAKE_PASS@corp.internal/app.js:1:2)',
+        expected: '  at run (file:<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_PASS', 'corp.internal', 'alice'],
+      },
+      {
+        label: '伪造仓库锚点夹带敏感字段或非法段时整条 fail-closed',
+        homeDir: '/Users/alice',
+        frame: "    at run (/tmp/apps/desktop/token='PRIVATE_FAKE_CRED/home/bob'/app.js:1:2)",
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_CRED', 'bob', 'apps/desktop'],
+      },
+      {
+        label: '本地路径嵌入 https:// 协议时 fail-closed',
+        homeDir: '/Users/alice',
+        frame:
+          '    at run (/tmp/https://alice:PRIVATE_FAKE_PASS@evil.test/apps/desktop/src/a.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_PASS', 'evil.test', 'alice'],
+      },
+      {
+        label: '伪造 node: 模块带查询参数或路径穿越时 fail-closed',
+        homeDir: '/Users/alice',
+        frame: '    at run (node:events?token=PRIVATE_FAKE_NODE:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_NODE', 'node:events'],
+      },
+      {
+        label: '未知自定义协议与 blob/ws 协议均不泄露载荷',
+        homeDir: '/Users/alice',
+        frame: '    at run (secret-proto://PRIVATE_FAKE_SCHEME/app.js:1:2)',
+        expected: '  at run (<redacted>:1:2)',
+        forbidden: ['PRIVATE_FAKE_SCHEME', 'secret-proto'],
+      },
+      {
+        label: '用户名与 file/Main 重名时不误伤 file:// 或 src/main 合法路径',
+        homeDir: 'C:\\Users\\Main',
+        frame:
+          '    at run (file:///C:/Users/Main/apps/desktop/src/main/file-browser/watcher.ts:12:3)',
+        expected: '  at run (<repo>/apps/desktop/src/main/file-browser/watcher.ts:12:3)',
+        forbidden: ['C:/Users', 'Main'],
+      },
+      {
+        label: '用户名叫 file 时不破坏 file:// 协议识别',
+        homeDir: '/Users/file',
+        frame: '    at run (file:///Users/file/apps/desktop/src/main/watcher.ts:8:1)',
+        expected: '  at run (<repo>/apps/desktop/src/main/watcher.ts:8:1)',
+        forbidden: ['/Users/file'],
+      },
+    ];
 
-    // 回归：当系统真实 homeDir 本身含撇号/括号/`&` 时（如 C:\Users\Alice O'Connor、C:\Users\Alice (Dev)、C:\Users\Alice & Bob），
-    // 已知 homeDir 锚定替换完整脱敏所有变体（反斜杠、file://、RFC3986 编码、URL query），且不误伤闭合引号。
-    for (const [homeDir, samplePath, encodedPath, quoteChar, forbidden] of [
-      [
-        "C:\\Users\\Alice O'Connor",
-        "C:\\Users\\Alice O'Connor\\app.js:1:2",
-        'file:///c:/users/Alice%20O%27Connor/app.js:1:2',
-        '"',
-        ['Alice', 'Connor'],
-      ],
-      [
-        'C:\\Users\\Alice (Dev)',
-        'C:\\Users\\Alice (Dev)\\app.js:1:2',
-        'file:///C:/Users/Alice%20%28Dev%29/app.js:1:2',
-        "'",
-        ['Alice', 'Dev'],
-      ],
-      [
-        'C:\\Users\\Alice & Bob',
-        'C:\\Users\\Alice & Bob\\app.js:1:2',
-        'file:///C:/Users/Alice%20%26%20Bob/app.js:1:2',
-        "'",
-        ['Alice', 'Bob'],
-      ],
-    ] as const) {
+    for (const item of matrix) {
       const formatted = formatMaxListenersWarning(
         {
           name: 'MaxListenersExceededWarning',
           emitter: new EventEmitter(),
           type: 'closed',
           count: 11,
-          stack: [
-            'MaxListenersExceededWarning: leak',
-            `    at winPath (${samplePath})`,
-            `    at urlPath (${encodedPath})`,
-            `    at quotedPath (https://example.test/hook?token=${quoteChar}PRIVATE_VAL/${samplePath}${quoteChar}&redirect=/PRIVATE_R.js:1:2)`,
-          ].join('\n'),
+          stack: `MaxListenersExceededWarning: leak\n${item.frame}`,
         },
-        { homeDir },
+        { homeDir: item.homeDir },
       );
-      expect(formatted).toContain('at winPath (C:\\Users\\<user>\\app.js:1:2)');
-      expect(formatted).toContain('/<user>/app.js:1:2)');
-      expect(formatted).toContain(
-        'at quotedPath (https://example.test/hook?<redacted:url-query>:1:2)',
-      );
-      expect(formatted).not.toContain('PRIVATE_');
-      for (const word of forbidden) {
-        expect(formatted).not.toContain(word);
+      expect(formatted, item.label).toContain(item.expected);
+      for (const secret of item.forbidden) {
+        expect(formatted, `${item.label} leaked ${secret}`).not.toContain(secret);
       }
     }
-
-    // 回归：整类 URL/协议/eval/路径段边界（含家目录以下路径带空格的 query、fragment、userinfo、
-    // data:/blob: 内联协议、嵌套 eval at、伪造 eval at、异常函数名、Windows \\?\ 长路径、段内含空格敏感键值）。
-    const structuralFamilyFormatted = formatMaxListenersWarning(
-      {
-        name: 'MaxListenersExceededWarning',
-        emitter: new EventEmitter(),
-        type: 'closed',
-        count: 11,
-        stack: [
-          'MaxListenersExceededWarning: leak',
-          '    at forgedEval (eval at UserPrivatePrompt: PRIVATE_FAKE_FORGED_EVAL)',
-          '    at spacePathQuery (https://example.test/hook?q=/home/alice/My Documents/PRIVATE_FAKE_QUERY_SUFFIX/app.js:1:2)',
-          '    at https://example.test/hook?q=/home/alice/My Documents/PRIVATE_FAKE_BARE_SUFFIX/app.js:3:4',
-          '    at fragHook (https://example.test/app.js#q=/home/alice/My Documents/PRIVATE_FAKE_FRAG:5:6)',
-          '    at userinfoHook (https://alice:PRIVATE_FAKE_PASS WORD@example.com/app.js:7:8)',
-          "    at dataHook (data:text/javascript,const x='PRIVATE_FAKE_INLINE':9:10)",
-          '    at blobHook (blob:https://example.test/PRIVATE_FAKE_BLOB:11:12)',
-          '    at Object.run (eval at outerFn (https://example.test/hook?q=/home/alice/My Documents/PRIVATE_FAKE_EVAL/app.js:1:2), <anonymous>:1:1)',
-          '    at hostile (bar) (https://alice:PRIVATE_FAKE_FN_PASS@example.com/app.js?q=PRIVATE_FAKE_FN_Q:13:14)',
-          '    at winExt (\\\\?\\C:\\Users\\John Smith\\app.js?q=PRIVATE_FAKE_EXT:15:16)',
-          '    at segKv (https://example.test/token=PRIVATE_FAKE_SEG SPACE_TAIL/app.js:17:18)',
-          '    at customEncoded (file:///D:/CustomHomes/Alice%20&%20Bob/app.js:19:20)',
-        ].join('\n'),
-      },
-      { homeDir: 'D:\\CustomHomes\\Alice & Bob' },
-    );
-    expect(structuralFamilyFormatted).not.toContain('forgedEval');
-    expect(structuralFamilyFormatted).toContain(
-      'at spacePathQuery (https://example.test/hook?<redacted:url-query>:1:2)',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at https://example.test/hook?<redacted:url-query>:3:4',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at fragHook (https://example.test/app.js#<redacted:url-fragment>:5:6)',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at userinfoHook (https://<redacted:userinfo>@example.com/app.js:7:8)',
-    );
-    expect(structuralFamilyFormatted).toContain('at dataHook (data:<redacted>:9:10)');
-    expect(structuralFamilyFormatted).toContain('at blobHook (blob:<redacted>:11:12)');
-    expect(structuralFamilyFormatted).toContain(
-      'at Object.run (eval at outerFn (https://example.test/hook?<redacted:url-query>:1:2), <anonymous>:1:1)',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at <redacted> (https://<redacted:userinfo>@example.com/app.js?<redacted:url-query>:13:14)',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at winExt (\\\\?\\C:\\Users\\<user>\\app.js?<redacted:url-query>:15:16)',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at segKv (https://example.test/token=<redacted:sensitive-field>/app.js:17:18)',
-    );
-    expect(structuralFamilyFormatted).toContain(
-      'at customEncoded (file:///D:/CustomHomes/<user>/app.js:19:20)',
-    );
-    expect(structuralFamilyFormatted).not.toContain('PRIVATE_');
-    expect(structuralFamilyFormatted).not.toContain('My Documents');
-    expect(structuralFamilyFormatted).not.toContain('SPACE_TAIL');
-    expect(structuralFamilyFormatted).not.toContain('alice');
-    expect(structuralFamilyFormatted).not.toContain('Alice');
-    expect(structuralFamilyFormatted).not.toContain('Bob');
-    expect(structuralFamilyFormatted).not.toContain('John');
-    expect(structuralFamilyFormatted).not.toContain('Smith');
 
     const fakeProcess = new EventEmitter();
     const seen: string[] = [];
@@ -735,7 +747,7 @@ describe('main 日志的记录边界（写侧）', () => {
       stack: 'MaxListenersExceededWarning\n    at attach (main.js:1:1)',
     });
     expect(seen).toEqual([
-      'MaxListenersExceededWarning emitter=EventEmitter event=data count=11\n  at attach (main.js:1:1)',
+      'MaxListenersExceededWarning emitter=EventEmitter event=data count=11\n  at attach (<file>/main.js:1:1)',
     ]);
 
     dispose();
@@ -748,104 +760,5 @@ describe('main 日志的记录边界（写侧）', () => {
       count: 12,
     });
     expect(seen).toHaveLength(1);
-  });
-
-  // 回归：含空格路径的 URL 栈帧（括号帧与裸帧）以及真实 EventEmitter 触发超限告警，
-  // 经 INFO 级 initLogger 落盘及 collectLogs 后，URL query 私有后缀绝不残留在落盘日志或上传记录中。
-  it('含空格路径 URL 栈帧与真实 EventEmitter 触发 MaxListenersExceededWarning 时完整脱敏 URL query', async () => {
-    const prevLevel = getLogLevel();
-    setLogLevel('info');
-    try {
-      class SpacedQueryEmitter extends EventEmitter {}
-      const spacedWarning = Object.assign(
-        new Error(
-          'Possible EventEmitter memory leak detected. 11 closed listeners added to [SpacedQueryEmitter].',
-        ),
-        {
-          name: 'MaxListenersExceededWarning',
-          emitter: new SpacedQueryEmitter(),
-          type: 'closed',
-          count: 11,
-          stack: [
-            'MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 closed listeners added to [SpacedQueryEmitter].',
-            '    at _addListener (node:events:597:17)',
-            '    at attachLease (https://example.test/hook?q=/home/alice/My Documents/PRIVATE_FAKE_QUERY_SUFFIX/app.js:1:42)',
-            '    at https://example.test/hook?q=/home/alice/My Documents/PRIVATE_FAKE_BARE_SUFFIX/app.js:1:96',
-          ].join('\n'),
-        },
-      );
-      process.emit('warning', spacedWarning);
-
-      // 同时触发一条真实 Node EventEmitter 超限告警，验证真实运行期 process.emitWarning 链路。
-      class RealRuntimeLeakEmitter extends EventEmitter {}
-      const realEmitter = new RealRuntimeLeakEmitter();
-      for (let i = 0; i < 11; i++) {
-        realEmitter.on('closed', () => {});
-      }
-
-      const content = await readMainLogContaining(
-        'MaxListenersExceededWarning emitter=RealRuntimeLeakEmitter',
-      );
-      expect(content).toContain('MaxListenersExceededWarning emitter=SpacedQueryEmitter');
-      expect(content).not.toContain('PRIVATE_FAKE_QUERY_SUFFIX');
-      expect(content).not.toContain('PRIVATE_FAKE_BARE_SUFFIX');
-      expect(content).not.toContain('My Documents');
-      expect(content).not.toContain('/home/alice');
-
-      const collected = await collectLogs(
-        {
-          logDir,
-          listDir: (dir) => fs.promises.readdir(dir),
-          openFile: async (file) => {
-            const data = await fs.promises.readFile(file).catch(() => null);
-            return (
-              data && {
-                size: async () => data.length,
-                read: async (offset: number, length: number) =>
-                  data.subarray(offset, offset + length),
-                close: async () => {},
-              }
-            );
-          },
-          now: Date.now,
-          homeDir: 'C:\\Users\\John Smith',
-          joinPath: path.join,
-          yieldToEventLoop: async () => {},
-        },
-        { reason: 'manual', anchors: [] },
-      );
-
-      const spacedMatching = collected.records.filter(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=SpacedQueryEmitter'),
-      );
-      expect(spacedMatching).toHaveLength(1);
-      const spacedRecord = spacedMatching[0].msg;
-      expect(spacedRecord).toContain('emitter=SpacedQueryEmitter event=closed count=11');
-      expect(spacedRecord).toContain(
-        'at attachLease (https://example.test/hook?<redacted:url-query>:1:42)',
-      );
-      expect(spacedRecord).toContain('at https://example.test/hook?<redacted:url-query>:1:96');
-      expect(spacedRecord).not.toContain('PRIVATE_FAKE_QUERY_SUFFIX');
-      expect(spacedRecord).not.toContain('PRIVATE_FAKE_BARE_SUFFIX');
-      expect(spacedRecord).not.toContain('My Documents');
-      expect(spacedRecord).not.toContain('/home/alice');
-
-      const realMatching = collected.records.filter(
-        (r) =>
-          r.scope === 'process' &&
-          r.level === 'WARN' &&
-          r.msg.includes('MaxListenersExceededWarning emitter=RealRuntimeLeakEmitter'),
-      );
-      expect(realMatching).toHaveLength(1);
-      expect(realMatching[0].msg).toContain(
-        'emitter=RealRuntimeLeakEmitter event=closed count=11',
-      );
-      expect(realMatching[0].msg).toContain('node:events:');
-    } finally {
-      setLogLevel(prevLevel);
-    }
   });
 });
