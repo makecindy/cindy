@@ -108,17 +108,25 @@ const page = await cindy.host.call('lifecycle', 'original', {
 const page = await cindy.host.call('model-prices', 'quote', {
   models: ['glm-5.3-flash', 'z-ai/glm-5.4']
 });
-// content[0].text 是 { ok, at, source, quotes, unmatched }。
-// quotes[模型名] 是报价数组（找不到时模型名进 unmatched）。
+// content[0].text 是 { ok, at, source, quotes }。
+// quotes 是数组：每个查询名一个条目 { model, quotes }；未收录的模型 quotes 为空数组。
 ```
 
-数据正本与设置页「估算价值」同一份：模型目录参考价、连接自带价、BYOK 价与用户覆盖价。
-匹配大小写不敏感、支持 `provider/model` 前缀写法（按尾段匹配）；单次最多 64 个名字，超长名字被跳过。
+数据正本是宿主模型目录的公开参考价层（`source: 'model-registry'`）。刻意不包含连接自带价与
+用户覆盖价：那两层属于用户配置数据，不出仓。同一模型名可能命中多个 provider 的报价
+（`quotes[].providerId` 区分），按 providerId 选择需要的条目；目录未收录时该条目的 `quotes`
+为空数组，不会伪装成零价。
 
-同一模型可能有多个报价条目：`agent` 为 `null` 的条目是基线档，永远排在数组最前；其余条目是引擎
-覆盖价（如 `agent: "codex"`），价格可以不同。需要某个引擎的价格时按 `agent` 精确选条目，不要盲取
-第一项；没有匹配引擎档时才回退基线档。未定价字段（`cacheReadPerMtok`、`cacheCreatePerMtok` 等）
-返回显式 `null`，不会伪装成 `0`；`source` 标明每条报价的来源（`registry`/`connection`/`override` 等）。
+同一 `providerId + modelId` 在不同引擎下可能有不同价目，因此每条报价带 `agents`：只列这份价目
+在其下已确认的引擎（`claude-code` / `codex`，来自目录的 route 维度），`pi` 表示引擎无关解析
+（按 provider/模型路由，不限引擎档）。各引擎价目一致时合并为一条并列出全部引擎；价目不同则分别
+成条，按客户端手上的引擎自选，不把其中一个引擎的价格当成通用的。
+
+匹配大小写不敏感，支持 `provider/model` 写法：先按原名查，未命中时只剥最外一层前缀再查
+（`vendor/glm-5.4` → `glm-5.4`；`a/b/c` → `b/c`，不会削成尾段 `c`）。provider 前缀命中时优先
+返回该 provider 的报价。单次最多 64 个名字，非字符串与空名字被跳过。每条报价的未定价字段
+（`cacheReadPerMtok`、`cacheCreatePerMtok` 等）返回显式 `null`；报价自身的 `source` 固定为
+`provider-reference`，快照级 `at` 是这次投影的时间。
 
 ## 项目、任务和应用默认模型
 

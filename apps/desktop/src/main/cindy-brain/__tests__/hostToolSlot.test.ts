@@ -5,7 +5,6 @@ import path, { join } from 'node:path';
 import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
-import type { ModelPricingCatalog } from '../../../shared/regionalMoney.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 
 // One registry for every temp directory this file creates, removed once at the end.
@@ -1123,78 +1122,120 @@ describe('retained tool result readback', () => {
   });
 });
 
-// `model-prices` exposes the Host's active pricing catalog (registry reference
-// prices, user connection prices, overrides) to approved plugins. Prices are
-// public reference data — no user content, no credentials, no system
-// capability — so the read is exempt from host-tool group approval, mirroring
-// `lifecycle`.
+// `model-prices` exposes the Host's public model registry reference prices to
+// approved plugins. Prices are public reference data — no user content, no
+// credentials, no system capability — so the read is exempt from host-tool
+// group approval, mirroring `lifecycle`. The projection never touches the
+// fused pricing layer: BYOK connection prices and user overrides are user
+// configuration and stay inside the Host.
 describe('plugin model price quotes', () => {
-  const baseQuote = {
-    providerId: 'z-ai', modelId: 'glm-5.3-flash', currency: 'USD' as const,
-    source: 'provider-reference' as const, approximate: false,
-    inputPerMtok: 0.15, outputPerMtok: 0.5,
-  };
-  const catalog = () => ({
-    'z-ai': {
-      'glm-5.3-flash': { ...baseQuote },
-      'glm-5.3-flash\u0000codex': { ...baseQuote, inputPerMtok: 0.2 },
-    },
-    deepseek: {
-      'deepseek-v4.1-flash': { ...baseQuote, providerId: 'deepseek', modelId: 'deepseek-v4.1-flash', inputPerMtok: 0.3, outputPerMtok: 1.2 },
-    },
+  const price = (inputPerMtok: number) => ({
+    currency: 'USD' as const, variant: 'standard' as const, inputPerMtok,
+    outputPerMtok: inputPerMtok * 3, effectiveFrom: '2026-01-01',
+    source: { kind: 'provider-official' as const, url: 'https://example.test/prices', verifiedAt: '2026-09-11' },
+  });
+  const registry = () => ({
+    schemaVersion: 5,
+    models: [{
+      routes: [
+        { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
+        { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['pi'], referencePrices: [price(0.15)] },
+        { providerId: 'deepseek', modelId: 'deepseek-v4.1-flash', agents: ['pi'], referencePrices: [price(0.3)] },
+      ],
+    }],
   });
   const pricesCall = (
     f: ReturnType<typeof fixture>,
     models: unknown,
     tool = 'quote',
-    catalogOverride?: unknown,
+    registryOverride?: unknown,
   ) => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'model-prices', tool, args: { models },
   }, () => true, {
     ...f.ports,
-    ...(catalogOverride === undefined ? {} : { referenceModelPricing: () => catalogOverride as ModelPricingCatalog }),
+    ...(registryOverride === undefined ? {} : { modelRegistry: () => registryOverride as import('@cindy/model-providers').ModelRegistry | null }),
   });
   const body = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) =>
     JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}');
 
-  it('projects baseline quotes with provider-prefixed agents and fuzzy name matching', async () => {
+  it('projects public registry quotes with prefix stripping and case-insensitive names', async () => {
     const f = fixture();
-    const answer = body(await pricesCall(f, ['GLM-5.3-Flash', 'z-ai/glm-5.3-flash', 'deepseek-v4.1-flash', 'step-5'], 'quote', catalog()));
+    const answer = body(await pricesCall(f, ['GLM-5.3-Flash', 'z-ai/glm-5.3-flash', 'deepseek-v4.1-flash', 'step-5'], 'quote', registry()));
     expect(answer.ok).toBe(true);
     expect(answer.at).toEqual(expect.any(String));
     expect(answer.source).toBe('model-registry');
-    // Baseline agent-only quotes first, provider-prefixed agents after; case-insensitive.
-    expect(answer.quotes['glm-5.3-flash']).toHaveLength(2);
-    expect(answer.quotes['glm-5.3-flash'][0].inputPerMtok).toBe(0.15);
-    // 引擎档必须保留 agent 标识：基线在前（agent null），引擎档随后且价格独立。
-    expect(answer.quotes['glm-5.3-flash'][0].agent).toBeNull();
-    expect(answer.quotes['glm-5.3-flash'][1]).toMatchObject({ agent: 'codex', inputPerMtok: 0.2 });
-    expect(answer.quotes['z-ai/glm-5.3-flash']).toHaveLength(2);
-    expect(answer.quotes['deepseek-v4.1-flash'][0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
-    expect(answer.unmatched).toEqual(['step-5']);
+    const entries = Object.fromEntries(answer.quotes.map((entry: { model: string; quotes: unknown[] }) => [entry.model, entry]));
+    // 同一价目只在一条报价上出现；`agents` 保留引擎维度。
+    expect(entries['glm-5.3-flash'].quotes).toHaveLength(1);
+    expect(entries['glm-5.3-flash'].quotes[0]).toMatchObject({ providerId: 'z-ai', modelId: 'glm-5.3-flash', inputPerMtok: 0.15, agents: ['pi'] });
+    expect(entries['z-ai/glm-5.3-flash'].quotes).toHaveLength(1);
+    expect(entries['z-ai/glm-5.3-flash'].quotes[0].modelId).toBe('glm-5.3-flash');
+    expect(entries['deepseek-v4.1-flash'].quotes[0]).toMatchObject({ providerId: 'deepseek', inputPerMtok: 0.3 });
+    // 目录未收录 → 空数组，显式呈现，不假装零。
+    expect(entries['step-5'].quotes).toEqual([]);
     // Not-priced fields are projected as explicit nulls, never fabricated zeros.
-    expect(answer.quotes['glm-5.3-flash'][0].cacheReadPerMtok).toBeNull();
+    expect(entries['glm-5.3-flash'].quotes[0].cacheReadPerMtok).toBeNull();
+  });
+
+  it('keeps the engine dimension when engines carry different tariffs', async () => {
+    const f = fixture();
+    const split = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['claude-code'], referencePrices: [price(15)] },
+          { providerId: 'anthropic', modelId: 'claude-opus-5', agents: ['codex'], referencePrices: [price(12)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['claude-opus-5'], 'quote', split));
+    const quotes = answer.quotes[0].quotes as Array<{ agents: string[]; inputPerMtok: number }>;
+    // 两个引擎价目不同 → 分别成条，各带自己的引擎。引擎无关解析（Pi）按宿主既有
+    // 口径取第一条带价目的路由，因此只叠加到该条上，不会凭空造出第三种价格。
+    const byInput = Object.fromEntries(quotes.map((quote) => [quote.inputPerMtok, quote.agents]));
+    expect(byInput[15]).toEqual(['claude-code', 'pi']);
+    expect(byInput[12]).toEqual(['codex']);
+  });
+
+  it('merges identical tariffs across engines and strips only one prefix segment', async () => {
+    const f = fixture();
+    const same = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'z-ai', modelId: 'glm-5.3-flash', agents: ['claude-code', 'codex'], referencePrices: [price(0.15)] },
+          { providerId: 'vendor', modelId: 'vendor/glm-5.3-flash', agents: ['codex'], referencePrices: [price(0.2)] },
+        ],
+      }],
+    };
+    const merged = body(await pricesCall(f, ['glm-5.3-flash'], 'quote', same));
+    // 同价目在 claude-code / codex / pi 下一致 → 合并一条并列出全部引擎。
+    expect(merged.quotes[0].quotes).toHaveLength(1);
+    expect(merged.quotes[0].quotes[0].agents).toEqual(['claude-code', 'codex', 'pi']);
+    // 只剥最外一层：`x/vendor/glm-5.3-flash` → `vendor/glm-5.3-flash`，不削成尾段。
+    const nested = body(await pricesCall(f, ['x/vendor/glm-5.3-flash'], 'quote', same));
+    expect(nested.quotes[0].quotes).toHaveLength(1);
+    expect(nested.quotes[0].quotes[0]).toMatchObject({ providerId: 'vendor', modelId: 'vendor/glm-5.3-flash' });
   });
 
   it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
     const f = fixture();
-    expect(code(await pricesCall(f, ['x'], 'list', catalog()))).toBe('UNKNOWN_TOOL');
+    expect(code(await pricesCall(f, ['x'], 'list', registry()))).toBe('UNKNOWN_TOOL');
     const many = Array.from({ length: 80 }, (_, i) => `m${i}`);
-    const answer = body(await pricesCall(f, many, 'quote', catalog()));
-    expect(answer.unmatched).toHaveLength(64);
-    const messy = body(await pricesCall(f, ['ok-model', 42, null], 'quote', catalog()));
-    expect(messy.unmatched).toEqual(['ok-model']);
-    const none = body(await pricesCall(f, undefined, 'quote', catalog()));
-    expect(none.unmatched).toEqual([]);
-    expect(none.quotes).toEqual({});
+    const answer = body(await pricesCall(f, many, 'quote', registry()));
+    expect(answer.quotes).toHaveLength(64);
+    const messy = body(await pricesCall(f, ['ok-model', 42, null], 'quote', registry()));
+    expect(messy.quotes.map((entry: { model: string }) => entry.model)).toEqual(['ok-model']);
+    const none = body(await pricesCall(f, undefined, 'quote', registry()));
+    expect(none.quotes).toEqual([]);
   });
 
   it('still requires an approved, enabled plugin', async () => {
     const f = fixture();
     f.ghost.enabled = false;
-    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', catalog()))).toBe('PERMISSION_DENIED');
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
     f.ghost.enabled = true;
     f.ghost.approval = { state: 'invalid' };
-    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', catalog()))).toBe('PERMISSION_DENIED');
+    expect(code(await pricesCall(f, ['glm-5.3-flash'], 'quote', registry()))).toBe('PERMISSION_DENIED');
   });
 });

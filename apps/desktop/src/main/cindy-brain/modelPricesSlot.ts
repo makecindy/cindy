@@ -1,155 +1,209 @@
-import type { ModelPriceQuote, ModelPricingCatalog } from '../../shared/regionalMoney.js';
-import { getReferenceModelPricing } from '../usage/referenceModelPricingCore.js';
-
-/**
- * 插件沙箱的模型参考价只读通道（host.call('model-prices', 'quote', { models })）。
- *
- * 数据是宿主当前活跃目录的完整报价集——模型目录参考价、连接自带价、BYOK 价与用户覆盖价，
- * 与设置页「估算价值」同一正本；不含任何用户内容、凭证或目录之外的推断价。模型名 → 报价
- * 是纯匹配，不产生副作用，因此在已批准安装身份校验（handlePluginHostToolRequest 的
- * `current()` 门）之外不再要求宿主工具组审批。
- *
- * 投影只含基线价（input/output/cacheRead/cacheCreate）；长上下文分段价与 priority 档
- * 暂不投影，消费方需要时应显式扩展本投影而不是自行解释目录内部结构。
- *
- * 引擎档（agent）：目录键允许带引擎后缀（如 `model\u0000codex`），同一模型的引擎覆盘价
- * 可以不同。投影保留 `agent` 字段（null = 基线档），排序规则：基线档永远在前，引擎档按
- * `agent`、`providerId` 字典序在后。回落规则：需要某个引擎的价格时按 `agent` 精确选条目，
- * 不要盲取第一项；没有匹配引擎档时才回退基线档，两者都不存在时该模型在 unmatched 里。
- */
+import { providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
+import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
+import type { ModelRegistry } from '@cindy/model-providers';
 
 export const MODEL_PRICES_SERVER = 'model-prices';
-const MODEL_PRICES_TOOL = 'quote';
-const MAX_MODELS = 64;
-const MAX_MODEL_NAME_LENGTH = 128;
+const MAX_MODEL_LOOKUPS = 64;
 
-export type PluginModelPriceQuote = {
+/**
+ * Engines with their own tariff in the public registry. The registry stores the
+ * engine dimension on the route (`route.agents`); `pi` is resolved
+ * engine-agnostically by the pricing layer (Pi routes dynamically by
+ * provider/model, see `providerReferencePriceQuote`), so it is projected from
+ * the agent-less resolution.
+ */
+const ENGINE_AGENTS = ['claude-code', 'codex'] as const;
+type EngineAgent = (typeof ENGINE_AGENTS)[number];
+const PI_AGENT = 'pi';
+
+/**
+ * 投影给插件的报价形态。正本只取公开 registry 参考价层
+ * (`getActiveCatalog().modelRegistry`)，刻意不经过 `getReferenceModelPricing`：
+ * 那一层融合了 BYOK 用户连接自带价与 `user-override` 手动覆盖价，属于用户配置
+ * 数据，不应出仓。
+ *
+ * 同一条 modelId 在不同引擎（claude-code / codex）下可以有不同价目，所以每条
+ * 报价带 `agents`：只列这份价目在其下被确认的引擎，订阅方按自己手上的引擎选。
+ */
+export interface PluginModelPriceQuote {
   providerId: string;
   modelId: string;
-  /** 引擎档标识；null = 基线档（无引擎限定）。 */
-  agent: string | null;
+  /**
+   * 该价目适用的引擎：`claude-code` / `codex` 来自 route.agents；`pi` 表示
+   * 引擎无关解析（Pi 按 provider/模型路由，目录不按引擎档限制）。同一
+   * provider+模型若各引擎价目相同，会合并成一条并列出全部引擎。
+   */
+  agents: string[];
   currency: string;
-  source: ModelPriceQuote['source'];
+  source: 'provider-reference';
   approximate: boolean;
-  inputPerMtok: number;
-  outputPerMtok: number;
+  inputPerMtok: number | null;
+  outputPerMtok: number | null;
   cacheReadPerMtok: number | null;
   cacheCreatePerMtok: number | null;
   cacheCreate1hPerMtok: number | null;
-  costDiscount: number | null;
-  currencyInferred: boolean;
-};
+}
 
-export type PluginModelPricesResult =
-  | { ok: true; at: string; quotes: Record<string, PluginModelPriceQuote[]>; unmatched: string[] }
-  | { ok: false; errorCode: string };
+export interface PluginModelPriceEntry {
+  /** 查询名（已小写）。 */
+  model: string;
+  /** 命中的公开参考价，按 providerId 排序；空数组＝目录未收录。 */
+  quotes: PluginModelPriceQuote[];
+}
 
-const AGENT_KEY_SEPARATOR = '\u0000';
+export interface PluginModelPricesSnapshot {
+  ok: true;
+  at: string;
+  source: 'model-registry';
+  quotes: PluginModelPriceEntry[];
+}
 
-export function resolvePluginModelPrices(
-  tool: string,
-  rawArgs: Record<string, unknown>,
-  referenceModelPricing?: () => ModelPricingCatalog,
-): { isError: false; content: Array<{ type: 'text'; text: string }> } {
-  if (tool !== MODEL_PRICES_TOOL) return modelPricesFailure('UNKNOWN_TOOL');
-  const requested = normalizeRequestedModels(rawArgs.models);
-  let catalog: ModelPricingCatalog;
-  try {
-    catalog = referenceModelPricing?.() ?? getReferenceModelPricing();
-  } catch {
-    // 目录暂不可用（冷启动/刷新中）按空结果诚实返回，不抛错阻塞调用方。
-    catalog = {};
-  }
-  const index = buildBareModelNameIndex(catalog);
-  const quotes: Record<string, PluginModelPriceQuote[]> = {};
-  const unmatched: string[] = [];
-  for (const name of requested) {
-    const hits = index.get(name) ?? index.get(tailAfterLastSlash(name));
-    if (!hits || hits.length === 0) {
-      unmatched.push(name);
-      continue;
-    }
-    quotes[name] = hits
-      .slice()
-      // 基线档在前，引擎档随后；插件按 agent 精确选条目，不盲取第一项。
-      .sort((a, b) =>
-        (a.agent === null ? 0 : 1) - (b.agent === null ? 0 : 1) ||
-        (a.agent ?? '').localeCompare(b.agent ?? '') ||
-        a.providerId.localeCompare(b.providerId))
-      .map((hit) => projectQuote(hit.providerId, hit.agent, hit.quote));
-  }
+/** 价目身份：同一份价目在不同引擎下命中时合并成一条。 */
+function priceSignature(quote: ModelPriceQuote): string {
+  return [
+    quote.currency,
+    quote.inputPerMtok ?? '',
+    quote.outputPerMtok ?? '',
+    quote.cacheReadPerMtok ?? '',
+    quote.cacheCreatePerMtok ?? '',
+    quote.cacheCreate1hPerMtok ?? '',
+    quote.approximate === false ? 'exact' : 'approx',
+  ].join('|');
+}
+
+function projectQuote(
+  providerId: string,
+  modelId: string,
+  agents: string[],
+  quote: ModelPriceQuote,
+): PluginModelPriceQuote {
+  const numberOrNull = (value: number | undefined | null) =>
+    typeof value === 'number' ? value : null;
   return {
-    isError: false,
-    content: [{ type: 'text', text: JSON.stringify({ ok: true, at: new Date().toISOString(), source: 'model-registry', quotes, unmatched }) }],
+    providerId,
+    modelId,
+    agents,
+    currency: quote.currency,
+    source: 'provider-reference',
+    approximate: quote.approximate !== false,
+    inputPerMtok: numberOrNull(quote.inputPerMtok),
+    outputPerMtok: numberOrNull(quote.outputPerMtok),
+    cacheReadPerMtok: numberOrNull(quote.cacheReadPerMtok),
+    cacheCreatePerMtok: numberOrNull(quote.cacheCreatePerMtok),
+    cacheCreate1hPerMtok: numberOrNull(quote.cacheCreate1hPerMtok),
   };
 }
 
-function modelPricesFailure(errorCode: string) {
-  return {
-    isError: false as const,
-    content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode }) }],
-  };
-}
-
-function normalizeRequestedModels(raw: unknown): string[] {
-  const requested: string[] = [];
-  const seen = new Set<string>();
-  if (!Array.isArray(raw)) return requested;
-  for (const item of raw.slice(0, MAX_MODELS)) {
-    if (typeof item !== 'string') continue;
-    const name = item.trim().toLowerCase();
-    if (!name || name.length > MAX_MODEL_NAME_LENGTH || seen.has(name)) continue;
-    seen.add(name);
-    requested.push(name);
-  }
-  return requested;
-}
-
-function tailAfterLastSlash(name: string): string {
-  const slash = name.lastIndexOf('/');
-  return slash >= 0 ? name.slice(slash + 1) : '';
-}
-
-/** 目录键是 `modelId` 或 `modelId\u0000agent`；按裸模型名建索引并保留引擎档。 */
-function buildBareModelNameIndex(catalog: ModelPricingCatalog): Map<string, Array<{ providerId: string; agent: string | null; quote: ModelPriceQuote }>> {
-  const index = new Map<string, Array<{ providerId: string; agent: string | null; quote: ModelPriceQuote }>>();
-  for (const [providerId, bucket] of Object.entries(catalog)) {
-    if (!bucket || typeof bucket !== 'object') continue;
-    for (const [entryKey, quote] of Object.entries(bucket)) {
-      if (!quote || typeof quote !== 'object') continue;
-      const nul = entryKey.indexOf(AGENT_KEY_SEPARATOR);
-      const bare = (nul >= 0 ? entryKey.slice(0, nul) : entryKey).trim().toLowerCase();
-      if (!bare) continue;
-      const agent = nul >= 0 ? entryKey.slice(nul + AGENT_KEY_SEPARATOR.length).trim().toLowerCase() || null : null;
-      const hits = index.get(bare) ?? [];
-      hits.push({ providerId, agent, quote });
-      index.set(bare, hits);
+/**
+ * 目录索引：modelId（小写） -> 该模型的公开参考价，按引擎展开。
+ * 同一份价目在多个引擎下命中时合并 `agents`；价目不同则分别成条。
+ */
+function collectQuotes(
+  registry: ModelRegistry | null | undefined,
+  at: string,
+): Map<string, PluginModelPriceQuote[]> {
+  const index = new Map<string, PluginModelPriceQuote[]>();
+  if (!registry) return index;
+  for (const entry of registry.models ?? []) {
+    for (const route of entry.routes ?? []) {
+      const providerId = route.providerId;
+      const modelId = route.modelId;
+      if (!providerId || !modelId) continue;
+      // XD/Cindy AI 的售价只认登录账号对应的 Gateway /models 响应；公共 registry
+      // 只提供用户自带 API/OAuth 的参考价，不能让离线目录伪装成 XD 售价。
+      if (providerId === 'xd') continue;
+      const engineAgents: EngineAgent[] = [];
+      for (const agent of route.agents ?? []) {
+        if ((ENGINE_AGENTS as readonly string[]).includes(agent)) {
+          engineAgents.push(agent as EngineAgent);
+        }
+      }
+      const resolutions: Array<{ agent: EngineAgent | undefined; label: string }> = [
+        ...engineAgents.map((agent) => ({ agent, label: agent as string })),
+        { agent: undefined, label: PI_AGENT },
+      ];
+      const grouped = new Map<string, { quote: ModelPriceQuote; agents: Set<string> }>();
+      for (const resolution of resolutions) {
+        const quote = providerReferencePriceQuote(providerId, modelId, registry, {
+          at,
+          ...(resolution.agent ? { agent: resolution.agent } : {}),
+        });
+        if (!quote) continue;
+        const key = priceSignature(quote);
+        const hit = grouped.get(key);
+        if (hit) hit.agents.add(resolution.label);
+        else grouped.set(key, { quote, agents: new Set([resolution.label]) });
+      }
+      const bucketKey = modelId.toLowerCase();
+      const bucket = index.get(bucketKey) ?? [];
+      for (const { quote, agents } of grouped.values()) {
+        const projected = projectQuote(
+          providerId,
+          modelId,
+          [...agents].sort(),
+          quote,
+        );
+        const existing = bucket.find(
+          (candidate) =>
+            candidate.providerId === providerId &&
+            priceSignatureOfProjection(candidate) === priceSignature(quote),
+        );
+        if (!existing) bucket.push(projected);
+      }
+      index.set(bucketKey, bucket);
     }
   }
   return index;
 }
 
-function projectQuote(providerId: string, agent: string | null, quote: ModelPriceQuote): PluginModelPriceQuote {
-  return {
-    providerId,
-    modelId: quote.modelId,
-    agent,
-    currency: quote.currency,
-    source: quote.source,
-    approximate: quote.approximate === true,
-    inputPerMtok: finiteOrZero(quote.inputPerMtok),
-    outputPerMtok: finiteOrZero(quote.outputPerMtok),
-    cacheReadPerMtok: finiteOrNull(quote.cacheReadPerMtok),
-    cacheCreatePerMtok: finiteOrNull(quote.cacheCreatePerMtok),
-    cacheCreate1hPerMtok: finiteOrNull(quote.cacheCreate1hPerMtok),
-    costDiscount: finiteOrNull(quote.costDiscount),
-    currencyInferred: quote.currencyInferred === true,
-  };
+function priceSignatureOfProjection(quote: PluginModelPriceQuote): string {
+  return [
+    quote.currency,
+    quote.inputPerMtok ?? '',
+    quote.outputPerMtok ?? '',
+    quote.cacheReadPerMtok ?? '',
+    quote.cacheCreatePerMtok ?? '',
+    quote.cacheCreate1hPerMtok ?? '',
+    quote.approximate ? 'approx' : 'exact',
+  ].join('|');
 }
 
-function finiteOrZero(value: unknown): number {  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+function sortQuotes(quotes: PluginModelPriceQuote[]): PluginModelPriceQuote[] {
+  return [...quotes].sort(
+    (a, b) => a.providerId.localeCompare(b.providerId) || a.agents.join(',').localeCompare(b.agents.join(',')),
+  );
 }
 
-function finiteOrNull(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+export function resolvePluginModelPrices(
+  models: unknown,
+  registry: ModelRegistry | null | undefined,
+  at: string,
+): { ok: true; snapshot: PluginModelPricesSnapshot } | { ok: false; error: string } {
+  if (models === undefined || models === null) models = [];
+  if (!Array.isArray(models)) return { ok: false, error: 'models_must_be_array' };
+  const names = models
+    .slice(0, MAX_MODEL_LOOKUPS)
+    .map((model) => (typeof model === 'string' ? model.trim().toLowerCase() : ''))
+    .filter((model) => model.length > 0);
+  const index = collectQuotes(registry, at);
+  const entries = names.map<PluginModelPriceEntry>((name) => {
+    const separator = name.indexOf('/');
+    // `provider/model` 写法：优先 provider 精确命中；只剥最外一层前缀
+    // （`a/b/c` → `b/c`），避免把多层模型名削成尾段后串号。
+    const providerHint = separator > 0 ? name.slice(0, separator) : '';
+    const bare = separator > 0 ? name.slice(separator + 1) : '';
+    const candidates = bare ? [name, bare] : [name];
+    let hits: PluginModelPriceQuote[] = [];
+    for (const candidate of candidates) {
+      const found = index.get(candidate) ?? [];
+      if (found.length === 0) continue;
+      const sameProvider = providerHint
+        ? found.filter((quote) => quote.providerId.toLowerCase() === providerHint)
+        : [];
+      hits = sameProvider.length > 0 ? sameProvider : found;
+      break;
+    }
+    return { model: name, quotes: sortQuotes(hits) };
+  });
+  return { ok: true, snapshot: { ok: true, at, source: 'model-registry', quotes: entries } };
 }
