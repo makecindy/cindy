@@ -1694,6 +1694,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
   blockIndex = 0;
   let tickIndex = 0;
   const labelOpeners: number[] = [];
+  let activeLinkStart = 0;
   for (let index = 0; index < syntax.length; index += 1) {
     while (blocks[blockIndex] && blocks[blockIndex].end <= index) blockIndex += 1;
     if (blocks[blockIndex] && blocks[blockIndex].start <= index) {
@@ -1723,7 +1724,7 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
     if (char !== "]") continue;
     const start = labelOpeners.pop();
     const image = start !== undefined && text[start - 1] === "!" && !markdownEscaped(text, start - 1);
-    if (start === undefined ||
+    if (start === undefined || (!image && start < activeLinkStart) ||
       !/^\(<?https?:\/\//i.test(syntax.slice(index + 1, index + 11))) continue;
     const angled = syntax[index + 2] === "<";
     const destinationStart = index + 2 + (angled ? 1 : 0);
@@ -1736,9 +1737,9 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
       opening: "",
       closing: "",
     });
-    // A link cannot contain another link, but may contain an image.
-    // Advance over either destination without losing an image's outer label.
-    if (!image) labelOpeners.length = 0;
+    // Deactivate earlier link labels without discarding image descriptions,
+    // which may contain links. A position threshold avoids rescanning ancestors.
+    if (!image) activeLinkStart = index;
     index = end + (angled ? 1 : 0);
   }
 
