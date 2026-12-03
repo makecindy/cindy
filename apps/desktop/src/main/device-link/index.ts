@@ -245,7 +245,7 @@ import { rejoinRemovedDevice, type AgentNetRejoinOutcome } from './deviceRejoin.
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { currentRelayFrameAuth } from './selfHostedRelayFrameAuth.js';
 import { installAgentNetMediaRouting } from './agentNetMedia.js';
-import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes } from './agentNetSharing.js';
+import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes, wakeAgentNetSharing } from './agentNetSharing.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
 import {
   isLinkedProviderShareConnecting, linkedProviderShareAdmission, linkedProviderShareSessionSocket,
@@ -2061,6 +2061,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         sshAccessTarget?.networkChanged();
         // Agent-Net 主连接与分享连接自己探测（Device Link 的探测在那条连接里由本机回答，到不了中转）。关着时不做任何事。
         agentNetNetworkChanged();
+        wakeAgentNetSharing();
         wakeLinkedProviderShares('network-changed');
       }, { readProxy: readSystemProxy });
       // 可靠帧可能在 ownership 接管前到达(那时非持有者,重建被 shouldAbort 挡掉):
@@ -2392,6 +2393,7 @@ onAgentNetRelayChange(() => {
   const becameReady = !lastAgentNetRelayConnected && connected;
   lastAgentNetRelayConnected = connected;
   if (becameReady && !linkTornDown && arbiter?.isOwner() && authManager.getAuthState().isAuthenticated) {
+    wakeAgentNetSharing();
     wakeLinkedProviderShares('agent-net-ready');
   }
 });
@@ -2451,6 +2453,7 @@ export function handleDeviceLinkSystemResume(): void {
   if (!authManager.getAuthState().isAuthenticated) return;
   log.info('system resume: rebuilding device-link connection immediately');
   client.restartConnections('system-resume');
+  wakeAgentNetSharing();
   wakeLinkedProviderShares('system-resume');
 }
 

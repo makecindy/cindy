@@ -4081,22 +4081,43 @@ describe('codex proxy host', () => {
     );
   });
 
-  // Review 4327641928 / unit: opaque WS frames would bypass the live remote model
-  // gate. Earlier transport tests had only local sessions; the minimum input is
-  // one registered hosted owner task on an OAuth proxy.
-  it('uses HTTP for hosted owner requests while preserving local WebSockets', async () => {
+  // Review 4327641928 / unit: hosted OpenAI OAuth WS must bind live revocation and
+  // per-model checks, while non-OpenAI hosted providers and released grants fall back to HTTP.
+  it('gates hosted owner OpenAI WebSockets with live revocation while declining non-OpenAI and revoked bindings', async () => {
     const host = await freshCodexProxyHost();
     const { bindHostedSessionProvider } = await import('../session-provider-store');
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn(async () => undefined) });
     await host.ensureCodexProxyReady();
     host.setCodexProxyAuthInjection('oauth-bearer');
     host.registerComposed('remote-owner', 'remote-thread', 'prompt');
+    host.registerComposed('remote-xd', 'remote-xd-thread', 'prompt');
     const binding = bindHostedSessionProvider('remote-owner', 'openai', () => true);
+    const xdBinding = bindHostedSessionProvider('remote-xd', 'xd', () => true);
     try {
-      const resolve = mockState.createAnthropicCompatProxy.mock.calls[0][0].resolveWebSocketUpstream;
-      expect(resolve({ headers: { 'thread-id': 'remote-thread' } })).toBeNull();
-      expect(resolve({ headers: { 'thread-id': 'local-thread' } })).toBe('https://chatgpt.com/backend-api/codex');
-    } finally { binding.release(); }
+      const proxyOpts = mockState.createAnthropicCompatProxy.mock.calls[0][0] as {
+        resolveWebSocketUpstream: (ctx: { url?: string; headers: Readonly<Record<string, string>> }) => string | null;
+        prepareWebSocketRequest: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => Promise<{
+          signal: AbortSignal;
+          authorize?: () => boolean;
+        }>;
+      };
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-thread' } })).toBe('https://chatgpt.com/backend-api/codex');
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-xd-thread' } })).toBeNull();
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'local-thread' } })).toBe('https://chatgpt.com/backend-api/codex');
+
+      const prepared = await proxyOpts.prepareWebSocketRequest({ url: '/v1/responses', headers: { 'thread-id': 'remote-thread' } });
+      expect(prepared.signal.aborted).toBe(false);
+      expect(prepared.authorize?.()).toBe(true);
+
+      binding.release();
+      expect(prepared.signal.aborted).toBe(true);
+      expect(prepared.authorize?.()).toBe(false);
+      // Revoked hosted owner must stay declined before unregister rather than falling back to local WS.
+      expect(proxyOpts.resolveWebSocketUpstream({ headers: { 'thread-id': 'remote-thread' } })).toBeNull();
+    } finally {
+      binding.release();
+      xdBinding.release();
+    }
   });
 
   it('forgets only the closing session websocket proofs before a provider-route resume', async () => {
