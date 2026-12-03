@@ -600,5 +600,8 @@
     "grantCamera": "Izinkan kamera",
     "openSettings": "Buka Pengaturan",
     "wrongCode": "Ini bukan kode masuk Cindy"
+  },
+  "entryWidget": {
+    "cindyTask": "Tugas Cindy"
   }
 }
