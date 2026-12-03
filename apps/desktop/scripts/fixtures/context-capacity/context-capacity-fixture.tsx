@@ -60,6 +60,7 @@ mountPage({
                   estimatedTokens: 64_200,
                   share: 0.2566,
                   createdAt: 1700000500000,
+                  truncated: true,
                 },
                 {
                   clientId: 'msg-tool-2',
@@ -74,9 +75,9 @@ mountPage({
                 {
                   clientId: 'msg-media-1',
                   category: 'media',
-                  role: 'user',
-                  label: 'User',
-                  preview: '请看这两张界面截图，检查暗色模式下的对比度与间距',
+                  role: 'tool_result',
+                  label: 'Screenshot',
+                  preview: '桌面窗口截图（cindy_process_media）',
                   estimatedTokens: 22_400,
                   share: 0.0895,
                   createdAt: 1700000300000,
@@ -93,8 +94,8 @@ mountPage({
                   createdAt: 1700000200000,
                 },
               ],
-              hasTruncatedToolResults: false,
-              hasContextRebuild: false,
+              hasTruncatedToolResults: true,
+              hasContextRebuild: true,
               computedAt: Date.now(),
             }
           : null,
