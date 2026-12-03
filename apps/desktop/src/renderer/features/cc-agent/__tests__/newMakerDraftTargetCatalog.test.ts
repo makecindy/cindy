@@ -204,6 +204,7 @@ function harness(options: {
     setWtBranchPreferenceSaving: vi.fn(), setWtBranchSync: vi.fn(), setWtBranchPreferenceError: vi.fn(),
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
+    setWtOneOff: vi.fn(), setWtExistingWorktree: vi.fn(), setWtUseMainOnce: vi.fn(),
     setRemoteDraftPluginEngine: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     // #14669 的引擎恢复走真实 helper;这些用例只关心目录归属,给空历史 → 保持当前选择。
     projectEngineRestorePatch,
