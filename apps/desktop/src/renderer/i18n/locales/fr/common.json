@@ -7357,7 +7357,9 @@
             "title": "Règles de routage automatique",
             "faster": "Choisit le chemin le plus rapide, avec préférence pour le direct en cas d’écart minime.",
             "thresholds": "Bascule sur le relais s’il gagne 25–50 ms+ ; revient au direct dès que l’écart descend sous 15 ms.",
-            "cooldown": "Temporisation de 30 s anti-oscillation ; bascule immédiate en cas de forte dégradation (≥ 2× plus lent et ≥ 100 ms d’écart).",
+            "idle": "Compare les deux chemins selon leur latence au repos ; ne bascule pas pour la latence en cas de forte activité, comme un gros transfert de fichier.",
+            "cooldown": "Ne bascule que si deux vérifications de suite concordent ; au moins 30 s entre deux bascules normales, moins en cas de forte dégradation (≥ 2× plus lent et ≥ 100 ms d’écart).",
+            "returnToRelay": "Si le relais est le chemin choisi mais qu’une brève coupure du relais a fait passer la connexion en direct, elle revient au relais après environ 30 s ; en cas de coupures répétées, l’attente s’allonge, jusqu’à 10 minutes.",
             "peerOverride": "Si l’appareil distant a forcé direct/relais ou utilise une ancienne version, son réglage ou sa capacité prévaut."
           }
         },

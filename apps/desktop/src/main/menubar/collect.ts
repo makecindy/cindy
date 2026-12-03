@@ -28,7 +28,7 @@ import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
-import { pluginQuotaWindowKind } from '@cindy/maker-shared/plugin-engine-quota';
+import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
@@ -97,6 +97,8 @@ export interface MenubarCollectDeps {
   /** Installed plugin engines on this computer; absent in tests that do not cover them. */
   listPluginEngines?(): Promise<readonly PluginEngineView[]> | readonly PluginEngineView[];
   readPluginEnginePool?(providerId: string): Promise<SubscriptionPoolView>;
+  /** Models of the local execution leases for this exact account, not aggregate token history. */
+  readLocalPluginAccountQuotaModels?(engineKey: string, accountId: string, nowMs: number): readonly string[];
   /** Reads one plugin engine's current account usage; null when unreadable or empty. */
   readPluginEngineUsage?(key: string): Promise<GhostHarnessUsage | null>;
   /** Subscriptions on the user's other computers, already read and mapped. */
@@ -204,7 +206,11 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       const base = engine.accountProviderOf && pluginEngines.find(view => view.key === engine.accountProviderOf);
       // A detached provider's generated name can contain its literal login. Only the
       // account field goes through the panel and widget's privacy mask.
-      return pluginEnginePoolSources(base ? { ...engine, name: base.name } : engine, pool, deps.nowMs);
+      return pluginEnginePoolSources(
+        base ? { ...engine, name: base.name } : engine,
+        pool, deps.nowMs, 'local',
+        accountId => deps.readLocalPluginAccountQuotaModels?.(engine.accountProviderOf ?? engine.key, accountId, deps.nowMs) ?? [],
+      );
     }
     const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key), null);
     return usage ? [pluginEngineSource(engine, usage, deps.nowMs)] : [];
@@ -709,6 +715,14 @@ export function consumingSourceIds(
   return ids;
 }
 
+function pluginQuotaModelRefs(engine: Pick<PluginEngineView, 'models'>, modelIds: readonly string[]): PluginQuotaModelRef[] {
+  const catalog = new Map([...engine.models].map(model => [model.id, model]));
+  return [...new Set(modelIds)].map(id => {
+    const model = catalog.get(id);
+    return { id, displayName: model?.displayName ?? null, group: model?.group ?? null };
+  });
+}
+
 // ── Usage ────────────────────────────────────────────────────────────────────
 
 function clampPercent(value: number): number {
@@ -1029,6 +1043,7 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
 /** Account ids belong to the base engine and survive moves between its providers. */
 export function pluginEnginePoolSources(
   engine: PluginEngineView, pool: SubscriptionPoolView, nowMs: number, scopeKey = 'local',
+  readLocalModels?: (accountId: string) => readonly string[],
 ): MenubarSubscriptionInput[] {
   if (pool.providerId !== engine.providerId) return [];
   const baseKey = engine.accountProviderOf ?? engine.key;
@@ -1039,6 +1054,7 @@ export function pluginEnginePoolSources(
     if (!usage) return [];
     const source = pluginEngineSource(engine, usage, nowMs, scopeKey);
     if (!source.windows.length && !source.balances?.length) return [];
+    const focusModels = readLocalModels?.(account.id);
     return [{
       ...source,
       id: account.id === 'default' ? baseId : `${baseId}:account:${account.id}`,
@@ -1047,6 +1063,7 @@ export function pluginEnginePoolSources(
       accountKeys: [`plugin:account:${scopeKey}:${baseKey}:${account.id}`],
       pooled: true,
       consuming: account.running > 0,
+      ...(focusModels?.length ? { focusModels: pluginQuotaModelRefs(engine, focusModels) } : {}),
     }];
   });
 }

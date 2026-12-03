@@ -713,7 +713,11 @@ export async function revokeAgentNetProviderExecutor(input: SharingExecutorInput
   if (!client || route.hostDeviceId !== getDeviceId()) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
   await revokeAgentNetSharingExecutor({ client, sharing: business(state, route), assertCurrent: state.guard }, input); return true;
 }
-export async function checkAgentNetProviderExecutor(input: SharingExecutorInput, signal?: AbortSignal) {
+export async function checkAgentNetProviderExecutor(
+  input: SharingExecutorInput,
+  signal?: AbortSignal,
+  expectedGeneration?: string,
+) {
   if (!readDeviceLinkSettings().agentNetEnabled && !session?.vault.routes.some(r => r.kind === 'provider-share' && r.resourceId === input.shareId)) return null;
   const state = owner(), pinned = state.vault.routes.find(r => r.kind === 'provider-share' && r.resourceId === input.shareId);
   if (pinned && !readDeviceLinkSettings().agentNetEnabled) return { active: false as const };
@@ -733,7 +737,13 @@ export async function checkAgentNetProviderExecutor(input: SharingExecutorInput,
     try {
       const result = await checkAgentNetSharingExecutor({ client, sharing: business(state, route), assertCurrent: state.guard }, input, signal);
       state.executorNotFoundBackoff.delete(backoffKey);
-      if (result.active) rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
+      if (pinned) return result;
+      // An unpinned origin returning { active: false } or an unrelated generation
+      // only proves that origin has no matching V2 grant; never short-circuit other
+      // origins or V1 fallback, and never pin a non-V2 share into sharing-v2.enc.
+      if (!result.active) continue;
+      if (expectedGeneration !== undefined && result.generation !== expectedGeneration) continue;
+      rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
       return result;
     } catch (error) { state.guard(); if (signal?.aborted) throw error;
       if (httpStatusOf(error) === 404) {
@@ -854,6 +864,17 @@ export function waitAgentNetProviderExecutorProof(
     signal?.throwIfAborted();
     return null;
   })();
+}
+
+/** True when an authenticated Agent-Net sharing origin's cached list already contains this provider share (including on non-host executor devices). */
+export function hasAgentNetProviderShareInLists(shareId: string): boolean {
+  if (!shareId || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
+  const state = owner();
+  for (const [key, items] of state.lists) {
+    if (!key.startsWith('/api/device-link/provider-shares[') && !key.startsWith('/api/device-link/provider-shares/received[')) continue;
+    if (items.some(item => (item as { shareId?: unknown })?.shareId === shareId)) return true;
+  }
+  return false;
 }
 
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
