@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Ghost } from 'lucide-react';
+import { Download, EyeOff, Ghost } from 'lucide-react';
 import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import { Button } from '@/components/ui/button';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { Tip } from '@/components/ui/tooltip';
 import { GhostInstallConsentContent, GHOST_INSTALL_CONSENT_TEXT_CLASS, ghostInstallConsentSourceLabel } from '@/cindy-brain/GhostInstallConsentHost';
 import { pluginMarketErrorKey } from '@/features/plugin/lib/pluginMarketErrorKey';
 import { invokePluginManagement } from '@/features/plugin/remotePluginManagementClient';
@@ -12,7 +13,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, type TaskPluginRecommendation, type TaskPluginRecommendationBatch } from '../../../shared/pluginMarket';
-import { GhostTaskCardFrame } from './GhostSummonCard';
+import { GhostTaskCardFrame, GhostTaskCardPanel } from './GhostSummonCard';
 import { installRemoteTaskPluginRecommendation, readRemoteTaskPluginRecommendation } from './remoteTaskPluginRecommendation';
 
 export const TaskPluginRecommendationContext = createContext<{
@@ -129,39 +130,51 @@ export function TaskPluginRecommendationCard({ items, mute, deviceId }: {
     }
   }
 
+  const title = t('chat.pluginRecommendation.title');
+  const busyHint = busy === null ? undefined : t('ccAgent.agentStatus.working');
   return (
-    <GhostTaskCardFrame label={t('chat.pluginRecommendation.title')}
-      className="mt-2 grid gap-2 rounded-xl border border-[var(--border-default)] px-3 py-2.5">
-      <div className="text-13 font-medium text-[var(--text-secondary)]">{t('chat.pluginRecommendation.title')}</div>
-      {visible.map(item => {
-        const outcome = result[item.pluginId];
-        return (
-          <div key={item.pluginId} className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <Ghost size={16} aria-hidden="true" className="shrink-0 text-[var(--text-secondary)]" />
-              <span className="break-all text-13 text-[var(--text-primary)]">{item.name}</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {outcome?.status === 'installed' ? (
-                <span role="status" className="text-13 text-[var(--text-secondary)]">{t('chat.pluginRecommendation.installed')}</span>
-              ) : (
-                <>
-                  <Button compact size="sm" variant="secondary" disabled={busy !== null || outcome?.status === 'stale'}
-                    onClick={() => void act(item, 'install')}>
-                    {t('chat.pluginRecommendation.install', { name: item.name })}
-                  </Button>
-                  <Button compact size="sm" tone="quiet" disabled={busy !== null}
-                    aria-label={t('chat.pluginRecommendation.muteNamed', { name: item.name })}
-                    onClick={() => void act(item, 'mute')}>
-                    {t('chat.pluginRecommendation.mute')}
-                  </Button>
-                </>
-              )}
-            </div>
-            {outcome?.text && <div className="w-full text-13 text-[var(--text-secondary)]" role="status">{outcome.text}</div>}
-          </div>
-        );
-      })}
+    <GhostTaskCardFrame label={title}>
+      <GhostTaskCardPanel className="grid gap-2">
+        <div className="text-15 font-medium text-[var(--text-primary)]">{title}</div>
+        <ul role="list" className="grid list-none gap-2">
+          {visible.map(item => {
+            const outcome = result[item.pluginId];
+            const installLabel = t('chat.pluginRecommendation.install', { name: item.name });
+            const muteLabel = t('chat.pluginRecommendation.muteNamed', { name: item.name });
+            const stale = outcome?.status === 'stale';
+            return (
+              <li key={item.pluginId} className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Ghost size={16} aria-hidden="true" className="shrink-0 text-[var(--text-secondary)]" />
+                  <span className="break-all text-13 text-[var(--text-primary)]">{item.name}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {outcome?.status === 'installed' ? (
+                    <span role="status" className="text-13 text-[var(--text-secondary)]">{t('chat.pluginRecommendation.installed')}</span>
+                  ) : (
+                    <>
+                      <Tip text={busyHint ?? (stale ? outcome.text : installLabel)}>
+                        <Button size="sm" variant="secondary" className="w-7 px-0"
+                          aria-label={installLabel} disabled={busy !== null || stale}
+                          onClick={() => void act(item, 'install')}>
+                          <Download size={14} aria-hidden="true" />
+                        </Button>
+                      </Tip>
+                      <Tip text={busyHint ?? t('chat.pluginRecommendation.mute')}>
+                        <Button size="sm" variant="secondary" tone="quiet" className="w-7 px-0"
+                          aria-label={muteLabel} disabled={busy !== null} onClick={() => void act(item, 'mute')}>
+                          <EyeOff size={14} aria-hidden="true" />
+                        </Button>
+                      </Tip>
+                    </>
+                  )}
+                </div>
+                {outcome?.text && <div className="w-full text-13 text-[var(--text-secondary)]" role="status">{outcome.text}</div>}
+              </li>
+            );
+          })}
+        </ul>
+      </GhostTaskCardPanel>
     </GhostTaskCardFrame>
   );
 }

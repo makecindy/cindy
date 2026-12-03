@@ -152,6 +152,29 @@ describe('GhostInstallConsentHost', () => {
     expect(button.disabled).toBe(disabled);
   });
 
+  it('shows named icon actions and hides only the candidate the user mutes', async () => {
+    const install = vi.fn();
+    const mute = vi.fn().mockResolvedValue(undefined);
+    Object.assign(window.electronAPI, { pluginMarket: { install } });
+    render(<TaskPluginRecommendationCard items={[
+      { name: 'Board', pluginId: 'board', releaseId: 'one' },
+      { name: 'Notes', pluginId: 'notes', releaseId: 'two' },
+    ]} mute={mute} />);
+
+    const board = within(screen.getAllByRole('listitem')[0]);
+    const installButton = board.getByRole('button', { name: 'chat.pluginRecommendation.install:{"name":"Board"}' });
+    const muteButton = board.getByRole('button', { name: 'chat.pluginRecommendation.muteNamed:{"name":"Board"}' });
+    expect(installButton.textContent).toBe('');
+    expect(muteButton.textContent).toBe('');
+    expect(board.queryByRole('link')).toBeNull();
+    fireEvent.click(muteButton);
+
+    await waitFor(() => expect(screen.queryByText('Board')).toBeNull());
+    expect(screen.getByText('Notes')).toBeTruthy();
+    expect(mute).toHaveBeenCalledExactlyOnceWith('board');
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it('drops a late task recommendation when the visible task changes devices', async () => {
     setDataOwnerGeneration('local');
     let resolve: ((batch: TaskPluginRecommendationBatch) => void) | undefined;
