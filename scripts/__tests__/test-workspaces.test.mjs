@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import test from "node:test";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import manifest, {
   desktopUnitWorkerCount,
@@ -33,9 +34,11 @@ import {
 	createChildTestEnv,
 	createOutputForwarder,
 	createWorkspaceRunReporter,
+	DEFAULT_CI_VITEST_UNIT_RETRY,
 	defaultWorkspaceConcurrency,
 	discoverTestFiles,
 	expandWorkspacePatterns,
+	extractFlakyRetriedLines,
 	filterRunsByWorkspace,
 	findDependencyInstallIssues,
 	selectionNeedsElectron,
@@ -52,13 +55,20 @@ import {
 	readAllFiles,
 	resolveOutputStream,
 	resolveTestInvocation,
+	resolveVitestRetryCount,
 	runCommand,
 	runPlannedTests,
 	runWithExclusiveBarriers,
 	selectFilesForTier,
 	validateManifest,
 	validateManifestCoverage,
+	VITEST_RETRY_ENV,
+	vitestRetryArgs,
 } from "../test-workspaces.mjs";
+import VitestFlakyReporter, {
+	collectFlakyRetriedLines,
+	formatFlakyRetriedLine,
+} from "../shared/vitest-flaky-reporter.mjs";
 import {
 	resolvePnpmInvocation,
 	usablePnpmExecPath,
@@ -2776,7 +2786,14 @@ test("CLI runs independently while another worktree budget is held, and waits wi
 			fs.mkdirSync(path.join(root, dir), { recursive: true });
 		}
 		fs.writeFileSync(path.join(root, "node_modules/.modules.yaml"), "{}");
-		for (const file of ["test-workspaces.mjs", "test-related.mjs", "ensure-deps.mjs", "shared/pnpm-invocation.mjs"]) {
+		for (const file of [
+			"test-workspaces.mjs",
+			"test-related.mjs",
+			"ensure-deps.mjs",
+			"shared/pnpm-invocation.mjs",
+			"shared/vitest-flaky-reporter.mjs",
+			"shared/vitest-local-workers.mjs",
+		]) {
 			fs.copyFileSync(path.join(ROOT, "scripts", file), path.join(root, "scripts", file));
 		}
 		// Both the holder and the real CLI child must use the same dispersed test
@@ -2933,4 +2950,422 @@ test("createChildTestEnv strips CINDY_TEST_GATE_LOCK case-insensitively while pr
 	});
 	// Must not mutate the caller's baseEnv object.
 	assert.equal(baseEnv[TEST_GATE_LOCK_ENV], "1");
+});
+
+// Runner tier: protects CI unit retry defaults (--retry=3), local no-retry default,
+// XDT_VITEST_RETRY override / 0-disable / fail-fast invalid parsing, and non-unit isolation.
+test("resolveVitestRetryCount enables CI unit retries by default, supports XDT_VITEST_RETRY overrides, and rejects invalid values", () => {
+	assert.equal(DEFAULT_CI_VITEST_UNIT_RETRY, 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: {} }), 0);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "false", GITHUB_ACTIONS: "0" } }), 0);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true" } }), 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { GITHUB_ACTIONS: "true" } }), 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: "   " } }), 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: "0" } }), 0);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: " 5 " } }), 5);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { [VITEST_RETRY_ENV]: "2" } }), 2);
+	for (const nonUnitTier of ["guard", "db", "migration", "integration", "git-integration", "e2e", undefined]) {
+		assert.equal(
+			resolveVitestRetryCount({ tier: nonUnitTier, env: { CI: "true", [VITEST_RETRY_ENV]: "3" } }),
+			0,
+			String(nonUnitTier),
+		);
+	}
+	for (const invalid of ["-1", "1.5", "abc", "false", "01", "Infinity", "1e2"]) {
+		assert.throws(
+			() => resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: invalid } }),
+			/XDT_VITEST_RETRY/,
+			invalid,
+		);
+	}
+});
+
+// Runner tier: protects buildPnpmArgs / vitestRetryArgs CLI assembly for CI unit runs,
+// including preserving Desktop FileTimingReporter when XDT_VITEST_FILE_TIMINGS is set,
+// GitHub Actions reporter parity, and non-duplication of explicit CLI flags.
+test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs without clobbering Desktop file timings", () => {
+	const root = path.resolve("repo-root");
+	const expectedReporter = `--reporter=${path.join(root, "scripts", "shared", "vitest-flaky-reporter.mjs")}`;
+	const vitestCmd = { type: "packageBin", bin: "vitest", args: ["run", "--pool=threads", "--maxWorkers=1"] };
+	const sampleWs = { cwd: "packages/sample" };
+	const desktopWs = { cwd: "apps/desktop" };
+
+	// Local non-CI unit run keeps default args unchanged (no retry, no extra reporters).
+	const localArgs = buildPnpmArgs(root, sampleWs, vitestCmd, {}, [], undefined, { tier: "unit", env: {} });
+	assert.equal(localArgs.some((arg) => arg.startsWith("--retry")), false);
+	assert.equal(localArgs.some((arg) => arg.startsWith("--reporter")), false);
+
+	// CI unit run appends --retry=3 and flaky reporter; GITHUB_ACTIONS keeps github-actions reporter.
+	const ciArgs = buildPnpmArgs(
+		root,
+		sampleWs,
+		vitestCmd,
+		{ include: ["src/**/*.test.ts"] },
+		["packages/sample/src/a.test.ts"],
+		undefined,
+		{ tier: "unit", env: { CI: "true", GITHUB_ACTIONS: "true" } },
+	);
+	assert.deepEqual(ciArgs.slice(4), [
+		"run",
+		"--pool=threads",
+		"--maxWorkers=1",
+		"--retry=3",
+		"--reporter=default",
+		"--reporter=github-actions",
+		expectedReporter,
+		"src/a.test.ts",
+	]);
+
+	// Non-GHA CI omits github-actions reporter while keeping default + flaky reporter.
+	const nonGhaCiArgs = vitestRetryArgs({
+		root,
+		workspace: sampleWs,
+		commandSpec: vitestCmd,
+		tier: "unit",
+		env: { CI: "true" },
+	});
+	assert.deepEqual(nonGhaCiArgs, ["--retry=3", "--reporter=default", expectedReporter]);
+
+	// XDT_VITEST_RETRY=0 disables retry and flaky reporter even in CI.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: sampleWs,
+			commandSpec: vitestCmd,
+			tier: "unit",
+			env: { CI: "true", [VITEST_RETRY_ENV]: "0" },
+		}),
+		[],
+	);
+
+	// Desktop with XDT_VITEST_FILE_TIMINGS passes --retry but leaves reporters to vitest.config.ts.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: desktopWs,
+			commandSpec: vitestCmd,
+			tier: "unit",
+			env: { CI: "true", GITHUB_ACTIONS: "true", XDT_VITEST_FILE_TIMINGS: "/tmp/timings.json" },
+		}),
+		["--retry=3"],
+	);
+	// Desktop without XDT_VITEST_FILE_TIMINGS still attaches CLI reporters.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: desktopWs,
+			commandSpec: vitestCmd,
+			tier: "unit",
+			env: { CI: "true" },
+		}),
+		["--retry=3", "--reporter=default", expectedReporter],
+	);
+
+	// Explicit --retry / --reporter, non-unit tiers, and non-Vitest commands are not overwritten.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: sampleWs,
+			commandSpec: { type: "packageBin", bin: "vitest", args: ["run", "--retry=1", "--reporter=json"] },
+			tier: "unit",
+			env: { CI: "true" },
+		}),
+		[],
+	);
+	assert.deepEqual(
+		vitestRetryArgs({ root, workspace: sampleWs, commandSpec: vitestCmd, tier: "guard", env: { CI: "true" } }),
+		[],
+	);
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: sampleWs,
+			commandSpec: { type: "packageScript", script: "test" },
+			tier: "unit",
+			env: { CI: "true" },
+		}),
+		[],
+	);
+
+	// Related mode places retry/reporter flags before --passWithNoTests and related file paths.
+	const relatedCiArgs = buildPnpmArgs(
+		root,
+		sampleWs,
+		vitestCmd,
+		{},
+		["packages/sample/src/a.test.ts"],
+		["packages/sample/src/a.ts"],
+		{ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: "2" } },
+	);
+	assert.deepEqual(relatedCiArgs.slice(4), [
+		"related",
+		"--run",
+		"--pool=threads",
+		"--maxWorkers=1",
+		"--retry=2",
+		"--reporter=default",
+		expectedReporter,
+		"--passWithNoTests",
+		"src/a.ts",
+	]);
+});
+
+// Runner tier: protects VitestFlakyReporter formatting and extractFlakyRetriedLines parsing
+// so only tests that failed and then passed on retry are surfaced cleanly.
+test("VitestFlakyReporter and extractFlakyRetriedLines surface only passed-after-retry tests", () => {
+	const workspaceRoot = path.resolve("workspace-root");
+	const testModulePath = path.join(workspaceRoot, "src", "feature", "race.test.ts");
+	const written = [];
+	const reporter = new VitestFlakyReporter({ write: (line) => written.push(line) });
+	reporter.onInit({ config: { root: workspaceRoot } });
+	reporter.onTestRunEnd([
+		{
+			moduleId: testModulePath,
+			children: {
+				allTests: () => [
+					{
+						fullName: "suite > clean pass",
+						result: () => ({ state: "passed" }),
+						diagnostic: () => ({ retryCount: 0, flaky: false }),
+					},
+					{
+						fullName: "suite > permanent fail",
+						result: () => ({ state: "failed", errors: [{ message: "still broken" }] }),
+						diagnostic: () => ({ retryCount: 3, flaky: false }),
+					},
+					{
+						fullName: "suite > flaky\nwith newline",
+						result: () => ({
+							state: "passed",
+							errors: [{ message: "\u001b[31mexpected 8 to be <= 6\u001b[39m\nstack line 2" }],
+						}),
+						diagnostic: () => ({ retryCount: 2, flaky: true }),
+					},
+					{
+						fullName: "suite > flaky without error detail",
+						result: () => ({ state: "passed", errors: [] }),
+						diagnostic: () => ({ retryCount: 1, flaky: true }),
+					},
+				],
+			},
+		},
+	]);
+
+	assert.deepEqual(written, [
+		"[flaky-retried] src/feature/race.test.ts > suite > flaky with newline (retries=2; expected 8 to be <= 6)",
+		"[flaky-retried] src/feature/race.test.ts > suite > flaky without error detail (retries=1)",
+	]);
+	assert.deepEqual(
+		collectFlakyRetriedLines([
+			{
+				moduleId: testModulePath,
+				children: {
+					allTests: () => [
+						{
+							fullName: "clean only",
+							result: () => ({ state: "passed" }),
+							diagnostic: () => ({ retryCount: 0, flaky: false }),
+						},
+					],
+				},
+			},
+		], workspaceRoot),
+		[],
+	);
+
+	const mixedOutput = [
+		" ✓ src/feature/race.test.ts (4 tests) 12ms",
+		`\u001b[33m  ${written[0]}  \u001b[39m`,
+		"ordinary console line mentioning [flaky-retried] in the middle",
+		written[1],
+		" Test Files  1 passed (1)",
+	].join("\r\n");
+	assert.deepEqual(extractFlakyRetriedLines(mixedOutput), written);
+	assert.match(
+		formatFlakyRetriedLine({
+			file: "a.test.ts",
+			fullName: "long error",
+			retryCount: 1,
+			errors: [{ message: "x".repeat(220) }],
+		}),
+		/\.\.\.\)$/,
+	);
+});
+
+// Runner tier: verifies onCommandComplete surfaces retried flakes on exitCode=0 without
+// dumping normal passing output, and printSummary lists them while keeping PASS status.
+test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on passing runs without failing", async () => {
+	let timestamp = 1_000;
+	const writes = [];
+	const reporter = createWorkspaceRunReporter({
+		stdout: { write: (chunk) => writes.push(String(chunk)) },
+		now: () => timestamp,
+	});
+	const flakyLine = "[flaky-retried] src/race.test.ts > suite > flaky case (retries=2; expected 8 to be <= 6)";
+	const calls = [];
+	const fakeManifest = {
+		workspaces: [
+			{
+				name: "sample",
+				cwd: "packages/sample",
+				status: "required",
+				tiers: {
+					unit: {
+						status: "required",
+						command: { type: "packageBin", bin: "vitest", args: ["run"] },
+					},
+				},
+			},
+		],
+	};
+	const results = await runPlannedTests({
+		root: ROOT,
+		workspaceCwds: ["packages/sample"],
+		allFiles: ["packages/sample/src/race.test.ts"],
+		manifest: fakeManifest,
+		tier: "unit",
+		env: { CI: "true" },
+		reporter,
+		now: () => {
+			timestamp += 250;
+			return timestamp;
+		},
+		runCommandImpl: async (command, args) => {
+			calls.push({ command, args });
+			return {
+				exitCode: 0,
+				output: `RUN v3.2.7\n ✓ src/race.test.ts (2 tests)\n${flakyLine}\nTest Files 1 passed (1)\n`,
+			};
+		},
+	});
+
+	assert.equal(results.length, 1);
+	assert.equal(results[0].exitCode, 0);
+	assert.deepEqual(results[0].flakyRetried, [flakyLine]);
+	assert.ok(calls[0].args.includes("--retry=3"));
+	assert.equal(
+		writes.join(""),
+		"START packages/sample unit\n" +
+			`\n[packages/sample unit test flaky-retried (1)]\n${flakyLine}\n` +
+			"PASS packages/sample unit (250ms)\n",
+	);
+
+	const summaryLogs = [];
+	const originalLog = console.log;
+	console.log = (...args) => summaryLogs.push(args.join(" "));
+	try {
+		printSummary(results, fakeManifest);
+	} finally {
+		console.log = originalLog;
+	}
+	const summaryOutput = summaryLogs.join("\n");
+	assert.match(summaryOutput, /PASS packages\/sample unit/);
+	assert.ok(summaryOutput.includes(`  ${flakyLine}`));
+});
+
+// Runner tier: end-to-end Vitest 3.x verification that (1) a test failing on attempt 1 and passing
+// on retry #1 exits 0 and surfaces [flaky-retried] through createWorkspaceRunReporter, and (2)
+// Desktop CI with XDT_VITEST_FILE_TIMINGS keeps FileTimingReporter working alongside --retry=3.
+test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
+	const req = createRequire(import.meta.url);
+	const vitestEntry = req.resolve("vitest/vitest.mjs");
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-"));
+	try {
+		const sampleDir = path.join(tmpDir, "packages", "sample");
+		const reporterDir = path.join(tmpDir, "scripts", "shared");
+		fs.mkdirSync(sampleDir, { recursive: true });
+		fs.mkdirSync(reporterDir, { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, "pnpm-workspace.yaml"), 'packages:\n  - "packages/*"\n');
+		fs.writeFileSync(path.join(sampleDir, "package.json"), '{"name":"sample","type":"module"}');
+		fs.copyFileSync(
+			path.join(ROOT, "scripts", "shared", "vitest-flaky-reporter.mjs"),
+			path.join(reporterDir, "vitest-flaky-reporter.mjs"),
+		);
+
+		const stateFile = path.join(sampleDir, "attempt.txt");
+		const flakyTestFile = path.join(sampleDir, "flaky.test.mjs");
+		fs.writeFileSync(
+			flakyTestFile,
+			[
+				"import fs from 'node:fs';",
+				"import { describe, it, expect } from 'vitest';",
+				"describe('flaky suite', () => {",
+				"  it('passes on second attempt', () => {",
+				`    const stateFile = ${JSON.stringify(stateFile)};`,
+				"    const n = fs.existsSync(stateFile) ? Number(fs.readFileSync(stateFile, 'utf8')) : 0;",
+				"    fs.writeFileSync(stateFile, String(n + 1));",
+				"    expect(n).toBeGreaterThanOrEqual(1);",
+				"  });",
+				"});",
+				"",
+			].join("\n"),
+		);
+
+		const retryArgs = vitestRetryArgs({
+			root: tmpDir,
+			workspace: { cwd: "packages/sample" },
+			commandSpec: { type: "packageBin", bin: "vitest", args: ["run"] },
+			tier: "unit",
+			env: { CI: "true" },
+		});
+		const commandResult = await runCommand(
+			process.execPath,
+			[vitestEntry, "run", ...retryArgs, flakyTestFile],
+			{ cwd: sampleDir, env: createChildTestEnv({ CI: "true" }), shell: false, stdout: null, stderr: null },
+		);
+		assert.equal(commandResult.exitCode, 0, commandResult.output);
+		const flakyLines = extractFlakyRetriedLines(commandResult.output);
+		assert.equal(flakyLines.length, 1, commandResult.output);
+		assert.match(
+			flakyLines[0],
+			/^\[flaky-retried\] flaky\.test\.mjs > flaky suite > passes on second attempt \(retries=1; expected 0 to be greater than or equal to 1\)$/,
+		);
+
+		const reporterWrites = [];
+		const reporter = createWorkspaceRunReporter({
+			stdout: { write: (chunk) => reporterWrites.push(String(chunk)) },
+			now: () => 1_000,
+		});
+		const run = { workspace: { cwd: "packages/sample" }, tier: "unit" };
+		reporter.onCommandComplete({ run, stage: "test", commandResult });
+		assert.equal(
+			reporterWrites.join(""),
+			`\n[packages/sample unit test flaky-retried (1)]\n${flakyLines[0]}\n`,
+		);
+
+		// Desktop with XDT_VITEST_FILE_TIMINGS must pass --retry=3 AND still write file timings JSON.
+		const timingsFile = path.join(tmpDir, "desktop-timings.json");
+		const file = "src/main/agent-island/__tests__/nativeContracts.test.ts";
+		const desktopWorkspace = {
+			name: "desktop",
+			cwd: "apps/desktop",
+			status: "required",
+			tiers: {
+				unit: {
+					status: "required",
+					coverage: "allowlist",
+					command: { type: "packageBin", bin: "vitest", args: ["run", "--pool=forks", "--maxWorkers=1"] },
+					include: [file],
+				},
+			},
+		};
+		const desktopEnv = { ...process.env, CI: "true", XDT_VITEST_FILE_TIMINGS: timingsFile };
+		delete desktopEnv[VITEST_RETRY_ENV];
+		const [desktopResult] = await runPlannedTests({
+			root: ROOT,
+			workspaceCwds: [desktopWorkspace.cwd],
+			manifest: { workspaces: [desktopWorkspace] },
+			allFiles: [`apps/desktop/${file}`],
+			tier: "unit",
+			env: desktopEnv,
+			reporter: createWorkspaceRunReporter({ stdout: { write: () => {} } }),
+		});
+		assert.equal(desktopResult.exitCode, 0, desktopResult.output);
+		assert.ok(desktopResult.args.includes("--retry=3"));
+		assert.equal(desktopResult.args.some((arg) => arg.startsWith("--reporter")), false);
+		const timings = JSON.parse(fs.readFileSync(timingsFile, "utf8"));
+		assert.equal(timings.files[file]?.state, "passed");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+	}
 });
