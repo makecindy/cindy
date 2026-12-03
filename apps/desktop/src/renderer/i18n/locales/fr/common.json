@@ -14205,6 +14205,19 @@
       "busyDescription": "Déplacez-le vers « {{device}} » une fois cette réponse terminée, ou arrêtez la réponse et déplacez-le maintenant.",
       "busyWait": "Déplacer une fois terminé",
       "busyStop": "Arrêter et déplacer",
+      "homeUnresponsive": "Impossible de confirmer pour l'instant l'état de l'ordinateur principal « {{device}} » : il ne peut pas transférer {{name}}. Réessayez plus tard, ou forcez {{name}} à continuer sur cet ordinateur.",
+      "homeUnresponsive_unnamed": "Impossible de confirmer pour l'instant l'état de l'ordinateur principal : il ne peut pas transférer {{name}}. Réessayez plus tard, ou forcez {{name}} à continuer sur cet ordinateur.",
+      "checkingHome": "Vérification de l'état de l'ordinateur principal « {{device}} »…",
+      "checkingHome_unnamed": "Vérification de l'état de l'ordinateur principal…",
+      "checkingHomeWait": "Vérification de l'état de l'ordinateur principal. Cela peut prendre environ une demi-minute.",
+      "checkingHomeForced": "Dernière vérification de l'état de l'ordinateur principal. Cela peut prendre quelques secondes.",
+      "forceHere": "Forcer la suite sur cet ordinateur…",
+      "forceTitle": "État de l'ordinateur principal « {{device}} » non confirmé",
+      "forceTitle_unnamed": "État de l'ordinateur principal non confirmé",
+      "forceDescription": "« {{device}} » n'a pas répondu et son état ne peut pas être confirmé : {{name}} n'a donc pas pu être transféré. Il est conseillé de réessayer plus tard. Si vous forcez {{name}} à continuer sur cet ordinateur, les conversations et informations pas encore synchronisées depuis cet ordinateur peuvent être perdues, et une réponse en cours là-bas ne sera pas attendue.",
+      "forceDescription_unnamed": "L'ordinateur principal n'a pas répondu et son état ne peut pas être confirmé : {{name}} n'a donc pas pu être transféré. Il est conseillé de réessayer plus tard. Si vous forcez {{name}} à continuer sur cet ordinateur, les conversations et informations pas encore synchronisées depuis cet ordinateur peuvent être perdues, et une réponse en cours là-bas ne sera pas attendue.",
+      "forceAction": "Forcer la suite ici",
+      "forceLater": "Réessayer plus tard",
       "waitingForTurn": "En attente de la fin de {{name}}, puis déplacement vers « {{device}} »…",
       "mergeLabel": "Fusionner les Cindy en double",
       "mergeHint": "Vous avez {{count}} Cindy : {{devices}}",
@@ -14240,7 +14253,10 @@
         "loadFailed": "Impossible de lire le profil. Réessayez.",
         "backupFailed": "Impossible de sauvegarder le profil d’origine ; la correction n’a pas été appliquée. Vérifiez l’espace disque disponible et réessayez.",
         "saveFailed": "Le compagnon n’est pas encore restauré. Vos modifications sont conservées ici ; réessayez.",
-        "reload": "Recharger"
+        "reload": "Recharger",
+        "repairOnHome": "L’ordinateur principal « {{device}} » est de nouveau en ligne, mais sa version de Cindy ne peut pas appliquer cette correction de profil lors du transfert. Corrigez le profil sur « {{device}} » ou mettez à jour Cindy dessus d’abord ; vos modifications sont conservées ici.",
+        "repairOnHome_unnamed": "L’ordinateur principal est de nouveau en ligne, mais sa version de Cindy ne peut pas appliquer cette correction de profil lors du transfert. Corrigez le profil ou mettez à jour Cindy sur cet ordinateur d’abord ; vos modifications sont conservées ici.",
+        "localBusy": "Cet ordinateur traite déjà une restauration ou une correction de profil pour ce compagnon. Vos modifications sont conservées ici ; réessayez dans un instant."
       }
     },
     "market": {

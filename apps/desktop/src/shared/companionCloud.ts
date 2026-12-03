@@ -1,4 +1,4 @@
-import type { CompanionOversizedSkill } from '@cindy/device-link';
+import type { CompanionOversizedSkill, CompanionProfileCorrection } from '@cindy/device-link';
 import type { BotProfileSourceFailure } from './botProfileSources.js';
 
 /** Cloud companions (docs/product-rules/cloud-companions.md): which computer runs each companion. */
@@ -64,11 +64,19 @@ export type CompanionCloudFailureCode =
   /** The chosen computer still rejects imported skills above its 64 KiB body limit. */
   | 'SKILL_TARGET_OUTDATED'
   /** Cloud has no uploaded profile snapshot yet; another computer requires confirmation before starting fresh. */
-  | 'PROFILE_SNAPSHOT_MISSING';
+  | 'PROFILE_SNAPSHOT_MISSING'
+  /**
+   * Local only (never sent to another computer): the home's state could not be confirmed (no explicit
+   * answer; cloud-companions.md §3.1), so it was not asked to hand over. Taking over anyway needs
+   * `CompanionSwitchOptions.force`.
+   */
+  | 'HOME_UNRESPONSIVE';
 
 export type CompanionCloudActionResult =
   | { ok: true }
   | { ok: false; code: CompanionCloudFailureCode; homeDeviceId?: string | null;
+      /** Device-link name of `homeDeviceId` from the same decision (local `switchHome` results only; may be empty). */
+      homeName?: string;
       oversizedSkill?: CompanionOversizedSkill;
       /** The registered home's installation has no runnable copy to hand over. */
       handOverFailure?: 'HOME_NOT_READY';
@@ -77,14 +85,26 @@ export type CompanionCloudActionResult =
       /** Optional detail of FAILED; older clients retain the existing generic failure. */
       profileFailure?: BotProfileSourceFailure;
       /** Only on the local recovery editor response; no source text in broadcasts. */
-      profileRepairError?: 'changed' | 'invalid' | 'backup' };
+      profileRepairError?: 'changed' | 'invalid' | 'backup' | 'home_repair_required' };
 
 export interface CompanionProfileRepairField extends BotProfileSourceFailure { source: string }
 export interface CompanionProfileRepairDraft { token: string; fields: CompanionProfileRepairField[] }
 export type CompanionProfileRepairRequest = { action: 'read' }
-  | { action: 'save'; token: string; values: Partial<Record<BotProfileSourceFailure['field'], string>> };
-export type CompanionProfileRepairResult = { ok: true; draft?: CompanionProfileRepairDraft }
-  | Extract<CompanionCloudActionResult, { ok: false }>;
+  | {
+      action: 'save';
+      token: string;
+      values: Partial<Record<BotProfileSourceFailure['field'], string>>;
+      whenBusy?: 'wait' | 'stop';
+      busyHomeDeviceId?: string;
+      force?: boolean;
+      forceHomeDeviceId?: string;
+    };
+export type CompanionProfileRepairResult = {
+  ok: true;
+  draft?: CompanionProfileRepairDraft;
+  /** Local repair save only: the remote home handed the companion over, so arrival is awaited here. */
+  handedOver?: true;
+} | Extract<CompanionCloudActionResult, { ok: false }>;
 
 export interface CompanionTakeOverOptions {
   /** User confirmed continuing with a default profile when the cloud has no uploaded profile snapshot. */
@@ -97,8 +117,30 @@ export interface CompanionTakeOverOptions {
  */
 export interface CompanionSwitchOptions {
   whenBusy?: 'wait' | 'stop';
+  /**
+   * The home that returned `BUSY`: `whenBusy` applies only to that home. If the companion moved
+   * to another computer meanwhile, retrying fails with `HOME_CONFLICT` without stopping work there.
+   */
+  busyHomeDeviceId?: string;
   /** User confirmed continuing with a default profile when switching in take-over mode without a snapshot. */
   allowMissingProfile?: boolean;
+  /**
+   * Take the companion over here although its home's state could not be confirmed
+   * (`HOME_UNRESPONSIVE`); what it has not synced yet may stay on that computer. Local UI only.
+   * Only counts together with `forceHomeDeviceId`.
+   */
+  force?: boolean;
+  /**
+   * The home the owner confirmed forcing past. A force applies to that home only: if the home has
+   * changed meanwhile the move fails with `HOME_CONFLICT` (nothing written), and the final write
+   * compares-and-sets against this home.
+   */
+  forceHomeDeviceId?: string;
+  /**
+   * Profile correction submitted by a remote repair dialog and forwarded to the online home over
+   * `maker:companion-cloud:hand-over` (v6+). Never accepted from the local `switch-home` IPC.
+   */
+  profileCorrection?: CompanionProfileCorrection;
 }
 
 export interface CompanionTranscriptMessage {
@@ -147,7 +189,8 @@ export interface CompanionTransferTarget {
  * Where a companion can move, as seen from this computer (cloud-companions.md §3.1):
  * - `local`: this computer is the home and hands it over itself;
  * - `remote`: the home is another reachable computer, asked to hand it over;
- * - `takeOver`: the home cannot be reached; only this computer can continue it;
+ * - `takeOver`: the home cannot be reached; only this computer can continue it. With `reason:
+ *   'HOME_UNRESPONSIVE'` the home's state could not be confirmed: taking over needs `force`;
  * - `unavailable`: the home cannot be changed from here (`reason`).
  */
 export interface CompanionHomeChoices {
@@ -155,7 +198,7 @@ export interface CompanionHomeChoices {
   /** Device-link name of the home; empty when unknown here. */
   homeName?: string;
   mode: 'local' | 'remote' | 'takeOver' | 'unavailable';
-  reason?: 'HOME_OUTDATED' | 'NOT_ENABLED' | 'NOT_FOUND';
+  reason?: 'HOME_OUTDATED' | 'NOT_ENABLED' | 'NOT_FOUND' | 'HOME_UNRESPONSIVE';
   /** Computers it can move to (never the current home). */
   targets: CompanionTransferTarget[];
   /** Why this computer is not among the targets of a remote home: it has not allowed same-account control. */

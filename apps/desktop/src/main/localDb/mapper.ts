@@ -935,6 +935,8 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     scheduleRevision: row.scheduleRevision,
+    claimedRevision: row.claimedRevision ?? undefined,
+    claimedAt: row.claimedAt ?? undefined,
     lastFiredAt: row.lastFiredAt ?? undefined,
     lastFinishedAt: row.lastFinishedAt ?? undefined,
     nextFireAt: row.nextFireAt ?? undefined,
@@ -1162,6 +1164,7 @@ export function scheduleRunToCamel(row: ScheduleRunRow): ScheduleRun {
     triggerSource: row.triggerSource === 'webhook' || row.triggerSource === 'pr-status' || row.triggerSource === 'pr-check' ? row.triggerSource : undefined,
     readAt: row.readAt ?? undefined,
     heartbeatAt: row.heartbeatAt ?? undefined,
+    claimedRevision: row.claimedRevision ?? undefined,
   };
 }
 
@@ -1189,6 +1192,7 @@ export function scheduleRunCreateToRow(r: ScheduleRun): ScheduleRunInsert {
     mrObservation: r.mrObservation ?? null,
     readAt: r.readAt ?? null,
     heartbeatAt: r.heartbeatAt ?? null,
+    claimedRevision: r.claimedRevision ?? null,
   };
 }
 

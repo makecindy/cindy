@@ -15,7 +15,8 @@ import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindC
 import { assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
-import { ProjectAutomationLoader } from './project-automation-loader';
+import { ProjectAutomationLoader, wrapWithProjectAutomationGuard } from './project-automation-loader';
+import { createProjectAutomationGuardStore } from './projectAutomationGuards';
 import type { TeammateProjectState } from './ownTeammateProject';
 import type { MakerScheduleRunner, SchedulerQueueDeps } from './runner';
 import type { ScriptScheduleRunner } from './script-runner';
@@ -74,6 +75,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   supportsProjectDesktopNotification?: boolean;
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
+  projectAutomationGuardState?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['guardState'];
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   beforeReset(): Promise<void>;
@@ -179,8 +181,15 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             : promptRunner.fire(schedule, ctx);
         }),
     };
+    const guardStore = runtime.projectAutomationGuardState
+      ? createProjectAutomationGuardStore(runtime.projectAutomationGuardState)
+      : null;
     const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
-    const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
+    const wrappedPrimary = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
+    let loaderRef: ProjectAutomationLoader | null = null;
+    const runner = guardStore
+      ? wrapWithProjectAutomationGuard(wrappedPrimary, guardStore, () => loaderRef)
+      : wrappedPrimary;
 
     // 双开让位开关:同一台机器同时跑 dev + release(共用同一 userData/DB)时,
     // 给其中一个实例(通常 dev)设 XDT_SCHEDULER_PASSIVE=1 → 本实例不参与自动触发
@@ -293,10 +302,20 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       ...(runtime.getTeammateProjectState ? { getTeammateProjectState: runtime.getTeammateProjectState } : {}),
       supportsDesktopNotification: runtime.supportsProjectDesktopNotification,
       validateSchedule: runtime.validateProjectSchedule,
+      ...(runtime.projectAutomationGuardState ? { guardState: runtime.projectAutomationGuardState } : {}),
     });
+    loaderRef = loader;
     // archived 兜底要 scheduler.pause/update，runner 反向持有 scheduler
     promptRunner.attachScheduler(scheduler);
     scriptRunner.attachScheduler(scheduler);
+
+    // Converge any persisted pending-delete / restore-blocked guards BEFORE scheduler.start()
+    // loads active schedules so guarded rows never enter active scheduling on restart.
+    if (loader) {
+      await loader.enforcePersistedGuards().catch((err) => {
+        deps.logger.warn?.(`[project-automation] startup guard enforcement failed (fail-closed at dispatch): ${String(err)}`);
+      });
+    }
 
     await runSchedulerStartup(startupGeneration, () => _startupGeneration, {
       create: () => scheduler,
@@ -333,7 +352,15 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => runner.fireManualContinuation(schedule, ctx, enqueuePrompt),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    const wrappedContinuation = runtime.wrapInterruptedRunner?.(continuation) ?? continuation;
+    const guardedContinuation = runtime.projectAutomationGuardState
+      ? wrapWithProjectAutomationGuard(
+          wrappedContinuation,
+          createProjectAutomationGuardStore(runtime.projectAutomationGuardState),
+          () => _loader,
+        )
+      : wrappedContinuation;
+    return _scheduler.resumeInterruptedRun(sessionId, guardedContinuation);
   }
 
   /** Cold-start probe for callers that own a durable deferred queue. */

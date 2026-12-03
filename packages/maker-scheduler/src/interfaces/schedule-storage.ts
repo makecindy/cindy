@@ -1,6 +1,20 @@
 import type { Schedule, ScheduleRun, ScheduleClosureFailure, ListFilter } from '../types.js';
 import type { TransientPrecheckOutageState } from '../precheck-transient.js';
 
+/** Thrown by persistent stores when an automatic claim's `insertRun` executes after the
+ * schedule row no longer holds that `claimedRevision` (e.g. reclaimed by another instance). */
+export class ScheduleClaimLostError extends Error {
+  readonly scheduleId: string;
+  readonly claimedRevision: number;
+
+  constructor(scheduleId: string, claimedRevision: number) {
+    super(`Automatic claim lost for schedule ${scheduleId} (claimedRevision=${claimedRevision})`);
+    this.name = 'ScheduleClaimLostError';
+    this.scheduleId = scheduleId;
+    this.claimedRevision = claimedRevision;
+  }
+}
+
 export interface ScheduleStorage {
   /** Keep a stalled claim's DB work within its per-schedule budget, including
    * requests whose caller timed out before the storage worker acknowledged them. */
@@ -12,8 +26,43 @@ export interface ScheduleStorage {
   /** Numeric lastFinishedAt writes atomically retain the greater completion time.
    * With expected, atomically match the snapshot's timing and scheduling
    * fields (lastFiredAt, nextFireAt, status, recurring, manual, cronExpr,
-   * timezone, intervalMs, expireAt); return null on mismatch without applying the patch. */
-  update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan'): Promise<Schedule | null>;
+   * timezone, intervalMs, expireAt, plus scheduleRevision / claimedRevision);
+   * return null on mismatch without applying the patch.
+   * With mode === 'preserve-claim', persistent stores keep scheduleRevision,
+   * claimedRevision, and claimedAt unchanged while an active automatic claim holds
+   * the row (status='active', manual=false, nextFireAt=undefined,
+   * claimedRevision=scheduleRevision) so mid-run metadata/deadline/recurring edits
+   * or concurrent manual runNow do not revoke that claim's completion ownership.
+   * With mode === 'preserve-claim-unsettled', behaves like 'preserve-claim' while
+   * additionally requiring `NOT EXISTS` an executed terminal run (`'success'`, `'failed'`,
+   * `'skipped'`) for `(id, expected.claimedRevision)` so edits settle a just-finished claim
+   * instead of preserving an already-completed claim.
+   * With mode === 'reclaim-stale-claim', persistent stores additionally require
+   * `claimedAt IS expected.claimedAt` and `NOT EXISTS` any `'running'`, `'success'`,
+   * `'failed'`, or `'skipped'` run for `(id, expected.claimedRevision)`.
+   * With mode === 'reclaim-stale-claim-no-run', persistent stores additionally require
+   * `claimedAt IS expected.claimedAt` and `NOT EXISTS` any run row at all for
+   * `(id, expected.claimedRevision)` so a concurrent `insertRun` linearizes against reclaim.
+   * With mode === 'expire-without-executed-claim', persistent stores atomically verify
+   * `NOT EXISTS` an executed terminal run (`'success'`, `'failed'`, `'skipped'`) — and for
+   * one-shots (`!(patch.recurring ?? expected.recurring)`), also no `'running'` run — for
+   * `(id, expected.claimedRevision)`.
+   * With `options.matchDefinition === true`, persistent stores also match all persisted
+   * schedule definition columns against `expected` so approval-guarded writes fail
+   * atomically if another instance changed metadata (e.g. `prompt`) before commit. */
+  update(
+    id: string,
+    patch: Partial<Schedule>,
+    expected?: Schedule,
+    mode?:
+      | 'replan'
+      | 'preserve-claim'
+      | 'preserve-claim-unsettled'
+      | 'reclaim-stale-claim'
+      | 'reclaim-stale-claim-no-run'
+      | 'expire-without-executed-claim',
+    options?: { matchDefinition?: boolean },
+  ): Promise<Schedule | null>;
   delete(id: string): Promise<void>;
   latestClosureFailure?(scheduleId: string, sessionId: string): Promise<ScheduleClosureFailure | undefined>;
 
@@ -27,11 +76,44 @@ export interface ScheduleStorage {
    * 留下的空 nextFireAt 由任一实例下次 start() 的归一逻辑重新排期。
    */
   /** Match the definition timestamp too when the launcher validated its execution capabilities. */
-  claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null>;
+  claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    claimedAt?: number,
+  ): Promise<Schedule | null>;
 
+  /** Refresh `claimedAt` for still-owned automatic claims (`status='active'`, `manual=false`,
+   * `nextFireAt=undefined`, `claimedRevision=scheduleRevision`) so other instances' startup
+   * normalization and stale-run sweeps do not revoke an in-flight claim during pre-insertRun
+   * or post-updateRun settlement gaps. */
+  touchClaimLeases?(
+    leases: readonly { scheduleId: string; claimedRevision: number }[],
+    heartbeatAt: number,
+  ): Promise<void>;
+
+  /** Atomically confirm before invoking `runner.fire()` that this automatic claim still owns
+   * the schedule row AND its `'running'` run row for `claimedRevision`, while refreshing
+   * `claimedAt = heartbeatAt`. Linearizes pre-dispatch confirmation against concurrent stale-claim
+   * reclaim on the same SQLite write lock. Returns `true` iff the conditional write matched. */
+  confirmClaimDispatch?(
+    scheduleId: string,
+    runId: string,
+    claimedRevision: number,
+    heartbeatAt: number,
+  ): Promise<boolean>;
+
+  /** Persist a run row. When `run.claimedRevision !== undefined` (automatic claim),
+   * persistent stores atomically verify that the schedule row still holds that exact
+   * active automatic claim (`status='active'`, `manual=false`, `nextFireAt=undefined`,
+   * `claimedRevision=scheduleRevision=run.claimedRevision`) and throw
+   * `ScheduleClaimLostError` without inserting if ownership was already revoked. */
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;
   listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]>;
+  /** Return the run row created for a specific automatic claim revision, if any.
+   * Manual runNow / webhook / watch runs have no claimedRevision and are excluded. */
+  findRunByClaimRevision?(scheduleId: string, claimedRevision: number): Promise<ScheduleRun | null>;
   /** Atomically claim one interrupted agent run whose last turn still belongs
    * to it. Hosts must exclude paused/deleted schedules, taken-over sessions and
    * sessions owned by another running attempt. Optional for stores without session history. */

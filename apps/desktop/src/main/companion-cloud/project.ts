@@ -21,6 +21,10 @@ const CONFIG_ID = /^[a-z0-9][a-z0-9-]{0,127}$/;
 export interface ProjectAutomationEntry {
   config: { id: string } & Record<string, unknown>;
   paused: boolean;
+  /** False when the definition is present in schedules.json without a matching scheduler row yet. */
+  scheduled?: boolean;
+  /** True when a local guard (`pendingDelete` or `restoreBlocked`) is still active for this id. */
+  blocked?: boolean;
 }
 
 /** Cloud value of one automation. */
@@ -36,18 +40,20 @@ export interface CompanionProjectIo {
   prepareProject: (botId: string, assertCurrent: () => void) => Promise<string>;
   /** The rules file; null when the project has none. Other read errors throw. */
   readRules: (workingDir: string) => Promise<string | null>;
-  writeRules: (workingDir: string, content: string) => Promise<void>;
+  writeRules: (workingDir: string, content: string, assertCurrent?: () => void) => Promise<void>;
   /** The project's `CARRYOVER.md` (unfinished V1 work); null when it has none. */
   readCarryover: (workingDir: string) => Promise<string | null>;
-  writeCarryover: (workingDir: string, content: string) => Promise<void>;
+  writeCarryover: (workingDir: string, content: string, assertCurrent?: () => void) => Promise<void>;
   /** Record a version of the project; a failure is logged, never fails the arrival. */
-  snapshot: (workingDir: string, label: string) => Promise<void>;
+  snapshot: (workingDir: string, label: string, assertCurrent?: () => void) => Promise<void>;
   /** The project's automations; [] without an automations file; throws when it cannot be read. */
   automations: (workingDir: string) => Promise<ProjectAutomationEntry[]>;
   /** Save one automation definition (validated: a bad one throws with `code: 'INVALID_PARAMS'`). */
-  upsertAutomation: (workingDir: string, config: Record<string, unknown>) => Promise<void>;
-  removeAutomation: (workingDir: string, configId: string) => Promise<void>;
-  setAutomationPaused: (workingDir: string, configId: string, paused: boolean) => Promise<void>;
+  upsertAutomation: (workingDir: string, config: Record<string, unknown>, assertCurrent?: () => void, options?: { paused?: boolean }) => Promise<void>;
+  /** Keep the local file definition for repair while blocking reconcile from activating it (and pausing any live row). */
+  blockAutomation?: (workingDir: string, configId: string, assertCurrent?: () => void) => Promise<void>;
+  removeAutomation: (workingDir: string, configId: string, assertCurrent?: () => void) => Promise<void>;
+  setAutomationPaused: (workingDir: string, configId: string, paused: boolean, assertCurrent?: () => void) => Promise<void>;
 }
 
 /**
@@ -89,9 +95,11 @@ export async function applyProjectRules(input: {
   input.assertCurrent();
   if (await input.io.readRules(workingDir) === input.content) return;
   input.assertCurrent();
-  await input.io.writeRules(workingDir, input.content);
+  await input.io.writeRules(workingDir, input.content, input.assertCurrent);
+  input.assertCurrent();
   // Each computer keeps its own history: the arrival is one more version in it.
-  await input.io.snapshot(workingDir, 'Rules from the buddy\'s main computer').catch(error => {
+  await input.io.snapshot(workingDir, 'Rules from the buddy\'s main computer', input.assertCurrent).catch(error => {
+    input.assertCurrent();
     input.log?.warn('Buddy rules arrived without a project version', { code: errorCode(error) });
   });
 }
@@ -104,7 +112,7 @@ export async function applyProjectCarryover(input: {
   input.assertCurrent();
   if (await input.io.readCarryover(workingDir) === input.content) return;
   input.assertCurrent();
-  await input.io.writeCarryover(workingDir, input.content);
+  await input.io.writeCarryover(workingDir, input.content, input.assertCurrent);
 }
 
 /** Merging another copy of the teammate: its rules are added to these, once, never replacing them. */
@@ -118,8 +126,10 @@ export async function mergeProjectRules(input: {
   const current = await input.io.readRules(workingDir) ?? '';
   if (current.includes(added)) return;
   input.assertCurrent();
-  await input.io.writeRules(workingDir, `${current.trimEnd()}\n\n## From ${input.from}\n\n${added}\n`);
-  await input.io.snapshot(workingDir, `Rules merged from ${input.from}`).catch(error => {
+  await input.io.writeRules(workingDir, `${current.trimEnd()}\n\n## From ${input.from}\n\n${added}\n`, input.assertCurrent);
+  input.assertCurrent();
+  await input.io.snapshot(workingDir, `Rules merged from ${input.from}`, input.assertCurrent).catch(error => {
+    input.assertCurrent();
     input.log?.warn('Merged buddy rules without a project version', { code: errorCode(error) });
   });
 }
@@ -157,10 +167,15 @@ export async function applyProjectAutomations(input: {
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
   async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
-    // The former local definition may still be active from before a hand-over.
-    // Keep the newer cloud value and prevent the old prompt from running here.
+    // The former local definition may still be active from before a hand-over, absent from
+    // the scheduler table, or temporarily missing from schedules.json while an old scheduler row
+    // lingers. Always record the block for a valid id and pause any matching row by physical dir + id.
     input.assertCurrent();
-    if (here && !here.paused) await io.setAutomationPaused(workingDir, id, true);
+    if (io.blockAutomation) {
+      await io.blockAutomation(workingDir, id, input.assertCurrent);
+    } else if (here && here.scheduled !== false && !here.paused) {
+      await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
+    }
     unrestored.set(id, reason);
   }
   for (const { id, value } of input.rows) {
@@ -168,7 +183,9 @@ export async function applyProjectAutomations(input: {
     if (!CONFIG_ID.test(id)) { unrestored.set(id, 'configuration'); continue; }
     const here = current.get(id);
     if (value === null) {
-      if (here) await io.removeAutomation(workingDir, id);
+      // Always delegate tombstones to removeAutomation (even when absent from schedules.json) so
+      // replay cleans up any residual scheduler record left by an interrupted deletion.
+      await io.removeAutomation(workingDir, id, input.assertCurrent);
       continue;
     }
     const arrived = readAutomation(id, value);
@@ -182,8 +199,17 @@ export async function applyProjectAutomations(input: {
     const hook = config.preRunHook as { command?: unknown } | undefined;
     const foreignCheck = typeof hook?.command === 'string' && !!hook.command.trim() && arrived.originDeviceId !== input.selfDeviceId;
     const paused = arrived.paused || foreignCheck;
-    if (!here || canonicalJson(here.config) !== canonicalJson(config)) {
-      try { await io.upsertAutomation(workingDir, config); } catch (error) {
+    const hasSchedule = here !== undefined && here.scheduled !== false;
+    const needsUpsert = !here || !hasSchedule || here.blocked === true || canonicalJson(here.config) !== canonicalJson(config);
+    // Safe direction first: if an existing automation must be paused, pause it BEFORE updating its
+    // definition so an interruption never leaves the updated definition running.
+    if (paused && hasSchedule && !here.paused) {
+      await io.setAutomationPaused(workingDir, id, true, input.assertCurrent);
+      here.paused = true;
+      input.assertCurrent();
+    }
+    if (needsUpsert) {
+      try { await io.upsertAutomation(workingDir, config, input.assertCurrent, { paused }); } catch (error) {
         if ((error as { code?: unknown } | null)?.code !== 'INVALID_PARAMS') throw error;
         const reason = error instanceof Error
           ? parseScheduleUnsupportedReason(error.message.replace(/^\[INVALID_PARAMS\] /, ''))
@@ -194,7 +220,8 @@ export async function applyProjectAutomations(input: {
         continue;
       }
     }
-    if (here ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused);
+    input.assertCurrent();
+    if (hasSchedule ? here.paused !== paused : paused) await io.setAutomationPaused(workingDir, id, paused, input.assertCurrent);
   }
   return unrestored;
 }

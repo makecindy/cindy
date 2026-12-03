@@ -20,12 +20,14 @@ import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
 
-import type {
-  Schedule,
-  ScheduleRun,
-  ScheduleStorage,
-  ListFilter,
-  TransientPrecheckOutageState,
+import {
+  ScheduleClaimLostError,
+  type Schedule,
+  type ScheduleRun,
+  type ScheduleStorage,
+  type ListFilter,
+  type MrRunObservation,
+  type TransientPrecheckOutageState,
 } from '@cindy/maker-scheduler';
 import {
   isTransientPrecheckHookFailure,
@@ -42,6 +44,7 @@ import {
   scheduleSessionLatestRuns,
   sessions,
 } from '../localDb/schema';
+import { fastModeToStorage } from '@cindy/maker-shared';
 import { readPrCheckDiagnosis, scheduleRunMissingPlugin, type PrCheckDiagnosis, type ScheduleMissingPlugin } from '@cindy/maker-shared/schedule-model';
 import {
   scheduleToCamel,
@@ -454,6 +457,14 @@ function canSwitchRunPluginEngine() {
   )`.mapWith(Boolean);
 }
 
+function stableScheduleJson(value: unknown): string {
+  if (value === undefined) return 'null';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableScheduleJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  return `{${Object.keys(record).filter((k) => record[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stableScheduleJson(record[k])}`).join(',')}}`;
+}
+
 export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
@@ -561,30 +572,109 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
+  async update(
+    id: string,
+    patch: Partial<Schedule>,
+    expected?: Schedule,
+    mode?:
+      | 'replan'
+      | 'preserve-claim'
+      | 'preserve-claim-unsettled'
+      | 'reclaim-stale-claim'
+      | 'reclaim-stale-claim-no-run'
+      | 'expire-without-executed-claim'
+      | 'pr-follow-expiry',
+    options?: { matchDefinition?: boolean },
+  ): Promise<Schedule | null> {
     const db = this.getDb();
-    // All ordinary scheduling writes invalidate prior replan receipts, including
-    // pause/resume into the same slot. Metadata edits preserve their generation.
+    // All ordinary scheduling writes advance scheduleRevision and clear claimedRevision so
+    // stale claims and prior replan receipts lose ownership, including pause/resume or same-cron
+    // reschedules. Metadata edits and mid-run claim-preserving writes (`preserve-claim` while
+    // status='active', manual=0, next_fire_at IS NULL, AND claimed_revision = schedule_revision)
+    // keep both scheduleRevision and claimedRevision intact while full CAS still guards every field.
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
       'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+    const preservesClaim =
+      (mode === 'preserve-claim' || mode === 'preserve-claim-unsettled')
+      && !['status', 'manual', 'cronExpr', 'timezone', 'intervalMs'].some(key => Object.hasOwn(patch, key))
+      && patch.nextFireAt === undefined;
     const setObj = {
       ...schedulePatchToRow(patch),
-      ...(changesScheduling && mode !== 'replan' ? {
-        scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
-      } : {}),
+      ...(changesScheduling ? (
+        mode === 'replan'
+          ? { claimedRevision: null, claimedAt: null }
+          : preservesClaim
+            ? {
+                scheduleRevision: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.scheduleRevision} ELSE ${schedules.scheduleRevision} + 1 END`,
+                claimedRevision: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.claimedRevision} ELSE NULL END`,
+                claimedAt: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.claimedAt} ELSE NULL END`,
+              }
+            : {
+                scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+                claimedRevision: null,
+                claimedAt: null,
+              }
+      ) : {}),
       // Completion time is a watermark, including ordinary writes after a
       // recovery loses CAS. Compare in the write, never in a prior SELECT.
       ...(patch.lastFinishedAt !== undefined ? {
         lastFinishedAt: sql`MAX(COALESCE(${schedules.lastFinishedAt}, ${patch.lastFinishedAt}), ${patch.lastFinishedAt})`,
       } : {}),
     };
-    const where = and(
+    const expectedRow = expected && options?.matchDefinition ? scheduleCreateToRow(expected) : null;
+    const buildWhere = (rawJsonOverrides?: {
+      scriptConfig: string | null;
+      prTrigger: string | null;
+      webhookTrigger: string | null;
+    }) => and(
       eq(schedules.id, id),
       // Evaluate the deadline inside SQLite: the request may have stalled in
       // transit long enough for the proposed slot to become overdue.
       mode === 'replan' ? sql`${patch.nextFireAt ?? null} > unixepoch('subsec') * 1000` : undefined,
       expected ? and(
         eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
+        sql`${schedules.claimedRevision} IS ${expected.claimedRevision ?? null}`,
+        mode === 'reclaim-stale-claim' || mode === 'reclaim-stale-claim-no-run'
+          ? sql`${schedules.claimedAt} IS ${expected.claimedAt ?? null}`
+          : undefined,
+        mode === 'preserve-claim-unsettled' && expected.claimedRevision !== undefined
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                AND ${scheduleRuns.status} IN ('success', 'failed', 'skipped')
+            )`
+          : undefined,
+        mode === 'reclaim-stale-claim' && expected.claimedRevision !== undefined
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                AND ${scheduleRuns.status} IN ('running', 'success', 'failed', 'skipped')
+            )`
+          : undefined,
+        mode === 'reclaim-stale-claim-no-run' && expected.claimedRevision !== undefined
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM ${scheduleRuns}
+              WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+            )`
+          : undefined,
+        mode === 'expire-without-executed-claim' && expected.claimedRevision !== undefined
+          ? (patch.recurring ?? expected.recurring)
+            ? sql`NOT EXISTS (
+                SELECT 1 FROM ${scheduleRuns}
+                WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                  AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                  AND ${scheduleRuns.status} IN ('success', 'failed', 'skipped')
+              )`
+            : sql`NOT EXISTS (
+                SELECT 1 FROM ${scheduleRuns}
+                WHERE ${scheduleRuns.scheduleId} = ${schedules.id}
+                  AND ${scheduleRuns.claimedRevision} = ${expected.claimedRevision}
+                  AND ${scheduleRuns.status} IN ('running', 'success', 'failed', 'skipped')
+              )`
+          : undefined,
         sql`${schedules.lastFiredAt} IS ${expected.lastFiredAt ?? null}`,
         sql`${schedules.nextFireAt} IS ${expected.nextFireAt ?? null}`,
         eq(schedules.status, expected.status),
@@ -594,6 +684,48 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         eq(schedules.timezone, expected.timezone),
         sql`${schedules.intervalMs} IS ${expected.intervalMs ?? null}`,
         sql`${schedules.expireAt} IS ${expected.expireAt ?? null}`,
+        expectedRow ? and(
+          eq(schedules.name, expectedRow.name),
+          eq(schedules.prompt, expectedRow.prompt),
+          sql`${schedules.jobType} IS ${expectedRow.jobType}`,
+          sql`${schedules.jobConfig} IS ${expectedRow.jobConfig}`,
+          sql`CASE WHEN ${schedules.executionMode} = 'script' THEN 'script' ELSE 'agent' END = ${expectedRow.executionMode}`,
+          sql`${schedules.scriptConfig} IS ${rawJsonOverrides ? rawJsonOverrides.scriptConfig : expectedRow.scriptConfig}`,
+          rawJsonOverrides
+            ? sql`${schedules.prTrigger} IS ${rawJsonOverrides.prTrigger}`
+            : sql`NULLIF(${schedules.prTrigger}, '') IS ${expectedRow.prTrigger}`,
+          sql`${schedules.webhookTrigger} IS ${rawJsonOverrides ? rawJsonOverrides.webhookTrigger : expectedRow.webhookTrigger}`,
+          sql`CASE WHEN ${schedules.source} IN ('project', 'bot') THEN ${schedules.source} ELSE 'user' END = ${expectedRow.source}`,
+          sql`${schedules.projectConfigId} IS ${expectedRow.projectConfigId}`,
+          sql`${schedules.kind} IS ${expectedRow.kind}`,
+          sql`${schedules.agentKind} IS ${expectedRow.agentKind}`,
+          sql`${schedules.modelAgentKind} IS ${expectedRow.modelAgentKind}`,
+          sql`${schedules.modelAgentDeviceId} IS ${expectedRow.modelAgentDeviceId}`,
+          sql`${schedules.model} IS ${expectedRow.model}`,
+          sql`${schedules.providerId} IS ${expectedRow.providerId}`,
+          sql`${schedules.agentDeviceId} IS ${expectedRow.agentDeviceId}`,
+          sql`${schedules.effort} IS ${expectedRow.effort}`,
+          sql`${schedules.modelGroup} IS ${expectedRow.modelGroup}`,
+          sql`CASE WHEN ${schedules.fastMode} = 2 THEN 2 WHEN ${schedules.fastMode} = 1 THEN 1 ELSE 0 END = ${fastModeToStorage(expectedRow.fastMode)}`,
+          sql`CASE WHEN ${schedules.workspaceKind} = 'dialogue' THEN 'dialogue' ELSE 'project' END = ${expectedRow.workspaceKind}`,
+          sql`${schedules.inheritedProjectDir} IS ${expectedRow.inheritedProjectDir}`,
+          sql`${schedules.workingDir} IS ${expectedRow.workingDir}`,
+          sql`CASE WHEN ${schedules.useWorktree} THEN 1 ELSE 0 END = ${expectedRow.useWorktree ? 1 : 0}`,
+          sql`${schedules.targetSessionId} IS ${expectedRow.targetSessionId}`,
+          sql`CASE WHEN ${schedules.persistentSession} THEN 1 ELSE 0 END = ${expectedRow.persistentSession ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.silentWhenIdle} THEN 1 ELSE 0 END = ${expectedRow.silentWhenIdle ? 1 : 0}`,
+          sql`NULLIF(${schedules.preRunHookCommand}, '') IS ${expectedRow.preRunHookCommand}`,
+          sql`CASE WHEN NULLIF(${schedules.preRunHookCommand}, '') IS NOT NULL THEN ${schedules.preRunHookTimeoutMs} ELSE NULL END IS ${expectedRow.preRunHookTimeoutMs}`,
+          sql`${schedules.primaryHostKey} IS ${expectedRow.primaryHostKey}`,
+          sql`NULLIF(${schedules.preRunPluginId}, '') IS ${expectedRow.preRunPluginId}`,
+          sql`CASE WHEN NULLIF(${schedules.preRunPluginId}, '') IS NOT NULL THEN CASE WHEN ${schedules.preRunPluginOnFailure} IN ('allow', 'skip', 'block') THEN ${schedules.preRunPluginOnFailure} ELSE 'block' END ELSE NULL END IS ${expectedRow.preRunPluginOnFailure}`,
+          sql`CASE WHEN ${schedules.notifyDesktop} THEN 1 ELSE 0 END = ${expectedRow.notifyDesktop ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.notifyFeishu} THEN 1 ELSE 0 END = ${expectedRow.notifyFeishu ? 1 : 0}`,
+          sql`CASE WHEN ${schedules.notifyWecomGroup} THEN 1 ELSE 0 END = ${expectedRow.notifyWecomGroup ? 1 : 0}`,
+          eq(schedules.createdAt, expectedRow.createdAt),
+          eq(schedules.updatedAt, expectedRow.updatedAt),
+          sql`${schedules.lastFinishedAt} IS ${expectedRow.lastFinishedAt}`,
+        ) : undefined,
         mode === 'pr-follow-expiry' ? and(
           eq(schedules.createdAt, expected.createdAt),
           eq(schedules.updatedAt, expected.updatedAt),
@@ -609,11 +741,37 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         ) : undefined,
       ) : undefined,
     );
+    const where = buildWhere();
     if (Object.keys(setObj).length === 0) {
       const [current] = await db.select().from(schedules).where(where).limit(1);
       return current ? scheduleToCamel(current) : null;
     }
-    const [updated] = await db.update(schedules).set(setObj).where(where).returning();
+    let [updated] = await db.update(schedules).set(setObj).where(where).returning();
+    if (!updated && expected && expectedRow) {
+      // Legacy rows can carry non-canonical JSON strings (e.g. empty `events: []` or key order)
+      // that still normalize identically through `scheduleToCamel`. Verify domain equality via
+      // the exact read-side mapper, then retry atomically bound to the raw persisted JSON strings.
+      const [rawCurrent] = await db.select().from(schedules).where(eq(schedules.id, id)).limit(1);
+      if (rawCurrent) {
+        const jsonFormatDiffers =
+          rawCurrent.scriptConfig !== expectedRow.scriptConfig ||
+          (rawCurrent.prTrigger || null) !== expectedRow.prTrigger ||
+          rawCurrent.webhookTrigger !== expectedRow.webhookTrigger;
+        if (jsonFormatDiffers && stableScheduleJson(scheduleToCamel(rawCurrent)) === stableScheduleJson(expected)) {
+          [updated] = await db
+            .update(schedules)
+            .set(setObj)
+            .where(
+              buildWhere({
+                scriptConfig: rawCurrent.scriptConfig,
+                prTrigger: rawCurrent.prTrigger,
+                webhookTrigger: rawCurrent.webhookTrigger,
+              }),
+            )
+            .returning();
+        }
+      }
+    }
     if (!updated) return null;
     this.bumpSidebarIndexCache();
     return scheduleToCamel(updated);
@@ -641,21 +799,28 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   /**
    * 跨进程"认领"一次到点触发(dev / release 双开共用同一 DB 时的互斥核心)。
-   * 单条 UPDATE 做 compare-and-swap:仅当任务仍 active 且 next_fire_at 仍等于
-   * 调用方内存里看到的 expected 值时,把 next_fire_at 置 NULL(= 这次触发已被
-   * 本进程拿走)。两个进程同时到点只会有一个 UPDATE 命中行;另一个 changes=0
-   * → 返回 null,引擎据此放弃本次触发。原子性由 SQLite 单语句写锁保证。
+   * 单条原子 UPDATE ... RETURNING 做 compare-and-swap:仅当任务仍 active 且 next_fire_at
+   * 仍等于调用方内存里看到的 expected 值时,把 next_fire_at 置 NULL、schedule_revision + 1
+   * 并直接返回本次写入落库的那一行快照(含当时的 prompt / 定义与新修订号),避免写入与
+   * 后续 SELECT 之间插入重排/再认领导致旧认领读到新认领的修订号或提示词。
+   * 两个进程同时到点只会有一个 UPDATE 命中行;另一个 RETURNING 为空 → 返回 null。
+   * 在直连 better-sqlite3 与主进程 drizzleProxy (worker RPC) 下形状一致。
    */
-  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+  async claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    claimedAt = Date.now(),
+  ): Promise<Schedule | null> {
     const db = this.getDb();
-    // ⚠️ 写操作要读 changes 必须显式 .run():主进程的 db 实际是 drizzleProxy
-    // (worker RPC 代理),隐式 await(then → executeAll)对非 SELECT 会丢弃写结果
-    // 返回 [],changes 永远是 undefined;只有 .run() 终结符透传 worker 返回的
-    // { changes, lastInsertRowid }。真 better-sqlite3 drizzle 下 .run() 同样返回
-    // RunResult,两种环境形状一致。本文件其余读 changes 处同此约束。
-    const result = await db
+    const [claimed] = await db
       .update(schedules)
-      .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
+      .set({
+        nextFireAt: null,
+        scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+        claimedRevision: sql`${schedules.scheduleRevision} + 1`,
+        claimedAt,
+      })
       .where(
         and(
           eq(schedules.id, id),
@@ -664,30 +829,88 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           expectedUpdatedAt === undefined ? undefined : eq(schedules.updatedAt, expectedUpdatedAt),
         ),
       )
-      .run();
-    const changes = (result as unknown as { changes?: number }).changes;
-    // changes 读不到(驱动返回形状变化)必须 throw 而不是按"输"处理:UPDATE 可能已
-    // 生效,按输返回 null 会置空 nextFireAt 又放弃执行,任务静默停摆到下次重启。
-    // throw 落进引擎的 catch 分支(放回内存、下个 tick 重试),方向安全。
-    if (typeof changes !== 'number') {
-      throw new Error('claimDueFire: sqlite driver did not report changes count');
-    }
-    if (changes === 0) return null;
+      .returning();
+    if (!claimed) return null;
     this.bumpSidebarIndexCache();
-    return this.get(id);
+    return scheduleToCamel(claimed);
   }
 
   // ---------- ScheduleRun CRUD ----------
 
   async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
     const db = this.getDb();
-    await db.insert(scheduleRuns).values(scheduleRunCreateToRow(run));
+    const values = scheduleRunCreateToRow(run);
+    if (run.claimedRevision !== undefined) {
+      const [inserted] = await db
+        .insert(scheduleRuns)
+        .select(
+          db
+            .select({
+              id: sql<string>`${values.id}`.as('id'),
+              scheduleId: schedules.id,
+              sessionId: sql<string | null>`${values.sessionId ?? null}`.as('session_id'),
+              firedAt: sql<number>`${values.firedAt}`.as('fired_at'),
+              finishedAt: sql<number | null>`${values.finishedAt ?? null}`.as('finished_at'),
+              status: sql<ScheduleRun['status']>`${values.status}`.as('status'),
+              errorMsg: sql<string | null>`${values.errorMsg ?? null}`.as('error_msg'),
+              costUsd: sql<number>`${values.costUsd ?? 0}`.as('cost_usd'),
+              estimatedValueUsd: sql<number>`${values.estimatedValueUsd ?? 0}`.as('estimated_value_usd'),
+              costAmount: sql<number>`${values.costAmount ?? 0}`.as('cost_amount'),
+              estimatedValueAmount: sql<number>`${values.estimatedValueAmount ?? 0}`.as('estimated_value_amount'),
+              otherEstimatedValueAmount: sql<number>`${values.otherEstimatedValueAmount ?? 0}`.as('other_estimated_value_amount'),
+              costCurrency: sql<'CNY' | 'USD' | null>`${values.costCurrency ?? null}`.as('cost_currency'),
+              costIsApproximate: sql<boolean>`${values.costIsApproximate ? 1 : 0}`.as('cost_is_approximate'),
+              costAttribution: sql<NonNullable<ScheduleRun['costAttribution']>>`${values.costAttribution ?? 'exact'}`.as('cost_attribution'),
+              resultText: sql<string | null>`${values.resultText ?? null}`.as('result_text'),
+              preRunHookResult: sql<string | null>`${values.preRunHookResult ?? null}`.as('pre_run_hook_result'),
+              triggerSource: sql<string | null>`${values.triggerSource ?? null}`.as('trigger_source'),
+              mrObservation: sql<MrRunObservation | null>`${values.mrObservation ? JSON.stringify(values.mrObservation) : null}`.as('mr_observation'),
+              readAt: sql<number | null>`${values.readAt ?? null}`.as('read_at'),
+              heartbeatAt: sql<number | null>`${values.heartbeatAt ?? null}`.as('heartbeat_at'),
+              claimedRevision: schedules.claimedRevision,
+            })
+            .from(schedules)
+            .where(
+              and(
+                eq(schedules.id, run.scheduleId),
+                eq(schedules.status, 'active'),
+                eq(schedules.manual, false),
+                isNull(schedules.nextFireAt),
+                eq(schedules.claimedRevision, run.claimedRevision),
+                eq(schedules.scheduleRevision, run.claimedRevision),
+              ),
+            ),
+        )
+        .returning();
+      if (!inserted) {
+        throw new ScheduleClaimLostError(run.scheduleId, run.claimedRevision);
+      }
+      this.bumpSidebarIndexCache();
+      return scheduleRunToCamel(inserted);
+    }
+    await db.insert(scheduleRuns).values(values);
     const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, run.id)).limit(1);
     if (!row) {
       throw new Error(`DrizzleScheduleStorage: insertRun verify failed for id=${run.id}`);
     }
     this.bumpSidebarIndexCache();
     return scheduleRunToCamel(row);
+  }
+
+  async findRunByClaimRevision(scheduleId: string, claimedRevision: number): Promise<ScheduleRun | null> {
+    const db = this.getDb();
+    const [row] = await db
+      .select()
+      .from(scheduleRuns)
+      .where(
+        and(
+          eq(scheduleRuns.scheduleId, scheduleId),
+          eq(scheduleRuns.claimedRevision, claimedRevision),
+        ),
+      )
+      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id))
+      .limit(1);
+    return row ? scheduleRunToCamel(row) : null;
   }
 
   async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null> {
@@ -1672,6 +1895,61 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .set({ heartbeatAt })
       .where(and(inArray(scheduleRuns.id, [...runIds]), eq(scheduleRuns.status, 'running')))
       .run();
+  }
+
+  async touchClaimLeases(
+    leases: readonly { scheduleId: string; claimedRevision: number }[],
+    heartbeatAt: number,
+  ): Promise<void> {
+    if (leases.length === 0) return;
+    const db = this.getDb();
+    for (const lease of leases) {
+      await db
+        .update(schedules)
+        .set({ claimedAt: heartbeatAt })
+        .where(
+          and(
+            eq(schedules.id, lease.scheduleId),
+            eq(schedules.status, 'active'),
+            eq(schedules.manual, false),
+            isNull(schedules.nextFireAt),
+            eq(schedules.claimedRevision, lease.claimedRevision),
+            eq(schedules.scheduleRevision, lease.claimedRevision),
+          ),
+        )
+        .run();
+    }
+  }
+
+  async confirmClaimDispatch(
+    scheduleId: string,
+    runId: string,
+    claimedRevision: number,
+    heartbeatAt: number,
+  ): Promise<boolean> {
+    const db = this.getDb();
+    const [confirmed] = await db
+      .update(schedules)
+      .set({ claimedAt: heartbeatAt })
+      .where(
+        and(
+          eq(schedules.id, scheduleId),
+          eq(schedules.status, 'active'),
+          eq(schedules.manual, false),
+          isNull(schedules.nextFireAt),
+          eq(schedules.claimedRevision, claimedRevision),
+          eq(schedules.scheduleRevision, claimedRevision),
+          sql`EXISTS (
+            SELECT 1 FROM ${scheduleRuns}
+            WHERE ${scheduleRuns.id} = ${runId}
+              AND ${scheduleRuns.scheduleId} = ${schedules.id}
+              AND ${scheduleRuns.claimedRevision} = ${claimedRevision}
+              AND ${scheduleRuns.status} = 'running'
+          )`,
+        ),
+      )
+      .returning({ id: schedules.id });
+    return Boolean(confirmed);
   }
 
   // ---------- 未读 run 统计 / 标记（sidebar badge 用） ----------

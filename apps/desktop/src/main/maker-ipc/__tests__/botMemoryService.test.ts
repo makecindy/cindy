@@ -443,4 +443,76 @@ describe('cloud companion restore', () => {
       await fs.rm(v2Dir, { recursive: true, force: true });
     }
   });
+
+  // #11999 sibling write-exit audit (memory restoreRaw / removeRaw), unit tier through createBotMemoryService:
+  // a cancelled cloud restore/remove must re-check assertCurrent after readBot/store lookup and before
+  // disk rename/unlink so replacement companion memories remain untouched with no temp files left behind.
+  it('aborts restoreRaw and removeRaw when assertCurrent invalidates before disk commit', async () => {
+    const v2Dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bot-mem-guard-'));
+    try {
+      const v2Storage = new MemoryStorage(v2Dir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      const v2Store = {
+        list: () => v2Storage.list(),
+        read: (f: string) => v2Storage.read(f),
+        write: (...args: Parameters<MemoryStorage['write']>) => v2Storage.write(...args),
+        writeRaw: (...args: Parameters<MemoryStorage['writeRaw']>) => v2Storage.writeRaw(...args),
+        update: (...args: Parameters<MemoryStorage['update']>) => v2Storage.update(...args),
+        delete: (...args: Parameters<MemoryStorage['delete']>) => v2Storage.delete(...args),
+      } as unknown as MakerMemoryStore;
+
+      let valid = true;
+      const assertCurrent = () => { if (!valid) throw new Error('COMPANION_CHANGED'); };
+      let pauseReadBot = false;
+      let notifyReadBotPaused!: () => void;
+      const readBotPaused = new Promise<void>(resolve => { notifyReadBotPaused = resolve; });
+      let releaseReadBot!: () => void;
+      const requestRefresh = vi.fn(async () => true);
+
+      const service = createBotMemoryService({
+        readBot: async () => {
+          if (pauseReadBot) {
+            pauseReadBot = false;
+            notifyReadBotPaused();
+            await new Promise<void>(resolve => { releaseReadBot = resolve; });
+          }
+          return { scopeKey: 'proj:v2-bot', canonicalSessionId: 'session-v2' };
+        },
+        getStore: async () => v2Store,
+        requestRefresh,
+        setTimer: (cb) => { cb(); return 1; },
+        clearTimer: () => {},
+      });
+
+      const replacementText = '# Replacement Memory\n- Keep me intact\n';
+      await service.restoreRaw('bot-v2', 'release-checklist.md', replacementText);
+
+      // Invalidate right after MemoryStorage writes its .tmp file and before fs.rename commits.
+      const realWriteFile = fs.writeFile.bind(fs);
+      const writeSpy = vi.spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+        const res = await realWriteFile(...args);
+        valid = false;
+        return res;
+      });
+      try {
+        await expect(service.restoreRaw('bot-v2', 'release-checklist.md', '# Stale overwrite\n', { assertCurrent }))
+          .rejects.toThrow('COMPANION_CHANGED');
+      } finally {
+        writeSpy.mockRestore();
+      }
+
+      // Pause removeRaw mid-lookup, invalidate, then release.
+      valid = true;
+      pauseReadBot = true;
+      const staleRemove = service.removeRaw('bot-v2', 'release-checklist.md', { assertCurrent });
+      await readBotPaused;
+      valid = false;
+      releaseReadBot();
+      await expect(staleRemove).rejects.toThrow('COMPANION_CHANGED');
+
+      expect(await fs.readFile(path.join(v2Dir, 'release-checklist.md'), 'utf8')).toBe(replacementText);
+      expect((await fs.readdir(v2Dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      await fs.rm(v2Dir, { recursive: true, force: true });
+    }
+  });
 });

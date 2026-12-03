@@ -14043,6 +14043,19 @@
       "busyDescription": "可待此轮毕再移至「{{device}}」，亦可止此轮即移。",
       "busyWait": "待毕再移",
       "busyStop": "止而移之",
+      "homeUnresponsive": "主机「{{device}}」之状暂不可确知，今不能请其交出 {{name}}。可稍后再试，或强于此机续之。",
+      "homeUnresponsive_unnamed": "主机之状暂不可确知，今不能请其交出 {{name}}。可稍后再试，或强于此机续之。",
+      "checkingHome": "方确知主机「{{device}}」之状…",
+      "checkingHome_unnamed": "方确知主机之状…",
+      "checkingHomeWait": "方确知主机之状，或需半分钟许。",
+      "checkingHomeForced": "方末一确知主机之状，或需数秒。",
+      "forceHere": "强于此机续之…",
+      "forceTitle": "主机「{{device}}」之状暂不可确知",
+      "forceTitle_unnamed": "主机之状暂不可确知",
+      "forceDescription": "「{{device}}」暂无回应，其状不可确知，故未能请其交出 {{name}}，宜稍后再试。若强于此机续之，彼机未同步之对话与资料或将遗失，其进行中之回复亦不待其毕。",
+      "forceDescription_unnamed": "主机暂无回应，其状不可确知，故未能请其交出 {{name}}，宜稍后再试。若强于此机续之，彼机未同步之对话与资料或将遗失，其进行中之回复亦不待其毕。",
+      "forceAction": "强于此机续之",
+      "forceLater": "稍后再试",
       "waitingForTurn": "待 {{name}} 回复毕，再移至「{{device}}」…",
       "mergeLabel": "并重复之 Cindy",
       "mergeHint": "君有 {{count}} 个 Cindy：{{devices}}",
@@ -14078,7 +14091,10 @@
         "loadFailed": "资料暂不可读，请再试。",
         "backupFailed": "原资料备份未成，更正未用。请查磁盘余量后再试。",
         "saveFailed": "伙伴未恢复，所改仍存于此，请稍后再试。",
-        "reload": "重新读取"
+        "reload": "重新读取",
+        "repairOnHome": "主机「{{device}}」已复在线，然其 Cindy 版本较旧，未可于交接时行此更正。请先于「{{device}}」更正资料或更新 Cindy，所改仍存于此。",
+        "repairOnHome_unnamed": "原主机已复在线，然其 Cindy 版本较旧，未可于交接时行此更正。请先于彼机更正资料或更新 Cindy，所改仍存于此。",
+        "localBusy": "此机正理此伙伴之恢复或更正，请稍后再试，所改仍存于此。"
       }
     },
     "market": {

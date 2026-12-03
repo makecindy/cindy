@@ -1451,13 +1451,21 @@ export async function recoverActiveTeammateInvitations(): Promise<void> {
 
 
 /** Shared image write; callers supply validated bytes, never a remote filesystem path. */
-export async function setBotProfileAvatar(botId: string, image: { buffer: Buffer; mimeType: string }, expectedVersion?: number, expectedAvatar?: string) {
+export async function setBotProfileAvatar(
+  botId: string,
+  image: { buffer: Buffer; mimeType: string },
+  expectedVersion?: number,
+  expectedAvatar?: string,
+  assertCurrent?: () => void,
+) {
   const owner = captureBotOperationOwner();
+  const check = () => { owner.assertCurrent(); assertCurrent?.(); };
+  check();
   const client = getDbClient();
-  await setBotProfileAvatarCore(botId, image, { client, assertCurrent: owner.assertCurrent, store: storeTeammateAvatarImage },
+  await setBotProfileAvatarCore(botId, image, { client, assertCurrent: check, store: storeTeammateAvatarImage },
     expectedVersion, expectedAvatar);
   const profile = await readProfile(client, botId);
-  owner.assertCurrent();
+  check();
   broadcastBotProfileChanged({ botId, change: 'updated' });
   return profile;
 }

@@ -94,9 +94,11 @@ async function hasRealParents(skillDir: string, target: string): Promise<boolean
   return true;
 }
 
-async function removeEmptyFolders(dir: string, root: string): Promise<void> {
+async function removeEmptyFolders(dir: string, root: string, assertCurrent?: () => void): Promise<void> {
   for (let current = dir; current !== root && current.startsWith(root); current = path.dirname(current)) {
+    assertCurrent?.();
     if ((await fs.readdir(current)).length) return;
+    assertCurrent?.();
     await fs.rmdir(current);
   }
 }
@@ -107,43 +109,61 @@ async function removeEmptyFolders(dir: string, root: string): Promise<void> {
  * because the list is incomplete. Returns the listed files that did not arrive.
  */
 export async function applySkillFolderFiles(skillDir: string, files: BotSkillFile[],
-  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }): Promise<string[]> {
+  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[]; assertCurrent?: () => void }): Promise<string[]> {
+  const assertCurrent = options.assertCurrent;
+  assertCurrent?.();
   const missing: string[] = [];
   const wanted = files.filter(file => isSkillFilePath(file.path));
   const current = new Map((await listSkillFolderFiles(skillDir)).map(file => [file.path, file]));
+  assertCurrent?.();
   if (options.removeOthers) {
     const keep = new Set([...wanted.map(file => file.path), ...(options.keep ?? [])]);
     for (const [relative, file] of current) {
       if (keep.has(relative)) continue;
+      assertCurrent?.();
       await fs.rm(file.absolutePath, { force: true });
-      await removeEmptyFolders(path.dirname(file.absolutePath), skillDir);
+      await removeEmptyFolders(path.dirname(file.absolutePath), skillDir, assertCurrent);
     }
   }
   for (const file of wanted) {
+    assertCurrent?.();
     const target = path.join(skillDir, ...file.path.split('/'));
     if (current.get(file.path)?.sha256 !== file.sha256) {
       // An empty file is never uploaded, so there is nothing to fetch.
       const source = file.size === 0 ? null : await fetch(file);
+      assertCurrent?.();
       if (source === null && file.size !== 0) { missing.push(file.path); continue; }
       const hash = createHash('sha256');
-      if (source !== null) for await (const chunk of createReadStream(source)) hash.update(chunk as Buffer);
+      if (source !== null) {
+        for await (const chunk of createReadStream(source)) {
+          assertCurrent?.();
+          hash.update(chunk as Buffer);
+        }
+      }
+      assertCurrent?.();
       if (hash.digest('hex') !== file.sha256) { missing.push(file.path); continue; }
       // Something here that this list cannot replace counts as not arrived: it must not hold up a move.
       if (!await hasRealParents(skillDir, target)) { missing.push(file.path); continue; }
+      assertCurrent?.();
       const existing = await fs.lstat(target).catch(() => null);
+      assertCurrent?.();
       if (existing?.isDirectory() && !await fs.rmdir(target).then(() => true, () => false)) { missing.push(file.path); continue; }
+      assertCurrent?.();
       await fs.mkdir(path.dirname(target), { recursive: true });
+      assertCurrent?.();
       // A name of its own: the target's name may already be as long as the disk allows. Hidden, so never listed.
       const temporary = path.join(path.dirname(target), `.skill-${randomUUID()}.tmp`);
       try {
         if (source === null) await fs.writeFile(temporary, '');
         else await fs.copyFile(source, temporary);
+        assertCurrent?.();
         await fs.rename(temporary, target);
       } catch (error) {
         await fs.rm(temporary, { force: true }).catch(() => {});
         throw error;
       }
     }
+    assertCurrent?.();
     if (process.platform !== 'win32') await fs.chmod(target, file.executable ? 0o755 : 0o644);
   }
   return missing;

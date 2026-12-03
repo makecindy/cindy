@@ -416,12 +416,15 @@ export class MemoryStorage {
    * 软警告 = 写入仍成功; warningDetail 附当前字节/软上限/硬上限,
    * 调用方据此判断超了多少再决定不动 / 微剪 / consolidate。
    */
-  async write(opts: WriteOptions): Promise<WriteResult> {
+  async write(opts: WriteOptions, assertCurrent?: () => void): Promise<WriteResult> {
+    assertCurrent?.();
     const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
     this.validateOpts(normalized);
     return this.mutate(async () => {
+      assertCurrent?.();
       const filename = await this.resolveFilename(normalized.type, opts.name);
-      return this.writeFile(normalized, filename);
+      assertCurrent?.();
+      return this.writeFile(normalized, filename, assertCurrent);
     });
   }
 
@@ -532,23 +535,28 @@ export class MemoryStorage {
   }
 
   /** Write a raw Markdown file verbatim (used by cloud restore and core MEMORY.md edits). */
-  async writeRaw(filename: string, raw: string): Promise<void> {
+  async writeRaw(filename: string, raw: string, assertCurrent?: () => void): Promise<void> {
+    assertCurrent?.();
     this.assertSafeFilename(filename);
     const maxBytes = Math.max(this.config.hardShardBytes, PROJECT_MEMORY_HARD_BYTES);
     if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
       throw new MemoryError('shard-too-large', `raw ${Buffer.byteLength(raw, 'utf8')} bytes > 上限 ${maxBytes}`);
     }
+    const beforeReplace = assertCurrent
+      ? () => { this.beforeFileWrite?.(); assertCurrent(); }
+      : this.beforeFileWrite;
     return this.mutate(async () => {
+      beforeReplace?.();
       await fs.mkdir(this.dir, { recursive: true });
-      this.beforeFileWrite?.();
-      await writeFileNoFollow(path.join(this.dir, filename), raw, this.beforeFileWrite);
+      beforeReplace?.();
+      await writeFileNoFollow(path.join(this.dir, filename), raw, beforeReplace);
       if (filename === INDEX_FILENAME) {
         this.indexCache = raw;
       } else if (!this.nativeFileEdits) {
-        this.guardAfterMutation();
+        this.guardAfterMutation(assertCurrent);
         await this.rebuildIndexLocked();
       }
-      this.beforeFileWrite?.();
+      beforeReplace?.();
     });
   }
 
@@ -572,9 +580,12 @@ export class MemoryStorage {
     return current;
   }
 
-  private async writeFile(opts: WriteOptions, filename: string): Promise<WriteResult> {
+  private async writeFile(opts: WriteOptions, filename: string, assertCurrent?: () => void): Promise<WriteResult> {
     this.validateOpts(opts);
     const fullPath = path.join(this.dir, filename);
+    const beforeReplace = assertCurrent
+      ? () => { this.beforeFileWrite?.(); assertCurrent(); }
+      : this.beforeFileWrite;
 
     let nextBody = opts.body;
     let preserveBody = opts.preserveBody === true;
@@ -630,17 +641,17 @@ export class MemoryStorage {
     const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
     // tryReadRaw 的 await 窗口后、真正写盘前复核 owner scope (review #2388
     // Codex 8th P1): 边界不得把 shard 写入旧 owner 根。
-    this.beforeFileWrite?.();
-    await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
+    beforeReplace?.();
+    await writeFileNoFollow(fullPath, fileText, beforeReplace);
     // shard write 后、索引重建前复核 (review #2388 Codex 12th P1): writeFile
     // await 期间边界可能发生, 不得继续在旧 owner 下 rebuildIndex / 返回成功。
     // not-ready 时文件已落盘但 MEMORY.md 未更新 → 标记派生索引 dirty (Codex 23rd)。
     if (!this.nativeFileEdits) {
-      this.guardAfterMutation();
+      this.guardAfterMutation(assertCurrent);
       await this.rebuildIndexLocked();
     }
     // rebuildIndex 自身多次 await 后、返回前复核 (review #2388 Codex 13th P1)。
-    this.beforeFileWrite?.();
+    beforeReplace?.();
 
     const result: WriteResult = { ok: true, filename };
     const detail = this.computeWarning(nextBody);
@@ -651,19 +662,24 @@ export class MemoryStorage {
     return result;
   }
 
-  async delete(filename: string, expectedUpdatedAt?: string): Promise<void> {
+  async delete(filename: string, expectedUpdatedAt?: string, assertCurrent?: () => void): Promise<void> {
+    assertCurrent?.();
     return this.mutate(async () => {
+      assertCurrent?.();
       if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename);
+      await this.deleteFile(filename, assertCurrent);
     });
   }
 
-  private async deleteFile(filename: string): Promise<void> {
+  private async deleteFile(filename: string, assertCurrent?: () => void): Promise<void> {
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
+    const beforeReplace = assertCurrent
+      ? () => { this.beforeFileWrite?.(); assertCurrent(); }
+      : this.beforeFileWrite;
     // 删除前复核 (review #2388 Codex 14th P1): 单次预检只保护 delete 开始瞬间,
     // 边界在 fs.unlink / rebuildIndex 之间发生仍会删旧 owner 文件并重建索引。
-    this.beforeFileWrite?.();
+    beforeReplace?.();
     try {
       await fs.unlink(fullPath);
     } catch (e) {
@@ -673,13 +689,13 @@ export class MemoryStorage {
     // unlink 后复核 — await 窗口后边界可能发生, 不得继续在旧 owner 下重建索引。
     // not-ready 时文件已删但 MEMORY.md 仍列出 → 标记派生索引 dirty (Codex 23rd)。
     if (!this.nativeFileEdits) {
-      this.guardAfterMutation();
+      this.guardAfterMutation(assertCurrent);
       await this.rebuildIndexLocked();
     } else if (filename === INDEX_FILENAME) {
       this.indexCache = '';
     }
     // rebuildIndex 内部多次 await 后、返回前复核。
-    this.beforeFileWrite?.();
+    beforeReplace?.();
   }
 
   /**
@@ -688,11 +704,12 @@ export class MemoryStorage {
    * dirty; 下次安全打开 (init) 时 repairIndexIfDirty 惰性重建, 防止同 owner
    * 后续 session 把 stale 索引读进 system prompt。
    */
-  private guardAfterMutation(): void {
+  private guardAfterMutation(assertCurrent?: () => void): void {
     try {
       this.beforeFileWrite?.();
+      assertCurrent?.();
     } catch (e) {
-      if (e instanceof MemoryError && e.code === 'not-ready') {
+      if ((e instanceof MemoryError && e.code === 'not-ready') || assertCurrent) {
         this.derivedIndexDirty = true;
         this.indexCache = null;
       }

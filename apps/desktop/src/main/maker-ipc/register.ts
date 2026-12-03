@@ -854,7 +854,7 @@ import { createSqliteChatHistoryStore } from './chatHistoryStore.js';
 import { showDesktopChatMessage, getDesktopNotificationsEnabled, dismissSessionInteractionNotifications } from '../notificationService.js';
 import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
 import { createCompanionCloudHost } from '../companion-cloud/host.js';
-import { activeCompanionCloud } from '../companion-cloud/runtime.js';
+import { activeCompanionCloud, askCompanionHome, companionHomeProbe, type CompanionDeviceDirectory, type CompanionHomeProbeMode } from '../companion-cloud/runtime.js';
 import { companionCloudView } from '../companion-cloud/view.js';
 import { companionProfileUiMock } from '../companion-cloud/uiMock.js';
 import type { CompanionCloudActionResult, CompanionCloudFailureCode, CompanionHomeChoices, CompanionMergeResult, CompanionSwitchOptions } from '../../shared/companionCloud.js';
@@ -3525,6 +3525,11 @@ let unsubscribeCompanionCloudBroadcast: (() => void) | null = null;
 /** What a companion that arrived on this computer could not keep (shown once in its chat). */
 const companionArrivalNotices = (botId: string) => activeCompanionCloud()?.arrivalNotices(botId) ?? [];
 const listCompanionDevices = async () => (await handleListDevices(deviceDirectoryDeps())).devices;
+/**
+ * The same directory read for a companion home decision, passed through whole so it keeps how far it
+ * can be trusted (`stale`, `partial`); failures reject. Other callers keep `listCompanionDevices`.
+ */
+const readCompanionDirectory = (): Promise<CompanionDeviceDirectory> => handleListDevices(deviceDirectoryDeps());
 /** Cloud-companion version of another computer's Cindy; 0 when it is old or cannot be reached. */
 async function companionCloudPeerVersion(deviceId: string, receive = false): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3536,6 +3541,9 @@ async function companionCloudPeerVersion(deviceId: string, receive = false): Pro
     return receive ? companionCloudReceiveVersion(value) : companionCloudCapsVersion(value);
   } catch { return 0; } finally { clearTimeout(timer); }
 }
+/** What the companion's home answered: only an explicit answer may lead to a take-over (cloud-companions.md §3.1). */
+const companionCloudHomeStatus = (deviceId: string, mode: CompanionHomeProbeMode) =>
+  askCompanionHome(companionHomeProbe(() => invokeBotPeer(deviceId, COMPANION_CLOUD_CAPS_CHANNEL, [])), mode);
 const COMPANION_FAILURE_CODES: ReadonlySet<CompanionCloudFailureCode> = new Set<CompanionCloudFailureCode>(
   ['HOME_CONFLICT', 'LOCAL_CINDY_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING']);
 /** A merge answered by another computer; anything malformed is a plain failure. */
@@ -15666,6 +15674,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ensureCanonicalSession: async (botId, options) => {
         const ensured = await ensureBotCanonicalSession(botId, {
           onCreated: broadcastSessionCreated,
+          ...(options?.beforeRecovery ? { beforeRecovery: options.beforeRecovery } : {}),
           ...(options?.allowMissingModel ? { allowMissingModel: true } : {}),
         });
         if (!ensured.ok) throw new Error(ensured.errorCode);
@@ -15673,11 +15682,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
       // Cloud history was added: rebuild like a restart, but never interrupt a turn.
-      rebuildContext: async (sessionId) => {
+      rebuildContext: async (sessionId, fence) => {
+        fence.assertCurrent();
         if (companionTurnActive(sessionId)) return 'busy';
         const scope = captureDataOwnerBroadcastScope();
         await restartBotCanonicalRuntime(sessionId, () => {
           if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('OWNER_CHANGED');
+          fence.assertCurrent();
         });
         return 'rebuilt';
       },
@@ -15685,18 +15696,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Moving a companion that is still working, when the user chose to stop it first.
       stopTurn: stopSessionTurnExplicitly,
       listDevices: listCompanionDevices,
+      readDeviceDirectory: readCompanionDirectory,
       // Old clients answer CHANNEL_NOT_ALLOWED; unreachable ones time out. Neither may receive a companion.
       probeCompanionCloud: async (deviceId) => (await companionCloudPeerVersion(deviceId, true)) >= COMPANION_CLOUD_RECEIVE_VERSION,
       selfDeviceId: getSelfDeviceId,
       homeLink: {
         version: companionCloudPeerVersion,
+        homeStatus: companionCloudHomeStatus,
         receiveVersion: deviceId => companionCloudPeerVersion(deviceId, true),
         targets: async (deviceId, botId) =>
           parseCompanionCloudRemoteTargets(await invokeDeviceValue(invokeBotPeer, deviceId,
             COMPANION_CLOUD_TARGETS_CHANNEL, botId === undefined ? [] : [botId])),
         handOver: async (deviceId, botId, targetDeviceId, options) => {
+          const remoteOptions = {
+            ...(options?.whenBusy ? { whenBusy: options.whenBusy } : {}),
+            ...(options?.profileCorrection ? { profileCorrection: options.profileCorrection } : {}),
+          };
+          const args = Object.keys(remoteOptions).length > 0 ? [botId, targetDeviceId, remoteOptions] : [botId, targetDeviceId];
           const result = parseCompanionCloudRemoteActionResult(await invokeDeviceValue(invokeBotPeer, deviceId,
-            COMPANION_CLOUD_HAND_OVER_CHANNEL, options?.whenBusy ? [botId, targetDeviceId, { whenBusy: options.whenBusy }] : [botId, targetDeviceId]));
+            COMPANION_CLOUD_HAND_OVER_CHANNEL, args));
           return result.ok ? result : { ...result, code: companionFailureCode(result.code) };
         },
         merge: async (deviceId, keepBotId, fromBotIds) =>
@@ -16019,14 +16037,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const mock = companionProfileUiMock();
     if (mock?.botId === id) return mock.takeOver();
     currentCompanionHomes();
-    return activeCompanionCloud()?.takeOver(id, companionTakeOverOptions(options)) ?? companionNotEnabled;
+    return activeCompanionCloud()?.recoverHere(id, companionTakeOverOptions(options)) ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_REPAIR_PROFILE, async (event, botId: unknown, request: unknown) => {
     assertTrustedAppRendererEvent(event);
     const id = companionBotId(botId);
     if (!request || typeof request !== 'object' || !('action' in request)
       || (request.action !== 'read' && request.action !== 'save')) throwIpcError('INVALID_PARAMS', 'profile repair action required');
-    const action = request as import('../../shared/companionCloud.js').CompanionProfileRepairRequest;
+    const raw = request as Record<string, unknown>;
+    const action: import('../../shared/companionCloud.js').CompanionProfileRepairRequest = raw.action === 'read'
+      ? { action: 'read' }
+      : {
+        action: 'save',
+        token: typeof raw.token === 'string' ? raw.token : '',
+        values: (raw.values && typeof raw.values === 'object' ? raw.values : {}) as Extract<import('../../shared/companionCloud.js').CompanionProfileRepairRequest, { action: 'save' }>['values'],
+        ...(raw.whenBusy === 'wait' || raw.whenBusy === 'stop' ? {
+          whenBusy: raw.whenBusy,
+          busyHomeDeviceId: typeof raw.busyHomeDeviceId === 'string' && raw.busyHomeDeviceId && raw.busyHomeDeviceId.length <= 200
+            ? raw.busyHomeDeviceId : '',
+        } : {}),
+        ...(raw.force === true && typeof raw.forceHomeDeviceId === 'string' && raw.forceHomeDeviceId && raw.forceHomeDeviceId.length <= 200
+          ? { force: true, forceHomeDeviceId: raw.forceHomeDeviceId } : {}),
+      };
     const mock = companionProfileUiMock();
     if (mock?.botId === id) return mock.repairProfile(action);
     currentCompanionHomes();
@@ -16037,7 +16069,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const id = companionBotId(botId);
     if (typeof targetDeviceId !== 'string' || !targetDeviceId || targetDeviceId.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
     currentCompanionHomes();
-    return activeCompanionCloud()?.switchHome(id, targetDeviceId, companionSwitchOptions(options)) ?? companionNotEnabled;
+    // `force` and `whenBusy` from local UI must be bound to the home the owner confirmed (`forceHomeDeviceId` / `busyHomeDeviceId`).
+    const record = options && typeof options === 'object'
+      ? options as { force?: unknown; forceHomeDeviceId?: unknown; busyHomeDeviceId?: unknown } : {};
+    const forceHomeDeviceId = record.force === true && typeof record.forceHomeDeviceId === 'string'
+      && record.forceHomeDeviceId && record.forceHomeDeviceId.length <= 200 ? record.forceHomeDeviceId : undefined;
+    const busyHomeDeviceId = typeof record.busyHomeDeviceId === 'string'
+      && record.busyHomeDeviceId && record.busyHomeDeviceId.length <= 200 ? record.busyHomeDeviceId : undefined;
+    const parsed = companionSwitchOptions(options);
+    const switchOptions: CompanionSwitchOptions | undefined = parsed || forceHomeDeviceId
+      ? {
+        ...parsed,
+        ...(parsed?.whenBusy ? { busyHomeDeviceId: busyHomeDeviceId ?? '' } : {}),
+        ...(forceHomeDeviceId ? { force: true, forceHomeDeviceId } : {}),
+      } : undefined;
+    return activeCompanionCloud()?.switchHome(id, targetDeviceId, switchOptions)
+      ?? companionNotEnabled;
   });
   ipcMain.handle(MAKER_INVOKE.COMPANION_CLOUD_TRANSCRIPT, async (event, botId: unknown, before: unknown) => {
     assertTrustedAppRendererEvent(event);

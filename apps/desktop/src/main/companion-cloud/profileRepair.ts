@@ -8,7 +8,7 @@ export class CompanionProfileRepairError extends Error {
 }
 
 const sources = { identitySource: 'soul', userContextSource: 'user' } as const;
-export type ProfileCorrection = { version: string; values: Partial<Record<keyof typeof sources, string>> };
+export type ProfileCorrection = { actorId?: string; version: string; values: Partial<Record<keyof typeof sources, string>> };
 
 /** Include the storage revision: replacing a value with identical text still invalidates the editor. */
 export const profileRepairVersion = (row: CompanionRow) => valueHash(row);

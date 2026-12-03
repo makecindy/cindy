@@ -429,6 +429,10 @@ export interface Schedule {
   lastFiredAt?: number;
   /** Persistent generation of the schedule used to distinguish replan receipts across instances. */
   scheduleRevision?: number;
+  /** Persistent claim ownership marker; equals `scheduleRevision` iff an automatic claim holds this row. */
+  claimedRevision?: number;
+  /** Heartbeat lease timestamp (ms) for an active automatic claim; refreshed while the owner is alive. */
+  claimedAt?: number;
   /** 上一次终态完成（success/failed/aborted）的时间戳。从未跑完过 = undefined。 */
   lastFinishedAt?: number;
   nextFireAt?: number;
@@ -518,6 +522,8 @@ export interface ScheduleRun {
    * 仅 'running' 期间有意义；老版本写入的行可能为 NULL（按 firedAt 兜底判停滞）。
    */
   heartbeatAt?: number;
+  /** Automatic claim revision that created this run; undefined for manual runNow / webhook / watch runs. */
+  claimedRevision?: number;
 }
 
 export interface ScheduleRunMoney {
@@ -596,6 +602,8 @@ export interface CreateScheduleInput {
   notify: ScheduleNotifyConfig;
   /** null explicitly clears the deadline across JSON transports. */
   expireAt?: number | null;
+  /** In-process option: create or update the schedule directly in 'paused' status (never active before pause, and never reactivating an expired schedule on renewal). */
+  initialPaused?: boolean;
 }
 
 export type UpdateScheduleInput = Partial<CreateScheduleInput>;

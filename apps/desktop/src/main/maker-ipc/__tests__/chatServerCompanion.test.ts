@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 const fixture = vi.hoisted(() => ({ handle: vi.fn(), token: 'isolated-test-token', refresh: vi.fn(async () => true),
   profiles: [] as unknown[], savedProfiles: null as unknown[] | null,
-  capabilitiesJson: '{}', sockets: [] as import('ws').WebSocket[] }));
+  capabilitiesJson: '{}', sockets: [] as import('ws').WebSocket[],
+  mediaApi: null as import('../chatServerMigration.js').ChatApi | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
-vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: vi.fn(async () => ({ id: sourceId, category: 'image', name: 'a.png', mimeType: 'image/png', size: 12, url: 'cindy-media://image', path: null })) }) }));
+vi.mock('../chatServerMedia.js', () => ({ createChatMedia: (api: import('../chatServerMigration.js').ChatApi) => {
+  fixture.mediaApi = api;
+  return { upload: vi.fn(async () => []), download: vi.fn(async () => ({ id: sourceId, category: 'image', name: 'a.png', mimeType: 'image/png', size: 12, url: 'cindy-media://image', path: null })) };
+} }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
@@ -51,11 +55,14 @@ vi.mock('ws', async () => {
   } };
 });
 import { withChatServer } from '../chatServer.js';
+import { createChatMediaCore } from '../chatServerMediaCore.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { createCompanionHomeRegistry } from '../../companion-cloud/homes.js';
 import { createCompanionCloudState } from '../../companion-cloud/state.js';
 import { activeCompanionCloud, type CompanionCloudHost } from '../../companion-cloud/runtime.js';
 import * as chatRoom from '../../companion-cloud/room.js';
+import * as ossPublicUpload from '../../ossPublicUpload.js';
+import * as blobStore from '../../cindy-media/blobStore.desktop.js';
 import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 
@@ -712,5 +719,1119 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(calls('/me').length).toBe(before + 1);
     expect(host.homes.homeOf('local-bot')).toBe('laptop');
+  });
+
+  // #11999 review (zqchris, P1), unit tier through Desktop withChatServer:
+  // when syncActorProfiles refreshes /actors during an old-actor hand-over and receives a
+  // replacement actor for the same botId, it must not publish profile updates to either actor.
+  it('does not publish profile to replacement or old actor when /actors returns replacement during hand-over', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+
+    // Local displayName & avatar changed and server /actors now returns a replacement actor for local-bot.
+    const readAvatarSpy = vi.spyOn(blobStore, 'readFile').mockResolvedValue({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png' });
+    const uploadAvatarSpy = vi.spyOn(ossPublicUpload, 'uploadPublicAsset').mockResolvedValue({ ok: true, publicUrl: 'https://cdn.example/avatar.png', key: 'avatar/1' });
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: 'cindy-media://blobs/replacement-avatar.png', status: 'active' }];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') {
+        return { body: [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement Old', homeDeviceId: 'desk-1' }] };
+      }
+      return respond(route, method, body);
+    });
+
+    const result = await companion!.transfer('local-bot', 'laptop', {
+      profileCorrection: { actorId: botActor, version: 'v1', values: { identitySource: 'trimmed' } },
+    });
+    expect(result).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(readAvatarSpy).not.toHaveBeenCalled();
+    expect(uploadAvatarSpy).not.toHaveBeenCalled();
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+  });
+
+  // #11999 review (zqchris, P1), unit tier through Desktop withChatServer:
+  // when hand-over refreshes /actors and receives an unowned replacement (homeDeviceId: null)
+  // or the target botId has disappeared from /actors, the hand-over refresh must neither POST
+  // /actors to create a new companion nor PATCH /actors/:id to claim the unowned replacement.
+  it.each(['unowned-replacement', 'target-disappeared'] as const)(
+    'does not create or claim an actor when /actors returns %s during old-actor hand-over',
+    async serverState => {
+      const replacementActor = '20000000-0000-4000-8000-000000000099';
+      claimed = true;
+      home = 'desk-1';
+      host.isBotBusy = async () => false;
+      host.stopBotTurns = async () => undefined;
+      host.receiveCompanionVersion = async () => 6;
+      host.listDevices = async () => [
+        { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ];
+      await vi.advanceTimersByTimeAsync(2000);
+      const companion = activeCompanionCloud();
+      expect(companion).not.toBeNull();
+      const createActorCallsBefore = calls('/actors', 'POST').length;
+
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/actors' && method === 'GET') {
+          return {
+            body: serverState === 'unowned-replacement'
+              ? [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }]
+              : [],
+          };
+        }
+        return respond(route, method, body);
+      });
+
+      const result = await companion!.transfer('local-bot', 'laptop', {
+        profileCorrection: { actorId: botActor, version: 'v1', values: { identitySource: 'trimmed' } },
+      });
+      expect(result).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+      expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+      expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+      expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
+      expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+      expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+    },
+  );
+
+  // #11999 review (zqchris, P1), unit tier through Desktop withChatServer + createChatMediaCore:
+  // when a write receives a refreshable 401 and actor binding changes while token refresh is in
+  // flight, refreshing the token must not replay the write (neither media /complete nor profile POST).
+  it('blocks HTTP 401 refresh replay of media /complete and profile POST when actor rebinds during refresh', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    expect(fixture.mediaApi).not.toBeNull();
+
+    // Part A: media /complete hits 401, actor rebinds while refresh is pending -> no second /complete POST.
+    let stillBound = true;
+    let releaseMediaRefresh!: (ok: boolean) => void;
+    let notifyMediaRefresh!: () => void;
+    const mediaRefreshStarted = new Promise<void>(resolve => { notifyMediaRefresh = resolve; });
+    fixture.refresh.mockImplementationOnce(() => {
+      notifyMediaRefresh();
+      return new Promise<boolean>(resolve => { releaseMediaRefresh = resolve; });
+    });
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/media` && method === 'POST') {
+        return { body: { id: 'media-1', uploadUrl: 'https://upload.example/m1' } };
+      }
+      if (route === `/conversations/${roomId}/media/media-1/complete` && method === 'POST') {
+        if (calls(route, 'POST').length === 1) {
+          return { status: 401, body: { error: { code: 'INVALID_TOKEN' } } };
+        }
+        return { body: { ok: true } };
+      }
+      return respond(route, method, body);
+    });
+    const mediaCore = createChatMediaCore({
+      fetch: async () => new Response(null, { status: 200 }),
+      readMedia: async () => ({ buffer: Buffer.from('hello') }),
+      supportedMime: () => true,
+      cacheGeneration: () => 0,
+      captureCacheValidity: () => () => undefined,
+      isTransientGetTransportReset: () => false,
+      persistentImageCache: () => null,
+    }, fixture.mediaApi!, () => true, 'http://127.0.0.1:3018');
+
+    const pendingUpload = mediaCore.upload(
+      roomId,
+      'skill-file:abc',
+      [{ id: 'f1', name: 'a.txt', category: 'file', mimeType: 'text/plain', size: 5, url: null, path: null, readBytes: async () => Buffer.from('hello') }],
+      selfId,
+      () => { if (!stillBound) throw new Error('NOT_HOME'); },
+    );
+    await mediaRefreshStarted;
+    stillBound = false;
+    fixture.token = 'refreshed-token-1';
+    releaseMediaRefresh(true);
+    await expect(pendingUpload).rejects.toThrow('NOT_HOME');
+    expect(calls(`/conversations/${roomId}/media/media-1/complete`, 'POST')).toHaveLength(1);
+
+    // Part B: profile POST hits 401 during hand-over, bot rebinds while refresh is pending -> no second profile POST.
+    await vi.advanceTimersByTimeAsync(61_000); // clear CHAT_AUTH_RETRY_MS (60s) cooldown
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+    let releaseProfileRefresh!: (ok: boolean) => void;
+    let notifyProfileRefresh!: () => void;
+    const profileRefreshStarted = new Promise<void>(resolve => { notifyProfileRefresh = resolve; });
+    fixture.refresh.mockImplementationOnce(() => {
+      notifyProfileRefresh();
+      return new Promise<boolean>(resolve => { releaseProfileRefresh = resolve; });
+    });
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/actors/${botActor}/profile` && method === 'POST') {
+        if (calls(route, 'POST').length === 1) {
+          return { status: 401, body: { error: { code: 'INVALID_TOKEN' } } };
+        }
+        return { body: { ok: true } };
+      }
+      return respond(route, method, body);
+    });
+
+    const pendingTransfer = companion!.transfer('local-bot', 'laptop', {
+      profileCorrection: { actorId: botActor, version: 'v1', values: { identitySource: 'trimmed' } },
+    });
+    await profileRefreshStarted;
+    // Rebind local-bot to replacementActor in state while refresh is pending.
+    companion!.state.update('local-bot', replacementActor, entry => { entry.roomId = 'room-replacement'; });
+    fixture.token = 'refreshed-token-2';
+    releaseProfileRefresh(true);
+    expect(await pendingTransfer).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T21:00Z P1), unit tier through Desktop withChatServer:
+  // when pre-hand-over checks pass, final ownership PATCH fails, and the recovery refresh reads
+  // an unowned replacement or missing target, the recovery refresh must remain read-only for the
+  // hand-over target (no actor creation, no home claim, no profile publish).
+  it.each(['unowned-replacement', 'target-disappeared'] as const)(
+    'keeps final PATCH failure recovery refresh read-only when /actors returns %s',
+    async serverState => {
+      const replacementActor = '20000000-0000-4000-8000-000000000099';
+      const profileRow = {
+        key: 'companion.profile.v1',
+        value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+        revision: 1,
+      };
+      claimed = true;
+      home = 'desk-1';
+      host.isBotBusy = async () => false;
+      host.stopBotTurns = async () => undefined;
+      host.receiveCompanionVersion = async () => 6;
+      host.readValues = async () => [{ key: profileRow.key, value: profileRow.value }];
+      host.listDevices = async () => [
+        { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ];
+      await vi.advanceTimersByTimeAsync(2000);
+      const companion = activeCompanionCloud();
+      expect(companion).not.toBeNull();
+      const createActorCallsBefore = calls('/actors', 'POST').length;
+
+      const readAvatarSpy = vi.spyOn(blobStore, 'readFile').mockResolvedValue({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png' });
+      const uploadAvatarSpy = vi.spyOn(ossPublicUpload, 'uploadPublicAsset').mockResolvedValue({ ok: true, publicUrl: 'https://cdn.example/avatar.png', key: 'avatar/1' });
+      let patchFailed = false;
+      let recoveryActorsReads = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/preferences' && method === 'GET') {
+          return { body: [profileRow] };
+        }
+        if (route === `/actors/${botActor}` && method === 'PATCH') {
+          patchFailed = true;
+          fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: 'cindy-media://blobs/replacement-avatar.png', status: 'active' }];
+          return { status: 500, body: { error: { code: 'INTERNAL_ERROR' } } };
+        }
+        if (route === '/actors' && method === 'GET' && patchFailed) {
+          recoveryActorsReads++;
+          return {
+            body: serverState === 'unowned-replacement'
+              ? [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }]
+              : [],
+          };
+        }
+        return respond(route, method, body);
+      });
+
+      const result = await companion!.transfer('local-bot', 'laptop');
+      expect(result).toEqual({ ok: false, code: 'OFFLINE' });
+      expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+      expect(recoveryActorsReads).toBeGreaterThanOrEqual(1);
+      expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+      expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+      expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+      expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+      expect(readAvatarSpy).not.toHaveBeenCalled();
+      expect(uploadAvatarSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  // #11999 review (zqchris, 2026-12-01T21:00Z P1), unit tier through Desktop withChatServer:
+  // when final ownership PATCH fails (lost reply) after committing on the server, the read-only
+  // recovery reread must still confirm the new cloud home and demote the original actor locally.
+  it('still confirms committed cloud home and demotes locally on final PATCH failure recovery reread', async () => {
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.readValues = async () => [{ key: profileRow.key, value: profileRow.value }];
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const createActorCallsBefore = calls('/actors', 'POST').length;
+
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') {
+        return { body: [profileRow] };
+      }
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        // Server committed the move to laptop, but the HTTP reply failed.
+        home = 'laptop';
+        return { status: 500, body: { error: { code: 'INTERNAL_ERROR' } } };
+      }
+      return respond(route, method, body);
+    });
+
+    const result = await companion!.transfer('local-bot', 'laptop');
+    expect(result).toEqual({ ok: false, code: 'OFFLINE' });
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    expect(host.homes.homeOf('local-bot')).toBe('laptop');
+    expect(companion!.isShadowed('local-bot')).toBe(true);
+    expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+  });
+
+  // #11999 review audit (handOver -> flush -> uploader 409 -> onLostHome -> refresh):
+  // when uploader hits a 409 conflict during hand-over and confirmHome sees an unowned replacement,
+  // the background refresh triggered by onLostHome must not create, claim, or publish profile.
+  it('keeps uploader onLostHome refresh read-only when /actors returns unowned replacement during hand-over', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const createActorCallsBefore = calls('/actors', 'POST').length;
+
+    host.readValues = async () => [{
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: 'updated', soul: '', systemPrompt: '', user: '' },
+    }];
+    let conflictTriggered = false;
+    let actorsReadsAfterConflict = 0;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'POST') {
+        conflictTriggered = true;
+        fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+        return { status: 409, body: { error: { code: 'REVISION_CONFLICT', details: { revision: 2 } } } };
+      }
+      if (route === '/actors' && method === 'GET' && conflictTriggered) {
+        actorsReadsAfterConflict++;
+        return { body: [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }] };
+      }
+      return respond(route, method, body);
+    });
+
+    const result = await companion!.transfer('local-bot', 'laptop');
+    expect(result.ok).toBe(false);
+    // Let the fire-and-forget onLostHome background refresh settle.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actorsReadsAfterConflict).toBeGreaterThanOrEqual(2);
+    expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+    expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+  });
+
+  // #11999 review audit (concurrent WS actor.changed while handOver PATCH is in flight):
+  // a background refresh fired by WS actor.changed while handOver is active must also stay
+  // read-only for the hand-over target (no actor creation, no claim, no profile publish).
+  it('keeps concurrent WS actor.changed refresh read-only while hand-over PATCH is in flight', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.readValues = async () => [{ key: profileRow.key, value: profileRow.value }];
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    const createActorCallsBefore = calls('/actors', 'POST').length;
+
+    let patchStarted!: () => void;
+    const onPatchStarted = new Promise<void>(resolve => { patchStarted = resolve; });
+    let releasePatch!: (reply: { status?: number; body: unknown }) => void;
+    let swapped = false;
+    let wsActorsReads = 0;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        swapped = true;
+        fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+        patchStarted();
+        return new Promise(resolve => { releasePatch = resolve; });
+      }
+      if (route === '/actors' && method === 'GET' && swapped) {
+        wsActorsReads++;
+        return { body: [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }] };
+      }
+      return respond(route, method, body);
+    });
+
+    const pendingTransfer = companion!.transfer('local-bot', 'laptop');
+    await onPatchStarted;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: replacementActor, data: { homeDeviceId: null } }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wsActorsReads).toBeGreaterThanOrEqual(1);
+    releasePatch({ status: 500, body: { error: { code: 'INTERNAL_ERROR' } } });
+    expect(await pendingTransfer).toEqual({ ok: false, code: 'OFFLINE' });
+    expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+    expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T22:45Z P1-1), unit tier through Desktop withChatServer:
+  // when an in-flight Desktop register/reconcile pass is paused inside retireLocalCopy(Y) and a
+  // WS actor.changed invalidation arrives because X was replaced by a live actor, the invalidation
+  // must synchronously revoke the old pass's write authority so resuming retireLocalCopy(Y) never
+  // archives or demotes X, and the subsequent fresh pass activates the replacement actor.
+  it('revokes in-flight Desktop reconcile authority synchronously on WS actor.changed so replacement X is not archived', async () => {
+    const actorY = '20000000-0000-4000-8000-000000000022';
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null; disabled?: boolean }> = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: 'desk-1' },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    fixture.profiles = [
+      { id: 'bot-y', displayName: 'Y', avatar: null, status: 'active' },
+      { id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' },
+    ];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      return respond(route, method, body);
+    });
+
+    let notifyArchiveY!: () => void;
+    const archiveYStarted = new Promise<void>(resolve => { notifyArchiveY = resolve; });
+    let releaseArchiveY!: () => void;
+    const archivedBots: string[] = [];
+    const postArchiveCallbacks: string[] = [];
+    host.retireLocalCopy = async (botId, isStillCurrent) => {
+      if (!isStillCurrent()) throw new Error('OWNER_CHANGED');
+      archivedBots.push(botId);
+      if (botId === 'bot-y') {
+        notifyArchiveY();
+        await new Promise<void>(resolve => { releaseArchiveY = resolve; });
+      }
+      if (isStillCurrent()) postArchiveCallbacks.push(botId);
+    };
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Trigger refresh #1 where both Y and old X are disabled.
+    serverActors = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: null, disabled: true },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null, disabled: true },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: actorY }],
+    }));
+    await archiveYStarted;
+
+    // While pass #1 is paused archiving Y, server replaces local-bot with active replacementX and emits actor.changed.
+    serverActors = [
+      { id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '3',
+      changes: [{ type: 'actor.changed', entityId: replacementX }],
+    }));
+
+    // Resume Y's archive: pass #1 must abort immediately without archiving local-bot, then pass #2 refreshes replacementX.
+    releaseArchiveY();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(postArchiveCallbacks).toEqual([]);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T23:28Z P1-1), unit tier through Desktop withChatServer:
+  // a mixed WS batch containing read.changed + actor.changed must synchronously revoke the in-flight
+  // register/reconcile pass BEFORE awaiting cache.readState, so resuming retireLocalCopy(Y) while
+  // readState persistence is still suspended cannot archive replacement X.
+  it('synchronously revokes in-flight Desktop reconcile authority on mixed read.changed + actor.changed frame while readState is suspended', async () => {
+    const actorY = '20000000-0000-4000-8000-000000000022';
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    const saved = new Map<string, ChatHistoryState>();
+    let suspendNextWrite = false;
+    let readStateWriteStarted!: () => void;
+    const onReadStateWriteStarted = new Promise<void>(resolve => { readStateWriteStarted = resolve; });
+    let releaseReadStateWrite!: () => void;
+    deps.chatHistoryStore = () => ({
+      read: async room => structuredClone(saved.get(room)),
+      write: async (room, state) => {
+        if (suspendNextWrite) {
+          suspendNextWrite = false;
+          readStateWriteStarted();
+          await new Promise<void>(resolve => { releaseReadStateWrite = resolve; });
+        }
+        if (state) saved.set(room, structuredClone(state));
+        else saved.delete(room);
+      },
+    });
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null; disabled?: boolean }> = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: 'desk-1' },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    fixture.profiles = [
+      { id: 'bot-y', displayName: 'Y', avatar: null, status: 'active' },
+      { id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' },
+    ];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { room: { id: roomId, kind: 'direct', name: 'Mia', revision: 1 }, members: directMembers, messages: [], reads: [], cursor: '1' } };
+      }
+      if (route.includes('/messages?')) return { body: [] };
+      return respond(route, method, body);
+    });
+
+    let notifyArchiveY!: () => void;
+    const archiveYStarted = new Promise<void>(resolve => { notifyArchiveY = resolve; });
+    let releaseArchiveY!: () => void;
+    const archivedBots: string[] = [];
+    const postArchiveCallbacks: string[] = [];
+    host.retireLocalCopy = async (botId, isStillCurrent) => {
+      if (!isStillCurrent()) throw new Error('OWNER_CHANGED');
+      archivedBots.push(botId);
+      if (botId === 'bot-y') {
+        notifyArchiveY();
+        await new Promise<void>(resolve => { releaseArchiveY = resolve; });
+      }
+      if (isStillCurrent()) postArchiveCallbacks.push(botId);
+    };
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    // Prime the history cache for roomId so cache.readState hits store.write.
+    await companion!.transcript('local-bot');
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Trigger refresh #1 where both Y and old X are disabled.
+    serverActors = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: null, disabled: true },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null, disabled: true },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: actorY }],
+    }));
+    await archiveYStarted;
+
+    // Server replaces local-bot with active replacementX and sends a mixed frame: read.changed + actor.changed.
+    serverActors = [
+      { id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    suspendNextWrite = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '3',
+      changes: [
+        { type: 'read.changed', entityId: roomId, data: { threadRootId: null, readSeq: '2', following: false, muted: false } },
+        { type: 'actor.changed', entityId: replacementX },
+      ],
+    }));
+    await onReadStateWriteStarted;
+
+    // Release Y's archive WHILE readState write is STILL suspended: old pass must already be revoked.
+    releaseArchiveY();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(postArchiveCallbacks).toEqual([]);
+
+    // Now unblock readState write so the follow-up refresh activates replacementX.
+    releaseReadStateWrite();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T23:28Z P1-1), unit tier through Desktop withChatServer:
+  // RESET_REQUIRED on the actor scope must also synchronously revoke the in-flight register/reconcile
+  // pass BEFORE personalList.resync completes, so resuming retireLocalCopy(Y) while list resync is
+  // suspended cannot archive replacement X.
+  it('synchronously revokes in-flight Desktop reconcile authority on RESET_REQUIRED while personalList resync is suspended', async () => {
+    const actorY = '20000000-0000-4000-8000-000000000022';
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    me = { actor: { id: selfId }, deviceId: 'desk-1', capabilities: { companionHome: true, directRoomClaim: true, conversationListStateVersion: 1 } };
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null; disabled?: boolean }> = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: 'desk-1' },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    fixture.profiles = [
+      { id: 'bot-y', displayName: 'Y', avatar: null, status: 'active' },
+      { id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' },
+    ];
+    let suspendListResync = false;
+    let notifyListResyncStarted!: () => void;
+    const listResyncStarted = new Promise<void>(resolve => { notifyListResyncStarted = resolve; });
+    let releaseListResync!: () => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      if (route.startsWith('/conversation-list-state') && method === 'GET') {
+        if (suspendListResync) {
+          suspendListResync = false;
+          notifyListResyncStarted();
+          return new Promise(resolve => { releaseListResync = () => resolve({ body: [] }); });
+        }
+        return { body: [] };
+      }
+      return respond(route, method, body);
+    });
+
+    let notifyArchiveY!: () => void;
+    const archiveYStarted = new Promise<void>(resolve => { notifyArchiveY = resolve; });
+    let releaseArchiveY!: () => void;
+    const archivedBots: string[] = [];
+    const postArchiveCallbacks: string[] = [];
+    host.retireLocalCopy = async (botId, isStillCurrent) => {
+      if (!isStillCurrent()) throw new Error('OWNER_CHANGED');
+      archivedBots.push(botId);
+      if (botId === 'bot-y') {
+        notifyArchiveY();
+        await new Promise<void>(resolve => { releaseArchiveY = resolve; });
+      }
+      if (isStillCurrent()) postArchiveCallbacks.push(botId);
+    };
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Trigger refresh #1 where both Y and old X are disabled.
+    serverActors = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: null, disabled: true },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null, disabled: true },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: actorY }],
+    }));
+    await archiveYStarted;
+
+    // Server replaces local-bot with active replacementX and emits RESET_REQUIRED on actor scope.
+    serverActors = [
+      { id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    suspendListResync = true;
+    socket.emit('message', JSON.stringify({
+      type: 'scope_error',
+      scope: `actor:${selfId}`,
+      error: { code: 'RESET_REQUIRED', details: { head: '10' } },
+    }));
+    await listResyncStarted;
+
+    // Release Y's archive WHILE personalList.resync is STILL suspended: old pass must already be revoked.
+    releaseArchiveY();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(postArchiveCallbacks).toEqual([]);
+
+    // Unblock list resync so the follow-up refresh activates replacementX.
+    releaseListResync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-01T23:28Z P1-2), unit tier through Desktop withChatServer:
+  // when actor.changed invalidates the registry while the replacement GET /actors is still blocked
+  // (keeping the old cached actors array and local state), releasing a paused in-flight materialize
+  // must abort immediately with zero profile or state writes, then retry cleanly once the new roster arrives.
+  it('revokes in-flight materialize synchronously on WS actor.changed even while the new GET /actors is blocked', async () => {
+    claimed = true;
+    home = 'laptop';
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia Cloud', description: 'desc', soul: 'soul', systemPrompt: 'prompt', user: 'user' },
+      revision: 1,
+    };
+    const stateFiles = new Map<string, string>();
+    let stateWrites = 0;
+    host.openState = (_endpoint, _human, current) => createCompanionCloudState({
+      filePath: 'state.json',
+      current,
+      io: {
+        read: filePath => stateFiles.get(filePath) ?? null,
+        write: (filePath, contents) => { stateWrites++; stateFiles.set(filePath, contents); },
+      },
+    });
+    const createProfile = vi.fn(async () => undefined);
+    const updateProfile = vi.fn(async () => undefined);
+    const writeSystemPrompt = vi.fn(async () => undefined);
+    let pauseFirstReadProfile = true;
+    let notifyReadProfilePaused!: () => void;
+    const readProfilePaused = new Promise<void>(resolve => { notifyReadProfilePaused = resolve; });
+    let releaseReadProfile!: () => void;
+    host.materializer = {
+      readProfile: vi.fn(async () => {
+        if (pauseFirstReadProfile) {
+          pauseFirstReadProfile = false;
+          notifyReadProfilePaused();
+          await new Promise<void>(resolve => { releaseReadProfile = resolve; });
+        }
+        return { id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null };
+      }),
+      createProfile,
+      updateProfile,
+      writeSystemPrompt,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let blockNextActorsRead = false;
+    let notifyActorsBlocked!: () => void;
+    const actorsReadBlocked = new Promise<void>(resolve => { notifyActorsBlocked = resolve; });
+    let releaseBlockedActors!: (actors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }>) => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === '/actors' && method === 'GET' && blockNextActorsRead) {
+        blockNextActorsRead = false;
+        notifyActorsBlocked();
+        return new Promise(resolve => {
+          releaseBlockedActors = actors => resolve({ body: actors });
+        });
+      }
+      return respond(route, method, body);
+    });
+
+    // Initial pass sees local-bot homed on laptop and demotes the local copy.
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    expect(companion!.isShadowed('local-bot')).toBe(true);
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Server moves local-bot to desk-1; reconcile schedules automatic take-over and pauses in readProfile.
+    home = 'desk-1';
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    await readProfilePaused;
+
+    const writesBeforeInvalidation = stateWrites;
+    expect(createProfile).not.toHaveBeenCalled();
+    expect(updateProfile).not.toHaveBeenCalled();
+    expect(writeSystemPrompt).not.toHaveBeenCalled();
+
+    // Another actor.changed arrives, invalidating the registry while the replacement GET /actors is blocked
+    // (old cached actors array and local state remain in memory).
+    blockNextActorsRead = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '3',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    await actorsReadBlocked;
+
+    // Release the paused readProfile while the new GET /actors is STILL blocked.
+    releaseReadProfile();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Cancelled materialize must not write profile, prompt, or state while roster is unconfirmed.
+    expect(createProfile).not.toHaveBeenCalled();
+    expect(updateProfile).not.toHaveBeenCalled();
+    expect(writeSystemPrompt).not.toHaveBeenCalled();
+    expect(stateWrites).toBe(writesBeforeInvalidation);
+    expect(companion!.isShadowed('local-bot')).toBe(true);
+
+    // Once the blocked GET /actors confirms desk-1 is still home, reconcile retries cleanly and completes.
+    releaseBlockedActors([{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updateProfile).toHaveBeenCalledTimes(1);
+    expect(writeSystemPrompt).toHaveBeenCalledTimes(1);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+  });
+
+  // #11999 review (zqchris, 2026-12-02T00:10Z P1-2), unit tier through Desktop withChatServer:
+  // when actor.changed invalidates the registry while a background checkInstall GET /preferences
+  // for the old actor is still in flight (and the new GET /actors is blocked), releasing the old
+  // preference read must neither claim the old actor via POST /preferences, nor cache installConfirmed,
+  // nor enter scheduleAuto to hide the local copy; after rebind, only the replacement actor is confirmed.
+  it.each([
+    { label: 'empty install preference', prefBody: [] },
+    { label: 'handed install preference', prefBody: [{ key: 'companion.install.v1', value: { installationId: 'other-inst', deviceId: 'laptop' }, revision: 1 }] },
+  ])('blocks stale checkInstall claim, confirmation cache, and local demotion after WS actor.changed ($label)', async ({ prefBody }) => {
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.installationId = () => 'inst-a';
+    host.materializer = {
+      readProfile: async () => ({ id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null }),
+      createProfile: async () => undefined,
+      updateProfile: async () => undefined,
+      writeSystemPrompt: async () => undefined,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let pauseFirstInstallRead = true;
+    let notifyInstallReadPaused!: () => void;
+    const installReadPaused = new Promise<void>(resolve => { notifyInstallReadPaused = resolve; });
+    let releaseInstallRead!: () => void;
+    let blockNextActorsRead = false;
+    let notifyActorsBlocked!: () => void;
+    const actorsReadBlocked = new Promise<void>(resolve => { notifyActorsBlocked = resolve; });
+    let releaseBlockedActors!: (actors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }>) => void;
+
+    fixture.handle.mockImplementation((route, method, body, actorHeader) => {
+      if (route === '/preferences' && method === 'GET' && actorHeader === botActor && pauseFirstInstallRead) {
+        pauseFirstInstallRead = false;
+        notifyInstallReadPaused();
+        return new Promise(resolve => { releaseInstallRead = () => resolve({ body: prefBody }); });
+      }
+      if (route === '/actors' && method === 'GET' && blockNextActorsRead) {
+        blockNextActorsRead = false;
+        notifyActorsBlocked();
+        return new Promise(resolve => { releaseBlockedActors = actors => resolve({ body: actors }); });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await installReadPaused;
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Invalidate the actor roster while the replacement GET /actors is blocked.
+    blockNextActorsRead = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: replacementX }],
+    }));
+    await actorsReadBlocked;
+
+    // Release the stale GET /preferences while the new GET /actors is STILL blocked.
+    releaseInstallRead();
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Must NOT write POST /preferences for old actor, must NOT confirm install, must NOT demote locally.
+    expect(calls('/preferences', 'POST')).toHaveLength(0);
+    expect(companion!.installConfirmed('local-bot')).toBe(false);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+
+    // Once the new roster returns replacementX, checkInstall claims and confirms replacementX only.
+    releaseBlockedActors([{ id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' }]);
+    await vi.advanceTimersByTimeAsync(0);
+    const claims = calls('/preferences', 'POST');
+    expect(claims.length).toBeGreaterThanOrEqual(1);
+    expect(claims.every(([, , , actorHeader]) => actorHeader === replacementX)).toBe(true);
+    expect(companion!.installConfirmed('local-bot')).toBe(true);
+  });
+
+  // #11999 audit (uploader invalidation window), unit tier through Desktop withChatServer:
+  // when WS actor.changed invalidates the registry while a background upload is paused in readValues
+  // and the new GET /actors is still blocked, releasing readValues must not POST preferences for the old actor.
+  it('blocks background uploader preference writes after WS actor.changed while new GET /actors is blocked', async () => {
+    claimed = true;
+    home = 'desk-1';
+    let pauseReadValues = false;
+    let notifyReadValuesPaused!: () => void;
+    const readValuesPaused = new Promise<void>(resolve => { notifyReadValuesPaused = resolve; });
+    let releaseReadValues!: () => void;
+    host.readValues = async () => {
+      if (pauseReadValues) {
+        pauseReadValues = false;
+        notifyReadValuesPaused();
+        await new Promise<void>(resolve => { releaseReadValues = resolve; });
+        return [{ key: 'companion.profile.v1', value: { name: 'Stale Mia', description: '', soul: '', systemPrompt: '', user: '' } }];
+      }
+      return [];
+    };
+
+    let blockNextActorsRead = false;
+    let notifyActorsBlocked!: () => void;
+    const actorsReadBlocked = new Promise<void>(resolve => { notifyActorsBlocked = resolve; });
+    let releaseBlockedActors!: (actors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }>) => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET' && blockNextActorsRead) {
+        blockNextActorsRead = false;
+        notifyActorsBlocked();
+        return new Promise(resolve => { releaseBlockedActors = actors => resolve({ body: actors }); });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud()!;
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    pauseReadValues = true;
+    const syncing = companion.syncNow();
+    await readValuesPaused;
+
+    blockNextActorsRead = true;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    await actorsReadBlocked;
+
+    const postsBefore = calls('/preferences', 'POST').length;
+    releaseReadValues();
+    await syncing;
+    expect(calls('/preferences', 'POST')).toHaveLength(postsBefore);
+
+    releaseBlockedActors([{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'laptop' }]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-1), unit tier through Desktop withChatServer:
+  // when a manual takeOver's home PATCH is in flight and local-bot rebinds to replacementX (with its own
+  // room record and active state), releasing the stale PATCH success must NOT call demoteNow or wipe
+  // replacementX's state; replacement room and runnable state stay intact.
+  it('does not wipe replacement room or demote local copy when a stale manual takeOver PATCH resolves late', async () => {
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    const replacementRoom = '10000000-0000-4000-8000-000000000099';
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'laptop';
+    host.materializer = {
+      readProfile: async () => ({ id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null }),
+      createProfile: async () => undefined,
+      updateProfile: async () => undefined,
+      writeSystemPrompt: async () => undefined,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null }> = [
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'laptop' },
+    ];
+    let notifyPatchStarted!: () => void;
+    const patchStarted = new Promise<void>(resolve => { notifyPatchStarted = resolve; });
+    let releasePatch!: () => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        notifyPatchStarted();
+        return new Promise(resolve => {
+          releasePatch = () => resolve({ body: { id: botActor, homeDeviceId: 'desk-1' } });
+        });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud()!;
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Start manual takeOver for the old actor; pause inside its home PATCH.
+    const pendingTakeOver = companion.takeOver('local-bot');
+    await patchStarted;
+
+    // While PATCH is in flight, server rebinds local-bot to replacementX on desk-1 and emits actor.changed.
+    serverActors = [{ id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' }];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: replacementX }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    // Persist replacementX's active room state on desk-1.
+    companion.state.update('local-bot', replacementX, entry => {
+      entry.roomId = replacementRoom;
+      delete entry.demoted;
+    });
+    expect(companion.state.bot('local-bot')).toMatchObject({ actorId: replacementX, roomId: replacementRoom });
+    expect(companion.isShadowed('local-bot')).toBe(false);
+
+    // Release the stale PATCH success: takeOver must fail without calling demoteNow or overwriting replacementX's state.
+    releasePatch();
+    const result = await pendingTakeOver;
+    expect(result.ok).toBe(false);
+    expect(companion.state.bot('local-bot')).toMatchObject({ actorId: replacementX, roomId: replacementRoom });
+    expect(companion.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-1 positive path), unit tier through Desktop withChatServer:
+  // when the same actor receives a WS actor.changed refresh notice caused by its own takeOver PATCH,
+  // takeOver re-reads to confirm the actor is homed on desk-1 and completes normally.
+  it('completes manual takeOver after confirming same actor when its own PATCH triggers WS actor.changed', async () => {
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'laptop';
+    host.materializer = {
+      readProfile: async () => ({ id: 'local-bot', displayName: 'Mia', status: 'active', description: '', templateId: null }),
+      createProfile: async () => undefined,
+      updateProfile: async () => undefined,
+      writeSystemPrompt: async () => undefined,
+      readMemory: async () => null,
+      restoreMemory: async () => undefined,
+      removeMemory: async () => undefined,
+      readSkill: async () => null,
+      saveSkill: async () => undefined,
+      removeSkill: async () => undefined,
+      ensureCanonicalSession: async () => 'canonical-1',
+      localMessageTimes: async () => [],
+      insertHistory: async () => undefined,
+      rebuildContext: async () => 'rebuilt' as const,
+    };
+
+    let notifyPatchStarted!: () => void;
+    const patchStarted = new Promise<void>(resolve => { notifyPatchStarted = resolve; });
+    let releasePatch!: () => void;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        home = 'desk-1';
+        notifyPatchStarted();
+        return new Promise(resolve => {
+          releasePatch = () => resolve({ body: { id: botActor, homeDeviceId: 'desk-1' } });
+        });
+      }
+      return respond(route, method, body);
+    });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud()!;
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    const pendingTakeOver = companion.takeOver('local-bot');
+    await patchStarted;
+
+    // Server broadcasts actor.changed for our own PATCH moving botActor to desk-1 before HTTP response arrives.
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: botActor }],
+    }));
+    releasePatch();
+    expect(await pendingTakeOver).toEqual({ ok: true });
+    expect(companion.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
   });
 });

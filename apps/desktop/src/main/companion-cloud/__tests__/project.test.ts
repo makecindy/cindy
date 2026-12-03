@@ -23,12 +23,12 @@ function fakeProject(input: { rules?: string | null; carryover?: string | null; 
     projectDir: vi.fn(async () => (input.isProject === false ? null : '/project')),
     prepareProject: vi.fn(async () => '/project'),
     readRules: vi.fn(async () => rules),
-    writeRules: vi.fn(async (_dir: string, content: string) => { rules = content; }),
+    writeRules: vi.fn(async (_dir: string, content: string, _assertCurrent?: () => void) => { rules = content; }),
     readCarryover: vi.fn(async () => carryover),
-    writeCarryover: vi.fn(async (_dir: string, content: string) => { carryover = content; }),
+    writeCarryover: vi.fn(async (_dir: string, content: string, _assertCurrent?: () => void) => { carryover = content; }),
     snapshot: vi.fn(async () => undefined),
     automations: vi.fn(async () => [...automations.values()].map(entry => structuredClone(entry))),
-    upsertAutomation: vi.fn(async (_dir: string, config: Record<string, unknown>) => {
+    upsertAutomation: vi.fn(async (_dir: string, config: Record<string, unknown>, _assertCurrent?: () => void) => {
       if (typeof config.cronExpr !== 'string') throw Object.assign(new Error('invalid project schedule config'), { code: 'INVALID_PARAMS' });
       const id = config.id as string;
       automations.set(id, { config: config as ProjectAutomationEntry['config'], paused: automations.get(id)?.paused ?? false });
@@ -118,5 +118,75 @@ describe('teammate project setup through the cloud', () => {
     expect(here.carryover()).toBe(value!.content);
     await applyProjectCarryover({ botId: 'bot_mia', content: value!.content, io: here.io, assertCurrent: vi.fn() });
     expect(here.io.writeCarryover).toHaveBeenCalledTimes(1);
+  });
+
+  // #11999 sibling write-exit audit (project rules/carryover/automations), unit tier through project.ts:
+  // every write call forwards assertCurrent into the underlying projectIo writers and stops before snapshot/pause on abort.
+  it('forwards assertCurrent to projectIo writeRules, writeCarryover, upsertAutomation, and stops on invalidation', async () => {
+    const here = fakeProject();
+    let valid = true;
+    const assertCurrent = vi.fn(() => { if (!valid) throw new Error('COMPANION_CHANGED'); });
+    here.io.writeRules.mockImplementationOnce(async (_dir, _content, guard) => {
+      expect(guard).toBe(assertCurrent);
+      valid = false;
+      guard?.();
+    });
+    await expect(applyProjectRules({ botId: 'bot_mia', content: '# stale rules', io: here.io, assertCurrent }))
+      .rejects.toThrow('COMPANION_CHANGED');
+    expect(here.io.snapshot).not.toHaveBeenCalled();
+
+    valid = true;
+    here.io.writeCarryover.mockImplementationOnce(async (_dir, _content, guard) => {
+      expect(guard).toBe(assertCurrent);
+      valid = false;
+      guard?.();
+    });
+    await expect(applyProjectCarryover({ botId: 'bot_mia', content: '# stale carryover', io: here.io, assertCurrent }))
+      .rejects.toThrow('COMPANION_CHANGED');
+
+    valid = true;
+    here.io.upsertAutomation.mockImplementationOnce(async (_dir, _config, guard) => {
+      expect(guard).toBe(assertCurrent);
+      valid = false;
+      guard?.();
+    });
+    await expect(applyProjectAutomations({
+      botId: 'bot_mia',
+      selfDeviceId: 'desk',
+      io: here.io,
+      assertCurrent,
+      rows: [{ id: 'daily-report', value: { config: { id: 'daily-report', name: 'Daily', prompt: 'run', triggers: [] }, paused: true } }],
+    })).rejects.toThrow('COMPANION_CHANGED');
+    expect(here.io.setAutomationPaused).not.toHaveBeenCalled();
+  });
+
+  // #11999 review (zqchris, 2026-12-02T02:36Z P1-2), unit tier through applyProjectAutomations:
+  // when schedules.json has a local definition without a scheduler row (scheduled === false) and
+  // the cloud definition is unreadable or invalid, keepUnrestored must still call blockAutomation.
+  it('blocks an unscheduled local automation when cloud restore fails', async () => {
+    const here = fakeProject({
+      automations: [
+        { config: daily, paused: false, scheduled: false },
+        { config: check, paused: false, scheduled: false },
+      ],
+    });
+    const blockAutomation = vi.fn(async () => undefined);
+    const io: CompanionProjectIo = { ...here.io, blockAutomation };
+    const assertCurrent = vi.fn();
+    const issues = await applyProjectAutomations({
+      botId: 'bot_mia',
+      selfDeviceId: 'desk',
+      io,
+      assertCurrent,
+      log: { warn: vi.fn(), info: vi.fn() },
+      rows: [
+        { id: 'daily-report', value: { config: { id: 'wrong-id' }, paused: false } },
+        { id: 'watch-repo', value: { config: { id: 'watch-repo', name: 'Bad', prompt: 'x' }, paused: false } },
+      ],
+    });
+    expect(issues.get('daily-report')).toBe('configuration');
+    expect(issues.get('watch-repo')).toBe('configuration');
+    expect(blockAutomation).toHaveBeenCalledWith('/project', 'daily-report', assertCurrent);
+    expect(blockAutomation).toHaveBeenCalledWith('/project', 'watch-repo', assertCurrent);
   });
 });

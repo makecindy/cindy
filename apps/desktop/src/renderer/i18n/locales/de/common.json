@@ -14093,6 +14093,19 @@
       "busyDescription": "Verschiebe den Freund nach dieser Antwort auf „{{device}}“ oder stoppe die Antwort und verschiebe ihn jetzt.",
       "busyWait": "Nach Abschluss verschieben",
       "busyStop": "Stoppen und verschieben",
+      "homeUnresponsive": "Der Status des Hauptcomputers „{{device}}“ lässt sich gerade nicht bestätigen. Er kann {{name}} deshalb nicht übergeben. Versuche es später erneut oder setze {{name}} erzwungen auf diesem Computer fort.",
+      "homeUnresponsive_unnamed": "Der Status des Hauptcomputers lässt sich gerade nicht bestätigen. Er kann {{name}} deshalb nicht übergeben. Versuche es später erneut oder setze {{name}} erzwungen auf diesem Computer fort.",
+      "checkingHome": "Status des Hauptcomputers „{{device}}“ wird geprüft…",
+      "checkingHome_unnamed": "Status des Hauptcomputers wird geprüft…",
+      "checkingHomeWait": "Der Status des Hauptcomputers wird geprüft. Das kann etwa eine halbe Minute dauern.",
+      "checkingHomeForced": "Der Status des Hauptcomputers wird ein letztes Mal geprüft. Das kann einige Sekunden dauern.",
+      "forceHere": "Erzwungen auf diesem Computer fortsetzen…",
+      "forceTitle": "Status von Hauptcomputer „{{device}}“ unklar",
+      "forceTitle_unnamed": "Status des Hauptcomputers unklar",
+      "forceDescription": "„{{device}}“ hat nicht geantwortet, sein Status lässt sich nicht bestätigen. {{name}} konnte deshalb nicht übergeben werden. Am besten versuchst du es später erneut. Wenn du {{name}} erzwungen auf diesem Computer fortsetzt, können Chats und Angaben, die dort noch nicht synchronisiert wurden, verloren gehen, und auf eine laufende Antwort wird nicht gewartet.",
+      "forceDescription_unnamed": "Der Hauptcomputer hat nicht geantwortet, sein Status lässt sich nicht bestätigen. {{name}} konnte deshalb nicht übergeben werden. Am besten versuchst du es später erneut. Wenn du {{name}} erzwungen auf diesem Computer fortsetzt, können Chats und Angaben, die dort noch nicht synchronisiert wurden, verloren gehen, und auf eine laufende Antwort wird nicht gewartet.",
+      "forceAction": "Erzwungen hier fortsetzen",
+      "forceLater": "Später versuchen",
       "waitingForTurn": "Warten, bis {{name}} fertig ist, dann auf „{{device}}“ verschieben…",
       "mergeLabel": "Doppelte Cindys zusammenführen",
       "mergeHint": "Du hast {{count}} Cindys: {{devices}}",
@@ -14128,7 +14141,10 @@
         "loadFailed": "Das Profil konnte nicht gelesen werden. Versuchen Sie es erneut.",
         "backupFailed": "Das ursprüngliche Profil konnte nicht gesichert werden. Die Korrektur wurde nicht angewendet. Prüfen Sie den freien Speicherplatz und versuchen Sie es erneut.",
         "saveFailed": "Der Begleiter wurde noch nicht wiederhergestellt. Ihre Änderungen bleiben hier erhalten. Versuchen Sie es erneut.",
-        "reload": "Neu laden"
+        "reload": "Neu laden",
+        "repairOnHome": "Der Hauptcomputer „{{device}}“ ist wieder online, aber seine Cindy-Version kann diese Profilkorrektur bei der Übergabe nicht anwenden. Korrigieren Sie das Profil zuerst auf „{{device}}“ oder aktualisieren Sie Cindy dort; Ihre Änderungen bleiben hier erhalten.",
+        "repairOnHome_unnamed": "Der Hauptcomputer ist wieder online, aber seine Cindy-Version kann diese Profilkorrektur bei der Übergabe nicht anwenden. Korrigieren Sie das Profil zuerst dort oder aktualisieren Sie Cindy; Ihre Änderungen bleiben hier erhalten.",
+        "localBusy": "Dieser Computer verarbeitet bereits eine Wiederherstellung oder Profilkorrektur für diesen Begleiter. Ihre Änderungen bleiben hier erhalten; versuchen Sie es gleich noch einmal."
       }
     },
     "market": {

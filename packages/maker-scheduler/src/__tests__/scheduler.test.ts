@@ -13,7 +13,7 @@ import type {
   CreateScheduleInput,
   ListFilter,
 } from '../types.js';
-import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import { ScheduleClaimLostError, type ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
@@ -9993,5 +9993,423 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
 
     await h.scheduler.stop();
+  });
+
+  // #11999 review (zqchris, 2026-12-02T01:15Z P1-2), unit tier through real Scheduler:
+  // creating a schedule with initialPaused: true must insert it directly in 'paused' status with no
+  // active fire slot, and resume() must compute a fresh nextFireAt and activate it cleanly.
+  it('creates a schedule directly in paused state when initialPaused is set and resumes cleanly', async () => {
+    const h = makeHarness();
+    const sch = await h.scheduler.create({ ...baseInput, initialPaused: true });
+    expect(sch.status).toBe('paused');
+    expect(sch.nextFireAt).toBeUndefined();
+    expect('initialPaused' in sch).toBe(false);
+
+    const resumed = await h.scheduler.resume(sch.id);
+    expect(resumed.status).toBe('active');
+    expect(typeof resumed.nextFireAt).toBe('number');
+    await h.scheduler.stop();
+  });
+
+  // #11999 review (zqchris, 2026-12-02T01:58Z P1-2), unit tier through real Scheduler:
+  // renewing an expired recurring schedule with initialPaused: true must land directly in 'paused'
+  // (never reactivating to 'active' or firing on tick), and must not reactivate a completed one-shot.
+  it('keeps an expired recurring schedule paused atomically on renewal when initialPaused is set', async () => {
+    const h = makeHarness();
+    const now = h.clock.now();
+    const expired = await h.scheduler.create({
+      ...baseInput,
+      recurring: true,
+      intervalMs: 60_000,
+      expireAt: now - 1_000,
+    });
+    expect(expired.status).toBe('expired');
+    expect(expired.nextFireAt).toBeUndefined();
+
+    const renewed = await h.scheduler.update(expired.id, {
+      expireAt: now + 3_600_000,
+      initialPaused: true,
+    });
+    expect(renewed.status).toBe('paused');
+    expect(renewed.nextFireAt).toBeUndefined();
+    expect('initialPaused' in renewed).toBe(false);
+
+    // Advancing past the interval must never fire the paused schedule.
+    h.clock.advance(120_000);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(0);
+
+    // Consumed one-shot schedules (expired with lastFiredAt) remain terminal even when updated with initialPaused: true.
+    const consumed = await h.scheduler.create({
+      ...baseInput,
+      recurring: false,
+      expireAt: now + 3_600_000,
+    });
+    await h.storage.update(consumed.id, { status: 'expired', lastFiredAt: now - 5_000, nextFireAt: undefined });
+    const afterConsumed = await h.scheduler.update(consumed.id, {
+      prompt: 'updated prompt',
+      expireAt: now + 7_200_000,
+      initialPaused: true,
+    });
+    expect(afterConsumed.status).toBe('expired');
+    expect(afterConsumed.nextFireAt).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  // 2026-12-02 review (#11999 16:16Z #6154704691 & 16:48Z #6155207887), unit (production scheduleRevision CAS semantics):
+  // Mid-run edits that do NOT recompute nextFireAt (extending expireAt while in-flight, or toggling
+  // recurring only) pass mode='preserve-claim' so DrizzleScheduleStorage keeps the active automatic
+  // claim's scheduleRevision intact while still relying on that claim to write the deferred retry,
+  // replan the next recurring cycle, or consume the one-shot so restart cannot fire it a second time.
+  it('completes defer retry, recurring replan, and one-shot consumption after mid-run edits that keep nextFireAt empty under scheduleRevision CAS', async () => {
+    const schedulingKeys = ['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
+      'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const;
+    class RevisionCasStorage extends InMemoryStorage {
+      override async insert(schedule: Schedule): Promise<Schedule> {
+        return super.insert({ ...schedule, scheduleRevision: schedule.scheduleRevision ?? 0 });
+      }
+      override async update(
+        id: string,
+        patch: Partial<Schedule>,
+        expected?: Schedule,
+        mode?:
+          | 'replan'
+          | 'preserve-claim'
+          | 'preserve-claim-unsettled'
+          | 'reclaim-stale-claim'
+          | 'reclaim-stale-claim-no-run'
+          | 'expire-without-executed-claim',
+        options?: { matchDefinition?: boolean },
+      ): Promise<Schedule | null> {
+        const ex = this.schedules.get(id);
+        if (!ex) return null;
+        if (expected) {
+          if ((ex.scheduleRevision ?? 0) !== (expected.scheduleRevision ?? 0)) return null;
+          if ((ex.claimedRevision ?? undefined) !== (expected.claimedRevision ?? undefined)) return null;
+          if (
+            (mode === 'reclaim-stale-claim' || mode === 'reclaim-stale-claim-no-run') &&
+            (ex.claimedAt ?? undefined) !== (expected.claimedAt ?? undefined)
+          ) {
+            return null;
+          }
+          if (mode === 'preserve-claim-unsettled' && expected.claimedRevision !== undefined) {
+            const hasExecutedTerminal = [...this.runs.values()].some(
+              (r) =>
+                r.scheduleId === id &&
+                r.claimedRevision === expected.claimedRevision &&
+                (r.status === 'success' || r.status === 'failed' || r.status === 'skipped'),
+            );
+            if (hasExecutedTerminal) return null;
+          }
+          if (mode === 'reclaim-stale-claim' && expected.claimedRevision !== undefined) {
+            const hasBlockingRun = [...this.runs.values()].some(
+              (r) =>
+                r.scheduleId === id &&
+                r.claimedRevision === expected.claimedRevision &&
+                (r.status === 'running' || r.status === 'success' || r.status === 'failed' || r.status === 'skipped'),
+            );
+            if (hasBlockingRun) return null;
+          }
+          if (mode === 'reclaim-stale-claim-no-run' && expected.claimedRevision !== undefined) {
+            const hasAnyRun = [...this.runs.values()].some(
+              (r) => r.scheduleId === id && r.claimedRevision === expected.claimedRevision,
+            );
+            if (hasAnyRun) return null;
+          }
+          if (mode === 'expire-without-executed-claim' && expected.claimedRevision !== undefined) {
+            const recurringAfter = patch.recurring ?? expected.recurring;
+            const hasBlockingRun = [...this.runs.values()].some(
+              (r) =>
+                r.scheduleId === id &&
+                r.claimedRevision === expected.claimedRevision &&
+                (r.status === 'success' ||
+                  r.status === 'failed' ||
+                  r.status === 'skipped' ||
+                  (!recurringAfter && r.status === 'running')),
+            );
+            if (hasBlockingRun) return null;
+          }
+          if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
+          if (options?.matchDefinition) {
+            const stable = (v: unknown): string => {
+              if (v === undefined) return 'null';
+              if (v === null || typeof v !== 'object') return JSON.stringify(v);
+              if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`;
+              const rec = v as Record<string, unknown>;
+              return `{${Object.keys(rec).filter((k) => rec[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stable(rec[k])}`).join(',')}}`;
+            };
+            if (stable(ex) !== stable(expected)) return null;
+          }
+        }
+        const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
+        const preservesClaim =
+          (mode === 'preserve-claim' || mode === 'preserve-claim-unsettled') &&
+          !['status', 'manual', 'cronExpr', 'timezone', 'intervalMs'].some((k) => Object.hasOwn(patch, k)) &&
+          patch.nextFireAt === undefined &&
+          ex.status === 'active' &&
+          !ex.manual &&
+          ex.nextFireAt === undefined &&
+          ex.claimedRevision !== undefined &&
+          ex.claimedRevision === ex.scheduleRevision;
+        const merged: Schedule = {
+          ...ex,
+          ...patch,
+          ...(changesScheduling
+            ? mode === 'replan'
+              ? { claimedRevision: undefined, claimedAt: undefined }
+              : preservesClaim
+                ? {}
+                : { scheduleRevision: (ex.scheduleRevision ?? 0) + 1, claimedRevision: undefined, claimedAt: undefined }
+            : {}),
+        };
+        if (patch.lastFinishedAt !== undefined) {
+          merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
+        }
+        this.schedules.set(id, merged);
+        return { ...merged };
+      }
+      override async claimDueFire(
+        id: string,
+        expectedNextFireAt: number,
+        expectedUpdatedAt?: number,
+        claimedAt = Date.now(),
+      ): Promise<Schedule | null> {
+        const ex = this.schedules.get(id);
+        if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+          || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
+        ex.nextFireAt = undefined;
+        const nextRev = (ex.scheduleRevision ?? 0) + 1;
+        ex.scheduleRevision = nextRev;
+        ex.claimedRevision = nextRev;
+        ex.claimedAt = claimedAt;
+        return { ...ex };
+      }
+      async touchClaimLeases(
+        leases: readonly { scheduleId: string; claimedRevision: number }[],
+        heartbeatAt: number,
+      ): Promise<void> {
+        for (const lease of leases) {
+          const ex = this.schedules.get(lease.scheduleId);
+          if (
+            ex &&
+            ex.status === 'active' &&
+            !ex.manual &&
+            ex.nextFireAt === undefined &&
+            ex.claimedRevision === lease.claimedRevision &&
+            ex.scheduleRevision === lease.claimedRevision
+          ) {
+            ex.claimedAt = heartbeatAt;
+          }
+        }
+      }
+      override async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
+        if (run.claimedRevision !== undefined) {
+          const ex = this.schedules.get(run.scheduleId);
+          if (
+            !ex ||
+            ex.status !== 'active' ||
+            ex.manual ||
+            ex.nextFireAt !== undefined ||
+            ex.claimedRevision !== run.claimedRevision ||
+            ex.scheduleRevision !== run.claimedRevision
+          ) {
+            throw new ScheduleClaimLostError(run.scheduleId, run.claimedRevision);
+          }
+        }
+        return super.insertRun(run);
+      }
+      async findRunByClaimRevision(scheduleId: string, claimedRevision: number): Promise<ScheduleRun | null> {
+        const matches = [...this.runs.values()]
+          .filter((r) => r.scheduleId === scheduleId && r.claimedRevision === claimedRevision)
+          .sort((a, b) => b.firedAt - a.firedAt);
+        return matches[0] ? { ...matches[0] } : null;
+      }
+      async confirmClaimDispatch(
+        scheduleId: string,
+        runId: string,
+        claimedRevision: number,
+        heartbeatAt: number,
+      ): Promise<boolean> {
+        const ex = this.schedules.get(scheduleId);
+        const run = this.runs.get(runId);
+        if (
+          !ex ||
+          ex.status !== 'active' ||
+          ex.manual ||
+          ex.nextFireAt !== undefined ||
+          ex.claimedRevision !== claimedRevision ||
+          ex.scheduleRevision !== claimedRevision ||
+          !run ||
+          run.scheduleId !== scheduleId ||
+          run.claimedRevision !== claimedRevision ||
+          run.status !== 'running'
+        ) {
+          return false;
+        }
+        ex.claimedAt = heartbeatAt;
+        return true;
+      }
+    }
+
+    // 1. One-shot claimed -> extend expireAt while in-flight -> runner defers 30s -> retries at +30s and succeeds.
+    {
+      const clock = new FakeClock();
+      clock.setTo(Date.UTC(2026, 5, 1, 9, 0, 0));
+      const storage = new RevisionCasStorage();
+      let deferOnce = true;
+      let calls = 0;
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler = new Scheduler({
+        storage,
+        clock,
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            if (deferOnce) {
+              deferOnce = false;
+              const edited = await ref.scheduler!.update(schedule.id, { expireAt: clock.now() + 3_600_000 });
+              expect(edited.nextFireAt).toBeUndefined();
+              return { sessionId: '', deferred: true, deferRetryMs: 30_000, deferReason: 'guard-unreadable' };
+            }
+            return { sessionId: 'sess-retried' };
+          },
+        },
+      });
+      ref.scheduler = scheduler;
+      try {
+        await scheduler.start();
+        const oneShot = await scheduler.create({
+          ...baseInput,
+          recurring: false,
+          cronExpr: '1 9 1 6 *',
+          timezone: 'UTC',
+          expireAt: clock.now() + 600_000,
+        });
+        clock.setTo(oneShot.nextFireAt! + 1_000);
+        await scheduler.tick();
+        expect(calls).toBe(1);
+        const deferredRow = await storage.get(oneShot.id);
+        expect(deferredRow?.status).toBe('active');
+        expect(deferredRow?.nextFireAt).toBe(clock.now() + 30_000);
+
+        // Advance past the 30s retry: must actually dispatch and consume the one-shot.
+        clock.advance(31_000);
+        await scheduler.tick();
+        expect(calls).toBe(2);
+        expect((await storage.get(oneShot.id))?.status).toBe('expired');
+      } finally {
+        await scheduler.stop();
+      }
+    }
+
+    // 2. One-shot claimed -> mid-run update({ recurring: true }) -> completes & replans next cycle -> fires again.
+    {
+      const clock = new FakeClock();
+      clock.setTo(Date.UTC(2026, 5, 1, 9, 0, 0));
+      const storage = new RevisionCasStorage();
+      let toggled = false;
+      let calls = 0;
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler = new Scheduler({
+        storage,
+        clock,
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            if (!toggled) {
+              toggled = true;
+              const edited = await ref.scheduler!.update(schedule.id, { recurring: true });
+              expect(edited.nextFireAt).toBeUndefined();
+            }
+            return { sessionId: `sess-cycle-${calls}` };
+          },
+        },
+      });
+      ref.scheduler = scheduler;
+      try {
+        await scheduler.start();
+        const sch = await scheduler.create({
+          ...baseInput,
+          recurring: false,
+          cronExpr: '* * * * *',
+          timezone: 'UTC',
+        });
+        clock.setTo(sch.nextFireAt! + 1_000);
+        await scheduler.tick();
+        expect(calls).toBe(1);
+        const afterFirst = await storage.get(sch.id);
+        expect(afterFirst?.status).toBe('active');
+        expect(afterFirst?.recurring).toBe(true);
+        expect(afterFirst?.nextFireAt).toBeGreaterThan(clock.now());
+
+        // Advance to next cycle: must actually run the second round.
+        clock.setTo(afterFirst!.nextFireAt! + 1_000);
+        await scheduler.tick();
+        expect(calls).toBe(2);
+      } finally {
+        await scheduler.stop();
+      }
+    }
+
+    // 3. Recurring claimed -> mid-run update({ recurring: false }) -> completes, records lastFiredAt & expires ->
+    //    restarting Scheduler on the same storage must NOT fire a second time.
+    {
+      const clock = new FakeClock();
+      clock.setTo(Date.UTC(2026, 5, 1, 9, 0, 0));
+      const storage = new RevisionCasStorage();
+      let calls = 0;
+      const ref: { scheduler?: Scheduler } = {};
+      const scheduler1 = new Scheduler({
+        storage,
+        clock,
+        runner: {
+          fire: async (schedule) => {
+            calls += 1;
+            const edited = await ref.scheduler!.update(schedule.id, { recurring: false });
+            expect(edited.nextFireAt).toBeUndefined();
+            return { sessionId: 'sess-single' };
+          },
+        },
+      });
+      ref.scheduler = scheduler1;
+      let schId = '';
+      try {
+        await scheduler1.start();
+        const sch = await scheduler1.create({
+          ...baseInput,
+          recurring: true,
+          cronExpr: '* * * * *',
+          timezone: 'UTC',
+        });
+        schId = sch.id;
+        clock.setTo(sch.nextFireAt! + 1_000);
+        await scheduler1.tick();
+        expect(calls).toBe(1);
+        const afterComplete = await storage.get(schId);
+        expect(afterComplete?.status).toBe('expired');
+        expect(afterComplete?.lastFiredAt).toBeDefined();
+        expect(afterComplete?.nextFireAt).toBeUndefined();
+      } finally {
+        await scheduler1.stop();
+      }
+
+      // Restart a fresh Scheduler on the same storage: must never fire the consumed one-shot again.
+      const restartedFire = vi.fn(async () => ({ sessionId: 'sess-dup' }));
+      const scheduler2 = new Scheduler({
+        storage,
+        clock,
+        runner: { fire: restartedFire },
+      });
+      try {
+        await scheduler2.start();
+        clock.advance(120_000);
+        await scheduler2.tick();
+        expect(restartedFire).not.toHaveBeenCalled();
+        expect((await storage.get(schId))?.status).toBe('expired');
+      } finally {
+        await scheduler2.stop();
+      }
+    }
   });
 });

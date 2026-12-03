@@ -9,6 +9,7 @@ import type {
   Logger,
   Schedule,
   ScheduleNotifyConfig,
+  ScheduleRunner,
   Scheduler,
   UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
@@ -16,9 +17,17 @@ import type {
 import { projectAutomationConsents, schedules, sessions } from '../localDb/schema';
 import { projectAutomationConsentToRow } from '../localDb/mapper';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
 import type { TeammateProjectState } from './ownTeammateProject';
+import {
+  createProjectAutomationGuardStore,
+  withProjectAutomationGuard,
+  type ProjectAutomationDispatchBlockReason,
+  type ProjectAutomationGuardStateConfig,
+  type ProjectAutomationGuardStore,
+} from './projectAutomationGuards';
 
 /**
  * ProjectAutomationLoader reads .cindy/automations/schedules.json and syncs it
@@ -109,15 +118,21 @@ type CachedRead =
   | { kind: 'loaded'; content: string; configHash: string; schedules: ProjectScheduleConfig[] }
   | { kind: 'missing' }
   | { kind: 'parse-error' }
+  | { kind: 'read-error'; error: unknown }
   | { kind: 'migration-incomplete' };
 
 type Listener = (event: ProjectAutomationEvent) => void;
+
+// Shared across all ProjectAutomationLoader instances in this process so concurrent loaders
+// operating on the same physical project serialize strictly (with cross-process lock when guardState is configured).
+const sharedProjectMutationTails = new Map<string, Promise<void>>();
+const PROJECT_LOCK_WAIT_MS = 12_000;
 
 export class ProjectAutomationLoader {
   private readonly cache = new Map<string, { value: CachedRead; ts: number }>();
   private readonly inflight = new Map<string, Promise<CachedRead>>();
   private readonly listeners = new Set<Listener>();
-  private readonly mutationTails = new Map<string, Promise<void>>();
+  private readonly guards: ProjectAutomationGuardStore;
 
   constructor(
     private readonly deps: {
@@ -129,8 +144,12 @@ export class ProjectAutomationLoader {
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
       supportsDesktopNotification?: boolean;
       validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
+      /** Optional owner-scoped guard file (`owners/<owner-key>/project-automation-guards.json`); omits to in-memory map in standalone tests. */
+      guardState?: ProjectAutomationGuardStateConfig;
     },
-  ) {}
+  ) {
+    this.guards = createProjectAutomationGuardStore(deps.guardState);
+  }
 
   onEvent(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -190,6 +209,124 @@ export class ProjectAutomationLoader {
     return this.serializeProjectMutation(workingDir, () => this.reconcileUnlocked(workingDir, approvedHash));
   }
 
+  /** Config IDs currently guarded (`pendingDelete` or `restoreBlocked`) for this physical project. */
+  async listGuardedConfigIds(workingDir: string): Promise<ReadonlySet<string>> {
+    const physicalDir = await physicalWorkingDir(workingDir);
+    const state = this.guards.readProject(physicalDir);
+    if (state.status === 'unreadable') {
+      const err = new Error('Project automation guard file is unreadable');
+      (err as { code?: string }).code = 'PROJECT_AUTOMATION_GUARDS_UNREADABLE';
+      throw err;
+    }
+    return new Set([...state.pendingDelete, ...state.restoreBlocked]);
+  }
+
+  /**
+   * Pause any still-active/reactivatable schedules whose persisted guard (`pendingDelete` or
+   * `restoreBlocked`) was written before a crash/abort could pause them. Called before
+   * `scheduler.start()` so guarded rows never enter active scheduling on startup.
+   */
+  async enforcePersistedGuards(): Promise<number> {
+    const all = this.guards.readAll();
+    if (all.status === 'unreadable') {
+      this.deps.logger.warn?.('[project-automation] guard file unreadable at startup; dispatch guard stays fail-closed');
+      return 0;
+    }
+    let paused = 0;
+    for (const [physicalDir, entry] of Object.entries(all.projects)) {
+      const suppressed = new Set<string>([...entry.pendingDelete, ...entry.restoreBlocked]);
+      if (suppressed.size === 0) continue;
+      paused += await this.serializeProjectMutation(physicalDir, async () => {
+        const currentGuard = this.guards.readProject(physicalDir);
+        if (currentGuard.status !== 'ready') return 0;
+        const currentSuppressed = new Set<string>([
+          ...currentGuard.pendingDelete,
+          ...currentGuard.restoreBlocked,
+        ]);
+        if (currentSuppressed.size === 0) return 0;
+        return this.pauseGuardedSchedulesUnlocked(physicalDir, currentSuppressed);
+      });
+    }
+    return paused;
+  }
+
+  /**
+   * Re-checks persisted guards and the current schedule row INSIDE the per-project cross-process
+   * lock before pausing a schedule whose dispatch was intercepted by a persisted guard.
+   * Ensures a late dispatch-triggered pause can never overwrite a concurrent valid restore.
+   */
+  async pauseIfStillGuarded(
+    workingDir: string,
+    configId: string,
+    scheduleId: string,
+    opts?: { exemptRunId?: string },
+  ): Promise<boolean> {
+    return this.serializeProjectMutation(workingDir, async () => {
+      const physicalDir = await physicalWorkingDir(workingDir);
+      const currentGuard = this.guards.readProject(physicalDir);
+      if (currentGuard.status !== 'ready') return false;
+      if (!currentGuard.pendingDelete.has(configId) && !currentGuard.restoreBlocked.has(configId)) {
+        return false;
+      }
+      const current = await this.deps.storage.get(scheduleId);
+      if (!current || current.source !== 'project' || current.projectConfigId !== configId) {
+        return false;
+      }
+      if (!current.workingDir || (await physicalWorkingDir(current.workingDir)) !== physicalDir) {
+        return false;
+      }
+      if (current.status === 'active'
+        || (current.status === 'expired' && (current.recurring || current.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(current.id, opts);
+        return true;
+      }
+      return false;
+    });
+  }
+
+  /**
+   * Pause or resume one project schedule inside the same per-project cross-process lock used by
+   * upsert/block/remove/reconcile and dispatch-triggered guard convergence.
+   */
+  async setSchedulePaused(
+    workingDir: string,
+    configId: string,
+    paused: boolean,
+    options: { assertCurrent?: () => void } = {},
+  ): Promise<void> {
+    options.assertCurrent?.();
+    return this.serializeProjectMutation(workingDir, async () => {
+      options.assertCurrent?.();
+      const target = (await this.projectSchedulesIn(workingDir))
+        .find((schedule) => schedule.projectConfigId === configId);
+      options.assertCurrent?.();
+      if (!target) throw new Error(`AUTOMATION_NOT_FOUND:${configId}`);
+      const canPause = target.status === 'active'
+        || (target.status === 'expired' && (target.recurring || target.lastFiredAt === undefined));
+      if (paused && canPause) await this.deps.scheduler.pause(target.id);
+      else if (!paused && target.status === 'paused') await this.deps.scheduler.resume(target.id);
+    });
+  }
+
+  private async pauseGuardedSchedulesUnlocked(
+    workingDir: string,
+    suppressedIds: ReadonlySet<string>,
+    existing?: readonly Schedule[],
+  ): Promise<number> {
+    if (suppressedIds.size === 0) return 0;
+    const rows = existing ?? await this.projectSchedulesIn(workingDir);
+    let paused = 0;
+    for (const schedule of rows) {
+      if (!schedule.projectConfigId || !suppressedIds.has(schedule.projectConfigId)) continue;
+      if (schedule.status === 'active'
+        || (schedule.status === 'expired' && (schedule.recurring || schedule.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(schedule.id);
+        paused += 1;
+      }
+    }
+    return paused;
+  }
+
   private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
     const teammateState = await this.deps.getTeammateProjectState?.(workingDirKey(workingDir));
     // The profile is removed before its directory. A queued discovery must not
@@ -197,13 +334,28 @@ export class ProjectAutomationLoader {
     if (teammateState === 'deleted') {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
     }
+    const physicalDir = await physicalWorkingDir(workingDir);
+    const guardState = this.guards.readProject(physicalDir);
+    if (guardState.status === 'unreadable') {
+      this.deps.logger.warn?.('[project-automation] guard file unreadable; skipping reconcile fail-closed', {
+        workingDir,
+      });
+      return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'parse-error' };
+    }
+    const suppressedIds = new Set<string>([
+      ...guardState.pendingDelete,
+      ...guardState.restoreBlocked,
+    ]);
+
     // Never accept a cached snapshot for an approval: the file may have changed
     // while its confirmation was visible.
     const read = await this.readProjectAutomations(workingDir, { force: true });
     if (read.kind === 'migration-incomplete') {
+      if (suppressedIds.size > 0) await this.pauseGuardedSchedulesUnlocked(workingDir, suppressedIds);
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'migration-incomplete' };
     }
     if (read.kind !== 'loaded') {
+      if (suppressedIds.size > 0) await this.pauseGuardedSchedulesUnlocked(workingDir, suppressedIds);
       return {
         workingDir,
         inserted: 0,
@@ -217,6 +369,10 @@ export class ProjectAutomationLoader {
     const hashChanged = lastReconciledHash !== read.configHash;
 
     const existing = await this.projectSchedulesIn(workingDir);
+    // Converge any guarded schedule that is still active (e.g. aborted after guard persist, before pause).
+    if (suppressedIds.size > 0) {
+      await this.pauseGuardedSchedulesUnlocked(workingDir, suppressedIds, existing);
+    }
     const byConfigId = new Map(
       existing
         .filter((schedule) => typeof schedule.projectConfigId === 'string')
@@ -226,6 +382,7 @@ export class ProjectAutomationLoader {
 
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
+      if (suppressedIds.has(config.id)) return false;
       const current = byConfigId.get(config.id);
       // Same physical folder by construction; compare against the row's own spelling so an
       // alias path does not look like a config change.
@@ -248,11 +405,20 @@ export class ProjectAutomationLoader {
     let updated = 0;
     let deleted = 0;
 
+    const isStillGuarded = (configId: string): boolean => {
+      const latest = this.guards.readProject(physicalDir);
+      return latest.status === 'unreadable'
+        || latest.pendingDelete.has(configId)
+        || latest.restoreBlocked.has(configId);
+    };
+
     for (const config of read.schedules) {
+      if (suppressedIds.has(config.id)) continue;
       const current = byConfigId.get(config.id);
       if (!current) {
         const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
         if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
+        if (isStillGuarded(config.id)) continue;
         await this.deps.scheduler.create(input);
         inserted += 1;
         continue;
@@ -263,6 +429,7 @@ export class ProjectAutomationLoader {
           const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
           await this.deps.validateSchedule(input, config);
         }
+        if (isStillGuarded(config.id)) continue;
         await this.deps.scheduler.update(
           current.id,
           scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
@@ -276,6 +443,11 @@ export class ProjectAutomationLoader {
         await this.deps.scheduler.delete(schedule.id);
         deleted += 1;
       }
+    }
+
+    const resolvedPendingDeletes = [...guardState.pendingDelete].filter((id) => !configIds.has(id));
+    if (resolvedPendingDeletes.length > 0) {
+      await this.guards.clearPendingDeletes(physicalDir, resolvedPendingDeletes);
     }
 
     const result: ReconcileResult = {
@@ -302,21 +474,24 @@ export class ProjectAutomationLoader {
     workingDir: string,
     config: ProjectScheduleConfig,
     /** Host writers (a teammate's own automations) must not replace a file they cannot read whole. */
-    options: { keepUnreadable?: boolean } = {},
+    options: { keepUnreadable?: boolean; assertCurrent?: () => void; paused?: boolean } = {},
   ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
     return this.serializeProjectMutation(workingDir, () => this.upsertScheduleUnlocked(workingDir, config, options));
   }
 
   private async upsertScheduleUnlocked(
     workingDir: string,
     config: ProjectScheduleConfig,
-    options: { keepUnreadable?: boolean },
+    options: { keepUnreadable?: boolean; assertCurrent?: () => void; paused?: boolean },
   ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
     if (await this.deps.getTeammateProjectState?.(workingDirKey(workingDir)) === 'deleted') {
       const err = new Error('project automations belong to a deleted teammate');
       (err as { code?: string }).code = 'PRECONDITION_FAILED';
       throw err;
     }
+    options.assertCurrent?.();
     if (!isProjectScheduleConfig(config)) {
       throwInvalidParams('invalid project schedule config');
     }
@@ -324,6 +499,7 @@ export class ProjectAutomationLoader {
       throwInvalidParams('project schedule id must be kebab-case ascii');
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
+    options.assertCurrent?.();
     if (options.keepUnreadable && read.kind !== 'loaded' && read.kind !== 'missing') {
       const err = new Error(`project automations unreadable (${read.kind}); left as it is`);
       (err as { code?: string }).code = 'PRECONDITION_FAILED';
@@ -336,6 +512,20 @@ export class ProjectAutomationLoader {
       : config.followTeammateModel ?? previous?.followTeammateModel };
     const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
     if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
+    options.assertCurrent?.();
+    // Look up the current scheduler record first so that an existing active schedule that must
+    // arrive paused is paused BEFORE its definition is updated (safe direction first).
+    const current = (await this.projectSchedulesIn(workingDir))
+      .find((s) => s.projectConfigId === config.id);
+    options.assertCurrent?.();
+    const shouldPrePause = current !== undefined && (
+      current.status === 'active'
+      || (current.status === 'expired' && (config.recurring !== false || current.lastFiredAt === undefined))
+    );
+    if (options.paused === true && shouldPrePause) {
+      await this.deps.scheduler.pause(current.id);
+      options.assertCurrent?.();
+    }
     const next: ProjectAutomationsFile = {
       version: 1,
       schedules: [
@@ -343,46 +533,147 @@ export class ProjectAutomationLoader {
         config,
       ],
     };
-    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
+    const writtenContent = await this.writeProjectAutomationsFile(workingDir, next, options.assertCurrent);
     // The save action approves this one definition, not unrelated repository data.
-    const current = (await this.projectSchedulesIn(workingDir))
-      .find((s) => s.projectConfigId === config.id);
+    const physicalDir = await physicalWorkingDir(workingDir);
+    const guardBefore = this.guards.readProject(physicalDir);
+    const wasGuarded = guardBefore.status === 'ready'
+      && (guardBefore.pendingDelete.has(config.id) || guardBefore.restoreBlocked.has(config.id));
     const inserted = current ? 0 : 1;
     const updated = current && schedulesDiffer(current, config, current.workingDir ?? workingDir,
       this.deps.supportsDesktopNotification) ? 1 : 0;
+    let persistedSchedule: Schedule | undefined = current;
     try {
-      if (!current) await this.deps.scheduler.create(input);
-      else if (updated) await this.deps.scheduler.update(
-        current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
-      );
+      options.assertCurrent?.();
+      if (!current) {
+        persistedSchedule = await this.deps.scheduler.create(options.paused ? { ...input, initialPaused: true } : input);
+      } else if (updated || wasGuarded) {
+        const updateInput = scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification);
+        persistedSchedule = await this.deps.scheduler.update(
+          current.id,
+          options.paused ? { ...updateInput, initialPaused: true } : updateInput,
+        );
+      }
     } catch (err) {
       // A rejected save (e.g. a model its computer cannot run) must not leave the rejected
       // choice in the project file while the saved automation keeps its old configuration.
       await this.restoreProjectAutomationsFile(workingDir, read, writtenContent);
       throw err;
     }
+    // Clear any prior pending-delete or restore-blocked guard only after both file and scheduler succeed.
+    await this.guards.clearConfig(physicalDir, config.id);
+    // If a concurrent dispatch-triggered pause converged the row to 'paused' right before this
+    // valid active restore acquired the per-project lock, resume it inside the same lock.
+    if (options.paused === false && persistedSchedule && persistedSchedule.status === 'paused') {
+      options.assertCurrent?.();
+      await this.deps.scheduler.resume(persistedSchedule.id);
+    }
     this.emit({ type: 'reconciled', workingDir, inserted, updated, deleted: 0,
       isFirstTime: !current, hashChanged: true });
     return { workingDir, inserted, updated, deleted: 0, skipped: null };
   }
 
-  async removeSchedule(workingDir: string, id: string): Promise<ReconcileResult> {
-    return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id));
+  /**
+   * Keep a local `schedules.json` definition for repair while blocking project `reconcile` from
+   * auto-importing or activating it (even when no scheduler row exists yet), and pause any live row.
+   */
+  async blockSchedule(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void } = {},
+  ): Promise<void> {
+    options.assertCurrent?.();
+    return this.serializeProjectMutation(workingDir, () => this.blockScheduleUnlocked(workingDir, id, options));
   }
 
-  private async removeScheduleUnlocked(workingDir: string, id: string): Promise<ReconcileResult> {
+  private async blockScheduleUnlocked(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void },
+  ): Promise<void> {
+    options.assertCurrent?.();
     if (!id.trim()) {
       throwInvalidParams('project schedule id is required');
     }
-    const read = await this.readProjectAutomationsFromDisk(workingDir);
-    if (read.kind === 'loaded') {
-      await this.writeProjectAutomationsFile(workingDir, {
-        version: 1, schedules: read.schedules.filter((item) => item.id !== id),
-      });
-    }
+    const physicalDir = await physicalWorkingDir(workingDir);
+    options.assertCurrent?.();
+    await this.guards.addRestoreBlocked(physicalDir, id, options.assertCurrent);
+    options.assertCurrent?.();
     const selected = (await this.projectSchedulesIn(workingDir))
       .filter((s) => s.projectConfigId === id);
-    for (const schedule of selected) await this.deps.scheduler.delete(schedule.id);
+    for (const schedule of selected) {
+      options.assertCurrent?.();
+      if (schedule.status === 'active'
+        || (schedule.status === 'expired' && (schedule.recurring || schedule.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(schedule.id);
+      }
+    }
+  }
+
+  async removeSchedule(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void } = {},
+  ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
+    return this.serializeProjectMutation(workingDir, () => this.removeScheduleUnlocked(workingDir, id, options));
+  }
+
+  private async removeScheduleUnlocked(
+    workingDir: string,
+    id: string,
+    options: { assertCurrent?: () => void },
+  ): Promise<ReconcileResult> {
+    options.assertCurrent?.();
+    if (!id.trim()) {
+      throwInvalidParams('project schedule id is required');
+    }
+    const physicalDir = await physicalWorkingDir(workingDir);
+    options.assertCurrent?.();
+    // Step 1: persist pendingDelete guard BEFORE pausing or touching schedules.json so even when
+    // the scheduler table has no row yet, an interrupted deletion never lets project reconcile
+    // import the lingering file entry as active.
+    await this.guards.addPendingDelete(physicalDir, id, options.assertCurrent);
+    options.assertCurrent?.();
+    // Step 2 (safe direction first): pause live/expired scheduler records BEFORE editing
+    // schedules.json so active runs stop immediately and the schedule cannot fire.
+    const selected = (await this.projectSchedulesIn(workingDir))
+      .filter((s) => s.projectConfigId === id);
+    for (const schedule of selected) {
+      options.assertCurrent?.();
+      if (schedule.status === 'active'
+        || (schedule.status === 'expired' && (schedule.recurring || schedule.lastFiredAt === undefined))) {
+        await this.deps.scheduler.pause(schedule.id);
+      }
+    }
+    options.assertCurrent?.();
+    // Step 3: re-read and strip the entry from schedules.json. On transient I/O or unreadable file
+    // errors, preserve both paused scheduler rows and the pendingDelete guard and throw a retryable
+    // error instead of deleting the paused rows and claiming success.
+    const read = await this.readProjectAutomationsFromDisk(workingDir);
+    options.assertCurrent?.();
+    if (read.kind === 'read-error') {
+      throw read.error instanceof Error ? read.error : new Error(String(read.error));
+    }
+    if (read.kind === 'migration-incomplete' || read.kind === 'parse-error') {
+      throwPreconditionFailed(
+        read.kind === 'migration-incomplete'
+          ? 'project automations migration is incomplete; retry removal later'
+          : 'project automations file is unreadable; retry removal later',
+      );
+    }
+    if (read.kind === 'loaded' && read.schedules.some((item) => item.id === id)) {
+      await this.writeProjectAutomationsFile(workingDir, {
+        version: 1, schedules: read.schedules.filter((item) => item.id !== id),
+      }, options.assertCurrent);
+    }
+    // Step 4: delete the (already paused) scheduler records.
+    for (const schedule of selected) {
+      options.assertCurrent?.();
+      await this.deps.scheduler.delete(schedule.id);
+    }
+    // Step 5: clear pendingDelete / restoreBlocked only after both file and scheduler are clean.
+    await this.guards.clearConfig(physicalDir, id);
     return { workingDir, inserted: 0, updated: 0, deleted: selected.length, skipped: null };
   }
 
@@ -413,25 +704,46 @@ export class ProjectAutomationLoader {
       }
       cleanup?.assertCurrent();
       await cleanup?.finish();
-      if (cleanup) this.cache.delete(path.resolve(workingDir));
+      const physicalDir = await physicalWorkingDir(workingDir);
+      await this.guards.clearProject(physicalDir);
+      if (cleanup) this.cache.delete(physicalDir);
       return existing.length;
     });
   }
 
-  /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
+  /** Keep file snapshots, validation, DB writes and deletion in the same project order across instances/processes. */
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
-    const key = workingDirKey(workingDir);
-    const previous = this.mutationTails.get(key) ?? Promise.resolve();
+    const key = await physicalWorkingDir(workingDir);
+    const previous = sharedProjectMutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const tail = previous.then(() => gate);
-    this.mutationTails.set(key, tail);
+    sharedProjectMutationTails.set(key, tail);
     await previous;
     try {
-      return await mutation();
+      if (!this.deps.guardState) {
+        return await mutation();
+      }
+      const guardFile = this.deps.guardState.filePath();
+      const lockDir = path.dirname(guardFile);
+      const lockHash = createHash('sha256').update(key).digest('hex').slice(0, 24);
+      const lockPath = path.join(lockDir, `project-automation-${lockHash}.lock`);
+      await fs.mkdir(lockDir, { recursive: true });
+      return await withCrossProcessLock(
+        lockPath,
+        { label: 'project-automation-project', waitMs: PROJECT_LOCK_WAIT_MS },
+        async (lock) => {
+          if (!lock.held) {
+            const err = new Error('Project automation lock is busy in another process');
+            (err as { code?: string }).code = 'PROJECT_AUTOMATION_BUSY';
+            throw err;
+          }
+          return await mutation();
+        },
+      );
     } finally {
       release();
-      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
+      if (sharedProjectMutationTails.get(key) === tail) sharedProjectMutationTails.delete(key);
     }
   }
 
@@ -440,7 +752,7 @@ export class ProjectAutomationLoader {
     options: { force?: boolean } = {},
   ): Promise<CachedRead> {
     if (!workingDir) return { kind: 'missing' };
-    const key = path.resolve(workingDir);
+    const key = await physicalWorkingDir(workingDir);
     const now = Date.now();
     const cached = this.cache.get(key);
     if (!options.force && cached && now - cached.ts < CACHE_TTL_MS) {
@@ -455,7 +767,9 @@ export class ProjectAutomationLoader {
       pending.finally(() => this.inflight.delete(key));
     }
     const value = await pending;
-    this.cache.set(key, { value, ts: Date.now() });
+    if (value.kind !== 'read-error') {
+      this.cache.set(key, { value, ts: Date.now() });
+    }
     return value;
   }
 
@@ -472,7 +786,7 @@ export class ProjectAutomationLoader {
         workingDir,
         error: err instanceof Error ? err.message : String(err),
       });
-      return { kind: 'parse-error' };
+      return { kind: 'read-error', error: err };
     }
 
     try {
@@ -526,7 +840,7 @@ export class ProjectAutomationLoader {
         error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
       });
     } finally {
-      this.cache.delete(path.resolve(workingDir));
+      this.cache.delete(await physicalWorkingDir(workingDir));
       if (tmpPath) await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
         this.deps.logger.warn?.('[project-automation] restore temp cleanup failed', {
           workingDir,
@@ -539,16 +853,25 @@ export class ProjectAutomationLoader {
   private async writeProjectAutomationsFile(
     workingDir: string,
     file: ProjectAutomationsFile,
+    assertCurrent?: () => void,
   ): Promise<string> {
+    assertCurrent?.();
     const filePath = path.join(workingDir, AUTOMATIONS_REL_PATH);
     const dir = path.dirname(filePath);
     await fs.mkdir(dir, { recursive: true });
+    assertCurrent?.();
     const tmpPath = path.join(dir, `schedules.json.tmp.${randomUUID()}`);
     const content = `${JSON.stringify(file, null, 2)}\n`;
     await fs.writeFile(tmpPath, content, 'utf8');
-    await fs.rename(tmpPath, filePath);
+    try {
+      assertCurrent?.();
+      await fs.rename(tmpPath, filePath);
+    } catch (error) {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+      throw error;
+    }
     // A read cached before this write (e.g. "no file yet") must not hide it.
-    this.cache.delete(path.resolve(workingDir));
+    this.cache.delete(await physicalWorkingDir(workingDir));
     return content;
   }
 
@@ -558,19 +881,7 @@ export class ProjectAutomationLoader {
    * and comparisons resolve aliases instead of treating each spelling as its own project (#13669).
    */
   private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
-    const target = await physicalWorkingDir(workingDir);
-    const bySpelling = new Map<string, string>();
-    const matches: Schedule[] = [];
-    for (const schedule of await this.deps.storage.list()) {
-      if (schedule.source !== 'project' || !schedule.workingDir) continue;
-      let physical = bySpelling.get(schedule.workingDir);
-      if (physical === undefined) {
-        physical = await physicalWorkingDir(schedule.workingDir);
-        bySpelling.set(schedule.workingDir, physical);
-      }
-      if (physical === target) matches.push(schedule);
-    }
-    return matches;
+    return listProjectSchedulesIn(workingDir, await this.deps.storage.list());
   }
 
   private async listKnownWorkingDirs(): Promise<string[]> {
@@ -735,6 +1046,37 @@ function normalizeNotify(
   };
 }
 
+/**
+ * Production dispatch-guard wrapper: intercepts guarded project schedules before execution and
+ * converges any still-guarded active row to `paused` through `loader.pauseIfStillGuarded(...)`
+ * under the same per-project cross-process lock used by restores and deletes.
+ */
+export function wrapWithProjectAutomationGuard(
+  runner: ScheduleRunner,
+  guardStore: ProjectAutomationGuardStore,
+  getLoader: () => Pick<ProjectAutomationLoader, 'pauseIfStillGuarded'> | null,
+  onGuardEvent?: (
+    schedule: Schedule,
+    reason: ProjectAutomationDispatchBlockReason,
+    runId: string,
+  ) => void,
+): ScheduleRunner {
+  return withProjectAutomationGuard(runner, guardStore, (schedule, reason, runId) => {
+    onGuardEvent?.(schedule, reason, runId);
+    if (reason !== 'unreadable' && schedule.workingDir && schedule.projectConfigId) {
+      const loader = getLoader();
+      if (loader) {
+        void loader.pauseIfStillGuarded(
+          schedule.workingDir,
+          schedule.projectConfigId,
+          schedule.id,
+          { exemptRunId: runId },
+        ).catch(() => {});
+      }
+    }
+  });
+}
+
 export const __testing = {
   scheduleConfigToUpdateInput,
 };
@@ -744,11 +1086,35 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
 }
 
 /**
+ * Stored project schedules that mean the same physical folder as `workingDir`. Shared across the
+ * loader, companion project host, and routine migrators so symlink/junction aliases resolve to the
+ * same project record (#13669).
+ */
+export async function listProjectSchedulesIn(
+  workingDir: string,
+  allSchedules: readonly Schedule[],
+): Promise<Schedule[]> {
+  const target = await physicalWorkingDir(workingDir);
+  const bySpelling = new Map<string, string>();
+  const matches: Schedule[] = [];
+  for (const schedule of allSchedules) {
+    if (schedule.source !== 'project' || !schedule.workingDir) continue;
+    let physical = bySpelling.get(schedule.workingDir);
+    if (physical === undefined) {
+      physical = await physicalWorkingDir(schedule.workingDir);
+      bySpelling.set(schedule.workingDir, physical);
+    }
+    if (physical === target) matches.push(schedule);
+  }
+  return matches;
+}
+
+/**
  * The same folder once aliases are resolved. Called once per distinct folder per operation, so
  * the result is not cached: a retargeted link or a folder that appears later must not stay stale.
  * Missing folders keep their resolved spelling.
  */
-async function physicalWorkingDir(workingDir: string): Promise<string> {
+export async function physicalWorkingDir(workingDir: string): Promise<string> {
   let physical: string;
   try {
     physical = await fs.realpath(workingDir);
@@ -866,5 +1232,11 @@ function isNodeError(err: unknown): err is NodeJS.ErrnoException {
 function throwInvalidParams(message: string): never {
   const err = new Error(message);
   (err as { code?: string }).code = 'INVALID_PARAMS';
+  throw err;
+}
+
+function throwPreconditionFailed(message: string): never {
+  const err = new Error(message);
+  (err as { code?: string }).code = 'PRECONDITION_FAILED';
   throw err;
 }

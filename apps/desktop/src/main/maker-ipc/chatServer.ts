@@ -28,7 +28,7 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
-import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
+import { migrateLocalGroups, type ChatApi, type ChatApiOptions, type ChatContentBlock } from './chatServerMigration.js';
 import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, missingGroupCode, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
@@ -74,7 +74,7 @@ import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
-import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
+import { startCompanionCloud, type CompanionCloudRuntime, type CompanionRefreshOptions } from '../companion-cloud/runtime.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
@@ -336,7 +336,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     attentionGroups.delete(roomId);
     deps.onChatGroupAttention?.(roomId, null, current);
   };
-  const syncPersonalList = async (force = false, request = api) => {
+  const syncPersonalList = async (force = false, request: ChatApi = chatApi) => {
     if (supportsListRemoval) await (force ? personalList.sync(request) : personalList.ensureSynced(request));
   };
   personalList.subscribe(row => {
@@ -368,6 +368,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let companion: CompanionCloudRuntime | undefined;
   let companionSelf: string | null = null;
   let actorsStale = false;
+  let actorsInvalidated = false;
+  let registerGeneration = 0;
+  let actorInvalidationEpoch = 0;
+  /** Mark the actor registry stale and synchronously revoke write authority of any in-flight register/reconcile/materialize pass. */
+  function invalidateActors() {
+    actorsStale = true;
+    actorsInvalidated = true;
+    registerGeneration++;
+    actorInvalidationEpoch++;
+  }
   // Companions the server reported disabled are not polled from the cached registry again until
   // /actors is re-read; a failing re-registration would otherwise repeat the probe every 2s.
   const disabledUntilRead = new Set<string>();
@@ -582,9 +592,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     authRefresh = attempt;
     return attempt.promise;
   }
-  function api<T>(route: string, method = 'GET', data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate): Promise<T> {
+  function api<T>(
+    route: string,
+    method = 'GET',
+    data?: unknown,
+    actorId?: string,
+    retried = false,
+    successStatus?: number,
+    gate?: typeof workGate,
+    assertCurrent?: () => void | Promise<void>,
+  ): Promise<T> {
     const roomId = method === 'GET' ? /^\/conversations\/([^/]+)\/snapshot$/.exec(route)?.[1] : undefined;
-    if (!roomId) return request(route, method, data, actorId, retried, successStatus, gate);
+    if (!roomId) return request(route, method, data, actorId, retried, successStatus, gate, false, assertCurrent);
     if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
     try { gate?.check(); } catch (error) { return Promise.reject(error); }
     if (Date.now() < snapshotRetryAt) return Promise.reject(new SnapshotReadDeferred(snapshotRetryAt));
@@ -595,7 +614,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const subscribed = rooms.has(roomId);
     const pending = subscribed ? pendingSnapshots.get(key) : undefined;
     if (pending) return pending as Promise<T>;
-    const read = request<T>(route, method, data, actorId, retried, successStatus, gate).catch(error => {
+    const read = request<T>(route, method, data, actorId, retried, successStatus, gate, false, assertCurrent).catch(error => {
       if (error instanceof ChatResponseError && error.status === 429) {
         const now = Date.now();
         snapshotRetryAt = Math.max(snapshotRetryAt, now + 1_000, error.retryAt ?? now + SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
@@ -605,14 +624,29 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false): Promise<T> {
-    if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
-    try { gate?.check(); } catch (error) { return Promise.reject(error); }
-    if (!config.baseUrl) return Promise.reject(new Error('CHAT_ENDPOINT_UNAVAILABLE'));
+  function chatApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions): Promise<T> {
+    return api<T>(route, method, data, actorId, false, undefined, undefined, options?.assertCurrent);
+  }
+  async function request<T>(
+    route: string,
+    method: string,
+    data?: unknown,
+    actorId?: string,
+    retried = false,
+    successStatus?: number,
+    gate?: typeof workGate,
+    transportRetried = false,
+    assertCurrent?: () => void | Promise<void>,
+  ): Promise<T> {
+    if (!current()) throw new Error('OWNER_CHANGED');
+    await assertCurrent?.();
+    if (!current()) throw new Error('OWNER_CHANGED');
+    gate?.check();
+    if (!config.baseUrl) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
     const url = new URL(`${config.baseUrl}/v1${route}`);
-    if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) return Promise.reject(new Error('INVALID_CHAT_ENDPOINT'));
+    if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) throw new Error('INVALID_CHAT_ENDPOINT');
     const token = getAccessToken();
-    if (!token) return Promise.reject(new Error('AUTH_REQUIRED'));
+    if (!token) throw new Error('AUTH_REQUIRED');
     const started = Date.now();
     // Read only when the server refuses the request as malformed (see the failure log below).
     const callSite = new Error();
@@ -623,7 +657,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...(actorId ? { 'X-Chat-Actor': actorId } : {}),
     };
     const body = data === undefined ? undefined : JSON.stringify(data);
-    return performChatHttpRequest({ url, method, headers, body }).then(async res => {
+    let replay: 'auth' | 'transport' | null = null;
+    try {
+      const res = await performChatHttpRequest({ url, method, headers, body });
       if (!current()) throw new Error('OWNER_CHANGED');
       const status = res.status;
       const deadline = (status === 429 || status === 503) ? retryAfterDeadline({ headers: res.headers }) : undefined;
@@ -641,35 +677,42 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         if (await refreshRejectedToken(token, !!gate) && current()) {
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried);
+          replay = 'auth';
         }
       }
-      if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
-      if (successStatus && status !== successStatus) throw new Error('CHAT_RESPONSE_INVALID');
-      return value as T;
-    }).catch(error => {
+      if (!replay) {
+        if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
+        if (successStatus && status !== successStatus) throw new Error('CHAT_RESPONSE_INVALID');
+        return value as T;
+      }
+    } catch (error) {
       // Idempotent GETs recover transparently from one idle/mid-flight socket or HTTP/2 stream reset.
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true);
+        replay = 'transport';
+      } else {
+        gate?.observe(error);
+        if (error instanceof WorkRequestDeferred) throw error;
+        const routeTemplate = route.split('?')[0].split('/').map(part =>
+          CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
+        const operation = data && typeof data === 'object' && 'operationId' in data ? data.operationId : null;
+        const details = error instanceof ChatResponseError ? detailsDiagnostic(error.details) : undefined;
+        // A malformed request repeats until its caller changes; name the caller and the non-ID slot
+        // so the template alone (`/conversations/:id/messages/:id`) is not all there is to go on.
+        const malformed = error instanceof ChatResponseError && error.status === 400;
+        const nonIds = malformed ? chatRouteNonIds(route) : [];
+        const caller = malformed ? chatRequestCaller(callSite.stack) : undefined;
+        deps.log?.warn('Chat request failed', { route: routeTemplate, method, durationMs: Date.now() - started,
+          ...(typeof operation === 'string' ? { trace: createHash('sha256').update(operation).digest('hex').slice(0, 16) } : {}), ...chatErrorDiagnostic(error),
+          ...(details === undefined ? {} : { details }), ...(caller ? { caller } : {}), ...(nonIds.length ? { nonIds } : {}) });
+        throw error;
       }
-      gate?.observe(error);
-      if (error instanceof WorkRequestDeferred) throw error;
-      const routeTemplate = route.split('?')[0].split('/').map(part =>
-        CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
-      const operation = data && typeof data === 'object' && 'operationId' in data ? data.operationId : null;
-      const details = error instanceof ChatResponseError ? detailsDiagnostic(error.details) : undefined;
-      // A malformed request repeats until its caller changes; name the caller and the non-ID slot
-      // so the template alone (`/conversations/:id/messages/:id`) is not all there is to go on.
-      const malformed = error instanceof ChatResponseError && error.status === 400;
-      const nonIds = malformed ? chatRouteNonIds(route) : [];
-      const caller = malformed ? chatRequestCaller(callSite.stack) : undefined;
-      deps.log?.warn('Chat request failed', { route: routeTemplate, method, durationMs: Date.now() - started,
-        ...(typeof operation === 'string' ? { trace: createHash('sha256').update(operation).digest('hex').slice(0, 16) } : {}), ...chatErrorDiagnostic(error),
-        ...(details === undefined ? {} : { details }), ...(caller ? { caller } : {}), ...(nonIds.length ? { nonIds } : {}) });
-      throw error;
-    });
+    }
+    if (replay === 'auth') {
+      return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, assertCurrent);
+    }
+    return request<T>(route, method, data, actorId, retried, successStatus, gate, true, assertCurrent);
   }
-  const media = createChatMedia(api, current, config.baseUrl, deps.log, { allowLoopback: !app.isPackaged && process.env.XDT_ISOLATED === '1' && config.baseUrl === 'http://127.0.0.1:3018' });
+  const media = createChatMedia(chatApi, current, config.baseUrl, deps.log, { allowLoopback: !app.isPackaged && process.env.XDT_ISOLATED === '1' && config.baseUrl === 'http://127.0.0.1:3018' });
   const threads = createThreadProjection<Message>({
     threadPage: (roomId, rootId, limit, before) => history()?.page<Message>(roomId,
       new URLSearchParams({ threadRootId: rootId, limit: String(limit), ...(before ? { before } : {}) }))
@@ -814,7 +857,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       nextRetries.set(group.id, retry);
       return false;
     });
-    await migrateLocalGroups({ api, current, selfId,
+    await migrateLocalGroups({ api: chatApi, current, selfId,
       onRoom: (source, room) => { upgradedGroups.set(source, room); upgradeErrors.delete(source); changed(room); },
       afterMessages: async (source, room) => {
         const [group] = await db.select().from(botGroups).where(eq(botGroups.id, source)).limit(1);
@@ -958,18 +1001,52 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return room;
   };
   /** Publish one companion's name and avatar to its actor (home copy only). */
-  async function publishActorProfile(profile: typeof profiles[number], found: Actor, request: typeof workApi) {
+  async function publishActorProfile(
+    profile: typeof profiles[number],
+    found: Actor,
+    request: ChatApi,
+    guard?: { expectedActorId?: string; assertActor?: () => void },
+  ) {
+    if (guard?.expectedActorId && found.id !== guard.expectedActorId) {
+      guard.assertActor?.();
+      throw new Error('NOT_HOME');
+    }
     // Only the confirmed home installation publishes (same predicate as claiming work).
     if (companionHome && (found.homeDeviceId !== selfDeviceId || !!companion?.isShadowed(profile.id)
-      || !companion?.installConfirmed(profile.id))) return;
+      || !companion?.installConfirmed(profile.id))) {
+      guard?.assertActor?.();
+      return;
+    }
+    const startEpoch = actorInvalidationEpoch;
+    const assertCurrent = () => {
+      if (!current()) throw new Error('OWNER_CHANGED');
+      guard?.assertActor?.();
+      if (!companionHome) return;
+      if (actorsInvalidated || actorInvalidationEpoch !== startEpoch) throw new Error('NOT_HOME');
+      const liveActor = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
+      const entry = companion?.state.bot(profile.id);
+      if (!liveActor || liveActor.id !== found.id || liveActor.homeDeviceId !== selfDeviceId
+        || !!companion?.isShadowed(profile.id) || !companion?.installConfirmed(profile.id)
+        || (entry && entry.actorId !== found.id)) {
+        throw new Error('NOT_HOME');
+      }
+    };
+    assertCurrent();
     const saved = companionHome ? await readCompanionActorProfile(profile.id) : { profile, keepCloudAvatar: false };
+    assertCurrent();
     if (saved.profile.status !== 'active') return;
-    const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
     await publishCompanionActorProfile({
       actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
       async uploadAvatar(media) {
-        const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
-          { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
+        assertCurrent();
+        const uploaded = await uploadPublicAsset({
+          fetchImpl: (url, init) => {
+            assertCurrent();
+            return net.fetch(url, init);
+          },
+          getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'),
+          getToken: getAccessToken,
+        }, { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
         if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
         return uploaded.publicUrl;
       },
@@ -987,13 +1064,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return Promise.resolve();
   }
   /** Changes to names, avatars or local companions alter every projection, including reused summaries. */
+  const readOnlyActorFor = (botId: string, options: CompanionRefreshOptions): string | null | undefined => {
+    if (options.readOnlyForBotId === botId) return options.expectedActorId ?? null;
+    return companion?.handOverActorId?.(botId);
+  };
+  const isReadOnlyBot = (botId: string, options: CompanionRefreshOptions): boolean =>
+    readOnlyActorFor(botId, options) !== undefined;
   let registryKey = '';
-  async function register(mode: 'background' | 'foreground', foregroundApi = api): Promise<void> {
+  async function register(
+    mode: 'background' | 'foreground',
+    foregroundApi: ChatApi = chatApi,
+    options: CompanionRefreshOptions = {},
+  ): Promise<void> {
     const refreshActors = groupIdentity.pending();
     if (refreshActors) return mode === 'background' ? refreshActors : refreshActors.catch(error => {
       // A user action may share a passive refresh, but an unsent background
       // request is not a failed user request. Continue in the action's channel.
-      if (error instanceof WorkRequestDeferred) return register('foreground', foregroundApi);
+      if (error instanceof WorkRequestDeferred) return register('foreground', foregroundApi, options);
       throw error;
     });
     if (selfId && groupIdentity.fresh() && !actorsStale) return;
@@ -1003,6 +1090,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     const request = mode === 'foreground' ? foregroundApi : workApi;
     return groupIdentity.refresh(() => (async () => {
+      const passGeneration = ++registerGeneration;
+      const isPassCurrent = () => current() && passGeneration === registerGeneration;
       actorsStale = false;
       const profileRevision = localProfilesRevision;
       profiles = await getDbClient().drizzle.select().from(botProfiles).where(undefined);
@@ -1052,24 +1141,40 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // A report arriving while this read is in flight may postdate it and stays excluded.
       const reread = [...disabledUntilRead];
       actors = await readChatActors(request);
+      if (!isPassCurrent()) return;
+      actorsInvalidated = false;
       for (const actorId of reread) disabledUntilRead.delete(actorId);
+      let skippedReadOnly = false;
       for (const profile of profiles.filter(p => p.status === 'active')) {
+        if (!isPassCurrent()) return;
+        if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
         if (actors.some(a => a.kind === 'bot' && a.externalId === profile.id)) continue;
         actors.push(await request<Actor>('/actors', 'POST', { operationId: randomUUID(), kind: 'bot', externalId: profile.id, name: profile.displayName }));
+        if (!isPassCurrent()) return;
       }
       // Homes first: only the home's own copy may publish the companion's name and avatar.
-      await syncCompanionHomes(request);
+      if (await syncCompanionHomes(request, options, passGeneration)) skippedReadOnly = true;
+      if (!isPassCurrent()) return;
       const failures = new Map<string, unknown>();
       for (const profile of profiles.filter(p => p.status === 'active')) {
-        const found = actors.find(a => a.kind === 'bot' && a.externalId === profile.id);
+        if (!isPassCurrent()) return;
+        if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
+        const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
         if (!found) continue;
-        try { await publishActorProfile(profile, found, request); } catch (error) {
+        try {
+          await publishActorProfile(profile, found, request, {
+            assertActor: () => { if (!isPassCurrent()) throw new Error('NOT_HOME'); },
+          });
+        } catch (error) {
           if (!current()) throw error;
+          if (!isPassCurrent()) return;
           failures.set(profile.id, error);
           deps.log?.warn('Companion name / avatar not published', { actorId: found.id, ...chatErrorDiagnostic(error) });
         }
       }
+      if (!isPassCurrent()) return;
       profileFailures = failures;
+      if (skippedReadOnly) actorsStale = true;
       registrationFailures = 0; registrationRetryAt = 0;
       const key = JSON.stringify([selfId, assistantActorId, actors.map(a => [a.id, a.kind, a.externalId, a.name, a.avatar ?? null]),
         profiles.map(p => [p.id, p.status, p.displayName, p.avatar, p.avatarColor])]);
@@ -1092,18 +1197,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }), current);
   }
   /** Claim empty homes for this computer and publish where every companion runs. */
-  async function syncCompanionHomes(request: typeof workApi) {
+  async function syncCompanionHomes(request: typeof workApi, options: CompanionRefreshOptions = {}, passGeneration = registerGeneration): Promise<boolean> {
     const host = deps.companionCloud;
-    if (!host || !current()) return;
+    if (!host || !current()) return false;
     if (!companionHome || !selfDeviceId) {
       companion?.dispose(); companion = undefined;
       host.homes.update(companionSnapshot({ enabled: false, selfDeviceId, humanActorId: selfId || null, actors: [] }));
-      return;
+      return false;
     }
     const self = selfDeviceId;
     if (companion && companionSelf !== self) { companion.dispose(); companion = undefined; }
     companionSelf = self;
-    companion ??= startCompanionCloud({ api, backgroundMirror: { api: backgroundApi, check: backgroundGate.check }, backgroundIdentity: { api: workApi, isDeferred: error => error instanceof WorkRequestDeferred },
+    companion ??= startCompanionCloud({ api: chatApi, backgroundMirror: { api: backgroundApi, check: backgroundGate.check }, backgroundIdentity: { api: workApi, isDeferred: error => error instanceof WorkRequestDeferred },
       host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current, log: deps.log,
       transcript: deps.chatHistoryStore ? async (roomId, actorId, refresh) => {
         // Keep message-time ordering for imported history, but reuse covered pages after delta sync.
@@ -1130,23 +1235,67 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       bots: () => actors.filter(a => a.kind === 'bot' && !a.disabled && a.homeDeviceId === self && localBot(a.id)?.status === 'active'
         && !companion?.isShadowed(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
       paused: botId => profiles.find(p => p.id === botId)?.status === 'paused',
-      actors: () => actors, refresh: () => refreshHomes('background'), refreshForeground: () => refreshHomes('foreground'),
+      actors: () => actors,
+      actorsState: () => ({ valid: !actorsInvalidated, epoch: actorInvalidationEpoch }),
+      refresh: refreshOptions => refreshHomes('background', refreshOptions),
+      refreshForeground: refreshOptions => refreshHomes('foreground', refreshOptions),
       publish: publishHomes, syncProfile: syncActorProfiles,
       // A copy that stops or starts being hidden changes who can follow tasks (the built-in follow-up routine).
       onShadowChanged: signalBotProfilesChanged,
       // The owner's attachments go with the conversation; other devices download them from the room.
-      media: { upload: async (room, source, files, author) => {
+      media: { upload: async (room, source, files, author, assertCurrent) => {
         // The conversation mirror is not a file backup: large files stay a name in the room.
-        for (const file of files) if (file.path && (await fsp.stat(file.path)).size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
-        return media.upload(room, source, files, author);
+        for (const file of files) {
+          await assertCurrent?.();
+          if (file.path) {
+            const stat = await fsp.stat(file.path);
+            await assertCurrent?.();
+            if (stat.size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
+          }
+        }
+        return media.upload(room, source, files, author, assertCurrent);
       }, download: (room, mediaId) => media.download(room, mediaId) },
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
+    const passActors = actors;
+    const isRefreshCurrent = () => current() && passGeneration === registerGeneration && actors === passActors;
+    if (!isRefreshCurrent()) return false;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
-      botIds: profiles.filter(p => p.status === 'active').map(p => p.id), isDemoted: botId => runtime.state.isDemoted(botId) });
-    if (!current()) return;
-    await runtime.reconcile(profiles.map(p => ({ id: p.id, status: p.status })));
+      botIds: profiles.filter(p => p.status === 'active' && !isReadOnlyBot(p.id, options)).map(p => p.id),
+      isDemoted: botId => runtime.state.isDemoted(botId) || isReadOnlyBot(botId, options) || !isRefreshCurrent() });
+    if (!isRefreshCurrent()) return false;
+    const skipBotIds = new Set<string>();
+    const onlyActorForBot = new Map<string, string>();
+    const candidateBotIds = new Set<string>([
+      ...profiles.map(p => p.id),
+      ...actors.filter(a => a.kind === 'bot').map(a => a.externalId),
+      ...(options.readOnlyForBotId ? [options.readOnlyForBotId] : []),
+    ]);
+    for (const botId of candidateBotIds) {
+      const expectedActorId = readOnlyActorFor(botId, options);
+      if (expectedActorId === undefined) continue;
+      const fresh = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+      // During a read-only hand-over refresh, only allow pure local demotion when the exact
+      // original actor confirmed moving to another device; skip replacements, disappearances,
+      // historical disabled actors, and same-device entries so no side effects run.
+      const confirmedMovedAway = expectedActorId !== null && fresh?.id === expectedActorId
+        && !!fresh.homeDeviceId && fresh.homeDeviceId !== self;
+      if (confirmedMovedAway) onlyActorForBot.set(botId, expectedActorId);
+      else skipBotIds.add(botId);
+    }
+    const skippedReadOnly = skipBotIds.size > 0 || onlyActorForBot.size > 0
+      || profiles.some(p => p.status === 'active' && isReadOnlyBot(p.id, options));
+    await runtime.reconcile(
+      profiles.map(p => ({ id: p.id, status: p.status })),
+      {
+        ...(skipBotIds.size ? { skipBotIds } : {}),
+        ...(onlyActorForBot.size ? { onlyActorForBot } : {}),
+        isCurrent: isRefreshCurrent,
+      },
+    );
+    if (!isRefreshCurrent()) return skippedReadOnly;
     publishHomes();
+    return skippedReadOnly;
   }
   function publishHomes() {
     const host = deps.companionCloud;
@@ -1162,21 +1311,47 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup }));
   }
   /** Publish name and avatar now (before handing `botId` over); unlike refreshHomes, its failure surfaces. */
-  async function syncActorProfiles(botId: string) {
-    actorsStale = true;
+  async function syncActorProfiles(botId: string, options?: { expectedActorId?: string; assertActor?: () => void }) {
+    options?.assertActor?.();
+    invalidateActors();
     // A pass already in flight may have read the profiles before the latest edit.
     await groupIdentity.pending()?.catch(() => undefined);
+    options?.assertActor?.();
+    if (options?.expectedActorId || options?.assertActor) {
+      actorsStale = true;
+      await register('foreground', chatApi, {
+        readOnlyForBotId: botId,
+        ...(options.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
+      });
+      const profile = profiles.find(p => p.id === botId && p.status === 'active');
+      const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+      if (!profile || !found || (options.expectedActorId && found.id !== options.expectedActorId)) {
+        actorsStale = true;
+        options.assertActor?.();
+        throw new Error('NOT_HOME');
+      }
+      try {
+        options.assertActor?.();
+      } catch (error) {
+        actorsStale = true;
+        throw error;
+      }
+      await publishActorProfile(profile, found, chatApi, options);
+      options.assertActor?.();
+      return;
+    }
     await register('foreground');
     const failure = profileFailures.get(botId);
     if (failure) throw failure;
   }
   /** Another device moved a companion: re-read actors now instead of after the throttle. */
-  async function refreshHomes(mode: 'background' | 'foreground') {
-    actorsStale = true;
+  async function refreshHomes(mode: 'background' | 'foreground', options?: CompanionRefreshOptions) {
+    invalidateActors();
     // A refresh already in flight may have read the previous actor list.
     await groupIdentity.pending()?.catch(() => undefined);
+    if (options?.readOnlyForBotId) actorsStale = true;
     if (!actorsStale || !current()) return;
-    await register(mode).then(() => triggerClaim(undefined, 'reconnect')).catch(error => deps.log?.warn('Companion home refresh failed', chatErrorDiagnostic(error)));
+    await register(mode, chatApi, options).then(() => triggerClaim(undefined, 'reconnect')).catch(error => deps.log?.warn('Companion home refresh failed', chatErrorDiagnostic(error)));
   }
   /**
    * Follow a room from a cursor whose state has already been read. A snapshot cursor skips
@@ -1244,10 +1419,31 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         listRetry.unref?.();
       });
     };
-    ws.on('message', raw => { frames = frames.then(async () => {
+    ws.on('message', raw => {
+      if (!current() || socket !== ws) return;
+      // Revoke in-flight register/reconcile/materialize write authority synchronously before any
+      // queued frames, read-state persistence, or list resync await can delay invalidation.
+      let parsedEvent: any;
+      try {
+        parsedEvent = JSON.parse(String(raw));
+      } catch {
+        frames = frames.then(() => { if (current() && socket === ws) ws.close(); });
+        return;
+      }
+      if (parsedEvent?.scope === `actor:${selfId}`) {
+        const actorInvalidated = (parsedEvent.type === 'changes'
+            && Array.isArray(parsedEvent.changes)
+            && parsedEvent.changes.some((change: { type?: unknown }) => change?.type === 'actor.changed'))
+          || (parsedEvent.type === 'scope_error'
+            && parsedEvent.error?.code === 'RESET_REQUIRED'
+            && typeof parsedEvent.error?.details?.head === 'string'
+            && /^\d+$/.test(parsedEvent.error.details.head));
+        if (actorInvalidated) invalidateActors();
+      }
+      frames = frames.then(async () => {
       if (!current() || socket !== ws) return;
       try {
-        const event = JSON.parse(String(raw));
+        const event = parsedEvent;
         if (event.type === 'ready') {
           notificationBaselines.clear();
           // Receipts sent while disconnected are gone: lists and layered positions start over from the server.
@@ -2477,11 +2673,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let polling = false;
   let registrationRetryAt = 0;
   let registrationFailures = 0;
-  function workApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string): Promise<T> {
-    return api<T>(route, method, data, actorId, false, undefined, workGate);
+  function workApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions): Promise<T> {
+    return api<T>(route, method, data, actorId, false, undefined, workGate, options?.assertCurrent);
   }
-  function backgroundApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string): Promise<T> {
-    return api<T>(route, method, data, actorId, false, undefined, backgroundGate);
+  function backgroundApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions): Promise<T> {
+    return api<T>(route, method, data, actorId, false, undefined, backgroundGate, options?.assertCurrent);
   }
   const ownedActiveBot = (actorId: string) => actors.some(a => a.id === actorId && a.kind === 'bot' && !a.disabled && localBot(a.id)?.status === 'active');
   /** A realtime change announcing work this device may claim: newly queued, for one of its companions or unspecified. */
@@ -2539,9 +2735,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     scan: actorId => executionCore.scan(actorId, () => current() && Date.now() >= workGate.until),
     accept: executionCore.acceptClaim,
     empty: executionCore.clearWorkHints,
-    disabled: actorId => { actorsStale = true; disabledUntilRead.add(actorId); },
+    disabled: actorId => { invalidateActors(); disabledUntilRead.add(actorId); },
     failed: (error, phase) => {
-      if (error instanceof ChatResponseError && [403, 404].includes(error.status)) actorsStale = true;
+      if (error instanceof ChatResponseError && [403, 404].includes(error.status)) invalidateActors();
       deps.log?.warn('Chat work polling failed', { phase, ...chatErrorDiagnostic(error) });
     },
   });

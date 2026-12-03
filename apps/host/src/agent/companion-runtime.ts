@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
-import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRefreshOptions, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
   companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
@@ -63,7 +63,7 @@ export function startHostCompanionRuntime(ports: {
   endpoint: string;
   selfDeviceId: string;
   current(): boolean;
-  request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string, assertCurrent?: () => void | Promise<void>): Promise<T>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   openSocket(url: URL): Promise<WebSocket>;
@@ -108,12 +108,18 @@ export function startHostCompanionRuntime(ports: {
     if (action?.active) action.assertAccess();
   };
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
-  const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string) => {
-    check();
-    assertActionAccess();
+  const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string, options?: { assertCurrent?: () => void | Promise<void> }) => {
+    const assertHop = async () => {
+      check();
+      assertActionAccess();
+      await options?.assertCurrent?.();
+      check();
+      assertActionAccess();
+    };
+    await assertHop();
     gate.check();
     try {
-      const result = await ports.request<T>(path, shutdown.signal, method, body, actorId);
+      const result = await ports.request<T>(path, shutdown.signal, method, body, actorId, assertHop);
       check();
       return result;
     } catch (error) {
@@ -315,7 +321,7 @@ export function startHostCompanionRuntime(ports: {
     return removeRetiredCopy(actor);
   }
 
-  async function refresh(maxAgeMs?: number): Promise<void> {
+  async function refresh(maxAgeMs?: number, options: CompanionRefreshOptions = {}): Promise<void> {
     if (!current() || identityBlocked) return;
     if (refreshFlight) return refreshFlight;
     const version = revision;
@@ -362,6 +368,7 @@ export function startHostCompanionRuntime(ports: {
           }
         }),
         current, actors: () => registry?.isFresh() ? registry.registeredActors : [],
+        actorsState: () => ({ valid: registryFresh(), epoch: revision }),
         bots: () => profiles.flatMap(profile => {
           const actor = registry?.actors.get(profile.id);
           return profile.status === 'active' && actor && canRun(profile.id)
@@ -374,17 +381,29 @@ export function startHostCompanionRuntime(ports: {
             profiles = next;
             publish();
           }).catch(() => undefined);
-        }, refresh,
-        refreshForeground: async () => {
-          invalidate();
-          await refresh();
         },
-        syncProfile: ports.syncProfile && (async botId => {
-          const actor = registry?.registeredActors.find(candidate => candidate.externalId === botId && candidate.kind === 'bot');
+        refresh: refreshOptions => refresh(undefined, refreshOptions),
+        refreshForeground: async refreshOptions => {
+          invalidate();
+          await refresh(undefined, refreshOptions);
+        },
+        syncProfile: ports.syncProfile && (async (botId, options) => {
+          const expectedActorId = options?.expectedActorId;
+          const actor = registry?.registeredActors.find(candidate =>
+            candidate.externalId === botId && candidate.kind === 'bot' && !candidate.disabled
+            && (!expectedActorId || candidate.id === expectedActorId));
           const assertCurrent = () => {
             check();
             assertActionAccess();
-            if (!actor || !canRun(botId) || actor.homeDeviceId !== ports.selfDeviceId) throw new Error('NOT_HOME');
+            options?.assertActor?.();
+            const liveActor = registry?.registeredActors.find(candidate =>
+              candidate.externalId === botId && candidate.kind === 'bot' && !candidate.disabled);
+            const homeActor = registry?.actors.get(botId);
+            if (!actor || !canRun(botId)
+              || !liveActor || liveActor.id !== actor.id || liveActor.homeDeviceId !== ports.selfDeviceId
+              || !homeActor || homeActor.id !== actor.id || homeActor.homeDeviceId !== ports.selfDeviceId) {
+              throw new Error('NOT_HOME');
+            }
           };
           assertCurrent();
           await ports.syncProfile!(actor!, api, assertCurrent);
@@ -393,7 +412,36 @@ export function startHostCompanionRuntime(ports: {
         store: { enabled: () => registry?.companionStore === true, transfer: media.companionTransfer },
         log: ports.log,
       });
-      await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
+      const skipBotIds = new Set<string>();
+      const onlyActorForBot = new Map<string, string>();
+      const candidateBotIds = new Set<string>([
+        ...localProfiles.map(p => p.id),
+        ...next.registeredActors.filter(a => a.kind === 'bot').map(a => a.externalId),
+        ...(options.readOnlyForBotId ? [options.readOnlyForBotId] : []),
+      ]);
+      for (const botId of candidateBotIds) {
+        const expectedActorId = options.readOnlyForBotId === botId
+          ? (options.expectedActorId ?? null)
+          : runtime.handOverActorId?.(botId);
+        if (expectedActorId === undefined) continue;
+        const fresh = next.registeredActors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+        const confirmedMovedAway = expectedActorId !== null && fresh?.id === expectedActorId
+          && !!fresh.homeDeviceId && fresh.homeDeviceId !== ports.selfDeviceId;
+        if (confirmedMovedAway) onlyActorForBot.set(botId, expectedActorId);
+        else skipBotIds.add(botId);
+      }
+      const isRefreshCurrent = () => !attempt.signal.aborted && current() && version === revision && registry === next;
+      await raceWithAbort(
+        runtime.reconcile(
+          localProfiles,
+          {
+            ...(skipBotIds.size ? { skipBotIds } : {}),
+            ...(onlyActorForBot.size ? { onlyActorForBot } : {}),
+            isCurrent: isRefreshCurrent,
+          },
+        ),
+        attempt.signal,
+      );
       if (attempt.signal.aborted || !current() || version !== revision) return;
       refreshed = true;
       publish();

@@ -20,7 +20,7 @@ import {
 import { isTeammateProjectIgnoreReady } from '../maker-ipc/botProjectGitignore.js';
 import { BOT_V2_CARRYOVER_FILE } from '../maker-ipc/botV2Carryover.js';
 import { readTeammateProjectMode } from '../maker-ipc/botWorkspaceRuntime.js';
-import type { ProjectScheduleConfig } from '../scheduler-host/project-automation-loader.js';
+import { listProjectSchedulesIn, type ProjectScheduleConfig } from '../scheduler-host/project-automation-loader.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../shared/projectAutomationPaths.js';
 import type { CompanionProjectIo } from './project.js';
 
@@ -42,8 +42,10 @@ export async function teammateStoreMemoryDirs(ownerRoot: string, botId: string):
 }
 
 /** Before a take-over replaces it: the project's memories, skills and rules (its other files stay as they are). */
-export async function backupTeammateProject(ownerRoot: string, botId: string, target: string): Promise<void> {
+export async function backupTeammateProject(ownerRoot: string, botId: string, target: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   if (!await readTeammateProjectMode(botId)) return;
+  assertCurrent?.();
   const workspace = teammateWorkspace(ownerRoot, botId);
   const copies: Array<[string, string]> = [
     [teammateProjectMemoryDir(workspace), 'project-memories'],
@@ -51,32 +53,32 @@ export async function backupTeammateProject(ownerRoot: string, botId: string, ta
     [path.join(workspace, RULES_FILE), `project-${RULES_FILE}`],
   ];
   for (const [source, name] of copies) {
+    assertCurrent?.();
     await fs.cp(source, path.join(target, name), { recursive: true }).catch((error: unknown) => {
       if (!missing(error)) throw error;
     });
   }
 }
 
-function sameDir(a: string | undefined, b: string): boolean {
-  if (!a) return false;
-  const left = path.resolve(a);
-  const right = path.resolve(b);
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-
 type ProjectScheduler = Pick<import('@cindy/maker-scheduler').Scheduler, 'list' | 'pause' | 'resume'>;
 type AutomationLoader = Pick<import('../scheduler-host/project-automation-loader.js').ProjectAutomationLoader,
-  'loadProjectSchedules' | 'upsertSchedule' | 'removeSchedule'>;
+  'loadProjectSchedules' | 'upsertSchedule' | 'blockSchedule' | 'removeSchedule' | 'listGuardedConfigIds' | 'setSchedulePaused'>;
 
 async function projectSchedules(workingDir: string, scheduler: ProjectScheduler): Promise<Schedule[]> {
-  return (await scheduler.list())
-    .filter(schedule => schedule.source === 'project' && sameDir(schedule.workingDir, workingDir));
+  return listProjectSchedulesIn(workingDir, await scheduler.list());
 }
 
-async function writeAtomic(file: string, content: string): Promise<void> {
+async function writeAtomic(file: string, content: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await fs.writeFile(tmp, content, 'utf8');
-  await fs.rename(tmp, file);
+  try {
+    assertCurrent?.();
+    await fs.rename(tmp, file);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export function createCompanionProjectIo(ports: {
@@ -89,13 +91,15 @@ export function createCompanionProjectIo(ports: {
     prepareProject: ports.prepareProject,
     readRules: (workingDir) => fs.readFile(path.join(workingDir, RULES_FILE), 'utf8')
       .catch((error: unknown) => { if (missing(error)) return null; throw error; }),
-    writeRules: (workingDir, content) => writeAtomic(path.join(workingDir, RULES_FILE), content),
+    writeRules: (workingDir, content, assertCurrent) => writeAtomic(path.join(workingDir, RULES_FILE), content, assertCurrent),
     readCarryover: (workingDir) => fs.readFile(path.join(workingDir, BOT_V2_CARRYOVER_FILE), 'utf8')
       .catch((error: unknown) => { if (missing(error)) return null; throw error; }),
-    writeCarryover: (workingDir, content) => writeAtomic(path.join(workingDir, BOT_V2_CARRYOVER_FILE), content),
-    snapshot: async (workingDir, label) => {
+    writeCarryover: (workingDir, content, assertCurrent) => writeAtomic(path.join(workingDir, BOT_V2_CARRYOVER_FILE), content, assertCurrent),
+    snapshot: async (workingDir, label, assertCurrent) => {
+      assertCurrent?.();
       // Not before the project's .gitignore keeps credentials out; the rules go into a later version.
       if (!await isTeammateProjectIgnoreReady(workingDir)) return;
+      assertCurrent?.();
       await createSnapshotDetailed(workingDir, { label, meta: { sessionId: 'bot-project', kind: 'manual' } });
     },
     automations: async (workingDir) => {
@@ -104,24 +108,50 @@ export function createCompanionProjectIo(ports: {
         if (missing(error)) return [];
         throw error;
       }
-      const configs = await (await ports.loader()).loadProjectSchedules(workingDir);
+      const loader = await ports.loader();
+      const configs = await loader.loadProjectSchedules(workingDir);
       if (!configs) throw new Error('AUTOMATIONS_UNREADABLE');
-      const schedules = await projectSchedules(workingDir, await ports.scheduler());
-      return configs.map(config => ({ config: config as unknown as { id: string } & Record<string, unknown>,
-        paused: schedules.find(schedule => schedule.projectConfigId === config.id)?.status === 'paused' }));
+      const [schedules, guarded] = await Promise.all([
+        projectSchedules(workingDir, await ports.scheduler()),
+        loader.listGuardedConfigIds(workingDir),
+      ]);
+      return configs.map(config => {
+        const matched = schedules.find(schedule => schedule.projectConfigId === config.id);
+        return {
+          config: config as unknown as { id: string } & Record<string, unknown>,
+          paused: matched?.status === 'paused',
+          scheduled: matched !== undefined,
+          blocked: guarded.has(config.id),
+        };
+      });
     },
-    upsertAutomation: async (workingDir, config) => {
-      await (await ports.loader()).upsertSchedule(workingDir, config as unknown as ProjectScheduleConfig, { keepUnreadable: true });
+    upsertAutomation: async (workingDir, config, assertCurrent, options) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.upsertSchedule(workingDir, config as unknown as ProjectScheduleConfig, {
+        keepUnreadable: true,
+        ...(assertCurrent ? { assertCurrent } : {}),
+        ...(options?.paused !== undefined ? { paused: options.paused } : {}),
+      });
     },
-    removeAutomation: async (workingDir, configId) => {
-      await (await ports.loader()).removeSchedule(workingDir, configId);
+    blockAutomation: async (workingDir, configId, assertCurrent) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.blockSchedule(workingDir, configId, assertCurrent ? { assertCurrent } : undefined);
     },
-    setAutomationPaused: async (workingDir, configId, paused) => {
-      const scheduler = await ports.scheduler();
-      const target = (await projectSchedules(workingDir, scheduler)).find(schedule => schedule.projectConfigId === configId);
-      if (!target) return;
-      if (paused && target.status === 'active') await scheduler.pause(target.id);
-      else if (!paused && target.status === 'paused') await scheduler.resume(target.id);
+    removeAutomation: async (workingDir, configId, assertCurrent) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.removeSchedule(workingDir, configId, assertCurrent ? { assertCurrent } : undefined);
+    },
+    setAutomationPaused: async (workingDir, configId, paused, assertCurrent) => {
+      assertCurrent?.();
+      const loader = await ports.loader();
+      assertCurrent?.();
+      await loader.setSchedulePaused(workingDir, configId, paused, assertCurrent ? { assertCurrent } : undefined);
     },
   };
 }

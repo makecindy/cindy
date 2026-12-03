@@ -99,6 +99,7 @@ export interface CompanionCloudHostPorts {
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
   isTurnActive?: (sessionId: string) => boolean | Promise<boolean>;
   listDevices: () => Promise<DeviceLinkDeviceView[]>;
+  readDeviceDirectory?: CompanionCloudHost['readDeviceDirectory'];
   probeCompanionCloud?: (deviceId: string) => Promise<boolean>;
   receiveCompanionVersion?: CompanionCloudHost['receiveCompanionVersion'];
   hasClaimedInput?: (botId: string) => boolean;
@@ -224,6 +225,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       if (!self) throw new Error('DEVICE_UNKNOWN');
       fence.assertCurrent();
       await mergeCompanionWorkbench(ownerScopedUserDataPath(), botId, self, value, { ...options, assertCurrent: fence.assertCurrent });
+      fence.assertCurrent();
       input.onWorkbenchChanged?.(botId);
     },
     readProfile: async botId => {
@@ -303,7 +305,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     writeSystemPrompt: async (botId, text, fence) => {
       const root = ownerScopedUserDataPath();
       fence.assertCurrent();
-      await writeBotProfileFolder(root, botId, { systemPromptOverride: text });
+      await writeBotProfileFolder(root, botId, { systemPromptOverride: text }, { assertCurrent: fence.assertCurrent });
     },
     backupProfileSource: async (botId, value, fence) => {
       const target = ownerScopedUserDataPath('companion-cloud-backups', `profile-repair-${randomUUID()}`);
@@ -322,11 +324,18 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
       }
-      // Identity, prompt, user file, memories and skills; the work folder stays where it is.
-      await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
-      // A V2 teammate's memories, skills and rules live in its project: they are replaced too.
-      await backupTeammateProject(ownerScopedUserDataPath(), botId, target);
       fence.assertCurrent();
+      try {
+        // Identity, prompt, user file, memories and skills; the work folder stays where it is.
+        await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
+        fence.assertCurrent();
+        // A V2 teammate's memories, skills and rules live in its project: they are replaced too.
+        await backupTeammateProject(ownerScopedUserDataPath(), botId, target, fence.assertCurrent);
+        fence.assertCurrent();
+      } catch (error) {
+        await fs.rm(target, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
       return target;
     },
     readMemory: async (botId, filename) => {
@@ -339,10 +348,19 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     restoreMemory: input.restoreMemory,
     removeMemory: input.removeMemory,
     readSkill: readSkillContent,
-    saveSkill: async (botId, slug, content, enabled) => { await saveBotSkillSourceForBot(botId, slug, content, { enabled }); },
-    removeSkill: async (botId, slug) => { await deleteBotSkillForBot(botId, slug); },
+    saveSkill: async (botId, slug, content, enabled, fence) => {
+      fence.assertCurrent();
+      await saveBotSkillSourceForBot(botId, slug, content, { enabled, assertCurrent: fence.assertCurrent });
+    },
+    removeSkill: async (botId, slug, fence) => {
+      fence.assertCurrent();
+      await deleteBotSkillForBot(botId, slug, { assertCurrent: fence.assertCurrent });
+    },
     readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
-    applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, options),
+    applySkillFiles: (botId, slug, files, fetch, options, fence) => {
+      fence.assertCurrent();
+      return applyBotSkillFilesForBot(botId, slug, files, fetch, { ...options, assertCurrent: fence.assertCurrent });
+    },
     ensureCanonicalSession: input.ensureCanonicalSession,
     // Rewound and deleted rows are included (`removed`): removed here means never re-imported.
     localMessageTimes: async (sessionId, fromMs) => (await getDbClient().drizzle
@@ -483,13 +501,18 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       };
       // Reuse the normal writer's profile-version CAS. Only the rejected fields are in the
       // patch; later name/avatar/capability changes and all memory/skill files stay untouched.
-      await input.updateProfile({ id: botId, ...values }, undefined, async () => { await readUnchanged(); });
+      await input.updateProfile({ id: botId, ...values }, undefined, async () => { await readUnchanged(); }, { assertCurrent: fence.assertCurrent });
       const saved = await readUnchanged();
       // The normal writer tolerates folder I/O errors after committing the DB. On retry its
       // DB diff can be empty, so finish only the missing file writes and propagate any error.
       const pending = corrections.filter(({ field, value }) => saved[field] !== value);
       if (pending.length) {
-        await writeBotProfileFolder(userDataDir, botId, Object.fromEntries(pending.map(({ field, value }) => [field, value])));
+        await writeBotProfileFolder(
+          userDataDir,
+          botId,
+          Object.fromEntries(pending.map(({ field, value }) => [field, value])),
+          { assertCurrent: fence.assertCurrent },
+        );
         const verified = await readUnchanged();
         if (corrections.some(({ field, value }) => verified[field] !== value)) throw new Error('PROFILE_REPAIR_WRITE_FAILED');
       }
@@ -528,14 +551,20 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     materializer: createMaterializer(input),
     upgradeArrived: input.upgradeArrived,
     listDevices: input.listDevices,
+    ...(input.readDeviceDirectory ? { readDeviceDirectory: input.readDeviceDirectory } : {}),
     ...(input.isTurnActive || input.hasClaimedInput ? { isBotBusy: async (botId: string) => {
       if (input.hasClaimedInput?.(botId)) return true;
       const active = input.isTurnActive;
       return !!active && (await Promise.all((await companionSessionIds(botId)).map(active))).some(Boolean);
     } } : {}),
-    ...(input.isTurnActive && input.stopTurn ? { stopBotTurns: async (botId: string) => {
+    ...(input.isTurnActive && input.stopTurn ? { stopBotTurns: async (botId: string, shouldContinue?: () => boolean) => {
+      if (shouldContinue && !shouldContinue()) return;
       await Promise.all((await companionSessionIds(botId)).map(async sessionId => {
-        if (await input.isTurnActive!(sessionId)) await input.stopTurn!(sessionId);
+        if (shouldContinue && !shouldContinue()) return;
+        if (await input.isTurnActive!(sessionId)) {
+          if (shouldContinue && !shouldContinue()) return;
+          await input.stopTurn!(sessionId);
+        }
       }));
     } } : {}),
     ...(input.probeCompanionCloud ? { probeCompanionCloud: input.probeCompanionCloud } : {}),

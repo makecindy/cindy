@@ -81,6 +81,8 @@ export interface BotSkillServiceDeps {
    * Defaults to the database when the userData root is not injected.
    */
   readProjectMode?: (botId: string) => Promise<boolean>;
+  /** Optional write guard rechecked after directory resolution and before disk mutations. */
+  assertCurrent?: () => void;
   requestRefresh?: typeof requestBotRuntimeEpochRefresh;
   resolveBotId?: (callerSessionId: string, callerSessionInstanceId?: string) => Promise<
     | { ok: true; botId: string; canonicalSessionId?: string | null; refresh?: () => Promise<void> }
@@ -334,10 +336,15 @@ export async function listBotSkillSourcesForBot(botId: string, deps: BotSkillSer
 
 /** Restore one own skill's SKILL.md verbatim (cloud companions), keeping its native frontmatter. */
 export async function saveBotSkillSourceForBot(botId: string, slug: string, source: string,
-  options: { enabled?: boolean; expectedUpdatedAt?: string } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
+  options: { enabled?: boolean; expectedUpdatedAt?: string; assertCurrent?: () => void } = {}, deps: BotSkillServiceDeps = {}): Promise<void> {
+  const assertCurrent = () => { options.assertCurrent?.(); deps.assertCurrent?.(); };
+  assertCurrent();
   const boundary = captureOwnerBoundary(deps);
-  await saveBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug, source, options);
+  const userDataDir = await skillHomeOf(deps, botId, boundary);
+  assertCurrent();
+  await saveBotSkillSource(userDataDir, botId, slug, source, { ...options, assertCurrent });
   assertOwnerBoundary(deps, boundary);
+  assertCurrent();
 }
 
 /** The files beside one own skill's SKILL.md (cloud companions). */
@@ -358,10 +365,15 @@ export async function readBotSkillFilesForBot(botId: string, slug: string, deps:
 
 /** Restore the files beside one own skill's SKILL.md (cloud companions). */
 export async function applyBotSkillFilesForBot(botId: string, slug: string, files: BotSkillFile[],
-  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[] }, deps: BotSkillServiceDeps = {}): Promise<string[]> {
+  fetch: (file: BotSkillFile) => Promise<string | null>, options: { removeOthers: boolean; keep?: string[]; assertCurrent?: () => void }, deps: BotSkillServiceDeps = {}): Promise<string[]> {
+  const assertCurrent = () => { options.assertCurrent?.(); deps.assertCurrent?.(); };
+  assertCurrent();
   const boundary = captureOwnerBoundary(deps);
-  const missing = await applyBotSkillFiles(await skillHomeOf(deps, botId, boundary), botId, slug, files, fetch, options);
+  const userDataDir = await skillHomeOf(deps, botId, boundary);
+  assertCurrent();
+  const missing = await applyBotSkillFiles(userDataDir, botId, slug, files, fetch, { ...options, assertCurrent });
   assertOwnerBoundary(deps, boundary);
+  assertCurrent();
   return missing;
 }
 
@@ -378,9 +390,13 @@ export async function deleteBotSkillForBot(
   slug: string,
   deps: BotSkillServiceDeps = {},
 ): Promise<boolean> {
+  deps.assertCurrent?.();
   const boundary = captureOwnerBoundary(deps);
-  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const userDataDir = await skillHomeOf(deps, botId, boundary);
+  deps.assertCurrent?.();
+  const deleted = await deleteBotSkill(userDataDir, botId, slug, { assertCurrent: deps.assertCurrent });
   assertOwnerBoundary(deps, boundary);
+  deps.assertCurrent?.();
   return deleted;
 }
 

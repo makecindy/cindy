@@ -169,7 +169,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     try {
       owner.assertCurrent();
       await migrateBotProfileFolder(owner.userDataDir, botId, { identitySource, userContextSource: botUserContextSource(config),
-        config: Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'userContextSource')) }, ports.legacyUserDataDir());
+        config: Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'userContextSource')) }, ports.legacyUserDataDir(), { assertCurrent: owner.assertCurrent });
       return true;
     } catch (error) {
       owner.assertCurrent();
@@ -179,7 +179,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
   };
   const syncBotProfileFolder = async (botId: string, patch: { identitySource?: string; userContextSource?: string }, owner: ProfileOwner) => {
     owner.assertCurrent();
-    try { await writeBotProfileFolder(owner.userDataDir, botId, patch); }
+    try { await writeBotProfileFolder(owner.userDataDir, botId, patch, { assertCurrent: owner.assertCurrent }); }
     catch (error) {
       owner.assertCurrent();
       ports.warn('write bot profile folder failed', { botId, error: String(error) });

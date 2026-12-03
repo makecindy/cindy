@@ -53,7 +53,7 @@ export function createHostCompanionAssembly(ports: {
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
     | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
   entry: ReturnType<typeof createHostCompanionEntry>;
-  request<T>(scope: Scope, path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  request<T>(scope: Scope, path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string, assertCurrent?: () => void | Promise<void>): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;

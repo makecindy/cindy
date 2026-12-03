@@ -1646,6 +1646,8 @@ export const schedules = sqliteTable(
     lastFinishedAt: integer('last_finished_at'),
     nextFireAt: integer('next_fire_at'),
     expireAt: integer('expire_at'),
+    claimedRevision: integer('claimed_revision'),
+    claimedAt: integer('claimed_at'),
   },
   (t) => ({
     idxActiveNext: index('idx_schedules_active_next').on(t.status, t.nextFireAt),
@@ -1807,6 +1809,7 @@ export const scheduleRuns = sqliteTable(
      * 兜底，兼容老版本写入的行）。见 @cindy/maker-scheduler ScheduleRun.heartbeatAt。
      */
     heartbeatAt: integer('heartbeat_at'),
+    claimedRevision: integer('claimed_revision'),
   },
   (t) => ({
     idxBySchedule: index('idx_schedule_runs_schedule').on(t.scheduleId, t.firedAt),

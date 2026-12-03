@@ -225,11 +225,11 @@ export function createHostCompanionLocal(ports: {
     projectIo: ports.projectIo,
     restoreMemory: (botId, filename, raw, fence) => {
       fence.assertCurrent();
-      return memory.restoreRaw(botId, filename, raw);
+      return memory.restoreRaw(botId, filename, raw, { assertCurrent: fence.assertCurrent });
     },
     removeMemory: (botId, filename, fence) => {
       fence.assertCurrent();
-      return memory.removeRaw(botId, filename);
+      return memory.removeRaw(botId, filename, { assertCurrent: fence.assertCurrent });
     },
     commitImages: (sessionId, urls, fence) => hostChatAttachments.commitChatImageUrls({ sessionId, urls,
       assertStillValid: async () => { fence.assertCurrent(); } }),

@@ -139,14 +139,14 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           let replacedExpired = false;
           const prepare = async (operationId: string): Promise<typeof upload> => {
             try {
-              return await api(`/conversations/${roomId}/media`, 'POST', { operationId, ...metadata }, actorId);
+              return await api(`/conversations/${roomId}/media`, 'POST', { operationId, ...metadata }, actorId, { assertCurrent: checkFile });
             } catch (error) {
               if (replacedExpired || !(error instanceof Error) || error.message !== 'UPLOAD_EXPIRED') throw error;
               await checkFile();
               // Preserve the existing replacement of an abandoned upload, including a
               // recovery receipt that expired. At most one expiry replacement per call.
               replacedExpired = true;
-              return api(`/conversations/${roomId}/media`, 'POST', { operationId: `${operationId}:${randomUUID()}`, ...metadata }, actorId);
+              return api(`/conversations/${roomId}/media`, 'POST', { operationId: `${operationId}:${randomUUID()}`, ...metadata }, actorId, { assertCurrent: checkFile });
             }
           };
           stage = 'prepare';
@@ -174,8 +174,8 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
             ...(response.status === 429 || response.status === 503 ? { retryAt: retryAfterDeadline(response) } : {}) });
           await checkFile();
           stage = 'complete';
-          await api(`/conversations/${roomId}/media/${upload.id}/complete`, 'POST', { operationId: `seal:${upload.id}` }, actorId);
-          check(); attachment.assertCurrent?.();
+          await api(`/conversations/${roomId}/media/${upload.id}/complete`, 'POST', { operationId: `seal:${upload.id}` }, actorId, { assertCurrent: checkFile });
+          await checkFile();
           if (attachment.mimeType.startsWith('image/') && ports.supportedMime(attachment.mimeType)) {
             // Keep the bytes actually uploaded, not a later re-read of a mutable source.
             // Cache failure must not turn an already sealed upload into a failed send.
@@ -184,7 +184,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
               await ports.persistentImageCache(endpoint, roomId, upload.id, () => { check(); assertCacheCurrent(); })
                 ?.put(bytes, attachment.mimeType);
             } catch { log?.warn('Chat image cache write failed', { stage: 'retain' }); }
-            check(); attachment.assertCurrent?.();
+            await checkFile();
           }
           return { type: 'media', mediaId: upload.id, caption: metadata.name };
         } catch (error) {
