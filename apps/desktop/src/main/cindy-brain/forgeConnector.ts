@@ -1,4 +1,5 @@
 import { forgeConnectorInputSchema } from 'cindy-tools';
+import { isBlockedHostnameOrIp } from '@cindy/browser-control-runtime/ssrf-runtime';
 
 type Connector = ReturnType<typeof forgeConnectorInputSchema.parse>;
 type ConnectorAuth = NonNullable<Connector['auth']>;
@@ -48,7 +49,9 @@ function publicHttpsUrl(value: string): URL | null {
   if (!value.startsWith('https://') || /[\s\\?#]/.test(value)) return null;
   try {
     const url = new URL(value);
-    if (url.username || url.password || url.port || !/^[a-z0-9.-]+$/.test(url.hostname)) return null;
+    if (url.username || url.password || url.port
+      || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?$/.test(url.hostname)
+      || isBlockedHostnameOrIp(url.hostname)) return null;
     return url;
   } catch {
     return null;

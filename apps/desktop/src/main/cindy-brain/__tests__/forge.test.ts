@@ -1616,6 +1616,35 @@ describe('scaffoldGhostDir', () => {
     },
   );
 
+  it.each([
+    '127.0.0.1', '192.168.1.2', '169.254.12.34', '[::1]', '[fc00::1]',
+    '[::ffff:192.168.1.2]', 'localhost', 'service.internal', 'intranet', '100.64.0.1',
+  ])('rejects non-public HTTPS connector target %s before confirmation or writing', async (host) => {
+    const connector = await connectorFixture('mcp-oauth.json');
+    connector.endpoint = `https://${host}/mcp`;
+    connector.auth = { kind: 'api-key', header: 'X-Catalog-Key', scheme: 'raw', evidence: connector.evidence };
+    const confirm = vi.fn(async () => 'approved' as const);
+    expect(await scaffoldConnector(connector, confirm)).toMatchObject({
+      ok: false, errorCode: 'INVALID_INPUT', message: expect.stringContaining('The endpoint must be a public HTTPS URL'),
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(await fs.promises.readdir(workDir)).toEqual([]);
+  });
+
+  it('accepts a public HTTPS connector target for API key injection', async () => {
+    const connector = await connectorFixture('mcp-oauth.json');
+    connector.endpoint = 'https://example.com/mcp';
+    connector.auth = { kind: 'api-key', header: 'X-Catalog-Key', scheme: 'raw', evidence: connector.evidence };
+    const confirm = vi.fn(async () => 'approved' as const);
+    expect(await scaffoldConnector(connector, confirm)).toMatchObject({ ok: true });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      network: {
+        hosts: ['example.com'],
+        secrets: [expect.objectContaining({ inject: expect.objectContaining({ hosts: ['example.com'] }) })],
+      },
+    }));
+  });
+
   it('returns the missing OAuth fields without opening confirmation or writing a project', async () => {
     const confirm = vi.fn(async () => 'approved' as const);
     const result = await scaffoldConnector(await connectorFixture('mcp-missing-oauth.json'), confirm);
