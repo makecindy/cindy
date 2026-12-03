@@ -260,7 +260,10 @@ export async function probeSharedTask<T>(
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
     assertCurrent();
-    if (attempt > 0 && performance.now() > deadline) {
+    if (
+      (options?.deadlineAt !== undefined && performance.now() >= options.deadlineAt)
+      || (attempt > 0 && performance.now() > deadline)
+    ) {
       throw sharedTaskRecoveryError(stage, 'timeout');
     }
     try {

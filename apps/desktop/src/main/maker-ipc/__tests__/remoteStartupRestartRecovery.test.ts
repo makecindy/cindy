@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { createHostSendFailure } from '../../maker-host/send-outcome.js';
-import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
+import { probeSharedTask, readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 import {
   REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS,
   REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS,
@@ -635,5 +635,23 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(onUserEnqueue).toHaveBeenCalledOnce();
     expect(onUserEnqueue).toHaveBeenCalledWith('sess-rm-hook');
     coordinator.disposeRemoteStartupRecoveries();
+  });
+
+  // Regression (Greptile P2): when a parent `deadlineAt` has already elapsed before a sequential
+  // `probeSharedTask` starts (e.g. `caps` after `openRemoteLink` finished past deadline), attempt 0
+  // must fail fast with timeout without issuing another RPC.
+  it('fails fast before attempt 0 in probeSharedTask when parent deadlineAt has already elapsed', async () => {
+    const probe = vi.fn(async () => 'should-not-run');
+    const expiredDeadline = performance.now();
+    await expect(
+      probeSharedTask('capability', probe, () => {}, undefined, { deadlineAt: expiredDeadline }),
+    ).rejects.toThrow('[SHARED_TASK_RECOVERY_timeout]');
+    expect(probe).not.toHaveBeenCalled();
+
+    const probeOk = vi.fn(async () => 'ok');
+    await expect(
+      probeSharedTask('capability', probeOk, () => {}, undefined, { deadlineAt: performance.now() + 60_000 }),
+    ).resolves.toBe('ok');
+    expect(probeOk).toHaveBeenCalledOnce();
   });
 });
