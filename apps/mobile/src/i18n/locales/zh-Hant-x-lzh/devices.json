@@ -1091,7 +1091,8 @@
     "bots": "訊之機器人",
     "botsNote": "納後，{{source}} 中此等機器人將停用，由同伴接掌。",
     "sourceDisabled": "原已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "loading": "方尋此機已安裝之 Agent…"
   },
   "glance": {
     "open": "{{name}}之近況",

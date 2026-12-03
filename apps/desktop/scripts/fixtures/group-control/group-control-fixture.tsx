@@ -366,7 +366,7 @@ function groupFrom(data: GroupData) {
     ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
     ...(data.entryReadSequence ? { serverBacked: true, readSequence: data.entryReadSequence } : {}),
     // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
-    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null,
+    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null, assistantSelfDeviceId: 'mac',
       assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
       assistantDeviceWaits: Array.from({ length: data.assistantDeviceWaits }, (_, i) => ({ executionId: `wait-${i}`, sourceMessageId: `m${i}`,
         requestText: '@Cindy 帮我把这周的周报整理一下，按项目分组，再列出下周的风险' })) } : {}),
@@ -543,11 +543,13 @@ void mountPage({
         updateBotGroup: forbid('maker.updateBotGroup'),
       },
       deviceLink: {
+        listDevices: async () => ({ devices: [] }),
         subscribe: async () => undefined,
         unsubscribe: async () => undefined,
         onStatusChanged: subscription('deviceLinkStatus'),
         onPresenceChanged: subscription('deviceLinkPresence'),
         onResponsivenessChanged: subscription('deviceLinkResponsiveness'),
+        onControlTargetChanged: subscription('deviceLinkControlTarget'),
         invoke: async (_device: string, _channel: string, args: Array<{ ref?: { collectionId?: string } }>) => _channel === 'local-db:messages:around-client-id' ? data.processUnavailable ? Promise.reject(new Error('Process unavailable')) : (data.processEmpty || data.processVariant ? [
           { clientId: 'fixture-source', role: 'user', content: 'Request' },
           { clientId: 'fixture-end', role: 'assistant', content: 'Result', agentMeta: { assistantPhase: 'final_answer', turnCompleted: true } },

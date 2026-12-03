@@ -102,6 +102,7 @@ import {
 
 import {
   deriveGhostSessionContext,
+  toGhostSessionContextSnapshot,
   isValidGhostId,
   GHOST_HANDOFF_FILES_ARG,
   GHOST_HANDOFF_MAX_BATCH_BYTES,
@@ -737,13 +738,11 @@ async function buildGhostSessionContext(
     sessionId,
     alsWorkdir,
     snapshot
-      ? {
-          workingDir: snapshot.workingDir,
-          remoteHostId: snapshot.remoteHostId,
+      ? toGhostSessionContextSnapshot(snapshot, {
           workdirIsReadOnly:
             workdirWriteVerdict(snapshot.permissionMode, snapshot.planModeEnabled) === 'deny',
           goalActive,
-        }
+        })
       : null,
   );
 }

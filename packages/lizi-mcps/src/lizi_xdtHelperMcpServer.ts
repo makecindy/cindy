@@ -188,7 +188,7 @@ const CALL_TOOL_INPUT = {
 
 // list_tools 入口类目: cindy(自省) / control(会话控制面) / history(聊天历史) / feedback(官方反馈提交) / handoff(session 间 handoff)。
 // 协同 team 工具已拆到独立 cindy_orca server(插件开关 gate)。
-const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'groups', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage'] as const;
+const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage', 'groups'] as const;
 
 /**
  * 类目概览里每个类目的一句话用途 + 作用范围(本机 / 可跨电脑)。只陈述事实:模型在概览
@@ -272,8 +272,8 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '其余本机。',
   ].join(''),
   groups: [
-    '群聊消息读、查、写（以当前登录人类用户本人身份操作）：列出与查看已加入的群（list_groups / get_group）、在云端权威消息库中单群或跨群检索消息并带回上下文（search_group_messages）、按序号或围绕消息精确读取上下文与话题楼层（read_group_messages / list_group_threads）、在主群发言或引用回复（send_group_message）、围绕消息生成新话题或回复已有话题（reply_group_thread）、添加或移除消息 emoji 表情（set_group_reaction）。',
-    '群内任务可省略 group_id；普通任务、伙伴私聊、Subagent、Worker 及远程任务共用宿主云端群聊连接。',
+    '仅用于已加入的多人群聊（以当前登录人类用户身份）：查群、搜/读群消息与话题、发言/回复话题、点表情；',
+    '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊请用 history。',
   ].join(''),
 };
 
@@ -357,7 +357,7 @@ function registerListToolsEntry(
                 tools: tools.map((t) => ({
                   name: t.name,
                   description: t.description,
-                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'groups' || t.category === 'skills' || t.category === 'auth' ? {
+                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'skills' || t.category === 'auth' ? {
                     inputSchema: z.toJSONSchema(z.strictObject(registry.get(t.name)!.inputShape)),
                   } : {}),
                 })),
@@ -696,7 +696,6 @@ export function createXdtHelperMcpServer(
   if (deps.hostDiagnostics) registerHostDiagnosticsTools(registry, deps.hostDiagnostics, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.subscriptionUsage) registerSubscriptionUsageTools(registry, deps.subscriptionUsage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx));
-  if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
 
   // 'cindy' 类: 自省 (无 host 依赖, 始终注册)。
   registerGetCapabilitiesTool(registry, deps.runtimeCapabilities
@@ -936,6 +935,7 @@ export function createXdtHelperMcpServer(
       callbacks: deps.botProfiles,
     });
   }
+  if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = registry.get('send_to_session');
   registerListToolsEntry(server, registry, allowedSurface, sessionCtx, sendToSessionScope);

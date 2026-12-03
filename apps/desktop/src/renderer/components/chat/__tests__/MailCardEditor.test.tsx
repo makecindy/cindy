@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MailCardEditor } from '../GhostToolCard';
+import { GhostCardPreview, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
 import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
@@ -10,8 +10,16 @@ import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-for
 import { enableGhostCardTaskAutoArchive, isGhostCardTaskAutoArchivePending } from '@/cindy-brain/ghostCardTaskArchive';
 
 const labels = vi.hoisted(() => ({ t: (key: string) => key }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }) }));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => '' }));
+vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
+  useInstalledGhosts: () => [{
+    instanceKey: 'xd-sites',
+    manifest: { id: 'xd-sites', name: 'XD Sites', card: { externalLinks: true } },
+    enabled: true,
+    iconDataUrl: null,
+  }],
+}));
 vi.mock('@/features/right-sidebar/lib/mailPreview', () => ({ openMailCard: vi.fn() }));
 const prStatuses = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('@/contexts/PrRefsContext', () => ({ useTaskPrArchiveEligibility: () => ({ eligible: true, checkEligibility: () => true }),
@@ -349,4 +357,31 @@ it('opens the appended card image at its current position in the task gallery', 
   } finally {
     complete.mockRestore();
   }
+});
+
+// Regression: clicking an external web link in a plugin card must open directly in the system
+// browser without showing a confirmation modal. Gap: previous desktop card tests only tested the
+// deleted confirmation component in isolation. Minimal failing input: clicking a non-GitHub
+// data-ghost-link opened an alertdialog instead of calling electronAPI.openExternal. Tier: unit.
+it('opens plugin card external web links directly without confirmation dialog', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const openExternal = vi.fn().mockResolvedValue({ success: true });
+  vi.stubGlobal('electronAPI', { openExternal });
+  const url = 'https://powder-holiday.workers.xd-sites.com';
+  render(
+    <GhostCardPreview
+      callId="site-link-card"
+      ghostId="xd-sites"
+      sessionId="site-session"
+      html={`<button data-ghost-link="${url}">打开</button>`}
+    />,
+  );
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const button = frame.contentDocument!.querySelector<HTMLElement>('[data-ghost-link]')!;
+  fireEvent.click(button);
+  await act(async () => {});
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
 });
