@@ -111,7 +111,7 @@ it.each([7, 28, 59])('switches a stale Cron from the current %i-minute interval 
   expect(onChange).not.toHaveBeenCalled();
 });
 
-// #15195, regression: the popover closed only when the pointer landed on the outer
+// Issue 15195, regression: the popover closed only when the pointer landed on the outer
 // column, so the gap between the two cards and the empty area under the shorter
 // right-hand card — both owned by the inner two-column row — left it stuck open.
 // The row is the popover content's second child: the mode card, then the row.

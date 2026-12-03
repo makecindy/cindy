@@ -398,7 +398,7 @@ export function ScheduleChip({
   };
 
   // 点浮层里的空白收起：两卡之间的间隙与右卡下方的空白都属于承载两卡的横排，
-  // 与外层的空白判定一致(#15195)。卡内的点击不收起。
+  // 与外层的空白判定一致(Issue 15195)。卡内的点击不收起。
   const closeOnBlankPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.target === e.currentTarget) setOpen(false);
   };
