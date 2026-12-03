@@ -996,7 +996,9 @@ describe('buildMenubarView routing tree', () => {
       windows: [{ kind: 'week', usedPercent: 10, resetsAtMs: NOW + 10 * HOUR, windowMinutes: 10_080 }],
     });
     const calm = codex('calm', 40, { windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 }] });
-    const view = buildMenubarView(input([own, shared, calm]));
+    // 8% left four hours before the reset is as good as used up: no pill, no colored countdown (owner report 2026-12-04).
+    const drained = codex('drained', 92, { windows: [{ kind: 'week', usedPercent: 92, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 10_080 }] });
+    const view = buildMenubarView(input([own, shared, calm, drained]));
     expect(view.routing).toBeUndefined();
     expect(view.providersLabel).toBe('Providers');
     expect(view.expiringLabel).toBe('Expiring');
@@ -1014,6 +1016,8 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.find((cell) => cell.id === 'own')?.expiringPercent).toBe(80);
     expect(view.sources.find((cell) => cell.id === 'shared')?.expiringPercent).toBeUndefined();
     expect(view.sources.find((cell) => cell.id === 'calm')?.expiringPercent).toBeUndefined();
+    expect(view.sources.find((cell) => cell.id === 'drained')).toMatchObject({ value: '8', whenLevel: 'normal' });
+    expect(view.sources.find((cell) => cell.id === 'drained')?.expiringPercent).toBeUndefined();
 
     const calmView = buildMenubarView(input([calm]));
     expect(calmView.providersLabel).toBe('Providers');

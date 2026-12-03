@@ -128,8 +128,10 @@ only keeps which scope and layer the user is looking at.
   name (“Anthropic · Mac mini” in headlines/paths, and “Mac mini” under the brand logo when inside the same-named provider).
 - **Next reset time on every node, and the expiring pie.** Every node shows a countdown under its name rather than hiding
   the timing behind a count or the word “Expiring” (owner correction, 2026-12-04):
-  - When any descendant account (excluding received shares) has a long window resetting within 24 hours with quota still
-    unused at the current pace, the line shows the earliest expiring countdown in yellow (`warn`, never red on a group)
+  - When any descendant account (excluding received shares) has a long window resetting within 24 hours with at least 10
+    percentage points still unused at the current pace (`willLeaveQuotaUnused`, the same rule as the model picker; an
+    account that will be nearly empty at the reset, such as 8% left a few hours out, is not expiring — owner decision
+    2026-12-04), the line shows the earliest expiring countdown in yellow (`warn`, never red on a group)
     with the model picker's small yellow pie (`QuotaLeftPie`, `expiringLeft` from `@cindy/maker-shared/mixed-balance`)
     beside it showing how much of the expiring quota is still unused. The same pie replaces the headline's warning dot
     whenever the second headline line is about expiring quotas, deduplicating accounts reached through multiple branches.
