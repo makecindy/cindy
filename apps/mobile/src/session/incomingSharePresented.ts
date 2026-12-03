@@ -3,12 +3,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 /**
  * Survives a process restart: the native inbox keeps an unclaimed snapshot, so
  * the app cannot tell "shown but ignored" from "never seen" without this record.
- * Only a share that was actually presented to the user is ever recorded, so a
- * share that arrives while the user is still signing in never expires.
+ * Only a share that was actually presented to the user is ever recorded.
  */
 const STORAGE_KEY = 'cindy.mobile.incoming-share.presented.v1';
-/** Matches the share-copy retention in incomingShareCleanup.ts. */
-export const INCOMING_SHARE_UNCLAIMED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_RECORDS = 20;
 
 interface PresentedRecord {
@@ -43,12 +40,8 @@ async function writeRecords(records: PresentedRecords): Promise<void> {
   try {
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(records));
   } catch {
-    // Worst case the share stays available instead of expiring.
+    // Worst case the presentation is forgotten and the share stays available.
   }
-}
-
-export async function hasPresentedIncomingShares(): Promise<boolean> {
-  return Object.keys(await readRecords()).length > 0;
 }
 
 /** Serializes every read-modify-write so a concurrent mark/forget cannot
@@ -85,10 +78,4 @@ export function forgetIncomingSharePresented(id: string): Promise<void> {
     delete records[id];
     await writeRecords(records);
   });
-}
-
-/** True only for a share the user has already been shown and left unclaimed. */
-export async function isIncomingShareExpired(id: string, now = Date.now()): Promise<boolean> {
-  const record = (await readRecords())[id];
-  return !!record && now - record.firstSeenAt >= INCOMING_SHARE_UNCLAIMED_TTL_MS;
 }

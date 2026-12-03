@@ -24,8 +24,6 @@ import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocal
 import { resolvePastedImageAsset } from '@/session/pastedImageAttachment';
 import {
   forgetIncomingSharePresented,
-  hasPresentedIncomingShares,
-  isIncomingShareExpired,
 } from '@/session/incomingSharePresented';
 
 export interface IncomingShareBatch {
@@ -328,31 +326,6 @@ function dropIncomingShareBatch(id: string): void {
   emit();
   if (!batch) return;
   void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map(payload => payload.contentUri ?? payload.value)).catch(() => undefined);
-}
-
-/**
- * A share the user was shown and never claimed must not come back forever.
- * Shares that were not presented yet (login, account switch) are never touched.
- */
-export async function expireStaleIncomingShare(native: IncomingShareNative, now = Date.now()): Promise<void> {
-  if (!await hasPresentedIncomingShares()) return;
-  const raw = native.getSharedPayloadsAsync ? await native.getSharedPayloadsAsync() : native.getSharedPayloads();
-  if (raw.length === 0) return;
-  // Legacy arrays and snapshots without a native invocation ID derive the batch
-  // ID from content alone. A newer share of the same content would collide with
-  // the old presentation record, so only durable native IDs may expire.
-  const id = native.getSharedPayloadId?.(raw);
-  if (!id) return;
-  const destinationChosen = () => pendingBatches.some((batch) => batch.id === id && batch.destination);
-  // A composer already owns this batch; it is not an ignored chooser entry.
-  if (destinationChosen()) return;
-  if (!await isIncomingShareExpired(id, now)) return;
-  // The record read is asynchronous: the user may have picked a destination in
-  // the meantime, so re-check before discarding the files they just chose.
-  if (destinationChosen()) return;
-  discardNativeShare(native, raw);
-  void forgetIncomingSharePresented(id);
-  dropIncomingShareBatch(id);
 }
 
 /** Raw local files need no asynchronous resolver; the uploader stats their size. */

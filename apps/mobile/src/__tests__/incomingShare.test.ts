@@ -7,7 +7,6 @@ import {
   consumeIncomingShareBatch,
   currentIncomingShareBatch,
   discardIncomingShareBatch,
-  expireStaleIncomingShare,
   incomingShareBatchId,
   selectIncomingShareDestination,
   selectIncomingShareUploadCandidates,
@@ -15,25 +14,14 @@ import {
   receiveIncomingShare,
   watchIncomingShareAccount,
 } from '@/session/incomingShare';
-import { forgetIncomingSharePresented, isIncomingShareExpired, markIncomingSharePresented } from '@/session/incomingSharePresented';
+import { forgetIncomingSharePresented, markIncomingSharePresented } from '@/session/incomingSharePresented';
 
 const storage = vi.hoisted(() => {
   const values = new Map<string, string>();
   return {
     values,
-    getCalls: 0,
-    blockGetAfter: 0,
-    getGate: null as Promise<void> | null,
-    blocked: false,
     setGate: null as Promise<void> | null,
-    getItem: async (key: string) => {
-      storage.getCalls += 1;
-      if (storage.blockGetAfter && storage.getCalls > storage.blockGetAfter && storage.getGate) {
-        storage.blocked = true;
-        await storage.getGate;
-      }
-      return storage.values.get(key) ?? null;
-    },
+    getItem: async (key: string) => storage.values.get(key) ?? null,
     setItem: async (key: string, value: string) => {
       const gate = storage.setGate;
       storage.setGate = null;
@@ -92,10 +80,6 @@ describe('incoming Share Extension payloads', () => {
     deleteAsync.mockClear();
     convertToJpeg.mockClear();
     storage.values.clear();
-    storage.getCalls = 0;
-    storage.blockGetAfter = 0;
-    storage.getGate = null;
-    storage.blocked = false;
     storage.setGate = null;
   });
 
@@ -109,10 +93,10 @@ describe('incoming Share Extension payloads', () => {
     expect(acknowledge).toHaveBeenCalledTimes(2);
   });
 
-  // 测试价值：真实 mailbox 入口 receiveIncomingShare / discardIncomingShareBatch / expireStaleIncomingShare；
-  // 可观察结果是原生 discard 调用、邮箱清空、过期只作用于已展示未领取的快照。
-  // Bug／规则依据：取消后 clear 失败会让同一邀请在每次冷启动复活；文本/URL 快照没有期限。
-  // 缺口：既有用例只覆盖 ack 成功/失败，不覆盖墓碑与展示记录。最小失败输入：取消时 ack 抛错、展示记录超过 7 天。tier：unit。
+  // 测试价值：真实 mailbox 入口 receiveIncomingShare / discardIncomingShareBatch；
+  // 可观察结果是原生 discard 调用与邮箱清空。
+  // Bug／规则依据：取消后 clear 失败会让同一邀请在每次冷启动复活。
+  // 缺口：既有用例只覆盖 ack 成功/失败，不覆盖墓碑。最小失败输入：取消时 ack 抛错。tier：unit。
   // A cancelled invite used to come back after every cold start: the slot clear
   // failed while the share stayed pending in the App Group. Tombstone first.
   it('releases a cancelled share through the native tombstone, not a plain clear', () => {
@@ -127,94 +111,9 @@ describe('incoming Share Extension payloads', () => {
     expect(currentIncomingShareBatch()).toBeNull();
   });
 
-  it('expires a share the user saw and never claimed after seven days', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
-    const raw = [{ shareType: 'url' as const, value: 'https://share.example/chat-invite/stale' }];
-    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'stale-share',
-      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
-    receiveIncomingShare(native);
-    await markIncomingSharePresented('stale-share', 1_000);
-    await expireStaleIncomingShare(native, 1_000 + week);
-    expect(native.discardSharedPayloads).toHaveBeenCalledExactlyOnceWith(raw);
-    expect(currentIncomingShareBatch()).toBeNull();
-  });
-
-  it('keeps a presented share until the retention window ends', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
-    const raw = [{ shareType: 'text' as const, value: 'pending note' }];
-    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'fresh-share',
-      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
-    receiveIncomingShare(native);
-    await markIncomingSharePresented('fresh-share', 1_000);
-    await expireStaleIncomingShare(native, 1_000 + week - 1);
-    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
-    expect(currentIncomingShareBatch()?.id).toBe('fresh-share');
-  });
-
-  // A share arriving during sign-in has never been shown, so it must survive.
-  it('never expires a snapshot that has not been presented yet', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
-    const read = vi.fn(() => [{ shareType: 'text' as const, value: 'login pending' }]);
-    const native = { getSharedPayloads: read, getSharedPayloadId: () => 'never-shown',
-      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
-    await expireStaleIncomingShare(native, 10 * week);
-    expect(read).not.toHaveBeenCalled();
-    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
-  });
-
-  it('does not expire a share a composer already claimed', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
-    const raw = [{ shareType: 'text' as const, value: 'claimed note' }];
-    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'claimed-share',
-      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
-    receiveIncomingShare(native);
-    selectIncomingShareDestination('claimed-share', 'task-a');
-    await markIncomingSharePresented('claimed-share', 1_000);
-    await expireStaleIncomingShare(native, 1_000 + week);
-    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
-    expect(currentIncomingShareBatch()?.id).toBe('claimed-share');
-  });
-
-  // A legacy array has no native invocation ID: its batch ID is content-derived,
-  // so a later share with the same URL would collide with the old presentation.
-  it('never destructively expires a legacy snapshot without a native ID', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
-    const raw = [{ shareType: 'url' as const, value: 'https://share.example/chat-invite/legacy' }];
-    const native = { getSharedPayloads: () => raw, clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
-    receiveIncomingShare(native);
-    await markIncomingSharePresented(incomingShareBatchId(currentIncomingShareBatch()!.payloads), 1_000);
-    await expireStaleIncomingShare(native, 1_000 + week);
-    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
-    expect(currentIncomingShareBatch()).not.toBeNull();
-  });
-
-  // The presentation record read is asynchronous; a destination chosen during
-  // that read must keep the share the user just chose.
-  it('rechecks the chosen destination after the asynchronous expiry read', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
-    const raw = [{ shareType: 'text' as const, value: 'stale but chosen' }];
-    const native = { getSharedPayloads: () => raw, getSharedPayloadId: () => 'chosen-during-read',
-      clearSharedPayloads: vi.fn(), discardSharedPayloads: vi.fn() };
-    receiveIncomingShare(native);
-    await markIncomingSharePresented('chosen-during-read', 1_000);
-    let releaseRead!: () => void;
-    storage.getCalls = 0;
-    storage.blockGetAfter = 1;
-    storage.getGate = new Promise<void>((resolve) => { releaseRead = resolve; });
-    const expiring = expireStaleIncomingShare(native, 1_000 + week);
-    for (let tick = 0; tick < 50 && !storage.blocked; tick += 1) await Promise.resolve();
-    expect(storage.blocked).toBe(true);
-    selectIncomingShareDestination('chosen-during-read', 'task-a');
-    releaseRead();
-    await expiring;
-    expect(native.discardSharedPayloads).not.toHaveBeenCalled();
-    expect(currentIncomingShareBatch()?.id).toBe('chosen-during-read');
-  });
-
   // Concurrent marks/forgets used to overwrite each other's record with a stale
   // read, resurrecting an unclaimed share after a restart.
   it('serializes concurrent presentation-record updates', async () => {
-    const week = 7 * 24 * 60 * 60 * 1000;
     await markIncomingSharePresented('forgotten', 1_000);
     let releaseWrite!: () => void;
     storage.setGate = new Promise<void>((resolve) => { releaseWrite = resolve; });
@@ -223,8 +122,9 @@ describe('incoming Share Extension payloads', () => {
     await Promise.resolve();
     releaseWrite();
     await Promise.all([forgetting, marking]);
-    expect(await isIncomingShareExpired('kept', 2_000 + week)).toBe(true);
-    expect(await isIncomingShareExpired('forgotten', 2_000 + week)).toBe(false);
+    const [records] = [...storage.values.values()].map((value) => JSON.parse(value));
+    expect(Object.keys(records)).toEqual(['kept']);
+    expect(records.kept.firstSeenAt).toBe(2_000);
   });
 
   it('never interprets file-URL text as an upload or cleanup capability', async () => {

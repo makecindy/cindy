@@ -8,7 +8,7 @@ const mock = vi.hoisted(() => ({
   os: 'ios' as 'ios' | 'android' | 'web',
   linkReceived: undefined as ((event: { url: string }) => void) | undefined,
   foreground: undefined as ((state: string) => void) | undefined,
-  cleanup: vi.fn(), receive: vi.fn(), stop: vi.fn(), expire: vi.fn(), markPresented: vi.fn(),
+  cleanup: vi.fn(), receive: vi.fn(), stop: vi.fn(), markPresented: vi.fn(),
   ownerChanged: undefined as (() => void) | undefined,
   switching: false, appState: 'active', unsubscribe: vi.fn(),
   batch: null as { id: string; destination?: string } | null,
@@ -34,7 +34,7 @@ vi.mock('@/auth/authOwnerGeneration', () => ({
   subscribeMobileAuthOwner: (listener: () => void) => { mock.ownerChanged = listener; return mock.unsubscribe; },
 }));
 vi.mock('@/session/incomingShare', () => ({
-  receiveIncomingShare: mock.receive, expireStaleIncomingShare: mock.expire, useIncomingShareBatch: () => mock.batch,
+  receiveIncomingShare: mock.receive, useIncomingShareBatch: () => mock.batch,
   watchIncomingShareAccount: () => mock.stop,
 }));
 vi.mock('@/session/incomingSharePresented', () => ({ markIncomingSharePresented: mock.markPresented }));
@@ -54,7 +54,6 @@ beforeEach(() => {
   mock.switching = false; mock.appState = 'active';
   mock.cleanup.mockReset().mockResolvedValue(undefined);
   mock.receive.mockReset().mockResolvedValue(undefined);
-  mock.expire.mockReset().mockResolvedValue(undefined);
   mock.markPresented.mockReset().mockResolvedValue(undefined);
   container = document.createElement('div'); document.body.append(container);
   root = createRoot(container); mounted = true;
@@ -109,28 +108,7 @@ it('does not mark a batch presented until authentication is ready', async () => 
   expect(mock.markPresented).toHaveBeenCalledExactlyOnceWith('pending-login');
 });
 
-// 测试价值：真实 IncomingShareBridge 在读槽前先过期，认证就绪前不写展示记录。
-// 依据：旧邀请在每次冷启动重新弹出。缺口：原用例只覆盖去重与串行读取。
-// 最小失败输入：存在展示记录且已过期 / 尚未认证。tier：unit（jsdom）。
-// Bug: an invite presented once and never claimed reopened the chooser after
-// every cold start. Expiry must run before the inbox is staged.
-it('expires a previously presented share before reading the inbox', async () => {
-  const expiry = deferred();
-  mock.expire.mockReturnValueOnce(expiry.promise);
-  await render();
-  expect(mock.expire).toHaveBeenCalledOnce();
-  expect(mock.receive).not.toHaveBeenCalled();
-  expiry.resolve(); await flush();
-  expect(mock.receive).toHaveBeenCalledOnce();
-});
-
-it('still receives the inbox when expiry cleanup fails', async () => {
-  mock.expire.mockRejectedValueOnce(new Error('App Group locked'));
-  await render();
-  expect(mock.receive).toHaveBeenCalledOnce();
-});
-
-it('serializes overlapping foreground and URL reads after expiry cleanup', async () => {
+it('serializes overlapping foreground and URL reads', async () => {
   const cleanup = deferred(); const read = deferred();
   mock.cleanup.mockReturnValueOnce(cleanup.promise);
   mock.receive.mockReturnValueOnce(read.promise);

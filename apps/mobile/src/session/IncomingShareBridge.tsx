@@ -7,7 +7,6 @@ import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   currentIncomingShareBatch,
-  expireStaleIncomingShare,
   receiveIncomingShare,
   useIncomingShareBatch,
   watchIncomingShareAccount,
@@ -51,12 +50,6 @@ export function IncomingShareBridge() {
               } catch { /* Older binaries may not expose the shared container. */ }
               if (!active) return;
               const owner = getMobileAuthOwner();
-              try {
-                // Only a share that was already shown to the user can expire;
-                // a snapshot waiting for sign-in is never touched here.
-                await expireStaleIncomingShare(sharing);
-              } catch { /* Keep it available; the next foreground retries. */ }
-              if (!active) return;
               try {
                 await receiveIncomingShare(sharing);
                 if (active && owner.accountKey && owner === getMobileAuthOwner()) resolveResumeSource('share', !!currentIncomingShareBatch());
