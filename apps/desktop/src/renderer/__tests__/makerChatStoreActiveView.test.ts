@@ -55,6 +55,7 @@ import {
   saveSessionScroll,
   clearSessionScroll,
   updateRenderWindowFloor,
+  clearRenderWindowFloor,
   readSessionScroll,
 } from '@/lib/sessionScrollStore';
 
@@ -1927,5 +1928,112 @@ describe('makerChatStore active view tracking', () => {
     expect(
       makerChatStore.hasCompactedToolPayload(sessionId, 'client-parallel-write', 'tool-parallel-write'),
     ).toBe(false);
+  });
+
+  // CN-YXE4-43QR / CN-ZZ97-CDC4: compact heavy persisted tool inputs by character
+  // budget even when message count is below TRIM_THRESHOLD (300), keeping V8 heap
+  // bounded without compacting any row inside any mounted view's rendered window.
+  it('compacts multi-MB persisted tool inputs under TRIM_THRESHOLD while protecting rows rendered in any mounted view', async () => {
+    const sessionId = 'char-budget-compact-session';
+    const hugeBody = 'W'.repeat(1_200_000); // ~1.2M chars per Write call (~2.4 MB UTF-16)
+    const rows: Message[] = [
+      dbMessage(sessionId, 'u-0', 'start', BASE_TIME.toISOString(), 'user'),
+    ];
+    for (let i = 0; i < 8; i += 1) {
+      rows.push(
+        dbToolUseMessage(
+          sessionId,
+          `heavy-write-${i}`,
+          'Write',
+          { file_path: `/repo/src/big-${i}.ts`, content: hugeBody },
+          new Date(BASE_TIME.getTime() + 1000 + i * 20).toISOString(),
+        ),
+        dbToolResultMessage(
+          sessionId,
+          `heavy-write-res-${i}`,
+          `tool-heavy-write-${i}`,
+          'ok',
+          new Date(BASE_TIME.getTime() + 1010 + i * 20).toISOString(),
+        ),
+      );
+    }
+    // Keep total rows well below TRIM_THRESHOLD (300), while pushing heavy rows
+    // outside LONG_TURN_RECENT_WINDOW (60).
+    for (let i = 0; i < 70; i += 1) {
+      rows.push(
+        dbMessage(
+          sessionId,
+          `tail-${i}`,
+          `tail ${i}`,
+          new Date(BASE_TIME.getTime() + 5000 + i * 10).toISOString(),
+        ),
+      );
+    }
+
+    vi.mocked(messageService.list).mockResolvedValueOnce(rows);
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce([rows[9]]);
+
+    // Mount two views of the same session: one reading an older heavy row,
+    // another sitting at the tail and overwriting session-global isNearBottom=true.
+    const leaveReader = enter(sessionId);
+    const leaveTail = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flushPromises(10);
+    expect(makerChatStore.getSnapshot(sessionId).messages.length).toBeLessThan(300);
+
+    // Before both views report their render floors, compaction must fail closed.
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-tail-50',
+      offset: 0,
+      isNearBottom: true,
+    });
+    updateRenderWindowFloor(sessionId, 'client-tail-50', 'view-tail');
+    vi.advanceTimersByTime(31_000);
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.find((m) => m.clientId === 'client-heavy-write-0')
+        ?.payloadCompacted,
+    ).not.toBe(true);
+
+    // Reader view reports floor at heavy-write-4 (index 9); tail view overwrites
+    // global isNearBottom=true. Rows at/after heavy-write-4 stay protected, while
+    // rows strictly above BOTH views' rendered windows (heavy-write-0..3, >4M chars)
+    // compact safely.
+    updateRenderWindowFloor(sessionId, 'client-heavy-write-4', 'view-reader');
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-client-tail-50',
+      offset: 0,
+      isNearBottom: true,
+    });
+    vi.advanceTimersByTime(31_000);
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.find((m) => m.clientId === 'client-heavy-write-4')
+        ?.payloadCompacted,
+    ).not.toBe(true);
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.find((m) => m.clientId === 'client-heavy-write-0')
+        ?.payloadCompacted,
+    ).toBe(true);
+
+    // Once the reader view unmounts and clears its floor (leaving only the tail view),
+    // heavy-write-4 is now outside every mounted view and compacts cleanly.
+    clearRenderWindowFloor(sessionId, 'view-reader');
+    leaveReader();
+    vi.advanceTimersByTime(31_000);
+    leaveTail();
+
+    const compacted = makerChatStore
+      .getSnapshot(sessionId)
+      .messages.find((m) => m.clientId === 'client-heavy-write-4');
+    expect(compacted?.payloadCompacted).toBe(true);
+    expect(compacted?.toolInput).toEqual({ file_path: '/repo/src/big-4.ts' });
+
+    const hydrated = await makerChatStore.hydrateCompactedMessage(
+      sessionId,
+      'client-heavy-write-4',
+      'tool-heavy-write-4',
+    );
+    expect((hydrated.toolUse?.toolInput as { content?: string })?.content).toBe(hugeBody);
   });
 });

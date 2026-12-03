@@ -6,7 +6,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
-import { countDirtyWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
+import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
@@ -73,7 +73,7 @@ export function useBulkSessionArchive({
     }
 
     const scheduleWarning = await archiveScheduleWarningMany(t, candidates);
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const skipNotes: string[] = [];
     if (skippedRunning > 0)
@@ -91,15 +91,27 @@ export function useBulkSessionArchive({
         : t('ccAgent.sidebar.bulkSelection.confirmArchive.description', {
             count: candidates.length,
           });
-    const description =
-      baseDescription +
-      (dirtyCount > 0
-        ? ' ' +
-          t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
+    const description = [
+      baseDescription,
+      dirtyCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.dirtyWorktreeWarning', {
             count: dirtyCount,
           })
-        : '') +
-      (scheduleWarning ? ' ' + scheduleWarning : '');
+        : '',
+      gitOperationCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning', {
+            count: gitOperationCount,
+          })
+        : '',
+      unverifiedCount > 0
+        ? t('ccAgent.sidebar.bulkSelection.confirmArchive.unverifiedWorktreeWarning', {
+            count: unverifiedCount,
+          })
+        : '',
+      scheduleWarning,
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmArchive.title'),

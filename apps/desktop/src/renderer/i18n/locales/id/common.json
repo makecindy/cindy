@@ -1227,6 +1227,7 @@
     "accessRevoked": "Akses ke komputer ini sudah dicabut.",
     "directConnection": "Langsung ke komputer",
     "videoRelay": "Relay video server",
+    "packetLoss": "Paket hilang {{value}}",
     "screenshotRelay": "Relay tangkapan layar server",
     "shortcut": {
       "open": "Buka desktop jarak jauh",
@@ -1250,6 +1251,7 @@
       "controlMode": "Kontrol",
       "settings": "Kontrol",
       "sound": "Suara",
+      "showConnectionInfo": "Tampilkan info koneksi di layar",
       "fullscreen": "Layar penuh",
       "exitFullscreen": "Keluar dari layar penuh",
       "fps": "Frame rate",
@@ -4022,6 +4024,12 @@
           "createTitle": "Tambah penyedia kustom",
           "editTitle": "Ubah pengaturan koneksi",
           "desc": "Konfigurasikan penyedia yang kompatibel dengan OpenAI / Anthropic."
+        },
+        "keySync": {
+          "title": "Perbarui juga mesin lain dalam koneksi ini",
+          "sameKey": "Sebelumnya memakai kunci yang sama",
+          "differentKey": "Saat ini memakai kunci berbeda",
+          "help": "Hanya kunci API yang diganti saat menyimpan. Alamat dan pengaturan model tetap sama."
         },
         "imageGenerationReload": {
           "title": "Muat ulang Codex",
@@ -18819,6 +18827,8 @@
         "title": "Hapus sesi",
         "description": "Hapus sesi ini? Tindakan ini tidak bisa dibatalkan.",
         "dirtyWorktreeWarning": "Worktree sesi ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
+        "gitOperationWorktreeWarning": "Worktree sesi ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus (branch tetap disimpan dan bisa dipulihkan lewat git).",
+        "unknownWorktreeWarning": "Status worktree sesi ini tidak dapat diverifikasi; perubahan yang belum di-commit akan dilindungi sebelum dihapus.",
         "confirm": "Hapus",
         "cancel": "Batal"
       },
@@ -18827,6 +18837,9 @@
         "description": "Arsipkan sesi ini? Setelah diarsipkan, sesi akan dihapus dari daftar.",
         "dirtyWorktreeWarning": "Worktree sesi ini punya perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan, lalu bisa dipulihkan dari sesi ini.",
         "unmergedWorktreeWarning": "Tugas ini punya konflik merge Git yang belum selesai. Mengarsipkan tetap menyimpan direktori worktree agar kamu bisa menyelesaikannya, atau centang di bawah untuk membuang perubahan yang belum di-commit.",
+        "gitOperationWorktreeWarning": "Tugas ini memiliki operasi Git yang sedang berlangsung atau konflik yang belum selesai. Mengarsipkan akan menyimpan status ini secara default agar kamu bisa memulihkannya nanti dari tugas.",
+        "timedOutWorktreeWarning": "Status worktree tugas ini tidak dapat diperiksa tepat waktu. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
+        "unknownWorktreeWarning": "Status worktree tugas ini tidak dapat diverifikasi. Mengarsipkan tetap menjaga worktree dengan aman secara default agar kamu bisa memulihkannya nanti.",
         "discardChanges": "Buang perubahan yang belum di-commit",
         "discardWarning": "Perubahan yang belum di-commit dan berkas baru tidak dapat dipulihkan.",
         "discardAndArchive": "Buang & arsipkan",
@@ -18922,6 +18935,8 @@
           "title": "Hapus sesi terpilih",
           "description": "Akan menghapus {{count}} sesi terpilih. Tindakan ini tidak bisa dibatalkan.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum dihapus.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum dihapus.",
+          "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; perubahan yang ada akan dilindungi sebelum dihapus.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -18930,6 +18945,8 @@
           "description": "Akan mengarsipkan {{count}} sesi terpilih. Setelah diarsipkan, sesi akan dihapus dari daftar.",
           "descriptionWithSkip": "Akan mengarsipkan {{count}} sesi terpilih; {{skip}} akan dilewati. Setelah diarsipkan, sesi dihapus dari daftar.",
           "dirtyWorktreeWarning": "{{count}} di antaranya punya worktree dengan perubahan yang belum di-commit; perubahan akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "gitOperationWorktreeWarning": "{{count}} di antaranya punya worktree dengan operasi Git yang sedang berlangsung atau konflik yang belum selesai; status ini akan disimpan sebagai snapshot git sebelum diarsipkan dan bisa dipulihkan dari sesinya nanti.",
+          "unverifiedWorktreeWarning": "Status worktree untuk {{count}} sesi di antaranya tidak dapat diverifikasi; mengarsipkan tetap menjaga worktree tersebut dengan aman secara default.",
           "confirm": "Arsipkan",
           "cancel": "Batal"
         }

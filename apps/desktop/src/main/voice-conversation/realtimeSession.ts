@@ -52,6 +52,9 @@ const MAX_BUFFER = 8 * 1024 * 1024;
  */
 const SERVER_USER_RESPONSE_GRACE_MS = 1_500;
 const SAFE_DIAG_TOKEN = /^[A-Za-z0-9_.:/-]{1,64}$/;
+// Desktop uses UUIDs, while the mobile controller generates mcall IDs.
+const DIAGNOSTIC_CALL_ID =
+  /^(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|mcall-[a-z0-9]{1,12}-[a-z0-9]{1,8})$/;
 const NON_RECOVERABLE_CLOSE_CODES = new Set([1008, 4001, 4003, 4401, 4403]);
 const NON_RECOVERABLE_ERROR_TYPES = new Set([
   'authentication_error',
@@ -117,6 +120,8 @@ function isRecoverableDisconnect(
 
 export class RealtimeVoiceSession {
   private socket?: WebSocket;
+  private socketOpened = false;
+  private routeDiagnostics?: RealtimeConnection['diagnostics'];
   private stopped = false;
   private ready = false;
   private startedAt = 0;
@@ -216,6 +221,7 @@ export class RealtimeVoiceSession {
     this.startedAt = connectStartedAt;
     const binding = this.deps.connection();
     this.adapter = new RealtimeProtocolAdapter(binding.protocol);
+    this.routeDiagnostics = binding.diagnostics;
     const identity = JSON.stringify(binding);
     const assertCurrent = this.deps.assertCurrent;
     this.deps.assertCurrent = () => {
@@ -268,6 +274,7 @@ export class RealtimeVoiceSession {
         resolve();
       };
       const opened = () => {
+        this.socketOpened = true;
         socketOpenedAt = this.now();
         try {
           sendSessionStart(false);
@@ -277,6 +284,16 @@ export class RealtimeVoiceSession {
       };
       socket.on('open', opened);
       socket.on('error', () => this.fail('socket_error'));
+      socket.once('unexpected-response', (_request, response) => {
+        // Handling this event suppresses ws's default abort. fail() terminates
+        // the pending socket and emits the same application-level failure.
+        const status = response.statusCode;
+        const httpStatus =
+          status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599
+            ? status
+            : undefined;
+        this.fail('socket_error', { httpStatus });
+      });
       socket.on('close', (code) => {
         clearTimeout(timer);
         if (!this.stopped)
@@ -1004,7 +1021,7 @@ export class RealtimeVoiceSession {
   }
   private fail(
     reason = 'realtime_unavailable',
-    details?: { closeCode?: number; errorCode?: string; errorType?: string },
+    details?: { closeCode?: number; errorCode?: string; errorType?: string; httpStatus?: number },
   ): void {
     if (this.stopped) return;
     const wasReady = this.ready;
@@ -1019,7 +1036,20 @@ export class RealtimeVoiceSession {
       ...(details?.errorType ? { errorType: details.errorType } : {}),
     };
     this.stop();
-    (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime session disconnected', info);
+    const callId = this.deps.callId;
+    const route = this.routeDiagnostics;
+    (this.deps.log?.warn ?? this.deps.log?.info)?.('realtime session disconnected', {
+      ...info,
+      ...(callId && DIAGNOSTIC_CALL_ID.test(callId) ? { callId } : {}),
+      ...(route ? {
+        provider: route.provider,
+        requestedModel: route.requestedModel,
+        credentialSource: route.credentialSource,
+      } : {}),
+      protocol: this.adapter.protocol,
+      stage: wasReady ? 'active' : this.socketOpened ? 'session_setup' : 'websocket_handshake',
+      ...(details?.httpStatus !== undefined ? { httpStatus: details.httpStatus } : {}),
+    });
     const handled = wasReady && info.recoverable && this.deps.onDisconnect?.(info) === true;
     if (!handled) this.deps.emit({ type: 'error', text: '' });
   }
