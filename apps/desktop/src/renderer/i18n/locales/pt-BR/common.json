@@ -1892,6 +1892,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar a última seleção",
       "title": "Permissão padrão para novas tarefas"
     },
     "imConnection": {

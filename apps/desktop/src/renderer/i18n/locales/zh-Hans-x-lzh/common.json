@@ -1824,6 +1824,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用前选",
       "title": "新差事预设权柄"
     },
     "imConnection": {

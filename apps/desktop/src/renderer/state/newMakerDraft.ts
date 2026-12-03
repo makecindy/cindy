@@ -212,8 +212,8 @@ export interface NewMakerDraft {
    * false 才允许连接态为新任务下放产品默认；目录热更与登录变化不得覆盖 true。
    */
   defaultTupleCustomized: boolean;
-  /** Local new-task default. null follows the product default (auto). */
-  newChatDefaultPermissionMode?: PermissionMode | null;
+  /** Local new-task default. null follows the last manual selection, initially auto. */
+  newChatDefaultPermissionMode?: 'auto' | 'bypassPermissions' | null;
   /**
    * 新建任务跨 Harness / 插件引擎统一的权限模式记忆。
    * 用户在新建页任意引擎下手动切换权限档时写入，切到其他内置 Harness 或插件引擎
@@ -331,11 +331,11 @@ function syncPluginEnginePermission(
     : rest;
 }
 
-/** 当前新建草稿跨引擎生效的权限偏好：显式选过的权限 > 设置里的新任务默认权限 > auto。 */
+/** 当前新建草稿跨引擎生效的权限偏好：设置里的固定权限 > 上一次手选的权限 > auto。 */
 export function getDraftPermissionPreference(
   draft: Pick<NewMakerDraft, 'permissionMode' | 'newChatDefaultPermissionMode'>,
 ): PermissionMode {
-  return draft.permissionMode ?? draft.newChatDefaultPermissionMode ?? 'auto';
+  return draft.newChatDefaultPermissionMode ?? draft.permissionMode ?? 'auto';
 }
 
 function makeDefault(): NewMakerDraft {

@@ -943,6 +943,7 @@ describe('agent working modes of a plugin engine', () => {
     // Unified cross-harness fallback: built-in permission carries into Antigravity when selection omitted it.
     expect(start(undefined, 'bypassPermissions')).toBe('bypassPermissions');
     expect(start(undefined, 'auto')).toBe('auto');
+    expect(start('bypassPermissions', 'auto')).toBe('auto');
     expect(start(undefined, 'acceptEdits')).toBe('acceptEdits');
     // Cindy's canonical 'ask' is recognized as Antigravity's 'default' mode.
     expect(start('ask')).toBe('default');

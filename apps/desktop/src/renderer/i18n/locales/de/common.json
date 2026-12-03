@@ -1854,6 +1854,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Letzte Auswahl verwenden",
       "title": "Standardberechtigung für neue Aufgaben"
     },
     "imConnection": {

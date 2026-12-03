@@ -1824,6 +1824,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "前回の選択を使う",
       "title": "新しいタスクのデフォルト権限"
     },
     "imConnection": {

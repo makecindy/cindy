@@ -1467,7 +1467,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readDevicePluginEngines();
   }, [controlledPluginEnginesAllowed, controlledPluginRefresh, readDevicePluginEngines]);
-  const draftPermissionPreference = getDraftPermissionPreference(draft);
+  // A fixed default seeds each new page; the picker can still override this task.
+  const [pagePermission, setPagePermission] = useState<PermissionMode | null>(null);
+  useLayoutEffect(() => {
+    setPagePermission(null);
+  }, [location.key, dataOwnerGeneration, draft.newChatDefaultPermissionMode]);
+  const draftPermissionPreference = pagePermission != null && draft.newChatDefaultPermissionMode != null
+    ? pagePermission : getDraftPermissionPreference(draft);
   const activePluginEngine = useMemo(() => {
     if (controlledPluginEnginesAllowed) {
       return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice);
@@ -4254,6 +4260,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       // 新建任务的权限选择跨内置 Harness 与插件引擎统一记住：
       // 无论当前选着内置模型还是插件引擎，切换其他 Harness / 插件模型时都沿用这次选择。
+      setPagePermission(newMode);
       setDraftPermissionMode(newMode);
     },
     [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId],

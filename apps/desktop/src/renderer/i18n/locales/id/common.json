@@ -1854,6 +1854,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Gunakan pilihan terakhir",
       "title": "Izin bawaan untuk tugas baru"
     },
     "imConnection": {
