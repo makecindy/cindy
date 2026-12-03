@@ -184,7 +184,7 @@ it('returns actionable card permission messages without adding advice to unrelat
       expect(result.isError).toBe(true);
       expect(JSON.parse((result.content as { text: string }[])[0]!.text)).toEqual({
         ok: false, errorCode,
-        ...(notice && { message: '请改用文字完成这次回复，并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
+        ...(notice && { message: '请改用文字完成这次回复；需要对方选择时可改用普通提问（ask_user_question），并把下面这句告诉用户。\n' + notice + '普通对话不受影响，这次先用文字回复。' }),
       });
     }
   } finally { await cleanup(); }
