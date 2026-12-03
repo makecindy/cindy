@@ -230,6 +230,7 @@
       "MIGRATION_TASK_RUNNING": "Hentikan dulu tugasnya sebelum menyalin.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Tugas lain sedang memakai direktori ini. Hentikan dulu lalu coba lagi.",
       "MIGRATION_TASK_UNSUPPORTED": "Jenis atau status tugas ini belum mendukung penyalinan antar komputer.",
+      "MIGRATION_REMOTE_AGENT": "Agent berjalan di komputer lain, jadi tugas lengkap belum bisa disalin saat ini.",
       "MIGRATION_NO_MEMORY": "Riwayat tugas terlalu besar, melebihi batas yang bisa ditangani saat penyalinan.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Riwayat tugas lengkap tidak bisa diambil; penyalinan dihentikan agar konteks tidak hilang.",
       "MIGRATION_EXTERNAL_LINK": "Proyek berisi tautan ke luar direktori atau rantai tautan yang belum didukung; berkas sumber tidak diubah.",
