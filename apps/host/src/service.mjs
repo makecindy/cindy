@@ -395,6 +395,10 @@ export function createHostService(deps) {
     if (url.pathname === '/api/input/move') {
         return { status: 200, body: await deps.input.move(String(body.sessionId ?? ''), String(body.clientId ?? ''), Number(body.targetIndex ?? 0)) };
     }
+    if (url.pathname === '/api/input/set-hold') {
+        return { status: 200, body: await deps.input.setHold(String(body.sessionId ?? ''),
+          body.clientId === null || body.clientId === undefined ? null : String(body.clientId), body.options) };
+    }
     if (url.pathname === '/api/input/set-expanded') {
         return { status: 200, body: await deps.input.setExpanded(String(body.sessionId ?? ''), Boolean(body.expanded)) };
     }
@@ -415,7 +419,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.resume(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/retry-last-error') {
-        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? '')) };
+        const confirmedRecoveryClientId = typeof body.confirmedRecoveryClientId === 'string' && body.confirmedRecoveryClientId.trim().length > 0
+          ? body.confirmedRecoveryClientId.trim() : undefined;
+        const retryOpts = body.ownerConfirmed === true && confirmedRecoveryClientId
+          ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined;
+        return { status: 200, body: await deps.input.retryLastError(String(body.sessionId ?? ''), retryOpts) };
     }
     if (url.pathname === '/api/input/clear-error') {
         return { status: 200, body: await deps.input.clearError(String(body.sessionId ?? '')) };

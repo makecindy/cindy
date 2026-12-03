@@ -4,6 +4,7 @@ import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdFo
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
 import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 
@@ -37,6 +38,7 @@ export function createScheduledModelScope(deps: {
     };
     baseline: string | null;
     profileRevision?: string | null;
+    pendingModelChoice?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
@@ -107,6 +109,11 @@ export function createScheduledModelScope(deps: {
       // A permanent save owns the next selection, including across restart.
       // Keep its old baseline for retries until reconciliation accepts the save.
       if (baseline.pendingBotProfileVersion) return;
+      // A deferred user model/route selection (e.g. smart route or persisted remote manual pick)
+      // supersedes the pre-schedule baseline. Do not restore the obsolete baseline before the
+      // send transaction lands the user's newer choice.
+      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, baseline);
@@ -342,7 +349,7 @@ export async function applyScheduledModelSelection(
     getTarget: () => Promise<ScheduledModelTarget | null>;
     isBusy: () => boolean;
     resolveSelection: (selection: ScheduledModelSelection, target?: ScheduledModelTarget | null) => Promise<ScheduledModelSelection>;
-    switchHarness: (selection: ScheduledModelSelection) => Promise<{ engineReady: boolean; retryPending?: boolean }>;
+    switchHarness: (selection: ScheduledModelSelection) => Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }>;
     applyModel: (selection: ScheduledModelSelection) => Promise<void>;
   },
 ): Promise<ScheduledModelSelection> {
@@ -370,7 +377,12 @@ export async function applyScheduledModelSelection(
     // engine-only switching for execution-device Workers without relaxing that boundary.
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
     const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);
-    if (!result.engineReady || result.retryPending) throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
+    if (!result.engineReady || result.retryPending) {
+      const bootstrapError = !result.retryPending && typeof result.bootstrapError === 'string'
+        ? result.bootstrapError.trim() : '';
+      if (bootstrapError) throw new Error(bootstrapError);
+      throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
+    }
   }
   // performSessionAgentSwitch already persisted the new plugin-engine route and starts it lazily on send.
   if (!needsSwitch || resolved.agentKind !== 'acp') {

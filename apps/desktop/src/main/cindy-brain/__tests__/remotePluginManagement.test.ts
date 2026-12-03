@@ -252,12 +252,15 @@ it.each([
   expect(dispatcher.pendingCount()).toBe(0);
 });
 
-// Unit: older coverage saw only the direct upgrade response. Drop the terminal response to exercise receipt recovery.
+// 测试价值（unit）：经 Agent 更新和真实 Host 管理器观察批准、取消及回执恢复。
+// 依据：远程插件管理协议要求中断答复绑定当前警告；带 2 个活跃回合的确认以前会被 Host 拒绝。
 it.each([
   { loseReply: false, loaded: true },
   { loseReply: true, loaded: true },
   { loseReply: true, loaded: false },
-])('keeps versions for the exact remote update with loseReply=$loseReply and loaded=$loaded', async ({ loseReply, loaded }) => {
+  { loseReply: false, loaded: true, runningEngineTurnCount: 2, approved: true },
+  { loseReply: false, loaded: true, runningEngineTurnCount: 2, approved: false },
+])('binds the remote update result to loseReply=$loseReply, loaded=$loaded, runningEngineTurnCount=$runningEngineTurnCount and approved=$approved', async ({ loseReply, loaded, runningEngineTurnCount, approved = true }) => {
   const f = fixture();
   const [publicCopy, orgCopy] = f.ghosts;
   f.deps.agentOperation = async (ghost, request) => {
@@ -273,21 +276,26 @@ it.each([
     assertCurrent();
     const accepted = await prompt({
       initiator: 'user', origin: 'market',
+      ...(runningEngineTurnCount === undefined ? {} : { runningEngineTurnCount }),
       facts: { kind: 'update', ghostId: 'weather', name: 'Weather', version: '2.0.0',
         previousVersion: '1.0.0', added: [], removed: [], unchangedCount: 0, builtinOauthClientChanged: false },
     });
-    expect(accepted).toBe(true);
+    if (!accepted) throw Object.assign(new Error('Update cancelled'), { code: 'MUTATION_CANCELLED' });
     expect(options.expectedInstalledApproval).toBe(ghostInstallApprovalToken(orgCopy.approval));
     orgCopy.manifest = { ...orgCopy.manifest, version: '2.0.0' };
     return { ghost: orgCopy };
   });
   let dropCompletion = loseReply;
+  const answers: unknown[] = [];
   const options: Parameters<typeof createRemotePluginAgent>[0] = {
     device: 'desktop-b', assertCurrent: () => {},
     invoke: async (device, _channel, args, options) => {
       expect(device).toBe('desktop-b');
       options.preSend();
-      const result = await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]);
+      const request = parseRemoteActionInvokeRequest(args[0]);
+      if (!request) throw new Error('Invalid device resource request');
+      if (request.actionId === 'management:answer') answers.push(request.input);
+      const result = await f.service.invoke('desktop-a', request);
       if (dropCompletion && (result.result as PluginManagementReceipt)?.phase === 'succeeded') {
         dropCompletion = false;
         const error = new DeviceLinkError('INVOKE_TIMEOUT', 'receipt response lost');
@@ -298,11 +306,22 @@ it.each([
     },
   };
   const remote = createRemotePluginAgent(options);
-  const consent = vi.fn(async () => true);
+  const consent = vi.fn<Parameters<typeof remote.update>[1]>(async () => approved);
   const bound = { ghostId: 'weather', namespace: 'org-acme', pluginId: 'market-org-weather', releaseId: 'release-2' };
   expect(await remote.update({ ...bound, namespace: null }, consent)).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
   expect(f.deps.market.install).not.toHaveBeenCalled();
   const result = await remote.update(bound, consent);
+  expect(consent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ initiator: 'agent' }));
+  expect(consent.mock.calls[0][0].runningEngineTurnCount).toBe(runningEngineTurnCount);
+  expect(answers).toEqual([{
+    operationId: operationIdFrom(result), requestId: expect.any(String), confirmed: approved,
+    ...(approved && runningEngineTurnCount ? { interruptEngineTurns: true } : {}),
+  }]);
+  if (!approved) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'MUTATION_CANCELLED' });
+    expect(orgCopy.manifest.version).toBe('1.0.0');
+    return;
+  }
   if (loseReply) {
     expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', reason: 'INVOKE_TIMEOUT' });
     // A later deployment must not redefine the completed operation's result.
@@ -315,7 +334,6 @@ it.each([
     plugin_id: 'market-org-weather', release_id: 'release-2',
     previous_version: '1.0.0', installed_version: '2.0.0', loaded_version: loaded ? '2.0.0' : null,
   });
-  expect(consent).toHaveBeenCalledOnce();
   expect(f.deps.market.install).toHaveBeenCalledOnce();
   expect(publicCopy.manifest.version).toBe('1.0.0');
 });
@@ -1030,6 +1048,31 @@ describe('remote plugin management receipt boundaries', () => {
     await flush();
     expect(committed).toBe(false);
     expect((await f.invoke('operation', { operationId: 'update' })).phase).toBe('failed');
+  });
+  it.each([false, true])('requires an explicit interruption acknowledgement from remote controllers (ack=%s)', async (acknowledged) => {
+    const f = fixture();
+    f.deps.market.install = vi.fn(async (_id, _options, prompt, current) => {
+      const accepted = await prompt({
+        initiator: 'user', origin: 'market', runningEngineTurnCount: 2,
+        facts: { kind: 'install', name: 'Weather', version: '2.0.0', permissions: [] },
+      });
+      if (!accepted) throw { code: 'MUTATION_CANCELLED' };
+      current();
+      return { ghost: f.ghosts[0] };
+    });
+    const operationId = 'interrupt-update';
+    await f.invoke('begin', {
+      operationId, kind: 'install', pluginId: 'weather-market', expectedReleaseId: 'r2',
+      expectedInstalledApproval: ghostInstallApprovalToken(f.ghosts[0].approval),
+    }, undefined, installedGhostStoragePart(f.ghosts[0]));
+    const receipt = await f.invoke('operation', { operationId });
+    expect(receipt.consent?.runningEngineTurnCount).toBe(2);
+    await f.invoke('answer', {
+      operationId, requestId: receipt.consent!.requestId, confirmed: true,
+      ...(acknowledged ? { interruptEngineTurns: true } : {}),
+    });
+    await flush();
+    expect((await f.invoke('operation', { operationId })).phase).toBe(acknowledged ? 'succeeded' : 'cancelled');
   });
   it('routes a transferred file to the original peer and physical instance without treating it as a host path', async () => {
     const f = fixture();

@@ -216,6 +216,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -248,6 +249,7 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/s
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
+import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
@@ -1224,6 +1226,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    groupChat: {
+      getService: () => groupEntry?.agentTools,
+      authorizeGroupLane: async sessionId => {
+        const input = inputQueue.activeGroupInput(sessionId);
+        if (!input) throw hostGroupTools.deny();
+        return hostGroupTools.authorizeOwnerAction(sessionId, input);
+      },
+      readLiveGroupSource: sessionId => {
+        const input = inputQueue.activeGroupInput(sessionId);
+        return input ? hostGroupTools.readOwnerSource(sessionId, input) : undefined;
+      },
+    },
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
@@ -1247,6 +1261,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    hostVersion: layout.version,
+    catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
+    hasScheduler: hostTools.hasScheduler,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
@@ -1436,6 +1453,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const gatewayOwner = pluginGateway;
     const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
     agentGraph = createHostAgentGraph({
+      deviceLink: () => deviceLink,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
@@ -1809,6 +1827,7 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  supportsScheduledDeviceAgent: true,
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
@@ -1890,7 +1909,9 @@ const inputQueue = createInputQueue({
   touchUserSend,
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
+const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
+  agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   resolvePluginSkillProjection: () => {
     if (isAppSessionBoundaryPending() || !pluginManager) return undefined;
@@ -2021,8 +2042,10 @@ const hostScheduler = createHostScheduler({
       if (agentGraph !== graph) throw new Error('Host account changed');
     };
     assertCurrent();
-    assertProviderExecutionSupported(options.id ?? '', options.providerId);
-    await runtimeSelection.admitLocalRoute(options);
+    if (!options.agentDeviceId) {
+      assertProviderExecutionSupported(options.id ?? '', options.providerId);
+      await runtimeSelection.admitLocalRoute(options);
+    }
     assertCurrent();
     const session = await (taskRuntimePlugins
       ? taskRuntimePlugins.createSessionWithRuntimePlugins({ ...options }, signal)
@@ -2089,6 +2112,7 @@ const enqueueUserInput = createUserInputEnqueue({
 // pending-switch registry (one for the Host process, as the desktop's), the desktop's set-model and
 // engine switch, and the send transaction's landing.
 const runtimeSelection = createHostRuntimeSelection({
+  agentLocation: scheduleAgentLocation,
   getMaker: () => {
     if (!agentGraph) throw new Error('agent runtime is not ready');
     return agentGraph.maker;
@@ -2882,6 +2906,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   groupEntry = null;
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
+  stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
   remoteIdentityReady = false;
@@ -3159,7 +3184,7 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onNameSelected }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
@@ -3187,6 +3212,7 @@ function startDeviceLink(): void {
                 assertWriteAllowed,
                 ...(opts?.signal ? { signal: opts.signal } : {}),
                 ...(opts?.onStageChange ? { onStageChange: opts.onStageChange } : {}),
+                ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
               }),
           },
           undefined,
@@ -3195,6 +3221,7 @@ function startDeviceLink(): void {
             ...(sourceRef ? { sourceRef } : {}),
             signal,
             onStageChange,
+            onProgress,
             onNameSelected,
           },
         );
@@ -3205,7 +3232,7 @@ function startDeviceLink(): void {
         });
       },
       isQueueBusy: async (baseRepo) =>
-        isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo)),
+        isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
       onWorktreeBound: (sessionId, meta) => {
         eventHub.publish({
           type: 'session_changed',
@@ -3220,6 +3247,10 @@ function startDeviceLink(): void {
   if (!inputQueue.profileHoldReason()) {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
+    startMultiboxAutoUpdate({
+      getStateDir: () => profileDir,
+      isReady: () => !inputQueue.profileHoldReason(),
+    });
   }
   const chatRealm = () => (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const manifests = new Map<'cn' | 'global', ReturnType<typeof readAuthEndpoints>>();
@@ -3510,6 +3541,7 @@ function startDeviceLink(): void {
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
     schedules: hostScheduler.operations,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),

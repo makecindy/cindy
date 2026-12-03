@@ -53,7 +53,8 @@ import { bindGroupFastPolicy, bindLocalHostedGroupFastPolicy, groupFastPolicyFor
 import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -297,6 +298,7 @@ export function installRemoteAgentHost(options: {
   });
   stopDelegationChecks = startProviderShareDelegationRechecks({
     leases: delegatedProviderShareLeases,
+    minRetryAt: providerShareDelegationRetryAt,
     async check(first) {
       const cloud = delegatedProviderShareLeases().find(item => item.peer === first.peer && item.sessionId === first.sessionId)?.lease.availability;
       if (cloud) {
@@ -788,6 +790,7 @@ export function installRemoteAgentHost(options: {
     if (!getProviderShareHostLoadedSnapshot() && settings.remoteControlEnabled) return;
     reconcilingJournal = true;
     try {
+      await usage.preload?.();
       type JournalRoute = ReturnType<typeof usage.listActiveDirectReceiptRoutes>[number];
       const rows = usage.listActiveDirectReceiptRoutes(providerShareOwnerKey())
         .filter((route) => route.ownerDeviceId === self);
@@ -1077,6 +1080,7 @@ export function installRemoteAgentHost(options: {
   (directRouteSweep as { unref?: () => void }).unref?.();
   const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
+    runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
     prepareImageEvent: (sessionId, event, upstream, retainForRecovery) => prepareGeneratedImageTransport(`remote:${sessionId}`, event, { upstream, retainForRecovery, invoke: remoteBackgroundInvoke }),
@@ -1173,7 +1177,7 @@ export function installRemoteAgentHost(options: {
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId);
+        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
@@ -1258,7 +1262,10 @@ export function installRemoteAgentHost(options: {
           current.agentDeviceId === member.agentDeviceId
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
-    canSwitchLocalAccount: async ({ providerId, hostSessionId, model }) => {
+    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId }) => {
+      if (isPluginEngineProviderIdShape(providerId)) {
+        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId);
+      }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
       return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model)
         && readProviderGroup(providerId)?.autoSwitch !== false;
@@ -1315,6 +1322,7 @@ export function installRemoteAgentHost(options: {
         }
       },
       async allocate(controller, request) {
+        await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
         // New tasks may select the legacy relay path. Pinned history must
@@ -1829,6 +1837,7 @@ export function installRemoteAgentHost(options: {
         route.lastStatusAt = Date.now();
       },
       async release(controller, request) {
+        await usage.preload?.();
         const peer = parseProviderSharePeer(controller);
         const ownerDeviceId = getSelfDeviceId();
         if (peer?.role !== 'guest' || !ownerDeviceId) return;
@@ -2046,6 +2055,7 @@ export function installRemoteAgentHost(options: {
         return work;
       },
       async switched(controller, sessionId, token) {
+        await usage.preload?.();
         const key = JSON.stringify([controller, sessionId]);
         while (allocations.has(key)) await allocations.get(key);
         let finish!: () => void;

@@ -77,9 +77,8 @@ interface LabelEntry {
  * is the label wins over members it is only a short name of (「@Cindy」 is the member named
  * 「Cindy」, not 「Cindy (Chris)」); a label several members still share names none of them.
  */
-function typedTargets(entry: LabelEntry, delivered?: ReadonlySet<string>): { botIds: string[]; ambiguous: boolean } {
-  const owners = entry.botIds.length ? entry.botIds : entry.aliasIds;
-  const candidates = delivered ? owners.filter(id => delivered.has(id)) : owners;
+function typedTargets(entry: LabelEntry): { botIds: string[]; ambiguous: boolean } {
+  const candidates = entry.botIds.length ? entry.botIds : entry.aliasIds;
   return candidates.length > 1 ? { botIds: [], ambiguous: true } : { botIds: candidates, ambiguous: false };
 }
 
@@ -175,20 +174,6 @@ function scanMentionRanges(text: string, entries: readonly LabelEntry[], reserve
     index = text.indexOf('@', next);
   }
   return tokens;
-}
-
-/** Historical replies may include a routed recipient. Match the whole roster first;
- * delivery IDs can distinguish namesakes only after the longest label is known. */
-export function createBotGroupReplyMentionResolver(members: readonly BotGroupMentionMember[]) {
-  const entries = buildLabelEntries(members, []);
-  return (text: string, recipients: readonly string[]): Set<string> => {
-    const delivered = new Set(recipients);
-    const explicit = new Set<string>();
-    for (const { entry } of scanMentionRanges(text, entries)) {
-      for (const id of typedTargets(entry, delivered).botIds) explicit.add(id);
-    }
-    return explicit;
-  };
 }
 
 interface MentionInput {

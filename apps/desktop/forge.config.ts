@@ -1130,6 +1130,7 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
   if (platform === 'linux') {
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-input-guard.py'), path.join(destDir, 'linux-input-guard.py'));
     fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-x11-privacy-input.py'), path.join(destDir, 'linux-x11-privacy-input.py'));
+    fs.copyFileSync(path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-display.py'), path.join(destDir, 'linux-gnome-display.py'));
   }
   if (process.platform === 'linux' && platform === 'linux') {
     if (arch !== process.arch)
@@ -2406,7 +2407,7 @@ const config: ForgeConfig = {
         {
           entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
           config: 'vite.speaker-gate-worker.config.ts',
-          // 本地离线 ASR（sherpa-onnx）的 ONNX 推理隔离在独立线程中，避免阻塞 Electron main。
+          // 本机识别在独立 utilityProcess 中加载 sherpa，超时可单独回收。
           target: 'preload',
         },
         {

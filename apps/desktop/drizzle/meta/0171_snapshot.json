@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "5cb7bfd9-3d4c-4beb-81c5-e4dbb6850d88",
+  "id": "71880613-2645-4d87-8967-0b74a3dfcc22",
   "prevId": "cbc50c67-10bb-4bd2-947e-26c7064bda64",
   "tables": {
     "account_usage_snapshots": {
@@ -5455,13 +5455,6 @@
           "autoincrement": false,
           "default": false
         },
-        "notify_cindy": {
-          "name": "notify_cindy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "status": {
           "name": "status",
           "type": "text",
@@ -6068,6 +6061,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'New Maker'"
+        },
+        "title_source": {
+          "name": "title_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "working_dir": {
           "name": "working_dir",

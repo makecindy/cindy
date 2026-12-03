@@ -497,6 +497,7 @@ export function sessionCreateToRow(
       typeof body?.title === 'string' && body.title.trim().length > 0
         ? body.title.trim()
         : DEFAULT_DRAFT_SESSION_TITLE,
+    titleSource: 'default',
     workingDir: normalizeWorkingDirForStorage(body?.workingDir),
     projectDir: normalizeWorkingDirForStorage(body?.projectDir),
     workspaceKind: body?.workspaceKind ?? 'project',
@@ -549,6 +550,7 @@ export function sessionCreateToRow(
 export function sessionPatchToRow(
   patch: {
     title?: string;
+    titleSource?: 'default' | 'auto' | 'user' | null;
     workingDir?: string;
     projectDir?: string | null;
     workspaceKind?: WorkspaceKind;
@@ -576,6 +578,7 @@ export function sessionPatchToRow(
 ): Partial<SessionInsert> {
   const out: Partial<SessionInsert> = {};
   if (patch.title !== undefined) out.title = patch.title;
+  if (patch.titleSource !== undefined) out.titleSource = patch.titleSource;
   if (patch.workingDir !== undefined)
     out.workingDir = normalizeWorkingDirForStorage(patch.workingDir);
   if (patch.workspaceKind !== undefined) out.workspaceKind = patch.workspaceKind;

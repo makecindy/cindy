@@ -55,7 +55,8 @@ import {
   resetStandbyUsageBackoff,
 } from '../providerShareAvailabilityBackoff.js';
 import { flushStandbyUsage, importStandbyUsage, recordStandbyUsage } from '../providerShareAvailabilityUsage.js';
-import { readDeviceProviderCatalog, readRemoteProviderRoute } from '../../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog.js';
+import { readRemoteProviderRoute } from '../../remote-agent/controller/deviceCatalog.desktop.js';
 import { remoteAgentProviders } from '../../../renderer/components/new-chat/unifiedModelSelection.js';
 vi.mock('../../device-link', () => ({ remoteBackgroundInvoke: (...args: unknown[]) => f.invoke(...args) }));
 const realApi = await vi.importActual<typeof import('../../serverApiClient.desktop.js')>('../../serverApiClient.desktop.js');
