@@ -124,6 +124,44 @@ function mcpPayload(value: unknown) {
   }
 }
 
+function readReservation(value: unknown) {
+  const payload = mcpPayload(value);
+  let fileId = payload.file_id;
+  let address = payload.upload_url;
+  const hasFields = Object.hasOwn(payload, 'file_id') || Object.hasOwn(payload, 'upload_url');
+  if (!hasFields && typeof payload.result === 'string') {
+    const ids = [...payload.result.matchAll(/^File ID: (F[A-Z0-9]+)$/gm)];
+    const urls = [
+      ...payload.result.matchAll(/^Upload URL: (https:\/\/files\.slack\.com\/upload\/v1\/\S+)$/gm),
+    ];
+    if (ids.length !== 1 || urls.length !== 1) fail('UPLOAD_RESPONSE_UNSUPPORTED');
+    fileId = ids[0][1];
+    address = urls[0][1];
+  }
+  if (
+    typeof fileId !== 'string' ||
+    !/^F[A-Z0-9]+$/.test(fileId) ||
+    typeof address !== 'string' ||
+    !URL.canParse(address)
+  )
+    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+
+  const url = new URL(address);
+  const prefix = hasFields ? '/upload/' : '/upload/v1/';
+  if (
+    url.href !== address ||
+    url.origin !== 'https://files.slack.com' ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    !url.pathname.startsWith(prefix) ||
+    url.pathname.length === prefix.length
+  ) {
+    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+  }
+  return { file_id: fileId, upload_url: address };
+}
+
 // Only use field names attested by this workspace's actual MCP catalog. A
 // different schema (especially missing thread support) requires integration.
 function supports(tool: unknown, fields: Record<string, string>) {
@@ -263,13 +301,12 @@ export async function slackFileAction(input: {
     fail('UPLOAD_SCHEMA_UNSUPPORTED');
   const upstream = (name: string, args: Record<string, unknown>) =>
     call('callTool', { name, arguments: args }, teamId);
-  const reserved = mcpPayload(await upstream(RESERVE, { filename: source.filename, content_length: source.length }));
-  if (
-    typeof reserved.upload_url !== 'string' ||
-    typeof reserved.file_id !== 'string' ||
-    !/^F[A-Z0-9]+$/.test(reserved.file_id)
-  )
-    fail('UPLOAD_RESPONSE_UNSUPPORTED');
+  const reserved = readReservation(
+    await upstream(RESERVE, {
+      filename: source.filename,
+      content_length: source.length,
+    }),
+  );
   await checkIdentity();
   await source.post(reserved.upload_url);
   await checkIdentity();
