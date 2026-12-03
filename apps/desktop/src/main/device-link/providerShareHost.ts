@@ -786,7 +786,6 @@ export type OwnedProviderShareGuestDenial =
   | 'host-not-running'
   | 'host-scope-stale'
   | 'not-guest-peer'
-  | 'self-device'
   | 'snapshot-not-loaded'
   | 'share-unknown'
   | 'share-on-other-device'
@@ -825,7 +824,8 @@ function readGuestAccess(controller: string): GuestAccessCheck {
   if (!peer || peer.role !== 'guest') return { denied: 'not-guest-peer' };
   if (rt.unavailable.has(peer.shareId) || rt.continuity.isUnavailable(peer.shareId)) return { denied: 'snapshot-not-loaded' };
   const self = getDeviceId();
-  if (self && peer.deviceId === self) return { denied: 'self-device' };
+  // Cloned Windows installations can report the same device ID across accounts.
+  // The verified share and member scope identifies the guest for admission.
   const share = rt.shares.find((item) => item.shareId === peer.shareId);
   if (!share) return { denied: rt.fetchedAt === 0 || !rt.complete ? 'snapshot-not-loaded' : 'share-unknown' };
   if (self && share.hostDeviceId !== self) return { denied: 'share-on-other-device' };
@@ -885,8 +885,16 @@ export function providerShareGuestDenial(controller: string): ProviderShareGuest
 export async function ensureProviderSharePeerKnown(controller: string): Promise<void> {
   const rt = runtime;
   if (!rt || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
-  // A second task may arrive on an already admitted executor connection.
-  try { await prepareShareAvailability(controller); } catch { /* Old server or no registered standby: retain the existing owner path. */ }
+  if (!readDeviceLinkSettings().remoteControlEnabled) return;
+  const peer = parseProviderSharePeer(controller);
+  const selfDeviceId = getDeviceId();
+  const ownedShareOnThisDevice = peer?.role === 'guest' && rt.shares.some(
+    share => share.shareId === peer.shareId && (!selfDeviceId || !share.hostDeviceId || share.hostDeviceId === selfDeviceId),
+  );
+  if (!ownedShareOnThisDevice) {
+    // A second task may arrive on an already admitted executor connection.
+    try { await prepareShareAvailability(controller, { opportunistic: true, forLinkOpen: true }); } catch { /* Old server or no registered standby: retain the existing owner path. */ }
+  }
   if (providerShareGuestAccess(controller)) return;
   const now = Date.now();
   if (now - rt.lastOnDemandAt < ON_DEMAND_MIN_INTERVAL_MS) {

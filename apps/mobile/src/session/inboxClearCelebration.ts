@@ -190,6 +190,16 @@ export function markInboxDisposition(
   return tracker.mark(rowKey, resolvedOrigin, now);
 }
 
+export function markInboxSwipeDisposition(
+  rowKey: string,
+  origin?: InboxClearOrigin | null,
+  now = Date.now(),
+): InboxDisposition {
+  const disposition = markInboxDisposition(rowKey, origin, now);
+  disposition.skipCelebrationHaptic = true;
+  return disposition;
+}
+
 /** Called for both success and every cancel, block and failure path. */
 export function settleInboxDisposition(
   rowKey: string,

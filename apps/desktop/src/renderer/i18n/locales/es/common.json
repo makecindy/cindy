@@ -3724,7 +3724,13 @@
       "hiddenCount_many": "{{count}} ocultas",
       "groupTasks_many": "{{count}} sesiones",
       "selectedSummary_many": "{{count}} seleccionadas · {{size}}",
-      "importCount_many": "Importar {{count}} sesiones"
+      "importCount_many": "Importar {{count}} sesiones",
+      "timeRangeAria": "Intervalo de tiempo",
+      "timeRangeAll": "Todo el tiempo",
+      "timeRange7d": "Últimos 7 días",
+      "timeRange30d": "Últimos 30 días",
+      "quickSelect7d": "Seleccionar últimos 7 días ({{count}})",
+      "quickSelectExistingDir": "Solo carpetas existentes"
     },
     "connections": {
       "codex": {
@@ -7357,7 +7363,9 @@
             "title": "Reglas de enrutamiento automático",
             "faster": "Elige la ruta con menor latencia y prefiere conexión directa si la diferencia es mínima.",
             "thresholds": "Cambia a relay cuando es 25–50 ms+ más rápido; vuelve a directa cuando queda a ≤ 15 ms del relay.",
-            "cooldown": "Usa 30 s de enfriamiento para evitar oscilaciones; cambia de inmediato ante degradación grave (≥ 2× más lento y ≥ 100 ms peor).",
+            "idle": "Compara ambas rutas por su latencia en reposo; no cambia por latencia mientras hay mucha actividad, como al transferir un archivo grande.",
+            "cooldown": "Solo cambia si dos comprobaciones seguidas coinciden; los cambios normales se separan al menos 30 s, antes ante degradación grave (≥ 2× más lento y ≥ 100 ms peor).",
+            "returnToRelay": "Si debe usar relay pero un corte breve del relay pasó la conexión a directa, vuelve al relay tras unos 30 s; si los cortes se repiten, la espera se alarga hasta 10 minutos.",
             "peerOverride": "Si el otro equipo fijó directa/relay o usa una versión anterior, prevalece su ajuste o capacidad."
           }
         },
@@ -10876,6 +10884,30 @@
     },
     "navigation": {
       "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."
+    },
+    "worktreeStorage": {
+      "title": "Espacio de worktrees",
+      "description": "Administra los worktrees inactivos de proyectos locales y la limpieza automática.",
+      "autoCleanTitle": "Limpiar worktrees inactivos automáticamente",
+      "autoCleanDesc": "Solo elimina worktrees limpios, subidos o fusionados y sin tareas en ejecución.",
+      "idleDaysTitle": "Inactivo más de",
+      "idleDaysDesc": "Solo se limpian worktrees sin cambios durante más de este periodo.",
+      "daysOption": "{{days}} días",
+      "daysRecommended": "{{days}} días (recomendado)",
+      "deleteBranchesTitle": "Eliminar ramas fusionadas",
+      "deleteBranchesDesc": "Elimina también las ramas cindy/* ya fusionadas.",
+      "overviewTitle": "Uso por proyecto local",
+      "overviewNotScanned": "Escanea worktrees inactivos en proyectos locales.",
+      "overviewEmpty": "No se encontraron worktrees inactivos.",
+      "overviewSummary": "{{count}} worktrees inactivos (~{{size}}), {{safeCount}} seguros para limpiar (~{{safeSize}}).",
+      "rescan": "Volver a escanear",
+      "cleanAllSafe": "Limpiar todos los seguros",
+      "repoSummary": "{{idle}} inactivos (~{{size}}) · {{safe}} seguros (~{{safeSize}})",
+      "cleanRepoSafe": "Limpiar seguros",
+      "cleanedToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
+      "nothingCleanedToast": "No hay worktrees seguros para limpiar",
+      "cleanFailed": "No se pudieron limpiar los worktrees",
+      "policySaveFailed": "No se pudo guardar la política de limpieza automática"
     }
   },
   "remoteDevice": {
@@ -11676,7 +11708,9 @@
     "historyBackUnavailable": "No hay tarea anterior",
     "historyForwardUnavailable": "No hay tarea siguiente",
     "minimize": "Minimizar",
-    "maximizeOrRestore": "Maximizar o restaurar ventana",
+    "maximize": "Maximizar",
+
+    "restore": "Restaurar",
     "close": "Cerrar",
     "menuItems": {
       "settings": "Configuración",
@@ -13773,6 +13807,7 @@
           "accessMenu": "Permisos aquí",
           "assistantComputer": "Equipo de ejecución",
           "chooseComputer": "Elegir equipo",
+          "thisComputer": "Esta computadora",
           "notifications": {
             "title": "Notificaciones de mensajes",
             "all": "Todos los mensajes",
@@ -14027,7 +14062,8 @@
       "bots": "Bots de mensajería",
       "botsNote": "Después de la importación, estos bots se detienen en {{source}} y el amigo se hace cargo de ellos.",
       "sourceDisabled": "Ya apagado",
-      "botOwner": "ID del propietario {{id}}"
+      "botOwner": "ID del propietario {{id}}",
+      "loading": "Buscando Agents instalados…"
     },
     "learning": {
       "memory": "Recordado: {{title}}",
@@ -16710,12 +16746,12 @@
       "moreFiles_many": "{{count}} archivos más",
       "question": "¿Qué hacemos con estos cambios?",
       "noLoss": "Los cambios se conservan",
-      "worktree": "No tocar nada, usar worktree",
-      "worktreeDescription": "Empezar desde {{branch}} en una copia separada, sin tocar esta",
+      "worktree": "Mantener principal y usar worktree solo esta vez",
+      "worktreeDescription": "Crea una copia única desde {{branch}}; la carpeta principal y el predeterminado no cambian",
       "carryConfirm": "Cambiar con los cambios",
       "stashConfirm": "Guardar y cambiar",
       "startWorktree": "Empezar con worktree",
-      "remoteAutoWorktreeSub": "Inicia un nuevo worktree desde el último código fusionado",
+      "remoteAutoWorktreeSub": "Crea un worktree único desde el último código; predeterminado sin cambios",
       "autoWorktreeEnabled": "Worktree activado: se iniciará desde {{branch}}",
       "autoWorktreeSaveFailed": "No se pudo guardar la configuración del worktree",
       "showFiles": "Ver",
@@ -16735,7 +16771,8 @@
       "runningWithWorktree": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
       "runningWithWorktree_one": "Espera a que termine para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
       "runningWithWorktree_other": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
-      "runningWithWorktree_many": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias."
+      "runningWithWorktree_many": "Espera a que terminen para cambiar de rama. Con worktree puedes empezar ahora en una copia separada, sin interferencias.",
+      "oneOffWorktreeEnabled": "Usando worktree solo esta vez (desde {{branch}}); predeterminado sin cambios"
     },
     "sendDelivery": {
       "menuAria": "Cómo enviar este mensaje",
@@ -16763,18 +16800,18 @@
       "checkUpdatesAria": "Comprobar estado remoto más reciente",
       "openGuideAria": "¿Nuevo en ramas y worktree? Guía rápida",
       "back": "Volver",
-      "worktreeTitle": "Ejecutar en copia aislada",
-      "worktreeOnDesc": "Crea una copia separada sin alterar los archivos de tu carpeta actual",
-      "worktreeOffDesc": "Edita la carpeta actual directamente; cambiar de rama afecta los archivos locales",
-      "worktreeCompareToggle": "¿Cuál es la diferencia?",
-      "compareDirectTitle": "Desactivado · Directo",
-      "compareIsolatedTitle": "Activado · Aislado",
+      "worktreeTitle": "Nueva copia independiente",
+      "worktreeOnDesc": "Trabaja en una copia nueva sin tocar la carpeta principal",
+      "worktreeOffDesc": "Edita la carpeta principal o entra en un worktree existente",
+      "worktreeCompareToggle": "¿En qué se diferencian los 3 modos?",
+      "compareDirectTitle": "Carpeta principal",
+      "compareIsolatedTitle": "Nuevo worktree",
       "badgeCurrent": "Actual",
       "badgeOff": "No",
       "badgeRecommended": "Recomendado",
       "compareMainDir": "Principal",
       "compareDirectWrite": "Directo",
-      "compareDirectNote": "Rápido para una tarea, pero tareas en paralelo pueden pisarse",
+      "compareDirectNote": "Edita la carpeta principal; ideal para una sola tarea",
       "compareUntouched": "Intacto",
       "compareTaskCopy": "Copia",
       "compareIsolatedRun": "Aislado",
@@ -16804,7 +16841,7 @@
       "branchSwitchReadOnly": "En la rama {{branch}}; activa la copia aislada arriba para elegir otra rama",
       "remoteGroupHint": "Último código fusionado",
       "localGroupHint": "Ramas en este equipo",
-      "remoteOptionSub": "Empezar desde lo último fusionado del equipo",
+      "remoteOptionSub": "Empieza desde el último código fusionado",
       "footerGuideCta": "¿Nuevo en ramas y worktree? Guía en 30 s",
       "guideTitle": "Guía rápida de ramas y worktree",
       "guideBranchTitle": "1. ¿Qué es una rama?",
@@ -16818,11 +16855,45 @@
       "guideRemoteDesc": "Ideal para iniciar una tarea nueva desde el código ya fusionado.",
       "guideLocalLabel": "Rama local:",
       "guideLocalDesc": "Ideal para continuar cambios que aún solo están en tu equipo.",
-      "guideProHint": "Si dominas Git, abre «Detalles técnicos» para ver refs y comandos en cualquier momento."
+      "guideProHint": "Si dominas Git, abre «Detalles técnicos» para ver refs y comandos en cualquier momento.",
+      "worktreeOneOffDesc": "Crea una copia solo para esta tarea sin cambiar el valor predeterminado del proyecto",
+      "worktreeExistingDesc": "Trabaja directamente en el worktree seleccionado sin crear otra copia",
+      "oneOffBadge": "Solo esta vez",
+      "oneOffDefaultUnchanged": "Predeterminado sin cambios",
+      "setAsDefault": "Usar siempre",
+      "perProjectScopeHint": "Guardado por proyecto",
+      "compareExistingTitle": "worktree existente",
+      "compareExistingNote": "Sigue en la copia existente conservando cambios sin confirmar",
+      "compareIsolatedNote": "Crea una copia aparte para tareas en paralelo",
+      "pillExisting": "worktree existente",
+      "pillNew": "Nuevo worktree",
+      "pillOneOff": "worktree único",
+      "exitExistingAria": "Salir del worktree y volver a la carpeta principal",
+      "exitNewAria": "Desactivar nuevo worktree y volver a la carpeta principal",
+      "exitOneOffAria": "Cancelar este worktree y volver a la carpeta principal",
+      "tooltipExisting": "Se ejecutará en el worktree existente ({{path}})",
+      "tooltipOneOff": "Crea un worktree solo para esta tarea; el valor del proyecto no cambia",
+      "dirtySourceTitle": "{{count}} cambios sin confirmar en el worktree existente de esta rama",
+      "dirtySourceDesc": "Una copia nueva solo incluye código confirmado. Entra al worktree existente para seguir editando.",
+      "dirtySourceEnterAction": "Entrar al worktree existente",
+      "existingWorktreeGroup": "worktrees existentes",
+      "existingGroupHintEnter": "Clic para entrar",
+      "existingGroupHintCopy": "Clic como base",
+      "badgeExistingWorktree": "worktree",
+      "badgeMainDir": "Principal",
+      "uncommittedCount": "{{count}} sin confirmar",
+      "workingTreeClean": "Limpio",
+      "notCarriedOverShort": "No se copian",
+      "existingBusyHint": "Hay una tarea en ejecución en este worktree. ¿Qué quieres hacer?",
+      "useOnceNewCopy": "Nueva copia (esta vez)",
+      "enterAnyway": "Entrar de todos modos",
+      "enteredExistingToast": "worktree existente seleccionado para {{branch}}",
+      "enteredExistingDirtyToast": "worktree existente seleccionado para {{branch}} ({{count}} sin confirmar)",
+      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})"
     },
     "workspaceCleanup": {
-      "entrySuggestTitle": "Pedir a la IA ordenar ramas locales y worktrees",
-      "entryUrgentTitle": "Se recomienda ordenar ramas y worktrees",
+      "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",
+      "entryUrgentTitle": "Limpiar worktrees inactivos",
       "entrySub": "{{cindyBranches}} ramas históricas y {{idleWorktrees}} copias inactivas acumuladas",
       "entrySubWithFailed": "{{cindyBranches}} ramas históricas, {{idleWorktrees}} inactivas y {{failed}} pendientes",
       "entryCountBadge": "{{branches}} ramas · {{worktrees}} libres",
@@ -16853,7 +16924,38 @@
       "promptStepFocus": "1. Alcance: {{focus}}.",
       "promptStepProtect": "2. Triple protección obligatoria: (a) tareas activas no archivadas de Cindy (incluidas tareas limpias ahead=0 recién creadas, diferenciando Workers antiguos finalizados); (b) directorios usados por procesos activos (lsof) y .worktree-keep; (c) PRs OPEN/DRAFT o cambios sin fusionar/commitear.",
       "promptStepOutput": "3. Informa en tres bloques («Seguro limpiar», «Requiere confirmación», «Protegido activo»); agrupa por prefijo/carpeta destacando los mayores consumos de espacio si hay muchos elementos, ofrece opciones numeradas y espera mi confirmación.",
-      "promptProtectedList": "4. Cindy detectó {{count}} worktrees de tareas activas sin archivar que DEBEN mantenerse en «Protegido activo»: {{paths}}."
+      "promptProtectedList": "4. Cindy detectó {{count}} worktrees de tareas activas sin archivar que DEBEN mantenerse en «Protegido activo»: {{paths}}.",
+      "entrySubWithSize": "{{idleWorktrees}} worktrees inactivos · ~{{size}}",
+      "entryCountBadgeWithSize": "{{worktrees}} · {{size}}",
+      "tabDirect": "Limpieza directa",
+      "tabAi": "Revisión AI",
+      "scanning": "Escaneando worktrees inactivos…",
+      "reclaimableLabel": "Recuperable con seguridad",
+      "safeCountLabel": "{{count}} seguros",
+      "apfsEstimateNote": "En macOS los tamaños son estimaciones; los bloques clonados cuentan por archivo.",
+      "selectSafeOnly": "Solo seguros",
+      "clearSelection": "Quitar selección",
+      "groupSafe": "Seguros para limpiar ({{count}})",
+      "groupCaution": "Revisar antes ({{count}})",
+      "noSafeItems": "No hay worktrees inactivos seguros para limpiar ahora.",
+      "badgeMerged": "Fusionado",
+      "badgeClean": "Limpio",
+      "badgeDirty": "{{count}} sin confirmar (tratar antes)",
+      "badgeUnpushed": "{{count}} sin subir",
+      "badgeUnmanaged": "Externo",
+      "badgeResidual": "Restante",
+      "idleDaysLabel": "Inactivo {{days}} d",
+      "protectedSummary": "{{count}} worktrees activos o protegidos",
+      "autoPolicyOffSummary": "Limpieza automática: Desactivada",
+      "autoPolicyOnSummary": "Limpieza automática: Inactivo > {{days}} d",
+      "autoPolicyConfigure": "Ajustar",
+      "confirmUnpushedDesc": "Incluye {{count}} worktree(s) con commits sin subir. Se guardará una instantánea local de recuperación antes de limpiar. ¿Continuar?",
+      "confirmCleanAction": "Guardar instantánea y limpiar",
+      "directCleanAction": "Limpiar {{count}} seleccionados (~{{size}})",
+      "selectFirstHint": "Selecciona worktrees para limpiar",
+      "directDoneToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
+      "directNothingRemoved": "Los worktrees seleccionados no se pueden limpiar con seguridad",
+      "directFailed": "No se pudieron limpiar los worktrees"
     }
   },
   "onboarding": {
@@ -16888,6 +16990,19 @@
       },
       "detectedLabel": "Detectado",
       "oauthSub": "Abre una página de verificación en tu navegador y se conecta automáticamente"
+    },
+    "homeEmptyImport": {
+      "title": "Continuar sesiones recientes de otras herramientas",
+      "desc": "Cindy encontró trabajo reciente en este equipo. Los archivos originales no se modifican.",
+      "dismiss": "Cerrar",
+      "pick": "Elegir en Ajustes",
+      "importRecent_one": "Importar esta sesión reciente",
+      "importRecent_other": "Importar estas {{count}} sesiones recientes",
+      "importRecent_many": "Importar estas {{count}} sesiones recientes",
+      "started_one": "Importando 1 sesión en segundo plano.",
+      "started_other": "Importando {{count}} sesiones en segundo plano.",
+      "started_many": "Importando {{count}} sesiones en segundo plano.",
+      "startFailed": "No se pudo iniciar la importación. Vuelve a intentarlo en Ajustes → Importación de sesiones."
     }
   },
   "voiceInputOverlay": {
@@ -19030,6 +19145,17 @@
       "deleteFailed": "No se pudo eliminar. Vuelve a intentarlo",
       "deleteUnconfirmed": "Aún no se ha confirmado la eliminación. Actualiza la lista de tareas más tarde para comprobarlo.",
       "archiveFailed": "No se pudo archivar. Vuelve a intentarlo",
+      "offlineArchive": {
+        "queued": "Archivada en este ordenador. Se sincronizará cuando su ordenador vuelva a estar en línea.",
+        "queuedMany": "{{count}} de ellas están en un ordenador sin conexión y se sincronizarán cuando vuelva a estar en línea.",
+        "automationNeedsOnline": "Esta tarea está vinculada a una automatización activa. Archívala cuando su ordenador vuelva a estar en línea.",
+        "rejectedDirty": "«{{title}}» no se archivó: hay cambios sin confirmar en su worktree que requieren confirmación.",
+        "rejectedNewActivity": "«{{title}}» no se archivó: hubo actividad nueva mientras su ordenador estaba sin conexión.",
+        "rejectedRunning": "«{{title}}» no se archivó: la tarea está en ejecución.",
+        "rejectedAttached": "«{{title}}» no se archivó: la tarea está conectada o compartida.",
+        "rejectedPreflight": "«{{title}}» no se archivó: no se pudo verificar su worktree. Vuelve a archivarla para confirmar.",
+        "rejectedAutomation": "«{{title}}» no se archivó: está vinculada a una automatización activa. Vuelve a archivarla para confirmar."
+      },
       "unarchiveFailed": "No se pudo restaurar. Vuelve a intentarlo",
       "archiveBlocked": {
         "running": "La sesión actual está en ejecución. Detenla antes de archivarla",
@@ -24827,13 +24953,24 @@
       "body": "Esto es lo que Cindy encontró en otras herramientas de IA de esta computadora. Cindy solo lee los originales y nunca los modifica.",
       "empty": "No se encontró nada para importar en esta computadora.",
       "tasksHeading": "Sesiones",
-      "tasksHint": "Selecciona herramientas para traer sus sesiones a Cindy y seguir trabajando.",
+      "tasksHint": "Selecciona sesiones recientes o herramientas para traerlas a Cindy y seguir trabajando.",
       "pick": "Elegir una a una",
       "started": "La importación comenzó en segundo plano. Consulta el progreso en Ajustes → Importación de sesión.",
       "startFailed": "La importación no comenzó. Importa de nuevo desde Ajustes → Importación de sesión.",
       "teammatesHeading": "Amigos",
       "teammatesHint": "Importa un Agent de otra herramienta como amigo, con su memoria, sus habilidades y sus automatizaciones.",
-      "importTeammate": "Importar como amigo"
+      "importTeammate": "Importar como amigo",
+      "viewModeAria": "Modo de vista de sesiones",
+      "recentTab": "Recientes ({{count}})",
+      "byToolTab": "Por herramienta ({{count}})",
+      "clearSelection": "Limpiar selección",
+      "runningProgress": "Importando en segundo plano…",
+      "readySummary_one": "1 sesión lista para continuar",
+      "readySummary_other": "{{count}} sesiones listas para continuar",
+      "readySummary_many": "{{count}} sesiones listas para continuar",
+      "buddyImported_one": "1 amigo importado",
+      "buddyImported_other": "{{count}} amigos importados",
+      "buddyImported_many": "{{count}} amigos importados"
     },
     "finish": {
       "title": "Todo listo",
@@ -24841,8 +24978,17 @@
       "modelReady": "Hay un modelo conectado",
       "modelMissing": "Aún no hay ningún modelo conectado. Puedes conectar uno cuando inicies una sesión.",
       "importStarted": "Las sesiones de otras herramientas se están importando en segundo plano",
-      "native": "Tus habilidades y servidores MCP de Claude Code y Codex funcionan aquí directamente; no hay nada que importar.",
-      "start": "Iniciar tu primera sesión"
+      "native": "Tus habilidades y servidores MCP de Claude Code, Codex y Pi funcionan aquí directamente; no hace falta importarlos.",
+      "start": "Iniciar tu primera sesión",
+      "importReady_one": "1 sesión importada está lista para continuar",
+      "importReady_other": "{{count}} sesiones importadas están listas para continuar",
+      "importReady_many": "{{count}} sesiones importadas están listas para continuar",
+      "importRunning": "Importando sesiones en segundo plano ({{done}} / {{total}})",
+      "buddyImported_one": "1 amigo importado de otra herramienta",
+      "buddyImported_other": "{{count}} amigos importados de otras herramientas",
+      "buddyImported_many": "{{count}} amigos importados de otras herramientas",
+      "openImported": "Abrir la última sesión importada",
+      "newBlank": "Iniciar sesión en blanco"
     },
     "resume": {
       "label": "Guía en curso · {{step}}",
@@ -25255,7 +25401,11 @@
       "lessBusy": "Otras fuentes están ejecutando tareas, así que esta libre va primero",
       "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso",
       "paygReserve": "Reserva de pago por uso; solo se usa si las demás fuentes no están disponibles",
-      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez"
+      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez",
+      "secondaryFallback": "Las fuentes principales no están disponibles o van justas; se usa una fuente de respaldo",
+      "secondaryReserve": "Nivel de respaldo; se reserva mientras haya fuentes principales disponibles",
+      "tierFallback": "Las fuentes principales y de respaldo no están disponibles; se usa una fuente de reserva",
+      "tierReserve": "Nivel de reserva; solo se usa cuando los niveles superiores no están disponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25340,7 +25490,17 @@
         "needOtherRoute": "Crea otra ruta para poder cambiar a ella por horario."
       },
       "sourceEffortFollow": "Seguir la ruta",
-      "sourceEffort": "Esfuerzo de razonamiento de esta fuente"
+      "sourceEffort": "Esfuerzo de razonamiento de esta fuente",
+      "tier": "Prioridad",
+      "tierAria": "Prioridad de «{{name}}»",
+      "tierHint": "Usa Principal, luego Respaldo y por último Reserva. Dentro de cada nivel, elige según cuota y carga.",
+      "tierDefault": "Predeterminado",
+      "tierFollowSource": "Según origen",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Respaldo",
+        "fallback": "Reserva"
+      }
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",

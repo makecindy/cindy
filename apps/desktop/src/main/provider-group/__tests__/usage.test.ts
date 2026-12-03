@@ -207,18 +207,22 @@ describe('provider group quota eligibility', () => {
     expect(providerGroupUsageState({ ...snapshot(), sevenDay: null, fiveHour: { utilization: 100 } }, 'opus', NOW).limited).toBe(true);
   });
 
-  it('reuses the rejected-window check and sanitizes remote data without exposing account identity', () => {
+  it('reuses the rejected-window check, preserves usingOverage, and sanitizes remote data without exposing account identity', () => {
     const value = { ...snapshot(), rateLimitStatus: 'rejected', representativeClaim: 'five_hour',
       accountFingerprint: 'private-account', scoped: [null, { modelDisplayName: 8, utilization: 100 }] };
     expect(providerGroupUsageState(value, 'opus', NOW).limited).toBe(true);
     expect(providerGroupUsageSnapshot(value, NOW)).not.toHaveProperty('accountFingerprint');
     expect(providerGroupUsageSnapshot(value, NOW)?.scoped).toEqual([]);
+    const overage = { ...snapshot(40, 50), usingOverage: true, accountFingerprint: 'private-account' };
+    expect(providerGroupUsageSnapshot(overage, NOW)).toMatchObject({ usingOverage: true });
+    expect(providerGroupUsageState(overage, 'claude-sonnet', NOW).limited).toBe(true);
   });
 });
 
-// Unit, provider-groups.md §5「分享边界」(2026-11-19)：分享者开放的额度按额度总览同一取法换成排序窗口。
-// 入口 providerGroupShareQuotaFromInsights → providerGroupMemberUsageState。未开放、余额账号、过期快照都不能被当成有额度；
-// 组账号不相加、不混用窗口；用完也不判冷却(只代表分享者的一个账号)。
+// Unit, provider-groups.md §5「分享边界」(2026-11-19; 2026-12-04 Claude Extra Usage 修订)：
+// 入口 providerGroupShareQuotaFromInsights → providerGroupMemberUsageState。未开放、余额账号、过期快照按未知处理；
+// 多账号优先取未耗尽且周余量最多的账号；Claude 分享全部可读账号的适用窗口(5h/周/分模型周)归零时判耗尽以防烧 Extra Usage credits，
+// ChatGPT 分享保留 credits 兜底不据此判耗尽。
 describe('received share quota for group ranking', () => {
   const account = (week: number, patch: Record<string, unknown> = {}) => ({ state: 'ready', updatedAt: NOW, balance: null, windows: [
     { kind: 'session', label: null, remainingPercent: 50, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
@@ -238,19 +242,60 @@ describe('received share quota for group ranking', () => {
     expect(providerGroupShareQuotaFromInsights(raw, NOW)).toBeNull();
   });
 
-  it('ranks by the account with the most weekly quota left, ignores per-model windows and never reports exhaustion', () => {
+  it('ranks by the best non-exhausted account, blocks exhausted Claude shares (5h/7d/scoped), and keeps ChatGPT credits fallback', () => {
     const shareQuota = providerGroupShareQuotaFromInsights(insights([account(10), account(60), { ...account(90), state: 'offline' }]), NOW);
     expect(shareQuota?.windows).toEqual([
       { usedPercent: 50, resetAtMs: NOW + 3_600_000, windowMs: 300 * 60_000 },
       { usedPercent: 40, resetAtMs: NOW + DAY, windowMs: 7 * DAY },
     ]);
-    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-opus-5-5', NOW)).toMatchObject({
+    // Claude model with Opus scoped window at 0% remaining is blocked; Sonnet remains available.
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-opus-5-5', NOW, 'claude-code')).toMatchObject({
+      limited: true, resetAtMs: NOW + DAY, urgency: urgencyOneDayLeft(40), fiveHourTight: false,
+    });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW, 'claude-code')).toMatchObject({
       limited: false, urgency: urgencyOneDayLeft(40), fiveHourTight: false,
     });
-    const used = providerGroupShareQuotaFromInsights(insights([account(0)]), NOW);
-    expect(providerGroupMemberUsageState({ shareQuota: used }, null, NOW)).toMatchObject({ limited: false, resetAtMs: null, urgency: 0 });
+    // Exhausted Claude share (week=0%) reports limited=true; OpenAI/unknown share keeps limited=false for credits.
+    const claudeUsed = providerGroupShareQuotaFromInsights(insights([account(0)]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota: claudeUsed }, null, NOW)).toMatchObject({
+      limited: true, resetAtMs: NOW + DAY, urgency: 0,
+    });
+    const openaiUsed = providerGroupShareQuotaFromInsights(insights([account(0)]), NOW, { providerKind: 'openai' });
+    expect(providerGroupMemberUsageState({ shareQuota: openaiUsed }, 'gpt-5.3-codex', NOW, 'codex')).toMatchObject({
+      limited: false, resetAtMs: null, urgency: 0,
+    });
+    // Multi-account share prefers a non-exhausted account over one with 0% 5h even if the exhausted one has more weekly quota.
+    const exhausted5h = account(80, {
+      windows: [
+        { kind: 'session', label: null, remainingPercent: 0, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { kind: 'week', label: null, remainingPercent: 80, resetsAt: NOW + DAY, windowMinutes: null },
+      ],
+    });
+    const healthy = account(30, {
+      windows: [
+        { kind: 'session', label: null, remainingPercent: 70, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { kind: 'week', label: null, remainingPercent: 30, resetsAt: NOW + DAY, windowMinutes: null },
+      ],
+    });
+    const picked = providerGroupShareQuotaFromInsights(insights([exhausted5h, healthy]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota: picked }, 'claude-sonnet-5', NOW, 'claude-code').limited).toBe(false);
     // A cached reading expires on its own clock rather than staying ranked.
     expect(providerGroupMemberUsageState({ shareQuota }, null, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1).urgency).toBeNull();
+  });
+
+  it('routes each Claude model using the best account that can serve that model', () => {
+    const shareQuota = providerGroupShareQuotaFromInsights(insights([account(80), account(30, {
+      windows: [
+        { kind: 'week', label: null, remainingPercent: 30, resetsAt: NOW + DAY, windowMinutes: null },
+        { kind: 'scoped', label: 'Opus', remainingPercent: 50, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+      ],
+    })]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-opus-5-5', NOW)).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(70),
+    });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW)).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(20),
+    });
   });
 });
 
