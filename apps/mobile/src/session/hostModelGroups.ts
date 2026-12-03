@@ -544,7 +544,7 @@ function whyText(result: Extract<HostModelGroupResult, { outcome: 'routed' }>, t
         : t('models.modelGroups.why.soonest');
     case 'headroom':
       return left !== null ? t('models.modelGroups.why.headroomQuota', { left }) : t('models.modelGroups.why.headroom');
-    case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted': case 'lessBusy': case 'paygFallback':
+    case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted': case 'lessBusy': case 'secondaryFallback': case 'paygFallback': case 'tierFallback':
       return t(`models.modelGroups.why.${result.why}`);
     default:
       return '';

@@ -993,7 +993,7 @@ it('resolves flattened per-account candidates with individual quotas without inv
   expect(result.trace.map((entry) => [entry.accountId ?? null, entry.sourceName, entry.state, entry.why])).toEqual([
     ['default', 'OpenAI · first@example.com', 'skipped', 'limited'],
     ['second', 'OpenAI · second@example.com', 'picked', 'expiring'],
-    [null, 'OpenAI-Codex', 'standby', 'standby'],
+    [null, 'OpenAI-Codex', 'standby', 'secondaryReserve'],
   ]);
 });
 

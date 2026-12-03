@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
+    "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
@@ -7246,7 +7247,9 @@
             "title": "자동 경로 선택 규칙",
             "faster": "지연이 더 낮은 경로를 우선 선택하며, 미세한 차이일 때는 직접 연결을 선호합니다.",
             "thresholds": "릴레이가 직접 연결보다 25–50 ms 이상 빠르면 릴레이로 전환하고, 직접 연결이 15 ms 이내로 회복되면 돌아옵니다.",
-            "cooldown": "일반 전환은 30초 쿨다운으로 튐을 방지하며, 현재 경로가 크게 나빠지면(2배 이상 느리고 100 ms 이상 차이) 즉시 전환합니다.",
+            "idle": "두 경로 모두 유휴 시 측정한 지연으로 비교하며, 큰 파일 전송처럼 바쁠 때는 지연 때문에 경로를 바꾸지 않습니다.",
+            "cooldown": "두 번 연속 같은 판단이 나와야 전환하며, 일반 전환은 30초 간격을 두고 크게 나빠지면(2배 이상 느리고 100 ms 이상 차이) 기다리지 않습니다.",
+            "returnToRelay": "릴레이를 써야 하는데 릴레이가 잠시 끊겨 직접 연결로 돌아간 경우 약 30초 뒤 자동으로 릴레이로 복귀하며, 끊김이 반복되면 대기 시간을 늘려 최대 10분까지 기다립니다.",
             "peerOverride": "상대 기기가 경로를 직접 고정했거나 구버전인 경우 상대 설정이나 기능을 따릅니다."
           }
         },
@@ -9559,8 +9562,8 @@
         "subscribeStartTask": "새 작업의 모델을 선택할 수 있음",
         "subscribeStartTaskDetail": "새 작업에서 이 플러그인의 모델을 고르면 첫 메시지를 읽고 연결된 모델 중 하나를 고릅니다. 이 단계는 첫 메시지를 보내기 전에 한 번만 실행됩니다.",
         "card": "메시지 카드 렌더링",
-        "cardExternalLink": "카드에서 외부 링크를 선언할 수 있으며, 확인 후 브라우저에서 열립니다",
-        "cardExternalLinkDetail": "카드의 링크를 클릭하면 확인 대화 상자가 표시되며, 승인 후에만 시스템 브라우저에서 열립니다. http/https 주소만 허용됩니다.",
+        "cardExternalLink": "카드의 외부 링크를 누르면 브라우저에서 바로 열립니다",
+        "cardExternalLinkDetail": "카드의 링크를 클릭하면 시스템 브라우저에서 URL이 바로 열립니다. http/https 주소만 허용됩니다.",
         "notify": "시스템 알림 표시 가능(화면 상단의 가벼운 알림)",
         "notifyDetail": "알림 내용은 이 플러그인이 제공하며 알림에는 이름이 표시됩니다. 자동으로 사라지며 작업을 방해하지 않습니다.",
         "badge": "플러그인 항목에 읽지 않음 표시를 켤 수 있음",
@@ -13485,6 +13488,7 @@
         "settings": {
           "assistantComputer": "실행할 컴퓨터",
           "chooseComputer": "컴퓨터 선택",
+          "thisComputer": "이 컴퓨터",
           "notifications": {
             "title": "메시지 알림",
             "all": "모든 메시지",
@@ -24908,7 +24912,11 @@
       "lessBusy": "다른 소스가 작업 실행 중이어서 여유 있는 이 소스를 먼저 사용",
       "paygFallback": "구독 및 공유 소스를 사용할 수 없어 종량제 소스로 대체",
       "paygReserve": "종량제 예비 소스(다른 소스를 사용할 수 없을 때만 사용)",
-      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택"
+      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택",
+      "secondaryFallback": "주력 소스를 사용할 수 없거나 여유가 부족해 예비 소스를 사용",
+      "secondaryReserve": "예비 단계. 주력 소스를 사용할 수 있는 동안 대기",
+      "tierFallback": "주력 및 예비 소스를 사용할 수 없어 폴백 소스를 사용",
+      "tierReserve": "폴백 단계. 상위 단계를 사용할 수 없을 때만 사용"
     },
     "settings": {
       "autoSwitch": {
@@ -24993,7 +25001,17 @@
         "needOtherRoute": "시간대별로 바꾸려면 라우트를 하나 더 만드세요."
       },
       "sourceEffortFollow": "경로 따르기",
-      "sourceEffort": "이 소스의 추론 강도"
+      "sourceEffort": "이 소스의 추론 강도",
+      "tier": "우선순위",
+      "tierAria": "“{{name}}” 우선순위",
+      "tierHint": "주력 → 예비 → 폴백 순으로 선택하며, 같은 단계 안에서는 할당량과 부하에 따라 자동으로 배분합니다.",
+      "tierDefault": "기본값",
+      "tierFollowSource": "소스 따르기",
+      "tierOptions": {
+        "primary": "주력",
+        "secondary": "예비",
+        "fallback": "폴백"
+      }
     },
     "overview": {
       "mapTitle": "새 작업이 모델을 정하는 방식",
