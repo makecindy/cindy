@@ -506,12 +506,14 @@ describe('plugin harness registry', () => {
   it('reconciles stale empty cache on list() once ownerScopeKey changes after startup boundary', () => {
     let ownerScope = 'boundary:0';
     const r = setup([], {}, 'en', { ownerScopeKey: () => ownerScope });
+    const scan = vi.spyOn(r.deps, 'listGhosts');
     const listener = vi.fn();
     r.registry.onChange(listener);
 
     // 边界期内首次读取缓存了空列表，且不触发变化通知。
     expect(r.registry.list()).toEqual([]);
     expect(listener).not.toHaveBeenCalled();
+    expect(scan).toHaveBeenCalledTimes(1);
 
     // 边界结束后插件清单就绪且 ownerScope 切换，下一次 list() 自动重算并通知监听者。
     ownerScope = 'owner:1';
@@ -520,9 +522,11 @@ describe('plugin harness registry', () => {
     expect(engines).toMatchObject([{ key: 'dsh-plugin:dsh' }]);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenLastCalledWith([expect.objectContaining({ key: 'dsh-plugin:dsh' })]);
+    expect(scan).toHaveBeenCalledTimes(2);
 
     // 同一 ownerScope 下再次 list() 复用缓存，不重复通知。
     expect(r.registry.list()).toMatchObject([{ key: 'dsh-plugin:dsh' }]);
     expect(listener).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(2);
   });
 });
