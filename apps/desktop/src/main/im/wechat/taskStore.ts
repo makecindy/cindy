@@ -352,13 +352,17 @@ export class WechatTaskStore {
     contextToken: string;
     now: number;
   }) {
+    // Candidates only: a task may finish between this read and the refresh
+    // transaction, so every live task of the peer gets a ciphertext and the
+    // worker decides eligibility (delivery_pending with a pending reply) at
+    // commit time. 100 matches the worker's per-refresh limit.
     const rows = await this.#db.query<{ taskId: string }>(
-      `SELECT DISTINCT i.id AS taskId
-       FROM wechat_inbox i
-       INNER JOIN wechat_outbox o
-         ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
-       WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status = 'delivery_pending'
-         AND o.status = 'pending'`,
+      `SELECT id AS taskId
+       FROM wechat_inbox
+       WHERE binding_epoch = ? AND peer_id = ?
+         AND status IN ('pending', 'dispatching', 'accepted_running', 'waiting_desktop', 'delivery_pending')
+       ORDER BY received_at DESC
+       LIMIT 100`,
       [args.bindingEpoch, args.peerId],
     );
     return {
