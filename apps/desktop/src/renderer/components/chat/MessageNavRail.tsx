@@ -59,6 +59,7 @@ import {
   NAV_RAIL_ACTIVE_FUDGE_PX,
   NAV_RAIL_MIN_AVAIL_HEIGHT_PX,
   NAV_RAIL_MIN_ENTRIES,
+  NAV_RAIL_PROMPT_MAX_CHARS,
   NAV_RAIL_RANGE_BOTTOM_EDGE_PX,
   hasNavRailRoom,
   pickActiveNavId,
@@ -800,7 +801,7 @@ export function MessageNavRail({
                   type="button"
                   aria-label={t('chat.messageNavRail.jumpAria', {
                     index: plan.startIndex + i + 1,
-                    preview,
+                    preview: preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS),
                   })}
                   aria-current={isActive ? 'true' : undefined}
                   data-message-nav-automation={entry.isAutomation ? 'true' : undefined}
@@ -854,7 +855,7 @@ export function MessageNavRail({
                 </button>
               </Tooltip.Trigger>
               {/*
-               * 预览卡 = 提问(加粗一行)+ 回答摘要(灰字,至多 3 行)。
+               * 预览卡 = 提问(本人最多两行，其他来源一行)+ 回答摘要(灰字,至多 3 行)。
                * 摘要是识别的主载体:大量提问是"继续 / 重来"式短指令,只靠
                * 提问认不出是哪一轮。回答未产生时只显示提问行。
                *
@@ -883,10 +884,10 @@ export function MessageNavRail({
                   <div className="flex max-w-[344px] flex-col gap-1">
                     <PreviewHeading entry={entry} sessionId={sessionId} />
                     {/* chat-surfaces.md「Desktop message nav rail preview」：只有本人提问可用气泡圆角底框。 */}
-                    <span className={cn('truncate text-13', entry.isOwn
+                    <span className={cn('text-13', entry.isOwn
                       ? 'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
-                      : 'text-[var(--text-secondary)]')}>
-                      {preview}
+                      : 'truncate text-[var(--text-secondary)]')}>
+                      {entry.isOwn ? <span className="line-clamp-2 whitespace-normal break-words">{preview}</span> : preview}
                     </span>
                     {entry.answerExcerpt ? (
                       // 摘要 = 三级文字档。原为「主文字色 × 50% 透明度」(多轮实机验收后

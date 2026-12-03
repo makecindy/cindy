@@ -49,7 +49,7 @@ describe('deriveNavRailEntries', () => {
     ];
     const entries = deriveNavRailEntries(messages);
     expect(entries.map((e) => e.id)).toEqual(['u1', 'u4']);
-    expect(entries[1].preview).toBe('第三问');
+    expect(entries[1].preview).toBe('第三问 补充');
   });
 
   // Unit / chat-surfaces.md「Desktop message nav rail preview」。既有自动化刻度用例
@@ -74,6 +74,17 @@ describe('deriveNavRailEntries', () => {
       const [entry] = deriveNavRailEntries([msg({ role: 'user', clientId: 'u', content: '问题', ...source })]);
       expect(entry.isOwn).toBe(own);
     }
+  });
+
+  // Unit / chat-surfaces.md：本人预览扩大到两行；既有首行测试未覆盖多行、引用和长度预算。
+  it('本人合并非引用行并限制预览长度，其他来源仍只取第一行', () => {
+    const content = '第一问  \n> 引用内容\n\n 第二问\t补充';
+    const entries = deriveNavRailEntries([
+      msg({ role: 'user', clientId: 'own', content }),
+      msg({ role: 'user', clientId: 'guest', content, sharedAuthorName: 'guest' }),
+      msg({ role: 'user', clientId: 'long', content: '长'.repeat(200) }),
+    ]);
+    expect(entries.map(e => e.preview)).toEqual(['第一问 第二问 补充', '第一问', '长'.repeat(160)]);
   });
 
   it('空输入返回空数组', () => {
@@ -407,7 +418,7 @@ describe('deriveNavRailEntries', () => {
         hookSource: { im: 'feishu' },
       }),
     ];
-    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置');
+    expect(deriveNavRailEntries(messages)[0].preview).toBe('看看这段配置 <thread_context>foo</thread_context> 有什么问题');
   });
 });
 
