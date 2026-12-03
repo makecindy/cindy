@@ -272,13 +272,17 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       finalData = await pending;
     } catch (error) {
       if (error instanceof RuntimePluginControlError) {
-        if (error.failure && error.reason === 'selection-changed') return { kind: 'unchanged' };
+        if (error.failure && error.reason === 'selection-changed') {
+          // 退回原样但仍会发出请求：漏记会让配对数量与真实用量对不上。
+          noteMeter();
+          return { kind: 'unchanged' };
+        }
         if (error.action === 'skip-optimization') {
           noteMeter();
           return { kind: 'degraded' };
         }
         if (error.action === 'skip') {
-          noteMeter();
+          // 调用方会就地中止，不发这次请求：记特征会让配对数量与真实用量对不上。
           return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
         }
         if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
