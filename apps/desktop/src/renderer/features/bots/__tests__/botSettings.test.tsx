@@ -1192,8 +1192,23 @@ describe('same-Bot capability updates while editing settings', () => {
   it('loads selectable ACP skills while using the Pi toolset catalog', async () => {
     mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
     mocks.listCustomMcpServers.mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
-    renderSettings();
+    mocks.listAgentSkills.mockImplementation(async (kind) => ({
+      success: true,
+      skills: kind === 'acp'
+        ? [{ name: 'release-check' }, { name: 'same-name', description: 'ACP copy' }]
+        : [{ name: 'package-check', origin: 'package' }, { name: 'same-name', description: 'Package copy', origin: 'package' }],
+    }));
+    renderSettings({ skills: ['package-check'] });
     await openCapabilities();
+    const packageSkill = screen.getByRole('switch', { name: 'package-check' });
+    expect(packageSkill.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(packageSkill);
+    await waitFor(() => expect(packageSkill.getAttribute('aria-checked')).toBe('false'));
+    fireEvent.click(packageSkill);
+    await waitFor(() => expect(packageSkill.getAttribute('aria-checked')).toBe('true'));
+    expect(screen.queryByText('bots.capabilities.notOnThisComputer')).toBeNull();
+    expect(screen.getAllByRole('switch', { name: 'same-name' })).toHaveLength(1);
+    expect(screen.getByText('Package copy')).toBeTruthy();
     expect(mocks.listCustomMcpServers).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp' }));
     expect(mocks.listAgentSkills).toHaveBeenCalledWith('acp', expect.objectContaining({ workingDir: '/bot/workspace' }));
     expect(mocks.listToolsets).toHaveBeenCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'pi' }));
