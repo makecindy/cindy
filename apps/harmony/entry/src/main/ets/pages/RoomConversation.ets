@@ -2,6 +2,7 @@ import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { JumpToBottomButton, IconAction, PillAction } from './Controls';
 import { AfterEditorLayout } from './AfterEditorLayout';
+import { RoomMentionIdentity, roomMentionIdentity, roomMessageBlocks } from '../services/roomMessageText';
 import { RoomMentionPicker, RoomMentionOption } from '../services/roomMentions';
 import { MemberListSource } from './MemberListSource';
 import { HistorySource } from './HistorySource';
@@ -21,7 +22,7 @@ export struct RoomConversation {
 
   @StorageProp('interfaceLocale') @Watch('membersChanged') private interfaceLocale: string = 'zh-CN';
   workspace?: Workspace;
-  @Prop buddy: Companion;
+  @Prop @Watch('roomChanged') buddy: Companion;
   @Prop @Watch('rowsChanged') rows: Item[] = [];
   @Prop @Watch('membersChanged') profile: GroupProfile | undefined = undefined;
   @Prop root: Item | undefined = undefined;
@@ -54,6 +55,14 @@ export struct RoomConversation {
   private pickerQuery?: string;
   private displayedOptions?: RoomMentionOption[];
   private input = new TextAreaController();
+  @State private shownMember: RoomMentionIdentity | undefined = undefined;
+  @State private memberX: number = 0;
+  @State private memberY: number = 0;
+  private identityRoom: string = '';
+  private historyX: number = 0;
+  private historyY: number = 0;
+  private historyWidth: number = 0;
+  private historyHeight: number = 0;
   private inputFocused: boolean = false;
   private selectionStart: number = 0;
   private selectionEnd: number = 0;
@@ -83,7 +92,21 @@ export struct RoomConversation {
     }
     this.refreshMentions();
   }
+  private roomChanged(): void {
+    if (this.identityRoom !== this.buddy.key) this.shownMember = undefined;
+  }
+  private showMember(id: string, x: number, y: number): void {
+    const identity = roomMentionIdentity(this.profile?.members.find((m: GroupMember) => m.id === id), this.interfaceLocale);
+    if (!this.active || !identity) return;
+    this.memberX = Math.max(1, Math.min(this.historyWidth - 1, x - this.historyX));
+    this.memberY = Math.max(1, Math.min(this.historyHeight - 1, y - this.historyY));
+    this.identityRoom = this.buddy.key;
+    this.shownMember = identity;
+  }
   private membersChanged(): void {
+    if (this.shownMember) {
+      this.shownMember = roomMentionIdentity(this.profile?.members.find((m: GroupMember) => m.key === this.shownMember?.member.key), this.interfaceLocale);
+    }
     this.picker = undefined;
     this.pickerQuery = undefined;
     this.refreshMentions();
@@ -116,7 +139,7 @@ export struct RoomConversation {
     this.remember();
   }
   aboutToAppear(): void { this.active = true; this.membersChanged(); this.restorePending(); this.rowsChanged(); }
-  aboutToDisappear(): void { this.active = false; }
+  aboutToDisappear(): void { this.active = false; this.shownMember = undefined; }
   private async run(action: () => Promise<void>): Promise<void> {
     if (this.busy) return;
     this.busy = true; this.error = '';
@@ -133,6 +156,12 @@ export struct RoomConversation {
       case 'timed-out': return $r('app.string.room_task_timeout');
       default: return state;
     }
+  }
+  private bubblePadding(row: Item): Padding | number {
+    if (row.role !== 'user') return 0;
+    if (!this.buddy.group) return 10;
+    const compact = !row.quote && row.title.length <= 140 && !row.title.includes('\n');
+    return { left: 12, right: 12, top: compact ? 8 : 12, bottom: compact ? 8 : 12 };
   }
   private member(row: Item): Companion {
     return this.buddy.group ? this.profile?.members.find((m: GroupMember) => m.id === row.authorId) ||
@@ -209,6 +238,25 @@ export struct RoomConversation {
     }
   }
   @Builder
+  identityCard() {
+    if (this.shownMember) {
+      Row({ space: 12 }) {
+        CompanionAvatar({ row: this.shownMember.member, portraitSize: 40, load: (m: Companion, visible: () => boolean) => this.workspace!.companionAvatar(m, visible) })
+        Column({ space: 4 }) {
+          Row({ space: 6 }) {
+            Text(this.shownMember.name).fontSize(16 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).flexShrink(1)
+            if (this.shownMember.external) {
+              Text(this.shownMember.external).fontSize(12 * this.uiScale).fontColor($r('app.color.muted')).padding({ left: 4, right: 4 }).backgroundColor($r('app.color.chip')).borderRadius(4)
+            }
+          }
+          if (this.shownMember.displayName) { Text(this.shownMember.displayName).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
+          if (this.shownMember.orgDetail) { Text(this.shownMember.orgDetail).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
+          if (this.shownMember.caption) { Text(this.shownMember.caption).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.id('room-mention-identity').width(Math.min(280, this.historyWidth - 32)).padding(16)
+    }
+  }
+  @Builder
   quoted(row: Item) {
       if (row.quote) {
         Text([row.quote.authorName, row.quote.excerpt].filter((s: string) => !!s).join(' · ')).maxLines(2)
@@ -220,7 +268,8 @@ export struct RoomConversation {
   body(row: Item) {
     Column({ space: 6 }) {
       if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
-        Text(row.author).fontSize(14 * this.messageScale).fontColor($r('app.color.muted'))
+        Text(row.author).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).constraintSize({ minHeight: 28 })
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
       }
       if (row.role !== 'user') { this.quoted(row) }
       if (row.media?.length) {
@@ -231,7 +280,11 @@ export struct RoomConversation {
       if (row.title?.trim() || row.taskCard || (row.role === 'user' && row.quote)) {
         Column({ space: 5 }) {
           if (row.role === 'user') { this.quoted(row) }
-          if (row.title) { MessageBody({ value: row.title, fitContent: row.role === 'user', openLink: this.openLink }) }
+          if (row.title) {
+            MessageBody({ value: row.title, fitContent: row.role === 'user', groupBody: !!this.buddy.group,
+              prepared: this.buddy.group ? roomMessageBlocks(row, this.profile?.members, !this.buddy.host) : undefined,
+              onMember: (id: string, x: number, y: number) => this.showMember(id, x, y), openLink: this.openLink })
+          }
           if (row.taskCard) {
             Column({ space: 4 }) {
               Text(row.taskCard.title).fontSize(16 * this.messageScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
@@ -239,9 +292,9 @@ export struct RoomConversation {
               if (row.taskCard.summary) { Text(row.taskCard.summary).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')) }
             }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
           }
-        }.alignItems(HorizontalAlign.Start).padding(row.role === 'user' ? 10 : 0)
+        }.alignItems(HorizontalAlign.Start).padding(this.bubblePadding(row))
           .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
-          .borderWidth(row.role === 'user' && this.bubbleBorder ? 0.5 : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
+          .borderWidth(row.role === 'user' ? (this.buddy.group ? '1px' : this.bubbleBorder ? 0.5 : 0) : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
       }
     }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
       .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
@@ -256,6 +309,7 @@ export struct RoomConversation {
           else {
             ForEach([this.member(row)], (m: Companion) => {
               CompanionAvatar({ row: m, portraitSize: 28, load: (c: Companion, v: () => boolean) => this.workspace!.companionAvatar(c, v) })
+                .margin({ top: this.buddy.group ? 2 : 0 })
             }, (m: Companion) => companionPortraitKey(m))
           }
         }
@@ -395,11 +449,21 @@ export struct RoomConversation {
           .onWillScroll((_offset: number, _state: ScrollState, source: ScrollSource) => { this.historyPosition.beforeScroll(source); })
           .onDidScroll((delta: number) => { this.historyPosition.measure(this.scroll, this.rows.length, delta, true); })
           .onReachEnd(() => { this.historyPosition.pin(); })
+        if (this.buddy.group) {
+          Blank().width(1).height(1).position({ x: this.memberX, y: this.memberY }).hitTestBehavior(HitTestMode.None)
+            .bindPopup(!!this.shownMember, { builder: this.identityCard(), enableArrow: false, autoCancel: true, popupColor: $r('app.color.panel'),
+              onStateChange: (state: PopupStateChangeParam) => { if (!state.isVisible) this.shownMember = undefined; } })
+        }
         if (this.historyPosition.away || this.historyPosition.unread) {
           JumpToBottomButton({ unread: this.historyPosition.unread, controlId: 'room-jump-to-bottom',
             onTap: () => { this.historyPosition.jump(this.scroll, this.rows.length); } })
         }
       }.width('100%').layoutWeight(1)
+        .onAreaChange((_old: Area, area: Area) => {
+          if (this.shownMember && (this.historyWidth !== Number(area.width) || this.historyHeight !== Number(area.height))) this.shownMember = undefined;
+          this.historyX = Number(area.globalPosition.x); this.historyY = Number(area.globalPosition.y);
+          this.historyWidth = Number(area.width); this.historyHeight = Number(area.height);
+        })
       if (this.loading) { LoadingProgress().width(24).height(24) }
       else if (!this.failed && !this.rows.length) { Text($r('app.string.companion_empty')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')) }
       if (this.failed) { PillAction({ label: $r('app.string.companion_history_retry'), onTap: () => this.run(() => this.workspace!.cloudHistory(false)) }) }

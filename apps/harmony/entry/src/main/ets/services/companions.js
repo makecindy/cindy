@@ -273,7 +273,8 @@ export class Companions {
         id: member.botId, key: JSON.stringify([room.key, member.botId]), host: room.host, title, role: member.role,
         kind: member.actorKind, owned: member.isOwned, assistant: member.assistant, status: member.status,
         displayName: member.displayName, nickname: member.nickname, ownerName: member.ownerName,
-        orgName: member.orgName, showOrgName: member.showOrgName };
+        orgName: member.orgName, showOrgName: member.showOrgName, external: member.external,
+        department: member.department, departmentPath: member.departmentPath };
     });
     return { ...detail, members };
   }

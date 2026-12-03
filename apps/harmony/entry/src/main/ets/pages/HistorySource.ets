@@ -17,6 +17,7 @@ export class HistorySource implements IDataSource {
     if (a === b) return true;
     return a.id === b.id && a.depth === b.depth && a.pendingDetails === b.pendingDetails && a.detailError === b.detailError && a.startedAt === b.startedAt && (a.workLines === b.workLines || JSON.stringify(a.workLines) === JSON.stringify(b.workLines)) && a.expanded === b.expanded && a.running === b.running && a.title === b.title && a.ownBubble === b.ownBubble && a.role === b.role && a.messageText === b.messageText && a.detail === b.detail && a.actions === b.actions && a.createdAt === b.createdAt &&
       a.stamp === b.stamp && a.continued === b.continued && a.author === b.author && a.authorId === b.authorId && a.bot === b.bot && a.interactive === b.interactive && a.replyCount === b.replyCount &&
+      (a.mentions === b.mentions || JSON.stringify(a.mentions) === JSON.stringify(b.mentions)) &&
       (a.quote === b.quote || JSON.stringify(a.quote) === JSON.stringify(b.quote)) &&
       (a.taskCard === b.taskCard || JSON.stringify(a.taskCard) === JSON.stringify(b.taskCard)) && a.editPlacement === b.editPlacement && a.forkable === b.forkable && a.clientId === b.clientId && (a.usage === b.usage || JSON.stringify(a.usage) === JSON.stringify(b.usage)) &&
       (a.todos === b.todos || JSON.stringify(a.todos) === JSON.stringify(b.todos)) &&

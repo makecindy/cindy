@@ -1,4 +1,4 @@
-import { collectBotMessageTimeGroups, formatBotMessageGroupTime, readBotGroupTaskCard, readBotGroupThreadShareCard, readBotGroupQuoteCard } from './protocol.generated';
+import { chatMessageMentions, collectBotMessageTimeGroups, formatBotMessageGroupTime, readBotGroupTaskCard, readBotGroupThreadShareCard, readBotGroupQuoteCard } from './protocol.generated';
 import { messageTimestamp } from './taskModel';
 
 function stripPrivateImages(text) {
@@ -16,10 +16,12 @@ export function serverMessage(message, room, self, names) {
     .map(b => b.text || b.fallback || '').filter(Boolean).join('\n');
   if (!room.group && role === 'assistant') title = stripPrivateImages(title);
   if (!title && !media.length && !taskCard && !quote) return null;
+  const interactive = message.origin !== 'system' && !readBotGroupThreadShareCard({ ...message, content: blocks });
   return { id: message.id, seq: message.seq, createdAt: messageTimestamp(message.createdAt), role, title, media, quote, taskCard,
+    mentions: room.group && interactive ? chatMessageMentions(message) : undefined,
     author: names?.get(message.authorId) || message.author?.name || '', authorId: message.authorId,
     reactions: Array.isArray(message.reactions) ? message.reactions.filter(r => typeof r?.emoji === 'string' && r.count > 0) : [],
-    bot: message.author?.kind === 'bot', interactive: message.origin !== 'system' && !readBotGroupThreadShareCard({ ...message, content: blocks }), replyCount: message.replyCount || 0 };
+    bot: message.author?.kind === 'bot', interactive, replyCount: message.replyCount || 0 };
 }
 
 export function conversationRows(rows, locale, grouped, direct = false) {

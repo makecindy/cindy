@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -1864,6 +1864,48 @@ function roomMessage(n, authorId, minutes, content) {
   return { id: roomUuid(n), seq: String(n), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),
     authorId, author: { kind: 'bot', name: 'Writer' }, content: content || [{ type: 'text', text: 'turn ' + n }] };
 }
+
+// Integration tier. The Android range tests do not read a Harmony history page. Losing the saved
+// recipient here turned a real @ into plain text or opened the wrong member with the same name.
+test('sent group mentions keep their identity and styles across Chat Server and computer history', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { roomMessageBlocks, roomMentionIdentity, serverMessage, hostGroupHistory } = await import('data:text/javascript;base64,' +
+    Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#sent-group-mentions');
+  const members = [
+    { id: 'first', title: '小林', kind: 'human', nickname: '小林', displayName: '林一', role: 'owner' },
+    { id: 'second', title: '小林', kind: 'human', nickname: '小林', displayName: '林二', role: 'member', department: '设计' },
+    { id: 'helper', title: 'Anna', kind: 'bot', owned: true, ownerName: 'Lin' },
+  ];
+  const cloud = (text, metadata = {}, authorId = 'author') => serverMessage({ ...roomMessage(12, authorId, 0,
+    [{ type: 'text', text }]), ...metadata }, { group: true }, 'self');
+  const spans = row => roomMessageBlocks(row, members, true)?.flatMap(block => block.spans || []);
+  const selected = spans(cloud('请 **@小林**，再问 **@An**na。', { mentions: ['second', 'helper'] }));
+  assert.deepEqual(selected.filter(s => s.mention).map(s => [s.text, !!s.bold, s.memberId]),
+    [['@小林', true, 'second'], ['@An', true, 'helper'], ['na', false, 'helper']]);
+  assert.deepEqual(roomMentionIdentity(members[1], 'zh-CN'), { member: members[1], name: '小林', external: '',
+    displayName: '林二', orgDetail: '设计', caption: '成员' });
+  const own = spans(cloud('**原文** @小林。', { mentions: ['second'] }, 'self'));
+  assert.equal(own.map(s => s.text).join(''), '**原文** @小林。');
+  assert.equal(own.find(s => s.mention).memberId, 'second');
+  const broadcast = spans(cloud('@Everyone / @小林', { mentionAudience: 'humans', mentions: ['second'] }));
+  assert.deepEqual(broadcast.filter(s => s.mention).map(s => [s.text, s.memberId]), [['@Everyone', undefined], ['@小林', 'second']]);
+  const legacy = spans(cloud('@Anna / @小林'));
+  assert.deepEqual(legacy.filter(s => s.mention).map(s => s.memberId), ['helper', undefined]);
+  const excluded = spans(cloud('mail@Anna.com ' + '`@Anna`' + ' [@Anna](https://example.org) @404', { mentions: ['helper'] }));
+  assert.ok(excluded.every(s => !s.mention));
+  assert.equal(excluded.find(s => s.url).url, 'https://example.org');
+  const cells = roomMessageBlocks(cloud('| A | B |\n|---|---|\n| @小林 | `@小林` |', { mentions: ['second'] }), members, true)[0].cellSpans;
+  assert.equal(cells[1][0][0].memberId, 'second');
+  assert.equal(cells[1][1][0].memberId, undefined);
+  const hosted = await hostGroupHistory(async (_channel, [request]) => ({ ref: request.ref, blocks: [{
+    primitive: 'bot-group-chat', data: { id: 'legacy', name: 'Local group', members: [{ botId: 'helper', name: 'Anna' }],
+      messages: [{ id: 'local', sequence: 1, kind: 'message', authorKind: 'bot', content: '@Anna', createdAt: 23,
+        mentions: { all: false, botIds: ['helper'] } }] },
+  }] }), 'legacy', 'en');
+  assert.equal(roomMessageBlocks(hosted.messages[0], members, false)[0].spans[0].memberId, 'helper');
+  assert.equal(roomMessageBlocks(serverMessage(roomMessage(13, 'helper', 0), { actor: 'helper' }, 'self'), members, true), undefined);
+});
 
 // Integration tier. Drive the picker and the final composer identity resolution with the same draft.
 // An unfiltered roster and an append-only insertion used to select the wrong namesake mid-sentence.

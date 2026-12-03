@@ -7,6 +7,7 @@ import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ChoiceRow, PillAction } from './Controls';
 
+import { RoomStyledText } from './RoomStyledText';
 import { AnswerBlock } from './AnswerBlock';
 import { TaskTodoCard } from './TaskTodoCard';
 import { TaskAnswerCards } from '../services/richCards';
@@ -19,6 +20,9 @@ export struct MessageBody {
   @Prop @Watch('refreshBlocks') value: string = '';
   @State private blocks: MessageBlock[] = [];
   @Prop fitContent: boolean = false;
+  @Prop groupBody: boolean = false;
+  @Prop prepared: MessageBlock[] | undefined = undefined;
+  onMember: (id: string, x: number, y: number) => void = () => {};
   @Prop messageKey:string = '';
   cards?:TaskAnswerCards;
   @Prop files: boolean = false;
@@ -34,7 +38,7 @@ export struct MessageBody {
 
   build() {
     Column({ space: 7 }) {
-      ForEach(this.blocks, (b: MessageBlock, index: number) => {
+      ForEach(this.prepared || this.blocks, (b: MessageBlock, index: number) => {
         if (b.kind === 'rich') {
           AnswerBlock({cards:this.cards,identity:this.messageKey + ':' + b.key,source:this.blocks[index]?.text || '',complete:this.blocks[index]?.complete === true,openLink:this.openLink})
         } else if (b.kind === 'code') {
@@ -54,13 +58,24 @@ export struct MessageBody {
                 ForEach(b.rows || [], (row: string[], i: number) => {
                   Row() {
                     ForEach(row, (cell: string, j: number) => {
-                      Text(cell).width(132).padding(8).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')).fontWeight(i === 0 ? FontWeight.Bold : FontWeight.Normal)
+                      if (b.cellSpans) {
+                        Column() {
+                          RoomStyledText({ runs: b.cellSpans[i][j], kind: 'table', header: i === 0, onMember: this.onMember, openLink: this.openLink })
+                        }.width(132).padding(8).alignItems(HorizontalAlign.Start)
+                      } else {
+                        Text(cell).width(132).padding(8).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')).fontWeight(i === 0 ? FontWeight.Bold : FontWeight.Normal)
+                      }
                     }, (cell: string, j: number) => j.toString() + cell)
                   }.alignSelf(ItemAlign.Start).borderWidth({ bottom: 1 }).borderColor($r('app.color.line'))
                 }, (row: string[], i: number) => i.toString() + row.join('|'))
               }
             }.scrollable(ScrollDirection.Horizontal).width('100%')
           }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(8)
+        } else if (b.spans) {
+          Column() {
+            RoomStyledText({ runs: b.spans, kind: b.kind, onMember: this.onMember, openLink: this.openLink })
+          }.alignItems(HorizontalAlign.Start).padding({ left: b.kind === 'quote' ? 12 : 0 })
+            .borderWidth({ left: b.kind === 'quote' ? 2 : 0 }).borderColor($r('app.color.line'))
         } else {
           Text() {
             ForEach(messageSpans(b.text, this.files), (s: MessageSpan) => {
@@ -71,11 +86,11 @@ export struct MessageBody {
                   .fontFamily(s.code ? 'monospace' : 'sans-serif')
               }
             })
-          }.fontSize((b.kind === 'heading' ? 19 : 16) * this.messageScale).lineHeight((b.kind === 'heading' ? 28 : 24) * this.messageScale)
+          }.fontSize((this.groupBody ? 17 : b.kind === 'heading' ? 19 : 16) * this.messageScale).lineHeight((this.groupBody ? 26 : b.kind === 'heading' ? 28 : 24) * this.messageScale)
             .fontColor(b.kind === 'quote' ? $r('app.color.muted') : $r('app.color.ink')).copyOption(CopyOptions.InApp)
             .padding({ left: b.kind === 'quote' ? 12 : 0 }).borderWidth({ left: b.kind === 'quote' ? 2 : 0 }).borderColor($r('app.color.line'))
         }
-      }, (block: MessageBlock, index: number) => index.toString() + block.kind + (block.kind === 'rich' ? this.messageKey : block.text))
+      }, (block: MessageBlock, index: number) => index.toString() + block.kind + (block.spans || block.cellSpans ? JSON.stringify(block.spans || block.cellSpans) : block.kind === 'rich' ? this.messageKey : block.text))
     }.width(this.fitContent ? undefined : '100%').alignItems(HorizontalAlign.Start)
   }
 }

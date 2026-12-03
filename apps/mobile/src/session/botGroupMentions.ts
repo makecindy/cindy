@@ -2,6 +2,12 @@ import type { BotGroupMemberView, BotGroupMention } from '@cindy/maker-shared/bo
 import { chatGroupHumanDisplayName, chatGroupMentionRoster, chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
 import { botGroupMentionRanges, resolveBotGroupMentions, splitBotGroupMentionSegments, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 
+export function chatMessageMentions(message: { mentionAudience?: 'humans' | 'bots' | 'everyone'; mentions?: string[] }): BotGroupMention {
+  return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
+    ...(message.mentionAudience === 'bots' || message.mentionAudience === 'everyone' ? { allBots: true } : {}),
+    botIds: message.mentions ?? [] };
+}
+
 // Sent text keeps its original locale and wording across product renames.
 // Share historical labels with segmentation so a shorter member name cannot split them.
 export const LEGACY_BOT_GROUP_ALL_BOTS_LABELS = [
@@ -30,7 +36,7 @@ export interface BotGroupMentionContext {
   onPress(member: BotGroupMemberView, anchor?: BotGroupMentionPoint): void;
 }
 
-function memberMentionLabels(member: BotGroupMemberView) {
+export function botGroupMemberMentionLabels(member: BotGroupMemberView) {
   return [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)];
 }
 
@@ -55,14 +61,14 @@ function confirmedMobileMentionRanges(text: string, context: BotGroupMentionCont
     .flatMap(label => botGroupMentionRanges(text, label));
   const broadcasts = [mentions.all ? rangesFor(allLabels) : [], mentions.allBots ? rangesFor(allBotsLabels) : []];
   const memberRanges = broadcasts.some(ranges => ranges.length > 1)
-    ? rangesFor(members.flatMap(memberMentionLabels)) : [];
+    ? rangesFor(members.flatMap(botGroupMemberMentionLabels)) : [];
   const fixedBroadcasts = broadcasts.flatMap(ranges => ranges.length === 1 ? ranges : ranges.filter(range =>
     !memberRanges.some(other => overlaps(other, range))
     && !broadcasts.some(group => group.some(other => other !== range && overlaps(other, range)))));
   const groups = mentions.botIds.map(id => {
     const member = members.find(candidate => candidate.botId === id);
     return member
-      ? mergeNestedAliases(rangesFor(memberMentionLabels(member)))
+      ? mergeNestedAliases(rangesFor(botGroupMemberMentionLabels(member)))
         .filter(range => !fixedBroadcasts.some(broadcast => overlaps(range, broadcast)))
       : [];
   });
@@ -114,7 +120,7 @@ export function botGroupMentionMember(label: string, context: BotGroupMentionCon
   const botBroadcast = [...allBotsLabels, ...LEGACY_BOT_GROUP_ALL_BOTS_LABELS, '所有伙伴', '所有夥伴', 'すべての仲間', '모든 동반자', 'all buddies', 'bots'].some(label => label.toLowerCase() === name.toLowerCase());
   if ((mentions.allBots || fallback) && botBroadcast) return undefined;
   const matches = members.filter(member => (fallback || mentions.botIds.includes(member.botId))
-    && memberMentionLabels(member)
+    && botGroupMemberMentionLabels(member)
       .some(candidate => candidate?.trim() === name));
   return matches.length === 1 ? matches[0] : undefined;
 }

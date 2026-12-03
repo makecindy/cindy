@@ -54,7 +54,7 @@ export async function hostGroupHistory(call, id, locale) {
     const mine = message.isSelf ?? (message.authorKind === 'user' && !group.serverBacked);
     return title || media.length || message.task ? [{ id: message.id, createdAt: messageTimestamp(message.createdAt), title,
       author: message.authorName, authorId: message.authorBotId, bot: message.authorKind === 'bot', media,
-      interactive: message.kind === 'message', quote: message.quote, taskCard: message.task, role: mine ? 'user' : 'assistant' }] : [];
+      interactive: message.kind === 'message', mentions: message.kind === 'message' && !message.threadShare ? message.mentions : undefined, quote: message.quote, taskCard: message.task, role: mine ? 'user' : 'assistant' }] : [];
   });
   return { messages, profile: { title: group.name, topic: group.topic, description: group.description, members: group.members,
     assistantEnabled: group.assistantEnabled === true, allowAll: true, allowBots: group.supportsMentionAudiences === true && group.allowMentionAllBots === true,
@@ -194,7 +194,7 @@ export class ServerGroups {
               key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members, this.self),
               kind: m.kind, role: m.role, assistant: m.assistant === true, owned: m.ownerActorId === this.self,
               displayName: m.displayName ?? m.name, nickname: m.nickname, ownerName: chatGroupOwnerName(m, members),
-              orgName: m.orgName, showOrgName: m.showOrgName,
+              orgName: m.orgName, showOrgName: m.showOrgName, external: m.external, department: m.department, departmentPath: m.departmentPath,
               ...portraitFields(m.name, m.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR : m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
             }));
             row.unreadByThread = unreadSequences(snapshot, this.self);

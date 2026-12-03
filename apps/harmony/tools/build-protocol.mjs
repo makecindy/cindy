@@ -27,7 +27,9 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection,
     mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
       allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
-      owner: group.settings.roles.owner, admin: group.settings.roles.admin },
+      owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
+      companionOf: group.groupSettings.companionOf, paused: group.memberStatus.paused, unavailable: group.memberStatus.unavailable,
+      external: group.externalBadge },
     unread: plugins.unread, usageWaiting: devices.usageWaiting, usageUpdateDesktop: devices.usageUpdateDesktop,
     localScope: devices.usageOnlyDevice, allScope: devices.presentation.home.allComputers,
     today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
@@ -125,6 +127,8 @@ const bundle = await build({
         return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
       }
       export { chatGroupMentionRoster, chatGroupOwnerName, sortBotGroupMentionCandidates, botGroupMentionOptions, isActiveBotGroupMember } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { botGroupMemberMentionLabels, botGroupMentionDisplayName, botGroupMentionMember, chatMessageMentions,
+        LEGACY_BOT_GROUP_ALL_BOTS_LABELS, splitMobileBotGroupMentionSegments } from './apps/mobile/src/session/botGroupMentions.ts';
       export { BOT_GROUP_ASSISTANT_AVATAR } from './packages/maker-shared/src/botGroupChat.ts';
       export { botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupThreadShareCard } from './packages/maker-shared/src/botGroupChat.ts';

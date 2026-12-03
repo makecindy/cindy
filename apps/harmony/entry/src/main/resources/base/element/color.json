@@ -1,5 +1,6 @@
 {
   "color": [
+    { "name": "group_mention_text", "value": "#1D4ED8" },
     {
       "name": "splash",
       "value": "#FFFFFF"

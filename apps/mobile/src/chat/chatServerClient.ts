@@ -1,3 +1,4 @@
+import { chatMessageMentions } from '../session/botGroupMentions';
 import { botGroupMentionAudience } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan } from '@cindy/maker-shared/botGroupChat';
 import { readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
@@ -406,12 +407,6 @@ function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[], 
   const avatar = member.kind === 'bot' && member.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR
     : member.groupAvatar ?? member.avatar ?? member.defaultAvatarUrl ?? null;
   return { botId: member.id, name: memberName(member, members, selfId), ...chatMemberAvatar(avatar), avatarColor: '' };
-}
-
-function chatMessageMentions(message: ChatMessage): BotGroupMention {
-  return { all: message.mentionAudience === 'humans' || message.mentionAudience === 'everyone',
-    ...(message.mentionAudience === 'bots' || message.mentionAudience === 'everyone' ? { allBots: true } : {}),
-    botIds: message.mentions ?? [] };
 }
 
 /**

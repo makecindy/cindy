@@ -3,14 +3,17 @@ import { botGroupMentionOptions, chatGroupMentionRoster, createRoomMemberSearch,
 import { managementText } from './homeManagement';
 
 // Both the picker and send-time resolution use the same names, ownership and room assistant setting.
-export function roomMentionRoster(profile) {
-  const members = (profile?.members || []).map(member => ({
+export function roomMemberView(member) {
+  return {
     botId: member.id, name: member.title, displayName: member.displayName, nickname: member.nickname,
     actorKind: member.kind, ownerName: member.ownerName, isOwned: member.owned, assistant: member.assistant,
     orgName: member.orgName, showOrgName: member.showOrgName, role: member.role, status: member.status ?? 'active',
     portrait: member,
-  }));
-  return chatGroupMentionRoster(members, undefined, profile?.assistantEnabled === true);
+  };
+}
+
+export function roomMentionRoster(profile) {
+  return chatGroupMentionRoster((profile?.members || []).map(roomMemberView), undefined, profile?.assistantEnabled === true);
 }
 
 export class RoomMentionPicker {
