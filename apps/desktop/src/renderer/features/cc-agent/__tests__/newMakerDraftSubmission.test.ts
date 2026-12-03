@@ -2860,6 +2860,7 @@ describe('controlled-computer plugin engine submission', () => {
       forgetRemoteAlternateDraftModel: vi.fn(),
       getDraft: () => localDraft,
       rebaseDraftFromStorage: () => localDraft,
+      isDraftSourcePinned: draftStore.isDraftSourcePinned,
       patchDraft: localPatchDraft,
       updatePluginEngineEffortIfCurrent: (selection: PluginEngineSelection) => {
         const previous = localDraft.pluginEngine;
@@ -3202,6 +3203,8 @@ describe('controlled-computer plugin engine submission', () => {
           setAlternateModel: vi.fn(),
           forgetRemoteAlternateDraftModel: vi.fn(),
           getDraft: store.getDraft,
+          rebaseDraftFromStorage: store.rebaseDraftFromStorage,
+          isDraftSourcePinned: store.isDraftSourcePinned,
           patchDraft: store.patchDraft,
           updatePluginEngineEffortIfCurrent: store.updatePluginEngineEffortIfCurrent,
           getDraftPermissionPreference: store.getDraftPermissionPreference,
@@ -3337,6 +3340,7 @@ describe('controlled-computer plugin engine submission', () => {
           forgetRemoteAlternateDraftModel: vi.fn(),
           getDraft: store.getDraft,
           rebaseDraftFromStorage: store.rebaseDraftFromStorage,
+          isDraftSourcePinned: store.isDraftSourcePinned,
           patchDraft: store.patchDraft,
           updatePluginEngineEffortIfCurrent: store.updatePluginEngineEffortIfCurrent,
           getDraftPermissionPreference: store.getDraftPermissionPreference,
@@ -3446,6 +3450,46 @@ describe('controlled-computer plugin engine submission', () => {
       expect(persistedAfterMatch.modelGroup).toEqual({ type: 'route', id: routeId });
       expect(persistedAfterMatch.pluginEngineSourcePinned).toBe(false);
       expect(draftStore.isDraftSourcePinned(persistedAfterMatch)).toBe(false);
+
+      // Same-device route->pinned race (Review #14634 6165106022 P2):
+      // Window 1 stays on merged route R (representative Computer A); Window 2 pins the SAME
+      // Computer A / provider / model (`modelGroup: null`, `pluginEngineSourcePinned: true`).
+      // Stale Window 1 adjusting effort via NewMakerDraftRoute's selectPluginEngineEffort must
+      // return false so applyDraftSourceRouteAttach skips onAttach and preserves pinned Computer A.
+      win1.patchDraft({
+        pluginEngine: { providerId: acpProviderId, deviceId: 'computer-a', modelId: acpModelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      win2.patchDraft({
+        pluginEngine: { providerId: acpProviderId, deviceId: 'computer-a', modelId: acpModelId, effort: 'low' },
+        modelGroup: null,
+        sourcePinned: true,
+      });
+      const win1SameDeviceHandlers = buildDraftHandlers(win1, 'computer-a');
+      const win1SameDeviceOnAttach = vi.fn(win1SameDeviceHandlers.modelGroups.onAttach);
+      const staleSameDeviceApplied = win1SameDeviceHandlers.pluginEngines.onSelectEffort({
+        providerId: acpProviderId,
+        deviceId: 'computer-a',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+      expect(staleSameDeviceApplied).toBe(false);
+      expect(applyDraftSourceRouteAttach(staleSameDeviceApplied, routeId, win1SameDeviceOnAttach)).toBe(false);
+      expect(win1SameDeviceOnAttach).not.toHaveBeenCalled();
+
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      const persistedSameDevice = draftStore.getDraft();
+      expect(persistedSameDevice.pluginEngine).toMatchObject({
+        providerId: acpProviderId,
+        deviceId: 'computer-a',
+        modelId: acpModelId,
+        effort: 'low',
+      });
+      expect(persistedSameDevice.modelGroup).toBeNull();
+      expect(persistedSameDevice.pluginEngineSourcePinned).toBe(true);
+      expect(draftStore.isDraftSourcePinned(persistedSameDevice)).toBe(true);
     } finally {
       draftStore.__resetForTest();
       vi.unstubAllGlobals();

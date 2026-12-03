@@ -1347,23 +1347,37 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
   emit();
 }
 
+export interface PluginEngineEffortExpectedRouting {
+  modelGroupId: string | null;
+  modelGroupDeviceId: string | null;
+  sourcePinned: boolean;
+}
+
 /**
  * 仅调整当前生效插件引擎模型的思考深度：先合入跨窗口最新持久化状态，再按
- * (deviceId, providerId, modelId) 核对当前选中的插件引擎是否仍为同一来源。
- * 仍匹配时只更新 effort，保留既有 modelGroup 与固定标记；若另一窗口已切走来源或模型，
- * 则保留新选择并同步内存视图，不做覆写。
+ * (deviceId, providerId, modelId) 以及调用窗口预期的路由/固定状态核对当前选择是否未被其他窗口改走。
+ * 仍匹配时只更新 effort，保留既有 modelGroup 与固定标记；若另一窗口已切走来源、模型、路由或固定状态，
+ * 则保留新选择并同步内存视图，不做覆写，并返回 false 阻止旧视图后续挂回旧路由。
  */
 export function updatePluginEngineEffortIfCurrent(
   selection: Pick<PluginEngineSelection, 'providerId' | 'deviceId' | 'modelId' | 'effort'>,
+  expectedRouting?: PluginEngineEffortExpectedRouting,
 ): boolean {
   rebaseStoredDefaultTuplePreference();
   const previous = currentDraft.pluginEngine;
-  const matchesCurrent =
+  const matchesEngine =
     Boolean(previous)
     && previous!.providerId === selection.providerId
     && (previous!.deviceId ?? null) === (selection.deviceId ?? null)
     && previous!.modelId === selection.modelId;
-  if (!matchesCurrent) {
+  const matchesRouting =
+    !expectedRouting
+    || (
+      (currentDraft.modelGroup?.id ?? null) === expectedRouting.modelGroupId
+      && (currentDraft.modelGroup?.deviceId ?? null) === expectedRouting.modelGroupDeviceId
+      && isDraftSourcePinned(currentDraft) === expectedRouting.sourcePinned
+    );
+  if (!matchesEngine || !matchesRouting) {
     emit();
     return false;
   }

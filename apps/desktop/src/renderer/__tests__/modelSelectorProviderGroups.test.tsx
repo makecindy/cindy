@@ -153,6 +153,7 @@ vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 
 vi.mock('@/hooks/useAgentCapabilities', () => ({
   evictDeviceCapabilities: vi.fn(),
+  getCachedCapabilities: () => null,
   prefetchDeviceCapabilities: vi.fn(async () => {}),
   useAgentCapabilities: () => ({ capabilities: null, loading: false, error: null }),
 }));
@@ -2162,5 +2163,224 @@ describe('saved user routes', () => {
       effort: 'high',
     });
     expect(onSelectEffort).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 ModelSelector 合并 ACP 胶囊快捷思考强度菜单 + 双窗口独立 newMakerDraft store。
+  // - 规则/Bug 依据：Review #14634 (6165106022) P2：窗口一停留在合并路由 R（代表来源电脑 A），窗口二从具体成员行固定同一台电脑 A
+  //   （modelGroup: null, pluginEngineSourcePinned: true）后，存储事件到达前窗口一通过胶囊快捷菜单仅改档位，不得把持久化状态改回 R / unpinned。
+  // - 现有覆盖缺口：此前仅测 A→B 换设备的跨窗口调档与单窗口胶囊调档，未覆盖同一台设备 A 上路由态→固定态的跨窗口胶囊快捷调档。
+  // - 最小失败输入：窗口一（R, pinned=false, computer-a, medium）vs 窗口二（null, pinned=true, computer-a, low）共享 localStorage，窗口一点胶囊快捷菜单 ArrowRight。
+  // - tier：unit（jsdom + 真实 ModelSelector 胶囊 + 双模块实例 store）。
+  it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
+    const ownerId = 'owner-dual-window-acp-capsule-pin';
+    const providerId = 'acp-plugin:antigravity:agy';
+    const modelId = 'gemini-4-neon';
+    const routeId = 'src:antigravity|gemini-4-neon';
+    const agyA = {
+      key: 'antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      providerId,
+      deviceId: 'computer-a',
+      deviceName: 'Computer A',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: modelId, displayName: 'Gemini 4 Neon', efforts: ['low' as const, 'medium' as const, 'high' as const], defaultEffort: 'medium' as const }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agyB = {
+      ...agyA,
+      deviceId: 'computer-b',
+      deviceName: 'Computer B',
+    };
+    const mergedPluginConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Antigravity',
+        strategy: 'expiring',
+        auto: true,
+        sources: [
+          { providerId, agentDeviceId: 'computer-a' },
+          { providerId, agentDeviceId: 'computer-b' },
+        ],
+      }],
+      routes: [{
+        id: routeId,
+        name: 'Gemini 4 Neon',
+        strategy: 'expiring',
+        parent: { id: 'auto:antigravity', name: 'Antigravity' },
+        candidates: [
+          { agentKind: 'acp', providerId, model: modelId, agentDeviceId: 'computer-a' },
+          { agentKind: 'acp', providerId, model: modelId, agentDeviceId: 'computer-b' },
+        ],
+      }],
+    };
+
+    const loadDraftWindow = async () => {
+      // reset-modules: 模拟双 Electron 窗口各自独立的 newMakerDraft 模块单例（共享同一 localStorage）
+      vi.resetModules();
+      return import('@/state/newMakerDraft');
+    };
+
+    const win1 = await loadDraftWindow();
+    const win2 = await loadDraftWindow();
+    try {
+      window.localStorage.clear();
+      win1.__resetForTest();
+      win1.setNewMakerDraftOwner(ownerId);
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+
+      // 窗口二从具体成员行选中同一台电脑 A、同一供应商、同一模型：落盘为 modelGroup: null, pluginEngineSourcePinned: true。
+      win2.__resetForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      win2.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+        modelGroup: null,
+        sourcePinned: true,
+      });
+
+      // storage 事件尚未到达窗口一：窗口一内存仍停在合并路由 R（代表来源仍是电脑 A）。
+      expect(win1.getDraft().modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(win1.getDraft().pluginEngineSourcePinned).toBe(false);
+
+      const onAttachStale = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onSelectEffortStale = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        return win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+      });
+
+      const staleView = renderSelector({
+        unifiedPanel: true,
+        quickConfig: {},
+        useMorphPopover: true,
+        showEffortShortcut: true,
+        onUnifiedSelect: vi.fn(),
+        modelGroups: {
+          config: mergedPluginConfig,
+          active: { type: 'route', id: routeId },
+          onSelect: vi.fn(),
+          onAttach: onAttachStale,
+        },
+        pluginEngines: {
+          engines: [agyA, agyB],
+          active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+          onSelect: vi.fn(),
+          onSelectEffort: onSelectEffortStale,
+        },
+      });
+
+      const staleEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(staleEffortBtn).toBeTruthy();
+      await act(async () => fireEvent.click(staleEffortBtn!));
+      const staleSlider = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      await act(async () => fireEvent.keyDown(staleSlider, { key: 'ArrowRight' }));
+
+      expect(onSelectEffortStale).toHaveBeenCalledExactlyOnceWith({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(onSelectEffortStale.mock.results[0]?.value).toBe(false);
+      expect(onAttachStale).not.toHaveBeenCalled();
+      staleView.unmount();
+
+      // 重载共享存储：窗口二固定的电脑 A、effort、pluginEngineSourcePinned: true 与空 modelGroup 均完整保留。
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterStale = win2.getDraft();
+      expect(persistedAfterStale.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedAfterStale.modelGroup).toBeNull();
+      expect(persistedAfterStale.pluginEngineSourcePinned).toBe(true);
+      expect(win2.isDraftSourcePinned(persistedAfterStale)).toBe(true);
+
+      // 正面对照：共享存储与当前窗口同处合并路由 R 时，胶囊快捷菜单调档正常更新 effort 并保留合并路由 R。
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      const onAttachSynced = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onSelectEffortSynced = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        return win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+      });
+      const syncedView = renderSelector({
+        unifiedPanel: true,
+        quickConfig: {},
+        useMorphPopover: true,
+        showEffortShortcut: true,
+        onUnifiedSelect: vi.fn(),
+        modelGroups: {
+          config: mergedPluginConfig,
+          active: { type: 'route', id: routeId },
+          onSelect: vi.fn(),
+          onAttach: onAttachSynced,
+        },
+        pluginEngines: {
+          engines: [agyA, agyB],
+          active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+          onSelect: vi.fn(),
+          onSelectEffort: onSelectEffortSynced,
+        },
+      });
+      const syncedEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(syncedEffortBtn).toBeTruthy();
+      await act(async () => fireEvent.click(syncedEffortBtn!));
+      const syncedSlider = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      await act(async () => fireEvent.keyDown(syncedSlider, { key: 'ArrowRight' }));
+      expect(onSelectEffortSynced.mock.results[0]?.value).toBe(true);
+      expect(onAttachSynced).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: routeId }, 'high');
+      syncedView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterSynced = win2.getDraft();
+      expect(persistedAfterSynced.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(persistedAfterSynced.modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(persistedAfterSynced.pluginEngineSourcePinned).toBe(false);
+      expect(win2.isDraftSourcePinned(persistedAfterSynced)).toBe(false);
+    } finally {
+      win1.__resetForTest();
+      win2.__resetForTest();
+      window.localStorage.clear();
+    }
   });
 });
