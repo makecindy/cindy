@@ -10503,22 +10503,24 @@
       }
     },
     "mcp": {
+      "unreadable": "Konfigurasi tersimpan tidak dapat dibaca. Kamu bisa menghapusnya lalu menambahkannya kembali.",
+      "loadFailed": "Gagal memuat konfigurasi MCP. Coba lagi.",
       "title": "Alat eksternal",
-      "subtitle": "Hubungkan server MCP jarak jauh milikmu sendiri. Server HTTP / Streamable HTTP bisa dipanggil oleh Claude maupun Codex; SSE hanya mendukung Claude.",
+      "subtitle": "Hubungkan server HTTP/SSE jarak jauh atau program stdio lokal.",
       "cancel": "Batal",
       "save": "Simpan",
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
         "title": "Tambah server MCP",
-        "subtitle": "Isi endpoint MCP jarak jauh (http/sse)"
+        "subtitle": "Atur endpoint HTTP/SSE atau perintah stdio"
       },
       "dialog": {
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
-        "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, Sesi Agent yang baru dibuat atau dimulai ulang bisa memakainya; Sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "desc": "Atur server jarak jauh atau program lokal. Saat konfigurasi disimpan, tugas yang sedang berjalan tetap memakai konfigurasi saat ini. Tugas lokal yang baru dimulai akan memuat perubahannya.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
-        "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
+        "teammateDesc": "Atur server jarak jauh atau program lokal. Saat konfigurasi disimpan, tugas yang sedang berjalan tetap memakai konfigurasi saat ini. Tugas lokal yang baru dimulai akan memuat perubahannya."
       },
       "fields": {
         "name": "Nama tampilan",
@@ -10530,16 +10532,35 @@
         "tokenPlaceholder": "Isi token autentikasi",
         "tokenEditPlaceholder": "Biarkan kosong untuk menghapus token yang tersimpan",
         "tokenSaved": "Tersimpan",
-        "tokenHelp": "Untuk autentikasi: Claude mengirimnya sebagai header Authorization: Bearer; Codex hanya mendukung autentikasi Bearer.",
+        "tokenHelp": "Cindy mengirim token ini melalui header Authorization: Bearer.",
         "headers": "Header (opsional)",
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",
-        "removeRow": "Hapus baris ini"
+        "removeRow": "Hapus baris ini",
+        "command": "Perintah",
+        "commandHelp": "Nama program yang terpasang atau jalur absolutnya. Cindy menjalankannya saat diperlukan.",
+        "args": "Argumen",
+        "argsHelp": "Masukkan satu argumen per baris. Spasi dan argumen kosong dipertahankan. Sintaks shell tidak diproses.",
+        "cwd": "Direktori kerja (opsional)",
+        "cwdHelp": "Jalur absolut di komputer host. Biarkan kosong untuk memakai direktori berandamu.",
+        "env": "Variabel lingkungan (opsional)",
+        "envHelp": "Nilainya dienkripsi dan tidak dikirim kembali ke asisten. Hapus baris untuk menghapus variabel.",
+        "envName": "Nama variabel",
+        "envValue": "Nilai",
+        "envSaved": "Sudah disimpan. Biarkan untuk mempertahankan nilai.",
+        "addArg": "Tambah argumen",
+        "removeArg": "Hapus argumen",
+        "addEnv": "Tambah variabel",
+        "removeEnv": "Hapus variabel"
       },
       "errors": {
         "nameRequired": "Nama tampilan wajib diisi",
-        "urlInvalid": "Isi URL http(s) yang valid"
+        "urlInvalid": "Isi URL http(s) yang valid",
+        "commandRequired": "Masukkan nama program atau jalur absolut",
+        "argsInvalid": "Argumen tidak boleh mengandung karakter NUL",
+        "cwdInvalid": "Direktori kerja tidak boleh mengandung karakter NUL",
+        "envInvalid": "Gunakan nama variabel yang unik, berisi huruf, angka, atau garis bawah, dan diawali huruf atau garis bawah. Nilai tidak boleh mengandung karakter NUL."
       },
       "toast": {
         "created": "Server MCP ditambahkan",
