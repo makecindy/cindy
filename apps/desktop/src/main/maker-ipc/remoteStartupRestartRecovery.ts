@@ -147,11 +147,16 @@ export function createRemoteStartupRestartRecovery(
         const live = states.get(sessionId);
         if (live !== ownedState || live.pendingToken !== token) return;
         clearPendingWait(live);
+        if (now() >= ownedState.deadlineAt) {
+          states.delete(sessionId);
+          deps.abandon(sessionId, message, token);
+          return;
+        }
         void Promise.resolve()
           .then(() => deps.isEligible(sessionId))
           .then(async (eligible) => {
             if (!isCurrentAttempt()) return;
-            if (!eligible) {
+            if (!eligible || now() >= ownedState.deadlineAt) {
               states.delete(sessionId);
               deps.abandon(sessionId, message, token);
               return;
@@ -179,7 +184,8 @@ export function createRemoteStartupRestartRecovery(
           });
       };
 
-      state.timer = setTimer(fire, delayMs(attempt));
+      const remainingMs = Math.max(0, state.deadlineAt - current);
+      state.timer = setTimer(fire, Math.min(delayMs(attempt), remainingMs));
       state.offRecovered = deps.onPeerRecovered(agentDeviceId, fire);
 
       deps.log?.info?.('remote startup transient failure; scheduling silent retry', {

@@ -328,4 +328,95 @@ describe('remoteStartupRestartRecovery', () => {
     expect(activeRecoveredListeners).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  // Regression (P1 #8): a pending retry timer or recovery callback must never execute `retry()`
+  // after the 3-minute deadline — whether the host slept for an hour before timer fire, a
+  // near-deadline backoff crossed the deadline, or `isEligible()` resolved after the deadline.
+  it('abandons without retrying when wake/timer/isEligible crosses the 3-minute deadline', async () => {
+    vi.useFakeTimers();
+
+    // Case A: laptop sleeps 1 hour while backoff timer is pending, then wakes and timer fires.
+    let clockA = 0;
+    let timerCbA: (() => void) | null = null;
+    const retryA = vi.fn(async () => 'resumed');
+    const abandonA = vi.fn();
+    const isEligibleA = vi.fn(async () => true);
+    const recoveryA = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => () => {},
+      isEligible: isEligibleA,
+      retry: retryA,
+      abandon: abandonA,
+      now: () => clockA,
+      delayMs: () => 5_000,
+      setTimer: (fn) => {
+        timerCbA = fn;
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => {},
+    });
+    const firstA = recoveryA.schedule('sess-sleep', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(firstA).toMatchObject({ attempt: 1 });
+    clockA = 3_600_000;
+    timerCbA!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isEligibleA).not.toHaveBeenCalled();
+    expect(retryA).not.toHaveBeenCalled();
+    expect(abandonA).toHaveBeenCalledExactlyOnceWith('sess-sleep', 'LAZY_CREATE_FAILED: [TIMEOUT]', firstA!.sessionTotal);
+
+    // Case B: failure 1s before the 3-minute deadline with 5s backoff clamps timer to remaining 1s
+    // and abandons cleanly at the deadline instead of retrying past 3 minutes.
+    let clockB = 0;
+    const retryB = vi.fn(async () => 'resumed');
+    const abandonB = vi.fn();
+    const recoveryB = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => () => {},
+      isEligible: async () => true,
+      retry: retryB,
+      abandon: abandonB,
+      now: () => clockB,
+      delayMs: () => 5_000,
+    });
+    expect(recoveryB.schedule('sess-boundary', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
+    clockB = 179_000;
+    const secondB = recoveryB.schedule('sess-boundary', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    expect(secondB).toMatchObject({ attempt: 2 });
+    clockB = 180_000;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(retryB).not.toHaveBeenCalled();
+    expect(abandonB).toHaveBeenCalledExactlyOnceWith('sess-boundary', 'LAZY_CREATE_FAILED: [TIMEOUT]', secondB!.sessionTotal);
+
+    // Case C: `isEligible()` starts before deadline but resolves after deadline -> abandon, no retry.
+    let clockC = 0;
+    let resolveEligibleC: ((ok: boolean) => void) | null = null;
+    const retryC = vi.fn(async () => 'resumed');
+    const abandonC = vi.fn();
+    const recoveryC = createRemoteStartupRestartRecovery({
+      getRemoteAgentDeviceId: () => 'share:s1',
+      isPeerRestarting: () => false,
+      onPeerRecovered: () => () => {},
+      isEligible: () => new Promise<boolean>((resolve) => { resolveEligibleC = resolve; }),
+      retry: retryC,
+      abandon: abandonC,
+      now: () => clockC,
+      delayMs: () => 500,
+    });
+    const firstC = recoveryC.schedule('sess-slow-elig', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    clockC = 179_500;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(resolveEligibleC).toBeTypeOf('function');
+    clockC = 180_100;
+    resolveEligibleC!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retryC).not.toHaveBeenCalled();
+    expect(abandonC).toHaveBeenCalledExactlyOnceWith('sess-slow-elig', 'LAZY_CREATE_FAILED: [TIMEOUT]', firstC!.sessionTotal);
+
+    recoveryA.dispose();
+    recoveryB.dispose();
+    recoveryC.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
