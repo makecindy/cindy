@@ -2,7 +2,7 @@ const VENDOR_ID_PREFIX =
   /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
 
 const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
-const REASONING_TIER = /-(?:minimal|low|medium|high|xhigh|max|ultra)$/i;
+// Identity-changing transforms are fallbacks, applied only after local catalog lookup.
 const MODEL_ID_TRANSFORMS = [
   [/\[\d+[km]\]$/i, ''],
   [/^x-ai\//i, 'xai/'],
@@ -10,16 +10,16 @@ const MODEL_ID_TRANSFORMS = [
   [/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, ''],
   [/^(?:@cf\/|workers-ai\/(?:@cf\/)?|accounts\/fireworks\/(?:models|routers)\/)/i, ''],
   [VENDOR_ID_PREFIX, ''],
-  [REASONING_TIER, ''],
-  [TRAILING_VERSION_OR_TIER, ''],
-  [/(?:-v\d+:\d+|(?<=\d)-v\d+)$/i, ''],
+  [/-(?:minimal|low|medium|high|xhigh|max|ultra)$/i, '', 'fallback'],
+  [TRAILING_VERSION_OR_TIER, '', 'fallback'],
+  [/(?:-v\d+:\d+|(?<=\d)-v\d+)$/i, '', 'fallback'],
   [/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2'],
   [/v(\d+)p(\d+)/i, 'v$1.$2'],
 ] as const;
 export const LAST_RESORT_TIER = /-(?:fast|ultrafast|spot|thinking)$/i;
 export const BYOK_PREFIX = /^byok-[^/]+\//i;
 
-export function* modelCandidates(initial: string[], stripReasoningTier = true): Iterable<string> {
+export function* modelCandidates(initial: string[], mode: 'aliases' | 'all' = 'all'): Iterable<string> {
   const limit = 128;
   const queue = new Set(initial);
   let visited = 0;
@@ -27,8 +27,8 @@ export function* modelCandidates(initial: string[], stripReasoningTier = true): 
     if (!candidate || candidate.length > 512) continue;
     if (visited++ >= limit) return;
     yield candidate;
-    for (const [pattern, replacement] of MODEL_ID_TRANSFORMS) {
-      if (stripReasoningTier || pattern !== REASONING_TIER) {
+    for (const [pattern, replacement, kind] of MODEL_ID_TRANSFORMS) {
+      if (mode === 'all' || kind !== 'fallback') {
         queue.add(candidate.replace(pattern, replacement));
       }
     }

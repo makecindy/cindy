@@ -93,8 +93,8 @@ const MODEL_WINDOW_DAYS = 30;
 //    的聚合值，直接沿用会让升级后的首页继续显示按错币种算出的历史。整份作废重算。
 // v4:恢复 CN usage 的 CNY 账本口径，并让订阅 USD 估值按 6.7 投影到 CNY。
 // v6：重算每日展示投影，避免迁移前的 USD 历史继续沿用已归零的旧缓存。
-// v9：重算曾将独立目录模型按推理档位后缀合并的展示聚合。
-const DISK_CACHE_VERSION = 9;
+// v10：重算曾将独立目录模型按推理档位、日期或版本后缀合并的展示聚合。
+const DISK_CACHE_VERSION = 10;
 const DISK_CACHE_FILE = 'usage-history.json';
 /** 后台刷新完成后, renderer 的短轮询能拿到 fresh payload, 避免 stale 状态自循环。 */
 const MEMORY_FRESH_MS = 10_000;
