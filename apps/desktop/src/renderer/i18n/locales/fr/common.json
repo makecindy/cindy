@@ -24322,6 +24322,9 @@
   "pluginDeviceAuthorization": {
     "slackTitle": "Autoriser l’envoi de fichiers sur Slack",
     "slackAccess": "Autoriser l’envoi de fichiers dans {{team}}.",
+    "slackDm": "la conversation privée sélectionnée",
+    "slackChannel": "le canal sélectionné",
+    "slackSendThread": "Après autorisation dans {{team}}, {{file}} sera envoyé en réponse dans le fil de discussion. Destination : {{target}}.",
     "slackSend": "Après autorisation, {{file}} sera envoyé à {{target}} dans {{team}}.",
     "title": "Autoriser la connexion du plugin",
     "description": "Ouvrez {{host}} sur cet appareil pour autoriser le plugin qui exécute cette tâche. Ses identifiants restent sur l'appareil d'origine."

@@ -25,7 +25,7 @@ import { isStrictBase64Chars } from '@cindy/maker-shared';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
-import { attachmentCatalog, COMPLETE, CONSENT, RESERVE, SEND, slackFileAction, UploadError } from './slackFileUpload.js';
+import { attachmentCatalog, COMPLETE, CONSENT, RESERVE, SEND, STOP_FILE_SEND, slackFileAction, UploadError } from './slackFileUpload.js';
 import { jsonObjectArg } from './json-object-arg.js';
 import { withAccountDataAccess } from './account-data-access.js';
 import { fitInlineImages } from './shared/inlineImages.js';
@@ -69,13 +69,13 @@ const CODE_HINTS: Record<string, string> = {
     '本设备绑定了多个 Slack workspace, 必须用 team_id 指明以哪个 workspace 身份执行 —— 先调 slack_status 查看 bindings 列表再重试',
 };
 
-function errorResult(code: string, message: string): SlackToolResult {
+function errorResult(code: string, message: string, hint = CODE_HINTS[code]): SlackToolResult {
   return jsonResult(
     {
       ok: false,
       errorCode: code,
       message,
-      ...(CODE_HINTS[code] !== undefined ? { hint: CODE_HINTS[code] } : {}),
+      ...(hint ? { hint } : {}),
     },
     true,
   );
@@ -287,14 +287,14 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
     },
     async ({ name, args, arguments: legacyArguments, team_id, out_file }, extra) => withAccountDataAccess(deps.withAccountDataAccess, deps.getSessionContext?.().sessionId, async assertCurrent => {
       const bridge = requireBridge(deps);
-      if ('err' in bridge) return bridge.err;
+      if ('err' in bridge) return name === SEND ? errorResult('NOT_BOUND', 'Slack is unavailable.', STOP_FILE_SEND) : bridge.err;
       const toolArgs = args ?? legacyArguments;
       if (name === RESERVE || name === COMPLETE) return errorResult('USE_FILE_TOOL', 'Use cindy_send_file to send the original bytes to the chosen conversation.');
       if (name === SEND || name === CONSENT) {
         const context = deps.getSessionContext?.();
         const id = context?.sessionId;
         const lease = context && deps.captureFileAction?.(context);
-        if (!context || !id || !lease?.current()) return errorResult('SESSION_UNAVAILABLE', 'This task cannot use Slack file access.');
+        if (!context || !id || !lease?.current()) return errorResult('SESSION_UNAVAILABLE', 'This task cannot use Slack file access.', name === SEND ? STOP_FILE_SEND : undefined);
         const run = async () => {
           try {
             const result = await slackFileAction({ name, args: toolArgs ?? {}, teamId: team_id, context, bridge, signal: extra.signal, remoteFile: deps.remoteFile, taskCurrent: lease.current, journal: lease.journal,
@@ -307,8 +307,9 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
           } catch (e) {
             const code = e instanceof UploadError ? e.message : 'UPLOAD_INTERRUPTED';
             return errorResult(code, code === 'SHARE_RESULT_UNKNOWN'
-              ? 'Slack may have shared the file. Check the original conversation before sending again.'
-              : 'Slack file action did not complete.');
+              ? 'Slack may already have shared the file. Tell the user that delivery is unconfirmed.'
+              : name === CONSENT ? 'Slack file authorization did not complete.' : 'The file send did not complete.',
+              name === SEND ? STOP_FILE_SEND : undefined);
           }
         };
         if (name === CONSENT) return run();
@@ -324,7 +325,7 @@ export function createSlackMcpGatewayServer(deps: SlackHookMcpDeps): McpServer {
       await assertCurrent();
       if (!r.ok) return errorResult(r.error.code, r.error.message);
       return deliver(r.result, out_file, deps.workingDir, assertCurrent, deps.compressInlineImage);
-    }),
+    }, name === SEND ? STOP_FILE_SEND : undefined),
   );
 
   return server;

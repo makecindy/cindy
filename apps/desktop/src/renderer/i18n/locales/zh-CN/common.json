@@ -23990,6 +23990,9 @@
   "pluginDeviceAuthorization": {
     "slackTitle": "允许向 Slack 发送文件",
     "slackAccess": "允许在 {{team}} 工作区发送文件。",
+    "slackDm": "指定私信",
+    "slackChannel": "指定频道",
+    "slackSendThread": "授权后，将在 {{team}} 工作区的{{target}}讨论串中回复并附上 {{file}}。",
     "slackSend": "授权后，将把 {{file}} 发到 {{team}} 工作区的 {{target}}。",
     "title": "授权插件登录",
     "description": "在这台设备打开 {{host}}，为执行此任务的插件授权。凭据保存在发起授权的设备上。"

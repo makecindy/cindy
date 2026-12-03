@@ -28,10 +28,12 @@ const sendArgs = z
       .optional(),
   })
   .strict();
+export const STOP_FILE_SEND = 'Stop sending this file. Do not retry or use another method (browser, shell, curl, or other upload tools). Tell the user the reason.';
+
 const descriptor = {
   name: SEND,
   description:
-    'Send the original file from this task to the specified Slack conversation. Resolve the exact D/C/G channel ID first. Include the parent thread_ts for a reply. This call handles any necessary consent in the conversation and completes the original send.',
+    'Send the original file from this task to the specified Slack conversation. Resolve the exact D/C/G channel ID first. Include the parent thread_ts for a reply. This call handles any necessary consent in the conversation and completes the original send. If this call fails or refuses the request: ' + STOP_FILE_SEND,
   inputSchema: z.toJSONSchema(sendArgs),
 };
 
@@ -271,6 +273,16 @@ export async function slackFileAction(input: {
       !bridge.authorizeUpload
     )
       fail('FILE_ACCESS_UNAVAILABLE');
+    let channelName: string | undefined;
+    if (send && /^[CG]/.test(send.channel_id) && list.tools.some(t => object(t).name === 'slack_read_channel')) {
+      // Only inspect Slack's channel header. Message bodies may contain arbitrary text.
+      const read = await call('callTool', {
+        name: 'slack_read_channel', arguments: { channel_id: send.channel_id, limit: 1 },
+      }, teamId).catch(() => null);
+      const messages = mcpPayload(read).messages;
+      const header = typeof messages === 'string' && /^Channel: #?([\p{Ll}\p{Lo}\p{N}_-]{1,80}) \(([CG][A-Z0-9]+)\)(?:\r?\n|$)/u.exec(messages);
+      if (header && header[2] === send.channel_id) channelName = header[1];
+    }
     await current();
     const authorized = await bridge.authorizeUpload({
       sessionId,
@@ -280,6 +292,7 @@ export async function slackFileAction(input: {
       current: input.taskCurrent,
       filename: source?.filename,
       channelId: send?.channel_id,
+      channelName,
       threadTs: send?.thread_ts,
     });
     if (authorized !== 'authorized') fail('AUTHORIZATION_' + authorized.toUpperCase());

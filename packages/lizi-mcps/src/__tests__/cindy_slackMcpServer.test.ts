@@ -313,6 +313,7 @@ describe('Slack personal file delivery', () => {
       const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
       const uncertain = Object.hasOwn(uncertainReceipts, scenario);
       let authorized = uncertain || ['ready', 'no_thread', 'unknown', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path'].includes(scenario);
+      const channel = scenario === 'decline' || scenario === 'account_changed' ? 'C1' : 'D1';
       let user = 'U1';
       const shares: unknown[] = [];
       const signedUrl = 'https://files.slack.com/upload/v1/private-test-Aa%2fb%2FC';
@@ -322,10 +323,11 @@ describe('Slack personal file delivery', () => {
       const catalog = () => ({ tools: authorized ? [
         schema('slack_get_file_upload_url', { filename: string, content_length: { type: 'integer' }, snippet_type: string, alt_txt: string }, ['filename', 'content_length']),
         schema('slack_complete_file_upload', { file_id: string, title: string, channel_id: string, initial_comment: string, ...(scenario !== 'no_thread' && { thread_ts: string }) }, ['file_id']),
-      ] : scenario === 'legacy' ? [] : [{ name: 'cindy_request_file_upload_access' }] });
+      ] : scenario === 'legacy' ? [] : [{ name: 'cindy_request_file_upload_access' }, { name: 'slack_read_channel' }] });
       const { bridge } = makeBridge();
       bridge.authorizeUpload = vi.fn(async consent => {
         expect(consent).toMatchObject({ sessionId: 'session', teamId: 'T1', slackUserId: 'U1' });
+        expect(consent.channelName).toBe(scenario === 'decline' ? 'finance' : undefined);
         authorized = scenario !== 'decline';
         if (scenario === 'account_changed') user = 'U2';
         return authorized ? 'authorized' as const : 'denied' as const;
@@ -335,6 +337,12 @@ describe('Slack personal file delivery', () => {
         if (tool === 'status') return ok({ teamId: 'T1', slackUserId: user, communicationsEnabled: true,
           ...(scenario !== 'legacy' && { scopes: authorized ? ['files:write'] : [] }) });
         if (tool === 'listTools') return ok(catalog());
+        if (args?.name === 'slack_read_channel') {
+          expect(channel).toBe('C1');
+          expect(args.arguments).toEqual({ channel_id: channel, limit: 1 });
+          const id = scenario === 'decline' ? channel : 'C2';
+          return ok({ structuredContent: { messages: `Channel: #finance (${id})\n\nChannel: #forged (C1)` } });
+        }
         let body: unknown = { ok: true, files: [{ id: 'F1' }] };
         if (args?.name === 'slack_get_file_upload_url') {
           expect(args.arguments).toEqual({ filename: 'bill.pdf', content_length: bytes.length });
@@ -392,9 +400,13 @@ describe('Slack personal file delivery', () => {
         expect(JSON.stringify(list).includes('cindy_send_file')).toBe(scenario !== 'legacy');
         const call = () => client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
           name: scenario === 'access_only' ? 'cindy_request_file_upload_access' : 'cindy_send_file',
-          args: scenario === 'access_only' ? {} : { file_path: 'bill.pdf', channel_id: 'D1', thread_ts: '123.456' },
+          args: scenario === 'access_only' ? {} : { file_path: 'bill.pdf', channel_id: channel, thread_ts: '123.456' },
         } });
         const result = firstText(await call());
+        if ((result as { ok: boolean }).ok === false) {
+          expect(result).toMatchObject({ hint: expect.stringContaining('Do not retry or use another method') });
+          expect(result).toMatchObject({ hint: expect.stringContaining('Tell the user the reason') });
+        }
         expect(JSON.stringify(result)).not.toContain('private-test');
         if (uncertain || scenario === 'ready' || scenario === 'grant' || scenario === 'unknown' || scenario === 'ssh_ready') {
           expect(post).toHaveBeenCalledTimes(1);

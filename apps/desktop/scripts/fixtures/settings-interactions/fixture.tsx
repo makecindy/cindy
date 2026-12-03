@@ -1,4 +1,5 @@
 import { mountPage, subscription } from '../../ui-page/harness';
+import { slackFileConsentDescription } from '../../../src/shared/slackFileConsentCopy';
 import i18n from '../../../src/renderer/i18n';
 import { PluginSetupPrompt } from '../../../src/renderer/components/new-chat/PluginSetupPrompt';
 import { SettingsLinkChip } from '../../../src/renderer/components/chat/SettingsLinkChip';
@@ -31,7 +32,7 @@ void mountPage({
       steps: [{
         id: 'account', groupId: 'account', groupMode: 'any_of',
         title: file ? i18n.t('pluginDeviceAuthorization.slackTitle') : manual ? '添加 API Key' : fallback ? '在 Mac Studio 上配置连接' : '连接 Slack 账号',
-        description: file ? i18n.t('pluginDeviceAuthorization.slackSend', { team: '财务', file: '账单.pdf', target: 'D01234 / 1725000000.123456' }) : manual ? '密钥只交给宿主保存，不会写入聊天记录。' : fallback ? '此配置步骤需要在目标电脑的界面中完成。' : '请在授权页面选择工作区并确认访问权限。',
+        description: file ? slackFileConsentDescription(key => i18n.t(key), '财务', { filename: '账单.pdf', channelId: 'D01234', threadTs: '1725000000.123456' }) : manual ? '密钥只交给宿主保存，不会写入聊天记录。' : fallback ? '此配置步骤需要在目标电脑的界面中完成。' : '请在授权页面选择工作区并确认访问权限。',
         phase: done ? 'satisfied' : failed ? 'failed' : waiting ? 'waiting_external' : 'pending',
         ...(failed ? { errorMessage: '本次授权未完成，请重试。' } : {}),
         action: manual ? { id: 'inline:api-key', kind: 'inline_form', form: { fields: [{ id: 'value', type: 'secret', label: 'API Key', placeholder: '输入 API Key', required: true, maxLength: 200 }] } }

@@ -32,6 +32,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
+import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
 import { SlackUploadAuthorizer } from './slackUploadConsent.js';
 import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
 import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
@@ -961,12 +962,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         const bridge = getGhostSetupInteractionBridge();
         if (!bridge || !hookControlAvailable()) return 'unavailable';
         return uploadConsent.request(input, m, (card, team) => {
-          const template = t(input.filename ? 'pluginDeviceAuthorization.slackSend' : 'pluginDeviceAuthorization.slackAccess');
-          const values: Record<string, string> = { team, file: input.filename ?? '',
-            target: [input.channelId, input.threadTs].filter(Boolean).join(' / ') };
           return openDeviceAuthorizationCard(card, { bridge, openExternal: url => shell.openExternal(url),
             copy: { title: t('pluginDeviceAuthorization.slackTitle'),
-              description: template.replace(/{{(team|file|target)}}/g, (_, key: string) => values[key]) } });
+              description: slackFileConsentDescription(t, team, input) } });
         });
       },
       availability: () =>

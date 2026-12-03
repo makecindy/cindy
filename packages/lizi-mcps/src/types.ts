@@ -268,6 +268,7 @@ export interface SlackUploadConsent {
   slackUserId: string;
   filename?: string;
   channelId?: string;
+  channelName?: string;
   threadTs?: string;
   signal: AbortSignal;
 }

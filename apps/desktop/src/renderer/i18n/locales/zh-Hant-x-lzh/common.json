@@ -23990,6 +23990,9 @@
   "pluginDeviceAuthorization": {
     "slackTitle": "准傳文件至 Slack",
     "slackAccess": "准於 {{team}} 傳文件。",
+    "slackDm": "所選私信",
+    "slackChannel": "所選頻道",
+    "slackSendThread": "既允，將於 {{team}} 之{{target}}原帖下附 {{file}} 作答。",
     "slackSend": "既允，將傳 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登門",
     "description": "於此裝置啟 {{host}}，為行此差事之法器授權。憑證存於發起授權之裝置。"
