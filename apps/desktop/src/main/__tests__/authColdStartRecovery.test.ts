@@ -89,6 +89,10 @@ const names = new Set([
   'replaceResourceSessionIfCurrent',
   'removeRejectedResourceSession',
   'mutateAuthAccountVault',
+  // The silent reconnect of a cloud desktop that signed in before.
+  'startCloudGuestReconnect',
+  'cloudGuestSignedOut',
+  'cloudGuestStore',
 ]);
 const compiled = ts.transpileModule(
   `
@@ -97,7 +101,7 @@ let activeAuthRealm = 'global', pendingAuthRealm = null, loginFlowState = null;
 let pendingAccountToken = null, pendingAccountRefreshToken = null, pendingAccountMemberships = [];
 let accountDeletionRestoredNoticePending = false, confirmedAccountDeletionCredential = null;
 let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null;
-let enterpriseGuestSignIn = null;
+let enterpriseGuestSignIn = null, cloudGuestReconnectStarted = false;
 let coldStartRecoveryStopped = false, coldStartRetryState = null;
 let lastAcceptedRefreshToken = null, persistedRefreshTokenNeedsIdentityCheck = false;
 let foreignDeviceLocalSignOut = false;
@@ -217,6 +221,12 @@ function setup(random = 0) {
     cloudGuestSaved: vi.fn(async () => false),
     cloudGuestAuthorization: vi.fn<(...args: unknown[]) => Promise<{ code: string; verifier: string }>>(),
     cloudGuestFailureReason,
+    watchCloudGuestReconnect: vi.fn<(...args: any[]) => Promise<void>>(async () => {}),
+    markCloudGuestSaved: vi.fn(async () => {}),
+    completeLogin: vi.fn(async () => ({ step: 'completed' })),
+    isAuthFlowBusy: () => false,
+    AUTH_SESSION_KEY,
+    isPersistedSecretAbsent: (key: string) => key !== AUTH_SESSION_KEY || !saved.session,
     isAtomicPersistedSecretAbsent: () => true,
     writeAtomicSafe: () => true,
     confirmCloudGuestWhenOnline: vi.fn<(base: () => string, token: () => string | null, transport: typeof fetch) => void>(),
@@ -355,6 +365,65 @@ describe('saved login recovery after startup network failure', () => {
     expect(stopped()).toBe(true);
     grant({ code: 'test-code', verifier: 'test-verifier' });
     await expect(onColdStartPending.mock.calls[0][0]).resolves.toMatchObject({ isAuthenticated: false });
+  });
+
+  // Unit tier. Rule: a cloud desktop that signed in before and lost every sign-in asks, while signed out, whether
+  // its owner reopened enrollment, and sends nothing while signed in. Gap: only first-boot enrollment was covered.
+  // Minimal input: a guest with its signed-in marker and no saved session; the watcher's network loop is replaced.
+  it('starts one silent reconnect for a cloud desktop that signed in before and signs it in only while signed out', async () => {
+    const h = setup();
+    h.saved.session = null;
+    const guest = { requestId: 'pilot-order', membershipId: 'original', organizationId: 'org' };
+    h.deps.readCloudGuest.mockResolvedValue(guest);
+    h.deps.cloudGuestSaved.mockResolvedValue(true);
+    await h.start();
+    await h.start();
+    await vi.waitFor(() => expect(h.deps.watchCloudGuestReconnect).toHaveBeenCalledOnce());
+    expect(h.deps.cloudGuestAuthorization).not.toHaveBeenCalled();
+    const [watched, device, base, , transport, options] = h.deps.watchCloudGuestReconnect.mock.calls[0];
+    expect([watched, device, base, transport]).toEqual([guest, 'test-device', 'https://auth.example.invalid', h.deps.desktopAuthFetch]);
+    const exchange = vi.fn(async () => ({ status: 'ok', accessToken: 'test-access', membership: { kind: 'org', id: 'original', orgId: 'org' } }));
+    const logout = vi.fn(async () => {});
+    Object.assign(h.authClient, { exchangeAuthorizationCode: exchange, logout });
+
+    // A grant that arrives after another sign-in started is dropped without being exchanged.
+    const late = options.prepare();
+    h.cancelRecovery();
+    await late({ code: 'test-code', verifier: 'test-verifier' });
+    expect(exchange).not.toHaveBeenCalled();
+
+    // A grant for another member is signed out again and not committed.
+    exchange.mockResolvedValueOnce({ status: 'ok', accessToken: 'test-other', membership: { kind: 'org', id: 'other', orgId: 'org' } });
+    await expect(options.prepare()({ code: 'test-code', verifier: 'test-verifier' })).rejects.toThrow('owner changed');
+    expect(logout).toHaveBeenCalledExactlyOnceWith('test-other');
+    expect(h.deps.completeLogin).not.toHaveBeenCalled();
+
+    await options.prepare()({ code: 'test-code', verifier: 'test-verifier' });
+    expect(exchange).toHaveBeenLastCalledWith('test-code', 'test-verifier');
+    expect(h.deps.completeLogin).toHaveBeenCalledOnce();
+    expect(h.deps.markCloudGuestSaved).toHaveBeenCalledExactlyOnceWith(guest, expect.any(Object));
+
+    // Signed in, or with a saved session still to restore, it does not ask at all.
+    h.activateRuntime();
+    expect(options.prepare()).toBeNull();
+  });
+
+  // Unit tier: an actual rejected saved session must finish startup signed out and allow the signed-in guest marker
+  // to ask for reconnection. The earlier watcher test started with no saved session, so it missed the stale retry state.
+  it('allows cloud guest reconnect after a saved cold-start session is revoked', async () => {
+    const h = setup();
+    h.deps.readCloudGuest.mockResolvedValue({ requestId: 'pilot-order', membershipId: 'original' });
+    h.request.mockResolvedValue({
+      ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } },
+    });
+    h.clear.mockImplementation(async () => { h.saved.session = null; });
+
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: false });
+    await vi.waitFor(() => expect(h.deps.watchCloudGuestReconnect).toHaveBeenCalledOnce());
+    const options = h.deps.watchCloudGuestReconnect.mock.calls[0][5];
+    expect(options.prepare()).toEqual(expect.any(Function));
   });
 
   it('keeps slowly retrying beyond three failures and restores the original account after the startup fallback', async () => {

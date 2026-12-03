@@ -11,7 +11,7 @@ import { currentPluginImProjectWorkspaces, readPluginImProjectCatalog } from '..
 import {
   resolveSharedImProjectConfig,
   sharedImProjectDefaultsFingerprint,
-} from '../../hook-control/session-runner.js';
+} from '../../hook-control/session-runner.desktop.js';
 import { getSharedProjectPref } from '../../hook-control/sharedProjectPrefs.js';
 import { setImProjectPorts } from '../shared/imProjectPorts.js';
 

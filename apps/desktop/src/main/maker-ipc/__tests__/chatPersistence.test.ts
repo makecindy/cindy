@@ -15,7 +15,10 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: (url: string) => url === 'cindy-media://blob/held.png' ? { hash: 'held' } : null }));
 vi.mock('../../cindy-media/ledger.js', () => ({ hasRef: async () => false, pinBlob: state.pin, addRef: state.add,
   removeRefById: state.remove, removeRefs: state.remove }));
+import { chatLocalHistory } from '../chatLocalHistory.js';
+import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
 import { chatSendJournal } from '../chatSendJournal.js';
+import { createChatThreadIndexCache, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
 import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
@@ -25,6 +28,28 @@ beforeEach(() => {
   state.pin.mockReset().mockResolvedValue(undefined); state.add.mockReset().mockResolvedValue('ref'); state.remove.mockReset().mockResolvedValue(1);
 });
 afterEach(() => rmSync(state.root, { recursive: true, force: true }));
+
+// Unit, bot-group-chat §11.3.3: the transport fixture replaces local history. A warmed main
+// snapshot must respect revocation before its next read and stay gone across restart.
+it('fences warm room history on forget and owner changes', () => {
+  const owner = state.owner;
+  const current = () => owner === state.owner;
+  const forgotten = vi.fn();
+  const history = chatLocalHistory('https://chat.example', current, forgotten);
+  const group: BotGroupDetail = { id: 'room', name: 'Room', replyMode: 'all', speakingMode: 'auto', organizerBotId: null,
+    projectDir: null, lastMessage: null, speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+    messages: [], members: [], plans: [], hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false } };
+  history.save('room', group);
+  expect(history.read('room')).toBe(group);
+  history.forget('room');
+  history.forget('room');
+  expect(forgotten.mock.calls).toEqual([['room']]);
+  expect(history.read('room')).toBeNull();
+  expect(chatLocalHistory('https://chat.example', current).read('room')).toBeNull();
+  history.save('room', group);
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(history.read('room')).toBeNull();
+});
 
 it('restores display snapshots, removes them durably and rejects late writes from another login', () => {
   const owner = state.owner;
@@ -91,4 +116,57 @@ it('restores a companion broadcast unchanged for a lost-receipt retry', async ()
   restarted.confirm(restored!.input.clientId, restored!.signature as string, 'broadcast-receipt');
   expect(chatSendJournal('https://chat.example', () => state.owner === owner)
     .read(restored!.input.clientId, restored!.signature as string)).toMatchObject({ receipt: 'broadcast-receipt' });
+});
+
+// Unit tier with real async atomic files: verifies persisted thread index survives restart,
+// stays isolated by owner/actor, and is durably removed on room revocation/reset.
+it('persists room thread index across restarts, fences owners and removes revoked rooms', async () => {
+  const owner = state.owner;
+  const current = () => state.owner === owner;
+  const roomId = '10000000-0000-4000-8000-000000000099';
+  const index: CachedRoomThreadIndex = {
+    version: 1,
+    roomId,
+    historyRevision: 'gen-1',
+    cursor: '300',
+    backfillComplete: true,
+    entries: {
+      '20000000-0000-4000-8000-000000000010': {
+        summary: {
+          rootId: '20000000-0000-4000-8000-000000000010',
+          rootAuthorName: 'Alice',
+          rootAuthorBotId: 'alice',
+          rootText: 'Persisted thread topic',
+          rootCreatedAt: 1_700_000_000_000,
+          replyCount: 3,
+          unread: { count: 0, mentioned: false },
+          following: true,
+          participated: true,
+          lastReply: { authorName: 'Me', text: 'Done', createdAt: 1_700_000_005_000 },
+        },
+        hydratedReplyCount: 3,
+        rootResolved: true,
+        latestSeq: '42',
+      },
+    },
+  };
+  const cache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  cache.save(roomId, index);
+  await cache.flush();
+  cache.dispose();
+
+  const restarted = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  expect(await restarted.load(roomId)).toEqual(index);
+  // Different actor on same owner must not see actor-1's cache.
+  const otherActor = createChatThreadIndexCache('https://chat.example', () => 'actor-2', current);
+  expect(await otherActor.load(roomId)).toBeNull();
+  // Revoking removes memory and disk copies.
+  restarted.forget(roomId);
+  await restarted.flush();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+  // Switching owner fences reads and writes.
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(await restarted.load(roomId)).toBeNull();
+  restarted.dispose();
+  otherActor.dispose();
 });

@@ -59,8 +59,8 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
       <VStack alignment="leading" spacing={spacing.xs}><Text>{text}</Text><Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(2)]}>{detail}</Text></VStack><Spacer />
     </HStack>
   </Button>;
-  const row = (id: string, symbol: string, onPress = () => p.onOpen(id)) => <Button onPress={onPress} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), alignmentGuide('listRowSeparatorLeading', ROW_ICON_WIDTH + ROW_GAP)]} testID={`companionProfile.${id}`}>
-    <HStack spacing={ROW_GAP} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Image systemName={symbol as never} size={iconSize.action} modifiers={[foregroundStyle(colors.textSecondary), frame({ width: ROW_ICON_WIDTH })]} /><Text>{tr(id)}</Text><Spacer /><Image systemName="chevron.right" size={iconSize.xs} /></HStack>
+  const row = (id: string, symbol: string, onPress = () => p.onOpen(id), value?: string) => <Button onPress={onPress} modifiers={[buttonStyle('plain'), listRowInsets({ top: 4, bottom: 4, leading: 16, trailing: 16 }), alignmentGuide('listRowSeparatorLeading', ROW_ICON_WIDTH + ROW_GAP)]} testID={`companionProfile.${id}`}>
+    <HStack spacing={ROW_GAP} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}><Image systemName={symbol as never} size={iconSize.action} modifiers={[foregroundStyle(colors.textSecondary), frame({ width: ROW_ICON_WIDTH })]} /><Text>{tr(id)}</Text><Spacer />{value ? <Text modifiers={[foregroundStyle(colors.textSecondary), lineLimit(1)]}>{value}</Text> : null}<Image systemName="chevron.right" size={iconSize.xs} /></HStack>
   </Button>;
   const panel = (target?: ProfilePanel) => target?.action ? <>
     {['capability', 'follow-up', 'project', 'automation'].includes(target.id) && target.text ? note(target.text) : null}
@@ -77,7 +77,7 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
       <RNHostView matchContents><View style={{ width: AVATAR_SIZE, height: AVATAR_SIZE }}><RemoteCompanionAvatar avatar={p.data?.resource.display.avatar ?? p.resource?.display.avatar} name={p.name} deviceId={p.deviceId} online={p.online} size={AVATAR_SIZE} /></View></RNHostView>
       <Text modifiers={[font({ textStyle: 'headline' }), lineLimit(2)]}>{p.name}</Text><Spacer />
     </HStack></Section>
-    <Section>{row('profile', 'person.crop.circle')}{row('memory', 'brain')}{row('models', 'slider.horizontal.3')}{row('skills', 'sparkles')}</Section>
+    <Section>{row('profile', 'person.crop.circle')}{p.onOpenWallpaper ? row('wallpaper', 'photo', p.onOpenWallpaper, p.wallpaperValue) : null}{row('memory', 'brain')}{row('models', 'slider.horizontal.3')}{p.onOpenVoice ? row('voice', 'waveform', p.onOpenVoice) : null}{row('skills', 'sparkles')}</Section>
     {/* Device preference for every teammate's chat, not part of this teammate's host profile. */}
     <Section title={tr('chat')} footer={<Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{tr('showReplyTargetHint')}</Text>}>
       <Toggle label={tr('showReplyTarget')} isOn={showReplyTargets} onIsOnChange={value => void saveCompanionReplyTargetPreference(value)}

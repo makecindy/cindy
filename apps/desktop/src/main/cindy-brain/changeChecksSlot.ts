@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { hasPluginChecksApproval } from './taskCapability.js';
-import { legacyChangeCheckSource, probeExistingGoogleTools } from './changeCheckToolAdapters.js';
+import {
+  legacyChangeCheckSource,
+  legacyGmailTool,
+  probeExistingGoogleTools,
+} from './changeCheckToolAdapters.js';
 
 export type ChangeCheckState = 'changed' | 'unchanged' | 'unknown';
 export interface ChangeCheck {
@@ -184,27 +188,38 @@ export class GhostChangeChecksSlot {
     const legacyProvider = this.get(check.providerId);
     const legacySource = legacyProvider && legacyChangeCheckSource(legacyProvider);
     if (legacySource && legacySource === check.source && this.deps.readTool) {
+      const gmailTool =
+        legacySource === 'mail' ? (legacyGmailTool(legacyProvider) ?? 'gmail_run') : 'gmail_run';
       const token = ghostInstallApprovalToken(legacyProvider.approval);
-      const current = () =>
-        this.authorized(callerId, owner, callerToken) &&
-        legacyChangeCheckSource(this.get(check.providerId) ?? ({} as InstalledGhost)) ===
-          legacySource &&
-        ghostInstallApprovalToken(this.get(check.providerId)?.approval) === token;
+      const current = () => {
+        const latest = this.get(check.providerId) ?? ({} as InstalledGhost);
+        return (
+          this.authorized(callerId, owner, callerToken) &&
+          legacyChangeCheckSource(latest) === legacySource &&
+          (legacySource !== 'mail' || legacyGmailTool(latest) === gmailTool) &&
+          ghostInstallApprovalToken(latest.approval) === token
+        );
+      };
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const state = await Promise.race([
-          probeExistingGoogleTools(legacySource, check, async (tool, args) => {
-            if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
-            const result = await this.deps.readTool!(
-              check.providerId,
-              tool,
-              args,
-              controller.signal,
-            );
-            if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
-            return result;
-          }),
+          probeExistingGoogleTools(
+            legacySource,
+            check,
+            async (tool, args) => {
+              if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
+              const result = await this.deps.readTool!(
+                check.providerId,
+                tool,
+                args,
+                controller.signal,
+              );
+              if (!current() || controller.signal.aborted) throw new Error('CHECK_INVALIDATED');
+              return result;
+            },
+            gmailTool,
+          ),
           new Promise<'unknown'>((resolve) => {
             timer = setTimeout(() => {
               controller.abort();

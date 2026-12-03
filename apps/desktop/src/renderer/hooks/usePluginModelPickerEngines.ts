@@ -22,6 +22,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isPluginEngineEffort } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -163,10 +164,17 @@ export function usePluginModelPickerEngines({
     readDevicePluginEngines(activeCatalogueKey);
   }, [enabled, activeCatalogueKey, remoteCatalogueKeys, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const engines = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!enabled) return [];
     const remoteChoices = allowRemote
-      ? remotePluginEngineChoices(remoteDevices, devicePluginEngines, deviceDisplayName, localEngines)
+      ? remotePluginEngineChoices(
+          remoteDevices,
+          devicePluginEngines,
+          deviceDisplayName,
+          localEngines,
+          hostDeviceId ? undefined : remoteDisable,
+        )
       : [];
     if (hostDeviceId) {
       const own: PluginEngineChoice[] = [...(remoteHostEngines ?? [])];
@@ -204,6 +212,7 @@ export function usePluginModelPickerEngines({
     providerShareDeviceName,
     allowRemote,
     remoteDevices,
+    remoteDisable,
   ]);
 
   const activeSelection = useMemo<PluginEngineSelection | null>(() => {

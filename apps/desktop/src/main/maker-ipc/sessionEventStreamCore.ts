@@ -106,18 +106,17 @@ export function persistSessionStreamEventCore(
         deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
-    // Pi message_end carries the authoritative whole assistant message. Commit
-    // its calibrated block now: agent_settled may arrive much later (or never),
-    // and a subsequent assistant message must not overwrite this one in memory.
+    // Pi message_end and ACP segment flushes (AcpUpdateTranslator.flushText,
+    // fired before thinking, tool updates, messageId changes, steering,
+    // background idle, or prompt end) each carry an authoritative whole
+    // assistant segment and reset the translator buffer. Commit the calibrated
+    // block now so a later segment in the same turn cannot reuse and overwrite
+    // it in memory, and background segments (which have no done) are durable.
     // This closes only the text block; turn completion/usage still waits for done.
-    if (event.source === 'pi' && td?.isFinal === true && td.isFullText === true) {
-      flushAssistantBlock(session.id, eventAgentMeta);
-    }
-    // A plugin engine's reply between turns has no done to commit it; its final
-    // segment (closed by maker-core once the agent pauses) is the whole message.
     if (
-      session.agentKind === 'acp' && event.turnScope === 'background'
-      && td?.isFinal === true && td.isFullText === true
+      (event.source === 'pi' || session.agentKind === 'acp')
+      && td?.isFinal === true
+      && td.isFullText === true
     ) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }

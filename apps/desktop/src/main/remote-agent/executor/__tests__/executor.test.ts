@@ -33,6 +33,7 @@ function makeExecutor(
     webFetch?: GuardedFetch;
     confirm?: RemoteExecutorOptions['confirm'];
     beforeWorktreeAccess?: RemoteExecutorOptions['beforeWorktreeAccess'];
+    onBackgroundJobExit?: RemoteExecutorOptions['onBackgroundJobExit'];
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -46,6 +47,7 @@ function makeExecutor(
     ...(extra.webFetch ? { webFetch: extra.webFetch } : {}),
     ...(extra.confirm ? { confirm: extra.confirm } : {}),
     ...(extra.beforeWorktreeAccess ? { beforeWorktreeAccess: extra.beforeWorktreeAccess } : {}),
+    ...(extra.onBackgroundJobExit ? { onBackgroundJobExit: extra.onBackgroundJobExit } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -547,6 +549,8 @@ describe('raw operations for Pi', () => {
   // #11497: existing shell tests use Git Bash/POSIX and miss cmd's disabled cwd search.
   // Unit smoke through production exec.run/Bash: real Windows cmd must execute the
   // wrapper with NoDefaultCurrentDirectoryInExePath set, preserving cwd and status.
+  // CI run 46694121244: also retain a real-process exit-notification smoke while
+  // backgroundJobWakeup.test.ts controls process events for the lifecycle matrix.
   it.runIf(process.platform === 'win32')('runs cmd wrappers when current-directory executable search is disabled', async () => {
     const exists = fs.existsSync.bind(fs);
     const probe = vi.spyOn(fs, 'existsSync').mockImplementation((file) =>
@@ -555,7 +559,10 @@ describe('raw operations for Pi', () => {
     const spaced = path.join(project, 'with spaces');
     fs.mkdirSync(spaced);
     fs.writeFileSync(path.join(spaced, 'marker.txt'), 'target-cwd');
-    const { executor } = makeExecutor('normal', { aliases: [{ from: '/agent/project', to: project }] });
+    const onBackgroundJobExit = vi.fn();
+    const { executor } = makeExecutor('normal', {
+      aliases: [{ from: '/agent/project', to: project }], onBackgroundJobExit,
+    });
     try {
       const hello = await executor.handle('exec.run', { command: 'echo hello', cwd: '/agent/project/with spaces' }) as { output: string; exitCode: number };
       expect(Buffer.from(hello.output, 'base64').toString().trim()).toBe('hello');
@@ -580,6 +587,7 @@ describe('raw operations for Pi', () => {
         expect(text(result)).toContain('<exit_code>7</exit_code>');
       });
       expect(output).toContain('background');
+      expect(onBackgroundJobExit).toHaveBeenCalledExactlyOnceWith({ id, exitCode: 7, errored: false }, 0);
     } finally {
       await executor.close();
       probe.mockRestore();

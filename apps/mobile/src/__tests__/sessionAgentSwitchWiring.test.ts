@@ -30,9 +30,9 @@ describe('new task remote Agent wiring', () => {
     )).toHaveLength(3);
     expect(source).toContain('confirmUnauthenticated: effectiveDraft.agentDeviceId');
     expect(source).toContain("agentAuthVerdict === 'unauthenticated' || remoteAgentPick");
-    // 恢复的远程位置拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
-    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份。
-    expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,/);
+    // 恢复的远程位置与插件引擎拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
+    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份或插件引擎状态。
+    expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,\s*setPluginEngineChoice,/);
   });
 });
 

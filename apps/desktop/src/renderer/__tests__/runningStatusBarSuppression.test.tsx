@@ -2,11 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ts from 'typescript';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
+import { useInViewport } from '@/hooks/useInViewport';
 import { RunningTokenCount } from '@/features/cc-agent/RunningTokenCount';
 import {
   RunningTokenRatePopover,
@@ -53,14 +54,23 @@ const deps = {
   useRef,
   useState,
   useTranslation: () => ({ t: (key: string) => key }),
-  useReducedMotion: () => true,
+  useReducedMotion: vi.fn(() => true),
+  useInViewport,
+  // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
+  useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
+  RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
+  useSparkleAccent: () => undefined,
+  runningTextClass: () => undefined,
+  RunningText: ({ text }: { text: string }) => text,
+  resolveRunningIndicatorPhase: () => 'thinking',
   RunningTokenCount,
   localizeAgentStatus: (status: string) => status,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
   Check: Icon,
   Activity: Icon,
   Layers: Icon,
-  Sparkles: Icon,
+  CircleDashed: () => React.createElement('span', { 'data-testid': 'status-queued-icon' }),
+  Sparkles: () => React.createElement('span', { 'data-testid': 'status-working-icon' }),
   Spinner: Icon,
   Square: Icon,
   ArrowDown: Icon,
@@ -79,7 +89,9 @@ const RunningStatusBar = new Function(
 )(deps) as React.ComponentType<{
   visible: boolean;
   suppressContent?: boolean;
+  viewVisible?: boolean;
   preparing?: boolean;
+  queuedWaiting?: boolean;
   backgroundTasksRunning?: boolean;
   onStopBackgroundTasks?: () => void;
   rightLeadingSlot?: React.ReactNode;
@@ -96,6 +108,100 @@ const RunningStatusBar = new Function(
 }>;
 
 afterEach(cleanup);
+
+// 文件页收起聊天 rail 时组件仍挂载、任务仍在跑:图标要停在静态帧、文字动画也要摘掉,不能继续逐帧绘制。
+it('keeps the running icon still while the session view is not visible', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  const props = {
+    visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+    outputTokens: 0, generationDurationMs: 0,
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+  const textClass = () => container.querySelector('[data-running-status-text]')!.className;
+  expect(still()).toBe('false');
+  expect(textClass()).toContain('status-bar-shimmer');
+  rerender(<RunningStatusBar {...props} viewVisible={false} />);
+  expect(still()).toBe('true');
+  expect(textClass()).not.toContain('status-bar-shimmer');
+});
+
+// 面板撑满等入口没有上报 viewVisible:状态栏自己落在视口外(IntersectionObserver)时也要停。
+it('keeps the running icon still when the status row leaves the viewport', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  let report: (entries: Array<{ isIntersecting: boolean }>) => void = () => {};
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof report) { report = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const props = {
+      visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+      outputTokens: 0, generationDurationMs: 0,
+    };
+    const { container } = render(<RunningStatusBar {...props} />);
+    const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+    expect(still()).toBe('false');
+    act(() => report([{ isIntersecting: false }]));
+    expect(still()).toBe('true');
+    act(() => report([{ isIntersecting: true }]));
+    expect(still()).toBe('false');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+// Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another
+// cycle pending. The old source check missed the rendered restart and replay.
+it.each(['reduced motion', 'reconnect', 'queued input'] as const)(
+  'restarts the status shimmer without replaying an old cycle after %s',
+  (interruption) => {
+    deps.useReducedMotion.mockReturnValue(false);
+    try {
+      const props = {
+        visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+        outputTokens: 0, generationDurationMs: 0,
+      };
+      const { container, rerender } = render(<RunningStatusBar {...props} />);
+      // 呼吸的重挂载在状态文字上(图标自己在动,不跟着重挂载),所以看文字元素是否被替换。
+      const statusLabel = () => container.querySelector('[data-running-status-text]')!;
+      const playing = statusLabel();
+      const updated = { ...props, tokenUsage: 2 };
+      rerender(<RunningStatusBar {...updated} />);
+      expect(statusLabel()).toBe(playing);
+
+      deps.useReducedMotion.mockReturnValue(interruption === 'reduced motion');
+      rerender(<RunningStatusBar {...updated}
+        reconnectStatus={interruption === 'reconnect' ? 'Reconnecting' : null}
+        queuedWaiting={interruption === 'queued input'} />);
+      expect(statusLabel()).toBe(playing);
+
+      deps.useReducedMotion.mockReturnValue(false);
+      rerender(<RunningStatusBar {...updated} />);
+      const restarted = statusLabel();
+      expect(restarted).not.toBe(playing);
+      fireEvent.animationEnd(restarted);
+      expect(statusLabel()).toBe(restarted);
+    } finally {
+      deps.useReducedMotion.mockReturnValue(true);
+    }
+  },
+);
+
+// #11299:队列里还有没派发的消息时,底部状态栏要说明在等什么,并且不能把上一轮
+// 的计时 / token 当成当前这轮的指标显示出来;图标也要与「正在处理」区分开。
+it('shows the queued reason and hides the previous turn metrics while the queue waits', () => {
+  const props = {
+    visible: true, preparing: true, queuedWaiting: true, status: '排队中',
+    startedAt: 1, tokenUsage: 1234, outputTokens: 1234, generationDurationMs: 1000,
+  };
+  const { container } = render(<RunningStatusBar {...props} />);
+  expect(screen.getByText('排队中')).toBeTruthy();
+  expect(container.querySelector('[data-running-status-meta]')).toBeNull();
+  expect(screen.getByTestId('status-queued-icon')).toBeTruthy();
+  expect(screen.queryByTestId('status-working-icon')).toBeNull();
+});
 
 // Unit: the composer owns its live plugin anchor across runtime suppression.
 // The old null-return/source checks missed idle controls and plan preservation.

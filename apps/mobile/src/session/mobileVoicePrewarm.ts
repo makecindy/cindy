@@ -1,6 +1,7 @@
 import {
   buildAsrRecognitionHints,
   hasAsrRecognitionHints,
+  type AsrEvent,
   type AsrProvider,
 } from '@cindy/voice-input-core';
 import type { ApiFetchOptions } from '@/api/client';
@@ -169,12 +170,19 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
   // a transport death AFTER the speculative connect succeeded would otherwise
   // vanish into the default no-op callback. The claiming run would then treat
   // the ASR as healthy while every appendAudio no-ops — a silent dead mic that
-  // submits empty text. Record the drop here so the first start() reconnects.
+  // submits empty text. Similarly, a `connected` event emitted while parked must
+  // be replayed once when claimed so the controller records `asr_connected` and
+  // `sessionStartedAt` accurately.
   // The consumer's own onEvent replaces this listener when the run attaches.
   let transportDroppedWhileParked = false;
+  let connectedWhileParked: number | null = null;
+  let consumerCallback: ((event: AsrEvent) => void) | null = null;
   provider.onEvent((event) => {
-    if (event.type === 'disconnected' || event.type === 'error') {
+    if (event.type === 'connected') {
+      connectedWhileParked = event.at;
+    } else if (event.type === 'disconnected' || event.type === 'error') {
       transportDroppedWhileParked = true;
+      connectedWhileParked = null;
     }
   });
   return {
@@ -194,6 +202,11 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
         return startPromise.then(
           () => {
             if (transportDroppedWhileParked) return provider.start();
+            if (connectedWhileParked !== null) {
+              const at = connectedWhileParked;
+              connectedWhileParked = null;
+              consumerCallback?.({ type: 'connected', at });
+            }
             return undefined;
           },
           (error: unknown) => {
@@ -214,6 +227,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
       return provider.flushAudio();
     },
     onEvent(callback): void {
+      consumerCallback = callback;
       provider.onEvent(callback);
     },
     dispose(): Promise<void> {

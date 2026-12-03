@@ -1,0 +1,208 @@
+import { z } from 'zod';
+import { canStopBotGroupPlan, isBotGroupAssistantDeviceWait, isBotGroupAssistantWaitPrivate, type BotGroupDetail, type BotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
+import { projectChatServerPlan } from '../../../desktop/src/main/maker-ipc/chatGroupPlanView.js';
+import { createChatGroupSend } from '../../../desktop/src/main/maker-ipc/chatGroupSend.js';
+import { createChatExecutionPlans, discussionSource } from '../../../desktop/src/main/maker-ipc/chatExecutionPlans.js';
+import { ordinaryExecution } from '../../../desktop/src/main/maker-ipc/chatExecutionRequests.js';
+import type { ChatExecutionCorePorts, Execution, ServerPlan } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
+import type { BotGroupChatServiceDeps } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
+import { chatGroupFailure } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { chatId, type ChatMe, type ChatRequest, type Snapshot, type createChatGroupProjection } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
+import { createGroupProjectFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
+import type { createHostGroupExecutionLocal } from './group-execution-local.js';
+import { createHostGroupExecutor } from './group-executor.js';
+import type { createHostGroupChanges } from './group-changes.js';
+
+export interface HostGroupExecutionScope {
+  owner: CurrentDbClientSnapshot;
+  endpoint: string;
+  deviceId: string;
+  actorId: string;
+  current(): boolean;
+  request: ChatRequest;
+}
+
+export type HostGroupExecutionBindings = {
+  local: ReturnType<typeof createHostGroupExecutionLocal>;
+  runtime: ChatExecutionCorePorts['runtime'];
+  companion: ChatExecutionCorePorts['companion'];
+  projects: Omit<Parameters<typeof createGroupProjectFolders>[0], 'chosen'>;
+  decidePlan: BotGroupChatServiceDeps['decidePlan'];
+  prepareAttachments?: BotGroupChatServiceDeps['prepareAttachments'];
+};
+
+type Executor = ReturnType<typeof createHostGroupExecutor>;
+type Directory = Awaited<ReturnType<Parameters<typeof createHostGroupExecutor>[1]['refreshActors']>>;
+type Projection = ChatExecutionCorePorts['projection'] & Pick<ReturnType<typeof createChatGroupProjection>, 'isCompanion'>;
+const active = (execution: Execution) => ['queued', 'running', 'needs_input', 'stopping'].includes(execution.status);
+const open = (plan: ServerPlan) => ['proposed', 'running', 'waiting'].includes(plan.status);
+
+export function supportsHostGroupExecution(me: ChatMe, id: string): boolean {
+  return me.deviceId === id && me.capabilities?.companionHome === true
+    && me.capabilities?.workAvailabilityVersion === 1 && me.capabilities.workNotificationsVersion === 1;
+}
+
+/** Bind the same reader and planner to both Host control and the owner-account executor. */
+export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, ports: HostGroupExecutionBindings & {
+  me: ChatMe;
+  assistant: string | null;
+  projection: Projection;
+  controllerRequest: ChatRequest;
+  snapshot(roomId: string): Promise<Snapshot>;
+  controllerSnapshot(roomId: string): Promise<Snapshot>;
+  feed: ReturnType<typeof createHostGroupChanges>;
+  changed(roomId: string): void;
+  directory: Directory;
+  refreshActors(): Promise<Directory>;
+}) {
+  const { me, local, runtime, feed, changed, assistant, projection, snapshot, controllerSnapshot, controllerRequest } = ports;
+  const { actorId: selfId, deviceId, endpoint, request, current } = scope;
+  const groupRoom = async (roomId: string) => (await snapshot(chatId.parse(roomId))).room.id;
+  const assistantBound = me.capabilities?.groupAssistantDevice === 1;
+  const singleSpeaker = me.capabilities?.groupSingleSpeaker === 1;
+  const independentReplies = me.capabilities?.independentReplies === 1;
+  let teammateMentions = me.capabilities?.groupTeammateMentions === 1;
+  const projectFolders = createGroupProjectFolders({ ...ports.projects, chosen: id => local.workspaces().read(id)?.projectDir ?? null });
+  const localBot = (id: string) => ports.directory.localBot(id);
+  const quoteSnapshot = createChatGroupQuote(request, projection);
+  const controllerRoom = async (id: string) => (await controllerSnapshot(chatId.parse(id))).room.id;
+  const send = createChatGroupSend({
+    endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
+    isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
+    resolveGroup: async id => chatId.parse(id), resumeSend: async id => { await controllerRoom(id); },
+    groupSnapshot: controllerSnapshot, directSnapshot: async () => { throw new Error('NOT_A_GROUP'); },
+    snapshotNeedsConfirmation: () => true, quoteSnapshot: createChatGroupQuote(controllerRequest, projection), media: local.media,
+    markStartedHere: (...args) => executor.core.markStartedHere(...args),
+    runtime: { ...runtime, decidePlan: ports.decidePlan, prepareAttachments: ports.prepareAttachments },
+    caps: () => ({ groupDiscussionParity: me.capabilities?.groupDiscussionParity === 1, independentReplies, singleSpeaker,
+      supportsMemberMentionAll: me.capabilities?.groupMemberMentionAll === 1,
+      supportsMentionAudiences: me.capabilities?.groupMentionAudiences === 1,
+      supportsPersonalMentionHistory: me.capabilities?.personalMentionHistory === 1 }),
+    safe: async (fn, failure) => {
+      try { return await fn(); }
+      catch (error) { return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error); }
+    },
+  });
+  const bindings = {
+    ...local, current, runtime, selfId, selfDeviceId: deviceId, request, feed, changed,
+    readSnapshot: snapshot, snapshot, recentSnapshot: snapshot, groupRoom, quoteSnapshot, projection, projectFolders,
+    refreshActors: async () => (ports.directory = await ports.refreshActors()),
+    hasPlanning: send.hasPlanning, replacePlanIntent: send.replacePlanIntent,
+    assistantActorId: assistant, boundAssistantDevice: assistantBound, singleSpeaker,
+    supportsExecutor: me.capabilities?.executionExecutor === 1,
+    mayRunClaimedActor: (actor: Directory['actors'][number]) =>
+      !actor.disabled && actor.kind === 'bot' && localBot(actor.id)?.status === 'active',
+    abortClaimedInput: (sessionId: string, clientId: string) => runtime.abortLane(sessionId, clientId),
+    get supportsTeammateMentions() { return teammateMentions; },
+    disableTeammateMentions() { teammateMentions = false; },
+    companionHome: true, directRoomClaims: false, personalMask: false, personalMaskTools: false,
+    companion: ports.companion,
+  };
+  const executor: Executor = createHostGroupExecutor(ports.directory, bindings);
+  const control = createChatExecutionPlans({
+    ...bindings, request: controllerRequest, recentSnapshot: controllerSnapshot,
+    groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
+  }, executor.core.cancelLocalRun);
+  const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
+  return {
+    current, refreshOwnership: executor.refreshOwnership,
+    sendMessage: send.sendMessage,
+    continueRound: (id: string) => action(() => control.continueRound(id)),
+    stopRound: (id: string, scope?: unknown) => action(() => control.stopRound(id, scope)),
+    actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),
+    settleLaneTurn: executor.core.settleLaneTurn,
+    isTaskCardOpener: executor.core.isTaskCardOpener,
+    defaultGroupForSession(sessionId: string): string | undefined {
+      for (const [key, record] of Object.entries(local.assistantSessionStore().read())) {
+        if (record.sessionId === sessionId) {
+          const roomId = key.split(':thread:')[0] ?? '';
+          if (chatId.safeParse(roomId).success) return roomId;
+        }
+      }
+      const rooms = new Set<string>();
+      for (const card of Object.values(local.taskCardStore().read())) {
+        if (card.deviceId === null && card.taskId === sessionId && chatId.safeParse(card.roomId).success) {
+          rooms.add(card.roomId);
+        }
+      }
+      return rooms.size === 1 ? [...rooms][0] : undefined;
+    },
+    setAutoContinue(roomId: string, autoContinue: boolean) {
+      local.workspaces().save(roomId, { projectDir: null, plans: {}, ...local.workspaces().read(roomId), autoContinue });
+      executor.trackAutoContinueRoom(roomId, autoContinue);
+      changed(roomId);
+    },
+    async detail(value: Snapshot): Promise<Partial<BotGroupDetail>> {
+      const id = value.room.id;
+      const readonly = Boolean(value.room.archived || value.room.dissolved_at);
+      const executionRead = request<Execution[]>(`/conversations/${id}/executions`);
+      const [executions, serverPlans, executionFailures] = await Promise.all([
+        executionRead,
+        request<ServerPlan[]>(`/conversations/${id}/plans`),
+        executor.core.failureSnapshot(id, value.members, value.messages.map(message => message.id), () => executionRead, undefined, false),
+      ]);
+      const workspace = local.workspaces().read(id);
+      const { mayStopWork, startedHere } = executor.core;
+      const plans = serverPlans.map(plan => ({
+        ...projectChatServerPlan({ selfId, localBot, mayStopWork, startedHere }, plan, value.members, workspace, readonly),
+        revision: plan.revision,
+      }));
+      const openPlan = plans.find(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
+      const members = new Map(value.members.map(member => [member.id, member]));
+      const messages = new Map(value.messages.map(message => [message.id, message]));
+      const speakers: BotGroupSpeaker[] = [];
+      const assistantDeviceWaits: NonNullable<BotGroupDetail['assistantDeviceWaits']> = [];
+      const live = executions.filter(active).filter(execution => {
+        const wait = { assistant: execution.bot_id === assistant, requesterId: execution.requester_id, status: execution.status };
+        if (isBotGroupAssistantWaitPrivate(wait, selfId)) return false;
+        const source = messages.get(execution.source_message_id);
+        const run = executor.core.runLocation(execution.id);
+        if (assistantBound && !run && !execution.executor?.deviceId && isBotGroupAssistantDeviceWait(wait, selfId, value.room.assistant_device_id)) {
+          assistantDeviceWaits.push({ executionId: execution.id, sourceMessageId: execution.source_message_id,
+            requestText: source?.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('').slice(0, 120) ?? '' });
+          return false;
+        }
+        const reporter = wait.assistant && wait.requesterId === selfId ? run?.executor ?? execution.executor : undefined;
+        const timelineAt = execution.created_at ? Date.parse(execution.created_at) : NaN;
+        const requester = wait.requesterId ? members.get(wait.requesterId) : undefined;
+        speakers.push({
+          botId: localBot(execution.bot_id)?.id ?? execution.bot_id, sessionId: null, executionId: execution.id,
+          sourceMessageId: execution.source_message_id, isSelfRequested: execution.requester_id === selfId,
+          ...(wait.assistant && requester ? { requesterName: projection.memberName(requester, value.members) } : {}),
+          ...(execution.plan_id || source ? { threadRootId: execution.plan_id ? null : source?.threadRootId ?? null } : {}),
+          ...(Number.isFinite(timelineAt) ? { timelineAt } : {}),
+          ...(run?.started ? { startedAt: run.started } : {}),
+          stopping: execution.status === 'stopping', activity: execution.plan_id ? 'step' : 'reply',
+          executionStatus: execution.status as BotGroupSpeaker['executionStatus'],
+          ...(reporter?.deviceId ? { executor: { ...reporter, deviceId: reporter.deviceId, here: reporter.deviceId === deviceId } } : {}),
+        });
+        return true;
+      });
+      const deciding = send.planning.get(id);
+      if (deciding) speakers.push({ botId: deciding.botId, sessionId: null, activity: 'planning', isSelfRequested: true,
+        sourceMessageId: deciding.sourceMessageId, threadRootId: null, timelineAt: deciding.timelineAt });
+      const mayStop = (execution: Execution) => mayStopWork(value.members, execution.bot_id, execution.requester_id);
+      const listed = value.assistantComputers?.slice() ?? [];
+      if (assistantBound && !listed.some(device => device.id === deviceId)) listed.unshift({ id: deviceId, name: local.deviceName() || deviceId });
+      return {
+        supportsOwnedStop: true, canStopAll: false, singleSpeaker,
+        ...(singleSpeaker ? { autoContinue: workspace?.autoContinue === true, ...(independentReplies ? {} : { supportsDivision: true }) } : {}),
+        ...(assistantBound ? { assistantComputers: listed, assistantDeviceId: value.room.assistant_device_id ?? null } : {}),
+        ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}),
+        plans, executionFailures, speakingBotIds: speakers.map(speaker => speaker.botId), planningBotId: deciding?.botId ?? null,
+        openPlan: openPlan ? { id: openPlan.id, status: openPlan.status, currentStep: openPlan.currentStep, stepCount: openPlan.steps.length,
+          currentBotName: openPlan.steps[openPlan.currentStep ?? 0]?.botName ?? null, currentStepStatus: openPlan.steps[openPlan.currentStep ?? 0]?.status ?? null,
+          ...(openPlan.kind ? { kind: openPlan.kind } : {}) } : null,
+        round: { status: deciding || live.length ? 'running' : 'idle', speakers,
+          canStop: !readonly && (!!deciding || live.some(execution => execution.status !== 'stopping' && mayStop(execution))
+            || serverPlans.some(plan => open(plan) && canStopBotGroupPlan(plan, selfId, (bot, requester) => mayStopWork(value.members, bot, requester)))),
+          canContinue: !readonly && !openPlan && !deciding && !live.length
+            && (executions.some(execution => !execution.plan_id && ordinaryExecution(execution)) || value.messages.some(discussionSource)),
+          othersActive: live.some(execution => execution.status !== 'stopping' && !mayStop(execution)) },
+      };
+    },
+    dispose() { executor.dispose(); send.dispose(); },
+  };
+}

@@ -129,6 +129,7 @@ export async function buildTelegramGroupContextPrefix(args: {
   replyMessageId?: string;
   reservedChars?: number;
   reservedMessages?: number;
+  historyMediaToolsAvailable?: boolean;
 }): Promise<TelegramGroupContextAssembly> {
   return telegramWindow.buildContextPrefix(args);
 }

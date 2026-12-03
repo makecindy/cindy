@@ -25,6 +25,8 @@ export class RemoteDesktopPermissionsService {
       ): Promise<boolean>;
       openSettings(permission: DesktopPermission, separateWindow: boolean): Promise<void>;
       showGuide(): void;
+      /** The guide opened or closed: the main window re-reads its state instead of polling. */
+      guideChanged?(): void;
     },
   ) {}
   read(): Promise<RemoteDesktopPermissions> {
@@ -51,6 +53,7 @@ export class RemoteDesktopPermissionsService {
     if (!this.deps.required || this.guideOpen) return;
     this.guideOpen = true;
     this.deps.showGuide();
+    this.deps.guideChanged?.();
   }
   async showIfNeeded(stillEnabled: () => boolean): Promise<void> {
     const generation = this.generation;
@@ -67,7 +70,9 @@ export class RemoteDesktopPermissionsService {
     this.generation++;
     this.requestAbort?.abort();
     this.openedSettings.clear();
+    if (!this.guideOpen) return;
     this.guideOpen = false;
+    this.deps.guideChanged?.();
   }
   get separateWindowRetries(): DesktopPermission[] {
     return [...this.openedSettings].filter(([, state]) => state === 'standard').map(([permission]) => permission);

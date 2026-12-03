@@ -9,6 +9,7 @@ import { createInteractionBroker } from './interactions.mjs';
 import { redactToolInputForUntrustedBoundary } from '../../../desktop/src/main/toolInputRedaction.ts';
 import { beginUnattendedTurn } from '../../../desktop/src/main/mcp-integrations/unattendedTurn.ts';
 import { defaultDecisionForPending } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
+import { beginInteractionRoute } from '../../../desktop/src/main/maker-ipc/interactionRouter.ts';
 
 function createSession(id = 'task') {
   const session = {
@@ -78,6 +79,51 @@ test('publishes the request and resolves the decision the client returns', async
   assert.deepEqual(broker.pending('task-1'), []);
 });
 
+// Unit regression at the Host's real SDK listener and App answer entry. A
+// simultaneous IM answer must share the pause and final-decision boundary.
+test('IM and App share one permission across pause, cancellation and takeover', async t => {
+  const events = [];
+  const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
+  const session = createSession();
+  t.after(() => broker.dispose());
+  let paused = true;
+  broker.attach(session, session.id, { isPaused: () => paused });
+  let shared;
+  const route = beginInteractionRoute(session, {
+    route: { sessionId: session.id, turnId: 'im-turn', origin: 'im', interactionSurface: 'channel-card' },
+    handle: async (_request, permission) => {
+      shared = permission;
+      return permission.result;
+    },
+  });
+  const allow = { kind: 'permission', behavior: 'allow' };
+  const deny = { kind: 'permission', behavior: 'deny' };
+  const abort = new AbortController();
+  const cancelled = session.listener({ requestId: 'im-tool', kind: 'permission' }, abort.signal);
+  assert.equal(shared.decide(allow), true);
+  assert.equal(broker.respond(session.id, 'im-tool', deny), false);
+  assert.equal(shared.decision, undefined);
+  assert.equal(events.filter(event => event.type === 'interaction_dismissed').length, 0);
+  abort.abort();
+  assert.equal((await cancelled).reason, 'session_aborted');
+  assert.equal((await shared.result).reason, 'session_aborted');
+  assert.equal(shared.decide(allow), false);
+  route.release();
+
+  const original = session.listener({ requestId: 'taken-tool', kind: 'permission' });
+  const [taken] = broker.takeForChannel(session.id);
+  assert.equal(taken.requestId, 'taken-tool');
+  assert.deepEqual(broker.takeForChannel(session.id), []);
+  assert.equal(broker.respond(session.id, 'taken-tool', allow), true);
+  assert.equal(taken.sharedPermission.decide(deny), false);
+  assert.equal(taken.sharedPermission.decision, undefined);
+  paused = false;
+  broker.resume(session.id);
+  assert.deepEqual(await original, allow);
+  assert.deepEqual(await taken.sharedPermission.result, allow);
+  assert.deepEqual(events.filter(event => event.requestId === 'taken-tool').map(event => event.decision), [allow]);
+});
+
 test('denies when the turn aborts and reports the dismissal', async () => {
   const events = [];
   const broker = createInteractionBroker({ hub: { publish: (event) => events.push(event) } });
@@ -139,6 +185,24 @@ test('questions and plan reviews use shared cancellation and unattended rules', 
     assert.deepEqual(await session.listener({ requestId: 'timer', kind: 'ask_user_question' }),
       { kind: 'ask_user_question', answers: {}, dismissed: true });
     assert.deepEqual(broker.pending(session.id), []);
+
+    // Non-blocking async questions stay open during a scheduled turn so the user can answer later.
+    const asyncPending = session.listener({
+      requestId: 'timer-async',
+      kind: 'ask_user_question',
+      delivery: 'async',
+      questions: [{ question: 'Keep slim bundle?' }],
+    });
+    assert.equal(broker.pending(session.id).length, 1);
+    assert.equal(broker.pending(session.id)[0].requestId, 'timer-async');
+    assert.equal(broker.respond(session.id, 'timer-async', {
+      kind: 'ask_user_question',
+      answers: { 'Keep slim bundle?': 'Yes' },
+    }), true);
+    assert.deepEqual(await asyncPending, {
+      kind: 'ask_user_question',
+      answers: { 'Keep slim bundle?': 'Yes' },
+    });
   } finally { end(); broker.dispose(); }
 });
 
@@ -219,4 +283,51 @@ test('a stopped task closes its pending cards with the desktop\'s default decisi
   assert.deepEqual(await Promise.all(decisions), expected);
   assert.deepEqual(expected[0], { kind: 'permission', behavior: 'deny', reason: 'session_aborted' });
   assert.deepEqual(events.filter(event => event.type === 'interaction_dismissed').map(event => event.decision), expected);
+});
+
+// Unit regression: Host broker must match Desktop's ask_user decision normalization —
+// strip client-forged answeredBy, sanitize skippedKeys, and mark empty {} closes as dismissed.
+test('broker strips forged answeredBy, keeps valid skippedKeys, and marks empty ask_user close dismissed', async () => {
+  const broker = createInteractionBroker({ hub: { publish() {} } });
+  const session = createSession('ask-norm');
+  broker.attach(session, 'ask-norm');
+
+  const first = session.listener({ requestId: 'q-skip', kind: 'ask_user_question' });
+  assert.equal(
+    broker.respond('ask-norm', 'q-skip', {
+      kind: 'ask_user_question',
+      answers: { Q1: 'A', Q2: '' },
+      skippedKeys: [42],
+    }),
+    false,
+  );
+  assert.equal(
+    broker.respond('ask-norm', 'q-skip', {
+      kind: 'ask_user_question',
+      answers: { Q1: 'A', Q2: '' },
+      skippedKeys: ['Q2', '  '],
+      answeredBy: { kind: 'shared_member', displayName: 'Forged' },
+    }),
+    true,
+  );
+  assert.deepEqual(await first, {
+    kind: 'ask_user_question',
+    answers: { Q1: 'A', Q2: '' },
+    skippedKeys: ['Q2'],
+  });
+
+  const second = session.listener({ requestId: 'q-empty', kind: 'ask_user_question' });
+  assert.equal(
+    broker.respond('ask-norm', 'q-empty', {
+      kind: 'ask_user_question',
+      answers: {},
+    }),
+    true,
+  );
+  assert.deepEqual(await second, {
+    kind: 'ask_user_question',
+    answers: {},
+    dismissed: true,
+  });
+  broker.dispose();
 });

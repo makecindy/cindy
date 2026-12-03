@@ -29,6 +29,9 @@ export function projectAgentNetDevice(device: AgentNetDeviceView, selfId: string
     online: device.online,
     busy: device.busy === true,
     remoteControlEnabled: device.remoteControlEnabled,
+    ...(typeof device.remoteDesktopEnabled === 'boolean'
+      ? { remoteDesktopEnabled: device.remoteDesktopEnabled }
+      : {}),
     isSelf: device.certificate.deviceId === selfId,
   };
 }

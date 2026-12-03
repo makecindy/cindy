@@ -2,6 +2,9 @@ import type { Schedule, ScheduleRun, ScheduleClosureFailure, ListFilter } from '
 import type { TransientPrecheckOutageState } from '../precheck-transient.js';
 
 export interface ScheduleStorage {
+  /** Keep a stalled claim's DB work within its per-schedule budget, including
+   * requests whose caller timed out before the storage worker acknowledged them. */
+  withReplanRequestLimit?<T>(scheduleId: string, limit: number, work: () => Promise<T>): Promise<T>;
   list(filter?: ListFilter): Promise<Schedule[]>;
   listActive(): Promise<Schedule[]>;
   get(id: string): Promise<Schedule | null>;
@@ -23,7 +26,8 @@ export interface ScheduleStorage {
    * 认领后的 nextFireAt 由引擎在 run 结束时按 recurring 语义重排;进程中途崩溃
    * 留下的空 nextFireAt 由任一实例下次 start() 的归一逻辑重新排期。
    */
-  claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null>;
+  /** Match the definition timestamp too when the launcher validated its execution capabilities. */
+  claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null>;
 
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;
@@ -77,6 +81,8 @@ export interface ScheduleStorage {
    * runNow/终态行挤出窗口时会漏判（codex review P2）。
    */
   hasRunningRuns(scheduleId?: string): Promise<boolean>;
+  /** A claimed run whose owner still refreshes its heartbeat blocks startup re-planning. */
+  hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean>;
   /** A running owner or an interrupted run with persisted accepted input
    * consumes a Once trigger. An interrupted pre-accept attempt does not.
    * Query without a history-display row limit; later user input must not

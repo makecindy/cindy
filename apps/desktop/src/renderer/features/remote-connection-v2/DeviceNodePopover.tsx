@@ -99,7 +99,7 @@ function ConnectionRow({ node, selfRelayTransport }: { node: TopologyNode; selfR
   if (!kind || !protocol) return null;
   const selfLeg = linkTransportLabel(selfRelayTransport, t);
   const peerLeg = peerTransportLabel(node, t);
-  const transport = node.path === 'relay' && node.encrypted === true
+  const transport = node.path === 'relay' && node.encrypted === true && node.transport !== 'webrtc'
     ? [
         selfLeg ? t('settings.remoteControl.v2.popover.relayLegSelf', { transport: selfLeg }) : null,
         peerLeg ? t('settings.remoteControl.v2.popover.relayLegPeer', { transport: peerLeg }) : null,
@@ -139,7 +139,7 @@ function VersionUpdateAction({
   onUpdate?: (target: PeerUpdateConfirmTarget) => void;
 }) {
   const { t } = useTranslation();
-  const updateEntries = useSyncExternalStore(peerUpdateStore.subscribe, selectPeerUpdates);
+  const updateEntries = useSyncExternalStore(peerUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
 
   useEffect(() => {
     syncPeerUpdateVersion(targetId, observedVersion);
@@ -266,7 +266,7 @@ function useSwitchArea(
   onSwitch: ((node: TopologyNode, target: RemoteSwitchTarget) => void) | undefined,
 ): { body: ReactNode; action: ReactNode } {
   const { t } = useTranslation();
-  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes);
+  const probes = useSyncExternalStore(remoteSwitchStore.subscribe, selectProbes, selectProbes);
   const availability = remoteSwitchAvailability(node);
   const shouldAsk = !!onSwitch && availability.visible && availability.block === null && entry?.kind !== 'running';
   useEffect(() => {
@@ -377,7 +377,8 @@ export function DeviceNodePopover({
     !reconnecting &&
     node.path !== null;
   const directRttMs = node.directRttMs ?? (node.path === 'direct' ? node.rttMs : null);
-  const relayRttMs = node.relayRttMs ?? (node.path === 'relay' ? node.rttMs : null);
+  const relayRttMs = node.relayRttMs ?? (node.path === 'relay' && node.transport !== 'webrtc' ? node.rttMs : null);
+  const routePanelActivePath = node.path === 'relay' && node.transport === 'webrtc' ? null : node.path;
   const sub = [
     node.modelLabel,
     platformLabel(node.platform),
@@ -465,7 +466,7 @@ export function DeviceNodePopover({
       </div>
       {showRoutePanel ? (
         <RouteChoicePanel
-          activePath={node.path}
+          activePath={routePanelActivePath}
           directRttMs={directRttMs}
           relayRttMs={relayRttMs}
           relayName={relayName}

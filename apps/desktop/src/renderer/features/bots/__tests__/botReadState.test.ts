@@ -289,4 +289,103 @@ describe('Bot read positions', () => {
     expect(getBotLastReadAt('group:g')).toBe(150);
   });
 
+  // 2026-12-02 regression, unit/jsdom: unauthorized/unassigned windows rejected by Main's
+  // botWindowAccess must stop blind focus/write IPC retries, and recover once Main admits
+  // the window (via an authorized push) or when the owner generation changes.
+  it('stops focus and write retries on PERMISSION_DENIED and recovers on an authorized push or owner change', async () => {
+    stop(); resetBotReadStateForTests();
+    let denied = true;
+    const calls: BotReadStateRequest['action'][] = [];
+    const bridge = {
+      ...fixture.bridge,
+      botReadState: vi.fn(async (request: BotReadStateRequest) => {
+        calls.push(request.action);
+        if (denied) {
+          throw new Error("Error invoking remote method 'maker:bot-read-state': Error: [PERMISSION_DENIED] 此操作仅限 Cindy 完整应用窗口");
+        }
+        return fixture.bridge.botReadState(request);
+      }),
+    };
+    window.electronAPI = { maker: bridge } as unknown as Window['electronAPI'];
+    stop = startBotReadStateSync();
+    await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('error'));
+    const callsAfterInitialDenial = calls.length;
+    expect(callsAfterInitialDenial).toBe(1);
+
+    // Focus events and local writes must not re-invoke Main while access is denied.
+    window.dispatchEvent(new Event('focus'));
+    expect(markBotRead('bot-1', 500)).toBe(true);
+    seedMissingBotReadState(['bot-2'], 400);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toHaveLength(callsAfterInitialDenial);
+    expect(getBotLastReadAt('bot-1')).toBe(500);
+
+    // Once Main admits this window and publishes a valid push, sync resumes and flushes pending writes.
+    denied = false;
+    await fixture.bridge.botReadState({
+      owner: { dataOwnerId: 'owner-1', generation: 1 },
+      action: 'merge',
+      positions: [{ identity: { kind: 'bot', id: 'other' }, ackAt: 300 }],
+    });
+    await ready();
+    await vi.waitFor(async () => {
+      const snap = await fixture.bridge.botReadState({ owner: { dataOwnerId: 'owner-1', generation: 1 }, action: 'snapshot' });
+      expect(snap.positions.find(row => row.identity.kind === 'bot' && row.identity.id === 'bot-1')?.ackAt).toBe(500);
+      expect(snap.positions.find(row => row.identity.kind === 'bot' && row.identity.id === 'bot-2')?.initialAt).toBe(400);
+    });
+
+    // Focus listener is re-attached after recovery.
+    const callsBeforeFocus = calls.length;
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThan(callsBeforeFocus));
+
+    // A later PERMISSION_DENIED pauses again until an owner generation transition re-establishes sync.
+    denied = true;
+    markBotRead('bot-1', 600);
+    await vi.waitFor(() => expect(getBotReadStateSyncStatus().phase).toBe('error'));
+    const callsAfterSecondDenial = calls.length;
+    window.dispatchEvent(new Event('focus'));
+    markBotRead('bot-1', 700);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toHaveLength(callsAfterSecondDenial);
+
+    denied = false;
+    setDataOwnerGeneration('owner-1', 2);
+    setBotReadStateOwner('owner-1');
+    await ready();
+    await vi.waitFor(async () => {
+      const snap = await fixture.bridge.botReadState({ owner: { dataOwnerId: 'owner-1', generation: 2 }, action: 'snapshot' });
+      expect(snap.positions.find(row => row.identity.kind === 'bot' && row.identity.id === 'bot-1')?.ackAt).toBe(700);
+    });
+  });
+
+  // 2026-12-02 regression, unit/jsdom: hidden spare or sidebar windows receive AuthContext's
+  // setBotReadStateOwner before AppWindowSync starts sync; host subscription must stay dormant
+  // until startBotReadStateSync() mounts and detach cleanly on stop.
+  it('keeps host read-state IPC dormant during setBotReadStateOwner until startBotReadStateSync mounts', async () => {
+    stop(); resetBotReadStateForTests();
+    const get = vi.fn(async () => ({ ownerId: 'owner-2', positions: {}, acknowledgedPositions: {} }));
+    const update = vi.fn(async (body: { ownerId: string }) => ({ ownerId: body.ownerId, positions: {}, acknowledgedPositions: {} }));
+    const offHost = vi.fn();
+    const onChanged = vi.fn(() => offHost);
+    window.electronAPI = {
+      maker: fixture.bridge,
+      localDb: { bots: { readState: { get, update, onChanged } } },
+    } as unknown as Window['electronAPI'];
+
+    setDataOwnerGeneration('owner-2', 2);
+    setBotReadStateOwner('owner-2');
+    expect(get).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+
+    stop = startBotReadStateSync();
+    await ready();
+    expect(get).toHaveBeenCalledOnce();
+    expect(onChanged).toHaveBeenCalledOnce();
+    stop();
+    expect(offHost).toHaveBeenCalledOnce();
+  });
+
 });

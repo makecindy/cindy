@@ -943,7 +943,9 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const { t, i18n } = useTranslation();
   const supportsGlobalShortcutSetting = window.electronAPI.platform !== 'linux';
   const supportsSystemAudioMuteSetting =
-    window.electronAPI.platform === 'darwin' || window.electronAPI.platform === 'win32';
+    window.electronAPI.platform === 'darwin' ||
+    window.electronAPI.platform === 'win32' ||
+    window.electronAPI.platform === 'linux';
   const {
     settings,
     setLanguage,

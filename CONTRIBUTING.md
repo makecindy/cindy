@@ -99,7 +99,28 @@ Git LFS 和依赖安装。该文档是安装命令的唯一权威说明；本指
 
 PR 上的 **DCO check**（[DCO GitHub App](https://github.com/apps/dco)）会校验这个 PR
 的每个 commit，merge commit 与 bot 提交豁免，不追溯 DCO 生效前的历史提交。本地可以
-提前自查：`pnpm check:dco`。漏签时补签：
+提前自查：`pnpm check:dco`。
+
+漏签时，**优先追加一个补签提交（remediation commit）**，不用改写历史，PR 上已有的 review
+讨论也不会因此失效。补签提交的正文里原样包含下面这行，其中 sha 是被补签 commit 的完整
+40 位 sha，并且这个提交自己也要带签名：
+
+```bash
+git commit --allow-empty -s -m "chore: add DCO sign-off for <短 sha>" \
+  -m "I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>"
+```
+
+两个 commit 的 author 以及这行里的名字、邮箱必须完全一致；一个补签提交里可以写多行，
+每行补一个 commit。替别人的 commit 补签用：
+
+```text
+On behalf of 原作者 <原作者邮箱>, I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>
+
+Signed-off-by: 你的名字 <你的邮箱>
+```
+
+改写历史只适用于没有其他人基于它工作、也还没进入 review 的分支，改完要强推，已有的
+review 评论会全部 outdated：
 
 ```bash
 # 只有最新一个 commit 漏签
@@ -110,24 +131,6 @@ git rebase --signoff <base>
 
 # 改完后更新 PR
 git push --force-with-lease
-```
-
-如果不想改写历史（例如 PR 上已经有想保留的 review 讨论），可以改推一个
-**remediation commit**：正文里包含下面这行原样格式，其中 sha 是被补签 commit 的完整
-40 位 sha，并且这个 commit 自己也要带签名。
-
-```text
-I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>
-
-Signed-off-by: 你的名字 <你的邮箱>
-```
-
-两个 commit 的 author 以及这行里的名字、邮箱必须完全一致。替别人的 commit 补签用：
-
-```text
-On behalf of 原作者 <原作者邮箱>, I, 你的名字 <你的邮箱>, hereby add my Signed-off-by to this commit: <40 位完整 sha>
-
-Signed-off-by: 你的名字 <你的邮箱>
 ```
 
 注意 `pnpm check:dco` 刻意比 PR 上的门禁保守：它只认直接签名、不识别 remediation

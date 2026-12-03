@@ -12,7 +12,7 @@ export interface AppShortcutComboEntry {
   combos: ReadonlyArray<AppShortcutCombo>;
 }
 
-export { voiceInputShortcutToAppShortcutCombo } from '../../shared/appShortcuts';
+export { voiceInputShortcutToAppShortcutCombo };
 
 /** Find the first app shortcut that already owns the voice input key combo. */
 export function findVoiceInputAppShortcutConflict(

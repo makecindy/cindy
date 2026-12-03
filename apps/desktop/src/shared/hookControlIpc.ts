@@ -316,6 +316,14 @@ export interface HookPendingBindView {
  */
 export type HookConnectionStatus = 'disabled' | 'connecting' | 'connected' | 'standby' | 'error';
 
+/** Read-only official Telegram state available to an authorized controller. */
+export interface OfficialTelegramStatus {
+  enabled: boolean;
+  status: HookConnectionStatus;
+  bindingState: ProviderBindingState;
+  available: boolean;
+}
+
 /** 渲染层可见的 Cindy IM 快照；顶层字段保持 Slack 兼容。 */
 export interface SlackHookView {
   enabled: boolean;

@@ -7,6 +7,7 @@ import type { BotChatBinding } from '../botChatPresentation';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   markRead: vi.fn(),
+  noteFocus: vi.fn(),
   retryRoster: vi.fn(),
   retryDirectory: vi.fn(),
   pin: vi.fn(),
@@ -81,6 +82,7 @@ import { CLOUD_HOME_GRACE_MS, RemoteBotSessionView } from '../RemoteBotSessionVi
 import { FIRST_CONNECTION_WINDOW_MS, startDeviceLinkFirstConnectionWatch, useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 beforeEach(() => {
   h.markRead.mockClear();
+  h.noteFocus.mockClear();
   h.retryRoster.mockClear();
   h.retryDirectory.mockClear();
   h.navigate.mockReset();
@@ -112,7 +114,7 @@ beforeEach(() => {
     expect(args).toEqual(['new-canonical']);
     return { id: 'new-canonical', source: 'bot', status: 'active' };
   });
-  window.electronAPI = { deviceLink: {
+  window.electronAPI = { ghosts: { noteSessionFocused: h.noteFocus }, deviceLink: {
     invoke: h.invoke,
     getState: async () => ({ linkStatus: 'online' }),
     onStatusChanged: (fn: NonNullable<typeof h.relayStatus>) => { h.relayStatus = fn; return () => undefined; },
@@ -133,6 +135,7 @@ it.each([true, false])('follows the current remote home with a former roster row
   h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
     { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'next-home' }] };
   render(<RemoteBotSessionView />);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.navigate).toHaveBeenLastCalledWith({
     to: '/bots/remote/next-home/writer?keep=1', state: { searchJump: { messageClientId: 'reply' } }, replace: true,
   });
@@ -243,6 +246,7 @@ it.each(['changed', 'offline', 'failed'] as const)('preserves the original task 
   if (reason === 'failed') h.invoke.mockRejectedValue(new Error('Unavailable'));
   render(<RemoteBotSessionView />);
   await screen.findByText('original-task');
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.navigate).toHaveBeenLastCalledWith({
     to: '/cc-agent/old-canonical?keep=1&device=home',
     state: { searchJump: { messageClientId: 'reply' } }, replace: true,
@@ -255,7 +259,10 @@ it.each(['changed', 'offline', 'failed'] as const)('preserves the original task 
 // parent chat as canonical, or its post-send follow-up invitation can never appear.
 it('resolves the latest canonical task and passes its verified identity to writable chat', async () => {
   const { rerender } = render(<RemoteBotSessionView />);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   await screen.findByText('remote-conversation');
+  // Passive focus effects can flush after the DOM commit observed by findByText.
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
   expect(h.merge).toHaveBeenCalledWith('home', 'Home', [
     expect.objectContaining({ id: 'new-canonical' }),
   ]);
@@ -281,6 +288,15 @@ it('resolves the latest canonical task and passes its verified identity to writa
     expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true })),
   );
   expect(h.view.mock.lastCall![0].botIdentity).toBe(identity);
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
+});
+// #13843, unit: unmount directly from a verified route so a plugin cannot keep its task.
+it('releases the verified remote task when its route unmounts', async () => {
+  const view = render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  await waitFor(() => expect(h.noteFocus).toHaveBeenLastCalledWith('new-canonical'));
+  view.unmount();
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
 });
 it('never mounts a task with a mismatched authoritative source', async () => {
   h.invoke
@@ -320,6 +336,7 @@ it('keeps the open chat through a brief drop, then shows the cloud conversation 
     vi.useRealTimers();
   }
   expect(await screen.findByText('cloud-offline-view')).toBeTruthy();
+  expect(h.noteFocus).toHaveBeenLastCalledWith(null);
   expect(h.cloudView).toHaveBeenLastCalledWith(expect.objectContaining({ botId: 'writer', deviceId: 'home', name: 'Writer', deviceName: 'Home' }));
   // A confirmed different home leaves the former computer's chat altogether.
   h.cloud = { ...h.cloud, actors: [{ ...h.cloud.actors[0]!, homeDeviceId: 'elsewhere' }] };

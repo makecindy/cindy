@@ -3,6 +3,7 @@ import { act, createElement, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { palettes, type ThemeMode } from '@/theme/tokens';
+import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 
 const viewport = vi.hoisted(() => ({ size: { width: 360, height: 800, fontScale: 1, scale: 3 }, listeners: new Set<() => void>() }));
 
@@ -35,6 +36,7 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
   };
 });
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 1.5, TextInput: ({ value, onChangeText, accessibilityLabel }: any) => createElement('input', { value, 'aria-label': accessibilityLabel, onChange: (event: any) => onChangeText(event.target.value) }) }));
 vi.mock('react-native-uitextview', async () => {
   const React = await import('react');
@@ -83,6 +85,7 @@ vi.mock('react-native-webview', async () => {
 });
 
 import { BotGroupMarkdownText, BotGroupUserText } from '@/session/BotGroupMessageText';
+import { botGroupMentionMember, splitMobileBotGroupMentionSegments } from '@/session/botGroupMentions';
 
 let root: Root;
 let node: HTMLDivElement;
@@ -96,6 +99,13 @@ beforeEach(() => {
   node = document.createElement('div');
   document.body.append(node);
   root = createRoot(node);
+});
+
+// #14110: exercise the peer's selectable Markdown body, including a longer blank-line gap.
+it('preserves the authored line spacing in a human group message', async () => {
+  const content = '一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { content, authorKind: 'user' })));
+  expect(node.textContent).toBe(content.replaceAll('**', ''));
 });
 
 // Unit / A04：补齐完整群正文的链接覆盖；HTTP(S) 可打开，本机及任务链接保持不可操作。
@@ -238,6 +248,30 @@ const styleOf = (text: string): Record<string, unknown> => {
   expect(span, `未找到文本 ${text}`).toBeDefined();
   return JSON.parse(span!.getAttribute('data-style')!);
 };
+
+it.each([false, true])('rescales user text and Markdown in the same group conversation (rich=%s)', async richContent => {
+  const prose = ['GroupUser', 'GroupHeading', 'GroupReply', 'GroupQuote', 'GroupItem'];
+  const content = ['# GroupHeading', 'GroupReply', '> GroupQuote', '- GroupItem',
+    'Use `inlineSample`', '~~~txt\nBlockSample\n~~~', '| GroupCell | Other |\n| --- | --- |\n| More | Text |'].join('\n\n');
+  const metrics = (text: string) => {
+    let span = [...node.querySelectorAll('span')].filter(el => el.textContent === text).at(-1);
+    while (span) {
+      const style = JSON.parse(span.getAttribute('data-style') ?? '{}');
+      if (style.fontSize !== undefined) return [style.fontSize, style.lineHeight];
+      span = span.parentElement?.closest('span') ?? undefined;
+    }
+    throw new Error('Missing text metrics for ' + text);
+  };
+  for (const [choice, scale] of [['md', 1], ['xl', 1.25], ['md', 1]] as const) {
+    await act(async () => root.render(createElement(ReadingScaleContext.Provider, { value: choice },
+      createElement(BotGroupUserText, { content: 'GroupUser', mentionLabels: [] }),
+      createElement(BotGroupMarkdownText, { content, authorKind: 'bot', richContent }),
+    )));
+    for (const text of prose) expect(metrics(text), text).toEqual([17 * scale, 26 * scale]);
+    for (const text of ['BlockSample', 'GroupCell']) expect(metrics(text), text).toEqual([15 * scale, 20 * scale]);
+    expect(metrics('inlineSample')).toEqual([15 * scale, 26 * scale]);
+  }
+});
 
 it('群聊不打开链接:段落和表格链接不加下划线,强调样式仍保留', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
@@ -435,6 +469,19 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
 // PR #8818 / component: per-inline matching mistook **@Ann**a for Ann.
 // Existing carrier/identity tests do not cross formatting boundaries. Check the
 // rendered word through the production body, including a valid split mention.
+// bot-group-chat.md「群里显示什么」/ unit: alone with the group Cindy, my own Cindy reads 「Cindy」
+// while a message (old, or a teammate naming it apart) says 「@Cindy (Me)」. That spelling must stay
+// one mention of my companion, not 「@Cindy」 plus loose text that opens no member.
+it('reads 「@伙伴名 (主人)」 in a sent message as my own companion', () => {
+  const mine = { botId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Me', name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
+  const groupCindy = { botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
+  const context = { members: [mine, groupCindy], mentions: { all: false, botIds: ['mine'] }, serverBacked: true,
+    allLabels: ['所有人'], allBotsLabels: ['所有伙伴'], labels: ['Cindy', 'Cindy (Me)'], onPress: vi.fn() };
+  expect(splitMobileBotGroupMentionSegments('@Cindy (Me) 先看', context.labels, context).filter(part => part.mention)
+    .map(part => part.text)).toEqual(['@Cindy (Me)']);
+  expect(botGroupMentionMember('@Cindy (Me)', { ...context, mentions: { all: false, botIds: ['mine', 'cindy'] } })?.botId).toBe('mine');
+});
+
 it.each(['ios', 'android'])('matches complete rendered words across formatting on %s', async platform => {
   const { Platform } = await import('react-native');
   Platform.OS = platform as typeof Platform.OS;

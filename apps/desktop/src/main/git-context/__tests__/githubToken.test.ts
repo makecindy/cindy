@@ -1,9 +1,9 @@
 /**
  * 测试价值
- * - 生产入口与可观察结果：调用 readGithubTokenDetailed，验证 PR 状态与 GitHub 读取链路优先使用 GitHub 插件凭证（插件 PAT / GitHub App），未配置时才回落本地 gh CLI，且切账号时拒绝跨账号凭证泄漏。
- * - Bug／规则依据：用户明确要求 GitHub 连接优先以 GitHub 插件为主（对齐 GitLab 插件优先规则）。
- * - 现有覆盖缺口：此前无单测锁定 readGithubTokenDetailed 的插件优先顺序与回落逻辑。
- * - 最小失败输入：同时存在插件凭证与本地 gh token 时不得先调 gh；插件均为空时回落 gh。
+ * - 生产入口与可观察结果：调用 readGithubTokenDetailed，验证 PR 状态与 GitHub 读取链路与插件网络/连接检测一致，统一按 本地 gh CLI → Cindy GitHub App → 备用插件 PAT 顺序解析并标记非敏感 source，且切账号时拒绝跨账号凭证泄漏。
+ * - Bug／规则依据：本机残留过期备用 github_pat 时，旧插件优先顺序导致 PR 状态全量 403 而插件和连接检测仍走 gh CLI 正常；统一后普通用户仅登录 GitHub App 同样自动回落可用。
+ * - 现有覆盖缺口：此前单测锁定的是与 networkSlot 相反的 PAT 优先顺序，且未覆盖 GitHub App 优先于备用 PAT 与非敏感 source 标注。
+ * - 最小失败输入：同时存在本地 gh token 与旧备用 github_pat 时，必须返回 gh token；无 gh 且同时存在 GitHub App 与旧备用 PAT 时，必须返回 GitHub App token。
  * - tier：unit（纯内存 mock，无外部进程）。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,7 +32,7 @@ vi.mock('../ghCliTokenSource.js', () => ({
 
 import { readGithubTokenDetailed } from '../githubToken.desktop.js';
 
-describe('readGithubTokenDetailed (GitHub plugin-first precedence)', () => {
+describe('readGithubTokenDetailed (unified gh-cli -> GitHub App -> backup PAT precedence)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.owner = 'owner-a';
@@ -41,38 +41,67 @@ describe('readGithubTokenDetailed (GitHub plugin-first precedence)', () => {
     mocks.readGhDetailed.mockResolvedValue({ ok: false, reason: 'gh-not-logged-in' });
   });
 
-  it('prefers the GitHub plugin PAT over GitHub App and local gh CLI', async () => {
+  it('prefers local gh CLI over GitHub App and backup plugin PAT', async () => {
     mocks.readGhostSecret.mockImplementation((id: string, key: string) =>
-      id === '_root__cindy-github' && key === 'github_pat' ? 'ghp_plugin_pat' : null,
+      id === '_root__cindy-github' && key === 'github_pat' ? 'ghp_stale_backup_pat' : null,
     );
     mocks.readGithubAppToken.mockResolvedValue('ghu_app_token');
     mocks.readGhDetailed.mockResolvedValue({ ok: true, token: 'gho_cli_token' });
 
     await expect(readGithubTokenDetailed()).resolves.toEqual({
       ok: true,
-      token: 'ghp_plugin_pat',
+      token: 'gho_cli_token',
+      source: 'gh-cli',
     });
     expect(mocks.readGithubAppToken).not.toHaveBeenCalled();
-    expect(mocks.readGhDetailed).not.toHaveBeenCalled();
+    expect(mocks.readGhostSecret).not.toHaveBeenCalled();
   });
 
-  it('prefers Cindy GitHub App authorization over local gh CLI when plugin PAT is absent', async () => {
+  it('falls back to Cindy GitHub App over backup plugin PAT when local gh CLI is unavailable', async () => {
+    mocks.readGhostSecret.mockImplementation((id: string, key: string) =>
+      id === 'cindy-github' && key === 'github_pat' ? 'ghp_stale_backup_pat' : null,
+    );
     mocks.readGithubAppToken.mockResolvedValue('ghu_app_token');
-    mocks.readGhDetailed.mockResolvedValue({ ok: true, token: 'gho_cli_token' });
 
     await expect(readGithubTokenDetailed()).resolves.toEqual({
       ok: true,
       token: 'ghu_app_token',
+      source: 'github-app',
     });
-    expect(mocks.readGhDetailed).not.toHaveBeenCalled();
+    expect(mocks.readGhostSecret).not.toHaveBeenCalled();
   });
 
-  it('falls back to local gh CLI when neither plugin PAT nor GitHub App is connected', async () => {
-    mocks.readGhDetailed.mockResolvedValue({ ok: true, token: 'gho_cli_token' });
+  it('falls back to backup plugin PAT when neither local gh CLI nor GitHub App is available', async () => {
+    mocks.readGhostSecret.mockImplementation((id: string, key: string) =>
+      id === '_root__cindy-github' && key === 'github_pat' ? 'ghp_backup_pat' : null,
+    );
 
     await expect(readGithubTokenDetailed()).resolves.toEqual({
       ok: true,
-      token: 'gho_cli_token',
+      token: 'ghp_backup_pat',
+      source: 'plugin-pat',
+    });
+  });
+
+  it('falls back to backup plugin PAT when GitHub App refresh transiently rejects', async () => {
+    mocks.readGithubAppToken.mockRejectedValue(new Error('network timeout'));
+    mocks.readGhostSecret.mockImplementation((id: string, key: string) =>
+      id === 'cindy-github' && key === 'github_pat' ? 'ghp_backup_pat' : null,
+    );
+
+    await expect(readGithubTokenDetailed()).resolves.toEqual({
+      ok: true,
+      token: 'ghp_backup_pat',
+      source: 'plugin-pat',
+    });
+  });
+
+  it('preserves local gh unavailability reason when no fallback credential exists', async () => {
+    mocks.readGhDetailed.mockResolvedValue({ ok: false, reason: 'gh-missing' });
+
+    await expect(readGithubTokenDetailed()).resolves.toEqual({
+      ok: false,
+      reason: 'gh-missing',
     });
   });
 

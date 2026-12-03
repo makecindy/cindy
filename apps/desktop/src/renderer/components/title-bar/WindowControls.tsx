@@ -38,7 +38,7 @@ const DEFAULT_ICON_CLASS = 'text-titlebar-icon';
 
 /**
  * Windows 关闭按钮悬停：系统标准红 `#E81123` + 白色图标，Light / Dark 同值。
- * 平台约定色，不是主题语义色（DESIGN.md §2「Windows window close button」）。
+ * 平台约定色，不是主题语义色（docs/design-rules/exceptions/color.md「Windows window close button」）。
  */
 const WINDOWS_CLOSE_HOVER_CLASS = 'hover:bg-[#E81123] hover:text-white';
 

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import { app, BrowserWindow } from 'electron';
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, like, or } from 'drizzle-orm';
 import { isTerminalAgentErrorEvent, type AgentEvent, type EngineKind } from '@cindy/maker-core';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
@@ -18,6 +18,7 @@ import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { readBotSettingsProfile } from '../localDb/ipc/bots.js';
 import { removeRecentWorkdir } from '../localDb/ipc/recentWorkdirsCore.js';
+import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
@@ -342,6 +343,23 @@ async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: strin
   };
 }
 
+// 一次性整理会话不该出现在侧栏：老版本只归档、没隐藏，会在任务列表留下「未启动」空壳。
+async function hideTidySessionInDb(sessionId: string): Promise<void> {
+  await setSessionHidden({ sessionId, hidden: true });
+}
+
+async function hideLegacyTidySessions(): Promise<void> {
+  const rows = await getDbClient().drizzle
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(and(like(sessions.id, 'global-memory-tidy-%'), isNull(sessions.hiddenAt)));
+  for (const row of rows) {
+    await hideTidySessionInDb(row.id).catch((error) => {
+      log.warn('failed to hide legacy global tidy session', { sessionId: row.id, error: String(error) });
+    });
+  }
+}
+
 async function archiveSessionInDb(sessionId: string): Promise<boolean> {
   const now = Date.now();
   const result = (await getDbClient().drizzle
@@ -389,6 +407,9 @@ async function executeGlobalTidyPrompt(input: {
     makerMemoryEnabled: false,
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
+  });
+  await hideTidySessionInDb(session.id).catch((error) => {
+    log.warn('failed to hide ephemeral global tidy session', { sessionId: session.id, error: String(error) });
   });
 
   let finalText = '';
@@ -511,6 +532,9 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
 
 /** Starts the background periodic check for the current owner (idempotent). */
 export function startGlobalMemoryTidy(): void {
+  void hideLegacyTidySessions().catch((error) => {
+    log.warn('failed to clean up legacy global tidy sessions', { error: String(error) });
+  });
   getGlobalMemoryTidyCoordinator().start();
 }
 

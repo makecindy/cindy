@@ -21,7 +21,7 @@ import { getProviderModelMemoryOwner } from '@/state/providerModelMemory';
  * 本 hook 持有写入锁；点亮反馈的计时器留在组件里，经 `onFavoriteFlash` 回调触发。
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { clampEffortToSupported, type UnifiedModelEntry } from '@cindy/model-providers';
 
@@ -292,17 +292,26 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
   // 深度 / Fast 写入在途(含排队)时,目标值先画在那一行上:滑杆松手即停在新档,
   // 不回弹到旧值再等回执。整条写入链空闲(或失败)即清除,之后以真实状态为准。
   const [optimistic, setOptimistic] = useState<UnifiedOptimisticConfig | null>(null);
-  const queue = useRef(new Map<string, { name: ActionName; args: unknown[] }>());
+  const queue = useRef(new Map<string, {
+    name: ActionName;
+    args: unknown[];
+    complete?: (result: ActionResult) => void;
+  }>());
   // 排队的只是参数:上一笔落定后等一次渲染再提交,走最新一次渲染的动作,拿到上一笔
   // 刚写入的实时值,而不是点击那一刻闭包里的旧值。
   const latestRuns = useRef<Partial<Record<ActionName, (args: unknown[]) => ActionResult>>>({});
   const [drainSignal, setDrainSignal] = useState(0);
+  const discardQueue = useCallback(() => {
+    for (const item of queue.current.values()) item.complete?.(false);
+    queue.current.clear();
+  }, []);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      discardQueue();
     };
-  }, []);
+  }, [discardQueue]);
   const mergeOptimistic = (adjustment: UnifiedOptimisticConfig) =>
     setOptimistic((current) =>
       current?.anchorKey === adjustment.anchorKey ? { ...current, ...adjustment } : adjustment,
@@ -320,7 +329,9 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       const next = queue.current.get(key)!;
       queue.current.delete(key);
       busy.current = false;
-      latestRuns.current[next.name]?.(next.args);
+      const result = latestRuns.current[next.name]?.(next.args);
+      next.complete?.(result);
+      if (result === false) discardQueue();
       if (busy.current) return;
     }
   };
@@ -336,7 +347,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
   ) => {
     const run = (...args: A): ActionResult => {
       if (options.interactionDisabled) {
-        queue.current.clear();
+        discardQueue();
         return false;
       }
       busy.current = true;
@@ -358,7 +369,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
           .then((outcome) => {
             if (pendingTimer !== null) clearTimeout(pendingTimer);
             // 这笔没写成时丢掉排队项:调用方已提示失败,不在失败后悄悄接着改。
-            if (outcome === false || !mounted.current) queue.current.clear();
+            if (outcome === false || !mounted.current) discardQueue();
             if (!mounted.current) {
               busy.current = false;
               return outcome;
@@ -383,10 +394,17 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
         ? `${target.effort !== undefined ? 'effort' : 'fast'}:${target.anchorKey}`
         : 'other';
       // 先删再插:被替换的项移到队尾,排队顺序始终等于最后一次点击的先后。
+      queue.current.get(key)?.complete?.(false);
       queue.current.delete(key);
-      queue.current.set(key, { name, args });
       if (target) mergeOptimistic(target);
-      return undefined;
+      if (name !== 'selectRow') {
+        queue.current.set(key, { name, args });
+        return;
+      }
+      // 选模需要等实际保存结果才收起面板。调档等其它操作保持既有的排队返回值。
+      return new Promise<void | boolean>((complete) => {
+        queue.current.set(key, { name, args, complete });
+      });
     };
   };
   const {

@@ -30,6 +30,12 @@ vi.mock('electron', () => ({
   },
 }));
 
+vi.mock('../../../appSessionState', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  ownerScopedUserDataPath: (...parts: string[]) =>
+    scopeMocks.join(scopeMocks.root, 'owners', scopeMocks.owner, ...parts),
+}));
+
 vi.mock('../../ownerScopedStorage', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) =>
     scopeMocks.join(scopeMocks.root, 'owners', scopeMocks.owner, ...parts),
@@ -73,6 +79,11 @@ import { writeImChatSettings } from '../../shared/chatSettingsStore';
 import { withImChatOverrides } from '../../shared/chatOverrides';
 import { setImProjectPorts } from '../../shared/imProjectPorts';
 import fs from 'node:fs/promises';
+
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readImDefaultSettings } from '../../defaultSettingsStore';
+
+bindImRuntimeFixture({ readDefaults: readImDefaultSettings });
 
 const getService = vi.fn<() => 'feishu' | 'lark'>(() => 'feishu');
 const fetchChatHistoryPage = vi.fn<
@@ -532,6 +543,18 @@ describe('feishu group lane adapter hooks', () => {
     expect(result?.agentText).not.toContain('<reply_context>');
     expect(result?.agentText.endsWith('上面说的问题怎么解决')).toBe(true);
     expect(scopeMocks.utilityText).not.toHaveBeenCalled();
+  });
+
+  // Unit: desktop should still offer its real image lookup tool when a recent image is missing.
+  it('keeps the desktop image lookup suggestion when a history attachment cannot be downloaded', async () => {
+    fetchChatHistoryPage.mockResolvedValueOnce(
+      historyPage([historyEntry({
+        messageId: 'om_image',
+        attachments: [{ kind: 'image', imageKey: 'img_k1' }],
+      })]),
+    );
+    const desktop = await adapter.prepareAgentTurnText?.(groupEvent());
+    expect(desktop?.agentText).toContain('cindy_group_history');
   });
 
   it('prepareAgentTurnText: 群主流 @ 开新话题时按 groupContextLane(群主流)拉上下文', async () => {

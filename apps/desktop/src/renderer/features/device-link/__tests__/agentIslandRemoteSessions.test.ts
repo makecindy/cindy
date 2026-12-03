@@ -3,7 +3,11 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { remoteLampOf } from '@/features/cc-agent/lib/sessionLampAggregation';
 
 import type { Session } from '@/lib/ccAgent.types';
-import { buildAgentIslandRemoteSessionInputs } from '../agentIslandRemoteSessions';
+import { createSidebarVisibilityMatcher, type SidebarVisibilityContext } from '@/features/cc-agent/lib/sidebarTaskFilters';
+import {
+  buildAgentIslandRemoteSessionInputs,
+  buildAgentIslandSidebarVisibilityInput,
+} from '../agentIslandRemoteSessions';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, type RemoteSessionActivity } from '../remoteSessionActivityStore';
 import { parseAgentIslandRemoteSessions } from '../../../../shared/agentIsland';
 import { agentIslandCompletionToken, buildAgentIslandDisplayState, createAgentIslandState, syncAgentIslandDeviceSessions } from '../../../../main/agent-island/state';
@@ -372,5 +376,93 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       remoteProjectsStore.removeDevice(deviceId);
       clearRemoteSessionActivity();
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：buildAgentIslandRemoteSessionInputs + buildAgentIslandSidebarVisibilityInput →
+  //   parseAgentIslandRemoteSessions → syncAgentIslandDeviceSessions → buildAgentIslandDisplayState。
+  // - 需求依据：远端与本机任务在左侧栏隐藏规则下通过完整协议链传递 sidebarHidden，运行中与提问保留、完成/审批隐藏、伙伴主对话不受影响。
+  // - 现有覆盖缺口：此前仅测试设备范围裁剪，未覆盖左侧栏隐藏/筛选规则对远端与本机岛面投影的影响。
+  // - 最小失败输入：1 条远端自动化任务 + 1 条远端 AI 发起任务 + 1 个远端伙伴主对话，经完整解析与状态机投影；tier=unit。
+  it('propagates sidebarHidden through remote IPC parsing and island display, while building bounded local visibility snapshots', () => {
+    const context: SidebarVisibilityContext = {
+      rules: {
+        mode: 'tasks',
+        hideAutomations: true,
+        hideTaskCreated: true,
+        creators: 'all',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      hiddenProjectKeys: new Set(),
+      pinnedProjectKeys: new Set(),
+      taskCreatorIndex: new Map(),
+      localPlatform: 'darwin',
+      now: 2_000,
+    };
+    const isHidden = createSidebarVisibilityMatcher(context);
+    const bot = {
+      id: 'opus', deviceId: 'device-a', deviceName: 'Mac Studio', name: 'Opus',
+      avatar: '', avatarColor: 'teal', description: '', preview: '', activityAt: 1,
+      sessionId: 'bot-main', online: true,
+    };
+    const remoteAuto = remoteSession('r-auto', 'device-a', { source: 'scheduler' });
+    const remoteChild = remoteSession('r-child', 'device-a', {
+      createdBySession: { kind: 'session', sessionId: 'parent', title: 'Parent' },
+    });
+    const remoteNormal = remoteSession('r-normal', 'device-a');
+    const actMap = new Map<string, RemoteSessionActivity>([
+      ['bot-main', { sessionId: 'bot-main', phase: 'completed', compactDetail: 'Hi', attention: true }],
+      ['r-auto', { sessionId: 'r-auto', phase: 'completed', compactDetail: 'Done', attention: true }],
+      ['r-child', { sessionId: 'r-child', phase: 'needs-interaction', interactionKind: 'ask_user_question', compactDetail: 'Question?', attention: true }],
+      ['r-normal', { sessionId: 'r-normal', phase: 'completed', compactDetail: 'Finished', attention: true }],
+    ]);
+
+    const inputs = buildAgentIslandRemoteSessionInputs(
+      [remoteAuto, remoteChild, remoteNormal],
+      MACHINE_ALL,
+      (id) => actMap.get(id),
+      [bot],
+      isHidden,
+    );
+    const parsed = parseAgentIslandRemoteSessions(inputs);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.find((item) => item.sessionId === 'bot-main')?.sidebarHidden).toBeUndefined();
+    expect(parsed?.find((item) => item.sessionId === 'r-auto')?.sidebarHidden).toBe(true);
+    expect(parsed?.find((item) => item.sessionId === 'r-child')?.sidebarHidden).toBe(true);
+    expect(parsed?.find((item) => item.sessionId === 'r-normal')?.sidebarHidden).toBeUndefined();
+
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, parsed!, 2_000);
+    // r-auto (completed & hidden) stays off the island; r-child (ask_user_question) & r-normal & bot-main remain visible.
+    expect(buildAgentIslandDisplayState(state, 2_000).sessions.map((s) => s.sessionId).sort()).toEqual([
+      'bot-main',
+      'r-child',
+      'r-normal',
+    ]);
+
+    // Local visibility snapshot excludes archived & Orca worker rows and preserves fallback rules.
+    const localVisibility = buildAgentIslandSidebarVisibilityInput(
+      [
+        { id: 'l-normal', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop' } as Session,
+        { id: 'l-auto', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'scheduler' } as Session,
+        { id: 'l-archived', status: 'archived', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'scheduler' } as Session,
+        { id: 'l-worker', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', orcaRole: 'worker' } as Session,
+      ],
+      context,
+      { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+    );
+    expect(localVisibility).toEqual({
+      dataOwnerId: 'owner-1',
+      ownerGeneration: 3,
+      hiddenSessionIds: ['l-auto'],
+      knownSessionIds: ['l-normal', 'l-auto'],
+      fallbackRules: {
+        hideAutomations: true,
+        hideTaskCreated: true,
+        hideTeammates: false,
+      },
+    });
   });
 });

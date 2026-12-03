@@ -377,6 +377,32 @@ describe('消息流向', () => {
     expect(model.relay.flow).toBe('both');
   });
 
+  it('keeps WebRTC TURN peers off the configured Agent-Net relay trunk and flow while preserving shared relay peers', () => {
+    const model = buildTopology({
+      ...base,
+      devices: [device({ deviceId: 'turn-web', name: 'Web' }), device({ deviceId: 'relay-pc', name: 'Office' })],
+      links: [
+        { ...link('turn-web', 'relay', 65, true, 100, null), encrypted: true },
+        { ...link('relay-pc', 'relay', 40, true, null, 100), encrypted: true },
+      ],
+      agentNetRoutes: [
+        { deviceId: 'turn-web', path: 'relay', rttMs: 65, peerRelayVia: 'webrtc' },
+        { deviceId: 'relay-pc', path: 'relay', rttMs: 40, peerRelayVia: 'udp' },
+      ],
+    });
+    expect(model.groups.map((g) => [g.id, g.ids, g.viaRelay])).toEqual([
+      ['relay', ['relay-pc'], undefined],
+      ['relay#webrtc', ['turn-web'], false],
+    ]);
+    // Relay trunk flow only reflects peers actually using the configured Cindy relay.
+    expect(model.relay.flow).toBe('in');
+    const layout = layoutTopology(model.groups, 920, false);
+    const turnGroup = model.groups.find((g) => g.id === 'relay#webrtc')!;
+    const sharedGroup = model.groups.find((g) => g.id === 'relay')!;
+    expect(groupLines(layout, turnGroup).toRelay).toBeNull();
+    expect(groupLines(layout, sharedGroup).toRelay).not.toBeNull();
+  });
+
 });
 
 // 用户裁决(2026-11-07):有消息时绿线变成朝消息方向流动的虚线,不用光点。
@@ -457,7 +483,7 @@ describe('appendPresenceEvent', () => {
 });
 
 describe('useRemoteConnectionV2 持久化', () => {
-  // Main now owns the setting: a rejected start must not display an enabled transport, and late replies cannot undo a newer choice.
+  // Main now owns the setting: a rejected change must not flip the displayed value, and late replies cannot undo a newer choice.
   it('waits for the host commit, preserves the old value on failure and ignores a stale toggle reply', async () => {
     const previous = Object.getOwnPropertyDescriptor(window, 'electronAPI');
     const replies: Array<(value: unknown) => void> = [];
@@ -465,36 +491,37 @@ describe('useRemoteConnectionV2 持久化', () => {
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { selfHostedRelay: { command } } });
     _resetRemoteConnectionV2ForTests(); localStorage.removeItem('remoteConnection.v2');
     try {
-      const failed = setRemoteConnectionV2Enabled(true);
-      expect(getRemoteConnectionV2Enabled()).toBe(false);
-      replies.shift()!({ error: 'START_FAILED', state: { agentNetEnabled: false } });
+      const failed = setRemoteConnectionV2Enabled(false);
+      expect(getRemoteConnectionV2Enabled()).toBe(true);
+      replies.shift()!({ error: 'START_FAILED', state: { agentNetEnabled: true } });
       await expect(failed).rejects.toThrow('START_FAILED');
-      expect(getRemoteConnectionV2Enabled()).toBe(false);
-      const first = setRemoteConnectionV2Enabled(true), second = setRemoteConnectionV2Enabled(false);
-      replies[1]({ state: { agentNetEnabled: false } }); await second;
-      replies[0]({ state: { agentNetEnabled: true } }); await first;
-      expect(getRemoteConnectionV2Enabled()).toBe(false); expect(localStorage.getItem('remoteConnection.v2')).toBeNull();
+      expect(getRemoteConnectionV2Enabled()).toBe(true);
+      const first = setRemoteConnectionV2Enabled(false), second = setRemoteConnectionV2Enabled(true);
+      replies[1]({ state: { agentNetEnabled: true } }); await second;
+      replies[0]({ state: { agentNetEnabled: false } }); await first;
+      expect(getRemoteConnectionV2Enabled()).toBe(true); expect(localStorage.getItem('remoteConnection.v2')).toBeNull();
       const encryption = setRemoteConnectionOnlyEncrypted(true);
       expect(getRemoteConnectionOnlyEncrypted()).toBe(false);
-      replies[2]({ state: { agentNetEnabled: false, agentNetOnlyEncrypted: true } }); await encryption;
+      replies[2]({ state: { agentNetEnabled: true, agentNetOnlyEncrypted: true } }); await encryption;
       expect(getRemoteConnectionOnlyEncrypted()).toBe(true);
     } finally {
       if (previous) Object.defineProperty(window, 'electronAPI', previous); else Reflect.deleteProperty(window, 'electronAPI');
       _resetRemoteConnectionV2ForTests(); localStorage.removeItem('remoteConnection.v2');
     }
   });
-  it('只存 override:开写 on,关删 key,坏值当默认关', () => {
+  it('只存 override:关写 off,开(默认)删 key,坏值当默认开', () => {
     _resetRemoteConnectionV2ForTests();
     localStorage.removeItem('remoteConnection.v2');
-    expect(getRemoteConnectionV2Enabled()).toBe(false);
-    setRemoteConnectionV2Enabled(true);
-    expect(localStorage.getItem('remoteConnection.v2')).toBe('on');
     expect(getRemoteConnectionV2Enabled()).toBe(true);
     setRemoteConnectionV2Enabled(false);
+    expect(localStorage.getItem('remoteConnection.v2')).toBe('off');
+    expect(getRemoteConnectionV2Enabled()).toBe(false);
+    setRemoteConnectionV2Enabled(true);
     expect(localStorage.getItem('remoteConnection.v2')).toBeNull();
+    expect(getRemoteConnectionV2Enabled()).toBe(true);
     _resetRemoteConnectionV2ForTests();
     localStorage.setItem('remoteConnection.v2', 'yes');
-    expect(getRemoteConnectionV2Enabled()).toBe(false);
+    expect(getRemoteConnectionV2Enabled()).toBe(true);
     localStorage.removeItem('remoteConnection.v2');
     _resetRemoteConnectionV2ForTests();
   });

@@ -32,11 +32,13 @@ older sections below differ, this section wins.
   and every protected remote end: off means `protectOnExit` really locks. While on,
   `keepAwakeController.setPrivacyScreen(true)` also keeps the system awake; the user's own
   keep-awake choice returns when it is turned off.
-- **Display only when work needs it.** `DisplayDemand` (displayDemand.ts) is true while an
-  Agent task runs (`AgentIslandService` task overview, phase `running`) or an active
-  schedule fires within 3 minutes (schedule storage read at most once a minute). Without
-  it the guard releases the display assertion and does not cover; an existing cover stays
-  until the system locks. Remote exit covers follow the same rule.
+- **Always stay awake while enabled (updated 2026-12-01).** Whenever 「用隐私屏代替锁屏」 is
+  on, the away guard holds the display assertion and covers after the away time even with no
+  running task so the OS does not auto-lock; remote exit covers stay awake until a lock too
+  (only lock-failure hold releases the display so the OS can lock). `DisplayDemand`
+  (displayDemand.ts) still tracks whether an Agent task is executing (`AgentIslandService`
+  local running turns, including pending-interaction turns) or an active schedule fires within
+  3 minutes, used by remote desktop idle keep-alive (`keepWhileWorking`).
 - **Idle viewers follow the host.** Hosts with the rule advertise `hostIdle` and
   `exitProtection` (`'privacy-screen' | 'lock'`, only where a privacy screen exists) and
   ignore `idleTimeoutMinutes`. Remote input renews the lease's absence clock; at the

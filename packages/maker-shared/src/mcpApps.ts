@@ -1,5 +1,6 @@
 /** Data-only, additive MCP Apps contract shared by Desktop and Mobile. */
 export const MCP_APPS_INVOKE = 'maker:mcp-apps:v1';
+export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
 /** Local renderer-only event for a page resource added to the task composer. */
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
@@ -24,6 +25,39 @@ export type McpAppComposerAttachment = {
     mimeType: string;
   };
 }
+/** Public task-list metadata. The resource binding stays on the providing host. */
+export interface PluginSessionSource {
+  instanceId: string;
+  name: string;
+}
+
+export function parsePluginSessionSource(value: unknown): PluginSessionSource | undefined {
+  if (!value || typeof value !== 'object') return;
+  const entry = value as Partial<PluginSessionSource>;
+  if (typeof entry.instanceId !== 'string' || !entry.instanceId || entry.instanceId.length > 256 ||
+      typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 200) return;
+  return { instanceId: entry.instanceId, name: entry.name };
+}
+
+export type PluginSessionFilter = 'all' | 'ordinary' | 'plugins' | PluginSessionSource[];
+
+export function parsePluginSessionFilter(value: unknown): PluginSessionFilter {
+  if (value === 'ordinary' || value === 'plugins') return value;
+  const sources = Array.isArray(value) ? value.slice(0, 100).flatMap(source => parsePluginSessionSource(source) ?? []) : [];
+  return sources.length ? sources : 'all';
+}
+
+export function matchesPluginSessionSource(
+  session: { source?: string | null; pluginSession?: PluginSessionSource },
+  filter: PluginSessionFilter | readonly string[] = 'all',
+): boolean {
+  if (filter === 'all') return true;
+  const page = session.source === 'plugin-page';
+  if (filter === 'ordinary') return !page;
+  if (filter === 'plugins') return page;
+  return page && filter.some(item => (typeof item === 'string' ? item : item.instanceId) === session.pluginSession?.instanceId);
+}
+
 export const MCP_APP_CARD = 'mcp-app';
 export const MCP_APP_LINK_GRANT_MS = 30_000;
 /** Public Host-owned display provenance; never a permission or publisher identity. */
@@ -116,6 +150,8 @@ export interface McpAppRecord {
 export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
+  /** Original provider's bound Session view declaration; absence means SDK readiness. */
+  readyWhen?: 'document-load';
   /** Optional hash reference, only in response to advertised SDK bytes. */
   sdkRef?: string;
   /** Executor-owned SDK bytes for this View; absent on older hosts. Never persisted in cards. */
@@ -146,6 +182,7 @@ export interface McpAppSandboxView {
   viewId: string;
   transport: 'sandbox';
   prefersBorder: boolean;
+  readyWhen?: McpAppDocument['readyWhen'];
 }
 export type McpAppOpenResult = McpAppDocument | McpAppSandboxView;
 export function parseMcpAppRecord(content: unknown): McpAppRecord | undefined {
@@ -238,6 +275,12 @@ export function projectMcpAppContent(content: unknown, marked = false): unknown 
     ...(history?.plugin ? { plugin: history.plugin } : {}), ...(history?.customMcp ? { customMcp: history.customMcp } : {}) } };
 }
 
+// A served document can finish loading without an App SDK handshake. The
+// resource's load event distinguishes it from an iframe's browser error page.
+export const MCP_APP_RESOURCE_PRESENTED_SCRIPT = `<script data-cindy-resource-presented>
+window.addEventListener('load', () => parent.postMessage({type:'cindy:resource-presented'}, '*'), {once:true});
+</script>`;
+
 /** Trusted proxy. No privileged host API; relay only the actual inner window. */
 export const MCP_APP_SANDBOX_SCRIPT = `
 const frame=document.createElement('iframe');
@@ -253,14 +296,16 @@ window.addEventListener('keydown',event=>{
 });
 window.addEventListener('message',event=>{
  const message=event.data;
- if(!message||message.jsonrpc!=='2.0')return;
  if(event.source===frame.contentWindow){
   // WindowProxy identity survives navigation; a replacement document gets no bridge.
   if(!loaded||event.origin!==resourceOrigin)return;
-  if(typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+  if(message?.type==='cindy:resource-presented'){
+   post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
+  }
+  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
   post(message);return;
  }
- if(event.source!==window.parent&&event.source!==window)return;
+ if(!message||message.jsonrpc!=='2.0'||event.source!==window.parent&&event.source!==window)return;
  if(message.method==='ui/notifications/sandbox-resource-ready'){
   if(loaded)return;
   const resourceUrl=typeof expectedResourceUrl==='string'?expectedResourceUrl:message.params.resourceUrl;

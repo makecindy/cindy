@@ -56,11 +56,15 @@ vi.mock('@/components/MobilePrimitives', () => ({
     'data-testid': action.testID, disabled: action.disabled || action.busy, onClick: action.onPress,
   }, action.label),
 }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
-  getSessions: () => state.sessions,
-  getSessionDeviceId: (sessionId: string) => state.sessions.find(session => session.id === sessionId)?.deviceLinkDeviceId,
-  subscribe: (listener: () => void) => { state.listeners.add(listener); return () => { state.listeners.delete(listener); }; },
-} }));
+vi.mock('@/session/remoteSessionStore', () => ({
+  remoteSessionStore: {
+    getSessions: () => state.sessions,
+    getSessionDeviceId: (sessionId: string) => state.sessions.find(session => session.id === sessionId)?.deviceLinkDeviceId,
+    subscribe: (listener: () => void) => { state.listeners.add(listener); return () => { state.listeners.delete(listener); }; },
+  },
+  useRemoteSessionDetail: (deviceId: string, sessionId: string) =>
+    state.sessions.find(session => session.id === sessionId && session.deviceLinkDeviceId === deviceId),
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: state.accountGeneration }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   openLink: state.openLink,

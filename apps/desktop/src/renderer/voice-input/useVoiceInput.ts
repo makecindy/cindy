@@ -21,6 +21,7 @@ import {
   takeRefinementContextTail,
 } from '@cindy/voice-input-core';
 
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import {
@@ -495,7 +496,13 @@ export function useVoiceInput(
     // editor and leave keyboard input feeling stuck after dictation ends.
     window.requestAnimationFrame(() => {
       window.setTimeout(() => {
-        if (optionsRef.current?.shouldApplyToEditor?.() === false || disabledRef.current) return;
+        if (
+          optionsRef.current?.shouldApplyToEditor?.() === false ||
+          disabledRef.current ||
+          hasOpenLightboxLayer()
+        ) {
+          return;
+        }
         if (optionsRef.current?.textTarget) {
           optionsRef.current.textTarget.focus();
           return;
@@ -1239,7 +1246,9 @@ export function useVoiceInput(
     }
     const current = editorRef.current;
     if (!current || current.isDestroyed) return null;
-    current.commands.focus();
+    if (!hasOpenLightboxLayer()) {
+      current.commands.focus();
+    }
     const { state, dispatch } = current.view;
     const range = insertionRangeRef.current
       ? clampEditorTextRange(insertionRangeRef.current, state.doc)
@@ -2770,7 +2779,7 @@ export function useVoiceInput(
 function supportsSystemAudioMute(): boolean {
   try {
     const platform = window.electronAPI?.platform;
-    return platform === 'darwin' || platform === 'win32';
+    return platform === 'darwin' || platform === 'win32' || platform === 'linux';
   } catch {
     return false;
   }

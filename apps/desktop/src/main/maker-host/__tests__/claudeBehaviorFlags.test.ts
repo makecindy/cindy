@@ -59,6 +59,22 @@ describe('claudeBehaviorFlagsForSpawn', () => {
     }
   });
 
+  // #11024 / #9871:CLI 只对内置白名单模型开放 Task* 计划工具,网关模型与
+  // claude-opus-5、*-latest 都不在名单里。宿主必须对每种 spawn 形态显式 opt-in,
+  // 否则计划面板对多数模型静默失效。
+  it('enables the CLI plan tools for every spawn shape', () => {
+    const cases = [
+      { credentialMode: 'gateway-key', providerId: 'xd' },
+      { credentialMode: 'oauth-bearer', providerId: 'anthropic' },
+      { credentialMode: 'provider-oauth', providerId: 'openrouter-custom' },
+      { credentialMode: undefined, providerId: undefined },
+    ] as const;
+    for (const { credentialMode, providerId } of cases) {
+      const flags = claudeBehaviorFlagsForSpawn({ credentialMode, providerId, oauthConnected: () => false });
+      expect(flags.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
+    }
+  });
+
   it('disables attribution when no Claude.ai subscription is connected', () => {
     // 未连订阅 = 不存在订阅直连路径,保留网关 body 缓存优化。
     const flags = claudeBehaviorFlagsForSpawn({ oauthConnected: () => false });

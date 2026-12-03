@@ -93,7 +93,7 @@ export function isAcpWriteToolKind(kind: string | undefined): boolean {
   return typeof kind === 'string' && WRITE_TOOL_KINDS.has(kind);
 }
 
-function isPathInsideRoot(candidate: string, root: string): boolean {
+export function isAcpPathInsideRoot(candidate: string, root: string): boolean {
   const compareRoot = process.platform === 'win32' ? root.toLowerCase() : root;
   const compareCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
   const relative = path.relative(compareRoot, compareCandidate);
@@ -105,7 +105,7 @@ function isPathInsideRoot(candidate: string, root: string): boolean {
   );
 }
 
-function normalizeLocalPath(rawPath: string, cwd: string): string | null {
+export function normalizeAcpLocalPath(rawPath: string, cwd: string): string | null {
   const value = rawPath.trim();
   if (!value || value.includes('\0')) return null;
   if (path.isAbsolute(value)) return path.normalize(value);
@@ -126,7 +126,7 @@ function normalizeLocalPath(rawPath: string, cwd: string): string | null {
  * Existing paths resolve through `realpath`; missing paths walk up to the
  * nearest existing ancestor and fail closed on dangling/circular symlinks.
  */
-async function resolveWriteTargetPath(candidate: string): Promise<string | null> {
+export async function resolveAcpWriteTargetPath(candidate: string): Promise<string | null> {
   if (!candidate || candidate.includes('\0')) return null;
   try {
     return await fs.realpath(candidate);
@@ -246,35 +246,35 @@ export async function isAcpWriteWithinAllowedDirs(
   const { paths, unverifiable } = extractAcpToolCallPaths(toolCall);
   if (unverifiable || paths.length === 0) return false;
 
-  const normalizedCwd = normalizeLocalPath(cwd, cwd);
+  const normalizedCwd = normalizeAcpLocalPath(cwd, cwd);
   if (!normalizedCwd) return false;
-  const realCwd = await resolveWriteTargetPath(normalizedCwd);
+  const realCwd = await resolveAcpWriteTargetPath(normalizedCwd);
   if (!realCwd) return false;
 
   const allowedRoots: string[] = [realCwd];
   for (const dir of writableDirs) {
-    const normalizedDir = normalizeLocalPath(dir, cwd);
+    const normalizedDir = normalizeAcpLocalPath(dir, cwd);
     if (!normalizedDir) continue;
-    const realDir = await resolveWriteTargetPath(normalizedDir);
+    const realDir = await resolveAcpWriteTargetPath(normalizedDir);
     if (realDir) allowedRoots.push(realDir);
   }
 
   let realLibraryRoot: string | null = null;
   if (typeof libraryRoot === 'string' && libraryRoot.trim()) {
-    const normalizedLib = normalizeLocalPath(libraryRoot, cwd);
+    const normalizedLib = normalizeAcpLocalPath(libraryRoot, cwd);
     if (normalizedLib) {
-      realLibraryRoot = (await resolveWriteTargetPath(normalizedLib)) ?? normalizedLib;
+      realLibraryRoot = (await resolveAcpWriteTargetPath(normalizedLib)) ?? normalizedLib;
     }
   }
 
   for (const raw of paths) {
     if (isSensitiveCredentialPath(raw)) return false;
-    const candidate = normalizeLocalPath(raw, cwd);
+    const candidate = normalizeAcpLocalPath(raw, cwd);
     if (!candidate || isSensitiveCredentialPath(candidate)) return false;
-    const resolved = await resolveWriteTargetPath(candidate);
+    const resolved = await resolveAcpWriteTargetPath(candidate);
     if (!resolved || isSensitiveCredentialPath(resolved)) return false;
-    if (realLibraryRoot && isPathInsideRoot(resolved, realLibraryRoot)) return false;
-    if (!allowedRoots.some((root) => isPathInsideRoot(resolved, root))) return false;
+    if (realLibraryRoot && isAcpPathInsideRoot(resolved, realLibraryRoot)) return false;
+    if (!allowedRoots.some((root) => isAcpPathInsideRoot(resolved, root))) return false;
   }
   return true;
 }

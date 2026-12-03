@@ -290,7 +290,7 @@ export function isPluginModelSelection(value: unknown): value is PluginModelSele
   const text = (key: string, max: number) => typeof v[key] === 'string' &&
     (v[key] as string).trim().length > 0 && (v[key] as string).length <= max;
   const acpValid = v.agentKind !== 'acp' || (
-    typeof v.providerId === 'string' && v.providerId.startsWith('acp-plugin:') && v.fastMode === false && v.modelGroup === undefined
+    typeof v.providerId === 'string' && v.providerId.startsWith('acp-plugin:') && v.fastMode === false
   );
   return Object.keys(v).every(key => ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId', 'modelGroup'].includes(key)) &&
     (v.agentDeviceId === undefined || text('agentDeviceId', 128)) &&

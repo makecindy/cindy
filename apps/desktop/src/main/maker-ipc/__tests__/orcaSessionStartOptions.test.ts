@@ -103,6 +103,26 @@ describe('persisted Orca session start options', () => {
     expect(knownNonOrcaSessionIds.has('remote-session')).toBe(false);
   });
 
+  // Unit through the persisted startup entry used after initial open and
+  // runtime release. A local ACP Worker needs the tool caller attestation.
+  it.each(['fresh', 'resumed', 'released', 'review', 'remote-agent', 'unbound'] as const)(
+    'only attests the active local ACP Worker (%s)', async state => {
+      const opts: MakerSessionCreateOpts = { ...baseOpts('remote-session'), agentKind: 'acp',
+        ...(state === 'resumed' ? { resumeSessionId: 'native-worker' } : {}),
+        ...(state === 'review' ? { reviewMode: true } : {}),
+        ...(state === 'remote-agent' ? { agentDeviceId: 'other-device' } : {}),
+      };
+      const lead = { leadDeviceId: 'desktop', leadDeviceName: 'Desktop', leadSessionId: 'lead',
+        leadTitle: 'Lead', workerLabel: 'tester', ...(state === 'released' ? { releasedAt: 1 } : {}) };
+      await preparePersistedOrcaSessionStart('remote-session', opts, {
+        getSessionRole: async () => null, getWorkerLink: vi.fn(),
+        getRemoteLead: async () => state === 'unbound' ? null : lead, warn: vi.fn(),
+      });
+      expect(opts.pluginEngineTrustedCaller).toBe(state === 'fresh' || state === 'resumed' ? true : undefined);
+      expect(opts.orcaRole).toBeUndefined();
+    },
+  );
+
   it('reconstructs persisted Lead vendor options and instructions', async () => {
     const opts = baseOpts('lead-session');
     const getWorkerLink = vi.fn();

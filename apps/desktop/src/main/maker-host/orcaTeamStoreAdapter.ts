@@ -2,7 +2,7 @@ import type { OrcaBridgeMcpDeps, OrcaWorkerLink } from '@cindy/orca-workflow';
 
 import type { OrcaWorkerLinkRecord, OrcaWorkerStatus } from '../localDb/orcaTeamStore.js';
 
-export interface DesktopOrcaTeamStoreAdapterDeps {
+export interface OrcaTeamStoreAdapterDeps {
   getWorkerLink(input: { workerId?: string; workerSessionId?: string }): Promise<OrcaWorkerLinkRecord | null>;
   updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
   markKnownOrcaWorkerSession(workerSessionId: string): void;
@@ -10,8 +10,8 @@ export interface DesktopOrcaTeamStoreAdapterDeps {
   logger: { debug(message: string, meta?: Record<string, unknown>): void };
 }
 
-export function createDesktopOrcaTeamStoreAdapter(
-  deps: DesktopOrcaTeamStoreAdapterDeps,
+export function createOrcaTeamStoreAdapter(
+  deps: OrcaTeamStoreAdapterDeps,
 ): NonNullable<OrcaBridgeMcpDeps['orcaTeamStore']> {
   return {
     getWorkerLink: async (input: { workerId?: string; workerSessionId?: string }) => {
@@ -75,3 +75,5 @@ export function createDesktopOrcaTeamStoreAdapter(
     },
   };
 }
+
+export { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';

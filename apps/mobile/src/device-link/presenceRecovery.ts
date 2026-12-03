@@ -345,3 +345,24 @@ export function updatePresenceAvailability(
     recovered: available && (wasAvailable === false || recoveredAcrossConnection),
   };
 }
+
+/**
+ * 在线 presence 没有连接代次；busy/名称变化既可能是普通更新，也可能是替换连接的 hello。
+ * 为避免快速换连后继续使用旧 worktree 分支，每条目标设备的在线 WS 快照都重探。
+ * 仍忽略其他设备的快照及初始 REST 名册确认。
+ */
+export function shouldAdvanceDeviceAvailabilityEpoch(input: {
+  previousAvailable: boolean | undefined;
+  nextAvailable: boolean;
+  recovered?: boolean;
+  source: 'ws' | 'roster' | 'synthetic';
+}): boolean {
+  if (input.recovered) return true;
+  if (input.previousAvailable !== input.nextAvailable) {
+    if (input.previousAvailable === undefined && input.nextAvailable && input.source === 'roster') {
+      return false;
+    }
+    return true;
+  }
+  return input.nextAvailable && input.source === 'ws';
+}

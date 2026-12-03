@@ -26,6 +26,7 @@ import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
 import { generateModelWorktreeName } from './modelName';
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
+import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
 
 const log = createLogger('worktree');
 
@@ -51,6 +52,7 @@ export {
   reconcileWorktreesForDeletedSessions,
 } from './sessionRemovalRecycle';
 export { reconcilePendingSafeDirectoryCleanups } from './WorktreeManager';
+export { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from './multiboxAutoUpdate';
 export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
   getWorktreeRestoreStatus,
@@ -114,11 +116,32 @@ export function registerWorktreeIpc(
     return readWorkspaceClutterSummary(baseRepo);
   });
 
-  ipcMain.handle('worktree:create', (_e, req: CreateWorktreeReq) => {
+  ipcMain.handle('worktree:create', (event, req: CreateWorktreeReq) => {
     const context = getDeviceLinkInvokeContext();
+    let lastEmitAt = 0;
+    let lastPhase: string | undefined;
+    let lastPercent: number | undefined;
+    const onProgress =
+      !isDeviceLinkInvoke() && req?.sessionId
+        ? (progress: import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress) => {
+            if (event.sender.isDestroyed()) return;
+            const now = Date.now();
+            const phaseChanged = progress.phase !== lastPhase;
+            const completed = progress.percent === 100 && lastPercent !== 100;
+            if (!phaseChanged && !completed && now - lastEmitAt < 500) return;
+            lastEmitAt = now;
+            lastPhase = progress.phase;
+            lastPercent = progress.percent;
+            event.sender.send(WORKTREE_PROVISIONING_CHANNELS.CREATE_PROGRESS, {
+              sessionId: req.sessionId,
+              progress,
+            });
+          }
+        : undefined;
     // Experience routing only: mobile/unknown controllers keep using their local ref.
     return WorktreeManager.createWorktree(req, {
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
+      ...(onProgress ? { onProgress } : {}),
     });
   });
 
@@ -226,5 +249,33 @@ export function registerWorktreeIpc(
       return { ok: false, message: 'invalid sessionId' };
     }
     return restoreWorktreeForSession(sessionId);
+  });
+
+  ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.LIST, async (event) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:list is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
+    const service = getHandoffProvisioningService();
+    if (!service) return [];
+    await service.reconcileForCurrentOwner().catch(() => undefined);
+    return service.listSnapshots();
+  });
+
+  ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.RETRY, async (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:provisioning:retry is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      throwIpcError('INVALID_PARAMS', 'sessionId required');
+    }
+    const { getHandoffProvisioningService } = await import('../maker-ipc/register.js');
+    const service = getHandoffProvisioningService();
+    if (!service) {
+      throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning service is not ready');
+    }
+    return service.retryProvisioning(sessionId.trim());
   });
 }

@@ -28,6 +28,7 @@ import {
 } from './migrationRunner';
 import { ownerDatabasePath, prepareModelDefaultsProfile } from './modelDefaultsProfile';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
+import { installHistorySessionWriteCounters } from './historySessionWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec } from './sqliteVecLoader';
@@ -120,6 +121,7 @@ export async function openOwnerDatabase(
 
     if (vec.loaded) installDeletedTaskVectorCleanup(db);
     ensureCjkFtsTempTriggersInstalled(db);
+    installHistorySessionWriteCounters(db);
     writerLease?.release();
     writerLease = null;
     repairImportedSessionTitlesAtStartup(db);

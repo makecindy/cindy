@@ -6,6 +6,7 @@ import {
   deriveAgentTaskStatus,
   findAgentTaskUpdate,
   isAgentTaskToolName,
+  isRemoteSubagentControlUpdateRequired,
   isClaudeSubagentToolName,
   isSubagentResultError,
   isSubagentSpawnToolName,
@@ -14,12 +15,47 @@ import {
   PI_SUBAGENT_TOOL_NAME,
   normalizeAgentTaskUpdate,
   normalizeWorkflowProgressEntries,
+  remoteSubagentStopFailureKind,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskUpdate,
   type WorkflowProgressEntry,
 } from '../agentTask.js';
 
 const NOW = '2026-06-24T00:00:00.000Z';
+
+// Production Device Link rejects a channel absent on an old target. An active but
+// ineligible run returns UNSUPPORTED_CAPABILITY and must keep its real failure.
+describe('remote Pi Subagent control compatibility', () => {
+  it('offers an update only for an absent remote channel', () => {
+    for (const error of [
+      { code: 'CHANNEL_NOT_ALLOWED' },
+      { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' },
+      new Error("Error invoking remote method 'device-link:invoke': Error: [CHANNEL_NOT_ALLOWED] channel 'maker:pi-subagent:control' not allowed remotely"),
+    ]) expect(isRemoteSubagentControlUpdateRequired(error)).toBe(true);
+    for (const error of [
+      { code: 'UNSUPPORTED_CAPABILITY', message: '[CHANNEL_NOT_ALLOWED] misleading text' },
+      { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] PI Subagent control requires an active run' },
+      new Error('failed: CHANNEL_NOT_ALLOWED'),
+    ]) expect(isRemoteSubagentControlUpdateRequired(error)).toBe(false);
+  });
+
+  it('classifies a failed stop for both desktop and mobile without treating capability refusal as an update', () => {
+    expect(remoteSubagentStopFailureKind({ code: 'CHANNEL_NOT_ALLOWED' })).toBe('unsupported');
+    expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
+  });
+
+  // Unit regression: mobile passes raw DeviceLink errors to the shared stop
+  // classifier. Mapped desktop errors did not cover these code-only failures.
+  it.each(['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'])(
+    'classifies raw %s as unreachable only when it is the error code',
+    (code) => {
+      expect(remoteSubagentStopFailureKind({ code })).toBe('unreachable');
+      expect(remoteSubagentStopFailureKind(new Error(`[${code}] transport error`))).toBeNull();
+    },
+  );
+});
 
 /** Verbatim async launch receipt from Claude Code 2.1.280 (agent/output ids shortened). */
 const CLAUDE_2_1_280_ASYNC_RECEIPT = [

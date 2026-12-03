@@ -86,7 +86,7 @@ function DraftPicker({ selected }: { selected: boolean }) {
   return (
     <main className="mx-auto w-full max-w-[720px] p-3">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           providersOverride={providers}
           providersOverrideState={{ status: 'ready', refresh: () => {} }}
           modelId="claude-opus-5"
@@ -107,7 +107,7 @@ function TaskTrigger({ engineGone }: { engineGone: boolean }) {
   const engine = engineGone ? null : engines[1]!;
   return (
     <main className="flex w-full justify-end p-3 pt-[360px]">
-      <ModelSelector
+      <ModelSelector purpose="chat"
         modelId="oc-large"
         effort="medium"
         onModelChange={() => {}}
@@ -201,7 +201,7 @@ const antigravityEngines: PluginEngineView[] = [
   },
 ];
 
-function AntigravityQuotaPicker() {
+function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
   const [active, setActive] = useState<PluginEngineSelection | null>({
     providerId: antigravityEngines[0]!.providerId,
     modelId: 'gemini-4-neon',
@@ -210,7 +210,7 @@ function AntigravityQuotaPicker() {
   return (
     <main className="mx-auto w-full max-w-[720px] p-3">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           providersOverride={providers}
           providersOverrideState={{ status: 'ready', refresh: () => {} }}
           modelId="claude-opus-5"
@@ -221,8 +221,40 @@ function AntigravityQuotaPicker() {
           onUnifiedSelect={() => {}}
           pluginEngines={{ engines: antigravityEngines, active, onSelect: setActive }}
           remoteAgent={undefined}
+          {...(quick ? { quickConfig: {} } : {})}
         />
       </div>
+    </main>
+  );
+}
+
+/** 输入框入口里一个跑在 Antigravity 上的任务:面板与统一面板同宽,胶囊右侧的强度按钮调这个模型的档位。 */
+function AntigravityTask() {
+  const [state, setState] = useState<{ modelId: string; effort: string }>({ modelId: 'gemini-4-neon', effort: 'high' });
+  return (
+    <main className="flex w-full justify-end p-3 pt-[360px]">
+      <ModelSelector purpose="chat"
+        modelId={state.modelId}
+        effort={state.effort}
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        actualRoute
+        remoteAgent={undefined}
+        quickConfig={{}}
+        useMorphPopover
+        showEffortShortcut
+        pluginEngineSession={{
+          providerId: antigravityEngines[0]!.providerId,
+          engine: antigravityEngines[0]!,
+          engineName: 'Antigravity',
+          modelId: state.modelId,
+          effort: state.effort,
+          onSelectModel: async (modelId, effort) => {
+            setState({ modelId, effort: effort ?? state.effort });
+            return true;
+          },
+        }}
+      />
     </main>
   );
 }
@@ -266,6 +298,10 @@ void mountPage({
   render: (ctx) =>
     ctx.case === 'antigravity-quota'
       ? <AntigravityQuotaPicker />
+      : ctx.case === 'quick-draft'
+      ? <AntigravityQuotaPicker quick />
+      : ctx.case === 'quick-task'
+      ? <AntigravityTask />
       : ctx.case === 'task-icons'
       ? <TaskIcons />
       : ctx.case === 'agent-modes'

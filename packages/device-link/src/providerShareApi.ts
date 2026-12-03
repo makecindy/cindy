@@ -75,12 +75,47 @@ export interface ProviderShareReceived {
   standbyOnline?: boolean;
   hostCapable: boolean;
 }
-export type ProviderShareListing<T> = T[] & { unavailableShareIds?: readonly string[]; authorityIncomplete?: true };
+/** Main's local aggregation metadata; failures never renew a confirmed source. */
+export const PROVIDER_SHARE_AUTHORITY_GRACE_MS = 120_000;
+export type ProviderShareListing<T> = T[] & {
+  unavailableShareIds?: readonly string[];
+  authorityIncomplete?: true;
+  retainedShareIds?: readonly string[];
+  /** Budget at this list request's start; consumers deduct request elapsed. */
+  shareBudgets?: readonly { shareId: string; remainingMs: number }[];
+  retryAfterMs?: number;
+  /** Local authority receipt; never serialized onto a transport. */
+  authorityCurrent?(): boolean;
+  /** Stable local source identity, retained by Host across directory rebuilds. */
+  authoritySource?(shareId: string): string | undefined;
+  authorityConfirmed?(sourceKey: string): boolean;
+};
 function listing<T>(value: Record<string, unknown>, parse: (value: unknown) => T): ProviderShareListing<T> {
   const result: ProviderShareListing<T> = list(value.shares).map(parse);
   if (value.unavailableShareIds !== undefined) Object.defineProperty(result, 'unavailableShareIds', {
     value: list(value.unavailableShareIds).map(providerShareIdentifier), enumerable: false });
   if (value.authorityIncomplete === true) Object.defineProperty(result, 'authorityIncomplete', { value: true, enumerable: false });
+  if (value.retainedShareIds !== undefined) Object.defineProperty(result, 'retainedShareIds', {
+    value: list(value.retainedShareIds).map(providerShareIdentifier), enumerable: false });
+  const budget = (value: unknown): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0
+      || value > PROVIDER_SHARE_AUTHORITY_GRACE_MS) throw new Error('Invalid provider share budget');
+    return value;
+  };
+  if (value.shareBudgets !== undefined) Object.defineProperty(result, 'shareBudgets', {
+    value: list(value.shareBudgets).map(raw => {
+      const item = row(raw);
+      return { shareId: providerShareIdentifier(item.shareId), remainingMs: budget(item.remainingMs) };
+    }), enumerable: false,
+  });
+  if (value.retryAfterMs !== undefined) Object.defineProperty(result, 'retryAfterMs', {
+    value: budget(value.retryAfterMs), enumerable: false });
+  if (typeof value.authorityCurrent === 'function') Object.defineProperty(result, 'authorityCurrent', {
+    value: value.authorityCurrent, enumerable: false });
+  if (typeof value.authoritySource === 'function') Object.defineProperty(result, 'authoritySource', {
+    value: value.authoritySource, enumerable: false });
+  if (typeof value.authorityConfirmed === 'function') Object.defineProperty(result, 'authorityConfirmed', {
+    value: value.authorityConfirmed, enumerable: false });
   return result;
 }
 

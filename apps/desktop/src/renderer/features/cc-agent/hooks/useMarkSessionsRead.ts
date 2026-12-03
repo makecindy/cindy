@@ -1,0 +1,70 @@
+import { useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
+
+import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
+import { createLogger } from '@/lib/logger';
+import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
+import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
+import { toast } from '@/lib/toast';
+import { readRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
+import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
+import { getPublishedAutomationScheduleSessionIndex } from './useAutomationScheduleSessionIndex';
+
+const log = createLogger('sessionReadActions');
+
+export function useMarkSessionsRead() {
+  const { t } = useTranslation();
+  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
+  // automation runs read on the computer that owns them. `announce` shows the read count.
+  const markSessionsRead = useCallback(
+    async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
+      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
+      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
+      clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
+      if (!deviceId) {
+        try {
+          const { processed, failed } =
+            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
+          clearSessionAttentionMany(processed, { intent: 'explicit' });
+          if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
+        } catch (e) {
+          log.warn('dismiss pending alerts failed', e);
+        }
+        void refreshPendingAlerts();
+      }
+      let index = getPublishedAutomationScheduleSessionIndex();
+      if (deviceId) {
+        try {
+          index = await readRemoteScheduleIndex(deviceId);
+        } catch (error) {
+          toast.error(t('ccAgent.layout.markAllReadFailed', { error: String(error) }));
+          return false;
+        }
+      }
+      const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
+      if (!deviceId && unreadRunIds.length === 0) {
+        for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
+        return true;
+      }
+      // Refresh the remote mirror even on a no-op: another device may already have read the run.
+      const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
+      if (announce && processed.length > 0 && firstError === undefined) {
+        toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
+      }
+      if (failed.length > 0 || firstError !== undefined) {
+        toast.error(
+          t('ccAgent.layout.markAllReadFailed', {
+            error: firstError ?? String(failed.length),
+          }),
+        );
+      }
+      const succeeded = failed.length === 0 && firstError === undefined;
+      if (succeeded) {
+        for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
+      }
+      return succeeded;
+    },
+    [t],
+  );
+  return markSessionsRead;
+}

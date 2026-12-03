@@ -32,7 +32,15 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
 import { writeDeviceLinkSetting } from './device-link/settings-store.desktop';
-import {readCloudGuest,cloudGuestSaved,cloudGuestAuthorization,cloudGuestFailureReason,markCloudGuestSaved,confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
+import {
+  cloudGuestAuthorization,
+  cloudGuestFailureReason,
+  cloudGuestSaved,
+  confirmCloudGuestWhenOnline,
+  markCloudGuestSaved,
+  readCloudGuest,
+  watchCloudGuestReconnect,
+} from '@cindy/auth-client/linux-cloud';
 import { enrollTestCloudDesktop } from './cloudDesktopTestEnrollment';
 import {
   AuthApiError,
@@ -5415,7 +5423,84 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
 }
 
 let enterpriseGuestSignIn: Promise<AuthState> | null = null;
+let cloudGuestReconnectStarted = false;
 let cloudDesktopTestEnrollment: Promise<void> | null = null;
+
+/** Where a Linux cloud guest keeps its PKCE verifier between attempts: the encrypted credential store. */
+function cloudGuestStore() {
+  return {
+    read(key: string) {
+      const value = readAtomicSafe(key);
+      if (value === null && !isAtomicPersistedSecretAbsent(key))
+        throw new Error('Cloud guest credential storage is unavailable');
+      return value;
+    },
+    write(key: string, value: string) {
+      if (!writeAtomicSafe(key, value)) throw new Error('Cloud guest credential storage is unavailable');
+    },
+    remove: removeSafe,
+    withLock<T>(task: () => Promise<T>) {
+      return withCrossProcessLock(authAccountVaultLockPath(), { label: 'cloud-guest-pkce', waitMs: 5_000 }, async (lock) => {
+        if (!lock.held) throw accountVaultLockError(lock.reason);
+        return task();
+      });
+    },
+  };
+}
+
+/**
+ * Signed out with nothing that could still sign this desktop in: no account in memory, no saved session, no
+ * startup recovery, guest enrollment or sign-in under way, and not a deliberate account-free session.
+ */
+function cloudGuestSignedOut(): boolean {
+  // A saved session still waiting for a startup retry keeps its credential on disk (checked below). The retry state
+  // itself is left behind when a revoked session ends the startup signed out, so it must not count here.
+  return !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
+    !isAuthFlowBusy() && !isOwnerChangeShellPending() && !credentialStoreHealth.unavailable &&
+    getActiveAppSession().mode !== 'local' &&
+    isPersistedSecretAbsent(AUTH_SESSION_KEY) && isPersistedSecretAbsent(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+}
+
+/**
+ * A cloud desktop that signed in once may lose every sign-in later (a revoked session), and then nobody can reach
+ * it: remote access depends on this Cindy. Its owner can then reopen enrollment from the console for a few minutes,
+ * and this asks, about every five minutes while signed out, whether it may sign the same device in again. Refusals
+ * are the normal answer and stay silent; a signed-in desktop sends nothing. Started once per process.
+ */
+function startCloudGuestReconnect(): void {
+  if (process.platform !== 'linux' || cloudGuestReconnectStarted || isPassiveSharedUserDataInstance()) return;
+  cloudGuestReconnectStarted = true;
+  void (async () => {
+    const guest = await readCloudGuest();
+    if (!guest) return;
+    const store = cloudGuestStore();
+    await watchCloudGuestReconnect(guest, deviceId, authServerUrl(AUTH_REGION), store, desktopAuthFetch, {
+      prepare: () => {
+        if (!cloudGuestSignedOut()) return null;
+        const epoch = loginFlowEpoch;
+        const authEpoch = authStateEpoch;
+        const superseded = () => epoch !== loginFlowEpoch || authEpoch !== authStateEpoch || !cloudGuestSignedOut();
+        return async (grant) => {
+          if (superseded()) return;
+          const client = createAuthClient(AUTH_REGION);
+          const pair = await client.exchangeAuthorizationCode(grant.code, grant.verifier);
+          if (pair.status !== 'ok') throw new Error('Cloud guest reconnect did not complete');
+          if (pair.membership.kind !== 'org' || pair.membership.id !== guest.membershipId ||
+            pair.membership.orgId !== guest.organizationId || superseded()) {
+            await client.logout(pair.accessToken);
+            throw new Error('Cloud guest owner changed');
+          }
+          await completeLogin(pair, epoch);
+          await markCloudGuestSaved(guest, store);
+          log.info('Cloud guest reconnected its device');
+        };
+      },
+      onRetrying: (reason) => log.warn('Cloud guest reconnect did not complete', reason),
+    });
+  })().catch((error: unknown) => {
+    log.warn('Cloud guest reconnect stopped', cloudGuestFailureReason(error));
+  });
+}
 let managedAuthFlight: Promise<void> | null = null;
 
 /** Only the Pod-local CIS control calls this; never exposed through account IPC. */
@@ -5525,6 +5610,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     return snapshotAuthState();
   }
 
+  startCloudGuestReconnect();
   // passive 实例在本进程登出过:磁盘上的 token 是 primary 的,不能拿它把自己登回去
   // （副窗 mount / renderer reload 都会走到这里）。直到显式登录或进程重启为止。
   if (passiveLocalSignOut) {
@@ -5639,24 +5725,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           const authEpoch = authStateEpoch;
           const superseded = () => coldStartRecoveryStopped || epoch !== loginFlowEpoch ||
             authEpoch !== authStateEpoch || pendingAuthRealm || currentUser;
-          const store = {
-            read(key: string) {
-              const value = readAtomicSafe(key);
-              if (value === null && !isAtomicPersistedSecretAbsent(key))
-                throw new Error('Cloud guest credential storage is unavailable');
-              return value;
-            },
-            write(key: string, value: string) {
-              if (!writeAtomicSafe(key, value)) throw new Error('Cloud guest credential storage is unavailable');
-            },
-            remove: removeSafe,
-            withLock<T>(task: () => Promise<T>) {
-              return withCrossProcessLock(authAccountVaultLockPath(), { label: 'cloud-guest-pkce', waitMs: 5_000 }, async (lock) => {
-                if (!lock.held) throw accountVaultLockError(lock.reason);
-                return task();
-              });
-            },
-          };
+          const store = cloudGuestStore();
           // Keep trying while this guest stays signed out: after the first-boot window only a restart used to retry.
           const grant = await cloudGuestAuthorization(guest, deviceId, authServerUrl(AUTH_REGION), store, desktopAuthFetch,
             {
