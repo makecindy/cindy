@@ -50,6 +50,7 @@ export interface ActiveViewerTargetSnapshot {
 export type BundledRemoteDaemonRelease = DaemonRelease;
 
 let activeClient: RemoteDaemonBridgeClient | null = null;
+let syncActiveSettings: (() => void) | null = null;
 let activeEdgeState: RemoteDaemonEdgeState | null = null;
 let activeViewerTargetProvider: (() => ActiveViewerTargetSnapshot | null) | null = null;
 
@@ -237,7 +238,7 @@ interface DesktopBridgeOptions {
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState | null) => void;
   onDelegationChanged?: (delegated: boolean) => void;
-  getSettings?: () => Partial<RemoteDaemonSettings>;
+  getSettings?: () => RemoteDaemonSettings;
   /** Build revocable, remote-connection-only edge authorization (never refreshToken). */
   getEdgeConfig?: () => Promise<RemoteDaemonEdgeConfig | null>;
   /** Automatically stage a newer bundled daemon release for idle-only upgrade once attached. */
@@ -289,6 +290,7 @@ async function connectDesktopBridge(
     },
     onDisconnected: (reason) => {
       if (activeClient !== client) return;
+      syncActiveSettings = null;
       options.onRemoteDesktopChanged?.(null);
       log.info('detached from independent remote daemon', { reason });
       if (reason === 'daemon-shutdown') {
@@ -311,19 +313,30 @@ async function connectDesktopBridge(
     },
   });
 
+  let lastSentSettings: string | null = null;
+  const syncSettings = () => {
+    if (!client.isConnected || !options.getSettings) return;
+    const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = options.getSettings();
+    const settings = { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+    const fingerprint = JSON.stringify(settings);
+    if (fingerprint === lastSentSettings) return;
+    client.syncSettings(settings);
+    lastSentSettings = fingerprint;
+  };
   const info = await client.connect();
   if (restartingClient && activeClient !== restartingClient) {
     client.disconnect();
     return null;
   }
   try {
-    if (options.getSettings) client.syncSettings(options.getSettings());
+    syncSettings();
   } catch (error) {
     client.disconnect();
     throw error;
   }
   activeClient?.disconnect();
   activeClient = client;
+  syncActiveSettings = syncSettings;
   activeEdgeState = client.currentEdgeState;
   options.onDelegationChanged?.(true);
   options.onRemoteDesktopChanged?.(client.currentRemoteDesktop);
@@ -456,8 +469,8 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
   }
 }
 
-export function syncSettingsToRemoteDaemon(settings: Partial<RemoteDaemonSettings>): void {
-  activeClient?.syncSettings(settings);
+export function syncSettingsToRemoteDaemon(): void {
+  syncActiveSettings?.();
 }
 
 export function syncEdgeConfigToRemoteDaemon(config: RemoteDaemonEdgeConfig | null): void {

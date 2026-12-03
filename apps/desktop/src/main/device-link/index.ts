@@ -2843,7 +2843,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   // receiving link-close, and it must run before an in-flight inspect/admit
   // can resume after the permission change.
   syncRemoteControlAccessGeneration();
-  syncSettingsToRemoteDaemon({ remoteControlEnabled: enabled });
+  syncSettingsToRemoteDaemon();
   client?.sendPresence({ remoteControlEnabled: enabled });
   if (!enabled && client) {
     // 开关关闭立即踢断所有在控链路(server 侧此后也拒转发,双保险)
@@ -2874,8 +2874,8 @@ export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
     appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteDesktopEnabled: enabled };
   }
   pollExternalSettingsChange();
+  syncSettingsToRemoteDaemon();
   if (readDeviceLinkSettings().remoteDesktopEnabled === enabled) {
-    syncSettingsToRemoteDaemon({ remoteDesktopEnabled: enabled });
     client?.sendPresence({ remoteDesktopEnabled: enabled });
   }
 }
@@ -2917,9 +2917,7 @@ export async function revokeController(deviceId: string): Promise<void> {
     await updateDeviceLinkSetting('revokedControllers', (latest) =>
       latest.includes(deviceId) ? latest : [...latest, deviceId],
     );
-    syncSettingsToRemoteDaemon({
-      revokedControllers: readDeviceLinkSettings().revokedControllers,
-    });
+    syncSettingsToRemoteDaemon();
     pluginSyncAccess.invalidate(deviceId);
     // A revocation is a per-device permission boundary: retire only this
     // controller's retained routing contexts before closing its link.
@@ -2956,9 +2954,7 @@ export async function restoreController(deviceId: string): Promise<void> {
   await updateDeviceLinkSetting('revokedControllers', (latest) =>
     latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest,
   );
-  syncSettingsToRemoteDaemon({
-    revokedControllers: readDeviceLinkSettings().revokedControllers,
-  });
+  syncSettingsToRemoteDaemon();
   const { remoteControlEnabled } = readDeviceLinkSettings();
   // Restoration is a new permission for this controller, not another closure.
   // The revoke bump already fenced every context from before it; advancing the
@@ -2986,6 +2982,7 @@ function startBusyReporting(): void {
     // keep-awake 与 relay 持有权无关,所有实例都跟随共享 settings:先于 client 守卫执行,
     // 避免被动实例(client 恒 null)漏应用其它实例对 keepAwake 的改写。
     pollExternalKeepAwakeChange();
+    syncSettingsToRemoteDaemon();
     if (!client) return;
     pollExternalSettingsChange();
     // Another instance may have changed the master switch, a revocation or the SSH access choice (cheap compare).

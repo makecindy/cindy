@@ -18,6 +18,7 @@ import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridg
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256 } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
+import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
 let mockedUserDataDir = '';
 let mockedPackagedExecutable: string | null = null;
@@ -198,7 +199,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     settings.remoteControlEnabled = false;
     settings.remoteDesktopEnabled = false;
     settings.revokedControllers = ['newly-revoked-peer'];
-    mod.syncSettingsToRemoteDaemon(settings);
+    mod.syncSettingsToRemoteDaemon();
 
     daemon = new RemoteDaemonServer({ rootDir, adapter, version: '0.2.0' });
     await daemon.start();
@@ -208,7 +209,8 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       expect(mod.isRemoteDesktopDelegatedToDaemon()).toBe(true);
       expect(daemon?.getSettings()).toEqual(settings);
     });
-    mod.syncSettingsToRemoteDaemon({ revokedControllers: ['changed-again'] });
+    settings.revokedControllers = ['changed-again'];
+    mod.syncSettingsToRemoteDaemon();
     await vi.waitFor(() => expect(daemon?.getSettings().revokedControllers).toEqual(['changed-again']));
   });
 
@@ -241,6 +243,50 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     } finally {
       replacement.disconnect();
     }
+  });
+
+  it('applies shared authorization changes through the current bridge without resending unchanged settings', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'shared-settings-daemon');
+    const ports: DeviceLinkSettingsStorePorts = {
+      getUserDataDir: () => mockedUserDataDir,
+      withAvailabilityPolicyMutation: (_providerId, work) => work(),
+    };
+    const attachedSettings = createDeviceLinkSettingsStore(ports);
+    const standbySettings = createDeviceLinkSettingsStore(ports);
+    await standbySettings.writeDeviceLinkSetting('remoteControlEnabled', true);
+    await standbySettings.writeDeviceLinkSetting('remoteDesktopEnabled', true);
+    const onSettingsChanged = vi.fn();
+    daemon = new RemoteDaemonServer({
+      rootDir,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
+      onSettingsChanged,
+    });
+    await daemon.start();
+    expect(await mod.attachToIndependentRemoteDaemon({
+      rootDir,
+      onInvoke: async () => null,
+      getSettings: () => {
+        const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = attachedSettings.readDeviceLinkSettings();
+        return { remoteControlEnabled, remoteDesktopEnabled, revokedControllers };
+      },
+    })).toBe(true);
+    await vi.waitFor(() => expect(onSettingsChanged).toHaveBeenCalledTimes(1));
+
+    await standbySettings.writeDeviceLinkSetting('revokedControllers', ['revoked-by-standby']);
+    mod.syncSettingsToRemoteDaemon();
+    mod.syncSettingsToRemoteDaemon();
+    await vi.waitFor(() => expect(daemon?.getSettings().revokedControllers).toEqual(['revoked-by-standby']));
+
+    await standbySettings.writeDeviceLinkSetting('remoteDesktopEnabled', false);
+    await standbySettings.writeDeviceLinkSetting('remoteControlEnabled', false);
+    mod.syncSettingsToRemoteDaemon();
+    await vi.waitFor(() => expect(daemon?.getSettings()).toEqual({
+      remoteControlEnabled: false,
+      remoteDesktopEnabled: false,
+      revokedControllers: ['revoked-by-standby'],
+    }));
+    expect(onSettingsChanged).toHaveBeenCalledTimes(3);
   });
 
   it('does not use a runtime or attach to a daemon located in the packaged app install', async () => {
