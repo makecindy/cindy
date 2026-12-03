@@ -4220,6 +4220,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
   const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());
   const [inboxDispositionRevision, setInboxDispositionRevision] = useState(0);
+  const entryPlayed = useRef(false);
   const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
   const [inboxCelebration, setInboxCelebration] = useState<{
     scope: string; nonce: number; origin: InboxClearOrigin;
@@ -4240,6 +4241,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (inboxPendingKeys.length > 0 && previousKeys.length === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the RPC settles.
+      entryPlayed.current = false;
       setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
     }
     lastInboxPendingKeysRef.current = inboxPendingKeys;
@@ -4522,7 +4524,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
               </View>
             ) : (
-              <TaskInboxClearedState moodId={inboxClearedMood} />
+              <TaskInboxClearedState key={inboxClearedMood} moodId={inboxClearedMood} entryPlayed={entryPlayed} />
             );
           }
           return section.key === 'pinned' && sections.length > 1

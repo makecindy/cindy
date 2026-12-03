@@ -219,6 +219,7 @@ export function TaskInbox({
   const pendingHeaderRef = useRef<HTMLButtonElement>(null);
   const [celebration, setCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
   const [dispositionRevision, setDispositionRevision] = useState(0);
+  const entryPlayed = useRef(false);
   const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
   useEffect(() => {
     // Input modality comes from the actual press/keystroke, including an archive confirmation dialog.
@@ -247,6 +248,7 @@ export function TaskInbox({
     if (pendingKeys.length > 0 && previousKeys.length === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the write settles.
+      entryPlayed.current = false;
       setClearedMood(previous => randomClearedMood(Math.random, previous));
     }
     lastPendingKeys.current = pendingKeys;
@@ -357,7 +359,7 @@ export function TaskInbox({
                 contentFiltered ? (
                   <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
                 ) : (
-                  <TaskInboxClearedState moodId={clearedMood} />
+                  <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
                 )
               )}
               {visible.map((session) => (

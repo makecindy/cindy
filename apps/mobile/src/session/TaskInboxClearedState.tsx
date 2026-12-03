@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState, type RefObject } from 'react';
 import { INBOX_CLEARED_MOODS } from '@cindy/maker-shared/inbox-cleared-mood';
 import { Image } from 'expo-image';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -17,12 +18,17 @@ import {
 
 export { INBOX_CLEARED_MOODS, randomClearedMood, type InboxClearedMoodId } from '@cindy/maker-shared/inbox-cleared-mood';
 
-export function TaskInboxClearedState({ moodId }: { moodId: string }) {
+export function TaskInboxClearedState({ moodId, entryPlayed }: { moodId: string; entryPlayed?: RefObject<boolean> }) {
   const { t } = useTranslation();
   const { mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const mood = INBOX_CLEARED_MOODS.find((item) => item.id === moodId) ?? INBOX_CLEARED_MOODS[0];
-  const animate = useReduceMotionEnabled() === false;
+  const [firstEntry] = useState(() => !entryPlayed?.current);
+  useLayoutEffect(() => {
+    if (entryPlayed) entryPlayed.current = true;
+  }, [entryPlayed]);
+  const reduced = useReduceMotionEnabled();
+  const animate = firstEntry && reduced === false;
   const art = inboxArt[mood.id][mode];
   return (
     <View style={styles.container} testID={`home.inboxCleared.${mood.id}`}>

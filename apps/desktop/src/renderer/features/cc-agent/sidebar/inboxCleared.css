@@ -9,11 +9,11 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [data-inbox-cleared] > p {
+  [data-inbox-entry] > p {
     animation: inbox-cleared-rise 460ms var(--motion-ease-out) 300ms backwards;
   }
 
-  [data-inbox-cleared] > p:last-child {
+  [data-inbox-entry] > p:last-child {
     animation-delay: 390ms;
   }
 }
