@@ -84,7 +84,7 @@ async fn main() {
             json!({
                 "name": "cindy-remote-media",
                 "version": VERSION,
-                "codecs": ["H264", "OPUS"],
+                "codecs": ["H264"],
                 "features": [
                     "trickleIce",
                     "dataChannel",
@@ -107,7 +107,7 @@ async fn main() {
 
     let _ = events_tx.send(HostEvent::Ready {
         version: VERSION,
-        codecs: vec!["H264", "OPUS"],
+        codecs: vec!["H264"],
         features: vec![
             "trickleIce",
             "dataChannel",

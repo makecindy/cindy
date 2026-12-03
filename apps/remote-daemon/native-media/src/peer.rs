@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use webrtc::api::interceptor_registry::register_default_interceptors;
-use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS};
+use webrtc::api::media_engine::{MediaEngine, MIME_TYPE_H264};
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
@@ -203,23 +203,6 @@ impl MediaHost {
             .add_track(Arc::clone(&video_track) as Arc<dyn TrackLocal + Send + Sync>)
             .await
             .context("add H.264 video track")?;
-
-        // Attach an optional Opus track when audio is requested so negotiation keeps the audio m-line active.
-        if settings.audio {
-            let audio_track = Arc::new(TrackLocalStaticSample::new(
-                RTCRtpCodecCapability {
-                    mime_type: MIME_TYPE_OPUS.to_owned(),
-                    clock_rate: 48_000,
-                    channels: 2,
-                    ..Default::default()
-                },
-                "cindy-desktop-audio".to_owned(),
-                "cindy-desktop-stream".to_owned(),
-            ));
-            let _ = pc
-                .add_track(audio_track as Arc<dyn TrackLocal + Send + Sync>)
-                .await;
-        }
 
         let stopped = Arc::new(AtomicBool::new(false));
         let viewer_hidden = Arc::new(AtomicBool::new(false));
@@ -651,14 +634,11 @@ impl MediaHost {
             pc.set_remote_description(offer)
                 .await
                 .context("set remote description")?;
-            if !settings.audio {
-                // Explicitly mark offered audio transceivers inactive when audio is disabled;
-                // otherwise webrtc-rs answers recvonly audio as sendonly with an empty track,
-                // causing browser viewers to fire an extra audio ontrack that overwrites video.srcObject.
-                for t in pc.get_transceivers().await {
-                    if t.kind() == RTPCodecType::Audio {
-                        t.set_direction(RTCRtpTransceiverDirection::Inactive).await;
-                    }
+            for transceiver in pc.get_transceivers().await {
+                if transceiver.kind() == RTPCodecType::Audio {
+                    transceiver
+                        .set_direction(RTCRtpTransceiverDirection::Inactive)
+                        .await;
                 }
             }
             let answer = pc
@@ -1319,7 +1299,7 @@ mod tests {
                 VideoSettings {
                     fps: 15,
                     quality: "saver".to_string(),
-                    audio: false,
+                    audio: true,
                 },
                 false,
                 false,
@@ -1339,7 +1319,7 @@ mod tests {
             .expect("answer contains m=audio section");
         assert!(
             audio_section.contains("a=inactive"),
-            "disabled audio must be answered as a=inactive, got: {audio_section}"
+            "requested but unsupported audio must be answered as a=inactive, got: {audio_section}"
         );
 
         viewer_pc
