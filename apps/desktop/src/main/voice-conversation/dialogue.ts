@@ -352,9 +352,8 @@ export class CompanionCallDialogue {
   async start(): Promise<void> {
     this.assertActive();
     const isCompanion = Boolean(this.input.botId);
-    const route = await this.readActiveRoute();
     const bindingValid = isCompanion
-      ? route !== null || (this.input.mode === 'realtime' && (await this.hasValidTargetBinding()))
+      ? (await this.readActiveRoute()) !== null || (this.input.mode === 'realtime' && (await this.hasValidTargetBinding()))
       : await this.hasValidTargetBinding();
     if (!bindingValid || !this.db) throw new Error('call_model_unavailable');
 
@@ -562,6 +561,10 @@ export class CompanionCallDialogue {
         ...(activeTasks.length ? { activeTasks } : {}),
       }).slice(-40_000),
       generate: async (prompt, systemPrompt, signal, onText) => {
+        this.assertActive();
+        const route = await this.readActiveRoute();
+        this.assertActive();
+        if (signal.aborted) throw new Error('call_response_failed');
         if (route) {
           const result = await requestExplicitUtilityText(prompt, {
             source: 'voice-dialogue',
@@ -574,10 +577,13 @@ export class CompanionCallDialogue {
             disableReasoning: true,
             onText,
             beforeDispatch: async () => {
-              if (!this.current() || this.ended) return false;
+              if (signal.aborted || !this.current() || this.ended) return false;
               const latest = await this.readActiveRoute();
               return (
-                this.current() && !this.ended && JSON.stringify(latest) === JSON.stringify(route)
+                !signal.aborted && this.current() && !this.ended &&
+                latest?.providerId === route.providerId &&
+                latest.agentKind === route.agentKind &&
+                latest.model === route.model
               );
             },
           });

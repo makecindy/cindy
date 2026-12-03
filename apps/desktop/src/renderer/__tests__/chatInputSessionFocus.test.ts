@@ -111,7 +111,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
     expect(sessionViewSource).toContain(
-      'ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}',
+      'ownsHardwareComposerActions={ownsHardwareTaskActions}',
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(

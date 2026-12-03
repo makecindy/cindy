@@ -95,6 +95,8 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
 }));
 vi.mock('../semanticExit.js', () => ({
   readVoiceCompanionRoute: async () => h.route,
+  readVoiceSessionRoute: async () => h.route,
+  isVoiceSessionBindingValid: async () => h.bindingValid,
   isVoiceCompanionBindingValid: async () => h.bindingValid,
 }));
 vi.mock('../taskBridge.js', () => ({
@@ -252,6 +254,44 @@ it('persists one UI-only record and uses the selected route with read-only conte
         session === 'main' && body.content === '' && body.clientId === 'voice-call:call',
     ),
   ).toBe(true);
+});
+// A task model change can happen before an utterance or while its request is
+// waiting to dispatch. A superseded request fails only its own reply.
+it('uses the current task route per reply and rejects a route superseded before dispatch', async () => {
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    sessionId: 'main',
+    mode: 'speech',
+    emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+
+  const nextRoute = { providerId: 'next-provider', agentKind: 'pi', model: 'next-model' } as const;
+  const finalRoute = { providerId: 'final-provider', agentKind: 'claude-code', model: 'final-model' } as const;
+  h.route = nextRoute;
+  h.generate.mockImplementationOnce(async (_prompt, options) => {
+    h.route = finalRoute;
+    return (await options.beforeDispatch())
+      ? { ok: true, text: '{"say":"Stale reply."}' }
+      : { ok: false };
+  }).mockImplementationOnce(async (_prompt, options) => (
+    await options.beforeDispatch()
+      ? { ok: true, text: '{"say":"Current reply."}' }
+      : { ok: false }
+  ));
+
+  await call.submit('first', 'First question', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[0].turns.at(-1)).toMatchObject({
+    role: 'assistant', failed: true, complete: true, text: '',
+  }));
+  expect(h.generate.mock.calls[0]?.[1]).toMatchObject(nextRoute);
+
+  await call.submit('second', 'Second question', false);
+  await vi.waitFor(() => expect(h.emit.mock.lastCall?.[0].turns.at(-1)).toMatchObject({
+    role: 'assistant', complete: true, text: 'Current reply.',
+  }));
+  expect(h.generate.mock.calls[1]?.[1]).toMatchObject(finalRoute);
 });
 it('ordinary input acceptance does not wait for model generation', async () => {
   h.generate.mockReturnValue(new Promise(() => {}));
