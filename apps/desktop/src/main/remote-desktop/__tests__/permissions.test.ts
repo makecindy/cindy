@@ -10,6 +10,7 @@ function harness() {
     ),
     openSettings: vi.fn(async (_permission: string, _separateWindow: boolean) => {}),
     showGuide: vi.fn(),
+    guideChanged: vi.fn(),
   };
   return { deps, service: new RemoteDesktopPermissionsService(deps) };
 }
@@ -41,6 +42,20 @@ describe('remote desktop OS permissions', () => {
     expect(deps.request).not.toHaveBeenCalled();
     service.dismiss();
     expect(service.guideOpen).toBe(false);
+  });
+  // The main window no longer polls state() every second (RemoteDesktopHost):
+  // it re-reads only on this push, so each real open/close must notify exactly
+  // once and repeated calls without a transition must stay silent.
+  it('notifies the main window once per guide open or close transition', () => {
+    const { service, deps } = harness();
+    service.dismiss();
+    expect(deps.guideChanged).not.toHaveBeenCalled();
+    service.show();
+    service.show();
+    expect(deps.guideChanged).toHaveBeenCalledOnce();
+    service.dismiss();
+    service.dismiss();
+    expect(deps.guideChanged).toHaveBeenCalledTimes(2);
   });
   it('cancels a pending OS follow-up after the guide closes', async () => {
     const { service, deps } = harness();

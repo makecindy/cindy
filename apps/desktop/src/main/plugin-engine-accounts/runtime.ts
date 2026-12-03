@@ -273,7 +273,8 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
   const state = currentRuntime();
   const pool = effectivePluginEnginePool(ref.engineKey);
   const raw = providerAccounts(pool, ref.suffix);
-  if (raw.length === 0) return null;
+  if (raw.length === 0) return [];
+  const now = Date.now();
   return raw.map((account) => {
     const key = accountKey(ref.engineKey, account.id);
     const snapshot = state.status.get(key);
@@ -281,20 +282,236 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const fingerprint = snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
       ? snapshot.status.fingerprint
       : undefined;
-    const models = snapshot?.status?.state === 'signed-in' && snapshot.status.models?.length
+    const models = isStatusFresh(snapshot, now) && snapshot?.status?.state === 'signed-in' && Array.isArray(snapshot.status.models)
       ? new Set(snapshot.status.models)
       : undefined;
+    const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
+    const blocked = model !== undefined && accountBlocked(state, ref.engineKey, account, model);
     return {
       id: account.id,
       label,
       ...(fingerprint ? { accountKey: fingerprint } : {}),
       paused: account.paused,
-      usable: !account.paused && admissibleFor(snapshot, account)
-        && (model === undefined || (offersModel(snapshot, model) && !accountBlocked(state, ref.engineKey, account, model))),
+      usable: !account.paused && !loggingIn && admissibleFor(snapshot, account)
+        && (model === undefined || (offersModel(snapshot, model) && !blocked)),
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
     };
   });
+}
+
+function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boolean {
+  return !!snapshot && now - snapshot.at < (snapshot.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
+}
+
+function isUsageFresh(cached: { usage: GhostHarnessUsage | null; at: number } | undefined, now: number): boolean {
+  return !!cached && now - cached.at < USAGE_FRESH_MS;
+}
+
+/**
+ * Probes only unpaused, non-signing-in accounts of `providerId` whose status or usage cache is
+ * missing or expired (reusing any in-flight per-account reads).
+ */
+export async function warmPluginEnginePoolAccounts(providerId: string): Promise<void> {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
+  const state = currentRuntime();
+  if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
+  const pool = effectivePluginEnginePool(ref.engineKey);
+  const now = Date.now();
+  const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
+  const reads = providerAccounts(pool, ref.suffix)
+    .filter((account) => !account.paused
+      && ![...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id)
+      && (!isStatusFresh(state.status.get(accountKey(ref.engineKey, account.id)), now)
+        || (reportsUsage && !isUsageFresh(state.usage.get(accountKey(ref.engineKey, account.id)), now))))
+    .map((account) => Promise.all([readStatus(state, ref, account.id), readUsage(state, ref, account.id)]).catch(() => undefined));
+  if (reads.length === 0) return;
+  await Promise.all(reads);
+}
+
+export interface LocalPluginEngineCandidateProbeOptions {
+  /**
+   * - `'cached'`: 0ms synchronous check of fresh cache without waking plugin workers; marks cold or
+   *   expired unpaused candidates `pending: true`.
+   * - `'budget'`: probes cold/expired unpaused candidates up to `SELECTION_READ_BUDGET_MS` (2s) and
+   *   returns `pending: true` if still in flight.
+   * - `'wait'`: waits past the 2s budget on still-in-flight candidate probes when the route has no
+   *   already-ready higher-priority candidate.
+   */
+  mode?: 'cached' | 'budget' | 'wait';
+}
+
+export interface LocalPluginEngineCandidateProbeResult {
+  available: boolean;
+  pending: boolean;
+  /** Joins the exact in-flight reads started during `'budget'` without launching new status/usage RPCs. */
+  wait?: () => Promise<boolean>;
+}
+
+/**
+ * Probes whether a local plugin engine candidate (either a specific flattened/pinned `accountId` or
+ * the unflattened provider pool) can run `model`, aligning pinned-vs-pool cooling and cold/expired
+ * sign-in checks with `acquirePluginEngineAccount` without waking paused sibling slots.
+ */
+export async function probeLocalPluginEngineCandidateAvailable(
+  providerId: string,
+  model?: string,
+  accountId?: string,
+  options?: LocalPluginEngineCandidateProbeOptions,
+): Promise<LocalPluginEngineCandidateProbeResult> {
+  const parsed = parsePluginEngineProviderId(providerId);
+  if (!parsed) return { available: true, pending: false };
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return { available: false, pending: false };
+  if (!pluginEngineHasAccountPool(ref.engineKey)) return { available: !accountId, pending: false };
+  const state = currentRuntime();
+  const isOwnerValid = () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  if (!isOwnerValid()) return { available: false, pending: false };
+
+  const evaluate = (afterBudget: boolean): { usable: boolean; probeIds: string[] } => {
+    const latestRef = resolvePluginEngineProvider(providerId);
+    if (!latestRef || !pluginEngineHasAccountPool(latestRef.engineKey)) return { usable: false, probeIds: [] };
+    const pool = effectivePluginEnginePool(latestRef.engineKey);
+    const raw = providerAccounts(pool, latestRef.suffix);
+    if (raw.length === 0) return { usable: false, probeIds: [] };
+    const now = Date.now();
+    const reportsUsage = Boolean(liveEngine(latestRef.engineKey)?.reportsUsage);
+
+    const evaluateSlot = (account: PluginEngineAccountConfig, ignoreCooling: boolean): 'usable' | 'blocked' | 'probe' => {
+      if (account.paused) return 'blocked';
+      if ([...state.logins.values()].some((login) => login.engineKey === latestRef.engineKey && login.accountId === account.id)) {
+        return 'blocked';
+      }
+      if (!ignoreCooling && model !== undefined && accountCooling(state, latestRef.engineKey, account.id, model)) {
+        return 'blocked';
+      }
+      const key = accountKey(latestRef.engineKey, account.id);
+      const snapshot = state.status.get(key);
+      const statusFresh = isStatusFresh(snapshot, now);
+      const usageCached = state.usage.get(key);
+      const usageFresh = !reportsUsage || isUsageFresh(usageCached, now);
+      const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now).limited;
+      if (usageFresh && usageLimited) return 'blocked';
+      if (statusFresh && (!admissibleFor(snapshot, account) || (model !== undefined && !offersModel(snapshot, model)))) {
+        return 'blocked';
+      }
+      if (statusFresh && usageFresh) {
+        return admissibleFor(snapshot, account) && (model === undefined || (offersModel(snapshot, model) && !usageLimited))
+          ? 'usable'
+          : 'blocked';
+      }
+      // Match `acquirePluginEngineAccount`: after the 2s selection read budget expires, any slot
+      // already admissible under its cached snapshot (including a previously confirmed `signed-in`
+      // account whose refresh is slow, or an original `default` login with no negative snapshot)
+      // proceeds immediately while its refresh finishes in the background; only slots that still
+      // lack an admissible/unblocked snapshot (cold added accounts or expired negative/limited
+      // snapshots being re-verified) stay `'probe'`.
+      if (afterBudget) {
+        if (admissibleFor(snapshot, account) && (model === undefined || (offersModel(snapshot, model) && !usageLimited))) {
+          return 'usable';
+        }
+        return 'probe';
+      }
+      return 'probe';
+    };
+
+    if (accountId !== undefined) {
+      const account = raw.find((entry) => entry.id === accountId);
+      if (!account) return { usable: false, probeIds: [] };
+      // Pinned/routed `accountId` always enforces cooling in `acquirePluginEngineAccount` (`readPluginEngineAccountBlocked`).
+      const stateOfSlot = evaluateSlot(account, false);
+      if (stateOfSlot === 'usable') return { usable: true, probeIds: [] };
+      if (stateOfSlot === 'blocked') return { usable: false, probeIds: [] };
+      return { usable: false, probeIds: [account.id] };
+    }
+
+    const distinctActiveAccounts = new Set(raw.filter((account) => !account.paused).map((account) => {
+      const snap = state.status.get(accountKey(latestRef.engineKey, account.id));
+      return snap?.status?.state === 'signed-in' && snap.status.fingerprint
+        ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
+    })).size;
+    const ignoreCooling = distinctActiveAccounts < 2;
+    const probeIds: string[] = [];
+    for (const account of raw) {
+      const stateOfSlot = evaluateSlot(account, ignoreCooling);
+      if (stateOfSlot === 'usable') return { usable: true, probeIds: [] };
+      if (stateOfSlot === 'probe') probeIds.push(account.id);
+    }
+    return { usable: false, probeIds };
+  };
+
+  const mode = options?.mode ?? 'wait';
+  const first = evaluate(false);
+  if (first.usable) return { available: true, pending: false };
+  if (first.probeIds.length === 0) return { available: false, pending: false };
+  if (mode === 'cached') return { available: false, pending: true };
+
+  const now = Date.now();
+  const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
+  const pending = new Set<Promise<unknown>>();
+  for (const id of first.probeIds) {
+    const key = accountKey(ref.engineKey, id);
+    const statusFresh = isStatusFresh(state.status.get(key), now);
+    const usageFresh = !reportsUsage || isUsageFresh(state.usage.get(key), now);
+    if (statusFresh && usageFresh) continue;
+    const read = Promise.all([
+      statusFresh ? Promise.resolve() : readStatus(state, ref, id),
+      usageFresh ? Promise.resolve() : readUsage(state, ref, id),
+    ]);
+    pending.add(read);
+    void read.finally(() => pending.delete(read)).catch(() => {});
+  }
+  if (pending.size === 0) {
+    const settled = evaluate(true);
+    return { available: settled.usable, pending: false };
+  }
+
+  let waitPromise: Promise<boolean> | null = null;
+  const waitRemaining = (): Promise<boolean> => {
+    waitPromise ??= (async () => {
+      while (pending.size > 0) {
+        await Promise.race(pending);
+        if (!isOwnerValid()) return false;
+        const next = evaluate(true);
+        if (next.usable) return true;
+        if (next.probeIds.length === 0) return false;
+      }
+      if (!isOwnerValid()) return false;
+      return evaluate(true).usable;
+    })();
+    return waitPromise;
+  };
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.all([...pending]),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, SELECTION_READ_BUDGET_MS); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (!isOwnerValid()) return { available: false, pending: false };
+  const afterBudget = evaluate(true);
+  if (afterBudget.usable) return { available: true, pending: false };
+  const stillPending = pending.size > 0 && afterBudget.probeIds.length > 0;
+  if (mode === 'budget') {
+    return stillPending
+      ? { available: false, pending: true, wait: waitRemaining }
+      : { available: false, pending: false };
+  }
+  if (!stillPending) return { available: false, pending: false };
+  return { available: await waitRemaining(), pending: false };
+}
+
+export async function checkLocalPluginEngineCandidateAvailable(
+  providerId: string,
+  model?: string,
+  accountId?: string,
+  options?: LocalPluginEngineCandidateProbeOptions,
+): Promise<boolean> {
+  return (await probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options)).available;
 }
 
 /** Pins a session to a specific plugin engine account picked by Smart Routing. */
@@ -332,6 +549,24 @@ export function displayIdentity(status: GhostHarnessAccountStatus | null | undef
   return status?.identity?.email ?? status?.identity?.name ?? status?.identity?.detail;
 }
 
+function reportedModelSet(status: GhostHarnessAccountStatus | null | undefined): Set<string> | undefined {
+  return status?.state === 'signed-in' && Array.isArray(status.models) ? new Set(status.models) : undefined;
+}
+
+function sameReportedModels(
+  left: GhostHarnessAccountStatus | null | undefined,
+  right: GhostHarnessAccountStatus | null | undefined,
+): boolean {
+  const a = reportedModelSet(left);
+  const b = reportedModelSet(right);
+  if (!a && !b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const model of a) {
+    if (!b.has(model)) return false;
+  }
+  return true;
+}
+
 async function readStatus(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
@@ -353,14 +588,22 @@ async function readStatus(
       return { status: null, failed: true, at: Date.now(), requestedAt };
     }
   })().then(snapshot => {
-    if (runtime !== state) return snapshot;
+    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return snapshot;
     // A newer forced probe (including confirmation after login) owns the cache.
     const current = state.statusFlights.get(key);
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
-    if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
-      || needsVerification(previous) !== needsVerification(snapshot)))
+    const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    const admissibilityChanged = poolAccount
+      ? admissibleFor(previous, poolAccount) !== admissibleFor(snapshot, poolAccount)
+      : (previous ? previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed : snapshot.status?.state === 'signed-in');
+    if (
+      admissibilityChanged
+      || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
+      || needsVerification(previous) !== needsVerification(snapshot)
+      || !sameReportedModels(previous?.status, snapshot.status)
+    )
       changed(ref.engineKey);
     const hadUsage = !!state.usage.get(key)?.usage;
     if (blocksUsage(snapshot) && (hadUsage || (previous?.status?.state === 'signed-in' && !blocksUsage(previous)))) {
@@ -377,7 +620,13 @@ async function readStatus(
         // both caches, so its stale null cannot win and the registry's manual cooldown is cleared.
         await state.usageFlights.get(key)?.catch(() => {});
         const current = state.status.get(key);
-        if (runtime !== state || current?.status?.state !== 'signed-in' || blocksUsage(current)) return;
+        if (
+          runtime !== state
+          || state.owner !== activeOwnerScopeKey()
+          || isAppSessionBoundaryPending()
+          || current?.status?.state !== 'signed-in'
+          || blocksUsage(current)
+        ) return;
         invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
         await readUsage(state, ref, accountId, true);
       })().catch(() => {});
@@ -438,15 +687,23 @@ async function readUsage(
       usage = cached?.usage ?? null;
     }
     const probedAt = Date.now();
-    if (probeResult !== undefined && runtime === state) {
-      await state.statusFlights.get(key);
+    if (probeResult !== undefined && runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+      await state.statusFlights.get(key)?.catch(() => {});
       const snapshot = state.status.get(key);
-      if (runtime === state && snapshot?.status?.state === 'signed-in' && snapshot.requestedAt <= probedAt
-        && (probeResult === null) !== needsVerification(snapshot)) {
+      if (
+        runtime === state
+        && state.owner === activeOwnerScopeKey()
+        && !isAppSessionBoundaryPending()
+        && snapshot
+        && !snapshot.failed
+        && snapshot.status?.state === 'signed-in'
+        && snapshot.requestedAt <= probedAt
+        && (probeResult === null) !== needsVerification(snapshot)
+      ) {
         await readStatus(state, ref, accountId, true);
       }
     }
-    if (runtime !== state) return null;
+    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
     if (blocksUsage(state.status.get(key))) usage = null;
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
