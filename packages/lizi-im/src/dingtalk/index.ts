@@ -1161,13 +1161,14 @@ function safeMarkdownChunkBoundary(
   let result = boundary;
   const maxAdjustments = links.length + formatting.length + 4;
   for (let attempts = 0; attempts < maxAdjustments; attempts += 1) {
-    const escapedCharacter = text.charCodeAt(result);
+    const escapeEnd = text[result] === "\n" && text[result - 1] === "\r" ? result - 1 : result;
+    const escapedCharacter = text.charCodeAt(escapeEnd);
     const punctuation = (escapedCharacter >= 33 && escapedCharacter <= 47) ||
       (escapedCharacter >= 58 && escapedCharacter <= 64) ||
       (escapedCharacter >= 91 && escapedCharacter <= 96) ||
       (escapedCharacter >= 123 && escapedCharacter <= 126);
-    if (punctuation && markdownEscaped(text, result)) {
-      result = result - 1 > chunkStart ? result - 1 : result + 1;
+    if ((punctuation || escapedCharacter === 10 || escapedCharacter === 13) && markdownEscaped(text, escapeEnd)) {
+      result = escapeEnd - 1 > chunkStart ? escapeEnd - 1 : result + 1;
       continue;
     }
     const run = delimiterRuns.find((span) => span.start < result && result < span.end);
@@ -1237,7 +1238,7 @@ function findMarkdownChunkSpans(text: string): {
       index += 1;
       continue;
     }
-    if (char === "\n" || char === "\r") labelOpeners.length = 0;
+    if (char === "\n" && blockBoundaries.has(index)) labelOpeners.length = 0;
     if (char === "[") labelOpeners.push(index);
     if (char !== "]") continue;
     const start = labelOpeners.pop();
@@ -1379,6 +1380,15 @@ function isMarkdownFenceOpener(marker: string, info: string): boolean {
   return marker[0] !== "`" || !info.includes("`");
 }
 
+function expandMarkdownTabs(line: string): string {
+  let extraColumns = 0;
+  return line.replace(/\t/g, (_tab, index: number) => {
+    const width = 4 - (index + extraColumns) % 4;
+    extraColumns += width - 1;
+    return " ".repeat(width);
+  });
+}
+
 function markdownInlineBlockBoundaries(text: string): Set<number> {
   const boundaries = new Set<number>();
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
@@ -1393,9 +1403,10 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
   let listIndents: number[] = [];
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
-    const quote = line[0].match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+    const lineText = expandMarkdownTabs(line[0]);
+    const quote = lineText.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
     let quoteDepth = quote.replace(/[^>]/g, "").length;
-    let content = line[0].slice(quote.length).replace(/\r?\n$/, "");
+    let content = lineText.slice(quote.length).replace(/\r?\n$/, "");
     const indent = quote.length + (content.match(/^[ \t]*/)?.[0].length ?? 0);
     if (previous && content.trim() && (!previous.content.trim() ||
       startsBlock(previous.content) || startsBlock(content))) {
@@ -1451,9 +1462,10 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
   let indentedBlock = false;
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
-    const quote = line[0].match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
-    const indent = quote.length + (line[0].slice(quote.length).match(/^[ \t]*/)?.[0].length ?? 0);
-    const blank = !line[0].slice(quote.length).trim();
+    const lineText = expandMarkdownTabs(line[0]);
+    const quote = lineText.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
+    const indent = quote.length + (lineText.slice(quote.length).match(/^[ \t]*/)?.[0].length ?? 0);
+    const blank = !lineText.slice(quote.length).trim();
     if (!fence && !blank && blockBoundaries.has(line.index - 1)) {
       while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
     }
@@ -1467,9 +1479,9 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
       }
       const base = Math.max(quote.length, listIndents[low - 1] ?? 0);
       // Inside a fence, list-looking code cannot introduce a new container.
-      const containers = markdownContainerPrefix(line[0].slice(base), !fence);
+      const containers = markdownContainerPrefix(lineText.slice(base), !fence);
       return {
-        content: line[0].slice(base + containers.length).replace(/\r?\n$/, ""),
+        content: lineText.slice(base + containers.length).replace(/\r?\n$/, ""),
         quoteDepth: quote.replace(/[^>]/g, "").length + containers.quoteDepth,
         listIndents: containers.listIndents.map((value) => base + value),
       };
@@ -1507,9 +1519,12 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
   }
   if (fence) ranges.push({ start: fence.start, end: text.length, block: true });
 
-  const ticks = [...text.matchAll(/`+/g)].filter((match) =>
-    !ranges.some((range) => range.start <= match.index && match.index < range.end),
-  );
+  const blocks = ranges.slice();
+  let blockIndex = 0;
+  const ticks = [...text.matchAll(/`+/g)].filter((match) => {
+    while (blocks[blockIndex] && blocks[blockIndex].end <= match.index) blockIndex += 1;
+    return !blocks[blockIndex] || match.index < blocks[blockIndex].start;
+  });
   const next = new Map<number, number>();
   const closing = new Map<number, number>();
   const boundaries = [...blockBoundaries];
@@ -1524,12 +1539,14 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
     if (end !== undefined) closing.set(index, end);
     next.set(length, index);
   }
+  blockIndex = 0;
   for (let index = 0; index < ticks.length; index += 1) {
     if (markdownEscaped(text, ticks[index].index)) continue;
     const end = closing.get(index);
     if (end === undefined) continue;
+    while (blocks[blockIndex] && blocks[blockIndex].end <= ticks[index].index) blockIndex += 1;
     if (/\n[ \t]*\n/.test(text.slice(ticks[index].index, ticks[end].index)) ||
-      ranges.some((range) => ticks[index].index < range.start && range.start < ticks[end].index)) continue;
+      (blocks[blockIndex] && blocks[blockIndex].start < ticks[end].index)) continue;
     ranges.push({ start: ticks[index].index, end: ticks[end].index + ticks[end][0].length });
     index = end;
   }

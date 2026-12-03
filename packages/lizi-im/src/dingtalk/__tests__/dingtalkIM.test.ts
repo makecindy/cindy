@@ -225,7 +225,62 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
-  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n"])("escapes an outside image after code block %s", async (prefix) => {
+  it.each(["\n", "\r\n"])("keeps hard-break escapes with %j line endings", async (newline) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result${newline}${"x".repeat(2000)}\\${newline}${"y".repeat(2000)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.join("")).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= 3500 && !chunk.endsWith("\\") && !chunk.endsWith("\\\r"))).toBe(true);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["", `# Result\n${"x".repeat(3480)}`])("preserves soft-line links after %s", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const link = "[first\nsecond](https://example.com/path)";
+    const text = prefix + link;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.some((chunk) => chunk.includes(link))).toBe(true);
+      expect(chunks.join("")).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("preserves many code ranges without changing code image examples", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${"~~~\n![code](url)\n~~~\n`![inline](url)`\n\n".repeat(200)}`.trim();
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.join("")).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n", "> \t"])("escapes an outside image after code block %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
@@ -582,7 +637,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["`![alt](url)`", "```\n![alt](url)\n```", "~~~\n![alt](url)\n~~~", "`lead\n```literal``` ![alt](url)`"])("preserves image-like text inside code %s", async (code) => {
+  it.each(["`![alt](url)`", "```\n![alt](url)\n```", "~~~\n![alt](url)\n~~~", "`lead\n```literal``` ![alt](url)`", "\t![alt](url)", " \t![alt](url)", "> \t  ![alt](url)", "- item\n\n\t  ![alt](url)"])("preserves image-like text inside code %s", async (code) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
