@@ -139,6 +139,7 @@ export default {
       await self.scrollIntoViewIfNeeded();
       await ui.capture('blocked', { locator: self });
       // macOS cannot end one device's sessions, so the confirmation says they stay open; cancelling keeps the device.
+      await section.getByRole('button', { name: await k('listHeading', { count: 1 }) }).click();
       await section.locator('li').filter({ hasText: 'MacBook Air' }).getByRole('button', { name: await k('remove'), exact: true }).click();
       const confirm = page.getByRole('alertdialog');
       await confirm.getByText(await k('removeDeviceConfirm.bodyKeepsSessions', { name: 'MacBook Air' })).waitFor();
@@ -148,9 +149,7 @@ export default {
       await section.getByText('MacBook Air', { exact: true }).waitFor();
       // Restore default: off on a Mac; the list and guidance go away.
       await section.getByRole('button', { name: await ui.t('settings.defaults.restore') }).click();
-      await page.waitForFunction(
-        () => document.querySelector('#settings-search-target-remote-ssh-access [role="switch"]')?.getAttribute('aria-checked') === 'false',
-      );
+      await section.getByRole('switch', { checked: false }).waitFor();
       assert.equal(await section.getByText(await k('blocked.REMOTE_LOGIN_OFF')).count(), 0);
       assert.equal(await section.getByRole('button', { name: await k('addKey') }).count(), 0);
       await ui.capture('restored-default', { locator: self });

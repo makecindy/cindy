@@ -22,6 +22,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import appI18n from 'i18next';
 
 import { Button } from '@/components/ui/button';
+import { Collapse } from '@/components/ui/collapse';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Input, Textarea } from '@/components/ui/input';
@@ -486,13 +487,16 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
             </div>
           )}
           <div className="flex flex-col border-t border-[var(--border-default)] pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              tone="quiet"
+              size="xs"
               data-settings-search-action="Expand or collapse the list of devices and public keys allowed to SSH into this computer"
               aria-expanded={listOpen}
               aria-controls={listId}
               onClick={() => setListOpen((open) => !open)}
-              className="-ml-1 flex w-fit items-center gap-1 rounded-md px-1 py-0.5 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
+              className="-ml-1 self-start gap-1 px-1 text-left text-11 font-normal"
             >
               <ChevronRight
                 size={12}
@@ -503,9 +507,9 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
                 )}
               />
               <span>{t('settings.remoteControl.sshAccess.listHeading', { count: rows })}</span>
-            </button>
-            {listOpen && (
-              <div id={listId}>
+            </Button>
+            <div id={listId} inert={!listOpen}>
+              <Collapse open={listOpen}>
                 {rows === 0 ? (
                   <p className="py-1.5 text-12 text-[var(--text-tertiary)]">{t('settings.remoteControl.sshAccess.listEmpty')}</p>
                 ) : (
@@ -535,8 +539,8 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
                     ))}
                   </ul>
                 )}
-              </div>
-            )}
+              </Collapse>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button

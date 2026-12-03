@@ -74,8 +74,9 @@ async function renderSetting() {
   return view;
 }
 
-function expandList(count = 2) {
-  fireEvent.click(screen.getByRole('button', { name: `settings.remoteControl.sshAccess.listHeading {"count":${count}}` }));
+async function expandList() {
+  fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.sshAccess.listHeading {"count":2}' }));
+  await screen.findAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' });
 }
 
 beforeEach(() => { toast.success.mockReset(); toast.warning.mockReset(); toast.error.mockReset(); });
@@ -112,9 +113,18 @@ describe('SshAccessSetting (this computer)', () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Studio Mac')).toBeTruthy();
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('Studio Mac')).toBeNull();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      const panel = document.getElementById(toggle.getAttribute('aria-controls')!);
+      expect(panel?.hasAttribute('inert')).toBe(true);
+      expect(panel?.textContent).toContain('Studio Mac');
+      act(() => { vi.runOnlyPendingTimers(); });
+      expect(screen.queryByText('Studio Mac')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
     fireEvent.click(screen.getByRole('switch', { name: 'settings.remoteControl.sshAccess.title' }));
     await act(async () => {});
     expect(api.setEnabled).toHaveBeenCalledWith(false);
@@ -141,7 +151,7 @@ describe('SshAccessSetting (this computer)', () => {
   it('revokes a device only after a confirmation that says remote control goes too, and removes a manual key directly', async () => {
     const { api } = stubApi(base);
     await renderSetting();
-    expandList();
+    await expandList();
     const removeButtons = screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' });
     expect(screen.getByText('Studio Mac')).toBeTruthy();
     expect(screen.getByText('settings.remoteControl.sshAccess.manualMeta {"fingerprint":"SHA256:9fQ2…k1Zc"}')).toBeTruthy();
@@ -175,7 +185,7 @@ describe('SshAccessSetting (this computer)', () => {
     const state = { ...base, endsDeviceSessions };
     stubApi(state, { removeDevice: vi.fn(async () => ({ state: { ...state, devices: [] }, revoked: true, sessions })) });
     await renderSetting();
-    expandList();
+    await expandList();
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' })[0]!);
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(`settings.remoteControl.sshAccess.removeDeviceConfirm.${body} {"name":"Studio Mac"}`)).toBeTruthy();
@@ -191,7 +201,7 @@ describe('SshAccessSetting (this computer)', () => {
       removeKey: vi.fn(async () => { throw new Error('[INTERNAL] authorized keys could not be written'); }),
     });
     await renderSetting();
-    expandList();
+    await expandList();
     fireEvent.click(screen.getByRole('switch', { name: 'settings.remoteControl.sshAccess.title' }));
     await act(async () => {});
     fireEvent.click(screen.getAllByRole('button', { name: 'settings.remoteControl.sshAccess.remove' })[1]!);
