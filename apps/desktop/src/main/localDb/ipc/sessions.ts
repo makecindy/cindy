@@ -1768,12 +1768,7 @@ export function registerSessionIpc(
     if (p.notificationsMuted !== undefined && typeof p.notificationsMuted !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'notificationsMuted must be a boolean');
     }
-    invalidateSessionGetFlight(sid);
-    try {
-      return await updateSessionInDb(sid, p, opts);
-    } finally {
-      invalidateSessionGetFlight(sid);
-    }
+    return updateSessionInDb(sid, p, opts);
   });
 
   // 窄口径会话元数据编辑(status / title / pinnedAt)。专为 device-link 控制端**远程**
@@ -1783,12 +1778,7 @@ export function registerSessionIpc(
   // 仅被隧道(远程操作)调到 —— 本机操作走 sessions:update + renderer 乐观更新。
   ipcMain.handle('local-db:sessions:discard-unused', async (_e, id: unknown) => {
     const sid = requireString(id, 'id');
-    invalidateSessionGetFlight(sid);
-    try {
-      return await patchSessionMetaInDb(sid, { status: 'deleted' }, { unusedOnly: true });
-    } finally {
-      invalidateSessionGetFlight(sid);
-    }
+    return patchSessionMetaInDb(sid, { status: 'deleted' }, { unusedOnly: true });
   });
 
   ipcMain.handle(SESSION_DELETE_STATUS_CHANNEL, (_e, ...args: unknown[]) => readRemoteSessionDeletionStatus(args));
@@ -1796,17 +1786,12 @@ export function registerSessionIpc(
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
-    invalidateSessionGetFlight(sid);
-    try {
-      const updated = await patchSessionMetaInDb(
-        sid,
-        p as Parameters<typeof patchSessionMetaInDb>[1],
-        { isBusyForArchive },
-      );
-      return updated;
-    } finally {
-      invalidateSessionGetFlight(sid);
-    }
+    const updated = await patchSessionMetaInDb(
+      sid,
+      p as Parameters<typeof patchSessionMetaInDb>[1],
+      { isBusyForArchive },
+    );
+    return updated;
   });
 
   ipcMain.handle(PROJECT_ARCHIVE_CHANNEL, async (event, input: unknown) => {
