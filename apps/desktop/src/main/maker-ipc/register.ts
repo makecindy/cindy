@@ -46,7 +46,7 @@ import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
-import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
+import { manageAppPreferences, registerPreferenceControlIpc } from '../app-settings/preferences.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
 import type { McpSetupProposal, McpSetupRequest } from '../../shared/mcpSetup.js';
@@ -9873,6 +9873,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     // 托管云实例用实例自己保存的个性化正文，不用控制端传来的副本。
     if (getInstanceConfig()) await captureHostPersonalization(o);
+    // 本地任务：预检窗口可能横跨一次提示词保存（请求快照已旧，会话尚未入
+    // activeSessions、不在启动栅栏捕获范围内）。发布前向 app 窗口现读最新值，
+    // 读不到（窗口未就绪/账号边界/远程机器）保留快照，由保存即退役机制在
+    // 下一次发送收敛。
+    if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
+      try {
+        const fresh = await manageAppPreferences('user-prompt');
+        if (typeof fresh.userPrompt === 'string' && fresh.userPrompt !== o.userPrompt) {
+          // CreateOpts 与 HostStartupPreferences 的 userPrompt 都是 readonly；
+          // 仓库惯例用局部投影解除（同 remoteHostId 的 mutableCreateOpts 先例）。
+          const mutable = o as {
+            userPrompt?: string;
+            hostStartupPreferences: { userPrompt?: string };
+          };
+          mutable.userPrompt = fresh.userPrompt;
+          mutable.hostStartupPreferences.userPrompt = fresh.userPrompt;
+        }
+      } catch { /* 预检快照兜底 */ }
+    }
     startTimer.lap('workdir');
     assertAccess?.();
     // Plugin engines bring their own models and sign-in: never wait on (or fail with) the Cindy
