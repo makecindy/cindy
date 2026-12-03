@@ -2347,8 +2347,16 @@ it('routes plugin management with an exact device and namespace through the MCP 
     }, expect.any(AbortSignal));
     // #15034: the production tools/list response accompanies even an ordinary chat turn.
     const tool = (await client.listTools()).tools.find(entry => entry.name === 'ghost_plugin_settings');
-    expect(tool).toBeDefined();
-    expect(JSON.stringify(tool!.inputSchema)).not.toContain('"$ref"');
+    // Check the advertised update value itself: a string-only declaration also has no refs.
+    expect(tool?.inputSchema.properties?.operation).toEqual(expect.objectContaining({
+      oneOf: expect.arrayContaining([expect.objectContaining({
+        properties: expect.objectContaining({
+          action: expect.objectContaining({ const: 'update' }),
+          value: { description: expect.any(String) },
+        }),
+        required: expect.arrayContaining(['value']),
+      })]),
+    }));
     const update = { action: 'update', key: 'digest', revision: 'r1' };
     for (const value of [false, 0, '', null, [{ a: 1 }], { nested: [null, { enabled: false }] }]) {
       const settings = { ...update, value };
