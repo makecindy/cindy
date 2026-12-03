@@ -3457,23 +3457,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('update-get-status'),
   getAutoUpdateSettings: (): Promise<{
     autoRelaunchOnIdle: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
+    defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
     unattendedInstallSupported?: boolean;
+    timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-get'),
   setAutoUpdateSettings: (settings: {
-    autoRelaunchOnIdle: boolean;
+    autoRelaunchOnIdle?: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
   }): Promise<{
     autoRelaunchOnIdle: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
+    defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
     unattendedInstallSupported?: boolean;
+    timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-set', settings),
   resetAutoUpdateSettings: (): Promise<{
     autoRelaunchOnIdle: boolean;
+    autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
+    defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
     unattendedInstallSupported?: boolean;
+    timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-reset'),
   // beta 测试渠道(设备级)开关
   getUpdateChannelSettings: (): Promise<{
@@ -5607,6 +5617,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   deviceLink: {
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
+    cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST),
+    cloudComputerPower: (
+      request: import('../shared/cloudComputer').CloudComputerPowerRequest,
+    ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, request),
+    cloudComputerReconnect: (
+      computerId: string,
+    ): Promise<import('../shared/cloudComputer').CloudComputerReconnectResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RECONNECT, { computerId }),
     confirmSkillMutation: (deviceId: string, operationId: string): Promise<import('../shared/remoteSkills').RemoteSkillReceipt> => ipcRenderer.invoke('device-link:confirm-skill-mutation', { deviceId, operationId }),
     pickPluginPackage: (deviceId: string): Promise<{ attachment: string } | null> => ipcRenderer.invoke('device-link:pick-plugin-package', deviceId),
     taskMigration: (deviceId: string | null, request: import('@cindy/device-link').TaskMigrationRequest): Promise<import('@cindy/device-link').TaskMigrationView> =>
@@ -9058,7 +9078,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:images:retry', sessionId, imageId),
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:retry-last-error', sessionId, opts),
       clearError: (
@@ -9125,6 +9145,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         opts?: { expectedClearBoundaryMs?: number | null },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      setHold: (
+        sessionId: string,
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null },
+      ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
+        ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (
         sessionId: string,
         lockId: string,

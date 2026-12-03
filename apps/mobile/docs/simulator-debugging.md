@@ -768,7 +768,7 @@ Run this checklist:
 - Restart Metro after env changes.
 - Reload the development client and watch Metro print a new bundle.
 - Reinstall the development client after native config changes.
-- Run `pnpm --filter mobile typecheck` when TypeScript changed.
+- Run `pnpm mobile:typecheck` when TypeScript changed.
 - Run the narrow relevant test when there is one.
 - Manually touch the exact path that regressed in the simulator.
 - Run `pnpm mobile:sim:logcheck` afterward and report its result.

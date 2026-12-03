@@ -340,6 +340,7 @@ import { AddDirectoryPanel } from './AddDirectoryPanel';
 import { applyListBackspace } from '@/lib/composerListContinuation';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { getAppShortcutCombos } from '@/lib/appShortcutStore';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { getNextPermissionMode } from '@/lib/permissionModeCycle';
 import { matchesKeyboardEvent } from '../../../shared/appShortcuts';
 import {
@@ -8061,7 +8062,11 @@ export function ChatInput({
         const latest = makerChatStore.getSnapshot(sessionId).inputRecovery;
         if (selected && retryClientId !== undefined && expectedSwitchRevision !== undefined && currentSessionIdRef.current === sessionId
           && latest?.kind === 'queue-head' && latest.clientId === retryClientId) {
-          await makerChatStore.retryLastError(sessionId, { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision });
+          await makerChatStore.retryLastError(
+            sessionId,
+            { expectedQueueHeadClientId: retryClientId, expectedSwitchRevision },
+            { ownerConfirmed: true, confirmedRecoveryClientId: retryClientId },
+          );
         }
         return selected;
       },
@@ -8713,6 +8718,8 @@ export function ChatInput({
     };
   }, []);
 
+  const cyclePermissionShortcut = useAppShortcutDisplay('cycle-permission-mode');
+  const openModelPickerShortcut = useAppShortcutDisplay('open-model-picker');
   const [shortcutModelPickerToggleRequest, setShortcutModelPickerToggleRequest] = useState(0);
   useEffect(() => {
     if (!ownsHardwareComposerActions) return;
@@ -10245,6 +10252,11 @@ export function ChatInput({
                     {...(pluginEnginePermissionModes ? { pluginEngineModes: pluginEnginePermissionModes } : {})}
                     deviceId={deviceLinkDeviceId ?? undefined}
                     disabled={composerEditorLocked || settingsLocked || sharedGuest}
+                    shortcut={
+                      !isCreateAgentVariant && !composerEditorLocked && !settingsLocked && !sharedGuest
+                        ? cyclePermissionShortcut || undefined
+                        : undefined
+                    }
                     dense={effectiveDenseToolbar}
                     iconOnly={Boolean(sessionId) || useUltraCompactToolbar}
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
@@ -10313,6 +10325,11 @@ export function ChatInput({
                     draftModelPending={draftModelPending}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
+                    shortcut={
+                      ownsHardwareComposerActions && !isCreateAgentVariant
+                        ? openModelPickerShortcut || undefined
+                        : undefined
+                    }
                     onOpenRequestConsumed={onModelPickerRequestConsumed}
                     sshCodex={sshCodexCatalog}
                     // 选中态一律是会话 / 草稿持有的 **wire model id**(sessions.model 或

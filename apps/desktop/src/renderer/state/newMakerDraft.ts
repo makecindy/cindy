@@ -238,9 +238,9 @@ export interface NewMakerDraft {
    */
   modelGroup: ModelGroupSelection | null;
   /**
-   * 用户在某个供应商自己那一格里选的模型(「只用这一家」，2026-11-30 用户裁决)：它已经并进一条合并的供应商时，
+   * 用户在某个供应商或插件引擎自己那一格里选的模型(「只用这一家」，2026-11-30 用户裁决)：它已经并进一条合并的供应商时，
    * 也不交给那条路由。缺省 false——升级前存下的草稿没有这个标记，照旧算作交给路由(implicitSourceRouteSelection)，
-   * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由、插件模型或插件引擎即清除。
+   * 这样老用户的选择行为不变；之后再在某一家那一格里选一次，才是只用它。选了路由或插件模型即清除。
    */
   sourcePinned: boolean;
   /**
@@ -1412,7 +1412,7 @@ export function applyPluginEngineDraftRoute(route: {
     },
     pluginModel: null,
     modelGroup: null,
-    sourcePinned: false,
+    sourcePinned: true,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
     ...(leavesRemoteTask
       ? {

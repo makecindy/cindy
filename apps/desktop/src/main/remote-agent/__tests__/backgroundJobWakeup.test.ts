@@ -33,6 +33,12 @@ import {
   type BackgroundJobExitEvent,
   type RemoteExecBackgroundContinuation,
 } from '../controller/backgroundJobWakeup';
+import {
+  admitTaskAction,
+  assertTaskActionCurrent,
+  hasTaskActionAuthorization,
+  TaskActionAuthorizationError,
+} from '../../maker-ipc/taskActionAuthorization';
 import { RemoteExecutor } from '../executor/executor';
 import { ExecutorGate } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
@@ -293,6 +299,66 @@ describe('RemoteExecBackgroundNotifier', () => {
     const [freshMessage] = [...queued.values()];
     expect(freshMessage).toContain('bash_fresh');
     expect(freshMessage).not.toContain('bash_consumed');
+  });
+
+  // 2026-12-02 现场：后台命令退出回调继承了其它会话已过期的 send_to_session 授权上下文，
+  // sendToSessionInternal -> assertTaskActionCurrent() 抛 TASK_ACTION_AUTHORIZATION_EXPIRED
+  // 后被 flush() 捕获记 warn 并丢弃唤醒。
+  it('dispatches background continuations without inheriting an expired ambient task-action context', async () => {
+    // Use real zero-delay timers so Node's AsyncLocalStorage genuinely propagates into setTimeout
+    // (fake timers drop ALS context on scheduled callbacks and would mask a missing exit).
+    let current = true;
+    const decision = await admitTaskAction(
+      { sessionId: 'other-session', server: 'cindy_helper', tool: 'send_to_session', args: { targetSessionId: 'other' } },
+      {
+        key: 'expired-input',
+        ownerInput: true,
+        delegated: true,
+        assertCurrent: async () => {
+          if (!current) throw new TaskActionAuthorizationError('The active input changed.');
+        },
+      },
+    );
+    if (!decision.ok || !decision.run) throw new Error('expected ambient task action to be admitted');
+
+    const warn = vi.fn();
+    let dispatchSawAuth: boolean | undefined;
+    let timerSawStore: boolean | undefined;
+    const dispatched: string[] = [];
+    const notifier = new RemoteExecBackgroundNotifier({
+      sessionId: 'sess-bg-isolated',
+      continuation: {
+        dispatch: vi.fn(async (input) => {
+          dispatchSawAuth = hasTaskActionAuthorization();
+          // Mirrors sendToSessionInternal's opening assertTaskActionCurrent() check.
+          await assertTaskActionCurrent();
+          input.assertDispatchCurrent?.();
+          dispatched.push(input.message);
+          return { ok: true, queuedMessageId: input.clientId };
+        }),
+      },
+      newId: () => 'id-isolated',
+      coalesceMs: 0,
+      log: { warn },
+    });
+
+    await decision.run(async () => {
+      setTimeout(() => {
+        timerSawStore = hasTaskActionAuthorization();
+      }, 0);
+      notifier.onJobExited({ id: 'bash_after_expiry', exitCode: 0, errored: false }, notifier.currentEpoch());
+    });
+    // The unrelated send_to_session action expires before the debounce timer fires.
+    current = false;
+
+    await vi.waitFor(() => {
+      expect(timerSawStore).toBe(true);
+      expect(dispatched).toHaveLength(1);
+    });
+
+    expect(dispatchSawAuth).toBe(false);
+    expect(dispatched[0]).toContain('bash_after_expiry completed (exit code 0)');
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
