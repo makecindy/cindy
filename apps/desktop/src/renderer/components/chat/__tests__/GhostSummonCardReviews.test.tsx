@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import type { PropsWithChildren } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { ChatSessionFileProvider, type ChatSessionFileContextValue } from '../ChatSessionFileContext';
 import { GhostFulfillmentContext, GhostSummonCard } from '../GhostSummonCard';
 import { CARD_EXPAND_TOGGLE_EVENT } from '../GhostToolCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -13,6 +15,14 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args
 const reviewTarget = vi.fn();
 const myReview = vi.fn();
 const putMyReview = vi.fn();
+const localSession: ChatSessionFileContextValue = {
+  sessionId: 'review-session', workingDir: '', origin: { kind: 'local' }, localConfirmed: true,
+};
+
+function LocalReviewSession({ children }: PropsWithChildren) {
+  return <ChatSessionFileProvider value={localSession}>{children}</ChatSessionFileProvider>;
+}
+
 let generation = 0;
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -31,7 +41,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it.each([true, false])('opens reviews independently while running=%s, without mount-time requests', async running => {
   render(<GhostFulfillmentContext.Provider value={new Map([['message', { ghostIds: new Set(['_root__one', '_root__two']), pendingGhostIds: new Set(['_root__two']), running }]])}>
     <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" running={running} />
-  </GhostFulfillmentContext.Provider>);
+  </GhostFulfillmentContext.Provider>, { wrapper: LocalReviewSession });
   expect(reviewTarget).not.toHaveBeenCalled();
   expect(myReview).not.toHaveBeenCalled();
   expect(screen.queryByRole('form')).toBeNull();
@@ -54,8 +64,24 @@ it.each([true, false])('opens reviews independently while running=%s, without mo
   expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.open' }).querySelector('svg')?.getAttribute('fill')).toBe('none');
 });
 
+// A remote invocation can share an instance key with a locally installed plugin.
+it.each([
+  ['a linked device', { kind: 'device', deviceId: 'review-device' }],
+  ['an SSH workspace', { kind: 'ssh', remoteHostId: 'review-host' }],
+  ['unresolved session ownership', { kind: 'local' }],
+] as const)('withholds local reviews for %s', (_state, origin) => {
+  render(<ChatSessionFileProvider value={{ ...localSession, origin, localConfirmed: false }}>
+    <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" />
+  </ChatSessionFileProvider>);
+
+  expect(screen.getByRole('button', { name: /one/ })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.open' })).toBeNull();
+  expect(reviewTarget).not.toHaveBeenCalled();
+});
+
 it('never offers plugin reviews for Host capabilities', () => {
-  render(<GhostSummonCard directive={{ kind: 'host-capability', capability: 'ios-simulator', route: 'cindy_ios_simulator', name: 'Simulator', ghostId: 'one', raw: '' }} />);
+  render(<GhostSummonCard directive={{ kind: 'host-capability', capability: 'ios-simulator', route: 'cindy_ios_simulator', name: 'Simulator', ghostId: 'one', raw: '' }} />,
+    { wrapper: LocalReviewSession });
   expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.open' })).toBeNull();
   expect(reviewTarget).not.toHaveBeenCalled();
 });
@@ -68,7 +94,7 @@ it('uses the review entrance as the scroll anchor only after the save resolves',
     ghostIds: new Set(['_root__one']), pendingGhostIds: new Set(), running: false,
   }]])}>
     <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" />
-  </GhostFulfillmentContext.Provider>);
+  </GhostFulfillmentContext.Provider>, { wrapper: LocalReviewSession });
   const entrance = screen.getByRole('button', { name: 'settings.ghosts.reviews.open' });
   const anchor = vi.fn((event: Event) => event.target);
   container.addEventListener(CARD_EXPAND_TOGGLE_EVENT, anchor);
@@ -91,7 +117,7 @@ it('keeps the second plugin draft open when the first plugin save finishes', asy
     ghostIds: new Set(['_root__one', '_root__two']), pendingGhostIds: new Set(), running: false,
   }]])}>
     <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" />
-  </GhostFulfillmentContext.Provider>);
+  </GhostFulfillmentContext.Provider>, { wrapper: LocalReviewSession });
   const entrance = screen.getByRole('button', { name: 'settings.ghosts.reviews.open' });
   fireEvent.click(entrance);
   const firstStar = await screen.findByRole('radio', { name: 'star 4' }) as HTMLButtonElement;

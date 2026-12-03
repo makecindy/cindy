@@ -37,6 +37,7 @@ import { Check, ChevronDown, Ghost, Star } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { PluginReviewEditor, PluginReviewStar } from '@/features/plugin/PluginReviewEditor';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { CARD_EXPAND_TOGGLE_EVENT } from './GhostToolCard';
 import { cn } from '@/lib/utils';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
@@ -88,6 +89,7 @@ export const GhostFulfillmentContext = createContext<ReadonlyMap<string, GhostCa
 /** The star never reads a review until opened; the directive drawer is a sibling. */
 function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string; ghost?: InstalledGhost }>; children: ReactNode }) {
   const { t } = useTranslation();
+  const { localConfirmed } = useChatSessionFile();
   const reducedMotion = useReducedMotion();
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -101,8 +103,11 @@ function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string;
   const opening = useRef(false);
   const openCycle = useRef(0);
   const cycle = openCycle.current;
-  const eligible = ghosts.flatMap(({ name, ghost }) => ghost && ghost.publishingSource?.kind !== 'local'
-    ? [{ name, instanceId: installedGhostStoragePart(ghost) }] : []);
+  // Confirm session ownership before exposing the editor backed by this device's catalog.
+  const eligible = localConfirmed
+    ? ghosts.flatMap(({ name, ghost }) => ghost && ghost.publishingSource?.kind !== 'local'
+      ? [{ name, instanceId: installedGhostStoragePart(ghost) }] : [])
+    : [];
   const target = eligible.find(ghost => ghost.instanceId === selected) ?? eligible[0];
   const label = t(open ? 'settings.ghosts.reviews.collapse' : 'settings.ghosts.reviews.open');
   const play = useCallback((kind: NonNullable<typeof flight>['kind']) => {

@@ -2,6 +2,7 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import type { InstalledGhost } from '../../../src/shared/ghost';
 import type { PluginMarketDetail, PluginReviewTarget } from '../../../src/shared/pluginMarket';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { ChatSessionFileProvider } from '../../../src/renderer/components/chat/ChatSessionFileContext';
 import { GhostFulfillmentContext, GhostSummonCard } from '../../../src/renderer/components/chat/GhostSummonCard';
 import { MarketPluginDetailView } from '../../../src/renderer/features/plugin/MarketPluginDetailView';
 import { GhostPluginDetailView } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
@@ -96,10 +97,12 @@ void mountPage({
   render: ctx => { const mode = detailMode(ctx.case); return <div className="h-full min-w-0 bg-[var(--surface)] text-[var(--text-primary)]">
     <p className="px-4 pt-3 text-11 text-[var(--text-tertiary)]">验收样本 · 模拟评价数据</p>
     {['card', 'multi'].includes(mode) ? <div className="mx-auto max-w-[600px] p-4">
-      <GhostFulfillmentContext.Provider value={new Map([['fixture-message', { ghostIds: new Set(mode === 'multi' ? ghosts.map(g => g.instanceKey!) : [ghosts[0].instanceKey!]),
-        pendingGhostIds: new Set([ghosts[0].instanceKey!]), running: true }]])}>
-        <GhostSummonCard directive={{ kind: 'semantic', ghostIds: [ghosts[0].instanceKey!] }} messageClientId="fixture-message" running />
-      </GhostFulfillmentContext.Provider>
+      <ChatSessionFileProvider value={{ sessionId: 'fixture-session', workingDir: '', origin: { kind: 'local' }, localConfirmed: true }}>
+        <GhostFulfillmentContext.Provider value={new Map([['fixture-message', { ghostIds: new Set(mode === 'multi' ? ghosts.map(g => g.instanceKey!) : [ghosts[0].instanceKey!]),
+          pendingGhostIds: new Set([ghosts[0].instanceKey!]), running: true }]])}>
+          <GhostSummonCard directive={{ kind: 'semantic', ghostIds: [ghosts[0].instanceKey!] }} messageClientId="fixture-message" running />
+        </GhostFulfillmentContext.Provider>
+      </ChatSessionFileProvider>
     </div> : mode === 'list' ? <div className="grid gap-3 p-4 min-[640px]:grid-cols-2">
       {[detail, { ...detail, pluginId: 'without-rating', name: 'No ratings', ratingStatistics: undefined }].map(item => <MarketPluginCard key={item.pluginId} item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
     </div> : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false}
