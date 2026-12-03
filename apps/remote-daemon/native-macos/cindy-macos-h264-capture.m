@@ -663,8 +663,35 @@ static int runSelfTest(void) {
   return 0;
 }
 
+static int listDisplays(void) {
+  uint32_t count = 0;
+  if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess) return 1;
+  NSMutableData *storage = [NSMutableData dataWithLength:count * sizeof(CGDirectDisplayID)];
+  CGDirectDisplayID *displayIds = storage.mutableBytes;
+  if (count > 0 && CGGetActiveDisplayList(count, displayIds, &count) != kCGErrorSuccess) return 1;
+  NSMutableArray *displays = [NSMutableArray arrayWithCapacity:count];
+  for (uint32_t index = 0; index < count; index++) {
+    CGDirectDisplayID display = displayIds[index];
+    CGRect bounds = CGDisplayBounds(display);
+    [displays addObject:@{
+      @"id": [NSString stringWithFormat:@"%u", display],
+      @"name": [NSString stringWithFormat:@"Display %u", index + 1],
+      @"width": @(bounds.size.width),
+      @"height": @(bounds.size.height),
+      @"x": @(bounds.origin.x),
+      @"y": @(bounds.origin.y),
+    }];
+  }
+  NSData *json = [NSJSONSerialization dataWithJSONObject:displays options:0 error:NULL];
+  if (!json || fwrite(json.bytes, 1, json.length, stdout) != json.length) return 1;
+  return 0;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
+    if (argc == 2 && strcmp(argv[1], "--list-displays") == 0) {
+      return listDisplays();
+    }
     if (argc == 2 && strcmp(argv[1], "--self-test") == 0) {
       return runSelfTest();
     }

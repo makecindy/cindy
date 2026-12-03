@@ -121,7 +121,7 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(calls[0]?.args).toContain('-File');
   });
 
-  it('executes NativeInputBridge check, lock-state, lock-screen, and normalized JSON-line input ACK against a real helper subprocess', async () => {
+  it('maps input on a negative-origin display, releases before EOF, and rejects a missing display', async () => {
     // Write a lightweight POSIX/Node mock helper speaking the exact native input binary contract.
     if (process.platform === 'win32') return;
     const logFile = path.join(tmpRoot, 'received-input.jsonl');
@@ -141,6 +141,7 @@ rl.on('line', (line) => {
   fs.appendFileSync(${JSON.stringify(logFile)}, line + '\\n');
   process.stdout.write('ok\\n');
 });
+rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
 `,
       { encoding: 'utf8', mode: 0o755 },
     );
@@ -148,7 +149,9 @@ rl.on('line', (line) => {
     const bridge = new NativeInputBridge({
       binaryPath: helperBin,
       platform: 'darwin',
-      resolveDisplay: async () => ({ id: '1', name: 'Studio', x: 100, y: 50, width: 2001, height: 1001 }),
+      resolveDisplay: async (id) => id === '1'
+        ? { id, name: 'Studio', x: -2001, y: 50, width: 2001, height: 1001 }
+        : null,
     });
 
     expect(await bridge.canControl()).toBe(true);
@@ -164,12 +167,16 @@ rl.on('line', (line) => {
     expect(ok).toBe(true);
     await bridge.release();
 
-    const recorded = JSON.parse((await fs.readFile(logFile, 'utf8')).trim()) as Array<
+    const [inputLine, releaseLine, finalLine] = (await fs.readFile(logFile, 'utf8')).trim().split('\n');
+    const recorded = JSON.parse(inputLine) as Array<
       Record<string, unknown>
     >;
     expect(recorded).toEqual([
-      { kind: 'move', x: 1100, y: 300 },
+      { kind: 'move', x: -1001, y: 300 },
       { kind: 'key', code: 'KeyA', down: true },
     ]);
+    expect(releaseLine).toBe('[{"kind":"release"}]');
+    expect(finalLine).toBe('eof');
+    await expect(bridge.start('removed')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
   });
 });

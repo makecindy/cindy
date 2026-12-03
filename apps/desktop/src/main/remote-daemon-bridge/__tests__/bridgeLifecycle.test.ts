@@ -16,14 +16,36 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256 } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
+import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 
 let mockedUserDataDir = '';
+let mockedPackagedExecutable: string | null = null;
+const target = { platform: process.platform, arch: process.arch };
+
+async function writeBundleFixture(root: string, includeNative = true) {
+  const version = '0.2.0';
+  const sourceDir = path.join(root, version);
+  const native = path.join(sourceDir, 'native');
+  await fs.mkdir(native, { recursive: true });
+  await fs.writeFile(path.join(sourceDir, 'daemon.mjs'), '// v0.2.0\n');
+  await fs.writeFile(path.join(sourceDir, 'version.json'), JSON.stringify({ version, ...target }));
+  if (includeNative) {
+    const media = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
+    const capture = process.platform === 'win32' ? 'cindy-windows-desktop-host.exe'
+      : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
+    await fs.writeFile(path.join(native, media), 'media');
+    await fs.writeFile(path.join(native, capture), 'capture');
+  }
+  const sha256 = await computeDirectorySha256(sourceDir);
+  await fs.writeFile(sourceDir + '.manifest.json', JSON.stringify({ version, ...target, sha256 }));
+  return { sourceDir, version, sha256 };
+}
 
 vi.mock('electron', () => ({
   app: {
-    isPackaged: false,
+    get isPackaged() { return mockedPackagedExecutable !== null; },
     getVersion: () => '2.1.0',
-    getPath: () => mockedUserDataDir,
+    getPath: (name: string) => name === 'exe' ? mockedPackagedExecutable ?? process.execPath : mockedUserDataDir,
     getAppPath: () => mockedUserDataDir,
   },
 }));
@@ -51,6 +73,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     const mod = await import('../index.desktop.js');
     mod.registerActiveViewerTargetProvider(null);
     mod.getActiveRemoteDaemonBridge()?.disconnect();
+    mockedPackagedExecutable = null;
     if (daemon) await daemon.close();
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
@@ -77,17 +100,12 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     ])) as { lease: string };
     expect(started.lease).toBeTruthy();
 
-    const bundledDir = path.join(tmpRoot, 'bundled-v0.2.0');
-    await fs.mkdir(bundledDir, { recursive: true });
-    await fs.writeFile(path.join(bundledDir, 'daemon.mjs'), '// v0.2.0\n', 'utf8');
-    await fs.writeFile(
-      path.join(bundledDir, 'version.json'),
-      JSON.stringify({ version: '0.2.0' }),
-      'utf8',
-    );
-    const bundled = await mod.resolveBundledRemoteDaemonRelease({ devDir: bundledDir });
-    expect(bundled?.version).toBe('0.2.0');
-    expect(bundled?.sha256).toBe(await computeDirectorySha256(bundledDir));
+    const fixture = await writeBundleFixture(tmpRoot);
+    expect(await mod.resolveBundledRemoteDaemonRelease({ devDir: fixture.sourceDir })).toEqual(fixture);
+    const packagedDir = path.join(tmpRoot, 'remote-daemon');
+    await stageRemoteDaemonExtraResource(fixture.sourceDir, packagedDir, target);
+    const bundled = await mod.resolveBundledRemoteDaemonRelease({ packagedDir });
+    expect(bundled).toEqual({ ...fixture, sourceDir: path.join(packagedDir, 'release') });
 
     const attached = await mod.attachToIndependentRemoteDaemon({
       rootDir: daemonRoot,
@@ -140,5 +158,61 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(await mod.restoreViewerResumeAfterUpgrade('other-owner')).toBeNull();
     expect(await mod.restoreViewerResumeAfterUpgrade('owner-dash')).toBeNull();
+  });
+
+  it('does not use a runtime or attach to a daemon located in the packaged app install', async () => {
+    const mod = await import('../index.desktop.js');
+    const install = path.join(tmpRoot, process.platform === 'darwin' ? 'Cindy.app' : 'Cindy');
+    const appExecutableDir = process.platform === 'darwin' ? path.join(install, 'Contents', 'MacOS') : install;
+    const resources = process.platform === 'darwin' ? path.join(install, 'Contents', 'Resources') : path.join(install, 'resources');
+    await fs.mkdir(appExecutableDir, { recursive: true });
+    await fs.mkdir(resources, { recursive: true });
+    mockedPackagedExecutable = path.join(appExecutableDir, 'cindy');
+    await fs.writeFile(mockedPackagedExecutable, 'app');
+    const bundledNode = path.join(resources, 'node');
+    await fs.writeFile(bundledNode, 'bundled');
+    const independentNode = path.join(tmpRoot, 'independent-node');
+    await fs.writeFile(independentNode, 'independent');
+    expect(mod.resolveIndependentNodeExecutable(bundledNode)).not.toBe(bundledNode);
+    expect(mod.resolveIndependentNodeExecutable(independentNode)).toBe(await fs.realpath(independentNode));
+
+    const resourcesAlias = path.join(tmpRoot, 'resources-alias');
+    await fs.symlink(resources, resourcesAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(mod.resolveIndependentNodeExecutable(path.join(resourcesAlias, 'node')))
+      .not.toBe(await fs.realpath(bundledNode));
+    await expect(mod.ensureAndAttachIndependentRemoteDaemon({
+      rootDir: path.join(resourcesAlias, 'not-yet-created'),
+      onInvoke: async () => null,
+      bundledRelease: await writeBundleFixture(path.join(tmpRoot, 'release-for-root-check')),
+      nodeExecutable: independentNode,
+    })).resolves.toBe(false);
+    await expect(fs.stat(path.join(resources, 'not-yet-created'))).rejects.toMatchObject({ code: 'ENOENT' });
+    daemon = new RemoteDaemonServer({ rootDir: path.join(resources, 'daemon'), adapter: {
+      platform: process.platform,
+      listDisplays: async () => [],
+      canControl: async () => false,
+    } });
+    await daemon.start();
+    await expect(mod.attachToIndependentRemoteDaemon({
+      rootDir: path.join(resourcesAlias, 'daemon'),
+      onInvoke: async () => null,
+    })).resolves.toBe(false);
+  });
+
+  it('rejects JS-only, wrong-target, and tampered daemon releases before staging', async () => {
+    const mod = await import('../index.desktop.js');
+    const incomplete = await writeBundleFixture(path.join(tmpRoot, 'incomplete'), false);
+    expect(await mod.resolveBundledRemoteDaemonRelease({ devDir: incomplete.sourceDir })).toBeNull();
+    await expect(stageRemoteDaemonExtraResource(incomplete.sourceDir, path.join(tmpRoot, 'rejected'), target))
+      .rejects.toThrow();
+
+    const complete = await writeBundleFixture(path.join(tmpRoot, 'complete'));
+    await expect(stageRemoteDaemonExtraResource(complete.sourceDir, path.join(tmpRoot, 'wrong-target'), {
+      ...target, arch: target.arch === 'arm64' ? 'x64' : 'arm64',
+    })).rejects.toThrow('REMOTE_DAEMON_RELEASE_TARGET_MISMATCH');
+
+    await fs.appendFile(path.join(complete.sourceDir, 'daemon.mjs'), '\n// changed after manifest\n');
+    await expect(stageRemoteDaemonExtraResource(complete.sourceDir, path.join(tmpRoot, 'tampered'), target))
+      .rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
   });
 });

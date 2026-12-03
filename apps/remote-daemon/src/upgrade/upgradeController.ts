@@ -53,6 +53,7 @@ export class RemoteDaemonUpgradeController {
   private stagedAt: number | null = null;
   private applyAttempts = 0;
   private lastBusyAt: number | null = null;
+  private wasBusy = false;
   private applying = false;
   private disposed = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -80,9 +81,7 @@ export class RemoteDaemonUpgradeController {
     this.previousVersion = record.previousVersion;
     this.stagedAt = this.stagedVersion ? record.stagedAt : null;
     this.applyAttempts = record.applyAttempts;
-    if (this.sampleBusyReasons().length > 0) {
-      this.lastBusyAt = this.now();
-    }
+    this.sampleBusyReasons();
     this.ensurePolling();
   }
 
@@ -132,23 +131,33 @@ export class RemoteDaemonUpgradeController {
       'critical-remote-op',
       this.probes.hasInFlightCriticalRemoteOps,
     );
+    const busy = reasons.length > 0;
+    if (busy || this.wasBusy) this.lastBusyAt = this.now();
+    this.wasBusy = busy;
     return reasons;
+  }
+
+  private quietPeriodRemaining(): number {
+    return this.lastBusyAt === null
+      ? 0
+      : Math.max(0, this.disconnectGraceMs - (this.now() - this.lastBusyAt));
+  }
+
+  private sampleActivityBlockReasons(): UpgradeBlockReason[] {
+    const busy = this.sampleBusyReasons();
+    if (busy.length > 0) return busy;
+    return this.quietPeriodRemaining() > 0 ? ['disconnect-grace-period'] : [];
   }
 
   evaluateBlockReasons(): UpgradeBlockReason[] {
     if (this.applying) return ['already-applying'];
     if (!this.stagedVersion) return ['no-staged-update'];
 
-    const nowMs = this.now();
-    const busy = this.sampleBusyReasons();
-    if (busy.length > 0) {
-      this.lastBusyAt = nowMs;
-      return busy;
-    }
-    if (this.lastBusyAt !== null && nowMs - this.lastBusyAt < this.disconnectGraceMs) {
-      return ['disconnect-grace-period'];
-    }
-    return [];
+    return this.sampleActivityBlockReasons();
+  }
+
+  get isApplying(): boolean {
+    return this.applying;
   }
 
   getSnapshot(): UpgradeStateSnapshot {
@@ -182,9 +191,7 @@ export class RemoteDaemonUpgradeController {
         return this.getSnapshot();
       }
       const nowMs = this.now();
-      if (this.sampleBusyReasons().length > 0) {
-        this.lastBusyAt = nowMs;
-      }
+      this.sampleBusyReasons();
       const record = await this.store.stageVersion({
         version: request.version,
         sourceDir: request.sourceDir,
@@ -209,13 +216,12 @@ export class RemoteDaemonUpgradeController {
 
   /**
    * Called whenever a remote desktop lease starts, ends, or privacy cover state changes.
-   * Refreshes `lastBusyAt` immediately when busy and schedules exact wakeup at grace expiry.
+   * Samples the activity transition and schedules a wakeup at grace expiry.
    */
   notifyActivityChanged(): void {
     if (this.disposed) return;
     const busy = this.sampleBusyReasons();
     if (busy.length > 0) {
-      this.lastBusyAt = this.now();
       if (this.graceTimer) {
         clearTimeout(this.graceTimer);
         this.graceTimer = null;
@@ -226,10 +232,7 @@ export class RemoteDaemonUpgradeController {
 
     if (!this.stagedVersion || this.applying) return;
 
-    const remaining =
-      this.lastBusyAt === null
-        ? 0
-        : Math.max(0, this.disconnectGraceMs - (this.now() - this.lastBusyAt));
+    const remaining = this.quietPeriodRemaining();
     if (remaining === 0) {
       this.triggerBackgroundApply();
       return;
@@ -275,9 +278,8 @@ export class RemoteDaemonUpgradeController {
     try {
       // Re-sample busy probes synchronously right before flipping `current` so a
       // viewer arriving on the same event-loop turn is never dropped mid-handshake.
-      const raceBusy = this.sampleBusyReasons();
+      const raceBusy = this.sampleActivityBlockReasons();
       if (raceBusy.length > 0) {
-        this.lastBusyAt = this.now();
         this.applying = false;
         this.emitState();
         return { applied: false, reasons: raceBusy };
@@ -287,12 +289,11 @@ export class RemoteDaemonUpgradeController {
       try {
         activated = await this.store.activateStagedVersion(
           this.runningVersion,
-          () => this.sampleBusyReasons().length === 0,
+          () => this.sampleActivityBlockReasons().length === 0,
         );
       } catch (err) {
         if (err instanceof Error && err.message === 'ACTIVATION_ABORTED_BUSY') {
-          const busyNow = this.sampleBusyReasons();
-          this.lastBusyAt = this.now();
+          const busyNow = this.sampleActivityBlockReasons();
           this.applying = false;
           this.emitState();
           return { applied: false, reasons: busyNow.length ? busyNow : ['remote-desktop-active'] };
@@ -303,10 +304,9 @@ export class RemoteDaemonUpgradeController {
       // Final check before shutting down the current process: if a viewer somehow
       // slipped in during symlink swap, revert `current` & upgrade state cleanly so
       // `previous` rollback pointers and `applyAttempts` remain intact for retry.
-      const finalBusy = this.sampleBusyReasons();
+      const finalBusy = this.sampleActivityBlockReasons();
       if (finalBusy.length > 0) {
         await this.store.revertPendingActivation(this.runningVersion).catch(() => {});
-        this.lastBusyAt = this.now();
         this.applying = false;
         this.emitState();
         return { applied: false, reasons: finalBusy };

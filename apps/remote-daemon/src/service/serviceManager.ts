@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,10 +64,19 @@ export interface InstallServiceResult {
   registered: boolean;
 }
 
+export async function installDaemonSupervisor(store: VersionedDaemonStore): Promise<void> {
+  const source = path.join(store.paths.currentLink, 'daemon.mjs');
+  try {
+    await fs.copyFile(source, store.paths.supervisorFile, constants.COPYFILE_EXCL);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+
 /**
  * Installs a versioned Remote Daemon release (if provided and not yet active)
  * and registers the OS-level supervisor (macOS LaunchAgent, Linux systemd --user,
- * Windows Scheduled Task) pointing strictly at `<daemonRoot>/current/`.
+ * Windows Scheduled Task) through the stable release supervisor.
  *
  * CRITICAL SAFETY: If a daemon is already installed at `current`, this function
  * NEVER overwrites the active version directory in place; live upgrades go
@@ -95,9 +105,10 @@ export async function installPlatformService(
       runningVersion: '0.0.0',
     });
     await store.activateStagedVersion('0.0.0');
-    await store.commitRunningVersion(options.release.version);
     installedVersion = options.release.version;
   }
+
+  await installDaemonSupervisor(store);
 
   const spec = buildPlatformServiceSpec({
     platform,
@@ -191,14 +202,12 @@ export async function uninstallPlatformService(options: {
 export function spawnDetachedCurrentDaemon(options: {
   daemonRoot: string;
   nodeExecutable?: string;
-  version?: string;
   extraArgs?: string[];
   env?: NodeJS.ProcessEnv;
 }): { pid: number | undefined; entryPath: string } {
   const paths = buildRemoteDaemonPaths(options.daemonRoot);
-  const entryPath = path.join(paths.currentLink, 'daemon.mjs');
-  const args = [entryPath, 'start', '--root', paths.root];
-  if (options.version) args.push('--version', options.version);
+  const entryPath = paths.supervisorFile;
+  const args = [entryPath, 'supervise', '--root', paths.root];
   if (options.extraArgs?.length) args.push(...options.extraArgs);
 
   const child = spawn(options.nodeExecutable ?? process.execPath, args, {
@@ -211,6 +220,7 @@ export function spawnDetachedCurrentDaemon(options: {
       CINDY_REMOTE_DAEMON_ROOT: paths.root,
     },
   });
+  child.on('error', () => {});
   child.unref();
   return { pid: child.pid, entryPath };
 }

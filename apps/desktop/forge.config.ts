@@ -25,6 +25,7 @@ import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-p
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   swiftTargetTriple,
   swiftTargetTriplesForForgeArch,
@@ -39,6 +40,14 @@ import {
 const _require = createRequire(__filename);
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
+const REMOTE_DAEMON_RELEASE_DIR = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
+const REMOTE_DAEMON_STAGE = REMOTE_DAEMON_RELEASE_DIR
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-packaged-remote-daemon-'))
+  : undefined;
+const REMOTE_DAEMON_RESOURCE = REMOTE_DAEMON_STAGE ? path.join(REMOTE_DAEMON_STAGE, 'remote-daemon') : undefined;
+if (REMOTE_DAEMON_STAGE) {
+  process.once('exit', () => fs.rmSync(REMOTE_DAEMON_STAGE, { recursive: true, force: true }));
+}
 
 function resolveSourceCommit(): string {
   try {
@@ -931,14 +940,13 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     'resources/ghost-trust.json',
     // 远端 pi manager bundle(Node 单例 daemon,SSH remote 会话的进程持有器)。
     'resources/pi-manager',
-    // 独立远程守护进程 bundle（升级 Cindy 主程序不断远程桌面，无人连接才静默自升级）。
-    'resources/remote-daemon',
     // 第三方开源声明,由 scripts/generate-third-party-notices.mjs 生成
     // (pnpm licenses:generate),随安装包分发以满足各开源协议的署名义务。
     'resources/THIRD-PARTY-NOTICES.txt',
     // 非开源 / source-available / 商业条款组件单列,避免与开源包数量混淆。
     'resources/THIRD-PARTY-RESTRICTED.txt',
   ];
+  if (REMOTE_DAEMON_RESOURCE) base.push(REMOTE_DAEMON_RESOURCE);
 
   const windowsUpdaterRuntimeResource = windowsUpdaterRuntimeExtraResourceForTarget(targetPlatform);
   if (windowsUpdaterRuntimeResource) {
@@ -2261,6 +2269,12 @@ const config: ForgeConfig = {
     prePackage: async (_forgeConfig, platform, arch) => {
       const targetPlatform = requestedTargetPlatform();
       const targetArch = requestedTargetArch();
+      if (REMOTE_DAEMON_RELEASE_DIR && REMOTE_DAEMON_RESOURCE) {
+        await stageRemoteDaemonExtraResource(REMOTE_DAEMON_RELEASE_DIR, REMOTE_DAEMON_RESOURCE, {
+          platform: targetPlatform,
+          arch: targetArch,
+        });
+      }
       stageCindySourceMetadata();
       if (targetPlatform === 'win32') {
         if (targetArch !== 'x64') {

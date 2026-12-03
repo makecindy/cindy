@@ -303,7 +303,18 @@ export class RemoteDaemonServer {
     args: unknown[],
   ): Promise<unknown> {
     if (channel === REMOTE_DESKTOP_CHANNEL) {
-      return this.remoteDesktop.handleRequest(srcDeviceId, args[0]);
+      const request = args[0] as { op?: unknown; kind?: unknown } | null | undefined;
+      const startsCriticalOperation = request?.op === 'start' ||
+        (request?.op === 'credential' && request.kind !== 'status');
+      if (!startsCriticalOperation) return this.remoteDesktop.handleRequest(srcDeviceId, request);
+      if (this.upgradeController.isApplying) throw new Error('DESKTOP_BUSY');
+      this.inFlightCriticalOps += 1;
+      try {
+        return await this.remoteDesktop.handleRequest(srcDeviceId, request);
+      } finally {
+        this.inFlightCriticalOps -= 1;
+        this.upgradeController.notifyActivityChanged();
+      }
     }
     if (!REMOTE_INVOKE_ALLOWLIST.has(channel)) {
       throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
@@ -341,8 +352,9 @@ export class RemoteDaemonServer {
     });
   }
 
-  async start(): Promise<DaemonEndpointRecord> {
+  async start({ requireMedia = false } = {}): Promise<DaemonEndpointRecord> {
     await this.store.ensureLayout();
+    if (requireMedia) await this.remoteDesktop.warmMedia();
     this.apiToken = await readOrCreateApiToken(this.store.paths.tokenFile);
     await this.upgradeController.init();
     this.remoteDesktop.start();
@@ -409,7 +421,7 @@ export class RemoteDaemonServer {
     });
     await fs.rename(tmp, this.store.paths.endpointFile);
 
-    // Mark running version committed after the local bridge is healthy.
+    // Mark running version committed after startup checks and the local bridge are healthy.
     await this.store.commitRunningVersion(this.version);
     return record;
   }

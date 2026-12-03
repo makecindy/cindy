@@ -11,6 +11,7 @@ import type {
   RemoteDesktopIceReply,
   RemoteDesktopVideoSettings,
 } from '@cindy/device-link';
+import { resolveBundledNativePath } from '../paths.js';
 
 export type NativeVideoSource =
   | { kind: 'external' }
@@ -66,6 +67,8 @@ export function resolveDefaultNativeMediaBinary(): string {
 
   const here = path.dirname(fileURLToPath(import.meta.url));
   const exeName = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
+  const bundledPath = resolveBundledNativePath(exeName);
+  if (bundledPath) return bundledPath;
   const candidates = [
     path.resolve(here, '../../dist/native', exeName),
     path.resolve(here, '../../native-media/target/release', exeName),

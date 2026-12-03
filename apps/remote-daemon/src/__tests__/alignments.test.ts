@@ -28,6 +28,7 @@ import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import { DeviceLinkEdge } from '../edge/deviceLinkEdge.js';
 import {
   buildMacOsH264CaptureArgs,
+  createDefaultPlatformAdapter,
   StaticFrameCache,
 } from '../platform/defaultAdapter.js';
 import {
@@ -44,6 +45,19 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
   let daemon: RemoteDaemonServer | null = null;
   let edge: DeviceLinkEdge | null = null;
   let wss: WebSocketServer | null = null;
+
+  it('rejects a production video offer without a real capture source instead of opening an empty stream', async () => {
+    const adapter = createDefaultPlatformAdapter();
+    await expect(adapter.resolveVideoSource!({
+      lease: 'no-capture',
+      display: { id: 'unavailable-display', name: 'Unavailable', width: 800, height: 600 },
+      controlling: false,
+    })).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+    if (process.platform !== 'darwin') {
+      await expect(adapter.listDisplays()).resolves.toEqual([]);
+      await expect(adapter.canControl()).resolves.toBe(false);
+    }
+  });
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rd-align-'));

@@ -9,7 +9,15 @@
 3. **零 Electron 依赖**：媒体编码、WebRTC（ICE/Trickle ICE/STUN/TURN/DTLS/SRTP/H.264 RTP/SCTP `input-v1` DataChannel）由独立 Rust 原生二进制 `cindy-remote-media` 承担；控制面复用既有的无 Electron 状态机 `RemoteDesktopController`、`@cindy/device-link` 与 `@cindy/agent-net`。
 4. **跨端兼容与自建中转无感**：不修改 `device-link` 既有 wire protocol 或中转信封，`device-link:remote-desktop:v1` 与 `input-v1` DataChannel 与现有 Desktop Viewer、iOS/Android Mobile Viewer 及自建中转 `packages/device-link-relay` 100% 互通。
 
-## 架构拓扑
+## 当前验收边界
+
+目前可验证的是独立媒体进程、已建立的 WebRTC 会话在测试上游重启时不断流，以及守护进程的空闲升级和回滚。这些测试不等于从已安装的 Cindy 连接真实设备并完成升级。
+
+- **生产连接**：守护进程的 CLI 尚未启动 Device Link 边缘入口；Desktop 附着本地桥不等于移交了设备连接，Host 的桥接也未接入启动流程。验收时同一设备注册只能有一个连接所有者，并验证真实升级后的重连、退出账号和撤销控制；不能仅凭桥接就绪或假中转通过就标记完成。
+- **真实桌面**：Windows／Linux 尚未把采集帧送进独立媒体引擎。三端验收须在真实会话中验证画面、键鼠、会话结束后的资源释放，以及主程序升级时画面和键鼠仍可用。守护进程自身的升级须等到该会话结束并经过完整的静默宽限期。
+- **正式发行**：生产自动解锁不能仅借用原生助手的开发路径。须验证正式签名产物、系统录屏和输入授权以及原生凭据调用方校验，不提前放宽受信任调用方或持久化长期凭据。
+
+## 目标架构拓扑
 
 ```text
 [ 手机 / 另一台电脑 Cindy Viewer ]
@@ -54,6 +62,7 @@ remote-daemon/
   current -> versions/<v>   # 原子切换的活动版本指针（POSIX 软链 / Windows pointer + junction）
   previous -> versions/<p>  # 上一个已健康启动的版本，用于失败回滚
   state/
+    supervisor.mjs          # 独立于活动版本的启动入口，由系统服务或 Desktop 分离启动
     daemon-endpoint.json    # 回环地址/UDS、instanceId、version、protocolVersion、pid
     daemon-api-token        # 0600 本地桥接鉴权令牌
     upgrade-state.json      # 暂存版本、SHA-256、阻塞原因、尝试次数、健康提交标记
@@ -71,8 +80,8 @@ remote-daemon/
 
 ### 启动健康确认与自动回滚
 
-- 切换 `current` 并重启后，新版本在启动自检通过（本地 IPC 就绪 + `cindy-remote-media --version` 探测通过）后调用 `commitRunningVersion()` 写回健康标记。
-- 若连续启动失败（默认阈值 `maxApplyAttempts = 2`），守护进程管理器自动将 `current` 回滚到 `previous` 并恢复旧版本。
+- 系统服务和 Desktop 分离启动都先运行版本目录外的 `state/supervisor.mjs`。空闲升级时只退出当前子进程，启动入口读出新版本并接着启动，不依赖系统把正常退出当成崩溃。
+- 正式启动须等媒体引擎发出就绪消息，并确认本地桥已监听，才标记版本健康。启动入口在加载新版本代码前计数；即使新版本在导入阶段崩溃，两次未就绪后也从 `previous` 恢复。
 
 ## 原生媒体引擎协议（`cindy-remote-media`）
 
@@ -84,9 +93,15 @@ remote-daemon/
   2. **跨平台内建 H.264 编码（OpenH264）**：接受 JPEG 或原始 RGBA/I420 帧（用于无硬件编码器的 Linux 云桌面 Xvfb、Windows/Linux 通用捕获回退），实时编码为 Constrained Baseline H.264 Annex-B 发送给浏览器/移动端解码器。
   3. **内建合成测试源（Synthetic Test Source）**：用于 CI 和本机端到端验收，驱动真实 Chromium 运行 Cindy 生产 `viewerRuntime.js` 验证真实 WebRTC 建链、H.264 解码渲染与 `input-v1` 双向通信。
 
+## Desktop 内测包集成
+
+在目标平台执行 `pnpm --filter @cindy/remote-daemon package:release`，生成版本目录和相邻的 SHA-256 清单。Windows/Linux 需先把对应的原生采集助手放入 `apps/remote-daemon/dist/native/`；缺少媒体引擎或采集助手时不生成可分发包。
+
+构建 Desktop 内测包时，可将 `CINDY_REMOTE_DAEMON_RELEASE_DIR` 指向该版本目录。Forge 校验版本、目标平台和架构，再验证复制后的 SHA-256，将完整资源和清单一并打包。未设置时不内置守护进程，不影响普通 Desktop 构建或运行。内置资源不是运行授权；启动仍需显式开启独立模式，且正式签名、公证和发布流水线不在此内测路径内。
+
 ## 控制端（Viewer）升级恢复
 
-当用户升级**本机（控制端）**Cindy Desktop 时，若当前存在打开中的远程桌面查看器窗口，主进程在重启前将非敏感恢复提示（`deviceId`、`deviceName`、`displayId`、`savedAt`，5 分钟过期，不含密码或凭证）落盘至当前账号作用域的临时状态文件；新版本启动并连回 Device Link 后自动恢复打开对应远程桌面窗口。
+开启独立模式后，若用户升级**本机（控制端）**Cindy Desktop 时正在看远程桌面，主进程在重启前保存不含密码或凭证的恢复提示，有效期 5 分钟。新版本等主窗口和 Device Link 都就绪后只读一次提示，仅为同登录区域、同账号恢复一个查看器窗口，沿用正常的远程桌面授权和连接路径。如果读取期间切换账号、退出登录或链路不再可用，不会打开旧窗口；不轮询、不重启共享链路，也不影响其他对端。
 
 ## 安全与平台边界
 
@@ -110,6 +125,6 @@ remote-daemon/
    - **独立光标缓存与推送**：启用 `--cursor-overlay` 时使用 `CindyCursorImageCache` 缓存光标 PNG + 热点与 CSS shape，仅在变化时以 stdout 二进制帧 `kFlagCursorJson (0x02)` 推送给 `cindy-remote-media` 更新 `latest_cursor`。
    - **`viewer-hidden` 上游暂停**：`peer.rs` 在隐藏时向子进程 stdin 发送 `'p'` 暂停抓帧与光标轮询，回前台发送 `'r'` 恢复并立即强制产出 SPS/PPS + IDR 关键帧；RTCP PLI/FIR 同时转发 `'k'`。
 4. **Windows / Linux 对齐 `#15068` 静止帧与光标复用**
-   - `defaultAdapter.ts` 提供 `resolveNativePlatformCaptureBinary` 与 `StaticFrameCache`，对接 `windows-host`（Windows）与 `linux-capture`（Linux）的 `{ same: true }` 静态画面与光标复用契约，避免静止帧重复编解码。
+   - `defaultAdapter.ts` 提供 `resolveNativePlatformCaptureBinary` 与 `StaticFrameCache`，供后续对接 `windows-host`（Windows）与 `linux-capture`（Linux）的静态画面和光标复用。独立模式尚无这两端的画面来源，不通告占位显示器，也不接受无法供帧的 WebRTC 请求；原有 Desktop 路径不变。
 5. **零空闲 1 秒常驻轮询（对齐 `#15021`）**
    - `RemoteDesktopService` 仅在存在活跃远桌会话或离席隐私遮罩时启动 1 秒 `controller.tick()`；0 会话时立刻 `clearInterval`，与 `NativeRemoteCredentialProvider` 的按需状态轮询共同保证空闲 CPU 零唤醒。

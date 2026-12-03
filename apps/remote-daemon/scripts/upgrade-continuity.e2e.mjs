@@ -50,7 +50,7 @@ async function createDaemonRelease(version, broken = false) {
 
 async function spawnCurrentDaemon(version) {
   const entry = path.join(paths.currentLink, 'daemon.mjs');
-  const child = spawn(process.execPath, [entry, 'start', '--root', daemonRoot, '--version', version], {
+  const child = spawn(process.execPath, [entry, 'start', '--root', daemonRoot, '--version', version, '--synthetic'], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderrBuf = '';

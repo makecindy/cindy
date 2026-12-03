@@ -10,11 +10,13 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   consumeViewerUpgradeResumeHint,
+  createViewerUpgradeResumeAttempt,
   saveViewerUpgradeResumeHint,
   VIEWER_UPGRADE_RESUME_TTL_MS,
+  type ViewerUpgradeResumeHint,
 } from '../viewerUpgradeResume.js';
 
 describe('viewerUpgradeResume', () => {
@@ -96,5 +98,41 @@ describe('viewerUpgradeResume', () => {
         savedAt: 1000,
       }),
     ).rejects.toThrow(/INVALID_VIEWER_RESUME_HINT/);
+  });
+
+  it('waits for readiness and opens the existing viewer path once despite duplicate ready events', async () => {
+    const file = path.join(tmpDir, 'resume.json');
+    await saveViewerUpgradeResumeHint(file, { ownerKey: 'realm-a:owner-a', deviceId: 'peer', savedAt: 1000 });
+    const open = vi.fn();
+    const consume = vi.fn((ownerKey: string) => consumeViewerUpgradeResumeHint(file, { ownerKey, nowMs: 2000 }));
+    let ready = false;
+    const attempt = createViewerUpgradeResumeAttempt(
+      () => ready ? { ownerKey: 'realm-a:owner-a', scopeKey: 'generation-1', open } : null,
+      consume,
+    );
+    await attempt();
+    expect(consume).not.toHaveBeenCalled();
+
+    ready = true;
+    await Promise.all([attempt(), attempt()]);
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'peer' }));
+    await expect(fs.access(file)).rejects.toThrow();
+  });
+
+  it('does not reopen a viewer when the owner session changes while reading its hint', async () => {
+    const open = vi.fn();
+    let scopeKey = 'generation-1';
+    let finish!: (hint: ViewerUpgradeResumeHint) => void;
+    const result = new Promise<ViewerUpgradeResumeHint>((resolve) => { finish = resolve; });
+    const attempt = createViewerUpgradeResumeAttempt(
+      () => ({ ownerKey: 'realm-a:owner-a', scopeKey, open }),
+      () => result,
+    );
+    const inFlight = attempt();
+    scopeKey = 'generation-2';
+    finish({ version: 1, ownerKey: 'realm-a:owner-a', deviceId: 'peer', savedAt: 1000 });
+    await inFlight;
+    expect(open).not.toHaveBeenCalled();
   });
 });

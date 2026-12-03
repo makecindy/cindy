@@ -12,6 +12,7 @@ import {
   installPlatformService,
   uninstallPlatformService,
 } from './service/serviceManager.js';
+import { APPLY_UPGRADE_EXIT_CODE, superviseDaemon } from './service/supervisor.js';
 import { computeDirectorySha256, VersionedDaemonStore } from './upgrade/versionedStore.js';
 
 function parseArgValue(args: string[], flag: string): string | undefined {
@@ -46,10 +47,20 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (command === 'supervise') {
+    return superviseDaemon({
+      rootDir,
+      synthetic: rest.includes('--synthetic'),
+      port: parseArgValue(rest, '--port'),
+      appBundleExecutable: parseArgValue(rest, '--app-bundle-exec'),
+    });
+  }
+
   if (command === 'start') {
     const store = new VersionedDaemonStore(rootDir);
-    const rollback = await store.evaluateStartupRollback();
-    if (rollback.rolledBack) {
+    const managed = rest.includes('--managed');
+    const rollback = managed ? null : await store.evaluateStartupRollback();
+    if (rollback?.rolledBack) {
       process.stderr.write(
         `[cindy-remote-daemon] rolled back failed activation to version ${rollback.restoredVersion}\n`,
       );
@@ -73,12 +84,15 @@ export async function runCli(argv: string[]): Promise<number> {
         // Defer teardown past the current HTTP response flush so callers of
         // `POST /api/upgrade/stage` receive 200 OK before the process exits.
         setTimeout(() => {
-          void daemon.close().finally(() => process.exit(0));
+          void daemon.close().finally(() => process.exit(managed ? APPLY_UPGRADE_EXIT_CODE : 0));
         }, 25).unref();
       },
     });
 
-    const endpoint = await daemon.start();
+    const endpoint = await daemon.start({ requireMedia: !synthetic }).catch(async (error) => {
+      await daemon.close().catch(() => {});
+      throw error;
+    });
     process.stdout.write(`${JSON.stringify({ event: 'started', endpoint })}\n`);
 
     const shutdown = async () => {
@@ -182,7 +196,7 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   process.stdout.write(
-    'Usage: cindy-remote-daemon <start|status|stage-upgrade|install-service|uninstall-service|print-service|version> [--root <dir>]\n',
+    'Usage: cindy-remote-daemon <start|supervise|status|stage-upgrade|install-service|uninstall-service|print-service|version> [--root <dir>]\n',
   );
   return 0;
 }

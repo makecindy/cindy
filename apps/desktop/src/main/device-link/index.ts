@@ -1025,6 +1025,7 @@ export interface DeviceLinkServiceOptions {
     subscribeTaskOverview(listener: () => void): () => void;
   };
   onUpdateRelaunchBusyChanged?: (busy: boolean) => void;
+  onOnline?: () => void;
   /** Host chrome follows the same controller set as CONTROLLED_STATE. */
   onControlledStateChanged?: () => void;
 }
@@ -1583,6 +1584,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 重连即投递被控端积压的 invoke-result:离线期间 outbox 只做慢速 TTL 出清,
       // 不再自旋重试,上线事件是它的主投递触发点。
       flushRemoteInvokeResultOutboxOnReconnect();
+      options.onOnline?.();
     }
   });
   // 独立的跨账号连接只影响它承载的 peer,不改主线路状态,也不打扰设置页的连接提示。

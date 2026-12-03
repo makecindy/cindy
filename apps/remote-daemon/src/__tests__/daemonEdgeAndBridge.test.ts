@@ -113,6 +113,59 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(okRes.status).toBe(200);
   });
 
+  it('holds the upgrade while a viewer starts and refuses a new lease once restart is committed', async () => {
+    let finishDisplayProbe!: () => void;
+    const displayProbe = new Promise<void>((resolve) => { finishDisplayProbe = resolve; });
+    let displayProbeStarted!: () => void;
+    const startedProbe = new Promise<void>((resolve) => { displayProbeStarted = resolve; });
+    const displays = [{ id: '1', name: 'Main', width: 1280, height: 720 }];
+    const request = { op: 'start', displayId: '1', control: false };
+    const attemptsDuringRestart: string[] = [];
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'starting-daemon'),
+      version: '0.1.0',
+      disconnectGraceMs: 0,
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => {
+          displayProbeStarted();
+          await displayProbe;
+          return displays;
+        },
+        canControl: async () => false,
+      },
+      onRequestRestart: async () => {
+        finishDisplayProbe();
+        try {
+          await server.routeInboundInvoke('late-viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+          attemptsDuringRestart.push('admitted');
+        } catch (error) {
+          attemptsDuringRestart.push((error as Error).message);
+        }
+      },
+    });
+    daemon = server;
+    await server.start();
+    const payload = path.join(tmpRoot, 'race-release');
+    await fs.mkdir(payload);
+    await fs.writeFile(path.join(payload, 'daemon.mjs'), '// upgrade payload');
+    const sha256 = await computeDirectorySha256(payload);
+
+    const opening = server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+    await startedProbe;
+    const staged = await server.upgradeController.stageUpgrade({ version: '0.2.0', sourceDir: payload, sha256 })
+      .finally(finishDisplayProbe);
+    const lease = await opening as { lease: string };
+    expect(staged.status).toBe('staged-waiting-idle');
+    expect(staged.blockReasons).toContain('critical-remote-op-in-flight');
+    expect(attemptsDuringRestart).toEqual([]);
+
+    await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [{ op: 'stop', lease: lease.lease }]);
+    await server.upgradeController.waitForPendingApply();
+    expect(attemptsDuringRestart).toEqual(['DESKTOP_BUSY']);
+    expect(server.remoteDesktop.hasActiveSession()).toBe(false);
+  });
+
   it('keeps remote desktop 100% live while Cindy Desktop upgrades, and defers daemon upgrade until viewer disconnects', async () => {
     const receivedInputs: DesktopInput[] = [];
     const daemonRestarts: string[] = [];

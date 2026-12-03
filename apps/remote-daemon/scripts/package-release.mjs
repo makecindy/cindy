@@ -175,37 +175,44 @@ if (!skipNative) {
   });
 }
 
+const nativeSrcDir = path.join(root, 'dist', 'native');
+const mediaExe = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
+const captureExe = {
+  darwin: 'cindy-macos-h264-capture',
+  win32: 'cindy-windows-desktop-host.exe',
+  linux: 'cindy-linux-desktop-capture',
+}[process.platform];
+if (!captureExe) throw new Error('REMOTE_DAEMON_RELEASE_PLATFORM_UNSUPPORTED');
+const inputExe = {
+  darwin: 'cindy-macos-desktop-input',
+  win32: 'cindy-windows-desktop-input.exe',
+  linux: 'cindy-linux-desktop-input',
+}[process.platform];
+for (const name of [mediaExe, captureExe]) {
+  const stat = fs.lstatSync(path.join(nativeSrcDir, name), { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size === 0) throw new Error('REMOTE_DAEMON_RELEASE_FILE_INVALID: ' + name);
+}
+
 const releaseBase = path.join(root, 'dist', 'release');
 const releaseDir = path.join(releaseBase, version);
 fs.rmSync(releaseDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(releaseDir, 'native'), { recursive: true });
-
-// 3. Stage daemon.mjs + version metadata.
 fs.copyFileSync(path.join(root, 'dist', 'daemon.mjs'), path.join(releaseDir, 'daemon.mjs'));
 fs.writeFileSync(
   path.join(releaseDir, 'version.json'),
   `${JSON.stringify({ version, platform: process.platform, arch: process.arch }, null, 2)}\n`,
   'utf8',
 );
-
-// 4. Stage native binaries into `<releaseDir>/native/`.
-const nativeSrcDir = path.join(root, 'dist', 'native');
-const mediaExe = process.platform === 'win32' ? 'cindy-remote-media.exe' : 'cindy-remote-media';
-if (fs.existsSync(path.join(nativeSrcDir, mediaExe))) {
-  const dest = path.join(releaseDir, 'native', mediaExe);
-  fs.copyFileSync(path.join(nativeSrcDir, mediaExe), dest);
+for (const name of [mediaExe, captureExe, inputExe]) {
+  const src = path.join(nativeSrcDir, name);
+  if (name === inputExe && !fs.existsSync(src)) continue;
+  const dest = path.join(releaseDir, 'native', name);
+  fs.copyFileSync(src, dest);
   if (process.platform !== 'win32') fs.chmodSync(dest, 0o755);
 }
 
 let macBundleExecutable = null;
 if (process.platform === 'darwin') {
-  const macCapture = path.join(nativeSrcDir, 'cindy-macos-h264-capture');
-  if (fs.existsSync(macCapture)) {
-    const dest = path.join(releaseDir, 'native', 'cindy-macos-h264-capture');
-    fs.copyFileSync(macCapture, dest);
-    fs.chmodSync(dest, 0o755);
-  }
-
   // Build independent CindyRemoteDaemon.app bundle with DesktopNativeCaller-compatible layout!
   const appDir = path.join(releaseDir, 'CindyRemoteDaemon.app');
   const contentsDir = path.join(appDir, 'Contents');

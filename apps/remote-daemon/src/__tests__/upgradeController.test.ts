@@ -176,10 +176,19 @@ describe('VersionedDaemonStore and RemoteDaemonUpgradeController', () => {
     expect(controller.getSnapshot().blockReasons).toEqual(['media-transfer-active']);
 
     // 6. All activity ends; after full 60s quiet period -> activates v0.2.0 and restarts!
+    clock += 9_999;
+    await vi.advanceTimersByTimeAsync(9_999);
     mediaTransferActive = false;
     controller.notifyActivityChanged();
-    clock += 60_000;
-    await vi.advanceTimersByTimeAsync(60_000);
+    clock += 59_999;
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(await controller.tryApplyIfIdle()).toEqual({
+      applied: false,
+      reasons: ['disconnect-grace-period'],
+    });
+    expect(restarts).toHaveLength(0);
+    clock += 1;
+    await vi.advanceTimersByTimeAsync(1);
     await controller.waitForPendingApply();
 
     expect(restarts).toHaveLength(1);

@@ -1,5 +1,12 @@
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+export function resolveBundledNativePath(fileName: string): string | null {
+  const modulePath = fileURLToPath(import.meta.url);
+  if (path.basename(modulePath) !== 'daemon.mjs') return null;
+  return path.join(path.dirname(modulePath), 'native', fileName);
+}
 
 export interface ResolveRemoteDaemonRootOptions {
   platform?: NodeJS.Platform;
@@ -18,6 +25,7 @@ export interface RemoteDaemonPaths {
   currentPointerFile: string;
   previousPointerFile: string;
   stateDir: string;
+  supervisorFile: string;
   endpointFile: string;
   tokenFile: string;
   upgradeStateFile: string;
@@ -76,6 +84,7 @@ export function buildRemoteDaemonPaths(
     currentPointerFile: p.join(stateDir, 'current-version.json'),
     previousPointerFile: p.join(stateDir, 'previous-version.json'),
     stateDir,
+    supervisorFile: p.join(stateDir, 'supervisor.mjs'),
     endpointFile: p.join(stateDir, 'daemon-endpoint.json'),
     tokenFile: p.join(stateDir, 'daemon-api-token'),
     upgradeStateFile: p.join(stateDir, 'upgrade-state.json'),
@@ -116,7 +125,7 @@ export function isPathInsideDirectory(
       : p.resolve(containerDir);
   if (normCandidate === normContainer) return true;
   const rel = p.relative(normContainer, normCandidate);
-  return Boolean(rel) && !rel.startsWith('..') && !p.isAbsolute(rel);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith('..' + p.sep) && !p.isAbsolute(rel);
 }
 
 export function assertDaemonRootOutsideAppInstall(

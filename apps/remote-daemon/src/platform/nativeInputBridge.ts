@@ -4,12 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DesktopInput, RemoteDesktopDisplay } from '@cindy/device-link';
+import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
 
 const MAX_INPUT_QUEUE_BYTES = 32_768;
 const INPUT_ACK_TIMEOUT_MS = 10_000;
 const INPUT_HEARTBEAT_MS = 2_000;
+const INPUT_RELEASE_TIMEOUT_MS = 1_500;
 
 export interface NativeInputDisplayBounds {
   id: string;
@@ -36,6 +38,8 @@ export function resolveNativeInputBinary(
           : null;
   if (!fileName) return null;
 
+  const bundledPath = resolveBundledNativePath(fileName);
+  if (bundledPath) return fs.existsSync(bundledPath) ? bundledPath : null;
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(here, '../../dist/native', fileName),
@@ -83,6 +87,7 @@ export class NativeInputBridge {
   private generation = 0;
   private queuedBytes = 0;
   private writing: Promise<void> = Promise.resolve();
+  private stopping: Promise<void> = Promise.resolve();
   private acknowledge: ((err?: Error) => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -151,17 +156,22 @@ export class NativeInputBridge {
 
   async start(displayId: string): Promise<void> {
     this.stop();
+    const generation = this.generation;
+    await this.stopping;
+    if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
     const bin = this.getBinaryPath();
     if (!bin) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
 
-    this.activeDisplay = (await this.resolveDisplay?.(displayId)) ?? {
+    const display = this.resolveDisplay ? await this.resolveDisplay(displayId) : {
       id: displayId,
       name: displayId,
       width: 1920,
       height: 1080,
     };
 
-    const generation = this.generation;
+    if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+    if (!display) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    this.activeDisplay = display;
     // Matches Desktop inputHost.ts: macos-input / windows-input take `[]` by default;
     // Linux helpers receive `--x11` / `--gnome` via `serveArgs`.
     const child = spawn(bin, this.serveArgs, {
@@ -286,6 +296,7 @@ export class NativeInputBridge {
 
   async release(): Promise<void> {
     this.stop();
+    await this.stopping;
   }
 
   stop(): void {
@@ -301,9 +312,16 @@ export class NativeInputBridge {
     ack?.(new Error('DESKTOP_LEASE_EXPIRED'));
     const child = this.child;
     this.child = null;
-    if (child) {
-      child.stdin.end();
-      child.kill();
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      this.stopping = new Promise<void>((resolve) => {
+        const deadline = setTimeout(() => child.kill(), INPUT_RELEASE_TIMEOUT_MS);
+        deadline.unref();
+        child.once('close', () => {
+          clearTimeout(deadline);
+          resolve();
+        });
+        if (!child.stdin.destroyed) child.stdin.end('[{"kind":"release"}]\n');
+      });
     }
   }
 }

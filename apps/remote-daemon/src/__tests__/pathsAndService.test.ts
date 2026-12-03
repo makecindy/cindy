@@ -51,7 +51,7 @@ describe('remote-daemon paths and install boundaries', () => {
   it('refuses placing remote daemon inside main Cindy install directory', () => {
     expect(() =>
       assertDaemonRootOutsideAppInstall(
-        '/Applications/Cindy.app/Contents/Resources/remote-daemon',
+        '/Applications/Cindy.app/..sidecar/remote-daemon',
         '/Applications/Cindy.app',
         'darwin',
       ),
@@ -77,7 +77,7 @@ describe('remote-daemon paths and install boundaries', () => {
     }
   });
 
-  it('generates macOS LaunchAgent, Linux systemd, and Windows task specs pointing at current/', () => {
+  it('generates macOS LaunchAgent, Linux systemd, and Windows task specs pointing outside current/', () => {
     const mac = buildPlatformServiceSpec({
       platform: 'darwin',
       homeDir: '/Users/tester',
@@ -86,7 +86,7 @@ describe('remote-daemon paths and install boundaries', () => {
     });
     expect(mac.unitPath).toBe('/Users/tester/Library/LaunchAgents/app.cindy.remote-daemon.plist');
     expect(mac.content).toContain('<key>KeepAlive</key>');
-    expect(mac.content).toContain('/remote-daemon/current/daemon.mjs');
+    expect(mac.content).toContain('/remote-daemon/state/supervisor.mjs');
 
     const linux = buildPlatformServiceSpec({
       platform: 'linux',
@@ -96,8 +96,8 @@ describe('remote-daemon paths and install boundaries', () => {
     });
     expect(linux.unitPath).toBe('/home/tester/.config/systemd/user/cindy-remote-daemon.service');
     expect(linux.content).toContain('Restart=always');
-    expect(linux.content).toContain('KillMode=process');
-    expect(linux.content).toContain('/remote-daemon/current/daemon.mjs');
+    expect(linux.content).toContain('KillMode=mixed');
+    expect(linux.content).toContain('/remote-daemon/state/supervisor.mjs" supervise');
 
     const win = buildPlatformServiceSpec({
       platform: 'win32',
@@ -107,7 +107,7 @@ describe('remote-daemon paths and install boundaries', () => {
     });
     expect(win.content).toContain('Register-ScheduledTask');
     expect(win.content).toContain("O''Connor");
-    expect(win.content).toContain('current\\daemon.mjs');
+    expect(win.content).toContain('state\\supervisor.mjs" supervise');
     expect(win.content).toContain('--root "C:\\Users\\O\'\'Connor\\AppData\\Local\\CindyGlobal\\remote-daemon"');
   });
 });

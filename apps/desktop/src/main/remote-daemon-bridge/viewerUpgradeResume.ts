@@ -19,6 +19,31 @@ export interface ViewerUpgradeResumeHint {
   savedAt: number;
 }
 
+interface ViewerResumeContext {
+  ownerKey: string;
+  scopeKey: string;
+  open: (hint: ViewerUpgradeResumeHint) => void;
+}
+
+export function createViewerUpgradeResumeAttempt(
+  getContext: () => ViewerResumeContext | null,
+  consume: (ownerKey: string) => Promise<ViewerUpgradeResumeHint | null>,
+): () => Promise<void> {
+  let attempted = false;
+  return async () => {
+    if (attempted) return;
+    const context = getContext();
+    if (!context) return;
+    attempted = true;
+    const hint = await consume(context.ownerKey);
+    if (!hint || hint.ownerKey !== context.ownerKey) return;
+    const current = getContext();
+    if (current?.scopeKey === context.scopeKey && current.ownerKey === context.ownerKey) {
+      current.open(hint);
+    }
+  };
+}
+
 const VALID_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 function buildValidatedHintPayload(

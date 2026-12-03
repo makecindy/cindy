@@ -44,10 +44,8 @@ function psDoubleQuoteArg(value: string, label: string): string {
 
 /**
  * Generates platform-native supervisor definitions (macOS LaunchAgent, Linux user
- * systemd unit, Windows Scheduled Task script) that always launch from
- * `<remoteRoot>/current/`. When the Remote Daemon applies an idle-only upgrade,
- * it flips `current` atomically and exits cleanly; the OS supervisor immediately
- * respawns the newly activated version in ~1s.
+ * systemd unit, Windows Scheduled Task script) that launch the stable supervisor
+ * outside the active version. It starts and verifies each selected release.
  */
 export function buildPlatformServiceSpec(options: {
   platform: NodeJS.Platform;
@@ -68,13 +66,12 @@ export function buildPlatformServiceSpec(options: {
 
   if (platform === 'darwin') {
     const label = `app.${slug}.remote-daemon`;
-    const entry = path.posix.join(paths.currentLink, 'daemon.mjs');
     const unitPath = path.posix.join(homeDir, 'Library', 'LaunchAgents', `${label}.plist`);
     const stdoutLog = path.posix.join(paths.logsDir, 'remote-daemon.stdout.log');
     const stderrLog = path.posix.join(paths.logsDir, 'remote-daemon.stderr.log');
-    const programArgs = appBundleExecutable
-      ? `    <string>${xmlEscape(appBundleExecutable)}</string>\n    <string>start</string>`
-      : `    <string>${xmlEscape(nodeExecutable)}</string>\n    <string>${xmlEscape(entry)}</string>\n    <string>start</string>`;
+    const args = [nodeExecutable, paths.supervisorFile, 'supervise'];
+    if (appBundleExecutable) args.push('--app-bundle-exec', appBundleExecutable);
+    const programArgs = args.map((arg) => `    <string>${xmlEscape(arg)}</string>`).join('\n');
     const content = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -119,7 +116,6 @@ ${programArgs}
 
   if (platform === 'linux') {
     const serviceName = `${slug}-remote-daemon.service`;
-    const entry = path.posix.join(paths.currentLink, 'daemon.mjs');
     const unitPath = path.posix.join(homeDir, '.config', 'systemd', 'user', serviceName);
     const content = `[Unit]
 Description=Cindy Independent Remote Connection & Remote Desktop Daemon
@@ -128,10 +124,10 @@ After=graphical-session.target network-online.target
 [Service]
 Type=simple
 Environment=CINDY_REMOTE_DAEMON_ROOT=${systemdQuote(paths.root)}
-ExecStart=${systemdQuote(nodeExecutable)} ${systemdQuote(entry)} start
+ExecStart=${systemdQuote(nodeExecutable)} ${systemdQuote(paths.supervisorFile)} supervise
 Restart=always
 RestartSec=1
-KillMode=process
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
@@ -146,11 +142,9 @@ WantedBy=default.target
     };
   }
 
-  // Windows: scheduled task supervisor script launching from <root>\current\daemon.mjs.
   const serviceName = `${slug}-remote-daemon`;
-  const entry = path.win32.join(paths.currentLink, 'daemon.mjs');
   const unitPath = path.win32.join(paths.stateDir, `${serviceName}-register.ps1`);
-  const taskArg = `${psDoubleQuoteArg(entry, 'entry')} start --root ${psDoubleQuoteArg(paths.root, 'daemonRoot')}`;
+  const taskArg = `${psDoubleQuoteArg(paths.supervisorFile, 'entry')} supervise --root ${psDoubleQuoteArg(paths.root, 'daemonRoot')}`;
   const content = `$ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -Argument ${psSingleQuote(taskArg, 'taskArg')}
 $trigger = New-ScheduledTaskTrigger -AtLogOn

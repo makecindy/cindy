@@ -5,7 +5,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RemoteDaemonBridgeClient } from '../../../../remote-daemon/src/bridgeClient.js';
 import {
+  assertDaemonRootOutsideAppInstall,
   isPathInsideDirectory,
+  isSafeVersionString,
   resolveRemoteDaemonRoot,
 } from '../../../../remote-daemon/src/paths.js';
 import type {
@@ -16,10 +18,11 @@ import type {
 } from '../../../../remote-daemon/src/protocol.js';
 import {
   compareSemver,
-  computeDirectorySha256,
   VersionedDaemonStore,
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
+import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  installDaemonSupervisor,
   installPlatformService,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
@@ -40,11 +43,7 @@ export interface ActiveViewerTargetSnapshot {
   displayId?: string;
 }
 
-export interface BundledRemoteDaemonRelease {
-  version: string;
-  sourceDir: string;
-  sha256: string;
-}
+export type BundledRemoteDaemonRelease = DaemonRelease;
 
 let activeClient: RemoteDaemonBridgeClient | null = null;
 let delegatedToDaemon = false;
@@ -81,29 +80,67 @@ export function registerActiveViewerTargetProvider(
   activeViewerTargetProvider = provider;
 }
 
+function packagedAppInstallDirectory(): string | null {
+  if (!app.isPackaged) return null;
+  const executableDir = path.dirname(app.getPath('exe'));
+  return process.platform === 'darwin' ? path.resolve(executableDir, '../..') : executableDir;
+}
+
+function resolvePathBeforeCreation(candidate: string): string {
+  try {
+    return fsSync.realpathSync.native(candidate);
+  } catch (error) {
+    const parent = path.dirname(candidate);
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === candidate) throw error;
+    return path.join(resolvePathBeforeCreation(parent), path.basename(candidate));
+  }
+}
+
+function isIndependentDaemonRoot(rootDir: string): boolean {
+  const installDir = packagedAppInstallDirectory();
+  if (!installDir) return true;
+  try {
+    assertDaemonRootOutsideAppInstall(rootDir, installDir);
+    assertDaemonRootOutsideAppInstall(
+      resolvePathBeforeCreation(path.resolve(rootDir)),
+      fsSync.realpathSync.native(installDir),
+    );
+    return true;
+  } catch (error) {
+    log.warn('refusing remote daemon root without independent installation', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
 /**
  * Resolve an independent Node.js runtime OUTSIDE the Cindy Electron app bundle.
  * NEVER falls back to Electron's `process.execPath` (which has RunAsNode=false
  * in packaged builds and holds an install-directory file lock during upgrades).
  */
 export function resolveIndependentNodeExecutable(explicitPath?: string): string | null {
-  const appInstallDir = app.isPackaged ? path.dirname(process.execPath) : null;
-  const isAcceptable = (candidate: string | undefined): candidate is string => {
-    if (!candidate?.trim()) return false;
-    const resolved = path.resolve(candidate.trim());
-    if (!fsSync.existsSync(resolved)) return false;
-    if (appInstallDir && isPathInsideDirectory(resolved, appInstallDir)) return false;
-    return true;
+  const appInstallDir = packagedAppInstallDirectory();
+  const resolveCandidate = (candidate: string | undefined): string | null => {
+    if (!candidate?.trim()) return null;
+    try {
+      const candidatePath = path.resolve(candidate.trim());
+      const resolved = fsSync.realpathSync.native(candidatePath);
+      if (appInstallDir && (
+        isPathInsideDirectory(candidatePath, appInstallDir) ||
+        isPathInsideDirectory(resolved, fsSync.realpathSync.native(appInstallDir))
+      )) return null;
+      if (process.versions.electron && resolved === fsSync.realpathSync.native(process.execPath)) return null;
+      return fsSync.statSync(resolved).isFile() ? resolved : null;
+    } catch {
+      return null;
+    }
   };
 
-  if (isAcceptable(explicitPath)) return path.resolve(explicitPath.trim());
-  if (isAcceptable(process.env.CINDY_REMOTE_DAEMON_NODE)) {
-    return path.resolve(process.env.CINDY_REMOTE_DAEMON_NODE!.trim());
-  }
-  // In pure Node unit tests (non-Electron), process.execPath is real Node.
-  if (!process.versions.electron && isAcceptable(process.execPath)) {
-    return process.execPath;
-  }
+  const configured = resolveCandidate(explicitPath) ?? resolveCandidate(process.env.CINDY_REMOTE_DAEMON_NODE);
+  if (configured) return configured;
+  const currentNode = !process.versions.electron ? resolveCandidate(process.execPath) : null;
+  if (currentNode) return currentNode;
   // Look up system `node` on PATH (outside Electron's app install directory).
   try {
     const cmd = process.platform === 'win32' ? 'where.exe' : 'which';
@@ -114,7 +151,8 @@ export function resolveIndependentNodeExecutable(explicitPath?: string): string 
       windowsHide: true,
     });
     for (const line of out.split(/\r?\n/)) {
-      if (isAcceptable(line)) return path.resolve(line.trim());
+      const candidate = resolveCandidate(line);
+      if (candidate) return candidate;
     }
   } catch {
     /* ignore lookup failure */
@@ -129,15 +167,18 @@ export function resolveIndependentNodeExecutable(explicitPath?: string): string 
 export async function resolveBundledRemoteDaemonRelease(options: {
   packagedDir?: string;
   devDir?: string;
-  fallbackVersion?: string;
 } = {}): Promise<BundledRemoteDaemonRelease | null> {
-  const candidates: string[] = [];
-  if (options.packagedDir) {
-    candidates.push(options.packagedDir);
-  } else if (app.isPackaged) {
-    candidates.push(path.join(process.resourcesPath, 'remote-daemon'));
+  const target = { platform: process.platform, arch: process.arch };
+  if (options.packagedDir || app.isPackaged) {
+    const resourceRoot = options.packagedDir ?? path.join(process.resourcesPath, 'remote-daemon');
+    return readDaemonRelease(
+      path.join(resourceRoot, 'release'),
+      path.join(resourceRoot, 'release-manifest.json'),
+      target,
+    ).catch(() => null);
   }
 
+  const candidates: string[] = [];
   if (options.devDir) {
     candidates.push(options.devDir);
   } else {
@@ -145,7 +186,7 @@ export async function resolveBundledRemoteDaemonRelease(options: {
     try {
       const entries = await fs.readdir(devReleaseBase, { withFileTypes: true });
       const versions = entries
-        .filter((e) => e.isDirectory())
+        .filter((e) => e.isDirectory() && isSafeVersionString(e.name))
         .map((e) => e.name)
         .sort((a, b) => compareSemver(b, a));
       for (const ver of versions) {
@@ -157,44 +198,9 @@ export async function resolveBundledRemoteDaemonRelease(options: {
   }
 
   for (const dir of candidates) {
-    try {
-      await fs.access(path.join(dir, 'daemon.mjs'));
-    } catch {
-      continue;
-    }
-    let version = options.fallbackVersion ?? '0.1.0';
-    let sha256 = '';
-    try {
-      const versionRaw = await fs.readFile(path.join(dir, 'version.json'), 'utf8');
-      const parsed = JSON.parse(versionRaw) as { version?: unknown };
-      if (typeof parsed.version === 'string' && parsed.version.length > 0) {
-        version = parsed.version;
-      }
-    } catch {
-      /* optional */
-    }
-    for (const manifestPath of [
-      path.join(dir, 'release-manifest.json'),
-      path.join(path.dirname(dir), `${version}.manifest.json`),
-    ]) {
-      try {
-        const manifestRaw = await fs.readFile(manifestPath, 'utf8');
-        const manifest = JSON.parse(manifestRaw) as { version?: unknown; sha256?: unknown };
-        if (typeof manifest.version === 'string' && manifest.version.length > 0) {
-          version = manifest.version;
-        }
-        if (typeof manifest.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(manifest.sha256)) {
-          sha256 = manifest.sha256.toLowerCase();
-          break;
-        }
-      } catch {
-        /* optional */
-      }
-    }
-    if (!sha256) {
-      sha256 = await computeDirectorySha256(dir);
-    }
-    return { version, sourceDir: dir, sha256 };
+    const manifest = path.join(path.dirname(dir), path.basename(dir) + '.manifest.json');
+    const release = await readDaemonRelease(dir, manifest, target).catch(() => null);
+    if (release?.version === path.basename(dir)) return release;
   }
   return null;
 }
@@ -236,6 +242,7 @@ export async function attachToIndependentRemoteDaemon(options: {
   }
 
   const rootDir = options.rootDir ?? resolveDesktopRemoteDaemonRoot();
+  if (!isIndependentDaemonRoot(rootDir)) return false;
   const client = new RemoteDaemonBridgeClient({
     rootDir,
     kind: 'desktop',
@@ -324,6 +331,7 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: {
     return false;
   }
   const rootDir = options.rootDir ?? resolveDesktopRemoteDaemonRoot();
+  if (!isIndependentDaemonRoot(rootDir)) return false;
   const bundled =
     options.bundledRelease !== undefined
       ? options.bundledRelease
@@ -377,12 +385,11 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: {
           runningVersion: '0.0.0',
         });
         await store.activateStagedVersion('0.0.0');
-        await store.commitRunningVersion(bundled.version);
       }
+      await installDaemonSupervisor(store);
       spawnDetachedCurrentDaemon({
         daemonRoot: rootDir,
         nodeExecutable,
-        version: bundled.version,
       });
     }
 
