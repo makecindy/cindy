@@ -42,6 +42,12 @@ export type PeerAppUpdateApplyResult =
   | { status: 'relaunching'; targetVersion?: string }
   | { status: 'failed'; reason: string; errorCode?: string; stagedVersion?: string };
 
+export interface PeerAppUpdateActivitySnapshot {
+  busy: boolean;
+  activeTaskCount?: number;
+  hasNonResumableBackgroundWork?: boolean;
+}
+
 export interface PeerAppUpdatePorts {
   platform: NodeJS.Platform;
   runtimeKind?: 'desktop' | 'host';
@@ -54,6 +60,8 @@ export interface PeerAppUpdatePorts {
   }): Promise<PeerAppUpdateApplyResult>;
   /** True when restarting would interrupt running tasks or background work; errors fail closed to true. */
   isBusy(): Promise<boolean>;
+  /** Optional richer activity reader returning exact running task count and non-resumable background flag. */
+  readActivity?(): Promise<PeerAppUpdateActivitySnapshot>;
   /** Captures the active account scope; returns true only while that same account remains active. */
   captureScope(): () => boolean;
   /** Optional local auto-update policy reader exposed in `status`. */
@@ -102,11 +110,14 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     relaunchStaleTimer = null;
   };
 
-  async function readBusyFailClosed(): Promise<boolean> {
+  async function readActivityFailClosed(): Promise<PeerAppUpdateActivitySnapshot> {
     try {
-      return await ports.isBusy();
+      if (ports.readActivity) {
+        return await ports.readActivity();
+      }
+      return { busy: await ports.isBusy() };
     } catch {
-      return true;
+      return { busy: true };
     }
   }
 
@@ -185,14 +196,20 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
           ...(checked.targetVersion ? { targetVersion: checked.targetVersion } : {}),
         };
       case 'ready':
-      case 'available':
+      case 'available': {
+        const activity = await readActivityFailClosed();
         return {
           ...base,
           state: checked.status,
           ...(checked.targetVersion ? { targetVersion: checked.targetVersion } : {}),
-          busy: await readBusyFailClosed(),
+          busy: activity.busy,
+          ...(activity.activeTaskCount !== undefined ? { activeTaskCount: activity.activeTaskCount } : {}),
+          ...(activity.hasNonResumableBackgroundWork !== undefined
+            ? { hasNonResumableBackgroundWork: activity.hasNonResumableBackgroundWork }
+            : {}),
           ...(lastErrorCode ? { lastErrorCode } : {}),
         };
+      }
       case 'no_installable_update':
         return {
           ...base,

@@ -179,6 +179,8 @@
       "autoBalanceQuota": "Diseimbangkan berdasarkan sisa kuota dan beban ({{left}}% kuota tersisa)",
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
       "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
+      "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
+      "tierFallback": "Sumber utama dan cadangan tidak tersedia, beralih ke sumber darurat",
       "off": "Nonaktif di rute ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih sekarang",
       "limited": "Kuota habis",

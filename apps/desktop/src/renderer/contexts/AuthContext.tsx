@@ -1,4 +1,9 @@
 import { closeFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
+import {
+  clearSetupMigrationOfferBanner,
+  closeSetupMigration,
+  stopSetupMigrationWalkthrough,
+} from '@/features/setup-migration/setupMigrationStore';
 import { resetTaskTagCatalogCache } from '@/features/task-tags/taskTagEvents';
 import {
   createContext,
@@ -153,6 +158,9 @@ function publishDataOwnerGeneration(
   const ownerChanged = previousOwnerId !== dataOwnerId;
   if (ownerChanged) {
     closeFirstRunGuide();
+    closeSetupMigration();
+    stopSetupMigrationWalkthrough();
+    clearSetupMigrationOfferBanner();
     resetTaskTagCatalogCache();
     invalidateRemoteCatalogSnapshots();
   }

@@ -48,6 +48,8 @@ export function createRuntimePluginControl(deps: {
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
   onApplied?(pluginId: string, sessionId: string): void;
+  /** Optional Forge observation before a host failure is handled by task policy. */
+  onHostFailure?(): void;
   warmSession?(sessionId: string): void;
   now?(): number;
 }) {
@@ -166,6 +168,7 @@ export function createRuntimePluginControl(deps: {
                 noteApplied(target.pluginId, decisionCurrent);
               throw error;
             }
+            deps.onHostFailure?.();
             if (target.onFailure !== 'allow') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true);
             }
