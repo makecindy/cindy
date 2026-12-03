@@ -1736,9 +1736,9 @@ function scanMarkdownInline(text: string, blockContext: MarkdownBlocks): {
       opening: "",
       closing: "",
     });
-    // A link cannot contain another link. Advance over the destination and
-    // deactivate outer label openers without rescanning unmatched brackets.
-    labelOpeners.length = 0;
+    // A link cannot contain another link, but may contain an image.
+    // Advance over either destination without losing an image's outer label.
+    if (!image) labelOpeners.length = 0;
     index = end + (angled ? 1 : 0);
   }
 

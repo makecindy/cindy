@@ -764,6 +764,7 @@ describe("DingTalkIM", () => {
     ["long label", `[${"a".repeat(513)}](https://example.com/\`) ![alt](https://example.com/image.png) tail\``, true],
     ["long URL", `[docs](https://example.com/${"a".repeat(2050)}\`) ![alt](https://example.com/image.png) tail\``, true],
     ["code label then URL", "[a `code` label](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
+    ["image in link label", "[![first](https://example.com/first.png)](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["real enclosing code", "`[docs](https://example.com/) ![alt](https://example.com/image.png)`", false],
     ["code closed in apparent URL", "`[docs](https://example.com/`) ![alt](https://example.com/image.png) tail`", true],
     ["code opened in label", "[docs `label](https://example.com/) ![alt](https://example.com/image.png) tail`", false],
