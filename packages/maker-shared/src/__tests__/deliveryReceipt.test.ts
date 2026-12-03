@@ -126,6 +126,28 @@ describe('buildDeliveryReceipt', () => {
     expect(receipt.conversationOnly).toBe(false);
   });
 
+  it('keeps the exit code from an imported Codex result line', () => {
+    const receipt = buildDeliveryReceipt({
+      title: 'Imported history',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'imported',
+          content: { toolName: 'exec_command', toolUseId: 'imported', input: { cmd: 'pnpm test' } },
+        },
+        {
+          role: 'tool_result',
+          toolUseId: 'imported',
+          content: 'Process exited with code 1',
+        },
+      ],
+    });
+    expect(receipt.verification.items).toEqual([
+      { command: 'pnpm test', outcome: 'exit 1', failed: true },
+    ]);
+    expect(judgeCommandOutcome({ text: 'Process exited with code 0' })).toBe('exit 0');
+  });
+
   it('keeps a created file in outputs after a later edit, and drops it after deletion', () => {
     const kept = buildDeliveryReceipt({
       title: 'Report',
