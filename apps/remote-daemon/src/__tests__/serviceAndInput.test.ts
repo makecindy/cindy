@@ -121,7 +121,7 @@ describe('OS service manager & NativeInputBridge', () => {
     expect(calls[0]?.args).toContain('-File');
   });
 
-  it('maps input on a negative-origin display, releases before EOF, and rejects a missing display', async () => {
+  it('maps input on a negative-origin display, releases before EOF, and rejects unknown bounds (#15119)', async () => {
     // Write a lightweight POSIX/Node mock helper speaking the exact native input binary contract.
     if (process.platform === 'win32') return;
     const logFile = path.join(tmpRoot, 'received-input.jsonl');
@@ -149,9 +149,11 @@ rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
     const bridge = new NativeInputBridge({
       binaryPath: helperBin,
       platform: 'darwin',
-      resolveDisplay: async (id) => id === '1'
-        ? { id, name: 'Studio', x: -2001, y: 50, width: 2001, height: 1001 }
-        : null,
+      resolveDisplay: async (id) => {
+        if (id === '1') return { id, name: 'Studio', x: -2001, y: 50, width: 2001, height: 1001 };
+        if (id === 'invalid') return { id, name: 'Unreported origin', x: NaN, y: 0, width: 2001, height: 1001 };
+        return null;
+      },
     });
 
     expect(await bridge.canControl()).toBe(true);
@@ -178,5 +180,11 @@ rl.on('close', () => fs.appendFileSync(${JSON.stringify(logFile)}, 'eof\\n'));
     expect(releaseLine).toBe('[{"kind":"release"}]');
     expect(finalLine).toBe('eof');
     await expect(bridge.start('removed')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    try {
+      await expect(bridge.start('invalid')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      await expect(bridge.inject([{ kind: 'move', x: 0.5, y: 0.5 }])).resolves.toBe(false);
+    } finally {
+      await bridge.release();
+    }
   });
 });

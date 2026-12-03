@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { DesktopInput, RemoteDesktopDisplay } from '@cindy/device-link';
+import type { DesktopInput } from '@cindy/device-link';
 import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
@@ -16,8 +16,8 @@ const INPUT_RELEASE_TIMEOUT_MS = 1_500;
 export interface NativeInputDisplayBounds {
   id: string;
   name: string;
-  x?: number;
-  y?: number;
+  x: number;
+  y: number;
   width: number;
   height: number;
 }
@@ -58,7 +58,7 @@ export interface NativeInputBridgeOptions {
   /** Optional extra CLI args when spawning the helper (e.g. `['--x11']` or `['--gnome']` on Linux). */
   serveArgs?: string[];
   /** Resolve the active display logical bounds for normalizing `[0..1]` coordinates to screen points. */
-  resolveDisplay?: (displayId: string) => Promise<NativeInputDisplayBounds | RemoteDesktopDisplay | null>;
+  resolveDisplay: (displayId: string) => Promise<NativeInputDisplayBounds | null>;
 }
 
 /**
@@ -79,9 +79,7 @@ export class NativeInputBridge {
   private readonly platform: NodeJS.Platform;
   private readonly explicitBinaryPath?: string;
   private readonly serveArgs: string[];
-  private readonly resolveDisplay?: (
-    displayId: string,
-  ) => Promise<NativeInputDisplayBounds | RemoteDesktopDisplay | null>;
+  private readonly resolveDisplay: NativeInputBridgeOptions['resolveDisplay'];
   private child: ChildProcessWithoutNullStreams | null = null;
   private activeDisplay: NativeInputDisplayBounds | null = null;
   private generation = 0;
@@ -91,7 +89,7 @@ export class NativeInputBridge {
   private acknowledge: ((err?: Error) => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(options: NativeInputBridgeOptions = {}) {
+  constructor(options: NativeInputBridgeOptions) {
     this.platform = options.platform ?? process.platform;
     this.explicitBinaryPath = options.binaryPath;
     this.serveArgs = options.serveArgs ? [...options.serveArgs] : [];
@@ -162,15 +160,12 @@ export class NativeInputBridge {
     const bin = this.getBinaryPath();
     if (!bin) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
 
-    const display = this.resolveDisplay ? await this.resolveDisplay(displayId) : {
-      id: displayId,
-      name: displayId,
-      width: 1920,
-      height: 1080,
-    };
-
+    const display = await this.resolveDisplay(displayId);
     if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-    if (!display) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    if (!display || display.id !== displayId || !Number.isFinite(display.x) || !Number.isFinite(display.y) ||
+        !Number.isFinite(display.width) || display.width < 1 || !Number.isFinite(display.height) || display.height < 1) {
+      throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+    }
     this.activeDisplay = display;
     // Matches Desktop inputHost.ts: macos-input / windows-input take `[]` by default;
     // Linux helpers receive `--x11` / `--gnome` via `serveArgs`.
@@ -225,18 +220,17 @@ export class NativeInputBridge {
 
   inject(events: DesktopInput[]): Promise<boolean> {
     const child = this.child;
-    if (!child || child.stdin.destroyed) return Promise.resolve(false);
+    const display = this.activeDisplay;
+    if (!child || child.stdin.destroyed || !display) return Promise.resolve(false);
 
-    const originX = this.activeDisplay?.x ?? 0;
-    const originY = this.activeDisplay?.y ?? 0;
-    const spanX = Math.max(0, (this.activeDisplay?.width ?? 1920) - 1);
-    const spanY = Math.max(0, (this.activeDisplay?.height ?? 1080) - 1);
+    const spanX = display.width - 1;
+    const spanY = display.height - 1;
     const mapped = events.map((ev) => {
       if (ev.kind === 'move' || ev.kind === 'button') {
         return {
           ...ev,
-          x: Math.round(originX + Math.max(0, Math.min(1, ev.x)) * spanX),
-          y: Math.round(originY + Math.max(0, Math.min(1, ev.y)) * spanY),
+          x: Math.round(display.x + Math.max(0, Math.min(1, ev.x)) * spanX),
+          y: Math.round(display.y + Math.max(0, Math.min(1, ev.y)) * spanY),
         };
       }
       return ev;
@@ -301,6 +295,7 @@ export class NativeInputBridge {
 
   stop(): void {
     this.generation += 1;
+    this.activeDisplay = null;
     this.queuedBytes = 0;
     this.writing = Promise.resolve();
     if (this.heartbeatTimer) {
