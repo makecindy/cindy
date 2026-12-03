@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
 import test from 'node:test';
-import { getCurrentMainLogPath, initLogger } from '../../desktop/src/main/logger.ts';
+import { initLogger } from '../../desktop/src/main/logger.ts';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostDiscord } from './discord.ts';
 import { hostOutbound } from './outbound.mjs';
@@ -16,8 +18,30 @@ import { createDiscordPlatformFixture } from './test-support/discord-platform.mj
 test('Host Discord distinguishes REST redirects from CONNECT refusals without replaying writes', { timeout: 10_000 }, async t => {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'cindy-discord-rest-'));
   const ownerRoot = path.join(profileDir, 'owner');
+  const logDir = path.join(profileDir, 'logs');
+  const logStreams = [];
+  const createWriteStream = fs.createWriteStream;
+  t.mock.method(fs, 'createWriteStream', (file, options) => {
+    const stream = createWriteStream(file, options);
+    if (typeof file === 'string' && file.startsWith(logDir + path.sep)) {
+      // Keep fixture logs queued until close to exercise asynchronous writes.
+      stream.cork();
+      logStreams.push(stream);
+    }
+    return stream;
+  });
+  async function finishLogStreams() {
+    await Promise.all(logStreams.map(stream => {
+      if (!stream.writableEnded) stream.end();
+      return finished(stream, { cleanup: true });
+    }));
+  }
+  t.after(async () => {
+    await finishLogStreams();
+    await rm(profileDir, { recursive: true, force: true });
+  });
   await mkdir(ownerRoot);
-  initLogger({ logDir: path.join(profileDir, 'logs'), level: 'debug', isPackaged: true, version: 'discord-rest-fixture' });
+  initLogger({ logDir, level: 'debug', isPackaged: true, version: 'discord-rest-fixture' });
   const credentials = await createCredentialStore({
     userDataDir: profileDir, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 23)),
   });
@@ -111,24 +135,26 @@ test('Host Discord distinguishes REST redirects from CONNECT refusals without re
     }), { connects: 0, direct: 1, rest: 1, messages: 1 });
     assert.deepEqual(platform.unexpected, []);
     assert.ok(proxy.connects.every(target => target === 'discord.com:443'));
-
-    const log = await readFile(getCurrentMainLogPath(), 'utf8');
-    for (const canary of [platform.token, platform.rejectedToken, ...proxy.canaries]) {
-      assert.equal(log.includes(canary) || log.includes(encodeURIComponent(canary)), false, 'log contained a credential');
-    }
-    const warnings = log.split('\n').filter(line => /\[WARN \]/.test(line) && /discord|proxy/i.test(line));
-    for (const line of warnings) t.diagnostic(line);
-    assert.equal(warnings.filter(line => /unsupported-proxy-scheme — using direct connection/.test(line)).length, 1);
-    assert.equal(warnings.filter(line => /system proxy resolution failed — using direct connection/.test(line)).length, 1);
-    const proxyWarnings = warnings.filter(line => line.includes('[host:discord] Discord REST'));
-    assert.equal(proxyWarnings.length, 2);
-    assert.ok(proxyWarnings[0].includes('Discord REST proxy refused CONNECT (HTTP 502)'));
-    assert.ok(proxyWarnings[1].includes('Discord REST proxy refused CONNECT (HTTP 407)'));
   } finally {
     useHostChromiumProxySession(null);
     await host.close();
     hostOutbound.resetOutboundFetchStateForTest();
     await platform.close();
-    await rm(profileDir, { recursive: true, force: true });
   }
+
+  await finishLogStreams();
+  const mainLogs = new Set(logStreams.map(stream => stream.path).filter(file =>
+    /^main-.*[.]log$/.test(path.basename(file))));
+  const log = (await Promise.all([...mainLogs].map(file => readFile(file, 'utf8')))).join('\n');
+  for (const canary of [platform.token, platform.rejectedToken, ...proxy.canaries]) {
+    assert.equal(log.includes(canary) || log.includes(encodeURIComponent(canary)), false, 'log contained a credential');
+  }
+  const warnings = log.split('\n').filter(line => /\[WARN \]/.test(line) && /discord|proxy/i.test(line));
+  for (const line of warnings) t.diagnostic(line);
+  assert.equal(warnings.filter(line => /unsupported-proxy-scheme — using direct connection/.test(line)).length, 1);
+  assert.equal(warnings.filter(line => /system proxy resolution failed — using direct connection/.test(line)).length, 1);
+  const proxyWarnings = warnings.filter(line => line.includes('[host:discord] Discord REST'));
+  assert.equal(proxyWarnings.length, 2);
+  assert.ok(proxyWarnings[0].includes('Discord REST proxy refused CONNECT (HTTP 502)'));
+  assert.ok(proxyWarnings[1].includes('Discord REST proxy refused CONNECT (HTTP 407)'));
 });
