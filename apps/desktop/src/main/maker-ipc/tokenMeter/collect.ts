@@ -12,21 +12,41 @@ import type { TokenMeterTurnUsage, TokenMeterUsageRow } from './ledger.js';
 export function tokenMeterTurnUsageOf(ev: MinimalAgentEvent): TokenMeterTurnUsage | null {
   if (ev.type !== 'done') return null;
   const data = ev.data as
-    | { segments?: unknown; usageParts?: unknown; usageSegments?: unknown; usage?: unknown }
+    | {
+        segments?: unknown;
+        usageParts?: unknown;
+        usageSegments?: unknown;
+        usageSegmentsComplete?: unknown;
+        usage?: unknown;
+      }
     | undefined;
   if (!data) return null;
 
-  const usage = data.usage as { segments?: unknown; settlementId?: unknown } | undefined;
+  const usage = data.usage as
+    { segments?: unknown; settlementId?: unknown; segmentsComplete?: unknown } | undefined;
   // Pi：segments 在 turn 开始时重置并随请求累积；带 settlementId 时同一结算号内
   // 重投递/重报是累计快照（同键替换），没有结算号就当逐边界增量（追加+数量核对保护）。
+  // segmentsComplete=false 是引擎的 fail-closed 信号：行不完整，照常配对但不进训练。
   const piPrefix = settlementPrefix('pi', usage?.settlementId);
   const fromPi = perRequestInputs(usage?.segments, piPrefix);
-  if (fromPi) return { inputTokens: fromPi, mode: piPrefix ? 'snapshot' : 'window' };
+  if (fromPi) {
+    return {
+      inputTokens: fromPi,
+      mode: piPrefix ? 'snapshot' : 'window',
+      calibratable: usage?.segmentsComplete !== false,
+    };
+  }
 
   // Claude Code 把逐请求用量放在 done 事件顶层的 usageSegments（每边界只报增量桶，
-  // 元素字段名与 Pi 一致），逐边界追加。
+  // 元素字段名与 Pi 一致），逐边界追加；usageSegmentsComplete=false 同样不进训练。
   const fromClaudeCode = perRequestInputs(data.usageSegments);
-  if (fromClaudeCode) return { inputTokens: fromClaudeCode, mode: 'window' };
+  if (fromClaudeCode) {
+    return {
+      inputTokens: fromClaudeCode,
+      mode: 'window',
+      calibratable: data.usageSegmentsComplete !== false,
+    };
+  }
 
   const fromAcp = perRequestInputs(data.usageParts);
   if (fromAcp) return { inputTokens: fromAcp, mode: 'window' };

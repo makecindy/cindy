@@ -75,6 +75,8 @@ export interface TokenMeterTurnUsage {
   inputTokens: TokenMeterUsageRow[];
   /** 本批行的报告语义；缺省按 unknown 处理（不用于校准）。 */
   mode?: TokenMeterUsageMode;
+  /** 引擎明示本批行不完整（如 CC usageSegmentsComplete=false）时不得用于校准。 */
+  calibratable?: boolean;
 }
 
 export interface PendingRequest {
@@ -112,6 +114,8 @@ interface PendingEntry {
 interface UsageBucket {
   mode: TokenMeterUsageMode;
   rows: Array<{ key: string | null; input: number }>;
+  /** 引擎明示行不完整的桶：照常配对发布估计，但不进训练。 */
+  calibratable?: boolean;
 }
 
 interface SessionState {
@@ -122,6 +126,8 @@ interface SessionState {
   ready: RequestSettlement[];
   /** 逐边界用量桶，结算时一次性配对。 */
   buckets: UsageBucket[];
+  /** 终态错误后关闭：忽略 Pi 重试耗尽时 error 之后补发的同结算 done。 */
+  closed?: boolean;
 }
 
 function median(values: number[]): number {
@@ -159,6 +165,8 @@ export class TokenMeterLedger {
         if (oldest !== undefined && oldest !== sessionId) this.sessions.delete(oldest);
       }
     }
+    // 新回合的第一个请求重新开门（终态错误关闭的会话在这里恢复计量）。
+    session.closed = false;
     if (session.pending.length >= MAX_PENDING_PER_TURN) {
       session.pending.length = 0;
       return;
@@ -184,6 +192,7 @@ export class TokenMeterLedger {
     if (!session) return;
     session.pending.length = 0;
     session.buckets.length = 0;
+    session.closed = true;
   }
 
   /**
@@ -274,15 +283,17 @@ export class TokenMeterLedger {
    */
   noteTurnUsage(sessionId: string, usage: TokenMeterTurnUsage): void {
     const session = this.sessions.get(sessionId);
-    if (!session) return;
+    if (!session || session.closed) return;
     const rows = usage.inputTokens
       .filter((row) => row.input > 0)
       .map((row) => ({ key: row.key, input: row.input }));
     if (rows.length === 0) return;
     const mode = usage.mode ?? usage.inputTokens[0]?.mode ?? 'unknown';
+    const calibratable = usage.calibratable !== false;
     const last = session.buckets[session.buckets.length - 1];
     if (mode === 'snapshot' && last?.mode === 'snapshot') {
       // 同语义的累计快照原位合并：同键替换（重投递/累计重报），新键追加（新边界）。
+      if (!calibratable) last.calibratable = false;
       for (const row of rows) {
         const i = row.key === null ? -1 : last.rows.findIndex((r) => r.key === row.key);
         if (i >= 0) last.rows[i] = row;
@@ -290,7 +301,7 @@ export class TokenMeterLedger {
       }
       return;
     }
-    session.buckets.push({ mode, rows });
+    session.buckets.push({ mode, rows, calibratable: calibratable ? undefined : false });
     if (session.buckets.length > MAX_BUCKETS) {
       // 流态异常（桶远多于请求）：弃样防积累。
       session.pending.length = 0;
@@ -337,6 +348,7 @@ export class TokenMeterLedger {
       let cursor = 0;
       for (const bucket of buckets) {
         if (cursor + bucket.rows.length > pending.length) return [];
+        if (bucket.calibratable === false) calibratable = false;
         for (let i = 0; i < bucket.rows.length; i += 1) {
           const entry = pending[cursor + i]!;
           actuals.push(bucket.rows[i]!.input);
@@ -349,6 +361,7 @@ export class TokenMeterLedger {
       // 累计快照：同键后到者替换，按首次出现顺序即派发顺序。
       const rows: Array<{ key: string | null; input: number }> = [];
       for (const bucket of buckets) {
+        if (bucket.calibratable === false) calibratable = false;
         for (const row of bucket.rows) {
           const i = row.key === null ? -1 : rows.findIndex((r) => r.key === row.key);
           if (i >= 0) rows[i] = row;

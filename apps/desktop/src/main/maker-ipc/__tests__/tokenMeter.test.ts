@@ -535,6 +535,33 @@ describe('token meter usage collection', () => {
     expect(cumulative.takeSettlements('session-1')).toHaveLength(3);
   });
 
+  it('skips calibration when the engine reports incomplete request usage', () => {
+    // CC usageSegmentsComplete=false（终局聚合里有桶没归到逐请求行）是 fail-closed
+    // 信号：照常配对发布估计，但低估的行不得进训练。
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    record(ledger, 2_000);
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: usageRows(15_000, 25_000),
+      calibratable: false,
+    });
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(2);
+    expect(ledger.inspectRoute(ROUTE)?.samples).toBe(0);
+  });
+
+  it('ignores a stale paired done that arrives after a terminal error', () => {
+    // Pi 重试耗尽：终态 error（带 usage）之后补发同结算的 done。error 已弃样并
+    // 关门，这个迟到的快照不得并入下一个回合（否则数量核对会丢掉有效测量）。
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    ledger.discardTurn('session-1');
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000) });
+    record(ledger, 2_000);
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(20_000) });
+    expect(ledger.takeSettlements('session-1')).toHaveLength(1);
+  });
+
   it('drops samples but still publishes estimates when a window looks concurrent', () => {
     // 并发子代理流的响应到达序可能与派发序不一致；位置配对会教坏系数，
     // 但估计值只依赖特征，仍可发布（样本不入账，残差门控保持关闭）。
