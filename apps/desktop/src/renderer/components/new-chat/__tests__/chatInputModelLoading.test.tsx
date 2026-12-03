@@ -15,6 +15,8 @@ import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import { ChatInput } from '../ChatInput';
 import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccount';
+import { serializeEditorContent } from '../composerContentSerialization';
+import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@/lib/mentionRefFormat';
 import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
@@ -301,16 +303,19 @@ it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inse
   expect(h.editor!.getHTML()).not.toContain('<b>plain</b>');
 });
 
-// #9588, unit: select a scanned resource through ChatInput and inspect its
-// document. Provider-completion cases above bypass the built-in replacement.
-// Production result: selection inserts a resource chip and preserves unrelated
-// draft text. Existing exact-match coverage ends at whitespace; this covers the
-// smallest punctuation case `@fo|obar, please` -> chip + `, please` (unit).
+// #9588 / review P1, unit: select a scanned resource through real ChatInput,
+// then verify serializeEditorContent and the canonical mention tokenizer keep
+// punctuation in prose. Provider-completion cases above bypass this path;
+// existing coverage checked the editor tail but not the serialized token.
+// Smallest failure: `@fo|obar, please` + select `foobar` used to send
+// `@foobar, please`, swallowing the comma into the path. Retained in this
+// existing component suite to reuse its mounted editor fixture (unit).
+// Measured standalone file wall time: 7.88s.
 it.each([
   { query: '', tail: 'word rest', name: 'foobar', type: 'agent', expected: ' word rest' },
   { query: 'fo', tail: 'obar rest', name: 'forest', type: 'file', expected: ' obar rest' },
   { query: 'fo', tail: 'obar', name: 'foobar', type: 'file', expected: ' ' },
-  { query: 'fo', tail: 'obar, please', name: 'foobar', type: 'file', expected: ', please', expectedTail: ', please' },
+  { query: 'fo', tail: 'obar, please', name: 'foobar', type: 'file', expected: ', please', expectedTail: ', please', expectedSerialized: '@"foobar", please' },
   { query: 'Al', tail: 'pha Folder/Widget rest', name: 'Widget', relPath: 'Alpha Folder/Widget', type: 'file', expected: ' rest' },
   { query: 'fo', tail: 'word rest', name: 'foobar', type: 'dir', expected: '@foobar/ word rest' },
   { query: '', tail: 'word rest', name: 'extraDirs.addFiles', type: 'action', expected: 'word rest' },
@@ -340,6 +345,13 @@ it.each([
   else if (type !== 'action') expect(paragraph.firstChild?.attrs.path).toBe(relPath);
   expect(paragraph.textContent).toBe(expected);
   if ('expectedTail' in scenario) expect(paragraph.lastChild?.text).toBe(scenario.expectedTail);
+  if ('expectedSerialized' in scenario) {
+    const serialized = serializeEditorContent(editor).text;
+    expect(serialized).toBe(scenario.expectedSerialized);
+    const tokens = serialized.split(MENTION_TOKEN_SPLIT);
+    expect(tokens).toEqual(['', '@"foobar"', ', please']);
+    expect(parseMentionToken(tokens[1] ?? '').ref).toBe('foobar');
+  }
 });
 
 // #8232, unit: the real composer Escape listener must not cancel a covered
