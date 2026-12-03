@@ -3013,6 +3013,7 @@ export interface SessionChatState {
    * (projection `steerUnsupported`): no steer action, input waits for the next turn.
    */
   steerUnsupported: boolean;
+  queueSteerEligibleCount: number;
   /** Queue is paused by an explicit Stop and resumes only via the queue Continue button. */
   queuePaused: boolean;
   /**
@@ -3204,6 +3205,7 @@ export type SessionChatLightState = Pick<
   | 'unsentInputs'
   | 'steeringQueueClientIds'
   | 'steerUnsupported'
+  | 'queueSteerEligibleCount'
   | 'queuePaused'
   | 'queueEditLocks'
   | 'queueInteractionLocks'
@@ -3293,6 +3295,7 @@ function createInitialState(): SessionChatState {
     pendingQueue: [],
     steeringQueueClientIds: [],
     steerUnsupported: false,
+    queueSteerEligibleCount: 0,
     queuePaused: false,
     queueInteractionLocks: [],
     queueEditLocks: [],
@@ -3383,6 +3386,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingQueue: [],
   steeringQueueClientIds: [],
   steerUnsupported: false,
+  queueSteerEligibleCount: 0,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -5950,6 +5954,7 @@ function applyInputProjection(
       steeringQueueClientIds: projection.steeringQueueClientIds,
       // Older hosts omit it: steer stays available, as before.
       steerUnsupported: projection.steerUnsupported === true,
+      queueSteerEligibleCount: projection.queueSteerAll?.eligibleCount ?? 0,
       queuePaused: projection.queuePaused,
       queueExpanded: projection.queueExpanded,
       queueInteractionLocks: projection.queueInteractionLocks,
@@ -11563,6 +11568,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
+    queueSteerEligibleCount: state.queueSteerEligibleCount,
     queuePaused: state.queuePaused,
     queueEditLocks: state.queueEditLocks,
     queueInteractionLocks: state.queueInteractionLocks,
@@ -11622,6 +11628,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.pendingQueue === b.pendingQueue &&
     a.steeringQueueClientIds === b.steeringQueueClientIds &&
     a.steerUnsupported === b.steerUnsupported &&
+    a.queueSteerEligibleCount === b.queueSteerEligibleCount &&
     a.queuePaused === b.queuePaused &&
     a.queueEditLocks === b.queueEditLocks &&
     a.queueInteractionLocks === b.queueInteractionLocks &&
@@ -21028,6 +21035,7 @@ export const makerChatStore = {
   compactSession,
   steerMessage,
   steerQueuedMessage,
+  refreshInputProjection: requestInputProjection,
   /** 订阅槽①:被意识钩子拦下的消息经编辑铅笔重发(普通重发,不 rewind、不 bypass)。 */
   resendBlockedMessage,
   /**

@@ -350,6 +350,24 @@
     "annotateImageUnavailable": "Annoter l'image (indisponible)"
   },
   "queue": {
+    "steerAll": "Tout insérer",
+    "steerAllHint": "Envoyer les messages en attente dans le tour actuel sans interrompre le travail",
+    "steerAllIncluded": "Insérer dans ce tour ({{count}})",
+    "steerAllExcluded": "Garder en attente ({{count}})",
+    "steerAllConfirm": "Insérer {{count}} messages",
+    "steerAllResult": "{{steered}} insérés, {{remaining}} restent en attente",
+    "steerAllError": "Échec de l’insertion",
+    "steerAllReason": {
+      "scheduler": "Automatisation à exécuter séparément",
+      "plugin": "Message de plugin à exécuter séparément",
+      "coordination": "Délégation à exécuter séparément",
+      "settings": "Modèle ou autorisations modifiés : exécuter séparément",
+      "held": "Après la pause d’envoi",
+      "editing": "En cours de modification",
+      "pending": "En cours de soumission",
+      "synthetic": "Instruction système",
+      "unavailable": "Indisponible actuellement"
+    },
     "continueSystemInstruction": "Poursuivre la tâche inachevée (instruction système)",
     "systemInstruction": "Instruction système",
     "withSource": "{{source}} : {{message}}",

@@ -350,6 +350,24 @@
     "annotateImageUnavailable": "Anotar imagen (no disponible)"
   },
   "queue": {
+    "steerAll": "Insertar todos",
+    "steerAllHint": "Enviar los mensajes de la cola al turno actual sin interrumpir el trabajo",
+    "steerAllIncluded": "Insertar en este turno ({{count}})",
+    "steerAllExcluded": "Mantener en cola ({{count}})",
+    "steerAllConfirm": "Insertar {{count}} mensajes",
+    "steerAllResult": "{{steered}} insertados, {{remaining}} siguen en cola",
+    "steerAllError": "No se pudieron insertar los mensajes",
+    "steerAllReason": {
+      "scheduler": "Automatización: ejecutar por separado",
+      "plugin": "Mensaje de complemento: ejecutar por separado",
+      "coordination": "Delegación: ejecutar por separado",
+      "settings": "Cambió el modelo o los permisos: ejecutar por separado",
+      "held": "Después de la pausa de envío",
+      "editing": "En edición",
+      "pending": "Enviando",
+      "synthetic": "Instrucción del sistema",
+      "unavailable": "No disponible actualmente"
+    },
     "continueSystemInstruction": "Continuar la tarea inconclusa (instrucción del sistema)",
     "systemInstruction": "Instrucción del sistema",
     "withSource": "{{source}}: {{message}}",

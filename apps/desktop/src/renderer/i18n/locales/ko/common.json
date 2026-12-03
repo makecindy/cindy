@@ -16197,6 +16197,24 @@
       "cancel": "취소"
     },
     "pendingQueue": {
+      "steerAll": "모두 끼어들기",
+      "steerAllHint": "대기 중인 메시지를 작업 중단 없이 현재 턴에 함께 보냅니다",
+      "steerAllIncluded": "현재 턴에 추가 ({{count}})",
+      "steerAllExcluded": "대기 유지 ({{count}})",
+      "steerAllConfirm": "{{count}}개 끼어들기",
+      "steerAllResult": "{{steered}}개 추가, 나머지 {{remaining}}개 대기 중",
+      "steerAllError": "메시지 추가 실패",
+      "steerAllReason": {
+        "scheduler": "자동화 작업은 별도로 실행",
+        "plugin": "플러그인 메시지는 별도로 실행",
+        "coordination": "위임 작업은 별도로 실행",
+        "settings": "모델 또는 권한 변경으로 별도 실행",
+        "held": "전송 일시 중지 이후",
+        "editing": "편집 중",
+        "pending": "제출 중",
+        "synthetic": "시스템 지시",
+        "unavailable": "현재 사용할 수 없음"
+      },
       "waitingForDevice": "미전송 · 다른 컴퓨터가 다시 연결되면 보냅니다",
       "stopping": "중지 처리 중",
       "queued": "대기 중",

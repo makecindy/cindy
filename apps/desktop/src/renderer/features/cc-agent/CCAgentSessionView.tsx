@@ -423,6 +423,7 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { getUserPrompt } from '@/lib/userPromptStore';
+import { QueueSteerAllButton } from '@/components/new-chat/QueueSteerAllButton';
 import { makerApiForSticky } from '@/lib/makerTransport';
 import {
   consumePending,
@@ -2121,6 +2122,7 @@ function CCAgentSessionContent({
     unsentInputs,
     steeringQueueClientIds,
     steerUnsupported,
+    queueSteerEligibleCount,
     queuePaused,
     queueEditLocks,
     queueInteractionLocks,
@@ -6911,6 +6913,9 @@ function CCAgentSessionContent({
           <span>{t('newChat.pendingQueue.pausedFooter')}</span>
           <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
         </div>}
+        {sessionId && queueSteerEligibleCount >= 2 && visiblePendingQueue.length >= 2 && !readOnly && !remoteWritesBlocked && !steerUnsupported && !queuePaused && !queueAbortPending && (
+          <QueueSteerAllButton key={sessionId} sessionId={sessionId} queue={visiblePendingQueue} />
+        )}
         {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}

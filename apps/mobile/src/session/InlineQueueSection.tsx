@@ -10,6 +10,7 @@
  * 停止确认中、队列已暂停(可继续)。它们描述的是队列整体而非某一条消息,没有身份连续性
  * 问题,留在 footer 最自然。
  */
+import { QueueSteerAllButton, type QueueSteerActions } from './QueueSteerAllButton';
 import { AgentErrorDetails } from './AgentErrorDetails';
 import { resolveMobileErrorExplain } from './chatErrorExplain';
 import { NoticeExplainButton } from './NoticeExplainSheet';
@@ -48,6 +49,7 @@ import { radius, spacing, typeScale } from '@/theme/tokens';
 export interface InlineQueueSectionProps {
   onRecoverHistory?: () => void;
   projection: InputProjection;
+  queueSteerActions?: QueueSteerActions;
   isRunning?: boolean;
   sessionSource?: string | null;
   providerId?: string | null;
@@ -70,6 +72,7 @@ export interface InlineQueueSectionProps {
 export function InlineQueueSection({
   onRecoverHistory,
   projection,
+  queueSteerActions,
   isRunning,
   sessionSource,
   providerId,
@@ -100,7 +103,10 @@ export function InlineQueueSection({
     && !projection.queuePaused
     && !projection.queueAbortPending;
 
-  const hasBanner = !!projection.error
+  const showQueueSteer = !!queueSteerActions && !readOnlyReason && !projection.queuePaused && !projection.queueAbortPending
+    && !projection.steerUnsupported && (projection.queueSteerAll?.eligibleCount ?? 0) >= 2
+    && (pendingQueue ?? []).filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length >= 2;
+  const hasBanner = showQueueSteer || !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
     || showPausedBanner
@@ -264,6 +270,7 @@ export function InlineQueueSection({
           {t('message.queue.steerUnsupportedNotice')}
         </Text>
       ) : null}
+      {showQueueSteer && queueSteerActions && <QueueSteerAllButton projection={projection} actions={queueSteerActions} disabled={!!controlsDisabled} />}
     </View>
   );
 }

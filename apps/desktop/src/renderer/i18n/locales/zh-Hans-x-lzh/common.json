@@ -16197,6 +16197,24 @@
       "cancel": "罢"
     },
     "pendingQueue": {
+      "steerAll": "尽数插话",
+      "steerAllHint": "合上列待遣之讯插于今轮，不断方行之工",
+      "steerAllIncluded": "插于此轮（{{count}}）",
+      "steerAllExcluded": "仍候（{{count}}）",
+      "steerAllConfirm": "插话 {{count}} 条",
+      "steerAllResult": "已插话 {{steered}} 条，余 {{remaining}} 条仍候",
+      "steerAllError": "插话未成",
+      "steerAllReason": {
+        "scheduler": "自运差事，须另行",
+        "plugin": "法器之讯，须另行",
+        "coordination": "同伴委任，须另行",
+        "settings": "遣时模型或权柄已易，须另行",
+        "held": "在「暂停发送」之后",
+        "editing": "方修",
+        "pending": "方遣",
+        "synthetic": "系统之令",
+        "unavailable": "今不可用"
+      },
       "waitingForDevice": "尚未发，俟彼机复通乃发",
       "stopping": "方止",
       "queued": "方候",

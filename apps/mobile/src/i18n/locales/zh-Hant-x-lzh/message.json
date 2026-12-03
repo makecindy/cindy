@@ -350,6 +350,24 @@
     "annotateImageUnavailable": "標註此圖（暫不可用）"
   },
   "queue": {
+    "steerAll": "盡數插話",
+    "steerAllHint": "合上列待遣之訊插於今輪，不斷方行之工",
+    "steerAllIncluded": "插於此輪（{{count}}）",
+    "steerAllExcluded": "仍候（{{count}}）",
+    "steerAllConfirm": "插話 {{count}} 條",
+    "steerAllResult": "已插話 {{steered}} 條，餘 {{remaining}} 條仍候",
+    "steerAllError": "插話未成",
+    "steerAllReason": {
+      "scheduler": "自運差事，須另行",
+      "plugin": "法器之訊，須另行",
+      "coordination": "同伴委任，須另行",
+      "settings": "遣時模型或權柄已易，須另行",
+      "held": "在「暫停傳送」之後",
+      "editing": "方修",
+      "pending": "方遣",
+      "synthetic": "系統之令",
+      "unavailable": "今不可用"
+    },
     "continueSystemInstruction": "續未竟之差事（系統指令）",
     "systemInstruction": "系統之令",
     "withSource": "{{source}}：{{message}}",

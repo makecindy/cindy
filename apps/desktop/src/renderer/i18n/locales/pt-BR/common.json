@@ -16384,6 +16384,24 @@
       "cancel": "Cancelar"
     },
     "pendingQueue": {
+      "steerAll": "Inserir todos",
+      "steerAllHint": "Enviar as mensagens da fila para o turno atual sem interromper o trabalho",
+      "steerAllIncluded": "Inserir neste turno ({{count}})",
+      "steerAllExcluded": "Manter na fila ({{count}})",
+      "steerAllConfirm": "Inserir {{count}} mensagens",
+      "steerAllResult": "{{steered}} inseridas, {{remaining}} continuam na fila",
+      "steerAllError": "Falha ao inserir mensagens",
+      "steerAllReason": {
+        "scheduler": "Automação deve ser executada separadamente",
+        "plugin": "Mensagem de plugin deve ser executada separadamente",
+        "coordination": "Delegação deve ser executada separadamente",
+        "settings": "Modelo ou permissões alterados; executar separadamente",
+        "held": "Após a pausa de envio",
+        "editing": "Em edição",
+        "pending": "Em envio",
+        "synthetic": "Instrução do sistema",
+        "unavailable": "Indisponível no momento"
+      },
       "waitingForDevice": "Não enviada · Será enviada quando o outro computador se reconectar",
       "stopping": "Parando",
       "queued": "Na fila",

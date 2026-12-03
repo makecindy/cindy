@@ -13,11 +13,12 @@ vi.mock('react-native', async () => {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityHint?: string;
     accessibilityState?: { busy?: boolean };
   }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, title: accessibilityHint, 'aria-busy': accessibilityState?.busy }, children);
-  return { View: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
+  return { View: view('div'), ScrollView: view('div'), Text: view('span'), Pressable: view('button'), ActivityIndicator: () => null,
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, Split: () => null, CircleAlert: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Info: () => null }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/NoticeExplainSheet', () => ({
   NoticeExplainSheet: () => null,
   NoticeExplainButton: () => null,
@@ -209,4 +210,20 @@ it('shows the steer-unsupported notice only while running with queued items and 
 
   await show({ projection: { ...base, steerUnsupported: false }, isRunning: true });
   expect(notice()).toBeNull();
+});
+
+
+// Compatibility contract (unit): an older host can report a live turn and queued rows
+// without the new capability. Rendering must not offer an unsupported RPC.
+it('does not offer batch steer on an older controlled host', async () => {
+  const actions = { preview: vi.fn(), execute: vi.fn(), notice: vi.fn() };
+  const live = { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: false } as InputProjection;
+  await show({ projection: live, isRunning: true, queueSteerActions: actions });
+  expect(host.textContent).not.toContain('message.queue.steerAll');
+  // Host eligibility is authoritative even if this window's running status is delayed.
+  await show({ projection: { ...live, queueSteerAll: { eligibleCount: 2 } }, isRunning: false, queueSteerActions: actions });
+  expect(host.textContent).toContain('message.queue.steerAll');
+  await show({ projection: { ...live, pendingQueue: live.pendingQueue.slice(0, 1), queueSteerAll: { eligibleCount: 2 } },
+    isRunning: true, queueSteerActions: actions });
+  expect(host.textContent).not.toContain('message.queue.steerAll');
 });

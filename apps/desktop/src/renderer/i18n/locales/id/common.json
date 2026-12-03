@@ -16254,6 +16254,24 @@
       "cancel": "Batal"
     },
     "pendingQueue": {
+      "steerAll": "Sisipkan semua",
+      "steerAllHint": "Kirim pesan antrean ke giliran saat ini tanpa mengganggu pekerjaan",
+      "steerAllIncluded": "Sisipkan ke giliran ini ({{count}})",
+      "steerAllExcluded": "Tetap dalam antrean ({{count}})",
+      "steerAllConfirm": "Sisipkan {{count}} pesan",
+      "steerAllResult": "{{steered}} disisipkan, {{remaining}} tetap dalam antrean",
+      "steerAllError": "Gagal menyisipkan pesan",
+      "steerAllReason": {
+        "scheduler": "Tugas otomatis harus dijalankan terpisah",
+        "plugin": "Pesan plugin harus dijalankan terpisah",
+        "coordination": "Delegasi harus dijalankan terpisah",
+        "settings": "Model atau izin berubah; jalankan terpisah",
+        "held": "Setelah jeda pengiriman",
+        "editing": "Sedang diedit",
+        "pending": "Sedang dikirim",
+        "synthetic": "Instruksi sistem",
+        "unavailable": "Saat ini tidak tersedia"
+      },
       "waitingForDevice": "Belum terkirim · Akan dikirim saat komputer lain tersambung lagi",
       "stopping": "Menghentikan…",
       "queued": "Dalam antrean",

@@ -16254,6 +16254,24 @@
       "cancel": "Cancel"
     },
     "pendingQueue": {
+      "steerAll": "Steer all",
+      "steerAllHint": "Send the queued messages above into the current turn without interrupting the ongoing work",
+      "steerAllIncluded": "Steer into this turn ({{count}})",
+      "steerAllExcluded": "Keep in queue ({{count}})",
+      "steerAllConfirm": "Steer {{count}} messages",
+      "steerAllResult": "Steered {{steered}} messages; {{remaining}} remain queued",
+      "steerAllError": "Could not steer messages",
+      "steerAllReason": {
+        "scheduler": "Scheduled task must run separately",
+        "plugin": "Plugin message must run separately",
+        "coordination": "Delegation must run separately",
+        "settings": "Model or permissions changed; must run separately",
+        "held": "After the sending pause",
+        "editing": "Being edited",
+        "pending": "Still submitting",
+        "synthetic": "System instruction",
+        "unavailable": "Currently unavailable"
+      },
       "waitingForDevice": "Not sent · Will send when the other computer reconnects",
       "stopping": "Stopping…",
       "queued": "Queued",

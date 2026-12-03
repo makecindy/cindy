@@ -111,6 +111,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   pendingQueue: [],
   steeringQueueClientIds: [],
   steerUnsupported: false,
+  queueSteerEligibleCount: 0,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
