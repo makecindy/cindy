@@ -397,11 +397,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (row.hidden) {
       // Removing a room from this account's sidebar hides UI/attention, but must not halt an
       // active locally-started auto-continue plan whose current step is running on another device.
-      const keepForAutoContinue = !isKnownInactiveRoom(row.conversationId) && needsHiddenAutoContinue(row.conversationId);
+      const keepForAutoContinue = rooms.has(row.conversationId)
+        && !isKnownInactiveRoom(row.conversationId)
+        && needsHiddenAutoContinue(row.conversationId);
       if (keepForAutoContinue) {
         attentionQueue.delete(row.conversationId);
         pendingChangeAttention.delete(row.conversationId);
-        if (rooms.has(row.conversationId)) autoContinuePlans(row.conversationId);
+        autoContinuePlans(row.conversationId);
       } else {
         unsubscribeRoom(row.conversationId);
       }
@@ -3141,11 +3143,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         round: { status: 'idle', speakers: [], canContinue: false },
       };
     }
-    const previous = summaries.get(room.id)?.value ?? inactiveSummaries.get(room.id) ?? (() => {
-      const persisted = displayHistory.read(room.id);
-      if (persisted) rememberInactiveSummary(room.id, persisted);
-      return persisted ? inactiveSummaries.get(room.id) : undefined;
-    })();
+    // Stay purely in-memory on the listGroups() hot path (never synchronously parse full
+    // displayHistory files per room); cold-start member search relies on botGroupStore's
+    // lightweight persisted chatDisplayCache projection instead.
+    const previous = summaries.get(room.id)?.value ?? inactiveSummaries.get(room.id);
     if (previous) {
       return {
         ...previous,
