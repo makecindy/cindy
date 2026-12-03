@@ -188,5 +188,8 @@ describe('任务分类', () => {
     expect(inferTaskType('An essay about classical music')).toBe('qa');
     expect(inferTaskType('How does a group of neurons communicate')).toBe('qa');
     expect(inferTaskType('Write a project report from these notes')).toBe('document');
+    // `function` 只有在写成函数签名时才算代码任务
+    expect(inferTaskType('What is the function of the heart?')).toBe('qa');
+    expect(inferTaskType('fix the crash in function parseRows(x)')).toBe('code');
   });
 });

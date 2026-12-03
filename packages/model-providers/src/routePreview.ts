@@ -131,7 +131,7 @@ function catalogFrom(
 }
 
 // 英文关键词一律加词边界：`rust` 不能匹配 `trust`，`class` 不能匹配 `classical`。
-const CODE_HINTS = /代码|函数|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\b/i;
+const CODE_HINTS = /代码|函数|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\s+\w+\s*\(|\bfunction\s*\(/i;
 // 英文只认**动作**：`group`、`report`、`minutes` 这些也能当普通名词出现在提问里
 // （"a group of neurons"、"why is my report late"），所以不拿裸名词当判据。
 const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|摘要|纪要|文档|表格|报告|公告|合同|邮件|字段|\bsummari[sz]e\b|\bsummary of\b|\bextract\b|\bgroup (?:by|into)\b|\bbreak .* into\b|\bturn .* into\b|\bmeeting minutes\b|\bwrite (?:a|the|up) (?:\w+ )?report\b|\bdraft (?:a|the) (?:\w+ )?report\b/i;
