@@ -305,7 +305,7 @@ export async function obtainGhostInstallConsent(
   if (!confirmed) {
     throwIpcError(
       'MUTATION_CANCELLED',
-      facts.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
+      displayed.kind === 'install' ? '用户取消了插件安装' : '用户取消了插件更新',
     );
   }
   return {

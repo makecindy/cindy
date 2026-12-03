@@ -239,7 +239,8 @@ it('forces a source-change confirmation and pins it to the receiver receipt', as
   expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: { namespace: null, sourceChanged: true, otherCopies: 1 }, facts: expect.objectContaining({ kind: 'update', added: expect.arrayContaining([expect.objectContaining({ kind: 'network' })]) }) }));
   assertGhostInstallConsent(decision, old, next, reviewedDigest);
   expect(() => assertGhostInstallConsent(decision, installed(next, { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' }), next, reviewedDigest)).toThrow();
-  await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'agent', origin: 'forge', force: true }, old, next, reviewedDigest)).rejects.toThrow();
+  await expect(obtainGhostInstallConsent({ mode: 'prompt', prompt: userPrompt(false), initiator: 'agent', origin: 'forge', force: true,
+    target: { namespace: null, sourceChanged: true, otherCopies: 1 } }, old, next, reviewedDigest)).rejects.toThrow('用户取消了插件更新');
 });
 // Codex P1 on PR #12731: a confirmed custom-market source switch archives the old instance, so no approval is
 // inherited. Unit, real consent helpers: the switch confirmation shows the new source's full permissions (install
