@@ -3329,8 +3329,12 @@ describe('resolveRecoveredPluginEngineState', () => {
     expect(resolveRecoveredPluginEngineState({ ...base, catalogueSettled: true })).toBe('unavailable');
   });
   it('returns to the normal state when the engine is selectable again', () => {
-    expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true })).toBe('ready');
     expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true, catalogueSettled: true })).toBe('ready');
+  });
+  // Review P2: the retained list still holds the engine while a push or foreground resume
+  // asked for a fresh catalogue; accepting it there submits an engine disabled in the gap.
+  it('keeps waiting when a retained list still shows the engine but the catalogue is being re-read', () => {
+    expect(resolveRecoveredPluginEngineState({ ...base, engineAvailable: true })).toBe('pending');
   });
   it('ignores the recovered choice on another controlled device', () => {
     expect(resolveRecoveredPluginEngineState({ ...base, selectedDeviceId: 'host-b' })).toBe('idle');
