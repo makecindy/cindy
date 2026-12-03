@@ -44,7 +44,7 @@ import {
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
-import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupDeletedThreadRootIds, botGroupThreadMutationSignature, botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
 // the eligible IDs and keep unnamed choices distinguishable even when the snapshot reorders.
@@ -1122,4 +1122,126 @@ describe('group members directory sorting', () => {
     expect(sortedSingle).toEqual(single);
     expect(sortedSingle).not.toBe(single);
   });
+});
+
+// Unit, PR #15099 Codex P2 (use unread.latest boundary when clearing retained historical rows):
+// Existing read-reconciliation tests used readSeq >= lastReplySeq; when the newest reply is the reader's own,
+// mobile markRead() stops at unread.latest < lastReplySeq. Minimal input: lastReplySeq=100, unread.latest=90, readSeq=90.
+it('clears retained historical thread unreads when readSeq covers unread.latest below a newer self lastReplySeq', () => {
+  const row: BotGroupThreadSummary = {
+    rootId: 'root-self-tail',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Topic ending with my own reply',
+    rootCreatedAt: 1_000,
+    replyCount: 3,
+    following: true,
+    participated: true,
+    mentionedMe: true,
+    unread: { count: 2, mentioned: true, latest: 90 },
+    lastReplySeq: '100',
+    lastReply: { authorName: 'Me', text: 'Done', createdAt: 2_000 },
+  };
+  const readAt90 = botGroupThreadReadSignature([{ thread_key: 'root-self-tail', read_seq: '90', following: true }]);
+  const readAt89 = botGroupThreadReadSignature([{ thread_key: 'root-self-tail', read_seq: '89', following: true }]);
+
+  const stillUnread = mergeBotGroupLiveThreadOverlay([row], [], 'mine', false, readAt89);
+  expect(stillUnread[0]?.unread).toEqual({ count: 2, mentioned: true, latest: 90 });
+
+  const cleared = mergeBotGroupLiveThreadOverlay([row], [], 'mine', false, readAt90);
+  expect(cleared[0]?.unread).toEqual({ count: 0, mentioned: false });
+});
+
+// Unit, PR #15099 Codex P2 (invalidate in-flight loadMore when mentionReadChanged arrives while olderItems is still empty):
+// Existing pagination-reset tests only checked mentionReadChanged with already-loaded olderItems.
+// Minimal failing input: previous={items:[head], olderItems:[], loadingMore:true, hasMore:true} + fresh={hasMore:true} + mentionReadChanged:true.
+it('resets pagination on mentionReadChanged while the first older page is still in flight', () => {
+  const head: BotGroupThreadSummary = {
+    rootId: 'root-head',
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: 'Head topic',
+    rootCreatedAt: 2_000,
+    replyCount: 1,
+    following: true,
+    participated: true,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: '100',
+    lastReply: { authorName: 'Alice', text: 'Latest', createdAt: 2_000 },
+  };
+  const merged = mergeBotGroupServerThreadHeadPage(
+    { items: [head], olderItems: [], hasMore: true, nextBefore: '100', loadingMore: true },
+    { threads: [head], hasMore: true, nextBefore: '100' },
+    { mentionReadChanged: true },
+  );
+  expect(merged.paginationReset).toBe(true);
+});
+
+// Unit, PR #15099 Codex P2 (reset pagination when a head-window thread disappears after its latest reply is deleted):
+// Existing pagination tests only checked head bumps/gaps; when thread 100's latest reply is deleted and its seq drops
+// below the tail while previous.hasMore=false, dropping it without resetting pagination hid the thread permanently.
+// Minimal failing input: previous items seq 100..61 (hasMore=false) -> fresh head seq 99..80 (hasMore=true, nextBefore='80').
+it('resets pagination when a head-window thread disappears from fresh head so demoted threads remain reachable', () => {
+  const row = (seq: number): BotGroupThreadSummary => ({
+    rootId: `root-${seq}`,
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: `Topic ${seq}`,
+    rootCreatedAt: seq * 1_000,
+    replyCount: 2,
+    following: false,
+    participated: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: String(seq),
+    lastReply: { authorName: 'Alice', text: `Reply ${seq}`, createdAt: seq * 1_000 },
+  });
+  const headOld = [row(100), row(99), row(80)];
+  const tailOld = [row(70), row(61)];
+  const freshHead = [row(99), row(80)];
+
+  const merged = mergeBotGroupServerThreadHeadPage(
+    { items: [...headOld, ...tailOld], olderItems: tailOld, hasMore: false, nextBefore: null },
+    { threads: freshHead, hasMore: true, nextBefore: '80' },
+  );
+  expect(merged.paginationReset).toBe(true);
+  expect(merged.hasMore).toBe(true);
+  expect(merged.nextBefore).toBe('80');
+  expect(merged.items.map(item => item.rootId)).toEqual(['root-99', 'root-80']);
+  expect(merged.olderItems).toEqual([]);
+});
+
+// Unit, PR #15099 Codex P2 (evict deleted historical roots from preserved tail and live overlay):
+// Existing pagination tests retained olderItems strictly by lastReplySeq without evicting deleted roots.
+// Minimal failing input: previous items seq 100..61 (hasMore=false), root-70 deleted -> fresh head 100..81 + deletedRootIds={'root-70'}.
+it('evicts deleted historical thread roots from preserved older pages and live overlay', () => {
+  const row = (seq: number): BotGroupThreadSummary => ({
+    rootId: `root-${seq}`,
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: `Topic ${seq}`,
+    rootCreatedAt: seq * 1_000,
+    replyCount: 2,
+    following: false,
+    participated: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: String(seq),
+    lastReply: { authorName: 'Alice', text: `Reply ${seq}`, createdAt: seq * 1_000 },
+  });
+  const head = [row(100), row(81)];
+  const tail = [row(70), row(61)];
+  const mutSig = botGroupThreadMutationSignature('120', ['root-70']);
+  const deleted = botGroupDeletedThreadRootIds(mutSig);
+
+  const merged = mergeBotGroupServerThreadHeadPage(
+    { items: [...head, ...tail], olderItems: tail, hasMore: false, nextBefore: null },
+    { threads: head, hasMore: true, nextBefore: '81' },
+    { deletedRootIds: deleted },
+  );
+  expect(merged.paginationReset).toBe(false);
+  expect(merged.items.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+  expect(merged.olderItems.map(item => item.rootId)).toEqual(['root-61']);
+
+  // Even before a head refresh settles, overlay immediately hides the deleted tail root.
+  const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
+  expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
 });
