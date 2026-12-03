@@ -12245,6 +12245,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const agentSwitchPending = createPendingAgentSwitchRegistry({
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
+    onDeferredRouteCleared: (sessionId) => { void broadcastSessionRuntimeProjection(sessionId).catch(() => {}); },
   });
   const settleAppliedModelChoice = async (sessionId: string) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();

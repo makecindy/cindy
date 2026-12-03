@@ -1,8 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
-// Unit: which app fills the cloud management call table.
-const instance = vi.hoisted(() => ({ current: null as object | null }));
-vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => instance.current }));
+// Unit: only the compiled allowlist enters the remote settings management call table.
 import {
   cloudManagementProviderRegistry,
   hasCloudManagementCall,
@@ -26,17 +24,10 @@ function registerAll() {
 }
 beforeEach(() => native.handle.mockClear());
 
-it('an ordinary desktop registers its own IPC and captures no cloud management call', () => {
-  instance.current = null;
-  registerAll();
-  expect(native.handle).toHaveBeenCalledTimes(1);
-  expect(names.filter(hasCloudManagementCall)).toEqual([]);
-});
-
-it('a managed cloud instance captures the listed calls only', () => {
-  instance.current = {};
+it('captures the listed remote settings calls on any desktop and rejects unlisted channels', () => {
   registerAll();
   registerCloudDomainCall('safe-storage-read', () => null);
+  expect(native.handle).toHaveBeenCalledTimes(1);
   expect(names.filter(hasCloudManagementCall)).toEqual(names);
   expect(hasCloudManagementCall('safe-storage-read')).toBe(false);
 });

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
+import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
 import type { CloudInstanceView } from '../../../../shared/cloudInstanceControl';
 import { CloudDeviceDirectory } from '../CloudDeviceDirectory';
 
@@ -85,7 +86,7 @@ const withPolicy = (deviceId: string, autoUpdate = true) => ({
 let api: Record<string, ReturnType<typeof vi.fn>>;
 const getRemoteResource = vi.fn();
 
-function renderDevices() {
+function renderDevices(unified = false) {
   const router = createMemoryRouter(
     [
       {
@@ -97,7 +98,15 @@ function renderDevices() {
             offline={s.devices!.filter((d) => !d.online).map((d) => d.deviceId)}
             devicesOpen={false}
           >
-            {(cloud) => (
+            {(cloud) => unified ? (
+              <DeviceManagementCards
+                s={s}
+                cloud={cloud}
+                peerLinks={{ links: [], relayRttMs: null, takenAt: 0 }}
+                relayName="Official"
+                presentation="settings"
+              />
+            ) : (
               <>
                 <MyDevicesPanel s={s} variant="cloud" cloud={cloud} />
                 <MyDevicesPanel s={s} variant="others" cloud={cloud} />
@@ -162,6 +171,15 @@ afterEach(() => {
 });
 
 describe('cloud instances on My devices cards', () => {
+  it('keeps CIS-only instances and their sign-in control in the unified grid', async () => {
+    renderDevices(true);
+    const pendingCard = () => document.querySelector<HTMLElement>('div[data-device-id="' + PENDING + '"]');
+    await waitFor(() => expect(pendingCard()).toBeTruthy(), FIRST_LOAD);
+    fireEvent.click(pendingCard()!);
+    expect(await screen.findByRole('button', { name: 'cloudSettings.onboarding.initialize' })).toBeTruthy();
+    expect(api.instanceList).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['allowed', 'checking', 'hidden'])('adds instance operations only for admitted accounts (%s)', async (access) => {
     mock.access = access;
     renderDevices();
