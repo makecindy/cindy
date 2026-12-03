@@ -15,6 +15,7 @@ import {
 import type { SessionQueueInspectionEntry } from '../../maker-ipc/sessionQueueInspection.js';
 import {
   createVoiceSessionController,
+  VOICE_VISIBLE_SESSIONS_SQL,
   type VoiceVisibleSessionRow,
 } from '../../maker-ipc/voiceSessionController.js';
 
@@ -587,22 +588,7 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
     },
     queryVisibleSessions: async () =>
       sqlite
-        .prepare(
-          `SELECT
-            s.id, s.title, s.status, s.source,
-            s.workspace_kind AS workspaceKind, s.working_dir AS workingDir, s.project_dir AS projectDir,
-            s.summary, s.list_preview AS listPreview,
-            s.pinned_at AS pinnedAt, s.snoozed_until AS snoozedUntil, s.snoozed_at AS snoozedAt,
-            s.user_send_at AS userSendAt, s.last_activity_at AS lastActivityAt,
-            s.active_turn_started_at AS activeTurnStartedAt, s.last_turn_ended_at AS lastTurnEndedAt,
-            s.cleared_at AS clearedAt, s.created_at AS createdAt,
-            (SELECT l.role FROM bot_session_links l WHERE l.session_id = s.id LIMIT 1) AS companionRole,
-            (SELECT p.display_name FROM bot_profiles p WHERE p.canonical_session_id = s.id LIMIT 1) AS companionName
-          FROM sessions s
-          WHERE s.status = 'active' AND s.hidden_at IS NULL
-            AND s.source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
-            AND (s.orca_role IS NULL OR s.orca_role != 'worker')`,
-        )
+        .prepare(VOICE_VISIBLE_SESSIONS_SQL)
         .all() as VoiceVisibleSessionRow[],
     getVisibleSessionTarget: async (sessionId) =>
       (sqlite
@@ -718,6 +704,28 @@ async function bootConductor(protocol: RealtimeProtocol = 'openai-realtime') {
 }
 
 describe('Voice Conductor full-stack E2E', () => {
+  it('preserves the originating text turn through a GLM chat read and queue action', async () => {
+    const env = await bootConductor('glm-realtime');
+    expect(env.realtime.sendTextTurn('检查队列，把第一条排队消息取消')).toBeTruthy();
+    const responseCreates = () => env.received.filter((frame) => frame.type === 'response.create');
+    await vi.waitFor(() => expect(responseCreates()).toHaveLength(1));
+    env.send({ type: 'response.created', response: { id: 'glm-read' } });
+    env.send({
+      type: 'response.function_call_arguments.done', call_id: 'glm-read-state',
+      response_id: 'glm-read', output_index: 0, name: 'get_chat_state', arguments: '{}',
+    });
+    env.send({ type: 'response.done', response: { id: 'glm-read', status: 'completed' } });
+    await vi.waitFor(() => expect(responseCreates()).toHaveLength(2));
+    env.send({ type: 'response.created', response: { id: 'glm-continue' } });
+    env.send({
+      type: 'response.function_call_arguments.done', call_id: 'glm-cancel-queue',
+      response_id: 'glm-continue', output_index: 0, name: 'manage_queue',
+      arguments: JSON.stringify({ action: 'cancel', message_id: 'q-desktop-1' }),
+    });
+    env.send({ type: 'response.done', response: { id: 'glm-continue', status: 'completed' } });
+    await vi.waitFor(() => expect(env.pendingBySession.get('bot-main')).toEqual([]));
+  });
+
   it('chains Inbox list_tasks -> cross-task get_chat_state -> open_task in one user utterance and enforces hidden-task security', async () => {
     const env = await bootConductor('openai-realtime');
 
@@ -868,6 +876,16 @@ describe('Voice Conductor full-stack E2E', () => {
         return e.type === 'conversation.item.create' && item?.content?.[0]?.text?.includes('liveChatUpdate');
       });
 
+    // Intermediate and failed assistant rows never become successful turn endings.
+    for (let i = 0; i < 42; i += 1) {
+      await messageStore.createMessage('bot-main', {
+        clientId: 'unfinished-' + i,
+        role: 'assistant',
+        content: 'Excluded unfinished assistant text',
+        agentMeta: i === 41 ? { turnCompleted: false } : undefined,
+      });
+    }
+
     // Emit 4 sequential non-voice user messages, waiting for each debounced liveChatUpdate frame.
     for (let i = 1; i <= 4; i += 1) {
       await messageStore.createMessage('bot-main', {
@@ -1011,7 +1029,7 @@ describe('Voice Conductor full-stack E2E', () => {
     ]);
   });
 
-  it('keeps tool schemas, 80-task list_tasks latency, cross-task reads, and pruned sync context tightly bounded', async () => {
+  it('keeps tool schemas, 95-task list_tasks latency, cross-task reads, and pruned sync context tightly bounded', async () => {
     const sqlite = h.sqlite!;
     const now = Date.now();
     const insert = sqlite.prepare(`
@@ -1021,10 +1039,10 @@ describe('Voice Conductor full-stack E2E', () => {
       ) VALUES (?, ?, 'active', 'desktop', 'project', '/Users/dash/Code/Cindy', '/Users/dash/Code/Cindy',
         ?, ?, ?, ?, ?, ?)
     `);
-    for (let i = 0; i < 75; i += 1) {
+    for (let i = 0; i < 95; i += 1) {
       insert.run(
         `bulk-task-${i}`,
-        `常规迭代任务 #${i} — 优化日志与测试覆盖率`,
+        i === 94 ? 'bulk-oldest-test' : `常规迭代任务 #${i} — 优化日志与测试覆盖率`,
         `已完成阶段 ${i} 的基础梳理，等待下一步指令`,
         `预览摘要 ${i}`,
         now - (i + 10) * 60_000,
@@ -1041,6 +1059,8 @@ describe('Voice Conductor full-stack E2E', () => {
     const inbox = await env.dialogue.listTasks({ view: 'inbox', limit: 10 });
     const listMs = performance.now() - t0;
     const inboxJson = JSON.stringify(inbox);
+    const oldest = await env.dialogue.listTasks({ query: 'bulk-oldest-test' });
+    expect(oldest).toMatchObject({ totalMatching: 1, tasks: [{ id: 'bulk-task-94' }] });
 
     const t1 = performance.now();
     const crossTask = await env.dialogue.getChatState({ sessionId: 'task-pr-voice', limit: 6 });
@@ -1082,7 +1102,7 @@ describe('Voice Conductor full-stack E2E', () => {
       '[voice-conductor-telemetry]',
       JSON.stringify({
         openai6ToolsChars: openaiToolsJson.length,
-        listTasks80RowsMs: Number(listMs.toFixed(2)),
+        listTasks95RowsMs: Number(listMs.toFixed(2)),
         listTasks10ItemsChars: inboxJson.length,
         crossTaskReadMs: Number(readMs.toFixed(2)),
         crossTaskReadChars: crossTaskJson.length,

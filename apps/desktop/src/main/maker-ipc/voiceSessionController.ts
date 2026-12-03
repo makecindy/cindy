@@ -32,6 +32,42 @@ import type {
 import { matchesVoiceTaskQuery } from '../voice-conversation/taskQuery.js';
 export { matchesVoiceTaskQuery };
 
+export const VOICE_VISIBLE_SESSIONS_SQL = `SELECT
+  s.id,
+  s.title,
+  s.status,
+  s.source,
+  s.workspace_kind AS workspaceKind,
+  s.working_dir AS workingDir,
+  s.project_dir AS projectDir,
+  s.summary,
+  s.list_preview AS listPreview,
+  s.pinned_at AS pinnedAt,
+  s.snoozed_until AS snoozedUntil,
+  s.snoozed_at AS snoozedAt,
+  s.user_send_at AS userSendAt,
+  s.last_activity_at AS lastActivityAt,
+  s.active_turn_started_at AS activeTurnStartedAt,
+  s.last_turn_ended_at AS lastTurnEndedAt,
+  s.cleared_at AS clearedAt,
+  s.created_at AS createdAt,
+  CASE WHEN tail.role = 'error' AND CASE WHEN json_valid(tail.content)
+    THEN json_extract(tail.content, '$.dismissed') IS NOT 1 ELSE 1 END
+    THEN tail.created_at END AS terminalErrorAt,
+  (SELECT l.role FROM bot_session_links l WHERE l.session_id = s.id LIMIT 1) AS companionRole,
+  (SELECT p.display_name FROM bot_profiles p WHERE p.canonical_session_id = s.id LIMIT 1) AS companionName
+FROM sessions s
+LEFT JOIN messages tail ON tail.rowid = (
+  SELECT m.rowid FROM messages m
+  WHERE m.session_id = s.id AND m.rewind_at IS NULL
+    AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+  ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
+)
+WHERE s.status = 'active'
+  AND s.hidden_at IS NULL
+  AND s.source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
+  AND (s.orca_role IS NULL OR s.orca_role != 'worker')`;
+
 export type VoiceVisibleSessionRow = {
   id: string;
   title: string | null;
@@ -53,6 +89,7 @@ export type VoiceVisibleSessionRow = {
   createdAt: number;
   companionRole: string | null;
   companionName: string | null;
+  terminalErrorAt?: number | null;
 };
 
 const RESERVED_VOICE_QUEUE_CLIENT_PREFIXES = [
@@ -144,6 +181,7 @@ export interface VoiceSessionControllerDeps {
   queryVisibleSessions?(): Promise<VoiceVisibleSessionRow[]>;
   createBatchActivityReader?(
     persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
+    rows: readonly VoiceVisibleSessionRow[],
   ): (sessionId: string) => Promise<SessionActivitySnapshot>;
   getVisibleSessionTarget?(sessionId: string): Promise<{ id: string; title: string | null } | null>;
   openSessionWindow?(sessionId: string): void;
@@ -592,7 +630,7 @@ export function createVoiceSessionController(
         ]),
       );
       const readActivity =
-        deps.createBatchActivityReader?.(persisted) ??
+        deps.createBatchActivityReader?.(persisted, rows) ??
         ((sessionId: string) => deps.getSessionActivity(sessionId));
       const toIso = (ms: number | null): string | null =>
         ms == null ? null : new Date(ms).toISOString();

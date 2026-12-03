@@ -183,7 +183,7 @@ export class CompanionCallDialogue {
   private chatSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private syncingChat = false;
   private chatSyncQueued = false;
-  private chatSyncWatermark = 0;
+  private chatSyncStartRowId = 0;
   private readonly syncedChatRowIds = new Set<number>();
   private readonly deliveredResultRowIds = new Set<number>();
   private readonly handoffReceipts = new Map<string, VoiceTaskDispatchResult>();
@@ -470,7 +470,7 @@ export class CompanionCallDialogue {
         [this.input.sessionId],
       )
       .catch(() => null);
-    this.chatSyncWatermark = typeof maxRow?.maxRowId === 'number' ? maxRow.maxRowId : 0;
+    this.chatSyncStartRowId = typeof maxRow?.maxRowId === 'number' ? maxRow.maxRowId : 0;
     this.assertActive();
     const [activeTasks, liveSessionState] = await Promise.all([
       this.readActiveTasksSnapshot(),
@@ -1136,8 +1136,13 @@ export class CompanionCallDialogue {
         `SELECT rowid, client_id AS clientId, role, content, agent_meta AS meta, created_at AS createdAt
           FROM messages
           WHERE session_id = ? AND rewind_at IS NULL AND rowid > ?
-          ORDER BY rowid ASC LIMIT 40`,
-        [this.input.sessionId, this.chatSyncWatermark],
+          AND (? IS NULL OR created_at > ?)
+          AND (role IN ('user', 'error') OR (
+            role = 'assistant' AND CASE WHEN json_valid(agent_meta)
+              THEN json_extract(agent_meta, '$.turnCompleted') = 1 END
+          ))
+          ORDER BY rowid DESC LIMIT 40`,
+        [this.input.sessionId, this.chatSyncStartRowId, this.clearBoundary, this.clearBoundary],
       );
       if (this.ended || !this.current()) return;
       const voiceTaskPrefix = `voice-task:${this.input.callId}:`;
@@ -1150,10 +1155,11 @@ export class CompanionCallDialogue {
       }
 
       const newMessages: VoiceChatMessageSnapshot[] = [];
-      let canAdvanceWatermark = true;
       const locale = this.nativeReference.locale;
 
-      for (const row of rows) {
+      // The provider needs recent completed turns. Re-read this bounded window so
+      // a durable assistant row can enter it when its completion metadata arrives.
+      for (const row of rows.reverse()) {
         let meta: Record<string, unknown> | null = null;
         try {
           meta = JSON.parse(row.meta ?? '{}') as Record<string, unknown>;
@@ -1166,20 +1172,6 @@ export class CompanionCallDialogue {
           (isAssistant || row.role === 'error') &&
           typeof meta?.replyToClientId === 'string' &&
           acceptedHandoffIds.has(meta.replyToClientId);
-
-        // An assistant row is inserted early and updated in-place until turnCompleted === true.
-        // Hold the watermark until it settles or poll() delivers a voice handoff reply.
-        const settled =
-          isVoiceCallCard ||
-          row.role === 'tool_use' ||
-          row.role === 'tool_result' ||
-          row.role === 'user' ||
-          (row.role === 'error' && !isReplyToActiveVoiceHandoff) ||
-          (isAssistant && meta?.turnCompleted === true && !isReplyToActiveVoiceHandoff);
-
-        if (!settled) {
-          canAdvanceWatermark = false;
-        }
 
         if (
           !this.syncedChatRowIds.has(row.rowid) &&
@@ -1227,9 +1219,6 @@ export class CompanionCallDialogue {
           }
         }
 
-        if (canAdvanceWatermark) {
-          this.chatSyncWatermark = Math.max(this.chatSyncWatermark, row.rowid);
-        }
       }
 
       if (newMessages.length > 0 && !this.ended && this.current()) {

@@ -1616,6 +1616,9 @@ it('waits for all parallel tool calls to settle before response.create and allow
 
   // Hop 2: open_task keeps tools enabled so Hop 3 can call get_chat_state!
   peer.send(JSON.stringify({ type: 'response.created', response: { id: 'r-seq-2' } }));
+  peer.send(JSON.stringify({
+    type: 'response.output_audio.delta', response_id: 'r-seq-2', delta: 'AAAA',
+  }));
   peer.send(
     JSON.stringify({
       type: 'response.function_call_arguments.done',

@@ -692,15 +692,13 @@ export class RealtimeVoiceSession {
           ? this.awaitingToolChainInputId
           : null;
       this.awaitingToolChainInputId = null;
-      const input = this.adapter.requestsUserResponses
-        ? this.requestedInput
-        : responseKind === 'user' && this.requestedInput
+      const input = responseKind === 'tool-read'
+        ? chainedInput
+        : this.adapter.requestsUserResponses || (responseKind === 'user' && this.requestedInput)
           ? this.requestedInput
-          : responseKind === 'tool-read'
-            ? chainedInput
-            : this.explicitResponse
-              ? null
-              : this.latestInput;
+          : this.explicitResponse
+            ? null
+            : this.latestInput;
       this.requestedInput = null;
       this.explicitResponse = false;
       this.responseInputs.set(this.response!, input);
@@ -1170,7 +1168,8 @@ export class RealtimeVoiceSession {
             },
             {
               toolName: tool.name,
-              triggerResponse: !res.ok || !alreadySpoke,
+              // Opening a task is non-terminal: the model may still need to inspect it.
+              triggerResponse: true,
               allowToolsOnContinue: Boolean(
                 res.ok && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH,
               ),

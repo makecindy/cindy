@@ -8,6 +8,7 @@ import {
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
   updateGlobalVoiceMode,
+  updateRealtimeVoicePreference,
   updateSentencePlaybackPreference,
 } from '../preferences.js';
 import type { RealtimeVoiceModel } from '../../../shared/realtimeVoice.js';
@@ -128,6 +129,33 @@ it('uses a DashScope realtime custom voice only on the route where it was select
     realtimeVoice: 'coral', realtimeProtocol: 'openai-realtime', realtimeModelKey: voiceModelKey(proxyA),
   }));
   expect(resolveProxy(proxyB, proxySystem)).toMatchObject({ selection: { voice: 'coral' }, voiceOverrideFallback: false });
+});
+
+it('applies a legacy full realtime write after the companion has a newer override', () => {
+  const model: RealtimeVoiceModel = {
+    id: 'gpt-realtime', name: 'Realtime', providerId: 'byok', providerName: 'BYOK', agent: 'codex',
+    protocol: 'openai-realtime', protocolLocked: true,
+  };
+  const selection = {
+    mode: 'realtime' as const, providerId: model.providerId, agent: model.agent, modelId: model.id,
+    protocol: 'openai-realtime' as const, voice: 'coral',
+  };
+  const settings = normalizeVoiceInputSettings({
+    companionVoiceOverrides: {
+      'bot-a': { mode: 'speech', realtimeVoice: 'marin' },
+      'bot-b': { mode: 'speech' },
+    },
+  });
+  const saved = normalizeVoiceInputSettings({
+    ...settings, ...updateRealtimeVoicePreference(settings, 'bot-a', selection),
+  });
+  expect(saved.companionVoiceOverrides).toEqual({ 'bot-b': { mode: 'speech' } });
+  expect(resolveEffectiveVoiceCallConfig({
+    settings: saved, botId: 'bot-a', realtimeModels: [model], speechModels: [],
+  })).toMatchObject({ mode: 'realtime', selection });
+  const reset = updateRealtimeVoicePreference(saved, 'bot-a', null);
+  expect(reset.realtimeSelections).toEqual({});
+  expect(reset.previousRealtimeSelections).toEqual({ 'bot-a': selection });
 });
 
 it('does not read prototype keys or retain malformed saved choices', () => {

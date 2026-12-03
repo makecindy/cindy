@@ -207,7 +207,18 @@ export function updateRealtimeVoicePreference(
     });
     delete active[botId];
   }
-  return { realtimeSelections: active, previousRealtimeSelections: previous };
+  const overrides = normalizeCompanionVoiceOverrides(settings.companionVoiceOverrides);
+  if (!Object.hasOwn(overrides, botId)) {
+    return { realtimeSelections: active, previousRealtimeSelections: previous };
+  }
+  // A legacy full selection replaces the simplified settings for this companion.
+  // Otherwise its write would be persisted and returned but ignored by the resolver.
+  delete overrides[botId];
+  return {
+    realtimeSelections: active,
+    previousRealtimeSelections: previous,
+    companionVoiceOverrides: overrides,
+  };
 }
 
 export function updateSentencePlaybackPreference(
