@@ -9350,10 +9350,30 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
 
-  const retryQueueError = () => {
+  const readCurrentRecoveryClientId = useCallback((): string | null => {
+    const rec = inputProjection.recovery as { kind?: unknown; clientId?: unknown; item?: { clientId?: unknown } } | null | undefined;
+    const rawRecoveryClientId = rec?.kind === 'active-turn' ? rec.item?.clientId : rec?.kind === 'queue-head' ? rec.clientId : undefined;
+    return typeof rawRecoveryClientId === 'string' && rawRecoveryClientId.trim().length > 0
+      ? rawRecoveryClientId.trim()
+      : null;
+  }, [inputProjection.recovery]);
+
+  const retryQueueErrorWithRecovery = (capturedRecoveryClientId?: string | null) => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
+    const confirmedRecoveryClientId = (
+      typeof capturedRecoveryClientId === 'string' || capturedRecoveryClientId === null
+        ? capturedRecoveryClientId
+        : readCurrentRecoveryClientId()
+    ) ?? undefined;
     invalidateHistoryRecoveryNavigation();
-    void runQueueAction(() => maker.input.retryLastError(sessionId));
+    void runQueueAction(() => maker.input.retryLastError(
+      sessionId,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    ));
+  };
+  // Wrap zero-arg Pressable handler so React Native's GestureResponderEvent is never treated as a recovery clientId.
+  const retryQueueError = () => {
+    retryQueueErrorWithRecovery();
   };
 
   const canContinueError = canContinueFailedTurn({
@@ -10628,6 +10648,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   );
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
+    const capturedRecoveryClientId = readCurrentRecoveryClientId();
     const applied = offer.agentKind === 'acp'
       ? await selectComposerPluginEngine({
           providerId: offer.providerId,
@@ -10660,12 +10681,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (source === 'tail') {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
-      retryQueueError();
+      retryQueueErrorWithRecovery(capturedRecoveryClientId);
     } else if (canContinueError) {
       continueQueueError();
     }
-  }, [currentSession, canConfigureSessionModel, controlBusy, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
-    continueTailBanner, inputProjection.errorRetryText, retryQueueError, canContinueError, continueQueueError]);
+  }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+    continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
   const formatSwitchOfferLabel = useCallback((offer: HostModelGroupSwitchOffer) => (
     t('models.modelGroups.switchOffer.button', {
       model: `${offer.modelName} · ${offer.sourceName}`,
