@@ -21,9 +21,11 @@ const input = z.strictObject({
     z.strictObject({ kind: z.literal('members'), openIds: z.array(z.string()).min(1).max(100) })]).optional().describe('默认由本轮应答人操作，提交作为原任务的普通输入。'),
 });
 export type FeishuCardToolInput = z.infer<typeof input>;
-function permissionMessage(code: string) {
+function cardErrorMessage(code: string) {
   let notice: string;
   switch (code) {
+    case 'CARD_SCOPE_UNAVAILABLE':
+      return '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。';
     case 'FEISHU_99991672':
     case 'CARD_PERMISSION_MISSING_STORE_APP':
       notice = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
@@ -48,7 +50,7 @@ export function registerFeishuCardTool(server: McpServer, run: (v: FeishuCardToo
     try { return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data: await run(args) }) }] }; }
     catch (err) {
       const code = err instanceof Error && (err.message === 'FEISHU_99991672' || /^[A-Z_]+$/.test(err.message)) ? err.message : 'CARD_DELIVERY_UNKNOWN';
-      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: permissionMessage(code) }) }] };
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ ok: false, errorCode: code, message: cardErrorMessage(code) }) }] };
     }
   });
 }
