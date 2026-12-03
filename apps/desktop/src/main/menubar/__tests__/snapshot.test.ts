@@ -2236,7 +2236,15 @@ it('falls back to weekly reset when 5-hour window has not started, and keeps unl
       { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 30, resetsAtMs: NOW + DAY, models: ['foo'] },
     ],
   });
-  const data = input([unstartedShort, bothUnstarted, sharedUnlabeledShort, caseSensitiveModels]);
+  const sharedWeeklyWithScopedShort = codex('plugin-shared-week', 0, {
+    family: 'plugin',
+    logoSvg: ANTIGRAVITY_LOGO,
+    windows: [
+      { kind: 'session', label: '5h', windowMinutes: 300, usedPercent: 25, resetsAtMs: NOW + HOUR, models: ['model-a'] },
+      { kind: 'week', label: 'weekly', windowMinutes: 10_080, usedPercent: 40, resetsAtMs: NOW + DAY },
+    ],
+  });
+  const data = input([unstartedShort, bothUnstarted, sharedUnlabeledShort, caseSensitiveModels, sharedWeeklyWithScopedShort]);
   const items = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
 
   // Unstarted 5h window (resetsAtMs: null) falls back to the weekly window's real reset date.
@@ -2247,6 +2255,8 @@ it('falls back to weekly reset when 5-hour window has not started, and keeps unl
   expect(items.find(({ id }) => id === 'plugin-shared-5h')?.text).toBe('88/60%');
   // Case-distinct model IDs ("Foo" vs "foo") are kept separate and never paired across scopes.
   expect(items.find(({ id }) => id === 'plugin-case-models')?.text).toBe('–/70%');
+  // Shared weekly window stays paired with a model-scoped 5h window instead of dropping it.
+  expect(items.find(({ id }) => id === 'plugin-shared-week')?.text).toBe('75/60%');
 });
 
 it.each([
