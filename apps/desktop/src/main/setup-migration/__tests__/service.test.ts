@@ -311,4 +311,37 @@ describe('MCP copy evidence through the service state boundary', () => {
     expect(live).toHaveBeenCalledTimes(1);
     expect(live.mock.calls[0][0]).toMatchObject({ ref: 'unknown' });
   });
+
+  it('allocates one checklist checker per state() pass and skips it when every item is already done', async () => {
+    const state: PersistedSetupMigrationState = {
+      suggestionDismissed: false,
+      lastRun: {
+        sourceName: 'Old',
+        finishedAt: 1,
+        checklist: [
+          { id: 'skill-manual:a', kind: 'skill-manual', label: 'a', ref: 'a' },
+          { id: 'skill-manual:b', kind: 'skill-manual', label: 'b', ref: 'b' },
+          { id: 'skill-manual:done', kind: 'skill-manual', label: 'done', ref: 'done', done: true },
+        ],
+      },
+    };
+    const scan = vi.fn(async () => new Set(['a']));
+    const createChecklistDoneChecker = vi.fn(() => {
+      let cached: Promise<Set<string>> | null = null;
+      return async (item: { ref?: string }) => (await (cached ??= scan())).has(item.ref ?? '');
+    });
+    const { service } = harness({ readState: () => state, createChecklistDoneChecker });
+
+    const first = await service.state();
+    expect(first.lastRun?.checklist.map((item) => !!item.done)).toEqual([true, false, true]);
+    expect(createChecklistDoneChecker).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(1);
+
+    // When all items are already persisted done, no checker or scan runs.
+    state.lastRun!.checklist = state.lastRun!.checklist.map((item) => ({ ...item, done: true }));
+    const second = await service.state();
+    expect(second.lastRun?.checklist.every((item) => item.done)).toBe(true);
+    expect(createChecklistDoneChecker).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
 });

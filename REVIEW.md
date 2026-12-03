@@ -12,7 +12,8 @@ review 的完整口径见 `docs/dev-rules/development-workflow.md` §3，本文�
 - `docs/dev-rules/rule-index.md` —— 规则索引：每份规则的读取时机与适用路径，由各规则文档
   开头的声明生成。
 - `docs/dev-rules/` —— 工程规则；`docs/product-rules/` —— 产品行为规则；
-  `docs/design-rules/DESIGN.md` —— 权威视觉规范。
+  `docs/design-rules/DESIGN.md` —— 权威视觉规范；单个功能的界面规格在同目录的专题文件，窄例外在
+  `docs/design-rules/exceptions/` 下的登记文件，DESIGN.md 原位置留有指向它们的指针。
 - `.github/PULL_REQUEST_TEMPLATE.md` —— 风险分类的口径。
 
 拿 diff 改到的每个路径去规则索引「适用路径」一表里比对，命中的规则都要读；判定为「主题」
@@ -47,6 +48,10 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
 - scheduler 反向依赖、cron 三方库、scheduler renderer 色值白名单
   （`ci:scheduler-guard`）。
 - mobile 的 Issue Confirm 范围守门（`mobile test:scope`）。
+- 单测静态卫生门禁：未写理由的 `vi.resetModules()`、未在 fake timers 下的 `≥10ms` 真实等待
+  （`realWaits` / `shortRealWaits`）、普通单测读取生产源码做字面量断言，以及单测中直接或经单层
+  不变绑定调用同步／Promise `stat*` 未显式传 `{ bigint: true }` 却读取 `.ino`
+  （`check:test-hygiene`）。
 - typecheck、单测、DCO 签名、PR 正文「引用的设计规范」字段（`pr-design-basis`，
   仅在变更命中 UI 路径时校验该字段）。
 
@@ -80,13 +85,19 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   用户数据落盘位置是否越界。见 `docs/dev-rules/credentials-and-local-storage.md`。
 - **Electron 进程边界**：renderer／preload／IPC／CSP／WebView／导航与特权能力的改动
   是否扩大了攻击面。见 `docs/dev-rules/electron-security-and-process-boundaries.md`。
-- **数据库**：新 migration 的正确性与可回滚性、companion 脚本必须是 CommonJS
-  （生产 Electron 用 `require()` 加载，ESM 语法只在用户端炸）。见
-  `docs/dev-rules/database-and-migrations.md`。
+- **数据库**：先按 `docs/dev-rules/database-and-migrations.md` 的「Schema 变更克制原则」
+  核对新增表／列／migration 是否必要（有明确真实读写闭环、无法用现有结构或运行期机制合理替代、
+  全链路收益大于成本）；为低频或假设性场景引入不可回退 schema 按规范违反（P2）上报。同时核对
+  新 migration 的正确性与可回滚性、companion 脚本必须是 CommonJS
+  （生产 Electron 用 `require()` 加载，ESM 语法只在用户端炸）。
 - **mobile 冷更边界**：改动是否触碰 `app.json`／`app.config.js`／`eas.json`／
   `apps/mobile/package.json`／`plugins/`／`modules/` 等进入 runtime fingerprint 的输入。
-  命中就在评论里点名，并核对是否确实必须冷更（能用不动指纹的写法达成时要求改写），
-  以及 PR Description 是否写明冷更原因、存量装机影响与发版节奏；缺项按规范违反上报。
+  仓库鼓励为了更好的用户体验积极采用原生方案与冷更，**不要**以「可以改用纯 JS 绕过」为由
+  否决体验更好的原生实现，也不要求在 PR 描述里论证「冷更不可避免」或填写发版节奏建议。
+  审查重点看两件事：① 纯 JS／UI 改动是否**无意误碰**了指纹输入（如把开发脚本写进
+  `apps/mobile/package.json` 或调试值写进 `app.config.js` 的 `extra`）；② 有意的原生改动是否
+  做好了**旧原生包的能力探测与平滑降级**（缺降级导致旧包崩溃或功能坏掉按缺陷上报）。PR 描述
+  应简明说明影响平台与旧包表现（文案不完美不作为阻断缺陷，除非完全未提及且疑似误碰指纹）。
   这类 PR 可保持 Ready 并正常审查，不需要把关人另外确认。见
   `docs/dev-rules/mobile-development.md`。
 - **协议兼容**：本地协议 package、device-link／relay／隧道 payload、IPC allowlist
@@ -99,8 +110,16 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   `docs/dev-rules/remote-and-mobile-adaptation.md` 的「恢复动作先回答故障半径」。
 - **system prompt 与 Agent 行为**：进入模型 system 段的提示词、tool／MCP 暴露、
   usage 计量。见 `docs/dev-rules/maker-core-and-agent-behavior.md`。
-- **插件沙箱**：`.cindy` 运行时的权限、能力 slot、网络／凭证／文件交接。见
-  `docs/dev-rules/plugin-security-and-authoring.md`。
+- **四引擎（含 ACP 插件引擎）与插件模型影响面**：凡改动涉及任务创建／草稿、模型选择器／
+  收藏、权限与审批、IM／自动化／Orca／伙伴／目标模式、用量统计／切换分隔卡／图标／摘要与
+  反馈、远控／手机，或任何枚举 `claude-code | codex | pi` 的分支，必须核对：(a) 是否处理了
+  `acp`（且完整透传 `providerId` 与 `agentDeviceId`）或在不支持时显式 fail-closed；
+  (b) 是否存在隐式 `else → claude-code` 回落或丢失 ACP 身份；(c) 触及新任务草稿或选择器时，
+  是否同时核对插件执行引擎（ACP）与插件路由模型（`route`）的遮罩与互斥边界。见
+  `docs/product-rules/plugin-engines-and-models.md` 与 `docs/dev-rules/acp-plugin-harness.md`。
+- **插件沙箱与跨 Harness 基准能力**：`.cindy` 运行时的权限、能力 slot、网络／凭证／文件交接；
+  新增运行时插件能力须为跨 Harness 基准能力并进权限投影提示风险，共用主体同步核对 `apps/host`。见
+  `docs/dev-rules/plugin-security-and-authoring.md` 与 `docs/dev-rules/architecture-invariants.md` §5。
 - **存量插件兼容（红线，优先级等同凭证与安全）**：改了宿主侧批准状态记录（receipt 一类）
   的 schema／必填字段／落盘位置、指纹或摘要编码、manifest 校验、slot 形态、技能快照与
   链接命名、安装根／状态根路径、`.cindy` 包格式、管子协议或内置插件 id 时，必须按用户
@@ -115,8 +134,8 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   大小，也不因「是 bugfix／纯技术改动」豁免。
 - **UI 双模式**：新增或修改的界面必须同时实现 Light 与 Dark，颜色走语义 token；
   只适配一种模式的硬编码或条件补丁视为未完成。见 `docs/design-rules/DESIGN.md`。
-- **UI 圆角分类与点击目标尺寸**：普通 UI 改动同样先读 `docs/design-rules/DESIGN.md §5` 与
-  `docs/design-rules/design-governance.md §13`，不只在设计系统迁移 PR 中读取。先识别
+- **UI 圆角分类与点击目标尺寸**：普通 UI 改动同样先读 `docs/design-rules/DESIGN.md §5`（间距例外与已登记的内容形状在
+  `docs/design-rules/exceptions/layout.md`）与 `docs/design-rules/design-governance.md §13`，不只在设计系统迁移 PR 中读取。先识别
   已登记成员覆盖的具体可见层，再核对登记值和交互约束；不得仅凭 DOM 标签、可访问名称
   或局部样式类推导 pill。未决分类、证据缺口、违反登记值分别报告；已登记的待迁移差异
   按 `design-inventory.md` 对应条目处理，不用相反的改形建议替代缺失裁决。
@@ -127,7 +146,24 @@ P1／P2。按下表转换，**不要**把仓库口径的 P2 改写成评论里�
   规范修订 PR 应按已授权的新裁决核对正文、摘要与登记的一致性，不把正在被取代的旧
   措辞当作保留它的理由；新条款自身的实际矛盾、遗漏与越界仍须报告。
 - **跨平台**：macOS 与 Windows 的路径、进程、文件系统差异。
-- **测试**：是否通过 skip、删除或弱化断言制造通过。
+- **测试确定性、隔离性与跨平台健壮性**（正本见 `docs/dev-rules/engineering-conventions.md`
+  §3.1–§3.4，聚焦 `check:test-hygiene` 静态扫描覆盖不到的部分；**按不确定性来源与分层原则审阅，
+  不限于下列典型表现**）：
+  - **断言完整性**：是否通过 skip、删除或弱化断言制造通过；
+  - **外部不确定性控制**：测试结果是否隐式依赖未受控的墙钟／时区／Locale、随机值（如 UUID）、
+    事件循环或外部响应速度、或真假混用时钟（例如只 `spyOn(Date, 'now')` 却混用真实定时器，
+    或以 `<10ms` 裸短睡眠、固定轮询次数、默认短 `waitFor` 赌真实磁盘／网络／IPC／子进程完成），
+    而非用完整 fake timers 或显式事件／Promise gate 同步；
+  - **资源生命周期与隔离闭环**：测试启动的子进程、后台异步任务、定时器、文件句柄、监听 socket
+    或全局单例状态，是否在断言边界和 `afterEach`／`afterAll` 清理（如 `rmSync`）前确定性等待
+    退出、关闭与落盘，避免跨用例污染或 Windows 文件锁 `EPERM`；
+  - **分层与执行面克制**：默认 `unit`（5 秒预算）测试是否把无关的重展示子组件、全树高开销查询，
+    或易受共享 CI 抖动放大的重 I/O／重复真实外部进程（如 `bash`/PowerShell）混入主流程验证
+    （应隔离无关依赖或按 §3.1 下沉专用 tier）；
+  - **跨平台系统语义**：生产代码、非 `unit` 测试，以及静态扫描未覆盖的 `unit` 路径（如动态
+    `options`、别名／重赋值传递、callback 形式或封装 helper）是否隐式依赖单一宿主平台的文件系统、
+    进程或系统 API 行为（例如比较物理文件身份 `.ino` 时未对 `stat`／`lstat`／`fstat` 传
+    `{ bigint: true }` 导致 64 位 inode 在 `Number` 下失真，或假设 POSIX 信号／大小写敏感／精细 mtime）。
 - **罕见边界不要求加机制**：只在极端时序下触发、后果是降级而非数据损坏或安全问题的边界
   （例如 App 恰好在某几秒内被杀），作者在 PR 描述里登记为已知边界即可；不要据此要求新增
   持久化、恢复、状态标记、重试这类机制。正确性、安全与常见路径照常要求修

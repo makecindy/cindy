@@ -12,6 +12,8 @@ export interface PluginHostToolCaller {
   server: string;
   tool: string;
   argsJson: string;
+  /** Optional originating plugin tool-call ID; verified against PipeDispatcher before use. */
+  callId?: string;
   /** Existing scheduler execution precondition, valid only for this invocation. */
   scheduleGuard?: ScheduleMutationGuard;
   /** Revalidates owner, installed revision, group and per-call confirmation. */

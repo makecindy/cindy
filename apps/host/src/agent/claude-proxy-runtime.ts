@@ -47,6 +47,8 @@ export function createHostClaudeProxyRuntime(options: {
   gateway: () => { credential?: string | null; endpoint?: string | null } | null | undefined;
   /** Shared with the Codex runtime: one subscription Fast policy instance per owner. */
   fastRequestPolicy: ReturnType<typeof createSubscriptionFastRequestPolicy>;
+  /** Shared cross-Harness `will-model-request` proxy policy for local sessions. */
+  runtimeModelRequestPolicy?: ReturnType<typeof import('../../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js').createRuntimeModelRequestProxyPolicy>;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
   /** The ChatGPT and SuperGrok bridge (codex-runtime.ts); absent when the Host has no Codex runtime. */
   subscriptions?: {
@@ -110,6 +112,10 @@ export function createHostClaudeProxyRuntime(options: {
     isXaiSubscriptionProviderId: (...args) => isXaiSubscriptionProviderId(...args),
     subscriptionRequestAllowsFast: (...args) => options.fastRequestPolicy.subscriptionRequestAllowsFast(...args),
     withSubscriptionFastRequestPolicy: (...args) => options.fastRequestPolicy.withSubscriptionFastRequestPolicy(...args),
+    ...(options.runtimeModelRequestPolicy ? {
+      withRuntimeModelRequestPolicy: (...args: Parameters<NonNullable<AnthropicCompatProxyHostPorts['withRuntimeModelRequestPolicy']>>) =>
+        options.runtimeModelRequestPolicy!.withRuntimeModelRequestPolicy(...args),
+    } : {}),
     claudeUpstreamEndpoint: () => (current() ? options.gateway()?.endpoint ?? '' : ''),
     readSilentEncryptedRetrySettings: () => silentRetry.readSilentEncryptedRetrySettings(),
     ...(subscriptions ? {

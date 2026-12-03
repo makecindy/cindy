@@ -5,6 +5,8 @@ import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandl
 
 export type DbTxName =
   | 'mcpApps.viewState.save'
+  | 'pluginTasks.createPage'
+  | 'pluginTasks.updatePage'
   | 'usage.recordModelUsage'
   | 'usage.recordPiUsage'
   | 'chatCache.execute'
@@ -149,6 +151,8 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  /** Optional v1 request fence: selected message must still be visible at commit. */
+  sourceAnchorClientId?: string;
   /** Reject edits to the ordered history selected before the native fork awaited. */
   sourceMessagesDigest?: string;
   sourceSessionId: string;
@@ -262,6 +266,7 @@ export interface OrcaRemoteWorkerProxySessionSeed {
   effort: string | null;
   permissionMode: string;
   fastMode: boolean | 'ultrafast';
+  providerId?: string | null;
   agentDeviceId?: string | null;
 }
 
@@ -383,6 +388,8 @@ export interface SessionsSetTerminalStatusArgs {
   sideChatCloseParentId?: string;
   /** Internal automatic housekeeping only; never accepted as renderer metadata. */
   idleArchiveCutoff?: number;
+  /** Internal automatic housekeeping only: null leaves archived_at unset; a finite unix-ms number restores a prior value. */
+  archivedAt?: number | null;
   unusedOnly?: boolean;
 }
 
@@ -517,6 +524,7 @@ export interface SessionsSetStatusResultItem {
   workspaceKind: string | null;
   remoteHostId: string | null;
   source: string | null;
+  archivedAt: number | null;
   status: 'active' | 'archived';
 }
 
@@ -1339,6 +1347,8 @@ export interface MediaSpendArgs {
 }
 
 export type DbTxArgsByName = {
+  'pluginTasks.createPage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageRegistration;
+  'pluginTasks.updatePage': import('../../worker/opHandlers/pluginPageRegistration.js').PluginPageUpdate;
   'mcpApps.viewState.save': { binding: import('../../worker/opHandlers/mcpAppViewState.js').ViewStateBinding; json: string | null; bytes: number };
   'usage.recordMediaSpend': MediaSpendArgs;
   'usage.recordModelUsage': import('../../worker/opHandlers/modelUsageTx.js').ModelUsageWrite;
@@ -1368,7 +1378,7 @@ export type DbTxArgsByName = {
   'pluginUsage.execute': PluginUsageTransaction;
   'sessionImport.execute': SessionImportTransactionArgs;
   'chatCache.execute': ChatCacheTransaction;
-  'taskTags.execute': TaskTagRequest & { newId?: string; callerSessionId?: string };
+  'taskTags.execute': TaskTagRequest & { newId?: string; toolCaller?: { sessionId?: string } };
   'projectAliases.replaceIdentity': ProjectAliasesReplaceIdentityArgs;
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
@@ -1432,6 +1442,8 @@ export type DbTxArgsByName = {
 };
 
 export type DbTxResultByName = {
+  'pluginTasks.createPage': void;
+  'pluginTasks.updatePage': ReturnType<typeof import('../../worker/opHandlers/pluginPageRegistration.js').updatePluginPage>;
   'mcpApps.viewState.save': void;
   'usage.recordModelUsage': void;
   'usage.recordPiUsage': { changed: boolean };

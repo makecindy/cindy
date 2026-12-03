@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Instalar",
+    "installSourceUnverified": "Este ordenador no ha indicado el repositorio de este mercado personalizado, así que no se puede instalar desde el teléfono. Puedes actualizar Cindy en ese ordenador, actualizar este mercado y pedir al Agent que lo intente de nuevo; aquí solo puedes rechazarla. Para instalar, confirma en el ordenador.",
     "mcpComplete": "Listo",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "Introduce al menos {{count}} caracteres.",
       "tooLong": "Introduce como máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Omitida",
+    "answeredByCollaborator": "Respondida por otro miembro",
+    "answeredByCollaboratorNamed": "Respondida por {{name}}",
+    "partiallyAnswered": "Respondida parcialmente ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder después",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar respuesta",
+    "followUpDisclaimer": "Esta pregunta ha expirado. Tu respuesta se enviará como un nuevo mensaje con la pregunta original para que el Agent verifique si sigue vigente.",
+    "answeredByOwner": "Respondida por el propietario",
+    "closeAllAsync": "Cerrar todo",
+    "jumpToSourceImages": "Ver imágenes relacionadas",
+    "jumpToSourceContext": "Ir a la pregunta original",
+    "followedUpBelow": "Respondido más abajo",
+    "followUpSending": "Enviando respuesta…",
+    "addFollowUp": "Añadir más"
   },
   "kinds": {
     "permission": {
@@ -212,7 +228,7 @@
     "goalObjectiveAccessibility": "Contenido del objetivo",
     "goalPlaceholder": "¿Qué quieres lograr? El Agent seguirá trabajando para alcanzar ese objetivo hasta completarlo o llegar a un límite.",
     "advancedSettings": "Configuraciones avanzadas",
-    "limitsHint": "Si no se modifica, se aplican los límites predeterminados de la computadora remota; el objetivo se detiene automáticamente al alcanzar cualquier límite y puedes detenerlo manualmente en cualquier momento; \"Ilimitado\" significa que no se establece ningún límite.",
+    "limitsHint": "Si no se modifica, se aplican los límites predeterminados de la computadora remota; el objetivo se detiene automáticamente al alcanzar cualquier límite y puedes detenerlo manualmente en cualquier momento; “Ilimitado” significa que no se establece ningún límite.",
     "maxTurns": "Máximo de turnos",
     "tokenBudget": "Presupuesto de tokens",
     "noProgressLimit": "Límite sin progreso",
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "Ingresa una configuración en tu computadora"
   },
   "inputHandoff": {
+    "refreshVerification": "Actualizar código QR",
     "originWarning": {
       "insecure": "Esta página no utiliza una conexión segura. Lo que introduzcas podrá ser leído por otros.",
       "ip-address": "Esta página utiliza una dirección IP en lugar de un dominio. Asegúrate de que sea el sitio que esperas.",

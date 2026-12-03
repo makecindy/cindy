@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
     '任务发消息', '会话发消息', '跨任务发送', '跨会话发送',
@@ -62,13 +63,16 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('projects.management', 'projects', '项目管理', '查询、创建、修改和删除项目；可跨电脑按名称自动分配目录、从 GitHub/GitLab 链接克隆，设置名称、图标与项目目录，并查询自动图标与来源。', ['list_projects', 'create_project', 'rename_project', 'get_project_icon', 'get_project_info', 'update_project_info', 'remove_project'], ['project', '项目', '工作目录']),
   helper('tasks.shared-progress', 'groups-and-sharing', '查看共享任务进度', '使用已加入的共享任务链接，读取同事任务的最新运行状态和对话记录。', ['get_shared_task_progress'], ['共享任务', '同事共享', '复制任务链接', '分析任务', '监控进度', '跟进进度', 'shared task', 'monitor progress']),
   helper('tasks.runtime', 'tasks', '任务运行设置', '本机当前/指定任务的 Harness、模型、权限、运行状态及暂停、恢复、重试、压缩。', ['get_session_runtime', 'set_session_runtime', 'get_current_session_id', 'control_session'], ['task', 'session', '任务', '思考', '权限', 'harness', '暂停', '恢复', '重试', '压缩', 'pause', 'resume', 'retry', 'compact']),
+  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务；均可逆、不删数据。默认本机，也可操作同账号另一台电脑上的任务。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
   helper('tasks.lifecycle', 'tasks', '删除、分叉与回退', '删除明确任务，从指定消息分叉或恢复检查点，沿用宿主历史与运行清理。', ['delete_session', 'fork_session', 'rewind_session'], ['删除任务', '分叉', '回退', '检查点', 'delete task', 'fork', 'rewind'], '删除与回退风险固定为逐次确认；跨电脑使用 deviceId::sessionId，结果不明时先查询，不能自动重发。'),
   { key: 'devices.ssh', domain: 'devices', title: 'SSH 连接与设备名字', summary: 'SSH 主机的查询、创建、改名、修改和移除。', aliases: ['ssh', '主机', '设备名字', '设备名', '改名'], server: 'cindy_ssh', tools: ['ssh_list_hosts', 'ssh_add_host', 'ssh_update_host', 'ssh_remove_host', 'ssh_reload_config'], notes: '显示名与连接 alias 区分；改名不修改远端机器 hostname。' },
-  { key: 'tools.plugins', domain: 'tools-and-extensions', title: '插件及插件自身设置', summary: '按插件实时详情、手册和工具查询；保留 namespace 与实例身份。', aliases: ['plugin', '插件'], delegate: { server: 'cindy', tool: 'ghost_list', args: {} } },
+  { key: 'tools.plugins', domain: 'tools-and-extensions', title: '插件更新、设置及自动化主机', summary: '查询插件实时详情。市场更新、自有设置和自动化主机可指定同账号已授权电脑；保留 namespace 与实例身份。', aliases: ['plugin', '插件', '更新插件', '升级插件', '插件设置', '自动化主机', '整理主机'], delegate: { server: 'cindy', tool: 'ghost_list', args: {} } },
   helper('tools.mcp', 'tools-and-extensions', '连接 MCP', '使用宿主的 MCP 配置表单。', ['request_mcp_setup'], ['mcp', '外部工具']),
   helper('tools.skills', 'tools-and-extensions', 'Skill 管理', '按当前宿主提供的 Skill 能力发现。', ['search_skills', 'start_skill_learning', 'publish_skill'], ['skill', '技能']),
   helper('runtimes.pi', 'runtimes-and-storage', 'Pi 托管运行环境', '读取版本、检查和安装托管 Pi；复用现有内核管理器。', ['get_pi_runtime', 'update_pi_runtime'], ['pi', '升级 pi', '更新 pi', '运行环境'], '更新不是改 JSON；正在运行的进程与后续任务使用版本分别报告。'),
+  helper('groups.messages', 'groups-and-sharing', '群消息读查写与话题表情', '以当前登录人类用户本人身份查看群聊、单群或跨群检索消息、读取上下文与话题列表、主群发言或引用回复、生成或回复话题、点或移除 emoji 表情。', ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['群消息', '群聊', '查群', '搜群', '群历史', '回复群', '话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search']),
   helper('application.update', 'application', 'Cindy 应用更新', '更新 Cindy 用 install_app_update，由宿主确认后通过内置更新器安装；check_app_update 仅检查版本。', ['check_app_update', 'install_app_update'], ['cindy 更新', 'cindy 升级', '更新 cindy', '升级 cindy', 'update cindy', 'upgrade cindy', 'app update'], '没有可安装更新或不支持安装时说明返回原因，不自行下载替换当前宿主。工具不可用时，在运行 Cindy 的电脑上使用设置中的“检查更新”。'),
+  helper('host.diagnostics', 'application', '宿主运行态与主日志诊断', '只读查看本机或同账号在线电脑的插件运行态（含启用/批准、引擎进程数、harnessSpawnBlocked 启动闸与活跃主日志路径）及脱敏后的主日志尾部（仅 main-*.log，不含会话原文与凭证）。', ['get_plugin_runtime_status', 'read_host_logs'], ['diagnostics', 'logs', 'host logs', 'main log', 'plugin status', '日志', '主日志', '插件状态', '运行态', '排障', '诊断', '卡死']),
   // Explicit gaps remain discoverable. Metadata must never imply a working mutation.
   ...[
     ['application.window', 'application', '窗口行为与开机启动', '唤醒、菜单栏、关闭窗口和激活点击', '窗口 开机 菜单栏 wake startup'],
@@ -81,6 +85,71 @@ export const CONTROL_CATALOG: readonly Control[] = [
     ['accounts.settings', 'accounts-and-mobile', '账号资料与连接', '账号设置与安全连接流程', '账号 登录 account login'],
   ].map(([key, domain, title, summary, words]): Control => ({ key, domain, title, summary, aliases: words.split(' ') })),
 ];
+
+const EXACT_KEY_SCORE = 1_000_000;
+const EXACT_TOOL_SCORE = 900_000;
+const PHRASE_SCORE = 1_000;
+/** Rows scoring below this share of the best row are dropped from a query's results. */
+const WEAK_MATCH_RATIO = 0.2;
+const NAME_WEIGHT = 3;
+/** A Han query word found inside a longer name (“归档” in “自动归档”): that name is about something narrower. */
+const PARTIAL_NAME_WEIGHT = 2;
+const SUMMARY_WEIGHT = 1;
+const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/u;
+/** Latin words and Han runs; `_`, `.`, `-`, spaces and punctuation all separate. */
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]+/gu) ?? [];
+/** `sessions` / `session`, `archived` / `archive`: one form for both sides of a comparison. */
+const stem = (word: string): string => {
+  if (HAN.test(word)) return word;
+  let out = word;
+  if (out.length > 3 && out.endsWith('s') && !out.endsWith('ss')) out = out.slice(0, -1);
+  if (out.length > 5 && out.endsWith('ing')) out = out.slice(0, -3);
+  else if (out.length > 4 && out.endsWith('ed')) out = out.slice(0, -2);
+  if (out.length > 3 && out.endsWith('e')) out = out.slice(0, -1);
+  return out;
+};
+
+/**
+ * Relevance of each item to a free-text query, by words rather than by the whole string.
+ *
+ * 2026-11-28: “archive session task” and “归档任务 archive session” both returned only
+ * tasks.runtime, so an agent told the user Cindy had no archive tool. The whole query was
+ * compared as one string: `archive_sessions` neither contains it nor is contained by it, and
+ * the common words “task” / “session” / “任务” outscored everything else.
+ *
+ * Latin words compare by stem. A Han run has no spaces, so it is read as the catalog words it
+ * contains (“归档任务” = “归档” + “任务”) plus itself. Each query word counts by how few items
+ * carry it, so a word every task tool shares cannot outrank the one word that names the action.
+ */
+function rankByQuery(items: readonly Control[], term: string): Map<Control, number> {
+  const indexed = items.map(item => {
+    const names = wordsOf([item.key, item.title, ...item.aliases, ...(item.tools ?? [])].join(' '));
+    return { item, latin: new Set(names.filter(word => !HAN.test(word)).map(stem)),
+      han: names.filter(word => HAN.test(word)), summary: item.summary.toLowerCase(),
+      summaryLatin: new Set(wordsOf(item.summary).filter(word => !HAN.test(word)).map(stem)) };
+  });
+  const vocabulary = new Set(indexed.flatMap(entry => entry.han));
+  const units = new Set<string>();
+  for (const word of wordsOf(term)) {
+    if (!HAN.test(word)) { if (word.length > 1) units.add(stem(word)); continue; }
+    units.add(word);
+    for (const known of vocabulary) if (word.includes(known)) units.add(known);
+  }
+  const scores = new Map<Control, number>();
+  for (const unit of units) {
+    const han = HAN.test(unit);
+    const hits = indexed.map(entry => (han ? entry.han.includes(unit) : entry.latin.has(unit)) ? NAME_WEIGHT
+      : han && entry.han.some(word => word.includes(unit)) ? PARTIAL_NAME_WEIGHT
+      : (han ? entry.summary.includes(unit) : entry.summaryLatin.has(unit)) ? SUMMARY_WEIGHT : 0);
+    const carriers = hits.filter(Boolean).length;
+    if (!carriers) continue;
+    const rarity = Math.log(1 + items.length / carriers);
+    hits.forEach((weight, index) => {
+      if (weight) scores.set(indexed[index]!.item, (scores.get(indexed[index]!.item) ?? 0) + weight * rarity);
+    });
+  }
+  return scores;
+}
 
 export const controlQueryShape = {
   key: z.string().min(1).max(160).optional(),
@@ -180,19 +249,21 @@ export function createControlReader(deps: Deps) {
     const actionPhrase = term
       ?.replace(/^(?:请(?:\s*帮我)?[\s,，]*|please[\s,，]+)/u, '')
       .replace(/[\s.!?。！？．…]+$/u, '') ?? '';
+    const scoped = catalog.filter(item => !query.category || item.domain === query.category);
+    const relevance = term ? rankByQuery(scoped, term) : undefined;
     const score = (item: Control) => {
       if (!term) return 1;
-      if (item.key === term) return 100;
+      if (item.key === term) return EXACT_KEY_SCORE;
       // Agents often search with the exact tool name a prompt gave them.
-      if (item.tools?.includes(term)) return 90;
+      if (item.tools?.includes(term)) return EXACT_TOOL_SCORE;
       // Match the whole action after trimming only polite prefixes and end punctuation.
       const matchesPhrase = nativeSearchPhrases[item.key]?.includes(actionPhrase);
-      const words = [item.key, item.title, ...item.aliases].map(word => word.toLowerCase());
-      return (matchesPhrase ? 20 : 0) + (item.summary.toLowerCase().includes(term) ? 1 : 0)
-        + words.reduce((n, word) => n + (word.includes(term) || term.includes(word) ? Math.min(word.length, 20) : 0), 0);
+      return (matchesPhrase ? PHRASE_SCORE : 0) + (relevance?.get(item) ?? 0);
     };
-    const matching = catalog.filter(item => !query.category || item.domain === query.category)
-      .map(item => ({ item, score: score(item) })).filter(row => row.score > 0)
+    const scored = scoped.map(item => ({ item, score: score(item) })).filter(row => row.score > 0);
+    // A long tail that only shares a common word (“任务”, “session”) is not an answer to the query.
+    const floor = term ? Math.max(...scored.map(row => row.score), 0) * WEAK_MATCH_RATIO : 0;
+    const matching = scored.filter(row => row.score >= floor)
       .sort((a, b) => b.score - a.score || a.item.key.localeCompare(b.item.key)).map(row => row.item);
     const fingerprint = hash([deps.scopeKey(), query.category, term, catalog]);
     let offset = 0;

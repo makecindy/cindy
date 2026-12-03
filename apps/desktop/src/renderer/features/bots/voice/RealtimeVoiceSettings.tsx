@@ -1,32 +1,41 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Select } from '@/components/ui/select';
+import { Slider } from '@/components/ui/slider';
 import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
+  DEFAULT_OPENAI_REALTIME_SPEED,
   normalizeRealtimeVoiceSelection,
+  realtimeSpeedRange,
   realtimeSystemVoices,
-  REALTIME_PROTOCOLS,
+  COMPATIBLE_REALTIME_PROTOCOLS,
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
 } from '@/../shared/realtimeVoice';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 
 /** Independent from TTS: changing call transport must not change message read-aloud. */
-export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, children }: {
+export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
   botId: string;
   disabled: boolean;
   preview: VoicePreviewController;
   previewDisabled: boolean;
   beforeLeaveRef: { current: (() => Promise<boolean>) | null };
+  onOpenProviders?(): void;
   children: (readAloudOnly: boolean, hidden: boolean) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [models, setModels] = useState<RealtimeVoiceModel[]>([]);
   const [selection, setSelection] = useState<RealtimeVoiceSelection | null>(null);
+  const [speedDraft, setSpeedDraft] = useState<number>();
   const previousSelection = useRef<RealtimeVoiceSelection | null>(null);
   const [readAloudOpen, setReadAloudOpen] = useState(false);
   const readAloudId = useId();
@@ -61,6 +70,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       setLoading(true);
       setError(false);
       setSelection(null);
+      setSpeedDraft(undefined);
       saveLock.current = false;
       lastWrite.current = null;
       setSaving(false);
@@ -94,7 +104,15 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   const selectedModel = models.find(
     (m) => selection && voiceModelKey(m) === voiceModelKey(selection),
   );
-  const visible = models.filter((m) => m.pickerVisible !== false || m === selectedModel);
+  // The picker shows one Flash per provider; call validation keeps every eligible runtime.
+  const visible = new Map<string, RealtimeVoiceModel>();
+  const preferred = selection ?? previousSelection.current;
+  for (const model of models) {
+    if (model.pickerVisible === false && model !== selectedModel) continue;
+    const routeKey = voiceModelKey(model);
+    const optionKey = model.protocol === 'glm-realtime' ? voiceModelKey({ ...model, agent: undefined }) : routeKey;
+    if (!visible.has(optionKey) || (preferred && routeKey === voiceModelKey(preferred))) visible.set(optionKey, model);
+  }
   const save = (value: RealtimeVoiceSelection | null) => {
     if (
       saveLock.current ||
@@ -108,6 +126,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       epoch = version.current;
     const current = () => version.current === epoch && generation === getDataOwnerGeneration();
     if (value && !normalizeRealtimeVoiceSelection(value)) {
+      setSpeedDraft(undefined);
       setError(true);
       return;
     }
@@ -118,12 +137,17 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       if (current()) {
         previousSelection.current = result.realtimeSelection ?? result.previousRealtimeSelection ?? previousSelection.current;
         setSelection(result.realtimeSelection ?? null);
+        setSpeedDraft(undefined);
         if (!value) setReadAloudOpen(false);
       }
       return true;
     }).catch(() => {
-      if (current()) setError(true);
-      return !current();
+      const stillCurrent = current();
+      if (stillCurrent) {
+        setSpeedDraft(undefined);
+        setError(true);
+      }
+      return !stillCurrent;
     }).finally(() => {
       if (current()) {
         saveLock.current = false;
@@ -137,6 +161,23 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
     else setSelection(next);
   };
   const hideSpeech = loading || (!!selection && !readAloudOpen);
+  const gatewayAliasLabel = (modelId: string, fallbackName: string, providerName: string) => {
+    const modelLabel =
+      modelId === CINDY_REALTIME_MODEL_ID
+        ? t('bots.voiceMode.realtime.title')
+        : modelId === CINDY_REALTIME_PRO_MODEL_ID
+          ? t('bots.voiceMode.realtime.proTitle')
+          : fallbackName;
+    return [modelLabel, providerDisplayName({ id: 'xd', name: providerName }, t)]
+      .filter(Boolean)
+      .join(' · ');
+  };
+  const isProTier =
+    selection?.providerId === 'xd' && selection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
+  const speedRange = selection ? realtimeSpeedRange(selection.protocol) : null;
+  const selectedSpeed = speedDraft ?? selection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
+  const speedLabel = (value: number) =>
+    t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   return (
     <>
       <section
@@ -152,12 +193,27 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
               value={selection ? voiceModelKey(selection) : 'speech'}
               options={[
                 { value: 'speech', label: t('bots.voiceMode.realtime.off') },
-                ...visible.map((m) => ({
+                ...Array.from(visible.values(), (m) => ({
                   value: voiceModelKey(m),
-                  label: `${m.name} · ${m.providerName}`,
+                  label:
+                    m.providerId === 'xd'
+                      ? gatewayAliasLabel(m.id, m.name, m.providerName)
+                      : [
+                          m.name,
+                          providerDisplayName({ id: m.providerId, name: m.providerName }, t),
+                        ]
+                          .filter(Boolean)
+                          .join(' · '),
                 })),
                 ...(selection && !selectedModel
-                  ? [{ value: voiceModelKey(selection), label: selection.modelId, disabled: true }]
+                  ? [{
+                      value: voiceModelKey(selection),
+                      label:
+                        selection.providerId === 'xd'
+                          ? gatewayAliasLabel(selection.modelId, selection.modelId, '')
+                          : selection.modelId,
+                      disabled: true,
+                    }]
                   : []),
               ]}
               disabled={disabled || loading || saving}
@@ -177,7 +233,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                 chooseRoute({
                   mode: 'realtime',
                   providerId: model.providerId,
-                  agent: model.agent,
+                  ...(model.agent ? { agent: model.agent } : {}),
                   modelId: model.id,
                   protocol,
                   voice: (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
@@ -186,6 +242,11 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
             />
           )}
         </FormField>
+        {isProTier && (
+          <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
+            {t('bots.voiceMode.realtime.proCostHint')}
+          </p>
+        )}
         {selection && (
           <div className="flex flex-wrap items-start gap-3">
             {!selectedModel?.protocolLocked && (
@@ -195,30 +256,83 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                     {...control}
                     label={t('bots.voiceMode.protocol')}
                     value={selection.protocol}
-                    options={REALTIME_PROTOCOLS.map((p) => ({
+                    options={COMPATIBLE_REALTIME_PROTOCOLS.map((p) => ({
                       value: p,
                       label: p === 'openai-realtime' ? 'OpenAI Realtime' : 'Qwen-Audio Realtime',
                     }))}
                     disabled={disabled || saving || !selectedModel}
-                    onValueChange={(protocol) =>
+                    onValueChange={(protocol) => {
+                      const nextProtocol = protocol as RealtimeVoiceSelection['protocol'];
+                      const { speed: _droppedSpeed, ...rest } = selection;
                       chooseRoute({
-                        ...selection,
-                        protocol: protocol as RealtimeVoiceSelection['protocol'],
+                        ...rest,
+                        protocol: nextProtocol,
+                        ...(realtimeSpeedRange(nextProtocol) && selection.speed !== undefined
+                          ? { speed: selection.speed }
+                          : {}),
                         voice: realtimeSystemVoices(
-                          protocol as RealtimeVoiceSelection['protocol'],
+                          nextProtocol,
                           selection.modelId,
                         )[0]?.id ?? '',
-                      }, true)
-                    }
+                      }, true);
+                    }}
                   />
                 )}
               </FormField>
             )}
             <RealtimeVoicePicker key={JSON.stringify([voiceModelKey(selection), selection.protocol])}
               preview={preview} previewDisabled={previewDisabled || !selectedModel || loading || saving}
-              manualInput={manualInput} model={selectedModel} selection={selection} disabled={disabled || saving || !selectedModel}
+              manualInput={manualInput} model={selectedModel}
+              selection={speedRange && speedDraft !== undefined ? { ...selection, speed: speedDraft } : selection}
+              disabled={disabled || saving || !selectedModel}
               onSelect={(voice) => void save({ ...selection, voice })}
             />
+          </div>
+        )}
+        {selection && speedRange && selectedModel && (
+          <FormField label={t('bots.voiceMode.speed')}>
+            {(control) => (
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2">
+                <Slider
+                  id={control.id}
+                  aria-describedby={control['aria-describedby']}
+                  aria-label={t('bots.voiceMode.speed')}
+                  aria-valuetext={speedLabel(selectedSpeed)}
+                  min={speedRange.min}
+                  max={speedRange.max}
+                  step={0.05}
+                  value={[selectedSpeed]}
+                  disabled={disabled || loading || saving}
+                  onValueChange={([value]) => {
+                    void preview.stop();
+                    setSpeedDraft(value);
+                  }}
+                  onValueCommit={([value]) => {
+                    void save({ ...selection, speed: value });
+                  }}
+                />
+                <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
+                  {speedLabel(selectedSpeed)}
+                </span>
+                <div
+                  aria-hidden="true"
+                  className="col-start-1 flex justify-between text-12 tabular-nums text-[var(--text-tertiary)]"
+                >
+                  <span>{speedLabel(speedRange.min)}</span>
+                  <span>{speedLabel(speedRange.max)}</span>
+                </div>
+              </div>
+            )}
+          </FormField>
+        )}
+        {onOpenProviders && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <p className="min-w-0 flex-1 text-12 leading-relaxed text-[var(--text-tertiary)]">
+              {t('bots.voiceMode.realtime.byokHint')}
+            </p>
+            <Button variant="secondary" tone="quiet" size="sm" compact onClick={onOpenProviders}>
+              {t('bots.voiceMode.realtime.manageByok')}
+            </Button>
           </div>
         )}
         {error && (

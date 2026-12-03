@@ -19,9 +19,11 @@ import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityEngine } from '@cindy/maker-sha
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { extractIpcError } from '@/utils/ipcError';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -57,11 +59,26 @@ export function requestPluginEnginesRefresh(targetGhostId?: string): void {
 let engines: readonly PluginEngineView[] = NO_ENGINES;
 const listeners = new Set<() => void>();
 let detachPush: (() => void) | null = null;
+let detachOwner: (() => void) | null = null;
+let snapshotOwner = getDataOwnerGeneration();
 /** Bumped by every push, so a slower initial read never overwrites a newer pushed list. */
 let generation = 0;
+/**
+ * Whether `engines` is what this computer offers now: true once a push or the read of the current
+ * subscription has arrived (or that read has failed, so nothing more is coming). The list kept from
+ * an earlier subscription is shown meanwhile, but it may miss an engine enabled since.
+ */
+let settled = false;
+
+function settle(): void {
+  if (settled) return;
+  settled = true;
+  for (const listener of listeners) listener();
+}
 
 function setEngines(next: readonly PluginEngineView[]): void {
-  retainReportingPluginEngines(getDataOwnerGeneration(), null, next);
+  snapshotOwner = getDataOwnerGeneration();
+  retainReportingPluginEngines(snapshotOwner, null, next);
   engines = next.length === 0 ? NO_ENGINES : next;
   for (const listener of listeners) listener();
 }
@@ -80,27 +97,54 @@ function sanitize(raw: unknown): readonly PluginEngineView[] {
 
 function attach(): void {
   const api = pluginEnginesApi();
-  if (!api?.listPluginEngines || !api.onPluginEnginesChanged) return;
+  if (!api?.listPluginEngines || !api.onPluginEnginesChanged) {
+    // No engines can ever arrive here: an empty list is the answer, not a pending read.
+    settled = true;
+    return;
+  }
+  const owner = getDataOwnerGeneration();
   detachPush = api.onPluginEnginesChanged((list) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     generation += 1;
+    settled = true;
     setEngines(sanitize(list));
   });
   const readGeneration = generation;
   api.listPluginEngines()
     .then((list) => {
-      if (readGeneration === generation) setEngines(sanitize(list));
+      if (readGeneration !== generation || !isDataOwnerGenerationCurrent(owner)) return;
+      settled = true;
+      setEngines(sanitize(list));
     })
-    .catch((err: unknown) => log.warn('plugin engines unavailable', err));
+    .catch((err: unknown) => {
+      log.warn('plugin engines unavailable', err);
+      if (readGeneration === generation && isDataOwnerGenerationCurrent(owner)) settle();
+    });
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (listeners.size === 1 && !detachPush) attach();
+  if (listeners.size === 1) {
+    detachOwner = subscribeDataOwnerGeneration(() => {
+      generation += 1;
+      detachPush?.();
+      detachPush = null;
+      settled = false;
+      setEngines(NO_ENGINES);
+      attach();
+    });
+    attach();
+  }
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0 && detachPush) {
-      detachPush();
+    if (listeners.size === 0) {
+      generation += 1;
+      detachOwner?.();
+      detachOwner = null;
+      detachPush?.();
       detachPush = null;
+      // Changes are no longer heard: the kept list is a cache until the next subscription reads again.
+      settled = false;
     }
   };
 }
@@ -110,11 +154,27 @@ function subscribeDisabled(): () => void {
 }
 
 function snapshot(): readonly PluginEngineView[] {
-  return engines;
+  return isDataOwnerGenerationCurrent(snapshotOwner) ? engines : NO_ENGINES;
 }
 
 function emptySnapshot(): readonly PluginEngineView[] {
   return NO_ENGINES;
+}
+
+function settledSnapshot(): boolean {
+  return settled && isDataOwnerGenerationCurrent(snapshotOwner);
+}
+
+function unsettledSnapshot(): boolean {
+  return false;
+}
+
+/**
+ * Whether `usePluginEngines()` already shows this computer's current engines. False while it still
+ * shows the list of an earlier visit: wait for it before concluding that an engine does not exist.
+ */
+export function usePluginEnginesSettled(): boolean {
+  return useSyncExternalStore(subscribe, settledSnapshot, unsettledSnapshot);
 }
 
 /** The engines this computer offers; empty when `enabled` is false or no plugin declares one. */
@@ -132,20 +192,122 @@ interface DeviceCatalogue {
   retainPicker(): () => void;
   refreshForPicker(): void;
   prefetch(): Promise<void>;
+  notifyChanged(): void;
   markStale(): void;
   evict(): void;
+  isStale(): boolean;
   hasPrefetchSubscribers(): boolean;
   hasLoadedConsumers(): boolean;
-  subscribe(listener: () => void, prefetchOnReconnect?: boolean): () => void;
+  hasActivePushDemand(): boolean;
+  subscribe(listener: () => void, prefetchOnReconnect?: boolean, activeDemand?: boolean): () => void;
   snapshot(): readonly PluginEngineView[] | null;
 }
 
 let deviceCatalogues = new WeakMap<DataOwnerGeneration, Map<string, DeviceCatalogue>>();
 const activeRefreshTimers = new Set<ReturnType<typeof setTimeout>>();
+const openPickerKeys = new Map<string, number>();
+let activePickerCaptureSet: Set<string> | null = null;
+let visibilityListenerAttached = false;
+let nativeWindowHidden = false;
+let detachNativeWindowHidden: (() => void) | null = null;
+const pickerDemandListeners = new Set<() => void>();
+
+function notifyPickerDemandListeners(): void {
+  for (const listener of pickerDemandListeners) listener();
+}
+
+function isWindowVisible(): boolean {
+  return !nativeWindowHidden && (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+}
+
+/** Whether the desktop window is currently visible according to both DOM and Electron hide/minimize signals. */
+export function isPluginEngineWindowVisible(): boolean {
+  ensureVisibilityRevalidation();
+  return isWindowVisible();
+}
+
+/** Whether an open model picker currently displays catalogs served by or routed through `taskDeviceId`. */
+export function hasActiveControlledPluginEnginePicker(taskDeviceId: string): boolean {
+  for (const [key, count] of openPickerKeys) {
+    if (count <= 0) continue;
+    if (key === taskDeviceId || parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) return true;
+  }
+  return false;
+}
+
+/** Subscribe to window-visibility restoration and open-picker demand changes. */
+export function subscribePluginEnginePickerDemand(listener: () => void): () => void {
+  ensureVisibilityRevalidation();
+  pickerDemandListeners.add(listener);
+  return () => { pickerDemandListeners.delete(listener); };
+}
+
+function revalidateVisibleStaleCatalogues(): void {
+  if (!isWindowVisible()) return;
+  const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
+  for (const catalogue of catalogues?.values() ?? []) {
+    if (catalogue.isStale() && catalogue.hasActivePushDemand()) {
+      void catalogue.prefetch();
+    }
+  }
+  notifyPickerDemandListeners();
+}
+
+function ensureVisibilityRevalidation(): void {
+  if (!visibilityListenerAttached && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    visibilityListenerAttached = true;
+    document.addEventListener('visibilitychange', revalidateVisibleStaleCatalogues);
+  }
+  if (!detachNativeWindowHidden && typeof window !== 'undefined') {
+    // Seed from hiddenAnimationGate so catalogues first created while the window is
+    // already hidden/minimized (with backgroundThrottling disabled) do not miss the prior event.
+    if (typeof document !== 'undefined') nativeWindowHidden = isWindowHidden();
+    const off = (window as unknown as {
+      electronAPI?: { onWindowHiddenChange?: (cb: (hidden: boolean) => void) => () => void };
+    }).electronAPI?.onWindowHiddenChange?.((hidden) => {
+      nativeWindowHidden = hidden;
+      if (!hidden) revalidateVisibleStaleCatalogues();
+    });
+    if (typeof off === 'function') detachNativeWindowHidden = off;
+  }
+}
+
+/**
+ * Invoke a picker's `readCatalogue` callback while capturing the exact remote/routed catalog
+ * keys it owns, so only catalogs displayed by an open picker refresh live on
+ * `maker:plugin-engines:changed` (no cross-talk across closed split-view pickers).
+ */
+export function retainActivePluginEnginePicker(read?: () => void): () => void {
+  const captured = new Set<string>();
+  const previous = activePickerCaptureSet;
+  activePickerCaptureSet = captured;
+  try {
+    read?.();
+  } finally {
+    activePickerCaptureSet = previous;
+  }
+  if (captured.size === 0) return () => {};
+  for (const key of captured) {
+    openPickerKeys.set(key, (openPickerKeys.get(key) ?? 0) + 1);
+  }
+  notifyPickerDemandListeners();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const key of captured) {
+      const next = (openPickerKeys.get(key) ?? 0) - 1;
+      if (next <= 0) openPickerKeys.delete(key);
+      else openPickerKeys.set(key, next);
+    }
+  };
+}
 
 /** Cooldown and follow-up read when a picker asks another computer's engine plugins to republish models. */
 export const DEVICE_PLUGIN_ENGINES_REFRESH_MS = 60_000;
 export const DEVICE_PLUGIN_ENGINES_REFRESH_REREAD_MS = 2_500;
+/** Short per-device coalescing window for rapid `maker:plugin-engines:changed` push bursts. */
+export const DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS = 250;
 
 function sameEngineViews(
   a: readonly PluginEngineView[] | null,
@@ -169,6 +331,7 @@ function existingDeviceCatalogue(owner: DataOwnerGeneration, deviceId: string): 
 }
 
 function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCatalogue {
+  ensureVisibilityRevalidation();
   let devices = deviceCatalogues.get(owner);
   if (!devices) {
     devices = new Map();
@@ -187,12 +350,43 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
   let lastRefreshAt = 0;
   let refreshRereadDueAt = 0;
   let refreshRereadTimer: ReturnType<typeof setTimeout> | undefined;
+  let pushCoalesceTimer: ReturnType<typeof setTimeout> | undefined;
   let unsupported = false;
+  let stale = false;
+  let invalidatedWhilePending = false;
+  let rereadAfterPending = false;
   const clearRefreshTimer = () => {
     if (refreshRereadTimer === undefined) return;
     clearTimeout(refreshRereadTimer);
     activeRefreshTimers.delete(refreshRereadTimer);
     refreshRereadTimer = undefined;
+  };
+  const clearPushCoalesceTimer = () => {
+    if (pushCoalesceTimer === undefined) return;
+    clearTimeout(pushCoalesceTimer);
+    activeRefreshTimers.delete(pushCoalesceTimer);
+    pushCoalesceTimer = undefined;
+  };
+  const schedulePushCoalescedRead = () => {
+    // Keep the first coalescing deadline so continuous push bursts never stall or bypass coalescing.
+    if (pushCoalesceTimer !== undefined) return;
+    const scheduledGeneration = deviceGeneration;
+    const timer = setTimeout(() => {
+      activeRefreshTimers.delete(timer);
+      if (pushCoalesceTimer === timer) pushCoalesceTimer = undefined;
+      if (
+        !isDataOwnerGenerationCurrent(owner)
+        || scheduledGeneration !== deviceGeneration
+        || !isWindowVisible()
+        || !catalogue.hasActivePushDemand()
+      ) {
+        return;
+      }
+      void catalogue.prefetch();
+    }, DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
+    (timer as unknown as { unref?: () => void })?.unref?.();
+    pushCoalesceTimer = timer;
+    activeRefreshTimers.add(timer);
   };
   const scheduleRefreshReread = () => {
     if (
@@ -229,11 +423,12 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     refreshRereadTimer = timer;
     activeRefreshTimers.add(timer);
   };
-  const subscribers = new Map<() => void, boolean>();
+  const subscribers = new Map<() => void, { prefetchOnReconnect: boolean; activeDemand: boolean }>();
   const catalogue: DeviceCatalogue = {
     read() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return Promise.resolve();
       if (pending) return pending;
+      invalidatedWhilePending = false;
       const readGeneration = deviceGeneration;
       const readStartedAt = Date.now();
       const link = window.electronAPI?.deviceLink;
@@ -247,7 +442,8 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
             return;
           }
           const next = sanitize(reply);
-          lastReadAt = Date.now();
+          stale = invalidatedWhilePending;
+          lastReadAt = invalidatedWhilePending ? 0 : Date.now();
           lastFailedAt = 0;
           unsupported = false;
           if (refreshRereadDueAt > 0 && readStartedAt >= refreshRereadDueAt) {
@@ -266,16 +462,29 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
           else lastFailedAt = Date.now();
         })
         .finally(() => {
-          if (pending === run) pending = undefined;
+          if (pending === run) {
+            pending = undefined;
+            const shouldReread = rereadAfterPending;
+            rereadAfterPending = false;
+            if (
+              shouldReread
+              && isDataOwnerGenerationCurrent(owner)
+              && readGeneration === deviceGeneration
+              && isWindowVisible()
+              && catalogue.hasActivePushDemand()
+            ) {
+              schedulePushCoalescedRead();
+            }
+          }
         });
       pending = run;
       return run;
     },
     ensureLoaded() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return;
-      // Once the full catalogue for this computer has been read (even if empty or missing an
-      // uninstalled plugin), reuse it instead of re-downloading on scroll or additional rows.
-      if (current !== null || pending || unsupported) return;
+      // Once the full catalogue for this computer has been read (and not since invalidated),
+      // reuse it instead of re-downloading on scroll or additional rows.
+      if ((current !== null && !stale) || pending || unsupported) return;
       if (lastFailedAt > 0 && Date.now() - lastFailedAt < DEVICE_PLUGIN_ENGINES_REREAD_MS) return;
       void catalogue.read();
     },
@@ -338,7 +547,10 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
     },
     prefetch() {
       if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return Promise.resolve();
-      if (pending) return pending;
+      if (pending) {
+        if (invalidatedWhilePending) rereadAfterPending = true;
+        return pending;
+      }
       if (current !== null && lastReadAt > 0 && Date.now() - lastReadAt < DEVICE_PLUGIN_ENGINES_REREAD_MS) {
         return Promise.resolve();
       }
@@ -346,19 +558,44 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       unsupported = false;
       return catalogue.read();
     },
+    notifyChanged() {
+      if (!isDataOwnerGenerationCurrent(owner) || isSharedTaskPeer(deviceId)) return;
+      // Invalidate read freshness without resetting the 60s picker refresh cooldown.
+      pickerReadAt.delete(catalogue);
+      lastReadAt = 0;
+      lastFailedAt = 0;
+      unsupported = false;
+      stale = true;
+      if (pending) {
+        invalidatedWhilePending = true;
+        // Retain trailing-read intent unconditionally; `finally` re-checks current visibility and
+        // demand when the in-flight read settles so consumers that remount before completion still refresh.
+        rereadAfterPending = true;
+        return;
+      }
+      if (!isWindowVisible() || !catalogue.hasActivePushDemand()) return;
+      schedulePushCoalescedRead();
+    },
     markStale() {
       clearRefreshTimer();
+      clearPushCoalesceTimer();
       pickerReadAt.delete(catalogue);
       refreshRereadDueAt = 0;
       lastReadAt = 0;
       lastFailedAt = 0;
       lastRefreshAt = 0;
       unsupported = false;
+      stale = true;
+      if (pending) invalidatedWhilePending = true;
     },
     evict() {
       deviceGeneration += 1;
       pending = undefined;
+      stale = false;
+      invalidatedWhilePending = false;
+      rereadAfterPending = false;
       clearRefreshTimer();
+      clearPushCoalesceTimer();
       pickerReadAt.delete(catalogue);
       refreshRereadDueAt = 0;
       lastReadAt = 0;
@@ -371,14 +608,28 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
         for (const subscriber of subscribers.keys()) subscriber();
       }
     },
+    isStale() {
+      return stale;
+    },
     hasPrefetchSubscribers() {
-      return Array.from(subscribers.values()).includes(true);
+      for (const meta of subscribers.values()) {
+        if (meta.prefetchOnReconnect) return true;
+      }
+      return false;
     },
     hasLoadedConsumers() {
       return catalogue.hasPrefetchSubscribers() || (subscribers.size > 0 && current !== null);
     },
-    subscribe(listener, prefetchOnReconnect = true) {
-      subscribers.set(listener, prefetchOnReconnect);
+    hasActivePushDemand() {
+      if (pickerUsers > 0) return true;
+      for (const meta of subscribers.values()) {
+        if (meta.activeDemand) return true;
+      }
+      if (subscribers.size > 0 && pending !== undefined) return true;
+      return (openPickerKeys.get(deviceId) ?? 0) > 0 && subscribers.size > 0;
+    },
+    subscribe(listener, prefetchOnReconnect = true, activeDemand = prefetchOnReconnect) {
+      subscribers.set(listener, { prefetchOnReconnect, activeDemand });
       return () => { subscribers.delete(listener); };
     },
     snapshot() {
@@ -408,6 +659,39 @@ export function prefetchRemotePluginEngines(deviceId: string): Promise<void> {
 /** Keep cached icons while a remote computer is transiently offline, but refresh on reconnect. */
 export function markRemotePluginEnginesStale(deviceId: string): void {
   existingDeviceCatalogue(getDataOwnerGeneration(), deviceId)?.markStale();
+}
+
+/**
+ * Handle a remote `maker:plugin-engines:changed` push: immediately mark the device's direct
+ * catalogue and any existing routed catalogues referencing this source stale, and schedule a
+ * bounded coalesced refresh only for catalogues with visible active demand.
+ */
+export function notifyRemotePluginEnginesChanged(deviceId: string): void {
+  const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
+  if (!catalogues) return;
+  catalogues.get(deviceId)?.notifyChanged();
+  for (const [key, catalogue] of catalogues) {
+    if (parseModelCatalogKey(key)?.agentDeviceId === deviceId) {
+      catalogue.notifyChanged();
+    }
+  }
+}
+
+/**
+ * Handle a task host's non-forwardable `maker:controlled-plugin-engines:changed` push:
+ * mark the affected routed plugin catalogue (or all routed catalogues served through
+ * `taskDeviceId` when `sourceDeviceId` is omitted) stale even when pickers are closed,
+ * and schedule a coalesced refresh only where visible demand exists.
+ */
+export function notifyControlledPluginEnginesChanged(taskDeviceId: string, sourceDeviceId?: string): void {
+  const catalogues = deviceCatalogues.get(getDataOwnerGeneration());
+  if (!catalogues) return;
+  for (const [key, catalogue] of catalogues) {
+    const parsed = parseModelCatalogKey(key);
+    if (parsed?.taskDeviceId === taskDeviceId && (!sourceDeviceId || parsed.agentDeviceId === sourceDeviceId)) {
+      catalogue.notifyChanged();
+    }
+  }
 }
 
 /** Drop cached engines and discard in-flight reads when a computer is revoked, removed or disabled. */
@@ -449,16 +733,26 @@ export function useRemotePluginEngines(
 } {
   const owner = getDataOwnerGeneration();
   const catalogue = useMemo(() => deviceId ? deviceCatalogue(owner, deviceId) : null, [owner, deviceId]);
-  const read = useCallback(() => { void catalogue?.read(); }, [catalogue]);
-  const refresh = useCallback(() => { catalogue?.refreshForPicker(); }, [catalogue]);
+  const read = useCallback(() => {
+    if (deviceId) activePickerCaptureSet?.add(deviceId);
+    void catalogue?.read();
+  }, [catalogue, deviceId]);
+  const refresh = useCallback(() => {
+    if (deviceId) activePickerCaptureSet?.add(deviceId);
+    catalogue?.refreshForPicker();
+  }, [catalogue, deviceId]);
   useEffect(() => (catalogue && active ? catalogue.retainPicker() : undefined), [catalogue, active]);
   useEffect(() => {
     if (!active) return;
     if (readOnEntry === true) read();
     else if (readOnEntry === 'once') catalogue?.ensureLoaded();
   }, [active, readOnEntry, read, catalogue]);
+  const subscribeCatalogue = useCallback(
+    (listener: () => void) => (catalogue ? catalogue.subscribe(listener, active) : subscribeDisabled()),
+    [catalogue, active],
+  );
   const remoteEngines = useSyncExternalStore(
-    catalogue?.subscribe ?? subscribeDisabled,
+    subscribeCatalogue,
     catalogue?.snapshot ?? unreadSnapshot,
     unreadSnapshot,
   );
@@ -493,6 +787,7 @@ export function useDevicesPluginEngines(deviceIds: readonly string[], prefetchOn
     const now = Date.now();
     for (const source of sources) {
       if (deviceId !== undefined && source.deviceId !== deviceId) continue;
+      activePickerCaptureSet?.add(source.deviceId);
       const last = pickerReadAt.get(source.catalogue);
       if (last !== undefined && now - last < DEVICE_PLUGIN_ENGINES_REREAD_MS) continue;
       pickerReadAt.set(source.catalogue, now);
@@ -557,6 +852,8 @@ export function usePluginEngineIdentity(
   options?: {
     /** False while the remote computer is known to be disconnected/connecting: keep cached icon, skip new read. */
     readRemote?: boolean;
+    /** Omit the generic label on surfaces where the engine name is optional. */
+    fallbackName?: boolean;
   },
 ): { name: string; iconDataUrl?: string } {
   const { t } = useTranslation();
@@ -567,18 +864,22 @@ export function usePluginEngineIdentity(
     () => (providerId && remoteDeviceId ? deviceCatalogue(owner, remoteDeviceId) : null),
     [owner, providerId, remoteDeviceId],
   );
+  const readRemote = options?.readRemote !== false;
+  const subscribeIdentity = useCallback(
+    (listener: () => void) => (catalogue ? catalogue.subscribe(listener, true, readRemote) : subscribeDisabled()),
+    [catalogue, readRemote],
+  );
   const remoteEngines = useSyncExternalStore(
-    catalogue?.subscribe ?? subscribeDisabled,
+    subscribeIdentity,
     catalogue?.snapshot ?? unreadSnapshot,
     unreadSnapshot,
   );
-  const readRemote = options?.readRemote !== false;
   useEffect(() => {
     if (!catalogue || !readRemote) return;
     catalogue.ensureLoaded();
   }, [catalogue, readRemote]);
   const engine = findPluginEngine(deviceId ? remoteEngines ?? NO_ENGINES : localEngines, providerId);
-  if (!engine) return { name: t('newChat.pluginEngines.genericName') };
+  if (!engine) return { name: options?.fallbackName === false ? '' : t('newChat.pluginEngines.genericName') };
   return { name: engine.name, ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}) };
 }
 
@@ -588,8 +889,15 @@ export function resetPluginEnginesStoreForTests(): void {
   detachPush = null;
   for (const timer of activeRefreshTimers) clearTimeout(timer);
   activeRefreshTimers.clear();
+  openPickerKeys.clear();
+  activePickerCaptureSet = null;
+  pickerDemandListeners.clear();
+  nativeWindowHidden = false;
+  detachNativeWindowHidden?.();
+  detachNativeWindowHidden = null;
   listeners.clear();
   generation = 0;
+  settled = false;
   engines = NO_ENGINES;
   deviceCatalogues = new WeakMap();
 }

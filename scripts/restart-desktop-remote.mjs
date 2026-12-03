@@ -605,8 +605,76 @@ async function waitForDesktopDevProcessesToExit(timeoutMs, filter = () => true) 
   return remaining;
 }
 
-function hasInteractiveTty() {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+/**
+ * 标记当前 shell 属于 AI Agent 工具执行环境的环境变量。
+ * 部分 Agent（如 Antigravity `agy`、带 PTY 的 Codex / ACP 引擎）会给命令分配伪终端，
+ * 使 `stdin.isTTY && stdout.isTTY` 同时为 true；如果据此把开发版作为前台子进程挂在
+ * 当前命令下，`restart:desktop:remote` 在打印 `DESKTOP_DEV_VERDICT=ready` 后仍不会退出，
+ * 会卡住等待命令结束的 Agent 回合，并在关停任务时连带杀掉开发版窗口。
+ */
+const NON_INTERACTIVE_AGENT_ENV_KEYS = Object.freeze([
+  'ANTIGRAVITY_AGENT',
+  'CLAUDECODE',
+  'CODEX_CI',
+  'CODEX_THREAD_ID',
+  'CINDY_GHOST_ID',
+]);
+const NON_INTERACTIVE_AGENT_ENV_KEY_SET = new Set(NON_INTERACTIVE_AGENT_ENV_KEYS);
+
+function readEnvIgnoreCase(env, targetKey) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, targetKey)) return env[targetKey];
+  const upper = targetKey.toUpperCase();
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === upper) return env[key];
+  }
+  return undefined;
+}
+
+function isTruthyEnvFlag(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false';
+}
+
+export function hasInteractiveTty({
+  stdinIsTTY = process.stdin.isTTY,
+  stdoutIsTTY = process.stdout.isTTY,
+  env = process.env,
+} = {}) {
+  if (!stdinIsTTY || !stdoutIsTTY) return false;
+  const term = readEnvIgnoreCase(env, 'TERM');
+  if (typeof term === 'string' && term.trim().toLowerCase() === 'dumb') {
+    return false;
+  }
+  if (NON_INTERACTIVE_AGENT_ENV_KEYS.some((key) => isTruthyEnvFlag(readEnvIgnoreCase(env, key)))) {
+    return false;
+  }
+  return true;
+}
+
+export function shouldLaunchInSystemTerminal({
+  reuseTerminal = false,
+  platform = process.platform,
+  stdinIsTTY = process.stdin.isTTY,
+  stdoutIsTTY = process.stdout.isTTY,
+  env = process.env,
+} = {}) {
+  return !reuseTerminal
+    && !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env })
+    && (platform === 'win32' || platform === 'darwin');
+}
+
+/** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记。 */
+export function stripNonInteractiveAgentEnv(env = process.env) {
+  const cleaned = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    const upper = key.toUpperCase();
+    if (NON_INTERACTIVE_AGENT_ENV_KEY_SET.has(upper)) continue;
+    if (upper === 'TERM' && typeof value === 'string' && value.trim().toLowerCase() === 'dumb') continue;
+    cleaned[key] = value;
+  }
+  return cleaned;
 }
 
 // A supervised personal launch has a live input terminal, but redirects the
@@ -629,6 +697,8 @@ export function currentDarwinTerminal() {
 export function launchDarwinDevInCurrentTerminal(command, logPath, { cwd = rootDir, env = process.env } = {}) {
   const terminal = currentDarwinTerminal();
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  // Clean up any legacy in-tree FIFO left by older builds so recursive tools never block on logs/.
+  fs.rmSync(`${logPath}.fifo`, { force: true });
   const output = fs.openSync(terminal, 'w');
   try {
     // Only this layer creates a PTY. Its output goes directly to the existing
@@ -685,19 +755,24 @@ export function desktopDevTerminalLogPath(root = rootDir) {
 // Agent 没有 TTY 时 dev 跑在新开的 Terminal 标签页里，进程退出后标签页随之关闭，
 // 失败原因就看不到了。script(1) 继续给子进程一个 pty（electron-forge 依赖 TTY），
 // 输出经命名管道只把前 maxBytes 写进日志、其余丢弃：dev 会把 trace 级日志镜像到
-// 终端，长期运行的实例不能让这份文件无限增长。每次启动覆盖，退出码与子进程一致。
+// 终端，长期运行的实例不能让这份文件无限增长。命名管道建在临时目录而不是仓库的
+// apps/desktop/logs/ 下，避免 dev 运行期间递归 grep/tar 等工具误打开活跃 FIFO 而
+// 永久阻塞（并抢走日志字节）。每次启动覆盖，退出码与子进程一致。
 // 返回一个 `{ ...; }` 命令组，可以整体接在 `cd … &&` 后面；envPrefix 只作用于 script。
 export function darwinTerminalLoggedCommand(
   command,
   logPath,
-  { envPrefix = '', maxBytes = DEV_TERMINAL_LOG_MAX_BYTES } = {},
+  { envPrefix = '', maxBytes = DEV_TERMINAL_LOG_MAX_BYTES, fifoDir = os.tmpdir() } = {},
 ) {
   const log = shellSingleQuote(logPath);
-  const fifo = shellSingleQuote(`${logPath}.fifo`);
+  const fifoTemplate = shellSingleQuote(path.join(fifoDir, 'cindy-dev-term.XXXXXX'));
   return [
-    `{ rm -f ${fifo}; mkfifo ${fifo} && { { head -c ${maxBytes} > ${log}; cat > /dev/null; } < ${fifo} & }; `,
-    `${envPrefix}/usr/bin/script -q -F ${fifo} ${command}; `,
-    `cindyDevExit=$?; rm -f ${fifo}; (exit $cindyDevExit); }`,
+    `{ cindyDevFifoDir=$(mktemp -d ${fifoTemplate}) && `,
+    `cindyDevFifo="$cindyDevFifoDir/dev-terminal.fifo" && `,
+    `mkfifo -m 0600 "$cindyDevFifo" && `,
+    `{ { head -c ${maxBytes} > ${log}; cat > /dev/null; } < "$cindyDevFifo" & } && `,
+    `${envPrefix}/usr/bin/script -q -F "$cindyDevFifo" ${command}; `,
+    `cindyDevExit=$?; [ -n "$cindyDevFifoDir" ] && rm -rf -- "$cindyDevFifoDir"; (exit $cindyDevExit); }`,
   ].join('');
 }
 
@@ -1120,6 +1195,9 @@ function darwinEnvPrefix() {
  */
 function devEnvEntries(env) {
   return [
+    // Agent PTYs launch macOS dev in a fresh Terminal.app. Preserve explicit
+    // Node heap/debug options that the in-process runner previously inherited.
+    ['NODE_OPTIONS', env.NODE_OPTIONS],
     // --region 经 CINDY_AUTH_REGION 注入 dev-remote-env / Forge / Vite，同一个值
     // 同时决定区域身份与 --endpoints-cdn 的自举 CDN 基址。
     ['CINDY_AUTH_REGION', env.CINDY_AUTH_REGION],
@@ -1207,7 +1285,10 @@ export function darwinStaleDevEnvUnset(env = process.env) {
 }
 
 export function devEnvPrefix(env = process.env, platform = process.platform) {
-  const envEntries = devEnvEntries(env).filter(([, value]) => value);
+  // Windows Start-Process already inherits NODE_OPTIONS. Its cmd quoting below
+  // strips double quotes, so do not re-encode an inherited Node option there.
+  const envEntries = devEnvEntries(env)
+    .filter(([key, value]) => value && (platform !== 'win32' || key !== 'NODE_OPTIONS'));
 
   if (platform === 'win32') {
     return envEntries
@@ -1231,6 +1312,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     const result = run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       stdio: 'inherit',
       windowsHide: false,
+      env: stripNonInteractiveAgentEnv(process.env),
     });
     if (result.status !== 0) {
       throw new Error(`Failed to open cmd window (exit ${result.status ?? 1})`);
@@ -1281,7 +1363,7 @@ function launchInSystemTerminal(mode, startupArgs) {
 function startDesktopDev(mode, reuseTerminal = false, startupArgs = []) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
-  if (!reuseTerminal && !hasInteractiveTty() && (process.platform === 'win32' || process.platform === 'darwin')) {
+  if (shouldLaunchInSystemTerminal({ reuseTerminal })) {
     return launchInSystemTerminal(mode, startupArgs) ?? null;
   }
 

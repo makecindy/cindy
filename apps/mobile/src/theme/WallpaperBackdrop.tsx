@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Image, StyleSheet, View, type ImageSourcePropType } from 'react-native';
 import { useTheme } from './ThemeProvider';
-import { useWallpaper, wallpaperSources } from './wallpaper';
+import { useAppWallpaper, useWallpaper, wallpaperSources, type WallpaperChoice } from './wallpaper';
 
 function Scene({ image, video, aspect, focus }: {
   image: ImageSourcePropType; video?: number | string; aspect: number; focus: number;
@@ -25,8 +25,18 @@ function Scene({ image, video, aspect, focus }: {
   </View>;
 }
 
-export function WallpaperBackdrop() {
-  const { selected, dynamic, custom } = useWallpaper();
+export function WallpaperBackdrop({
+  scope = 'effective',
+  choice,
+}: {
+  /** `'effective'` follows the active buddy override; `'app'` always renders the global app wallpaper. */
+  scope?: 'effective' | 'app';
+  /** Explicit preview choice (e.g. inside the buddy wallpaper picker). */
+  choice?: WallpaperChoice;
+} = {}) {
+  const effective = useWallpaper();
+  const app = useAppWallpaper();
+  const { selected, dynamic, custom } = choice ?? (scope === 'app' ? app : effective);
   if (selected === 'none') return null;
   if (selected === 'custom') return custom && <Scene image={{ uri: custom.imageUri }}
     video={dynamic && custom.videoUri ? custom.videoUri : undefined} aspect={custom.width / custom.height} focus={0.5} />;

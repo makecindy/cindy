@@ -16,7 +16,10 @@ import {
 	desktopDevCacheDirs,
 	devEnvPrefix,
 	darwinStaleDevEnvUnset,
+	hasInteractiveTty,
 	hasIsolationIntent,
+	shouldLaunchInSystemTerminal,
+	stripNonInteractiveAgentEnv,
 	isTrustedIsolatedAuthUserDataDir,
 	ISOLATED_AUTH_LAUNCH_PROOF_FILE,
 	isOfficialProductionUserDataDir,
@@ -1320,6 +1323,21 @@ test("devEnvPrefix omits harness envs when unset (whitelist stays opt-in)", () =
 	assert.equal(devEnvPrefix({}, "darwin"), "CINDY_CUA_SMOKE='0' ");
 });
 
+// Regression: an Agent PTY now opens a fresh Terminal.app, which does not inherit
+// an explicit NODE_OPTIONS override from the invoking shell. The real launcher
+// must pass it to the runner, and clear a stale value when the caller did not set it.
+// Minimal input: NODE_OPTIONS=--max-old-space-size=12288. Tier: unit.
+test("macOS detached dev launch preserves explicit NODE_OPTIONS and clears a stale override", () => {
+	const options = "--max-old-space-size=12288 --trace-warnings";
+	const env = { NODE_OPTIONS: options };
+	assert.ok(devEnvPrefix(env, "darwin").includes(`NODE_OPTIONS='${options}'`));
+	assert.ok(!unsetKeys(darwinStaleDevEnvUnset(env)).includes("NODE_OPTIONS"));
+	assert.ok(unsetKeys(darwinStaleDevEnvUnset({})).includes("NODE_OPTIONS"));
+	// Windows cmd.exe already inherits NODE_OPTIONS through Start-Process. Do not
+	// re-encode it with cmd's quote stripping, which can damage quoted arguments.
+	assert.ok(!devEnvPrefix(env, "win32").includes("NODE_OPTIONS"));
+});
+
 test("devEnvPrefix passes the explicit isolated OAuth write escape hatch", () => {
 	assert.equal(
 		devEnvPrefix(
@@ -1893,28 +1911,39 @@ test("darwinStaleDevEnvUnset keeps variables this launch forwards (isolated with
 	for (const key of keys) assert.ok(!forwarded.includes(`${key}=`), `${key} both forwarded and unset`);
 });
 
-test("darwin dev terminal output is recorded through script(1) under the checkout logs", () => {
+test("darwin dev terminal output is recorded through script(1) under the checkout logs without placing a FIFO in logs", () => {
 	const logPath = desktopDevTerminalLogPath("/repo/cindy feature");
 	assert.equal(logPath, path.join("/repo/cindy feature", "apps", "desktop", "logs", "dev-terminal.log"));
+	const fifoDir = path.join(os.tmpdir(), "cindy-fifo-root");
 	const command = darwinTerminalLoggedCommand("'node' 'runner.mjs' 'remote'", logPath, {
 		envPrefix: "XDT_ISOLATED='1' ",
 		maxBytes: 1024,
+		fifoDir,
 	});
 	assert.match(command, /^\{ /);
 	assert.ok(command.includes(`head -c 1024 > '${logPath}'`), command);
+	// FIFO 必须建在临时目录而不是 apps/desktop/logs/ 下，避免 dev 运行时递归 grep 阻塞在活跃 FIFO 上。
+	assert.ok(command.includes(`mktemp -d '${path.join(fifoDir, "cindy-dev-term.XXXXXX")}'`), command);
+	assert.ok(!command.includes(`${logPath}.fifo`), command);
 	// 环境变量前缀必须紧贴 script，才能传给 dev 进程。
-	assert.match(command, /; XDT_ISOLATED='1' \/usr\/bin\/script -q -F '[^']+dev-terminal\.log\.fifo' 'node' 'runner\.mjs' 'remote'; /);
+	assert.match(command, /&& XDT_ISOLATED='1' \/usr\/bin\/script -q -F "\$cindyDevFifo" 'node' 'runner\.mjs' 'remote'; /);
 	assert.match(command, /\(exit \$cindyDevExit\); \}$/);
 });
 
-test("logged terminal command keeps the child exit code and caps the log size", {
+test("logged terminal command keeps the child exit code, caps the log size, and keeps FIFOs out of the log dir", {
 	skip: process.platform !== "darwin" ? "script(1) flags differ outside macOS" : false,
 }, () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-term-"));
+	const fifoDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-term-fifo-"));
 	try {
 		const logPath = path.join(dir, "dev-terminal.log");
-		const child = "sh -c 'i=0; while [ $i -lt 2000 ]; do echo line-$i-$CINDY_PROBE; i=$((i+1)); done; exit 4'";
-		const logged = darwinTerminalLoggedCommand(child, logPath, { envPrefix: "CINDY_PROBE='ok' ", maxBytes: 64 });
+		const probePath = path.join(dir, "running-entries.txt");
+		const child = `sh -c 'ls -A "${dir}" > "${probePath}"; i=0; while [ $i -lt 2000 ]; do echo line-$i-$CINDY_PROBE; i=$((i+1)); done; exit 4'`;
+		const logged = darwinTerminalLoggedCommand(child, logPath, {
+			envPrefix: "CINDY_PROBE='ok' ",
+			maxBytes: 64,
+			fifoDir,
+		});
 		const result = spawnSync("/bin/sh", ["-c", `cd / && ${logged}; echo exit=$?`], {
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "pipe"],
@@ -1922,9 +1951,13 @@ test("logged terminal command keeps the child exit code and caps the log size", 
 		assert.match(result.stdout, /exit=4\s*$/);
 		assert.equal(fs.statSync(logPath).size, 64);
 		assert.match(fs.readFileSync(logPath, "utf8"), /line-0-ok/);
+		// 运行期间日志目录下不能出现任何 .fifo，退出后临时目录也被清理。
+		assert.doesNotMatch(fs.readFileSync(probePath, "utf8"), /\.fifo\b/);
 		assert.equal(fs.existsSync(`${logPath}.fifo`), false);
+		assert.deepEqual(fs.readdirSync(fifoDir), []);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
+		fs.rmSync(fifoDir, { recursive: true, force: true });
 	}
 });
 
@@ -2068,4 +2101,67 @@ test("desktop restart rejects conflicting private endpoint flags before process 
     "/repo/cindy", (step) => steps.push(step), () => {},
   ), /cannot be combined/);
   assert.deepEqual(steps, []);
+});
+
+// Regression: Antigravity (`agy`) and PTY-backed agent harnesses allocate a real PTY
+// (stdin.isTTY && stdout.isTTY === true) with TERM=dumb and/or agent env markers.
+// Treating that PTY as an interactive human terminal keeps desktop-dev-runner attached
+// to the agent command forever after DESKTOP_DEV_VERDICT=ready, blocking the ACP turn.
+// Minimal input: PTY flags true + TERM=dumb or agent markers. Tier: unit.
+test("agent PTYs launch desktop dev in an independent system terminal instead of hanging the command", () => {
+  const pty = { stdinIsTTY: true, stdoutIsTTY: true };
+
+  // Human interactive terminals keep inline launch on both macOS and Windows (where TERM is unset).
+  assert.equal(hasInteractiveTty({ ...pty, env: { TERM: "xterm-256color" } }), true);
+  assert.equal(hasInteractiveTty({ ...pty, env: {} }), true);
+  assert.equal(hasInteractiveTty({ ...pty, env: { ANTIGRAVITY_AGENT: "0", CLAUDECODE: "false" } }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env: { TERM: "xterm-256color" } }), false);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "win32", env: {} }), false);
+
+  // Dumb PTYs and agent-hosted PTYs must detach into Terminal.app / cmd.exe.
+  assert.equal(hasInteractiveTty({ ...pty, env: { TERM: "dumb" } }), false);
+  assert.equal(hasInteractiveTty({ ...pty, env: { Term: " DUMB " } }), false);
+  for (const env of [
+    { TERM: "xterm-256color", ANTIGRAVITY_AGENT: "1" },
+    { TERM: "xterm-256color", CLAUDECODE: "1" },
+    { TERM: "xterm-256color", CODEX_CI: "1" },
+    { TERM: "xterm-256color", CODEX_THREAD_ID: "thread-123" },
+    { TERM: "xterm-256color", CINDY_GHOST_ID: "_root__cindy-antigravity-acp" },
+    { antigravity_agent: "1" },
+  ]) {
+    assert.equal(hasInteractiveTty({ ...pty, env }), false, `expected non-interactive for ${JSON.stringify(env)}`);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env }), true);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "win32", env }), true);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "linux", env }), false);
+  }
+
+  // Explicit --reuse-terminal still owns the current terminal instead of opening another window.
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      reuseTerminal: true,
+      platform: "darwin",
+      env: { TERM: "dumb", ANTIGRAVITY_AGENT: "1" },
+    }),
+    false,
+  );
+
+  // Detached Windows cmd.exe must not inherit caller agent markers or TERM=dumb.
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      TERM: "dumb",
+      ANTIGRAVITY_AGENT: "1",
+      claudecode: "1",
+      CODEX_CI: "1",
+      CODEX_THREAD_ID: "t-1",
+      CINDY_GHOST_ID: "_root__cindy-antigravity-acp",
+      XDT_ISOLATED: "1",
+    }),
+    { PATH: "/usr/bin", XDT_ISOLATED: "1" },
+  );
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({ TERM: "xterm-256color", FOO: "bar" }),
+    { TERM: "xterm-256color", FOO: "bar" },
+  );
 });

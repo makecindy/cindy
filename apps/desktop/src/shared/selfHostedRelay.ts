@@ -2,7 +2,12 @@
  * 自建中转服务:main / preload / renderer 共用的 IPC 契约。
  * 方案见 docs/self-hosted-relay-plan.md。只接受本机应用窗口调用,不经设备互联代理。
  */
-import type { AgentNetSwitchDisableBlock, PeerAppUpdateRequest, RelayJoinErrorCode } from '@cindy/device-link';
+import {
+  parsePeerAppUpdateRequest,
+  type AgentNetSwitchDisableBlock,
+  type PeerAppUpdateRequest,
+  type RelayJoinErrorCode,
+} from '@cindy/device-link';
 export type { PeerAppUpdateRequest };
 
 export const SELF_HOSTED_RELAY_IPC = {
@@ -278,6 +283,8 @@ export interface SelfHostedRelayState {
    * 开关下面写「由谁在几点打开」;这台电脑自己再改开关后清除。旧版主进程不提供。
    */
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
+  /** 开关关着，是因为这台电脑在账号里被移除过而自动关掉的；重新打开即可重新加入。旧版主进程不提供。 */
+  agentNetRemoved?: boolean;
   /** 已登录且系统安全存储可用。 */
   available: boolean;
   mode: 'official' | 'self-hosted';
@@ -368,19 +375,6 @@ function parsePeerAgentNetRequest(raw: unknown): PeerAgentNetRequest | null {
   return null;
 }
 
-function parseLocalPeerAppUpdateRequest(raw: unknown): PeerAppUpdateRequest | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  if (r.action === 'status') return { action: 'status' };
-  if (r.action === 'install') {
-    const expectedVersion = typeof r.expectedVersion === 'string' ? r.expectedVersion.trim() : '';
-    if (!expectedVersion || expectedVersion.length > 64) return null;
-    if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(expectedVersion)) return null;
-    return { action: 'install', expectedVersion };
-  }
-  return null;
-}
-
 export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayCommand | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
   switch (raw.type) {
@@ -404,11 +398,11 @@ export function parseSelfHostedRelayCommand(raw: unknown): SelfHostedRelayComman
     }
     case 'peer-app-update': {
       const deviceId = typeof raw.deviceId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.deviceId) ? raw.deviceId : null;
-      const request = parseLocalPeerAppUpdateRequest(raw.request);
+      const request = parsePeerAppUpdateRequest(raw.request);
       return deviceId && request ? { type: 'peer-app-update', deviceId, request } : null;
     }
     case 'self-app-update': {
-      const request = parseLocalPeerAppUpdateRequest(raw.request);
+      const request = parsePeerAppUpdateRequest(raw.request);
       return request ? { type: 'self-app-update', request } : null;
     }
     case 'join-account-relay': {
@@ -492,7 +486,15 @@ export interface SelfHostedRelayCommandResult {
   check?: SelfHostedRelayServerCheck;
   /** 只有 `deployment-status` 返回。 */
   deploymentStatus?: SelfHostedRelayDeploymentStatus;
+  /** 只有本机 `set-agent-net` 打开、且官方 Agent-Net 说这台被移除过时返回：开关先替它「重新加入」的结果。 */
+  rejoin?: AgentNetSwitchRejoin;
 }
+
+/**
+ * 打开开关前的「重新加入」（selfHostedRelayRuntime.ts）：`agent-net-unavailable` 是 Device Link 已回来、Agent-Net 暂未恢复，
+ * 这次运行走 Device Link；`unsupported` 是服务端还没有重新加入的接口；`failed` 是这次没成（开关照样打开）。
+ */
+export type AgentNetSwitchRejoin = 'rejoined' | 'agent-net-unavailable' | 'unsupported' | 'failed';
 
 /** 服务器中转的实时状态;`online: false` 表示这台电脑现在连不上它(或它不认这台电脑的主人凭证)。 */
 export interface SelfHostedRelayDeploymentStatus {

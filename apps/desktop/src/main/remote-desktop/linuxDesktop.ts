@@ -4,6 +4,7 @@ import { accessSync, constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import type { RemoteDesktopDisplayMode } from '@cindy/device-link';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
+import { resolveLinuxGraphicalSession } from './linuxSessionLock';
 
 const exec = promisify(execFile);
 const executable = '/usr/bin/hyprctl';
@@ -177,7 +178,7 @@ export async function setLinuxDisplayMode(
 export function supportsLinuxLock(): boolean {
   if (
     process.platform !== 'linux' ||
-    !/^[a-zA-Z0-9_-]{1,64}$/.test(process.env.XDG_SESSION_ID ?? '')
+    !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(process.env.XDG_SESSION_ID ?? '')
   )
     return false;
   try {
@@ -188,12 +189,15 @@ export function supportsLinuxLock(): boolean {
   }
 }
 export async function lockLinuxDesktop(current: () => boolean, signal: AbortSignal): Promise<void> {
-  if (!supportsLinuxLock()) throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+  if (process.platform !== 'linux') throw new Error('DESKTOP_LOCK_UNAVAILABLE');
   const check = () => {
     if (!current() || signal.aborted) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
-  const session = process.env.XDG_SESSION_ID!;
+  const result = await resolveLinuxGraphicalSession();
+  check();
+  if (result.kind !== 'session') throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+  const session = result.id;
   const shell = '/usr/bin/omarchy-shell';
   const status = async (): Promise<{ secure: boolean; passwordPam: boolean }> => {
     check();

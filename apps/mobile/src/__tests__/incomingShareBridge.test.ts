@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 
 const mock = vi.hoisted(() => ({
+  os: 'ios' as 'ios' | 'android' | 'web',
   linkReceived: undefined as ((event: { url: string }) => void) | undefined,
   foreground: undefined as ((state: string) => void) | undefined,
   cleanup: vi.fn(), receive: vi.fn(), stop: vi.fn(),
@@ -15,7 +16,7 @@ const mock = vi.hoisted(() => ({
   auth: { initialized: true, isAuthenticated: true },
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: { get OS() { return mock.os; } },
   AppState: {
     get currentState() { return mock.appState; },
     addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -45,6 +46,7 @@ let mounted: boolean;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {
   vi.clearAllMocks();
+  mock.os = 'ios';
   mock.ownerChanged = undefined; mock.linkReceived = undefined; mock.foreground = undefined;
   mock.batch = null; mock.segments = [];
   mock.auth = { initialized: true, isAuthenticated: true };
@@ -163,4 +165,28 @@ it('ignores unrelated links and retries a native read on a later share notificat
   expect(mock.receive).toHaveBeenCalledOnce();
   mock.linkReceived!({ url: 'cindy://expo-sharing' }); await flush();
   expect(mock.receive).toHaveBeenCalledTimes(2);
+});
+
+// 入口/结果：真实 IncomingShareBridge 在 Android 挂载并接收原生分享链接；依据：此前硬编码仅 ios 生效导致 Android 分享链路静默跳过；
+// 缺口：原测试固定 Platform.OS='ios'；最小反例：Platform.OS='android' 时收到 cindycn://expo-sharing 必须触发清理、读取与跳转。
+it('receives native shares and opens the chooser on Android as well as iOS', async () => {
+  mock.os = 'android';
+  mock.batch = { id: 'android-share-1' };
+  await render();
+  expect(mock.cleanup).toHaveBeenCalledOnce();
+  expect(mock.receive).toHaveBeenCalledOnce();
+  expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+  mock.linkReceived!({ url: 'cindycn://expo-sharing' }); await flush();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+});
+
+// 入口/结果：真实 IncomingShareBridge 的 presentedBatchIds 集合去重；依据：单字符串记录会在展示第二批后遗忘第一批，退回第一批时重复劫持导航；
+// 缺口：原测试未覆盖「保留旧批 → 展示新批 → 回到旧批」；最小反例：batch 从 first → second → first 时 navigate 只触发两次。
+it('does not re-hijack navigation for an already presented retained batch after handling a newer share', async () => {
+  mock.batch = { id: 'first' }; await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(1);
+  mock.batch = { id: 'second' }; await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(2);
+  mock.batch = { id: 'first' }; await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(2);
 });

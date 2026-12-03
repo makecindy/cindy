@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "Adjust",
+    "chooseToAdjust": "Choose a model to adjust",
+    "useModel": "Use model",
+    "otherModels": "Other models ({{count}})",
     "title": "Model",
     "permissionTitle": "Permissions",
     "searchAccessibility": "Search models",
@@ -92,8 +96,8 @@
     "remoteProvider": "{{provider}} · {{device}}",
     "remoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
     "providerGroup": "{{provider}} · {{group}}",
-    "groupBadge_one": "Provider Group · {{count}} computer",
-    "groupBadge_other": "Provider Group · {{count}} computers",
+    "groupBadge_one": "Computer Group · {{count}} computer",
+    "groupBadge_other": "Computer Group · {{count}} computers",
     "harness": "Harness",
     "restoreRecommended": "Restore recommended",
     "saveFailed": "Could not save. Try again.",
@@ -110,23 +114,43 @@
     "quotaResetSoon": "Resets soon",
     "quotaResetIn": "Resets in {{duration}}",
     "quotaAverageHint": "Weekly quota · Equal weight per account",
-    "quotaResetHint": "At the current pace, quota may remain at reset: yellow within 24 hours, red within 6 hours."
+    "quotaResetHint": "At the current pace, quota may remain at reset: yellow within 24 hours, red within 6 hours.",
+    "mixed": {
+      "current": "In use",
+      "sources": "All sources",
+      "expiringShort": "Expiring",
+      "expiringTitle_one": "{{count}} quota expiring unused",
+      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringMore_one": "{{count}} more",
+      "expiringMore_other": "{{count}} more",
+      "expiringHint": "Unused quota is lost at reset. Use it now.",
+      "memberNote": "{{name}}: {{note}}",
+      "off": "Not in use",
+      "unreadable": "Quota cannot be read"
+    },
+    "brandTabs": "Filter by maker"
   },
   "modelGroups": {
     "title": "Model groups",
+    "routing": "Smart routing",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
-      "expiring": "Expiring first",
+      "expiring": "Automatic",
       "order": "In order",
       "rotate": "Rotate",
       "cheapest": "Cheapest",
-      "drain": "Use until empty",
+      "drain": "Use one until empty",
       "headroom": "Most quota left",
-      "weighted": "By weight"
+      "weighted": "Split by ratio"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Off in this route",
+      "unavailable": "Not connected, or this model cannot be selected now",
+      "limited": "Out of quota",
+      "tight": "Its 5-hour quota is almost full, so it is skipped for now",
+      "noVision": "The message has images and it cannot see images",
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
       "expiring": "First by quota",
       "order": "The first available source",
@@ -140,18 +164,37 @@
       "drainNext": "The previous source ran out or became unavailable, so it moved to this one",
       "headroom": "Most quota left",
       "headroomQuota": "{{left}}% of its quota is left, more than any other source",
-      "weighted": "Its turn by weight",
+      "weighted": "Its turn by ratio",
       "exceptionImage": "The message has images, so only sources that can see images were considered",
       "exceptionImageFallback": "The message has images, but no source can see images, so it picked as usual",
       "exceptionHours": "During this time, it uses “{{name}}” instead",
-      "separator": "; "
+      "separator": "; ",
+      "usageHabit": "Picked first based on your usual usage",
+      "usageHabitQuota": "Picked first based on your usual usage ({{left}}% quota left)",
+      "autoBalance": "Taking load while other sources are tight or busy",
+      "autoBalanceQuota": "Balanced by quota headroom and load ({{left}}% quota left)",
+      "lessBusy": "Other sources are running tasks, so this idle one goes first",
+      "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go"
     },
     "picker": {
       "switched": "“{{name}}” switched this task to {{model}}",
       "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
-      "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected."
+      "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
+      "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
+      "managedBy": "Managed by “{{name}}”",
+      "detach": "Detach",
+      "detached": "Detached from smart routing. Keeping the current model.",
+      "autoTab": "Auto",
+      "routeDefault": "Route default",
+      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
+      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
     },
-    "anotherDevice": "Another computer"
+    "anotherDevice": "Another computer",
+    "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",
+    "sourceRouteTitle_other": "{{name}} · Smart Route ({{count}} sources)",
+    "switchOffer": {
+      "button": "Switch to {{model}} & continue"
+    }
   },
   "pluginEngines": {
     "genericName": "Plugin engine",

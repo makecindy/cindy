@@ -11,15 +11,16 @@
  */
 import path from 'node:path';
 
-import type { AgentKind, Maker } from '@cindy/maker-core';
+import type { EngineKind, Maker } from '@cindy/maker-core';
 
 import { builtInSkillDescriptorsAsync } from '../../../desktop/src/main/maker-host/built-in-skills.ts';
+import { withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.ts';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 
 export interface HostAgentSkillListPorts {
   maker(): Pick<Maker, 'listAgentSkills'> | null;
-  hasAgent(kind: AgentKind): boolean;
+  hasAgent(kind: EngineKind): boolean;
   readStoredWorkDir(sessionId: string): Promise<{ found: boolean; workDir?: string | null }>;
   /** The input queue's desktop hold; true while a desktop uses this profile. */
   isProfileHeld(): boolean;
@@ -29,10 +30,10 @@ export interface HostAgentSkillListPorts {
 export function createHostAgentSkillList(ports: HostAgentSkillListPorts) {
   return async (input: { agentKind?: string; workingDir?: string; sessionId?: string; forceReload?: boolean }) => {
     const rawKind = String(input.agentKind ?? '');
-    // A plugin-engine task's `/` menu (`acp`): plugin engines do not run on this Host, so it has no
-    // Skills to offer, and must not fall back to Claude's list.
-    if (rawKind === 'acp') return { success: false, error: "Agent 'acp' is not registered" };
-    const kind: AgentKind = rawKind === 'codex' ? 'codex' : rawKind === 'pi' ? 'pi' : 'claude-code';
+    const kind: EngineKind = rawKind === 'codex' ? 'codex'
+      : rawKind === 'pi' ? 'pi'
+      : rawKind === 'acp' ? 'acp'
+      : 'claude-code';
     const maker = ports.maker();
     if (!maker || !ports.hasAgent(kind)) return { success: false, error: `Agent '${kind}' is not registered` };
     const stored = input.sessionId ? await ports.readStoredWorkDir(input.sessionId) : null;
@@ -41,7 +42,12 @@ export function createHostAgentSkillList(ports: HostAgentSkillListPorts) {
     if (workingDir && !path.isAbsolute(workingDir)) throw new Error('workingDir must be absolute');
     if (kind !== 'codex' && !ports.isProfileHeld()) await ports.ensureSharedGlobalSkills();
     // The desktop's readActivation: the verified built-in descriptors, then the disabled paths.
-    const readDisabled = async () => readDisabledSkillPaths(await builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir()));
+    const readDisabled = async () => {
+      const userDisabledPaths = readDisabledSkillPaths(await builtInSkillDescriptorsAsync(getUserDataDir(), getAppDataDir()));
+      return kind === 'claude-code' || kind === 'codex'
+        ? withHostSuppressedSkillPaths(userDisabledPaths)
+        : userDisabledPaths;
+    };
     const result = await maker.listAgentSkills(kind, {
       ...(workingDir ? { workingDir } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),

@@ -1,5 +1,5 @@
 /**
- * Regression coverage for the Plugin catalog's conditional list/detail mount.
+ * Regression coverage for Plugin catalog row sizing and list/detail restoration.
  * Scroll-end work must finish before the jsdom window is torn down.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  * @vitest-environment jsdom
@@ -62,6 +62,49 @@ afterEach(() => {
 });
 
 describe('usePluginListScrollRestoration', () => {
+  // Unit / return-to-market regression: the old tests use 150px rows, exactly
+  // matching the fallback estimate. A hidden grid must measure its real 88px
+  // rows when activated, instead of retaining estimated gaps until a resize.
+  it('measures visible rows when a cached grid is activated again', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'MAIN' ? 600 : 88;
+    });
+    const items = Array.from({ length: 20 }, (_, index) => `row-${index}`);
+    const view = render(<Harness listVisible virtualized active={false} items={items} />);
+    view.rerender(<Harness listVisible virtualized items={items} />);
+    const rows = screen.getByTestId('plugin-list').querySelectorAll<HTMLElement>('[data-index]');
+    expect(rows[1]!.style.transform).toBe('translateY(88px)');
+    view.unmount();
+    act(() => { vi.runOnlyPendingTimers(); });
+  });
+
+  // Unit: unlike a tab activation, appending rows during an ongoing scroll
+  // must lay them out correctly before the next ResizeObserver delivery.
+  it('uses the real height of rows appended during scrolling', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'MAIN' ? 380 : 92;
+    });
+    const items = Array.from({ length: 16 }, (_, index) => `item-${index}`);
+    const view = render(<Harness listVisible virtualized items={items.slice(0, 10)} />);
+    const list = screen.getByTestId('plugin-list');
+    setScrollTop(list, 150);
+    fireEvent.scroll(list);
+    view.rerender(<Harness listVisible virtualized items={items} />);
+
+    expect(screen.getByTestId('plugin-item-12').closest<HTMLElement>('[data-index]')?.style.transform)
+      .toBe('translateY(552px)');
+    view.unmount();
+    act(() => { vi.runOnlyPendingTimers(); });
+  });
+
   // Unit / round-2 UX-01: removing the anchor and an earlier card must place
   // its surviving successor in the old slot, rather than retaining wrong pixels.
   it('uses the next surviving card when the saved anchor is removed', () => {

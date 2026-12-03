@@ -71,6 +71,7 @@ vi.mock('./index', () => ({
   waitForNewerControllerDisplayNameDirectoryRefresh: vi.fn(async () => {}),
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   clearDeviceResponsiveness: vi.fn(),
@@ -111,6 +112,7 @@ vi.mock('../device-link/index', () => ({
   waitForNewerControllerDisplayNameDirectoryRefresh: vi.fn(async () => {}),
   isPeerControlAvailable: () => true,
   getPeerControlState: () => ({ online: true, available: true, disabled: false }),
+  captureRemoteControlTargetAccess: () => () => {},
   isPresenceFreshAfterRequest: () => false,
   forgetPeerControlState: () => {},
   setRemoteControlEnabled: vi.fn(),
@@ -858,7 +860,7 @@ describe('device-link IPC handlers', () => {
       isMobilePlatform: platform => platform === 'ios' || platform === 'android',
       now: () => 0,
     });
-    const config = { strategy: 'least' as const, autoSwitch: true,
+    const config = { strategy: 'expiring' as const, autoSwitch: true,
       members: [{ key: 'device:member:provider', kind: 'device' as const,
         agentDeviceId: 'member', providerId: 'provider', limit: 1, weight: 1, paused: false }] };
     const resolved = await directory.resolveMembers('provider', config);
@@ -1090,7 +1092,7 @@ describe('device-link IPC handlers', () => {
       isMobilePlatform: platform => platform === 'ios' || platform === 'android',
       now: () => 0,
     });
-    const resolved = await directory.resolveMembers('anthropic', { strategy: 'least', autoSwitch: true,
+    const resolved = await directory.resolveMembers('anthropic', { strategy: 'expiring', autoSwitch: true,
       members: [{ key: 'member', kind: 'device', agentDeviceId: 'executor', providerId: 'anthropic',
         limit: 1, weight: 1, paused: false }] });
     expect(resolved[0].state).toBe('ok');
@@ -2153,7 +2155,7 @@ describe('device-link revoke / restore handlers', () => {
 describe('device-link settings normalize', () => {
   it('非法输入回落默认值,布尔严格校验', () => {
     expect(settingsTesting.normalize(null)).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,
@@ -2163,6 +2165,16 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({})).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
+      remoteDesktopEnabled: false,
+      remoteControlEnabled: false,
+      keepAwake: false,
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      lastKnownDeviceNames: {},
+    });
+    expect(settingsTesting.normalize({ agentNetEnabled: false })).toEqual({
       agentNetEnabled: false,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
@@ -2173,7 +2185,7 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: 'true' })).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,
@@ -2183,7 +2195,7 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: true })).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: true,
@@ -2200,7 +2212,7 @@ describe('device-link settings normalize', () => {
         disabledControlDeviceIds: [' dev-1 ', 'dev-1', '', 42, 'dev-2'],
       }),
     ).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,
@@ -2222,7 +2234,7 @@ describe('device-link settings normalize', () => {
         },
       }),
     ).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
       remoteControlEnabled: false,

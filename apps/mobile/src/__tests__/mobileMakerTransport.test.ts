@@ -536,6 +536,7 @@ describe("mobile maker transport", () => {
       "device-link:voice:transcribe",
       "device-link:voice:dictionary-learning",
       "device-link:voice:dictionary:get",
+      "device-link:voice:dictionary:mutate",
       "maker:get-pending-interactions",
       "maker:resolve-interaction",
       "maker:get-context-usage",
@@ -566,6 +567,7 @@ describe("mobile maker transport", () => {
       "maker:collaboration-settings:get",
       "maker:worker-roles:get",
       "maker:worker-roles:apply",
+      "maker:worker-permission-preference",
       "local-db:orca-workflows:list-workers-by-lead",
       "local-db:orca-workflows:get-by-worker-session",
       "maker:schedule:list",
@@ -602,6 +604,7 @@ describe("mobile maker transport", () => {
       "maker:input:set-expanded",
       "maker:input:set-interaction-lock",
       "maker:input:set-edit-lock",
+      "maker:input:set-hold",
       "maker:input:clear-session",
       "fs:list-dir",
       "fs:stat-path",
@@ -967,6 +970,12 @@ describe("mobile maker transport", () => {
     await maker.compactSession("s1", "");
     await maker.compactSession("s1", "focus on API design");
     await maker.input.retryLastError("s1");
+    await maker.input.retryLastError("s1", { ownerConfirmed: true });
+    await maker.input.retryLastError("s1", {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
+    });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
     await maker.input.clearError("s1");
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
@@ -1039,12 +1048,15 @@ describe("mobile maker transport", () => {
         ],
       ],
       ["device-link:voice:dictionary:get", []],
-      ["maker:input:stop", ["s1", { pauseQueue: true }]],
+      ["maker:input:stop", ["s1", { pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) }]],
       ["maker:input:compact", ["s1"]],
       ["maker:compact-session", ["s1"]],
       ["maker:compact-session", ["s1", ""]],
       ["maker:compact-session", ["s1", "focus on API design"]],
       ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
       ["maker:input:clear-error", ["s1"]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],

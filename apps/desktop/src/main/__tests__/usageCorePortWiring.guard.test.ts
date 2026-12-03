@@ -1,7 +1,7 @@
 /**
  * 用量核心与端口的接线（guard 层）。
  *
- * 3b、3c 把四个用量广播模块和五个回合记录模块搬成不带 Electron 的核心（`*Core.ts`），由 Node Host
+ * 四个用量广播模块和六个回合记账模块都使用不带 Electron 的核心（`*Core.ts`），由 Node Host
  * 与桌面共用。核心从两个端口模块（`usageBroadcastPorts.ts`、`maker-ipc/turnUsagePorts.ts`）取进程相关
  * 的函数；桌面在原路径留一个包装，用原来的 import 绑上这些端口，再 `export *` 核心。下面几条静态契约
  * 保证桌面行为不变：
@@ -17,7 +17,7 @@
  *    `enqueue: enqueueDurableWrite`）没有问题：端口模块导出的是固定的转发函数，调用时才查已绑的实现。
  *
  * 测试价值
- * - 生产入口与可观察结果：桌面九个用量模块的导入图与端口绑定；失效时桌面的花费、用量写库或窗口
+ * - 生产入口与可观察结果：桌面十个用量模块的导入图与端口绑定；失效时桌面的花费、用量写库或窗口
  *   推送不再发生，或调用时抛 "is not bound"。
  * - 规则依据：放行表一·13 的 3b、3c 裁定（桌面内嵌模式下行为零变化）；架构原则里桌面与 Host 共用
  *   业务主体的端口注入。
@@ -56,6 +56,7 @@ const groups: Group[] = [
     ports: 'maker-ipc/turnUsagePorts.ts',
     bind: 'bindTurnUsagePorts',
     cores: [
+      'maker-ipc/sessionAcpTurnUsageCore.ts',
       'maker-ipc/sessionClaudeTurnUsageCore.ts',
       'maker-ipc/sessionCodexTurnUsageCore.ts',
       'maker-ipc/sessionPiTurnUsageCore.ts',

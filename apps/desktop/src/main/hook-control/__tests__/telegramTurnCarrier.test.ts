@@ -367,27 +367,51 @@ const okWithId = () => ({ ok: true, messageId: String(nextId++) });
 describe('官方 Telegram 终稿由客户端发布(turn-final)', () => {
   // 回归 2026-10-27 终稿长期 pending：生产 publishFinal 遇小时级 429 时必须交回
   // 服务端，而不是一直挡住 turn.end。现有测试只覆盖短退避与单次回执超时；unit 假时钟。
+  // 回归 2026-12-03：限流给的等待(实测 937s / 997s, 服务端自判 RATE_LIMITED)本身就越过
+  // 120s 交接期限时, 旧实现仍把期限等满才交回, 那两分钟群里没有任何回复。最小失败输入
+  // 是「retryAfterMs 大于期限」; 断言不推进时钟就交回, 且不再多发一次注定被拒的终稿。
   it.each(['turn-progress', 'turn-final'] as const)(
-    '%s 长退避不阻塞终稿交接；交接后不再重发旧 op',
+    '%s 的退避越过交接期限 → 立即交回服务端；交接后不再重发旧 op',
     async (limitedPurpose) => {
       const h = autoHarness((p) =>
         p.purpose === limitedPurpose
-          ? { ok: false, channelErrorCode: 429, retryAfterMs: 3_600_000 }
+          ? { ok: false, errorCode: MESSAGE_OP_ERROR_RATE_LIMITED, retryAfterMs: 937_000 }
           : okWithId(),
       );
       h.carrier.update('工作中');
       await advance(THROTTLE_MS);
       const completed = vi.fn();
       const done = h.carrier.publishFinal({ status: 'ok', finalText: '完整答案' }).then(completed);
-      await advance(120_000);
+      await advance(0);
       expect(completed).toHaveBeenCalledWith(false);
       await done;
+      expect(h.sent.filter((m) => m.payload.purpose === 'turn-final')).toHaveLength(
+        limitedPurpose === 'turn-final' ? 1 : 0,
+      );
       const count = h.sent.length;
       h.carrier.update('迟到进度');
       await advance(3_600_000);
       expect(h.sent).toHaveLength(count);
     },
   );
+
+  // 上一条的反面(unit 假时钟)：期限内等得完的退避仍由本端等完并重试, 不提前交回。
+  it('终稿退避在交接期限内 → 本端等完后重试并完整确认', async () => {
+    let limited = true;
+    const h = autoHarness((p) => {
+      if (p.purpose !== 'turn-final' || !limited) return okWithId();
+      limited = false;
+      return { ok: false, errorCode: MESSAGE_OP_ERROR_RATE_LIMITED, retryAfterMs: 10_000 };
+    });
+    const completed = vi.fn();
+    const done = h.carrier.publishFinal({ status: 'ok', finalText: '完整答案' }).then(completed);
+    await advance(9_000);
+    expect(completed).not.toHaveBeenCalled();
+    await advance(1_000);
+    expect(completed).toHaveBeenCalledWith(true);
+    await done;
+    expect(h.sent.filter((m) => m.payload.purpose === 'turn-final')).toHaveLength(2);
+  });
 
   it('终稿交接期限先于回执到达：迟到的拒绝不能再触发 HTML 回落', async () => {
     const h = harness({ resultTimeoutMs: 300_000 });

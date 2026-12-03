@@ -41,7 +41,7 @@ export default {
         "export const useLocalHostProjectOrder=()=>({snapshot:undefined}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'});",
     },
     'src/renderer/contexts/PrRefsContext': {
-      partial: `const refs = Object.fromEntries([1,2,3,5].map(i => ['example-'+i,[{sessionId:'example-'+i, owner:'example',repo:'desktop',prNumber:1200+i}]])); export const usePrRefsForSession=id=>refs[id]??[]; export const usePrStatus=id=>({ok:true,status:id==='example-1'?'open':'merged',unresolvedCount:id==='example-1'?1:0});`,
+      partial: `const refs = Object.fromEntries([1,2,3,5].map(i => ['example-'+i,[{sessionId:'example-'+i, owner:'example',repo:'desktop',prNumber:1200+i}]])); export const usePrRefsForSession=id=>refs[id]??[]; export const usePrStatus=id=>id==='example-1'?{ok:true,status:'open',unresolvedCount:1,checks:{total:2,passed:2,failed:0,pending:0,skipped:0}}:id==='example-3'?{ok:true,status:'open',unresolvedCount:0,checks:{total:4,passed:2,failed:2,pending:0,skipped:0}}:{ok:true,status:'merged',unresolvedCount:0,checks:{total:2,passed:2,failed:0,pending:0,skipped:0}};`,
     },
     'src/renderer/features/bots/botFollowScopes': {
       partial:

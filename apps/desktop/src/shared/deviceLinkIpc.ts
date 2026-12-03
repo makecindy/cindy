@@ -14,6 +14,9 @@ export const DEVICE_LINK_INVOKE = {
   /** 控制端本地偏好:切换是否主动控制某个目标设备 */
   SET_DEVICE_CONTROL_ENABLED: 'device-link:set-device-control-enabled',
   CLOUD_COMPUTER_ENTRY: 'device-link:cloud-computer-entry',
+  CLOUD_COMPUTER_LIST: 'device-link:cloud-computer-list',
+  CLOUD_COMPUTER_POWER: 'device-link:cloud-computer-power',
+  CLOUD_COMPUTER_RECONNECT: 'device-link:cloud-computer-reconnect',
   /** 同账号设备列表(REST 经 main 转发,带 online/busy/开关三态) */
   LIST_DEVICES: 'device-link:list-devices',
   /** 远程连接拓扑:本机连接路径与 RTT 快照(纯本机读,不进隧道) */
@@ -70,6 +73,12 @@ export const DEVICE_LINK_INVOKE = {
    * teardownAuthAccountBoundary)。
    */
   MIRROR_CACHE_CLEAR: 'device-link:mirror-cache:clear',
+  // —— 控制端:收件箱离线操作意图队列(见 main/device-link/offlineInboxIntentStore.ts)——
+  // 纯本机持久化,不进 device-link 隧道 allowlist;目标电脑上线后由控制端校验重放。
+  OFFLINE_INBOX_INTENTS_LIST: 'device-link:offline-inbox-intents:list',
+  OFFLINE_INBOX_INTENTS_UPSERT: 'device-link:offline-inbox-intents:upsert',
+  OFFLINE_INBOX_INTENTS_REMOVE: 'device-link:offline-inbox-intents:remove',
+  OFFLINE_INBOX_INTENTS_CLEAR_DEVICE: 'device-link:offline-inbox-intents:clear-device',
 } as const;
 
 /** main → renderer push */
@@ -129,6 +138,8 @@ export const DEVICE_LINK_PUSH = {
    * renderer 据此显示「通路不稳定」降级态,恢复(探测拿到真实回包)时自动清除。
    */
   RESPONSIVENESS_CHANGED: 'device-link:responsiveness-changed',
+  /** 本机多窗口同步:当前账号的离线收件箱意图队列发生变化。payload: { intents }。Not a wire push. */
+  OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
 } as const;
 
 /** 控制本机的控制端信息(同 main/device-link/dispatch.ts ActiveController) */
@@ -227,6 +238,8 @@ export interface DeviceLinkDeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  /** Optional remote desktop switch; absent on older clients/servers. */
+  remoteDesktopEnabled?: boolean;
   /** 本机是否允许主动控制该目标设备(控制端本地偏好)。 */
   controlEnabled: boolean;
   isSelf: boolean;
@@ -262,6 +275,13 @@ export interface DeviceLinkAgentNetPeerRouteView {
   relayRttMs?: number | null;
   /** 本机对该设备的选路偏好:auto(默认,自动选最快)/ direct / relay。 */
   pathPreference?: DeviceLinkPeerPathPreference;
+  /**
+   * 对方那台设备到中转走 UDP、WebSocket，或经 WebRTC TURN 中继（对方经 Agent-Net 控制流告诉本机）。
+   * 经中转时拓扑图在通往它的线上写这一段；对方是旧版、还没说时不给。
+   */
+  peerRelayVia?: 'udp' | 'websocket' | 'webrtc';
+  /** 直连段底层传输协议（例如浏览器直连走 WebRTC DataChannel 时为 `'webrtc'`，缺省按原生 UDP）。 */
+  directTransport?: 'udp' | 'webrtc';
 }
 
 /** 跨账号供应商分享在 Agent-Net 上的纯内存路由快照（不触发建链、探测或发包）。 */

@@ -3,6 +3,18 @@ import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes
 
 /** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
+  connectionKeys: {
+    id: 'providers.connectionKeys',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.custom.editAria',
+    descriptionKey: 'settings.providers.custom.keySync.help',
+    keywordKeys: [
+      'settings.providers.custom.fields.apiKey',
+      'settings.providers.custom.keySync.title',
+    ],
+    sectionKey: 'settings.tabs.providers',
+  },
   localImport: {
     id: 'providers.localImport',
     tab: 'providers',
@@ -32,9 +44,10 @@ export const providersSettings = defineSettings({
       'subscriptionAccounts.add',
       'subscriptionAccounts.existing.connect',
       'subscriptionAccounts.existing.choose',
-      'subscriptionAccounts.strategy',
+      'modelGroups.auto.viewInRouting',
       'settings.providers.detail.sameAccountConnections',
       'settings.providers.detail.sameAccountConnectionsHint',
+      'settings.providers.order.hint',
     ],
     aliases: [
       '多账号',
@@ -86,7 +99,25 @@ export const providersSettings = defineSettings({
       'providerGroup.section.title',
       'settings.providers.detail.runLocation.label',
     ],
-    aliases: ['供应商分享', '供应商组', 'provider group', 'provider sharing', '运行于', '借用', 'run on', 'borrow'],
+    aliases: ['供应商分享', '电脑组', '供应商组', 'computer group', 'provider group', 'provider sharing', '运行于', '借用', 'run on', 'borrow'],
+  },
+  modelEngines: {
+    id: 'providers.modelEngines',
+    tab: 'providers',
+    targetId: 'settings-model-engines',
+    fallbackTargetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.models.advanced.engines',
+    descriptionKey: 'settings.providers.models.advanced.enginesHint',
+    sectionKey: 'settings.tabs.providers',
+  },
+  modelContextLimit: {
+    id: 'providers.modelContextLimit',
+    tab: 'providers',
+    targetId: 'settings-model-context-limit',
+    fallbackTargetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.models.advanced.contextLimit',
+    sectionKey: 'settings.tabs.providers',
+    keywordKeys: ['settings.providers.models.advanced.contextWindow'],
   },
   modelCompaction: {
     id: 'model-compaction',
@@ -103,7 +134,8 @@ export const providersSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['providers'],
     sectionKey: 'settings.sections.providers',
     keywordKeys: ['settings.providers.remote.modelsTitle', 'settings.providers.menu.appearance',
-      'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel'],
+      'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
+      'settings.providers.order.hint'],
   },
   pluginProviders: {
     id: 'providers.pluginProviders',
@@ -117,6 +149,7 @@ export const providersSettings = defineSettings({
       'settings.providers.remote.rowLabel',
       'settings.providers.models.advanced.defaultEffort',
       'settings.providers.models.advanced.defaultEffortHint',
+      'settings.providers.models.advanced.antigravityHydrogenDescription',
       'settings.providers.models.advanced.providerLabel',
     ],
     aliases: [

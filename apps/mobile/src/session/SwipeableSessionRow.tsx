@@ -25,15 +25,16 @@ import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth'
  *    避免拆手势树。读取失败时才回退到 Animated listener 的最近值。
  */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, View, type GestureResponderEvent, type ViewInstance } from 'react-native';
 import { Text } from '@/components/AppText';
+import { recordInboxOrigin, type InboxClearOrigin } from '@/session/inboxClearCelebration';
 import {
   ClassicSwipeable as Swipeable,
   type ClassicSwipeableMethods,
 } from '@/platform/gestureHandler';
 import { Check, CircleDashed, Archive, ArchiveRestore, Ellipsis, Clock, Pin, PinOff } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { pinToggleAction, statusToggleAction, type SwipeRowRegistry } from '@/session/swipeRowRegistry';
+import { pinToggleAction, statusToggleAction, type SessionOptionsContext, type SwipeRowRegistry } from '@/session/swipeRowRegistry';
 import type { RemoteSession } from '@/session/types';
 import { useDisclosurePrepare } from '@/session/listDisclosureTransition';
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -93,7 +94,7 @@ export interface SessionSwipeControls {
   onTogglePin(session: RemoteSession): void;
   onMarkRead(session: RemoteSession): void;
   onArchive(session: RemoteSession): void;
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
@@ -101,6 +102,8 @@ export interface SessionSwipeControls {
 
 export interface SwipeableSessionRowProps {
   inboxMode?: boolean;
+  /** Row sits in the pinned section: its options sheet leaves out the inbox actions. */
+  pinnedSection?: boolean;
   /** 目标会话:id 作互斥 key,pinnedAt 决定右滑按钮图标(Pin/PinOff)与动作方向。 */
   session: RemoteSession;
   registry: SwipeRowRegistry;
@@ -114,16 +117,10 @@ export interface SwipeableSessionRowProps {
   /** 左滑「归档」按钮 / 左滑全滑(不关行:乐观更新立即把行移出列表,失败由页面层回滚收口)。 */
   onArchive(session: RemoteSession): void;
   /** 左滑「选项」按钮:先关行,再由页面层弹出操作菜单。 */
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
-  /**
-   * Inbox row of a teammate's main conversation: only these actions on a left swipe, and no
-   * pin / read / options. With Done unavailable (it runs, or waits for an answer), Snooze takes
-   * the single button and the full swipe. The caller mounts the row only when one is offered.
-   */
-  only?: { snooze: boolean; complete: boolean };
   testID?: string;
   children: ReactNode;
 }
@@ -138,14 +135,13 @@ function SwipeableSessionRowInner({
   onSnooze,
   onComplete,
   inboxMode = false,
-  only,
+  pinnedSection = false,
   testID,
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
   // Inbox: archive becomes a one-tap Done (button and full swipe alike).
-  const completeAction = inboxMode && session.status !== 'archived' && onComplete !== undefined && only?.complete !== false;
-  const snoozeOnly = !!only && !only.complete;
+  const completeAction = inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   // The same task may appear in its project and in the fixed inbox at once.
   const instanceId = useId();
@@ -156,6 +152,8 @@ function SwipeableSessionRowInner({
   const { rowWidth, fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
 
   const methodsRef = useRef<ClassicSwipeableMethods | null>(null);
+  const rowContainerRef = useRef<ViewInstance>(null);
+  const rowOriginRef = useRef<InboxClearOrigin | null>(null);
   // Leave the pane edge's drag band to resizing (see usePaneEdgeInset).
   const edgeInset = usePaneEdgeInset();
   const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
@@ -203,12 +201,19 @@ function SwipeableSessionRowInner({
 
   const handleOpenStartDrag = useCallback(() => {
     stopActionAnimation();
+    if (completeAction) {
+      rowContainerRef.current?.measureInWindow?.((x, y, width, height) => {
+        if (width > 0 && height > 0) {
+          rowOriginRef.current = { x: x + width / 2, y: y + height / 2 };
+        }
+      });
+    }
     // The fixed shells are measured on the initial row mount. Only the one active
     // row pays for both action trees, which also keeps direction reversal during
     // the same gesture from revealing an empty panel.
     setMountedActionRowKey(rowKey);
     registry.onRowOpen(rowKey, close);
-  }, [registry, rowKey, close, stopActionAnimation]);
+  }, [completeAction, registry, rowKey, close, stopActionAnimation]);
 
   const handleClose = useCallback(() => {
     latestTranslationRef.current = 0;
@@ -253,14 +258,10 @@ function SwipeableSessionRowInner({
       return;
     }
     if (-releaseTranslation < fullSwipeThreshold) return;
-    if (snoozeOnly) {
-      close();
-      onSnooze?.(session);
-      return;
-    }
+    if (completeAction) recordInboxOrigin(rowOriginRef.current);
     // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
     onArchive(session);
-  }, [fullSwipeThreshold, close, onMarkRead, onArchive, onSnooze, snoozeOnly, readReleaseTranslation, session]);
+  }, [completeAction, fullSwipeThreshold, close, onMarkRead, onArchive, readReleaseTranslation, session]);
 
   const handleReadPress = useCallback(() => {
     close();
@@ -272,20 +273,29 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = inboxMode && !session.pinnedAt && session.status !== 'archived' && !!onSnooze && only?.snooze !== false;
+  const snoozeAction = inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
   const handleOptionsPress = useCallback(() => {
     close();
     if (snoozeAction) onSnooze?.(session);
+    else if (pinnedSection) onShowOptions(session, { pinnedSection: true });
     else onShowOptions(session);
-  }, [close, onShowOptions, onSnooze, snoozeAction, session]);
+  }, [close, onShowOptions, onSnooze, pinnedSection, snoozeAction, session]);
 
-  const handleArchivePress = useCallback(() => {
-    if (snoozeOnly) handleOptionsPress();
-    else onArchive(session);
-  }, [handleOptionsPress, onArchive, session, snoozeOnly]);
+  const handleArchivePress = useCallback((event?: GestureResponderEvent) => {
+    if (completeAction) {
+      const pageX = event?.nativeEvent?.pageX;
+      const pageY = event?.nativeEvent?.pageY;
+      recordInboxOrigin(
+        typeof pageX === 'number' && typeof pageY === 'number' && Number.isFinite(pageX) && Number.isFinite(pageY)
+          ? { x: pageX, y: pageY }
+          : rowOriginRef.current,
+      );
+    }
+    onArchive(session);
+  }, [completeAction, onArchive, session]);
 
   const pinned = !!pinnedAt;
   const pinLabel = pinToggleAction(pinnedAt).label;
@@ -338,15 +348,14 @@ function SwipeableSessionRowInner({
           {actionsMounted ? (
             <RightActionsContent
               armedProgress={armedProgress}
-              archiveLabel={snoozeOnly ? secondaryLabel : completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
+              archiveLabel={completeAction ? t('devices.list.menu.inbox.complete') : statusToggle.label}
               complete={completeAction}
-              snoozePrimary={snoozeOnly}
               archived={statusToggle.action === 'restore'}
               onArchive={handleArchivePress}
               onOptions={handleOptionsPress}
-          secondaryLabel={secondaryLabel}
-          snoozeAction={snoozeAction}
-          showSecondary={only ? only.snooze && only.complete : !inboxMode || session.status !== 'archived'}
+              secondaryLabel={secondaryLabel}
+              snoozeAction={snoozeAction}
+              showSecondary={!inboxMode || session.status !== 'archived'}
               onTranslationValue={handleTranslationValue}
               styles={styles}
               testID={testID}
@@ -361,7 +370,7 @@ function SwipeableSessionRowInner({
       armedProgress,
       handleArchivePress,
       handleOptionsPress,
-      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t, only, snoozeOnly,
+      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t,
       handleTranslationValue,
       actionsMounted,
       statusToggle,
@@ -380,11 +389,11 @@ function SwipeableSessionRowInner({
       onSwipeableClose={handleClose}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableWillOpen={handleWillOpen}
-      renderLeftActions={only ? undefined : renderLeftActions}
+      renderLeftActions={renderLeftActions}
       renderRightActions={renderRightActions}
       testID={testID}
     >
-      <View onLayout={onRowLayout}>{children}</View>
+      <View ref={rowContainerRef} collapsable={false} onLayout={onRowLayout}>{children}</View>
     </Swipeable>
   );
 }
@@ -529,7 +538,6 @@ function RightActionsContent({
   archiveLabel,
   archived,
   complete = false,
-  snoozePrimary = false,
   onArchive,
   onOptions,
   secondaryLabel, snoozeAction, showSecondary,
@@ -543,9 +551,7 @@ function RightActionsContent({
   archiveLabel: string;
   archived: boolean;
   complete?: boolean;
-  /** The single button is Snooze (a teammate row that cannot be marked done). */
-  snoozePrimary?: boolean;
-  onArchive(): void;
+  onArchive(event?: GestureResponderEvent): void;
   onOptions(): void;
   secondaryLabel: string;
   snoozeAction: boolean;
@@ -561,7 +567,7 @@ function RightActionsContent({
   // 置顶 / 归档会让行移位:按下即提前挂上列表过渡,松手时直接执行。
   const prepareDisclosure = useDisclosurePrepare();
   const { t } = useTranslation();
-  const StatusIcon = snoozePrimary ? Clock : complete ? Check : archived ? ArchiveRestore : Archive;
+  const StatusIcon = complete ? Check : archived ? ArchiveRestore : Archive;
   const revealed = Animated.multiply(translation, -1);
   const optionsOpacity = Animated.multiply(
     revealed.interpolate({
@@ -650,8 +656,7 @@ function RightActionsContent({
             accessibilityLabel={archiveLabel}
             accessibilityRole="button"
             onPress={onArchive}
-            // Snooze opens a sheet first; nothing moves until the user picks a time.
-            onPressIn={snoozePrimary ? undefined : () => prepareDisclosure(true)}
+            onPressIn={() => prepareDisclosure(true)}
             style={styles.actionPressable}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >

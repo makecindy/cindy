@@ -32,6 +32,9 @@ import {
   parseRelayJoinLink,
   parseDesktopIceConfig,
   RelayJoinError,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  selectDesktopAnswerIce,
   submitRelayPairRequest,
   waitForRelayApproval,
   type RelayFetch,
@@ -275,8 +278,24 @@ describe('device-link relay wire contract', () => {
     expect(entries[0].urls.some(url => url.startsWith('stun:'))).toBe(true);
     expect(entries[0].credential).not.toBe(owner.json.iceServers[0].credential);
     expect((await get(member)).json).toEqual(viewer.json);
+    // Main's per-peer video lookup adds a query to the same route; it must get the same ticket.
+    expect((await api(h.base, 'GET', remoteDesktopVideoIcePath('test-device'), { credential: member })).json)
+      .toEqual(viewer.json);
     await api(h.base, 'DELETE', '/api/device-link/devices/media-viewer', { credential: h.ownerCredential });
     expect((await get(member)).status).toBe(401);
+  });
+  // Loopback: the peer query is part of the existing authenticated ICE route. The
+  // ungrouped relay has no TURN provisioning or reason to change its wire.
+  it('authenticates the peer-scoped ICE route and retains its deliberate 404 fallback', async () => {
+    const h = await setup();
+    const route = remoteDesktopVideoIcePath('peer+/=');
+    expect((await api(h.base, 'GET', route)).status).toBe(401);
+    const response = await api(h.base, 'GET', route, { credential: h.ownerCredential });
+    expect(response.status).toBe(404);
+    const configured = await resolveDesktopVideoIceConfig(async () => {
+      throw Object.assign(new Error('API response'), { status: response.status });
+    });
+    expect(selectDesktopAnswerIce(configured).kind).toBe('stun');
   });
   // 上传开始时签名 URL 被消费,但流仍持有声明大小的配额;过期也不能让并发上传绕过总量。
   // 生产 MediaStore 入口 + 真实文件/流,仅响应对象为桩,无网络与真实等待。tier: unit。
@@ -813,5 +832,53 @@ describe('agent-net datagram relay (experimental)', () => {
     expect(removed.status).toBe(200);
     expect(await laptop.closed).toBe(4410);
     expect(await agentNetUpgradeStatus(h.base, `CindyRelay ${member}`)).toBe(401);
+  });
+
+  // 测试价值：验证自建 Device Link 中转同步透传可选 remoteDesktopEnabled（hello、presence-set、
+  // presence-changed、GET /devices），且旧端省略时不伪造 false（protocol-compatibility.md）。tier: unit。
+  it('forwards optional remoteDesktopEnabled in presence and /devices while omitting it for legacy clients', async () => {
+    const h = await setup();
+    const member = await pair(h, 'member-desktop');
+    const owner = await connect(h, h.ownerCredential, false);
+    const { ws, peer: target } = openSocket(h.base, `CindyRelay ${member}`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('unexpected-response', (_req, res) => reject(new Error(`upgrade rejected ${res.statusCode}`)));
+    });
+    target.send({
+      v: 1,
+      kind: 'hello',
+      payload: {
+        deviceName: 'Desktop',
+        platform: 'win32',
+        appVersion: '0.1.150',
+        remoteControlEnabled: true,
+        remoteDesktopEnabled: false,
+        busy: false,
+      },
+    });
+    await target.waitFor((env) => env.kind === 'hello-ack');
+    const initial = await owner.waitFor(
+      (env) => env.kind === 'presence-changed' && (env.payload as { deviceId?: string })?.deviceId === 'member-desktop',
+    );
+    expect(initial.payload).toMatchObject({ remoteControlEnabled: true, remoteDesktopEnabled: false });
+
+    const listedBefore = await api(h.base, 'GET', '/api/device-link/devices', { credential: h.ownerCredential });
+    const devicesBefore = (listedBefore.json as { devices: Array<Record<string, unknown>> }).devices;
+    expect(devicesBefore.find((d) => d.deviceId === 'member-desktop')).toMatchObject({ remoteDesktopEnabled: false });
+    expect(devicesBefore.find((d) => d.deviceId === OWNER_DEVICE)).not.toHaveProperty('remoteDesktopEnabled');
+
+    target.send({ v: 1, kind: 'presence-set', payload: { remoteDesktopEnabled: true } });
+    const updated = await owner.waitFor(
+      (env) =>
+        env.kind === 'presence-changed' &&
+        (env.payload as { deviceId?: string; remoteDesktopEnabled?: boolean })?.deviceId === 'member-desktop' &&
+        (env.payload as { remoteDesktopEnabled?: boolean })?.remoteDesktopEnabled === true,
+    );
+    expect(updated.payload).toMatchObject({ remoteDesktopEnabled: true });
+
+    const listedAfter = await api(h.base, 'GET', '/api/device-link/devices', { credential: h.ownerCredential });
+    const devicesAfter = (listedAfter.json as { devices: Array<Record<string, unknown>> }).devices;
+    expect(devicesAfter.find((d) => d.deviceId === 'member-desktop')).toMatchObject({ remoteDesktopEnabled: true });
   });
 });

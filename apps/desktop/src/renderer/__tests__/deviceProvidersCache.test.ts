@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as providerCache from '@/hooks/useDeviceProviders';
 import * as capabilities from '@/hooks/useAgentCapabilities';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, modelCatalogKey } from '../../shared/controlledModelCatalog';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
-import { REMOTE_CATALOG_FRESH_MS } from '@cindy/device-link';
+import { PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS } from '@cindy/device-link';
 import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderMetadataDenied } from '../../main/device-link/providerMetadataContinuity';
 vi.mock('../../main/appSessionState.js', () => ({ activeOwnerScopeKey: () => 'catalog-test-owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../main/clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://catalog.invalid' }));
@@ -75,6 +76,46 @@ it('expires only the direct host entry and keeps a routed alias until its own bu
     expect(capabilities.getCachedCapabilities('claude-code', route)).toBeNull();
     expect(invoke.mock.calls.length).toBe(readsBefore);
   } finally {
+    providerCache.evictAllDeviceProviders();
+    capabilities.evictAllRemoteCapabilities();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+// PR #14296 unit regression: a cached directory without a host budget used to survive
+// indefinitely after a disconnect. Use real catalog reads with a legacy IPC response and fake time.
+it('bounds legacy provider and capability snapshots even after a disconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invoke = vi.fn(async (_device: string, channel: string) => channel === 'maker:provider:list'
+    ? result('host')
+    : { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [] });
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const providerListener = vi.fn();
+  const capabilityListener = vi.fn();
+  const offProvider = providerCache.subscribeDeviceProviders('host', providerListener);
+  const offCapability = capabilities.subscribeDeviceCapabilities('host', 'claude-code', capabilityListener);
+  try {
+    await providerCache.prefetchDeviceProviders('host');
+    await capabilities.prefetchDeviceCapabilities('host');
+    const reads = invoke.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    remoteProjectsStore.setDeviceSessions('host', 'Host', []);
+    remoteProjectsStore.markDeviceDisconnected('host');
+    providerCache.evictDeviceProviders('host', { retainDisplaySnapshot: true, keepIdle: true });
+    capabilities.evictDeviceCapabilities('host', { retainDisplaySnapshot: true, keepIdle: true });
+    expect(providerListener).toHaveBeenLastCalledWith({ status: 'stale' });
+    expect(capabilityListener).toHaveBeenLastCalledWith({ status: 'stale' });
+
+    await vi.advanceTimersByTimeAsync(PROVIDER_METADATA_TRUST_MS - 1000);
+    expect(providerCache.getCachedDeviceProviders('host', { allowRetainedDisplay: true })).toBeNull();
+    expect(providerListener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(capabilityListener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(invoke).toHaveBeenCalledTimes(reads);
+  } finally {
+    offProvider();
+    offCapability();
+    remoteProjectsStore.removeDevice('host');
     providerCache.evictAllDeviceProviders();
     capabilities.evictAllRemoteCapabilities();
     vi.useRealTimers();

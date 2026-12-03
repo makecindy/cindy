@@ -116,6 +116,33 @@ describe('multi-device provider rows during real catalog refresh', () => {
     expect(f.result.current.get('a')?.providers.map(p => p.id)).toEqual(['xd', 'ollama']);
   });
 
+  // A new subscriber missed the disconnect event. Exercise the real multi-device hook
+  // and shard state to prove its retained source settles without any catalog RPC.
+  it('settles a retained source when a new picker subscribes after disconnect', async () => {
+    const f = await fixture();
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    f.unmount();
+    remoteProjectsStore.setDeviceSessions('a', 'Remote computer', []);
+    remoteProjectsStore.markDeviceDisconnected('a');
+    f.mod.evictDeviceProviders('a', { retainDisplaySnapshot: true, keepIdle: true });
+    const callsBefore = f.invoke.mock.calls.length;
+    const { useDevicesProviders } = await import('@/hooks/useDevicesProviders');
+
+    const picker = renderHook(() => useDevicesProviders(['a'], { retainDisplaySnapshot: true }));
+    try {
+      await waitFor(() => expect(picker.result.current.get('a')).toMatchObject({
+        providers: [expect.objectContaining({ id: 'xd' }), expect.objectContaining({ id: 'ollama' })],
+        loading: false,
+        error: null,
+      }));
+      expect(f.invoke).toHaveBeenCalledTimes(callsBefore);
+    } finally {
+      picker.unmount();
+      remoteProjectsStore.removeDevice('a');
+      f.mod.evictDeviceProviders('a');
+    }
+  });
+
   it('clears display data on failure instead of presenting it as a usable directory', async () => {
     const f = await fixture();
     const { done } = await f.start();

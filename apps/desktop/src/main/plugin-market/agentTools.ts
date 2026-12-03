@@ -1,6 +1,7 @@
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
 import type { PluginMarketService } from './service.js';
 import { type PluginMarketItem } from '../../shared/pluginMarket.js';
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { ServerApiError } from '../serverApiClient.desktop.js';
@@ -14,11 +15,16 @@ interface InstalledState {
   exists: boolean;
   /** null means the installed plugin is callable in this task. */
   errorCode: string | null;
+  ghost?: Pick<InstalledGhost, 'manifest' | 'namespace' | 'namespaceState' | 'approval'>;
 }
+
+interface MarketSelection { pluginId: string; releaseId: string }
+interface UpdateTarget { ghostId: string; namespace: string | null }
 
 export interface PluginMarketAgentDeps {
   market: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
   installedState(ghostId: string, namespace?: string | null): InstalledState;
+  loadedVersion?(ghost: InstalledGhost, current: () => boolean): string | null | Promise<string | null>;
   /** Owner generation and caller identity are captured before discovery's first await. */
   captureRead(): () => void;
   /**
@@ -34,7 +40,7 @@ export interface PluginMarketAgentDeps {
   };
 }
 
-function catalogItem(item: PluginMarketItem, installed: InstalledState) {
+export function catalogItem(item: PluginMarketItem, installed: InstalledState) {
   return {
     plugin_id: item.pluginId, ghost_id: item.ghostId, ...deliveryNamespaceFields(item), release_id: item.releaseId,
     name: item.name, description: item.description, author: item.author,
@@ -52,7 +58,7 @@ const pendingInstalls = new Set<string>();
 
 /** Narrow Agent adapter: live catalog discovery and first install, with no credential projection. */
 export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
-  return {
+  const tools = {
     async search(query: string): Promise<Record<string, unknown>> {
       const assertCurrent = deps.captureRead();
       const snapshot = await deps.market.query({ query: query.trim().slice(0, 100), limit: 20, counts: false });
@@ -73,35 +79,42 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
         ],
       };
     },
-    async install(request: { pluginId: string; releaseId: string }, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    async install(request: MarketSelection, signal?: AbortSignal, target?: UpdateTarget): Promise<Record<string, unknown>> {
+      const operation = target ? 'update' : 'installation';
       let claimedInstall: string | undefined;
       let release: (() => void) | undefined;
       try {
         const authority = deps.captureInstall(signal);
         release = authority.release;
         authority.assertCurrent();
-        const detail = await deps.market.detail(request.pluginId);
+        const detail = await deps.market.detail(request.pluginId, { usage: 'none' });
         authority.assertCurrent();
-        if (detail.releaseId !== request.releaseId) {
+        if (detail.releaseId !== request.releaseId ||
+            (target && (target.ghostId !== detail.ghostId || target.namespace !== detail.namespace))) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin release changed after selection');
         }
         const installed = deps.installedState(detail.ghostId, detail.namespace);
-        if (installed.exists) return {
+        if (!target && installed.exists) return {
           ok: true, status: 'already-installed',
           plugin: catalogItem(detail, installed),
           ghost_id: detail.ghostId,
         };
+        const previous = target ? installed.ghost : undefined;
+        if (target && (!previous || previous.namespaceState !== 'confirmed' ||
+            previous.namespace !== target.namespace || detail.installState !== 'update-available')) {
+          throwIpcError('PRECONDITION_FAILED', 'No update is available for the selected installed plugin and source');
+        }
         const key = JSON.stringify([authority.ownerGeneration, detail.pluginId, detail.releaseId]);
         if (pendingInstalls.has(key)) return {
           ok: false, errorCode: 'INSTALL_IN_PROGRESS',
-          message: 'This release already has an installation in progress on this computer. Do not open another confirmation. Check ghost_info before continuing the unfinished step.',
+            message: 'This release already has an installation in progress on this computer. Do not open another confirmation. Check ghost_info before continuing the unfinished step.',
         };
         pendingInstalls.add(key);
         claimedInstall = key;
         // Recheck at the service's final commit boundary, including concurrent local imports.
         const assertCurrent = () => {
           authority.assertCurrent();
-          if (deps.installedState(detail.ghostId, detail.namespace).exists) {
+          if (!target && deps.installedState(detail.ghostId, detail.namespace).exists) {
             throwIpcError('PRECONDITION_FAILED', 'Plugin appeared during installation; inspect it before continuing');
           }
         };
@@ -111,24 +124,33 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
           {
             expectedReleaseId: request.releaseId,
             expectedManifest: detail.manifest,
+            ...(previous ? { expectedInstalledApproval: ghostInstallApprovalToken(previous.approval) } : {}),
             allowSourceReplacement: false,
           },
           { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent },
         );
+        const loadedVersion = previous ? await deps.loadedVersion?.(result.ghost, () => {
+          try { authority.assertCurrent(); return true; } catch { return false; }
+        }) : undefined;
         // Once committed, cancellation cannot turn the durable installation
         // into a failure. The live check runs at package placement instead.
         return {
-          ok: true, status: 'installed', ghost_id: result.ghost.manifest.id,
+          ok: true, status: target ? 'updated' : 'installed', ghost_id: result.ghost.manifest.id,
           ...deliveryNamespaceFields(result.ghost),
           name: result.ghost.manifest.name, version: result.ghost.manifest.version,
           enabled: result.ghost.enabled,
+          ...(previous ? {
+            previous_version: previous.manifest.version,
+            installed_version: result.ghost.manifest.version,
+            loaded_version: loadedVersion ?? null,
+          } : {}),
           next: 'Inspect ghost_info for the real tools and setup. Installation is not account connection or task completion.',
         };
       } catch (error) {
         if (isIpcError(error) && error.code === 'MUTATION_CANCELLED') {
           return {
             ok: false, errorCode: 'MUTATION_CANCELLED',
-            message: 'The user declined this plugin installation. Do not retry unless the user asks for it again.',
+            message: `The user declined this plugin ${operation}. Do not retry unless the user asks for it again.`,
           };
         }
         if (isIpcError(error) && error.code === 'GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED') {
@@ -149,14 +171,20 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
           };
         }
         return {
-          ok: false, errorCode: isIpcError(error) ? error.code : 'INSTALL_UNAVAILABLE',
-          message: 'Installation was not confirmed. Inspect the selected plugin before retrying; do not claim an account connection or completed work.',
+          ok: false, errorCode: isIpcError(error) ? error.code : target ? 'UPDATE_UNAVAILABLE' : 'INSTALL_UNAVAILABLE',
+          message: `Plugin ${operation} was not confirmed. Inspect the selected plugin before retrying.`,
         };
       } finally {
         if (claimedInstall) pendingInstalls.delete(claimedInstall);
         release?.();
       }
     },
+  };
+
+  return {
+    search: tools.search,
+    install: (request: MarketSelection, signal?: AbortSignal) => tools.install(request, signal),
+    update: (request: MarketSelection & UpdateTarget, signal?: AbortSignal) => tools.install(request, signal, request),
   };
 }
 

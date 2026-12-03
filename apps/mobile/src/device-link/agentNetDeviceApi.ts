@@ -133,6 +133,7 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
           platform: view.platform ?? null, app: view.app, appVersion: view.appVersion ?? null,
           lastSeenAt: view.lastSeenAt ? new Date(view.lastSeenAt).toISOString() : null,
           online: view.online, busy: !!view.busy, remoteControlEnabled: view.remoteControlEnabled,
+          ...(typeof view.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: view.remoteDesktopEnabled } : {}),
           isSelf: view.certificate.deviceId === enrollment.deviceId }));
         return { devices };
       };

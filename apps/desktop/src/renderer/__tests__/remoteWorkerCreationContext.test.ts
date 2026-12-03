@@ -89,9 +89,7 @@ describe('remote Orca Worker creation context', () => {
     expect(selector).toContain("if (isCustomRoutedProvider(provider)) return false;");
     expect(selector).toContain('return isCodexGatewayWireModel(id) && !hasSavedKey;');
     expect(selector).toContain("if (remoteModelListStatus !== 'ready') return true;");
-    expect(selector).toContain(
-      'if (remoteProviders.error) return remoteProviders.unsupported ? false : true;',
-    );
+    // The old-host fallback is covered through the rendered picker in offlineAgentModelPanel.test.tsx.
     expect(selector).toContain('const rowAgentKind = rowAgent ?? resolveVisibleModelAgentKind({');
     expect(selector).toContain('providerOffersModel(provider, id, rowAgentKind)');
   });

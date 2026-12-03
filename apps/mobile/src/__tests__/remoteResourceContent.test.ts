@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getRemoteResource, MOBILE_REMOTE_RESOURCE_PRIMITIVES } from '../device-link/remoteResources';
+import { getRemoteResource, invokeRemoteResourceAction, listRemoteCollection, loadRemoteResourceManifest, MOBILE_REMOTE_RESOURCE_PRIMITIVES } from '../device-link/remoteResources';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { normalizeRemoteActions, normalizeRemoteBlocks } from '../device-link/remoteResourceContent';
 import type { RemoteInvoke } from '../device-link/mobileMakerTransport';
 const ref = { collectionId: 'teammates', kind: 'bot', id: 'settings:b/r' };
@@ -23,6 +24,19 @@ describe('resource content through the actual mobile API boundary', () => {
   });
   it('does not advertise module-specific editors from the generic shell', () => {
     expect(MOBILE_REMOTE_RESOURCE_PRIMITIVES).toEqual(['status', 'session-link', 'session-controls']);
+  });
+  it('advertises group reading and execution only at group discovery and group action boundaries', async () => {
+    const invoke = vi.fn(async () => ({ collections: [] })) as RemoteInvoke;
+    const target = { deviceId: 'host', deviceName: 'Mac' };
+    await loadRemoteResourceManifest(invoke, target, 'en');
+    await listRemoteCollection(invoke, target, BOT_GROUP_REMOTE_COLLECTION_ID, 'en');
+    await invokeRemoteResourceAction(invoke, target, { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'mark-read' }, 'en');
+    await listRemoteCollection(invoke, target, 'teammates', 'en');
+    await invokeRemoteResourceAction(invoke, target, { collectionId: 'teammates', actionId: 'open' }, 'en');
+    const primitives = vi.mocked(invoke).mock.calls.map((call) => (call[2] as { client: { primitives: string[] } }[])[0].client.primitives);
+    const groupPrimitives = [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
+    expect(primitives).toEqual([groupPrimitives, groupPrimitives, groupPrimitives,
+      MOBILE_REMOTE_RESOURCE_PRIMITIVES, MOBILE_REMOTE_RESOURCE_PRIMITIVES]);
   });
   it('rejects the entire action when one editable field is unsupported or oversized', () => {
     expect(normalizeRemoteActions([{ ...action, fields: [...action.fields, { id: 'future', kind: 'future', label: 'Future' }] }])).toEqual([]);

@@ -78,7 +78,7 @@ export class PluginDownloadSlot {
     this.abortAll();
     await Promise.allSettled([...this.active.values()].map((item) => item.promise));
   }
-  async removePlugin(id: string, root = this.deps.root(id), scope = this.deps.scope()) {
+  async removePlugin(id: string, root = this.deps.root(id), scope = this.deps.scope(), assertCurrent?: () => void) {
     const work = [...this.active].filter(([key]) => {
       const parts = JSON.parse(key);
       return parts[0] === scope && parts[1] === id;
@@ -87,7 +87,8 @@ export class PluginDownloadSlot {
     await Promise.allSettled(work.map(([, item]) => item.promise));
     try {
       const parent = await fs.realpath(path.dirname(root));
-      await this.cache.removePlugin(path.join(parent, path.basename(root)));
+      assertCurrent?.();
+      await this.cache.removePlugin(path.join(parent, path.basename(root)), assertCurrent);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }

@@ -7,7 +7,7 @@
  */
 import { BOT_AVATAR_MAX_BYTES, portableBotAvatarOrFallback } from '../../shared/botAvatarValue.js';
 import { fetchPublicImageBytes } from '../im/publicImageFetch.js';
-import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarSelection.js';
+import { validateBotAvatarBuffer } from '../localDb/ipc/botAvatarBytes.js';
 import { isUnreachable } from './types.js';
 
 const AVATAR_FETCH_TIMEOUT_MS = 15_000;

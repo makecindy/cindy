@@ -15,7 +15,7 @@ import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { PROVIDER_GROUP_STRATEGIES, type ProviderGroupStrategy } from '../../shared/providerGroup.js';
+import { knownRouteStrategy, type RouteStrategy } from '../../shared/routeStrategy.js';
 import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers } from './apiKeyMembers.js';
 import {
   accountIdValid,
@@ -50,7 +50,9 @@ interface PlacementFile {
   /** Providers created for subscription accounts, by provider id. */
   providers: Record<string, CreatedSubscriptionProvider>;
   /** Assignment policy of providers other than the built-ins (those keep the pool's own policy). */
-  strategies: Record<string, ProviderGroupStrategy>;
+  strategies: Record<string, RouteStrategy>;
+  /** `${kind}:${accountId}` -> owner-chosen display label. Kept out of subscription-accounts.json for older-client compatibility. */
+  accountNames?: Record<string, string>;
 }
 
 const keyOf = (kind: SubscriptionProvider, accountId: string) => `${kind}:${accountId}`;
@@ -81,15 +83,34 @@ export function normalizePlacementFile(raw: unknown): PlacementFile {
       providers[providerId] = { kind, name: name.trim().slice(0, MAX_PROVIDER_NAME), account };
     }
   }
-  const strategies: Record<string, ProviderGroupStrategy> = {};
+  const strategies: Record<string, RouteStrategy> = {};
   const saved = value?.strategies;
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
     for (const [providerId, strategy] of Object.entries(saved).slice(0, MAX_PLACEMENTS)) {
-      if (PROVIDER_ID.test(providerId) && !isKind(providerId) && PROVIDER_GROUP_STRATEGIES.includes(strategy as ProviderGroupStrategy))
-        strategies[providerId] = strategy as ProviderGroupStrategy;
+      // 旧版存的四种分配方式换成对应的选法；认不出的不保留。
+      const known = knownRouteStrategy(strategy);
+      if (PROVIDER_ID.test(providerId) && !isKind(providerId) && known) strategies[providerId] = known;
     }
   }
-  return { accounts, providers, strategies };
+  const accountNames: Record<string, string> = {};
+  const names = value?.accountNames;
+  if (names && typeof names === 'object' && !Array.isArray(names)) {
+    for (const [key, label] of Object.entries(names).slice(0, MAX_PLACEMENTS)) {
+      const split = key.indexOf(':');
+      const kind = key.slice(0, split);
+      const accountId = key.slice(split + 1);
+      const trimmed = typeof label === 'string' ? label.trim() : '';
+      if (isKind(kind) && accountIdValid(accountId) && trimmed && trimmed.length <= MAX_PROVIDER_NAME
+        && !/[\u0000-\u001F\u007F]/.test(trimmed))
+        accountNames[key] = trimmed;
+    }
+  }
+  return {
+    accounts,
+    providers,
+    strategies,
+    ...(Object.keys(accountNames).length > 0 ? { accountNames } : {}),
+  };
 }
 
 const file = createOverrideSettingsFile<PlacementFile>({
@@ -290,18 +311,49 @@ export async function discardUnusedSubscriptionAccountPlacement(kind: Subscripti
   const owner = activeOwnerScopeKey();
   await file.updateAtomic(({ value }) => {
     assertOwner(owner);
+    const key = keyOf(kind, accountId);
     const accounts = { ...value.accounts };
-    delete accounts[keyOf(kind, accountId)];
-    return { accounts };
+    delete accounts[key];
+    const accountNames = { ...(value.accountNames ?? {}) };
+    delete accountNames[key];
+    return { accounts, accountNames: Object.keys(accountNames).length > 0 ? accountNames : undefined };
   });
 }
 
-export function readProviderStrategy(providerId: string): ProviderGroupStrategy | undefined {
+export function readSubscriptionAccountName(kind: SubscriptionProvider, accountId: string): string | undefined {
+  file.invalidateIfChanged(PLACEMENT_CACHE_MS);
+  return file.read().accountNames?.[keyOf(kind, accountId)];
+}
+
+export async function writeSubscriptionAccountName(
+  kind: SubscriptionProvider,
+  accountIds: readonly string[],
+  label: string | null,
+): Promise<void> {
+  if (accountIds.some(id => !accountIdValid(id))) throw new Error('Invalid subscription account');
+  if (accountIds.length === 0) return;
+  const trimmed = typeof label === 'string' ? label.trim().slice(0, MAX_PROVIDER_NAME) : '';
+  if (label !== null && (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)))
+    throw new Error('Invalid subscription account name');
+  const owner = activeOwnerScopeKey();
+  await file.updateAtomic(({ value }) => {
+    assertOwner(owner);
+    const accountNames = { ...(value.accountNames ?? {}) };
+    for (const id of accountIds) {
+      const key = keyOf(kind, id);
+      if (label === null) delete accountNames[key];
+      else accountNames[key] = trimmed;
+    }
+    return { accountNames: Object.keys(accountNames).length > 0 ? accountNames : undefined };
+  });
+}
+
+export function readProviderStrategy(providerId: string): RouteStrategy | undefined {
   file.invalidateIfChanged(PLACEMENT_CACHE_MS);
   return file.read().strategies?.[providerId];
 }
 
-export async function writeProviderStrategy(providerId: string, strategy: ProviderGroupStrategy): Promise<void> {
+export async function writeProviderStrategy(providerId: string, strategy: RouteStrategy): Promise<void> {
   if (isKind(providerId) || !PROVIDER_ID.test(providerId)) throw new Error('Invalid subscription provider');
   const owner = activeOwnerScopeKey();
   await file.updateAtomic(({ value }) => {
@@ -323,8 +375,15 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
     delete providers[providerId];
     const strategies = { ...(value.strategies ?? {}) };
     delete strategies[providerId];
+    const removedKeys = new Set(Object.entries(value.accounts).filter(([, id]) => id === providerId).map(([key]) => key));
     const accounts = Object.fromEntries(Object.entries(value.accounts).filter(([, id]) => id !== providerId));
-    return { providers, strategies, accounts };
+    const accountNames = Object.fromEntries(Object.entries(value.accountNames ?? {}).filter(([key]) => !removedKeys.has(key)));
+    return {
+      providers,
+      strategies,
+      accounts,
+      accountNames: Object.keys(accountNames).length > 0 ? accountNames : undefined,
+    };
   });
 }
 

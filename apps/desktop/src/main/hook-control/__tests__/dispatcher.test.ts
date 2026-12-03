@@ -235,6 +235,7 @@ function makeDispatcher(overrides?: {
   config?: HookConnectionConfig | null;
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   buildContextPrefix?: HookDispatcherDeps['buildContextPrefix'];
+  collectGroupHistoryImages?: HookDispatcherDeps['collectGroupHistoryImages'];
   dialogue?: HookDispatcherDeps['dialogue'];
   abortSession?: HookDispatcherDeps['abortSession'];
   archiveSessionRow?: HookDispatcherDeps['archiveSessionRow'];
@@ -260,6 +261,7 @@ function makeDispatcher(overrides?: {
     runner,
     prepareWorktree: overrides?.prepareWorktree,
     buildContextPrefix: overrides?.buildContextPrefix,
+    collectGroupHistoryImages: overrides?.collectGroupHistoryImages,
     dialogue: overrides?.dialogue,
     abortSession: overrides?.abortSession,
     archiveSessionRow: overrides?.archiveSessionRow,
@@ -1922,17 +1924,37 @@ describe('dispatcher 核心语义', () => {
   });
 
   // PR #12405 (unit): a permitted directory may hold a teammate's private session.
-  // Exercise both routes through dispatch; the directory-only tests have no private session.
-  it.each([true, false])('rejects a private teammate session inside an allowed project (explicit=%s)', async explicit => {
+  // The directory-only tests have no private session, so explicit takeover is exercised here.
+  it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable: true, companionOwned: true } } });
-    const bindings = memoryBindings();
-    if (!explicit) bindings.set('conn-1', 'team-slack:C1:1.1', 'buddy');
-    const { d } = makeDispatcher({ runner: fr.runner, bindings });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings: memoryBindings() });
     const c = collector();
-    d.handleDispatch('conn-1', dispatch({ sessionId: explicit ? 'buddy' : null }), c.send);
+    d.handleDispatch('conn-1', dispatch({ sessionId: 'buddy' }), c.send);
     await tick();
     expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'workspace_not_allowed' });
     expect(fr.calls).toHaveLength(0);
+  });
+
+  // 回归 2026-12-03 (unit): 连接从伙伴收回后, 群会话线的绑定仍指着伙伴任务。旧实现拒单,
+  // 而绑定不会自己消失, 该群此后每条 @ 都被拒。上一条只覆盖显式接管; 最小失败输入是
+  // 「绑定指向 companionOwned 会话 + 不带 sessionId 的派发」。伙伴任务可用与已归档两种
+  // 状态都不得被复用, 也不得成为新任务的交接来源。
+  it.each([true, false])('a stale binding to a teammate session starts a new task instead of rejecting (usable=%s)', async usable => {
+    const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable, companionOwned: true } } });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'buddy');
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
+    const c = collector();
+    d.handleDispatch('conn-1', dispatch({ sessionId: null }), c.send);
+    await tick();
+    const ack = c.last('task.ack')?.payload;
+    expect(ack).toMatchObject({ result: 'accepted', reason: null });
+    expect(ack?.sessionId).not.toBe('buddy');
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]).toMatchObject({ sessionId: ack?.sessionId, isNew: true });
+    expect(fr.calls[0]?.replacementOfSessionId ?? null).toBeNull();
+    expect(bindings.get('conn-1', 'team-slack:C1:1.1')).toBe(ack?.sessionId);
+    fr.finish();
   });
 
   it('接管白名单按 inspect 完成后的当前映射判定', async () => {
@@ -2763,6 +2785,48 @@ describe('dispatcher 核心语义', () => {
       status: 'ok',
       finalText: '磁盘失败也要继续',
     });
+  });
+
+  it('官方群上下文含近期图片时自动补齐 contextImages 与说明块', async () => {
+    const fr = fakeRunner();
+    const imgPath = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/abcd1234.jpg';
+    const collectGroupHistoryImages = vi.fn(async () => ({
+      images: [
+        { absPath: imgPath, originalName: 'forwarded.jpg', mimeType: 'image/jpeg', author: 'Tom' },
+      ],
+      unavailable: [],
+    }));
+    const { d } = makeDispatcher({
+      runner: fr.runner,
+      buildContextPrefix: async () => ({
+        prefix: '<group_chat_context>\n[群里最近的消息]\n[Tom] 10:00 [图片消息 #50] 转发图\n</group_chat_context>\n\n',
+        messageCount: 1,
+        imageMessages: [{ messageId: '50', threadId: '', author: 'Tom', sentAt: Date.now() - 5_000 }],
+        triggerAuthor: 'Tom',
+        triggerSentAt: Date.now(),
+        commit: () => undefined,
+      }),
+      collectGroupHistoryImages,
+    });
+    const c = collector();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'official-hist-img', externalKey: 'telegram:group:bot:-900:9:g0' }),
+      c.send,
+    );
+    await tick();
+
+    expect(collectGroupHistoryImages).toHaveBeenCalledTimes(1);
+    expect(fr.calls[0]?.contextImages).toEqual([
+      { absPath: imgPath, originalName: 'forwarded.jpg', mimeType: 'image/jpeg', author: 'Tom' },
+    ]);
+    expect(fr.calls[0]?.prompt).toContain('<group_chat_attachments>');
+    expect(fr.calls[0]?.prompt).toContain('forwarded.jpg（Tom）');
+    expect(fr.calls[0]?.contextSnapshot?.groupContext).toContain('forwarded.jpg（Tom）');
+    expect(fr.calls[0]?.contextSnapshot?.groupContext).not.toContain('group_chat_attachments');
+    fr.finish({ finalText: '看到了' });
+    await tick();
   });
 
   it('runner 失败 -> turn.end status=error 且 errorMessage 非空', async () => {
@@ -5930,7 +5994,8 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
 
   // 2026-10-27 长期 pending 回归：经真实 dispatcher 验证小时级 429 后完整正文
   // 进入既有出箱交接，且下一轮能执行；已有未知回执用例不覆盖长退避。unit 假时钟。
-  it('终稿长退避到期后交回完整正文、释放同任务队列，不重跑已完成轮次', async () => {
+  // 2026-12-03：退避本身越过 120 秒交接期限时不再把期限等满，收口后立即交回。
+  it('终稿退避越过交接期限时立即交回完整正文、释放同任务队列，不重跑已完成轮次', async () => {
     vi.useFakeTimers();
     const ledger = memoryTerminalLedger();
     const fr = fakeRunner();
@@ -5948,11 +6013,7 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
       await tick();
       expect(c.last('task.ack')?.payload.result).toBe('queued');
       fr.finish({ finalText: '已经生成的完整答案' });
-      await tick(40);
-      expect(ledger.get('conn-1', 'req-1')?.delivery).toBe('pending');
-      expect(c.ofType('turn.end')).toHaveLength(0);
-
-      await vi.advanceTimersByTimeAsync(120_000);
+      // 不推进时钟: 交回不得等满 120 秒期限。
       await tick(40);
       expect(c.last('turn.end')?.payload).toMatchObject({
         requestId: 'req-1',
@@ -6359,4 +6420,28 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
+  // 2026-11-24: 其它官方渠道也能交给伙伴。落点按连接所属的渠道取(resolver 收到 provider),
+  // 来源渠道与连接不符的派发拒收, 不落进伙伴的专线(unit)。
+  it.each(['telegram', 'feishu', 'discord', 'slack'] as const)(
+    'routes a %s dispatch to the companion lane of that channel',
+    async (provider) => {
+      const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
+      const fake = fakeRunner();
+      const out = collector();
+      const resolver = vi.fn(async () => ({ sessionId: 'companion-lane', workingDir: '/companion/home' }));
+      const dispatcher = createHookDispatcher({ getConnection: () => config, bindings: memoryBindings(),
+        runner: fake.runner, resolveCompanionTarget: resolver, log: noopLog });
+      dispatcher.handleDispatch(config.id, dispatch({ externalKey: `${provider}:dm:principal`, source: { im: provider } }), out.send);
+      await tick(30);
+      expect(resolver).toHaveBeenCalledWith('bot-one', `${provider}:dm:principal`, undefined, provider);
+      expect(fake.calls[0]).toMatchObject({ sessionId: 'companion-lane', companionBotId: 'bot-one', isNew: false });
+      dispatcher.handleDispatch(config.id, dispatch({ requestId: 'req-other', externalKey: 'x:thread:principal', source: { im: 'x' } }), out.send);
+      await tick(30);
+      expect(fake.calls).toHaveLength(1);
+      expect(resolver).toHaveBeenCalledTimes(1);
+      fake.finish();
+      await tick(30);
+      dispatcher.dispose();
+    },
+  );
 });

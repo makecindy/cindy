@@ -35,7 +35,7 @@ export interface ResourceUsageOwnerWindow {
 export interface ResourceUsageWindowControllerDeps {
   createWindow: () => BrowserWindow;
   /** Optional surface adapter; defaults preserve the resource monitor. */
-  activityChannel?: string;
+  activityChannel?: string | null;
   activityPayload?: (active: boolean) => unknown;
   localeChannel?: string;
   prewarmWork?: boolean;
@@ -49,6 +49,10 @@ export interface ResourceUsageWindowControllerDeps {
   onBeforeShow?: (window: BrowserWindow) => void;
   /** Pointer previews should leave the foreground application's keyboard focus alone. */
   showWindow?: (win: BrowserWindow) => void;
+  /** Task windows leave the cache after their first presentation and own their lifetime. */
+  transferWindow?: (win: BrowserWindow, trigger: 'presentation-ready' | 'timeout') => void;
+  /** Opt into the same bounded recovery for a hidden cache, with caller-owned scheduling. */
+  recoverHiddenWindow?: () => void;
   hideWindow?: (win: BrowserWindow) => void;
   onCloseRequested?: (window: BrowserWindow) => void;
   onUnavailable?: () => void;
@@ -98,6 +102,12 @@ export class ResourceUsageWindowController {
     this.ensureWindow();
   }
 
+  getPresentationReadyWindow(): BrowserWindow | null {
+    return this.presentationReady && this.winRef && !this.winRef.isDestroyed()
+      ? this.winRef
+      : null;
+  }
+
   /** A reused editor is about to receive a different document; wait for its first paint. */
   resetPresentation(): void {
     this.presentationReady = false;
@@ -116,7 +126,7 @@ export class ResourceUsageWindowController {
       log.warn('resource-usage open from non-main window ignored');
       return false;
     }
-    this.automaticRecoveryAttempts = 0;
+    this.resetRecoveryBudget();
     this.clearRecoveryStabilityTimeout();
     this.prewarmAwaitingRenderer = false;
     this.clearPrewarmTimeout();
@@ -254,6 +264,10 @@ export class ResourceUsageWindowController {
     return this.samplingActive;
   }
 
+  resetRecoveryBudget(): void {
+    this.automaticRecoveryAttempts = 0;
+  }
+
   private ensureWindow(): BrowserWindow | null {
     if (this.winRef && !this.winRef.isDestroyed()) return this.winRef;
     let win: BrowserWindow;
@@ -276,10 +290,10 @@ export class ResourceUsageWindowController {
     // OS 扫描必须等用户显式 open；其他平台保留既有首份快照预热体验。
     this.samplingActive = this.pendingOpen || (this.deps.prewarmWork ?? this.platform() !== 'win32');
     this.destroyingWindow = false;
-    this.applyNativeTitle(win);
+    if (!this.deps.transferWindow) this.applyNativeTitle(win);
     if (this.locale) this.sendLocale(win, this.locale);
     win.on('close', (event) => {
-      if (this.destroyingWindow || this.disposed) return;
+      if (win !== this.winRef || this.destroyingWindow || this.disposed) return;
       event.preventDefault();
       if (this.deps.onCloseRequested) this.deps.onCloseRequested(win);
       else this.hideWindow(win);
@@ -298,6 +312,7 @@ export class ResourceUsageWindowController {
     // index.html 的 <title>Cindy</title> 会在每次导航发出 page-title-updated，
     // 不拦截的话 Mission Control / 任务栏会把本地化标题盖回 Cindy。
     win.webContents.on('page-title-updated', (event) => {
+      if (win !== this.winRef || this.deps.transferWindow) return;
       event.preventDefault();
       this.applyNativeTitle(win);
     });
@@ -336,14 +351,22 @@ export class ResourceUsageWindowController {
         return;
       }
       if (!this.presentationReady) {
-        this.showAndFocus(win);
+        this.showAndFocus(win, 'timeout');
         log.warn('resource-usage presentation timed out; showing fallback state');
       }
     }, this.deps.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS);
     this.openTimeout.unref?.();
   }
 
-  private showAndFocus(win: BrowserWindow): void {
+  private showAndFocus(
+    win: BrowserWindow,
+    trigger: 'presentation-ready' | 'timeout' = 'presentation-ready',
+  ): void {
+    if (this.deps.transferWindow) {
+      this.resetWindowState();
+      this.deps.transferWindow(win, trigger);
+      return;
+    }
     this.prewarmAwaitingRenderer = false;
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
@@ -477,7 +500,7 @@ export class ResourceUsageWindowController {
   private setSamplingActive(win: BrowserWindow, active: boolean): void {
     this.samplingActive = active;
     this.deps.onActivityChanged?.(win, active);
-    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    if (this.deps.activityChannel === null || win.isDestroyed() || win.webContents.isDestroyed()) return;
     try {
       win.webContents.send(this.deps.activityChannel ?? RESOURCE_USAGE_WINDOW_SAMPLING_ACTIVE_CHANNEL, this.deps.activityPayload?.(active) ?? active);
     } catch {
@@ -596,17 +619,21 @@ export class ResourceUsageWindowController {
 
   private invalidateWindow(win: BrowserWindow, reason: string): void {
     if (win !== this.winRef || win.isDestroyed()) return;
-    const reopen = this.pendingOpen || this.visible;
+    const reopen = !this.deps.transferWindow && (this.pendingOpen || this.visible);
     const owner = this.lastOwner;
     log.warn('resource-usage cached window invalidated', { reason, reopen });
     this.destroyCachedWindow(win, { preserveOwner: reopen });
-    if (!reopen || this.disposed) return;
+    if (this.disposed || (!reopen && !this.deps.recoverHiddenWindow)) return;
     if (this.automaticRecoveryAttempts >= MAX_AUTOMATIC_RECOVERY_ATTEMPTS) {
       log.error('resource-usage automatic recovery exhausted', { reason });
       this.deps.onUnavailable?.();
       return;
     }
     this.automaticRecoveryAttempts += 1;
+    if (!reopen) {
+      this.deps.recoverHiddenWindow?.();
+      return;
+    }
     this.pendingOpen = true;
     this.unbindOwnerVisibility();
     this.lastOwner = owner && !owner.isDestroyed() ? owner : null;

@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, net::{SocketAddr, UdpSocket}, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, net::{SocketAddr, UdpSocket}, rc::Rc, sync::{Arc, RwLock}, time::Instant};
 use agent_net_core::{Config, Crypto, Endpoint, Incoming, PathAddress, Priority, RecoveryPolicy, StreamEvent};
 use serde_json::{Value, json};
 use crate::{bytes, crypto::NativeCrypto, encoded, text, udp_paths::{self, Credentials, Intercepted, RelayUdp, Stun, Udp}};
@@ -35,8 +35,14 @@ const MAX_REPORTED_STREAMS: usize = 40;
 /// `relay-udp-health`（2026-11-23）：中转 UDP 只通登记、不通数据时退回 WebSocket（数据静默、发出的数据不被确认、`relayStalled`
 /// 报的请求超时；冷却 30 秒、5 分钟、30 分钟），`poll` 报 `relayRoute`（走 UDP 还是 WebSocket、登记往返、停用原因）与套接字的
 /// `udpTraffic`。和电脑端 WASM 传输（relayUdp.ts）一致。
-const FEATURES: [&str; 10] = ["stream-buffered", "stun", "relay-udp-v2", "native-wait", "binary-io", "stream-levels", "stream-retired", "probe-grants",
-    "relay-udp-health", "path-routing"];
+/// `udp-rebind`（2026-11-26）：换网（`migrate`）、UDP 发送连续报错/致命 fd 错误（`EPIPE`/`EBADF`/`ENOTSOCK`）或静默黑洞时
+/// 重建底层 `UdpSocket`（不中断既有加密连接和中转通道），`Waiter` 自动跟踪新套接字，并在 `poll` 中上报 `udpPort` / `udpRebind`。
+/// `relay-udp-outbound-control`（2026-11-29）：`admit` 条目支持可选 `relayUdpSend: false`，保留中转 UDP 入站接收映射
+/// （`relay_links`），仅把该对端的出站数据包交给 JS（供 WebRTC DataChannel 承载），避免对端回退中转时丢包。
+/// `ipv6-udp`（2026-12-01）：附带非阻塞 IPv6 UDP 套接字（`[::]:0`）与 RFC 7050 NAT64 `/96` 合成回退，
+/// 在纯 IPv6 蜂窝网络与原生 IPv6 双端直连下收发 UDP，并在 `identity` / `poll` / `udpRebind` 中上报 `udpPortV6`。
+const FEATURES: [&str; 13] = ["stream-buffered", "stun", "relay-udp-v2", "native-wait", "binary-io", "stream-levels", "stream-retired", "probe-grants",
+    "relay-udp-health", "path-routing", "udp-rebind", "relay-udp-outbound-control", "ipv6-udp"];
 /// Relayed datagrams the application still has to carry over its relay WebSocket; beyond this the oldest go (the
 /// transport resends them). Only fills while the application does not poll.
 const MAX_OUTBOX: usize = 1024;
@@ -44,6 +50,12 @@ const MAX_OUTBOX: usize = 1024;
 const MAX_PUMP_WAKE_MS: u64 = 250;
 /// Stream writes in one `io` call; the application sends a turn's worth (at most a megabyte).
 const MAX_IO_WRITES: usize = 1024;
+/// Rebind timing and caps (mirrors packages/agent-net/src/transport.ts).
+const NETWORK_REBIND_COOLDOWN_US: u64 = 3_000_000;
+const BLACKHOLE_TIMEOUT_US: u64 = 4_000_000;
+const UDP_HEALTH_POLL_US: u64 = 1_000_000;
+const MAX_AUTO_REBINDS_WITHOUT_INBOUND: u32 = 2;
+const AUTO_REBIND_COOLDOWNS_US: [u64; 3] = [10_000_000, 30_000_000, 120_000_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Address { Udp(SocketAddr), Link(u32) }
@@ -80,6 +92,8 @@ pub struct NativeEngine {
     /// Relay link ↔ the device's tag in relay UDP packets, from the admitted peers' relay device ids.
     relay_tags: BTreeMap<u32, [u8; 8]>,
     relay_links: BTreeMap<[u8; 8], u32>,
+    /// Links currently carried over a JS WebRTC overlay (`relayUdpSend: false`): excluded from relay-UDP health accounting.
+    rtc_links: BTreeSet<u32>,
     relay_udp: Option<RelayUdp>,
     stun: Option<Stun>,
     local_streams: BTreeMap<u32, BTreeSet<u32>>,
@@ -101,9 +115,23 @@ pub struct NativeEngine {
     reported_hash: u64,
     media: crate::media::MediaCrypto,
     media_http: Option<crate::media_http::MediaHttp>,
-    /// Windows: the UDP socket's arrival event, shared by this engine's waiters (wait.rs).
-    #[cfg(windows)]
-    signal: Option<std::sync::Arc<crate::wait::SocketSignal>>,
+    /// Shared slot read by `Waiter`s so socket rebinds take effect on existing pump/wait threads without recreating the waiter.
+    wait_slot: Arc<RwLock<WaitSlot>>,
+    /// Connections that explicitly prefer relay (`preferRelay: true`), excluded from direct-collapse blackhole detection.
+    prefer_relay: BTreeSet<u32>,
+    /// Per-connection direct state tracked across health checks: `(was_direct, packets_received, retransmitted_segments)`.
+    direct_peers: BTreeMap<u32, (bool, u64, u64)>,
+    socket_opened_at: u64,
+    last_udp_alive_at: Option<u64>,
+    last_rebind_at: Option<u64>,
+    auto_rebind_streak: u32,
+    auto_rebinds_without_inbound: u32,
+    direct_collapse_at: Option<u64>,
+    raw_udp_inbound: u64,
+    last_observed_raw_udp_inbound: u64,
+    last_health_check_at: u64,
+    udp_rebind_gen: u64,
+    last_rebind_reason: Option<&'static str>,
 }
 
 impl NativeEngine {
@@ -121,14 +149,17 @@ impl NativeEngine {
         let udp = if udp_enabled {
             let socket = UdpSocket::bind("0.0.0.0:0").map_err(|_| "UDP_BIND_FAILED")?;
             socket.set_nonblocking(true).map_err(|_| "UDP_SETUP_FAILED")?;
-            Some(Udp::new(socket))
+            let socket_v6 = udp_paths::bind_optional_v6();
+            Some(Udp::with_sockets(socket, socket_v6, [0, 0]))
         } else { None };
-        #[cfg(windows)]
-        let signal = udp.as_ref().and_then(|udp| crate::wait::SocketSignal::new(udp.socket())).map(std::sync::Arc::new);
-        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), relay_udp: None,
+        let wait_slot = Arc::new(RwLock::new(WaitSlot::from_udp(udp.as_ref())));
+        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), relay_udp: None,
             stun: None, local_streams: BTreeMap::new(), udp, clock: Instant::now(), now: 0,
             streams: BTreeMap::new(), finishing: BTreeMap::new(), poisoned: false, outbox: Vec::new(), stash: None, blobs: Vec::new(),
-            reported: String::new(), reported_hash: 0, media: Default::default(), media_http: None, #[cfg(windows)] signal })
+            reported: String::new(), reported_hash: 0, media: Default::default(), media_http: None, wait_slot,
+            prefer_relay: BTreeSet::new(), direct_peers: BTreeMap::new(), socket_opened_at: 0, last_udp_alive_at: None,
+            last_rebind_at: None, auto_rebind_streak: 0, auto_rebinds_without_inbound: 0, direct_collapse_at: None,
+            raw_udp_inbound: 0, last_observed_raw_udp_inbound: 0, last_health_check_at: 0, udp_rebind_gen: 0, last_rebind_reason: None })
     }
     fn config(enhanced_transport: bool) -> Config {
         if !enhanced_transport { return Config { max_packet_size: MAX_PACKET_SIZE, ..Config::default() }; }
@@ -153,7 +184,8 @@ impl NativeEngine {
         if text(command, "op")?.starts_with("media") { return self.media.command(&self.crypto, command); }
         match text(command, "op")? {
             "identity" => Ok(json!({"deviceId":self.device_id,"signingKey":encoded(self.crypto.signing_public()),
-                "transportKey":encoded(&self.crypto.static_public()),"udpPort":self.udp.as_ref().and_then(|s| s.socket().local_addr().ok()).map(|a|a.port()),
+                "transportKey":encoded(&self.crypto.static_public()),"udpPort":self.udp_port(),
+                "udpPortV6":self.udp_port_v6(),
                 "features":if self.enhanced_transport { FEATURES.as_slice() } else { &[] }})),
             "sign" => {
                 let value = text(command, "text")?;
@@ -189,7 +221,9 @@ impl NativeEngine {
                 if !self.admitted.borrow().values().any(|id| *id == link) { return Err("PEER_NOT_ADMITTED"); }
                 let data = bytes(&command["data"])?;
                 if data.len() > IO_SIZE { return Err("DATAGRAM_TOO_LARGE"); }
-                if let Some(relay) = &mut self.relay_udp { relay.note_inbound(false); }
+                if let Some(relay) = &mut self.relay_udp {
+                    if !self.rtc_links.contains(&link) { relay.note_inbound(false); }
+                }
                 self.endpoint.on_datagram(self.now, from, &data);
                 Ok(Value::Null)
             },
@@ -233,6 +267,8 @@ impl NativeEngine {
                 self.streams.remove(&id);
                 self.finishing.remove(&id);
                 self.local_streams.remove(&id);
+                self.prefer_relay.remove(&id);
+                self.direct_peers.remove(&id);
                 Ok(json!(self.endpoint.close(id).is_some()))
             },
             "probe" => Ok(json!(self.endpoint.probe(self.now, number(command, "id")?, address(&command["address"])?))),
@@ -241,13 +277,40 @@ impl NativeEngine {
                 self.send_now();
                 Ok(json!(started))
             },
-            "preferRelay" => Ok(json!(self.endpoint.set_prefer_relay(number(command, "id")?, command["prefer"] == true))),
+            "preferRelay" => {
+                let id = number(command, "id")?;
+                let prefer = command["prefer"] == true;
+                if prefer { self.prefer_relay.insert(id); } else { self.prefer_relay.remove(&id); }
+                Ok(json!(self.endpoint.set_prefer_relay(id, prefer)))
+            },
             "migrate" => {
-                // A new network: connections send from the new address at once; ask STUN again and re-probe relay UDP.
-                self.endpoint.on_local_address_change(self.now);
-                if let Some(stun) = &mut self.stun { stun.restart(); }
-                if let Some(relay) = &mut self.relay_udp && let Some(socket) = &self.udp { relay.network_changed(self.now, socket); }
-                Ok(Value::Null)
+                // Explicit network/proxy change: lift auto-rebind caps and rebind the UDP socket to escape
+                // descriptors invalidated by macOS transparent proxies; if still in cooldown, refresh in place.
+                self.auto_rebinds_without_inbound = 0;
+                self.auto_rebind_streak = 0;
+                self.direct_collapse_at = None;
+                let rebound = self.trigger_rebind("network-changed");
+                if !rebound {
+                    self.endpoint.on_local_address_change(self.now);
+                    if let Some(stun) = &mut self.stun { stun.restart(); }
+                    if let (Some(relay), Some(socket)) = (&mut self.relay_udp, &self.udp) { relay.network_changed(self.now, socket); }
+                }
+                Ok(json!({"udpPort": self.udp_port(), "udpPortV6": self.udp_port_v6(), "rebound": rebound}))
+            },
+            "rebind" => {
+                let reason = match command["reason"].as_str().unwrap_or("network-changed") {
+                    "network-changed" => "network-changed",
+                    "send-errors" => "send-errors",
+                    "udp-blackhole" => "udp-blackhole",
+                    _ => return Err("INVALID_ARGUMENT"),
+                };
+                if reason == "network-changed" {
+                    self.auto_rebinds_without_inbound = 0;
+                    self.auto_rebind_streak = 0;
+                    self.direct_collapse_at = None;
+                }
+                let rebound = self.trigger_rebind(reason);
+                Ok(json!({"udpPort": self.udp_port(), "udpPortV6": self.udp_port_v6(), "rebound": rebound}))
             },
             "stun" => {
                 if self.udp.is_none() { return Err("UDP_DISABLED"); }
@@ -296,17 +359,21 @@ impl NativeEngine {
         let entries = command["peers"].as_array().filter(|p| p.len() <= MAX_PEERS).ok_or("INVALID_PEER_LIST")?;
         let mut next = BTreeMap::new();
         let mut links = BTreeSet::new();
-        let (mut tags, mut tagged) = (BTreeMap::new(), BTreeMap::new());
+        let (mut tags, mut tagged, mut rtc_links) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
         for peer in entries {
             let key: [u8; 32] = bytes(&peer["key"])?.try_into().map_err(|_| "INVALID_PUBLIC_KEY")?;
             let link = number(peer, "link")?;
             if link == 0 || next.insert(key, link).is_some() || !links.insert(link) { return Err("DUPLICATE_PEER"); }
+            let rtc_excluded = peer["relayUdpSend"].as_bool() == Some(false);
+            if rtc_excluded { rtc_links.insert(link); }
             // Older JS sends no relay device id: that peer stays on the relay WebSocket.
             if let Some(relay_id) = peer["relayId"].as_str() {
                 if relay_id.is_empty() || relay_id.len() > 256 { return Err("INVALID_RELAY_ID"); }
                 let tag = udp_paths::peer_hash(relay_id);
-                tags.insert(link, tag);
                 tagged.insert(tag, link);
+                if !rtc_excluded {
+                    tags.insert(link, tag);
+                }
             }
         }
         let removed: Vec<u32> = self.endpoint.ids().filter(|id| self.endpoint.connection(*id)
@@ -315,8 +382,141 @@ impl NativeEngine {
         *self.admitted.borrow_mut() = next;
         self.relay_tags = tags;
         self.relay_links = tagged;
-        for id in removed { self.endpoint.close(id); self.streams.remove(&id); self.finishing.remove(&id); self.local_streams.remove(&id); }
+        self.rtc_links = rtc_links;
+        for id in removed {
+            self.endpoint.close(id);
+            self.streams.remove(&id);
+            self.finishing.remove(&id);
+            self.local_streams.remove(&id);
+            self.prefer_relay.remove(&id);
+            self.direct_peers.remove(&id);
+        }
         Ok(Value::Null)
+    }
+    fn udp_port(&self) -> Option<u16> {
+        self.udp.as_ref().and_then(|s| s.socket().local_addr().ok()).map(|a| a.port())
+    }
+    fn udp_port_v6(&self) -> Option<u16> {
+        self.udp.as_ref().and_then(Udp::port_v6)
+    }
+    fn note_udp_alive(&mut self, at: u64) {
+        if self.last_udp_alive_at.is_none_or(|prev| at > prev) { self.last_udp_alive_at = Some(at); }
+        if at > self.socket_opened_at {
+            self.auto_rebind_streak = 0;
+            self.auto_rebinds_without_inbound = 0;
+        }
+    }
+    /// Safely rebinds the UDP socket in place without tearing down established peer connections or the relay WebSocket.
+    /// Bounded by cooldowns and a no-inbound retry cap so firewalled environments never spin-rebind.
+    fn trigger_rebind(&mut self, reason: &'static str) -> bool {
+        if self.udp.is_none() { return false; }
+        let now = self.now;
+        if reason != "network-changed" {
+            let had_inbound_on_socket = self.last_udp_alive_at.is_some_and(|at| at >= self.socket_opened_at);
+            let max_auto = if reason == "udp-blackhole" && !had_inbound_on_socket { 1 } else { MAX_AUTO_REBINDS_WITHOUT_INBOUND };
+            if self.auto_rebinds_without_inbound >= max_auto { return false; }
+            let cooldown = AUTO_REBIND_COOLDOWNS_US[(self.auto_rebind_streak as usize).min(AUTO_REBIND_COOLDOWNS_US.len() - 1)];
+            if self.last_rebind_at.is_some_and(|at| now.saturating_sub(at) < cooldown) { return false; }
+            self.auto_rebind_streak = self.auto_rebind_streak.saturating_add(1);
+            self.auto_rebinds_without_inbound = self.auto_rebinds_without_inbound.saturating_add(1);
+        } else if self.last_rebind_at.is_some_and(|at| now.saturating_sub(at) < NETWORK_REBIND_COOLDOWN_US) {
+            return false;
+        }
+        let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else { return false; };
+        if socket.set_nonblocking(true).is_err() { return false; }
+        let socket_v6 = udp_paths::bind_optional_v6();
+        let traffic = self.udp.as_ref().map_or([0, 0], Udp::traffic);
+        let new_udp = Udp::with_sockets(socket, socket_v6, traffic);
+        let next_slot = WaitSlot::from_udp(Some(&new_udp));
+        self.udp = Some(new_udp);
+        if let Ok(mut slot) = self.wait_slot.write() { *slot = next_slot; }
+        self.last_rebind_at = Some(now);
+        self.socket_opened_at = now;
+        self.direct_collapse_at = None;
+        self.udp_rebind_gen = self.udp_rebind_gen.saturating_add(1);
+        self.last_rebind_reason = Some(reason);
+        self.endpoint.on_local_address_change(now);
+        if let Some(stun) = &mut self.stun { stun.restart(); }
+        if let (Some(relay), Some(udp)) = (&mut self.relay_udp, &self.udp) { relay.network_changed(now, udp); }
+        true
+    }
+    /// Mirrors transport.ts `checkUdpHealth`: detects silent UDP blackholes (all direct peers collapsing back to relay
+    /// or relay UDP registrations staying unacked with zero valid UDP inbound) and triggers a bounded rebind.
+    fn check_udp_health(&mut self) {
+        if self.udp.is_none() || self.now.saturating_sub(self.last_health_check_at) < UDP_HEALTH_POLL_US { return; }
+        self.last_health_check_at = self.now;
+        let now = self.now;
+        let udp_inbound_moved = self.raw_udp_inbound > self.last_observed_raw_udp_inbound;
+        self.last_observed_raw_udp_inbound = self.raw_udp_inbound;
+        if let Some(verified) = self.relay_udp.as_ref().and_then(RelayUdp::verified_at) {
+            self.note_udp_alive(verified);
+        }
+        let mut direct_count = 0usize;
+        let mut direct_retransmitting_without_udp = false;
+        let mut unwanted_relay_count = 0usize;
+        let mut collapsed_this_tick = false;
+        let mut live_ids = BTreeSet::new();
+        let ids: Vec<u32> = self.endpoint.ids().take(MAX_CONNECTIONS).collect();
+        for id in ids {
+            live_ids.insert(id);
+            let Some(conn) = self.endpoint.connection(id) else { continue; };
+            if !conn.is_established() || conn.is_dead() { continue; }
+            let stats = conn.stats();
+            let prev = self.direct_peers.get(&id).copied();
+            let is_direct = matches!(self.endpoint.peer_addr(id), Some(Address::Udp(_)));
+            if is_direct {
+                direct_count += 1;
+                if prev.is_none_or(|(was_direct, prev_rx, _)| !was_direct || (stats.packets_received > prev_rx && udp_inbound_moved)) {
+                    self.note_udp_alive(now);
+                } else if !udp_inbound_moved && prev.is_some_and(|(_, _, prev_retx)| stats.retransmitted_segments > prev_retx) {
+                    direct_retransmitting_without_udp = true;
+                }
+                self.direct_peers.insert(id, (true, stats.packets_received, stats.retransmitted_segments));
+            } else if matches!(self.endpoint.peer_addr(id), Some(Address::Link(_))) {
+                if !self.prefer_relay.contains(&id) {
+                    unwanted_relay_count += 1;
+                    if prev.is_some_and(|(was_direct, _, _)| was_direct) { collapsed_this_tick = true; }
+                }
+                self.direct_peers.insert(id, (false, stats.packets_received, stats.retransmitted_segments));
+            }
+        }
+        self.direct_peers.retain(|id, _| live_ids.contains(id));
+        let silent_long_enough = self.last_udp_alive_at.is_none_or(|at| now.saturating_sub(at) >= BLACKHOLE_TIMEOUT_US);
+        if direct_count > 0 {
+            self.direct_collapse_at = None;
+            if direct_retransmitting_without_udp
+                && let (Some(relay), Some(udp)) = (&mut self.relay_udp, &self.udp)
+            {
+                relay.probe_registration_now(now, udp);
+            }
+            let relay_verified_on_socket = self.relay_udp.as_ref().and_then(RelayUdp::verified_at)
+                .is_some_and(|at| at >= self.socket_opened_at);
+            let relay_unacked = self.relay_udp.as_ref().is_some_and(|r| r.unacked_duration_us(now) >= BLACKHOLE_TIMEOUT_US);
+            if relay_verified_on_socket && relay_unacked && silent_long_enough {
+                self.trigger_rebind("udp-blackhole");
+            }
+            return;
+        }
+        if collapsed_this_tick && unwanted_relay_count > 0 {
+            self.direct_collapse_at.get_or_insert(now);
+            if let (Some(relay), Some(udp)) = (&mut self.relay_udp, &self.udp) {
+                relay.probe_registration_now(now, udp);
+            }
+        }
+        if let Some(collapse_at) = self.direct_collapse_at {
+            if self.last_udp_alive_at.is_some_and(|at| at > collapse_at) || unwanted_relay_count == 0 {
+                self.direct_collapse_at = None;
+            } else if now.saturating_sub(collapse_at) >= BLACKHOLE_TIMEOUT_US {
+                self.trigger_rebind("udp-blackhole");
+                return;
+            } else if let (Some(relay), Some(udp)) = (&mut self.relay_udp, &self.udp) {
+                relay.probe_registration_now(now, udp);
+            }
+        }
+        let relay_unacked = self.relay_udp.as_ref().is_some_and(|r| r.unacked_duration_us(now) >= BLACKHOLE_TIMEOUT_US);
+        if relay_unacked && silent_long_enough {
+            self.trigger_rebind("udp-blackhole");
+        }
     }
     /// After a panic inside an engine call: every later call fails (`NATIVE_ENGINE_FAILURE`) instead of using half-updated state.
     pub fn poison(&mut self) { self.poisoned = true; }
@@ -361,7 +561,9 @@ impl NativeEngine {
             let data = next(&datagram[1])?;
             // As the `datagram` operation: only a relay link admitted right now, never a UDP source address.
             if link > 0 && self.admitted.borrow().values().any(|id| *id == link) {
-                if let Some(relay) = &mut self.relay_udp { relay.note_inbound(false); }
+                if let Some(relay) = &mut self.relay_udp {
+                    if !self.rtc_links.contains(&link) { relay.note_inbound(false); }
+                }
                 self.endpoint.on_datagram(self.now, Address::Link(link), data);
             }
         }
@@ -413,12 +615,16 @@ impl NativeEngine {
                 .is_some_and(|connection| connection.connection().has_unread() || connection.has_probe_rtt()))
     }
     /// The states `signature` reads from a `collect` result, read from the engine itself: whether relay UDP is up, the mapped
-    /// addresses, and which connections exist, established or gone, over which path. Equal hashes, unchanged states.
+    /// addresses, the bound UDP port/rebind generation, and which connections exist, established or gone, over which path.
     fn state_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.udp_rebind_gen.hash(&mut hasher);
+        self.udp_port().hash(&mut hasher);
+        self.udp_port_v6().hash(&mut hasher);
         self.relay_udp.as_ref().is_some_and(|relay| relay.up(self.now)).hash(&mut hasher);
         self.stun.as_ref().map(Stun::mapped).unwrap_or_default().hash(&mut hasher);
+        self.stun.as_ref().map(Stun::observations).unwrap_or_default().hash(&mut hasher);
         for id in self.endpoint.ids().take(MAX_CONNECTIONS) {
             let Some(connection) = self.endpoint.connection(id) else { continue; };
             (id, connection.is_established(), connection.is_dead(), connection.closed_by_peer()).hash(&mut hasher);
@@ -428,16 +634,19 @@ impl NativeEngine {
         hasher.finish()
     }
     /// A second handle on the UDP socket, to wait for a datagram on another thread while this engine stays usable.
+    /// Shares `wait_slot` so rebinding the UDP socket automatically redirects existing waiters to the new descriptor.
     pub fn waiter(&self) -> Waiter {
-        Waiter { socket: self.udp.as_ref().and_then(|udp| udp.socket().try_clone().ok()), #[cfg(windows)] signal: self.signal.clone() }
+        Waiter { slot: self.wait_slot.clone() }
     }
     fn network(&mut self) {
         let mut io = [0u8; IO_SIZE];
         let now = self.now;
+        let mut udp_alive_from_recv = false;
         if let Some(socket) = &self.udp {
             for _ in 0..256 {
                 match socket.recv_from(&mut io) {
                     Ok((len, from)) => {
+                        self.raw_udp_inbound = self.raw_udp_inbound.saturating_add(1);
                         let packet = &io[..len];
                         // Relay UDP and STUN answers share this port; like the Desktop driver's `intercept`, they never reach the core.
                         if let Some(relay) = &mut self.relay_udp {
@@ -448,13 +657,17 @@ impl NativeEngine {
                                     // Only a peer admitted right now: anyone else's relayed datagram is dropped here.
                                     if let Some(link) = self.relay_links.get(&source) {
                                         relay.note_inbound(true);
+                                        udp_alive_from_recv = true;
                                         self.endpoint.on_datagram(now, Address::Link(*link), datagram);
                                     }
                                     continue;
                                 },
                             }
                         }
-                        if self.stun.as_mut().is_some_and(|stun| stun.intercept(packet)) { continue; }
+                        if self.stun.as_mut().is_some_and(|stun| stun.intercept(packet)) {
+                            udp_alive_from_recv = true;
+                            continue;
+                        }
                         self.endpoint.on_datagram(now, Address::Udp(from), packet);
                     },
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -465,7 +678,7 @@ impl NativeEngine {
                 relay.tick(now, socket);
                 if relay.sample_due(now) {
                     let send_stats: Vec<(u32, bool, u64, u64, u64)> = self.endpoint.ids().filter_map(|id| {
-                        let is_relay = matches!(self.endpoint.peer_addr(id), Some(Address::Link(_)));
+                        let is_relay = matches!(self.endpoint.peer_addr(id), Some(Address::Link(link)) if !self.rtc_links.contains(&link));
                         let stats = self.endpoint.connection(id)?.stats();
                         Some((id, is_relay, stats.retransmitted_segments, stats.packets_sent, stats.acknowledged_bytes))
                     }).collect();
@@ -476,8 +689,14 @@ impl NativeEngine {
             }
             if let Some(stun) = &mut self.stun { stun.tick(now, socket, NativeCrypto::random::<12>); }
         }
+        if udp_alive_from_recv { self.note_udp_alive(now); }
         self.endpoint.tick(now);
         self.transmit(&mut io);
+        if self.udp.as_ref().is_some_and(Udp::take_send_error_trigger) {
+            self.trigger_rebind("send-errors");
+        } else {
+            self.check_udp_health();
+        }
     }
     /// Sends what the core has due now: directly, over relay UDP, or into the outbox for the application's relay WebSocket.
     fn transmit(&mut self, io: &mut [u8; IO_SIZE]) {
@@ -582,12 +801,25 @@ impl NativeEngine {
         self.streams.retain(|id,_| live.contains(id));
         self.finishing.retain(|id,_| live.contains(id));
         self.local_streams.retain(|id,_| live.contains(id));
+        self.prefer_relay.retain(|id| live.contains(id));
+        self.direct_peers.retain(|id,_| live.contains(id));
         let mapped: Vec<Value> = self.stun.as_ref().map(Stun::mapped).unwrap_or_default().into_iter()
             .map(|address| json!({"address":address.ip().to_string(),"port":address.port()})).collect();
+        let udp_port = self.udp_port();
+        let udp_port_v6 = self.udp_port_v6();
+        let udp_rebind = self.last_rebind_reason.and_then(|reason| {
+            udp_port.map(|port| json!({"gen": self.udp_rebind_gen, "port": port, "portV6": udp_port_v6, "reason": reason}))
+        });
+        let stun_observations: Vec<Value> = self.stun.as_ref().map(Stun::observations).unwrap_or_default().into_iter()
+            .map(|address| json!({"address":address.ip().to_string(),"port":address.port()})).collect();
         json!({"packets":packets,"accepted":accepted,"connections":connections,"mapped":mapped,
+            "stunObservations":stun_observations,
             "relayUdp":self.relay_udp.as_ref().is_some_and(|relay| relay.up(now)),
             "relayRoute":self.relay_udp.as_ref().map(|relay| relay.route(now)),
-            "udpTraffic":self.udp.as_ref().map(Udp::traffic)})
+            "udpTraffic":self.udp.as_ref().map(Udp::traffic),
+            "udpPort":udp_port,
+            "udpPortV6":udp_port_v6,
+            "udpRebind":udp_rebind})
     }
 }
 
@@ -634,31 +866,62 @@ fn has_work(result: &Value) -> bool {
         || result["connections"].as_array().is_some_and(|all| all.iter().any(|c| filled(&c["events"]) || filled(&c["data"]) || filled(&c["probeRtts"])))
 }
 /// The part of a result the application acts on without any data arriving: which connections exist, whether each is
-/// established or gone and over which path, relay UDP and the mapped addresses. Counters and round trips are left out.
+/// established or gone and over which path, relay UDP, mapped addresses, and UDP port/rebind state. Counters and round trips are left out.
 fn signature(result: &Value) -> String {
-    let mut text = format!("{}|{}", result["relayUdp"], result["mapped"]);
+    let mut text = format!("{}|{}|{}|{}|{}|{}", result["relayUdp"], result["mapped"], result["udpPort"], result["udpPortV6"], result["udpRebind"], result["stunObservations"]);
     for c in result["connections"].as_array().into_iter().flatten() {
         text.push_str(&format!("|{}:{}:{}:{}:{}", c["id"], c["established"], c["dead"], c["closedByPeer"], c["path"]));
     }
     text
 }
 
-/// Waits for a datagram on the engine's UDP socket from any thread; holds no engine state (lib.rs `cindy_agent_net_wait`).
-pub struct Waiter {
-    socket: Option<UdpSocket>,
-    /// Windows: the socket's arrival event, for waits shorter than the system timer's tick (wait.rs).
+struct WaitSlot {
+    sockets: Vec<Arc<UdpSocket>>,
+    /// Windows: arrival events for the engine's IPv4 and optional IPv6 sockets, shared by waiters (wait.rs).
     #[cfg(windows)]
-    signal: Option<std::sync::Arc<crate::wait::SocketSignal>>,
+    signals: Vec<Arc<crate::wait::SocketSignal>>,
+}
+impl WaitSlot {
+    fn from_udp(udp: Option<&Udp>) -> Self {
+        let mut sockets = Vec::with_capacity(2);
+        #[cfg(windows)]
+        let mut signals = Vec::with_capacity(2);
+        if let Some(u) = udp {
+            if let Ok(cloned) = u.socket().try_clone() { sockets.push(Arc::new(cloned)); }
+            #[cfg(windows)]
+            if let Some(sig) = crate::wait::SocketSignal::new(u.socket()) { signals.push(Arc::new(sig)); }
+            if let Some(v6) = u.socket_v6() {
+                if let Ok(cloned) = v6.try_clone() { sockets.push(Arc::new(cloned)); }
+                #[cfg(windows)]
+                if let Some(sig) = crate::wait::SocketSignal::new(v6) { signals.push(Arc::new(sig)); }
+            }
+        }
+        Self { sockets, #[cfg(windows)] signals }
+    }
+}
+
+/// Waits for a datagram on the engine's UDP sockets from any thread; holds no engine state (lib.rs `cindy_agent_net_wait`).
+/// Automatically follows UDP socket rebinds via the shared `WaitSlot`.
+pub struct Waiter {
+    slot: Arc<RwLock<WaitSlot>>,
 }
 impl Waiter {
-    /// True when a datagram is waiting to be read; false after `timeout_ms` without one (or at once without UDP: the
-    /// caller then only has its timers).
+    /// True when a datagram is waiting to be read on IPv4 or IPv6; false after `timeout_ms` without one (or at once without UDP).
     pub fn wait(&self, timeout_ms: u32) -> bool {
+        let guard = self.slot.read().ok();
+        let sockets = guard.as_ref().map(|g| g.sockets.clone()).unwrap_or_default();
         #[cfg(windows)]
-        if let Some(signal) = &self.signal { return signal.wait(timeout_ms); }
-        match &self.socket {
-            Some(socket) => crate::wait::readable(socket, timeout_ms),
-            None => { std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64)); false },
+        let signals = guard.as_ref().map(|g| g.signals.clone()).unwrap_or_default();
+        drop(guard);
+        #[cfg(windows)]
+        if !signals.is_empty() && signals.len() == sockets.len() {
+            return crate::wait::SocketSignal::wait_many(&signals, timeout_ms);
         }
+        if sockets.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
+            return false;
+        }
+        let refs: Vec<&UdpSocket> = sockets.iter().map(Arc::as_ref).collect();
+        crate::wait::readable(&refs, timeout_ms)
     }
 }

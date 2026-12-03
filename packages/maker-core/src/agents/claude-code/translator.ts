@@ -1570,6 +1570,76 @@ function handleAssistant(
   const assistantModel = typeof assistantMeta.model === 'string' && assistantMeta.model
     ? assistantMeta.model
     : undefined;
+  // Complete assistant messages carry per-request usage even when the SDK did not
+  // emit partial stream_event frames (notably child subagents, which also matter on
+  // resumed sessions where cumulative modelUsage cannot be trusted for the first turn,
+  // and on mid-turn abnormal exits where no terminal ResultMessage arrives).
+  // Reusing the same parentStreamKey:requestId segment merges with message_start /
+  // message_delta via field-wise Math.max without double-counting streamed requests.
+  const rawAssistantUsage = (
+    msg.message as {
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+        cache_creation?: { ephemeral_1h_input_tokens?: number };
+      };
+    } | undefined
+  )?.usage;
+  if (rawAssistantUsage && typeof rawAssistantUsage === 'object') {
+    const dIn = rawAssistantUsage.input_tokens ?? 0;
+    const dOut = rawAssistantUsage.output_tokens ?? 0;
+    const dCacheRead = rawAssistantUsage.cache_read_input_tokens ?? 0;
+    const dCacheCreate = rawAssistantUsage.cache_creation_input_tokens ?? 0;
+    const dCacheCreate1h = cacheCreate1hTokensFromUsage(rawAssistantUsage);
+    if (dIn > 0 || dOut > 0 || dCacheRead > 0 || dCacheCreate > 0) {
+      const requestKey = assistantRequestId
+        ? `${parentStreamKey}:${assistantRequestId}`
+        : undefined;
+      const reused = requestKey
+        ? ctx.rt.usageSegmentIdByRequest.get(requestKey)
+        : undefined;
+      const reusedSegmentId =
+        reused?.generation === ctx.turn.generation ? reused.segmentId : undefined;
+      const segmentId =
+        reusedSegmentId ??
+        (!parentToolUseId ? ctx.rt.activeUsageSegmentByParent.get(parentStreamKey) : undefined) ??
+        `claude:${++ctx.rt.usageSegmentSeq}:${parentStreamKey}`;
+      if (requestKey && !reusedSegmentId) {
+        ctx.rt.usageSegmentIdByRequest.set(requestKey, {
+          segmentId,
+          generation: ctx.turn.generation,
+        });
+      }
+      const streamModel = ctx.rt.streamModelByParentToolUseId.get(parentStreamKey);
+      const priceVariant =
+        ctx.rt.activeUsagePriceVariantByParent.get(parentStreamKey) ??
+        ctx.rt.pendingUsagePriceVariantByParent.get(parentStreamKey) ??
+        ctx.turn.nextRequestPriceVariant ??
+        (ctx.getFastMode?.() ? 'priority' : 'standard');
+      const hasCompleteUsageSnapshot = [
+        'input_tokens',
+        'output_tokens',
+        'cache_read_input_tokens',
+      ].every((field) => Object.prototype.hasOwnProperty.call(rawAssistantUsage, field));
+      ctx.tracker.upsertApiCallUsage(
+        segmentId,
+        {
+          id: segmentId,
+          model: assistantModel ?? streamModel ?? ctx.getModel(),
+          priceVariant,
+          inputTokens: dIn,
+          outputTokens: dOut,
+          cacheReadTokens: dCacheRead,
+          cacheCreateTokens: dCacheCreate,
+          ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
+          complete: hasCompleteUsageSnapshot,
+        },
+        { updateContext: !parentToolUseId },
+      );
+    }
+  }
   if (parentToolUseId && assistantModel) {
     ctx.rt.streamModelByParentToolUseId.set(parentToolUseId, assistantModel);
     const actualModel = ctx.rt.resolvedSubagentModelByParentToolUseId.get(parentToolUseId)

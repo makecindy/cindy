@@ -255,6 +255,38 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
   };
 }
 
+// Android stall regression (Lycidas 2026-11: ~35 sessions:activity pushes per 30 s, each
+// notifying every store subscriber). Entry: applyRemotePush. A burst of running steps must
+// notify once within the window; a push that needs the user must notify at once.
+// Minimal failure: three running steps -> three notifications. Tier: unit, fake timers.
+it('coalesces running step pushes and still notifies interaction phases immediately', () => {
+  vi.useFakeTimers();
+  try {
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('s1')]);
+    const notify = vi.fn();
+    const off = remoteSessionStore.subscribe(notify);
+    for (const detail of ['Reading a', 'Reading b', 'Editing c']) {
+      remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+        sessionId: 's1', phase: 'running', compactDetail: detail,
+      });
+    }
+    expect(remoteSessionStore.getSessionLiveActivity('s1')?.compactDetail).toBe('Editing c');
+    expect(notify).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(notify).toHaveBeenCalledTimes(1);
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:activity', {
+      sessionId: 's1', phase: 'needs-interaction', interactionKind: 'permission',
+    });
+    expect(notify).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(notify).toHaveBeenCalledTimes(2);
+    off();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('remoteSessionStore', () => {
   beforeEach(() => remoteSessionStore.clear());
 
@@ -723,6 +755,12 @@ describe('remoteSessionStore', () => {
       expect(renamed).not.toBe(before);
       expect(renamed[0]).toMatchObject({ id: 's1', title: 'Renamed' });
       expect(renamed[0]).not.toHaveProperty('totalTokenUsage');
+
+      // Context usage patches update detail sessions without rebuilding Home.
+      remoteSessionStore.applySessionPatch('dev-1', 's1', { contextTokens: 1200, contextWindow: 200_000 });
+      expect(remoteSessionStore.getHomeSessions()).toBe(renamed);
+      expect(remoteSessionStore.getSessions()[0]).toMatchObject({ contextTokens: 1200, contextWindow: 200_000 });
+      expect(remoteSessionStore.getHomeSessions()[0]).not.toHaveProperty('contextTokens');
       expect(renamed[1]).toBe(before[1]);
       expect(homeChanged).toHaveBeenCalledTimes(1);
 
@@ -731,6 +769,23 @@ describe('remoteSessionStore', () => {
       expect(homeChanged).toHaveBeenCalledTimes(2);
     } finally {
       unsubscribe();
+    }
+  });
+
+  it('fast-path metadata patches update Home preview and fire turn-ended history prefetch listeners', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+    const before = remoteSessionStore.getHomeSessions();
+    const onRefresh = vi.fn();
+    const unsubRefresh = remoteSessionStore.onSessionHistoryPrefetchRequested(onRefresh);
+    try {
+      remoteSessionStore.applySessionPatch('dev-1', 's1', { preview: 'Done!', lastTurnEndedAt: 2000 });
+      const after = remoteSessionStore.getHomeSessions();
+      expect(after).not.toBe(before);
+      expect(after[0]).toMatchObject({ id: 's1', preview: 'Done!', lastTurnEndedAt: 2000 });
+      expect(after[1]).toBe(before[1]);
+      expect(onRefresh).toHaveBeenCalledWith('dev-1', 's1');
+    } finally {
+      unsubRefresh();
     }
   });
 
@@ -4287,6 +4342,18 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessions()[0].title).toBe('New');
   });
 
+  // A disabled provider explicitly sends idle over the existing list patch.
+  // Keep the last preview and overwrite a cached running phase (unit receiver).
+  it('applies serialized plugin shutdown activity to the cached session', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('s1', { source: 'plugin-page', pluginPageActivityPhase: 'running', preview: 'Last activity' }),
+    ]);
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', JSON.parse(JSON.stringify({
+      sessionId: 's1', patch: { pluginPageActivityPhase: 'idle' },
+    })));
+    expect(remoteSessionStore.getSessions()[0]).toMatchObject({ pluginPageActivityPhase: 'idle', preview: 'Last activity' });
+  });
+
   it('fences an older whole-list snapshot after created/patched pushes per device', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1', { title: 'Old' })]);
     const dev1Epoch = remoteSessionStore.captureDeviceSessionListMutationEpoch('dev-1');
@@ -4612,11 +4679,23 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.applyRemotePush('dev-1', 'usage:message-model-mismatch', {
       sessionId: 's1',
       clientId: 'm1',
-      modelMismatch: { selected: 'claude-fable-5', actual: 'claude-opus-4-8' },
+      modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: ' Anthropic ' },
     });
 
     expect(remoteSessionStore.getMessages('s1')[0].agentMeta).toMatchObject({
+      modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
+    });
+
+    // 不带 providerName 的旧端/通用 push 照旧写入，不补空字段。
+    remoteSessionStore.setMessages('s3', [message('m3', 's3')]);
+    remoteSessionStore.applyRemotePush('dev-1', 'usage:message-model-mismatch', {
+      sessionId: 's3',
+      clientId: 'm3',
       modelMismatch: { selected: 'claude-fable-5', actual: 'claude-opus-4-8' },
+    });
+    expect(remoteSessionStore.getMessages('s3')[0].agentMeta?.modelMismatch).toEqual({
+      selected: 'claude-fable-5',
+      actual: 'claude-opus-4-8',
     });
 
     // 字段不全的 push 一律忽略,不写入半截标记。

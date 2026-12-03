@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Install",
+    "installSourceUnverified": "This computer didn’t share the repository for this custom marketplace, so it can’t be installed from your phone. You can update Cindy on that computer, refresh this marketplace and have the Agent try again; here you can only deny it. To install, confirm on the computer.",
     "mcpComplete": "Done",
     "mcpCancel": "Cancel",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "Enter at least {{count}} characters.",
       "tooLong": "Enter no more than {{count}} characters."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Skipped",
+    "answeredByCollaborator": "Answered by another member",
+    "answeredByCollaboratorNamed": "Answered by {{name}}",
+    "partiallyAnswered": "Partially answered ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Answer as follow-up",
+    "cancelFollowUp": "Cancel",
+    "sendFollowUp": "Send follow-up",
+    "followUpDisclaimer": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies.",
+    "answeredByOwner": "Answered by owner",
+    "closeAllAsync": "Close all",
+    "jumpToSourceImages": "View related images",
+    "jumpToSourceContext": "Jump to original question",
+    "followedUpBelow": "Followed up below",
+    "followUpSending": "Sending follow-up…",
+    "addFollowUp": "Add follow-up"
   },
   "kinds": {
     "permission": {
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "Enter one setting on your computer"
   },
   "inputHandoff": {
+    "refreshVerification": "Refresh verification code",
     "originWarning": {
       "insecure": "This page doesn't use a secure connection. What you enter could be read by others.",
       "ip-address": "This page uses an IP address instead of a domain. Make sure it's the site you expect.",

@@ -3,9 +3,12 @@ import { stat } from 'node:fs/promises';
 import { getBlobInfo } from '../../cindy-media/ledger';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current';
 import { getGroupHistoryImages, type GroupHistorySearchLane } from './groupHistorySearch';
-import { parseBlobUrl, resolveSafe } from '../../cindy-media/blobStore.desktop';
+import { createBlobStore } from '../../cindy-media/blobStore';
+import { getUserDataDir } from '../../userDataPath';
 import type { GroupHistoryAccessScope } from './groupHistoryAccess';
 import { DEFAULT_GROUP_WINDOW_RETENTION, recordGroupWindowEntry } from './groupWindowCore';
+
+const { parseBlobUrl, resolveSafe } = createBlobStore({ getUserDataDir });
 
 /** Only host-received, managed media is indexed; never accept a filesystem path or CDN URL. */
 export function receivedImageRefs(attachments: readonly IMAttachment[]) {

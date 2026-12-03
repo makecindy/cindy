@@ -19,10 +19,12 @@ import {
   GROUP_CONTEXT_CURSOR_RETENTION_MS,
   GROUP_WINDOW_ENTRY_TEXT_MAX_BYTES,
   assembleGroupWindowContext,
+  DEFAULT_GROUP_WINDOW_RETENTION,
   getGroupWindowNamespaceStats,
   recordGroupWindowEntry,
   sweepExpiredGroupWindowCursors,
 } from '../groupWindowCore';
+import { createChannelGroupWindow } from '../channelGroupWindow';
 import { searchGroupHistory, getGroupHistoryImages } from '../groupHistorySearch';
 import { receivedHistoryScope, recordReceivedImageMessage } from '../receivedImageHistory';
 
@@ -236,6 +238,43 @@ describe('group history FTS', () => {
 });
 
 describe('group window storage guardrails', () => {
+  // Production entry: shared group-context assembly used by Host and hook
+  // adapters. Minimal failure input: persisted image refs without the desktop
+  // MCP bridge. Tier: unit with in-memory SQLite.
+  it('does not advertise desktop image history tools when the host has no tool bridge', async () => {
+    installGroupHistoryMigrations();
+    const window = createChannelGroupWindow({
+      providerPrefix: 'telegram-host-test',
+      retention: { ...DEFAULT_GROUP_WINDOW_RETENTION },
+      log: { info: vi.fn(), warn: vi.fn() } as never,
+    });
+    await window.record({
+      botId: 'bot',
+      chatId: LANE.chatId,
+      threadId: LANE.threadId,
+      messageId: 'image-history',
+      author: { name: 'sender' },
+      text: '图片上下文',
+      imageRefs: [{ fileId: 'photo-id', name: 'photo.png', mimeType: 'image/png' }],
+      sentAt: Date.now(),
+    });
+    const assemble = (historyMediaToolsAvailable: boolean) => window.buildContextPrefix({
+      botId: 'bot',
+      chatId: LANE.chatId,
+      threadId: LANE.threadId,
+      cursorScope: `host-image-tools-${historyMediaToolsAvailable}`,
+      triggerMessageId: 'none',
+      historyMediaToolsAvailable,
+    });
+
+    await expect(assemble(false)).resolves.toMatchObject({
+      prefix: expect.not.stringContaining('cindy_group_history'),
+    });
+    await expect(assemble(true)).resolves.toMatchObject({
+      prefix: expect.stringContaining('cindy_group_history'),
+    });
+  });
+
   // #7756 review: the existing aggregate tests contain text only. Unit: public
   // writer/stats and real SQLite triggers must charge UTF-8 image metadata on
   // insert, image/provider update, clearing refs and delete, without cross-lane totals.

@@ -49,9 +49,15 @@ describe('history action runtime preparation', () => {
     await expect(cc.prepare('s', 'pi-history')).resolves.toBeNull();
     expect(cc.resume).not.toHaveBeenCalled();
   });
-  it.each(['pi', 'codex'])('restores %s before manual compaction', async (agentKind) => {
+  // acp: the restored plugin engine says whether its agent offers its own `/compact` (acpNativeCompaction.ts).
+  it.each(['pi', 'codex', 'acp'])('restores %s before manual compaction', async (agentKind) => {
     const h = harness({ agentKind });
     await expect(h.prepare('s', 'compact')).resolves.toEqual(h.row);
+  });
+  it('still leaves Claude Code compaction to its input command, without restoring', async () => {
+    const cc = harness({ agentKind: 'cc' });
+    await expect(cc.prepare('s', 'compact')).resolves.toBeNull();
+    expect(cc.resume).not.toHaveBeenCalled();
   });
   it('preserves lookup and native restoration errors without a fresh-session fallback', async () => {
     const h = harness();
