@@ -499,7 +499,7 @@ describe('model group failure handling', () => {
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
     ['Pi giving up after its own retries', { reason: 'pi-gateway-drop' }, 'model'],
-    ['Pi certificate verification failed after native retries', { reason: 'tls-certificate-error' }, 'model'],
+    ['Pi certificate verification failed after native retries', { reason: 'tls-certificate-error' }, 'connection'],
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
     ['a prompt too long for any source', { errorStatus: 400, message: 'prompt too long' }, null],
     ['a structured context error', { reason: 'turn-failed', codexErrorInfo: 'contextWindowExceeded' }, null],
@@ -708,6 +708,7 @@ describe('model group failure handling', () => {
 
   it.each([
     ['a removed model', { reason: 'model_unavailable' }, false],
+    ['Pi certificate verification failed', { reason: 'tls-certificate-error' }, true],
     ['out of credit', { errorStatus: 402 }, true],
   ] as const)('switches source at once on %s, skipping the connection only when it is the connection that failed', async (_name, signals, wholeConnection) => {
     const h = groupHarness();
