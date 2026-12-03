@@ -1,7 +1,7 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { Directory } from "expo-file-system";
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { DURABLE_OUTBOX_PREFIX, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
+import { DURABLE_OUTBOX_PREFIX, hasValidOutboxDestination, type DurableOutboxRecord, type DurableUpload } from "./durableOutbox";
 import type { MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
 import { isAttachmentOssRef } from './attachmentOssRef';
 import { isPeerAttachmentRef } from '@cindy/device-link';
@@ -97,7 +97,7 @@ export function initializeOutboxFiles(): Promise<void> {
       const raw = await AsyncStorage.getItem(key);
       if (raw === null) continue;
       const record = JSON.parse(raw) as DurableOutboxRecord;
-      if (record.version !== 1 || !record.accountId || !record.deviceId
+      if (record.version !== 1 || !record.accountId || !hasValidOutboxDestination(record)
         || !record.item?.sessionId || !record.item.clientId || !Array.isArray(record.uploads)) {
         throw new Error('OUTBOX_STORAGE_INVALID');
       }

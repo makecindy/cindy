@@ -345,7 +345,7 @@ function isLoadableOutboxRecord(
   const row = record as DurableOutboxRecord;
   return row.version === 1
     && row.accountId === owner
-    && (row.chat === undefined ? !!row.deviceId : validChatDestination(row))
+    && hasValidOutboxDestination(row)
     && !!row.item?.sessionId
     && !!row.item.clientId
     && (row.resourceRef === undefined || (row.resourceRef !== null
@@ -367,6 +367,10 @@ function isLoadableOutboxRecord(
     && ["queued", "sending", "confirming", "host-owned", "failed"].includes(row.state)
     && Number.isFinite(row.createdAt)
     && Array.isArray(row.item.attachmentSlots);
+}
+
+export function hasValidOutboxDestination(row: DurableOutboxRecord): boolean {
+  return row.chat === undefined ? !!row.deviceId : validChatDestination(row);
 }
 
 function validChatDestination(row: DurableOutboxRecord): boolean {
