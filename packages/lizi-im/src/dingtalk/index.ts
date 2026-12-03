@@ -983,6 +983,7 @@ interface MarkdownLinePrefix {
   lazyQuote: string;
   listPrefix?: string;
   paragraphContinuation?: boolean;
+  literalMarker?: string;
 }
 
 interface MarkdownBlocks {
@@ -992,34 +993,40 @@ interface MarkdownBlocks {
 }
 
 function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): string[] | null {
-  const { blocks, links, formatting, delimiterRuns } = analysis;
+  const { blocks, formatting } = analysis;
   const chunks: string[] = [];
   let activeFormatting: MarkdownChunkSpan[] = [];
   let start = 0;
   let continuationPrefix = "";
+  let formattingIndex = 0;
 
   while (start < text.length) {
     const sourcePrefix = sourceMarkdownPrefix(text, start, text.slice(start), blocks.prefixes);
     const lazyQuoteLength = continuationPrefix ? 0 : (sourcePrefix.listPrefix ?? sourcePrefix.lazyQuote).length;
+    const escapeLength = sourcePrefix.literalMarker ? 1 : 0;
+    while (formatting[formattingIndex]?.start < start) formattingIndex += 1;
     // Filtering preserves analyzeMarkdown's source order for every chunk.
     const reopening = activeFormatting.map((span) => span.opening).join("");
-    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - reopening.length - continuationPrefix.length - lazyQuoteLength);
+    const maxSourceLength = Math.max(1, OUTBOUND_CHUNK_SIZE - reopening.length - continuationPrefix.length - lazyQuoteLength - escapeLength);
     let splitAt = text.length;
     if (text.length - start > maxSourceLength) {
       splitAt = text.lastIndexOf("\n", start + maxSourceLength);
       if (splitAt < start + OUTBOUND_CHUNK_SIZE / 2) splitAt = start + maxSourceLength;
-      splitAt = safeMarkdownChunkBoundary(splitAt, start, text, links, formatting, delimiterRuns);
+      splitAt = safeMarkdownChunkBoundary(splitAt, start, text, analysis);
     }
 
     const atBoundary = (end: number) => {
-      const spans = formatting.filter((span) => span.start < end && span.end > start);
+      const spans = [
+        ...activeFormatting.filter((span) => span.start < end && span.end > start),
+        ...formatting.slice(formattingIndex, markdownSpanIndex(formatting, end)),
+      ];
       const closing = spans.filter((span) => end < span.end)
         .sort((left, right) => right.start - left.start)
         .map((span) => span.closing).join("");
       return {
         spans,
         closing,
-        length: continuationPrefix.length + lazyQuoteLength + reopening.length + end - start + closing.length,
+        length: continuationPrefix.length + lazyQuoteLength + escapeLength + reopening.length + end - start + closing.length,
       };
     };
     let boundary = atBoundary(splitAt);
@@ -1028,9 +1035,7 @@ function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): stri
         splitAt - (boundary.length - OUTBOUND_CHUNK_SIZE),
         start,
         text,
-        links,
-        formatting,
-        delimiterRuns,
+        analysis,
         true,
       );
       if (nextSplitAt >= splitAt) break;
@@ -1044,9 +1049,7 @@ function chunkMarkdownText(text: string, analysis = analyzeMarkdown(text)): stri
         Math.min(text.length, start + OUTBOUND_CHUNK_SIZE),
         start,
         text,
-        links,
-        formatting,
-        delimiterRuns,
+        analysis,
       );
       boundary = atBoundary(splitAt);
     }
@@ -1100,11 +1103,16 @@ function formatMarkdownChunk(
   const chunkWhitespace = !continuationPrefix && (sourcePrefix.lazyQuote || reopenList || sourcePrefix.paragraphContinuation)
     ? leadingWhitespace.replace(/[ \t]+$/, "")
     : leadingWhitespace;
+  const content = formattedText.slice(contentOffset);
+  const marker = sourcePrefix.literalMarker;
+  const escapedContent = marker && content.startsWith(marker)
+    ? marker.slice(0, -1) + "\\" + marker.at(-1) + content.slice(marker.length)
+    : content;
   return (
     continuationPrefix + chunkWhitespace + (continuationPrefix || reopenList ? "" : sourcePrefix.lazyQuote) +
     blockPrefix +
     (hasFormattedText ? reopening : "") +
-    formattedText.slice(contentOffset) +
+    escapedContent +
     (hasFormattedText ? closing : "") +
     trailingWhitespace
   );
@@ -1129,18 +1137,35 @@ function sourceMarkdownPrefix(text: string, start: number, rawChunk: string, pre
     lazyQuote: atPrefix ? prefix.lazyQuote : "",
     listPrefix: atPrefix && start > 0 ? prefix.listPrefix : undefined,
     paragraphContinuation: atPrefix && prefix.paragraphContinuation,
+    literalMarker: atPrefix ? prefix.literalMarker : undefined,
   };
+}
+
+function markdownSpanIndex(spans: readonly { start: number }[], at: number, afterEqual = false): number {
+  let low = 0;
+  let high = spans.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (spans[middle].start < at || (afterEqual && spans[middle].start === at)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function markdownSpanAt<T extends { start: number; end: number }>(spans: readonly T[], at: number, includeStart = false): T | undefined {
+  // Atomic ranges are sorted and disjoint, including code nested in a link.
+  const span = spans[markdownSpanIndex(spans, at, includeStart) - 1];
+  return span && at < span.end ? span : undefined;
 }
 
 function safeMarkdownChunkBoundary(
   boundary: number,
   chunkStart: number,
   text: string,
-  links: MarkdownChunkSpan[],
-  formatting: MarkdownChunkSpan[],
-  delimiterRuns: Array<{ start: number; end: number }>,
+  analysis: ReturnType<typeof analyzeMarkdown>,
   preferBeforeDelimiter = false,
 ): number {
+  const { links, formatting, delimiterRuns, delimiters } = analysis;
   let result = boundary;
   const maxAdjustments = links.length + formatting.length + 4;
   for (let attempts = 0; attempts < maxAdjustments; attempts += 1) {
@@ -1154,12 +1179,12 @@ function safeMarkdownChunkBoundary(
       result = escapeEnd - 1 > chunkStart ? escapeEnd - 1 : result + 1;
       continue;
     }
-    const run = delimiterRuns.find((span) => span.start < result && result < span.end);
+    const run = markdownSpanAt(delimiterRuns, result);
     if (run) {
       result = run.start > chunkStart ? run.start : run.end;
       continue;
     }
-    const link = links.find((span) => span.start < result && result < span.end);
+    const link = markdownSpanAt(links, result);
     if (link) {
       const next = link.start > chunkStart ? link.start : link.end;
       if (next === result) return result;
@@ -1167,15 +1192,7 @@ function safeMarkdownChunkBoundary(
       continue;
     }
 
-    const delimiter = formatting.find((span) => {
-      const openingEnd = span.start + span.opening.length;
-      const closingStart = span.end - span.closing.length;
-      return (
-        (span.start < result && result < openingEnd) ||
-        (closingStart < result && result < span.end) ||
-        result === closingStart
-      );
-    });
+    const delimiter = delimiters.get(result);
     if (delimiter) {
       const openingEnd = delimiter.start + delimiter.opening.length;
       const closingStart = delimiter.end - delimiter.closing.length;
@@ -1185,7 +1202,7 @@ function safeMarkdownChunkBoundary(
       // closes strong text inside ***). Never move forward into that run:
       // doing so oscillates with the atomic-run adjustment above. The length
       // pass can instead back up into content before reopening the span.
-      const rawRun = delimiterRuns.find((span) => span.start <= tokenStart && tokenStart < span.end);
+      const rawRun = markdownSpanAt(delimiterRuns, tokenStart, true);
       const tokenEnd = Math.max(matchedEnd, rawRun?.end ?? matchedEnd);
       if (preferBeforeDelimiter && result >= closingStart) {
         const next = closingStart > chunkStart + 1
@@ -1219,6 +1236,7 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
   links: MarkdownChunkSpan[];
   formatting: MarkdownChunkSpan[];
   delimiterRuns: Array<{ start: number; end: number }>;
+  delimiters: Map<number, MarkdownChunkSpan>;
 } {
   const code = markdownCodeRanges(text, blocks);
   const blockBoundaries = blocks.boundaries;
@@ -1380,15 +1398,46 @@ function analyzeMarkdown(text: string, blocks = scanMarkdownBlocks(text)): {
   // The close delimiter order is the reverse of the open delimiter order for
   // nested formatting. Chunking walks spans by their opening position.
   formatting.sort((left, right) => left.start - right.start);
+  // Preserve the old first-matching-span priority at each delimiter position.
+  const delimiters = new Map<number, MarkdownChunkSpan>();
+  for (const span of formatting) {
+    for (let at = span.start + 1; at < span.start + span.opening.length; at += 1) {
+      if (!delimiters.has(at)) delimiters.set(at, span);
+    }
+    for (let at = span.end - span.closing.length; at < span.end; at += 1) {
+      if (!delimiters.has(at)) delimiters.set(at, span);
+    }
+  }
+  const links = [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "" }))];
+  for (const [start, prefix] of blocks.prefixes) {
+    if (!prefix.literalMarker) continue;
+    const padding = text.slice(start + prefix.source.length).match(/^[ \t]*/)?.[0].length ?? 0;
+    const markerStart = start + prefix.source.length + padding;
+    // A complete code/link atom owns its contents, including literal markers
+    // on continuation lines. Do not escape them or add a competing atom.
+    if (markdownSpanAt(code, markerStart, true) || markdownSpanAt(linksFound, markerStart, true)) {
+      delete prefix.literalMarker;
+      continue;
+    }
+    links.push({ start: markerStart, end: markerStart + prefix.literalMarker.length, opening: "", closing: "" });
+  }
+  links.sort((left, right) => left.start - right.start);
+  let atomicCount = 0;
+  for (const span of links) {
+    const previous = links[atomicCount - 1];
+    if (previous && span.start < previous.end) previous.end = Math.max(previous.end, span.end);
+    else links[atomicCount++] = span;
+  }
+  links.length = atomicCount;
   return {
     blocks,
     code,
     supported: /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(syntax) ||
       formatting.length > 0 || linksFound.length > 0,
-    links: [...linksFound, ...code.map((range) => ({ ...range, opening: "", closing: "" }))]
-      .sort((left, right) => left.start - right.start),
+    links,
     formatting,
     delimiterRuns,
+    delimiters,
   };
 }
 
@@ -1523,6 +1572,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     let containerIndent = base;
     content = content.slice(containerIndent - quote.length);
     let startsList = false;
+    let literalMarker: string | undefined;
     let hasContainers = quote.length > 0;
     for (;;) {
       const nested = quotedListBase(lineText, containerIndent, quoteDepth);
@@ -1551,7 +1601,10 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       // numbers can still start a list after a block or continue an old list.
       if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth >= quoteDepth &&
         !previous.block && !continuesList &&
-        /^\d/.test(marker) && !/^1[.)]$/.test(marker)) break;
+        /^\d/.test(marker) && !/^1[.)]$/.test(marker)) {
+        literalMarker = marker;
+        break;
+      }
       containerIndent += item.length;
       while (lists.length && (lists.length > physicalListLimit || listColumn(lists[lists.length - 1], true) >= markerColumn ||
         lists[lists.length - 1].quoteDepth > quoteDepth)) lists.pop();
@@ -1579,7 +1632,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     // Apply this after lazy depth is resolved, including when a fence exit
     // cleared the previous paragraph. Keep only still-matched quote parents.
     while (lists.length && lists[lists.length - 1].quoteDepth > quoteDepth) lists.pop();
-    const indentedCode = /^ {4}/.test(content) && (!previous || previous.indentedCode ||
+    const indentedCode = /^ {4}/.test(content) && (!previous || startsList || previous.indentedCode ||
       !previous.content.trim() || previous.block || quoteDepth !== previous.quoteDepth);
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
       previous.indentedCode || indentedCode ||
@@ -1599,7 +1652,12 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
     const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
     const paragraphContinuation = Boolean(previous && !lists.length && !startsList && !block && !indentedCode &&
       previous.content.trim() && !previous.block && previous.quoteDepth === quoteDepth && /^ {4}/.test(content));
-    if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length || paragraphContinuation) {
+    if (!indentedCode && /^ {4}/.test(content)) {
+      const exposed = content.trimStart();
+      literalMarker = markdownListPrefix(exposed)?.marker ??
+        (startsBlock(exposed) || exposed.startsWith(">") ? exposed[0] : undefined);
+    }
+    if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length || paragraphContinuation || literalMarker) {
       const prefixColumns = containerIndent + headingPrefix.length;
       let column = 0;
       let end = 0;
@@ -1623,7 +1681,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
           lastListPrefix = { tail, quoteDepth, heading: headingPrefix, value: listPrefix };
         }
       }
-      prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote, listPrefix: listPrefix || undefined, paragraphContinuation });
+      prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote, listPrefix: listPrefix || undefined, paragraphContinuation, literalMarker });
     }
     previous = { content, quoteDepth, listDepth: lists.length, indentedCode, block };
   }

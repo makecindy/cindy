@@ -225,6 +225,126 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each([["#", "\\#"], ["-", "\\-"], ["2.", "2\\."], ["~~~", "\\~~~"], [">", "\\>"]] as const)(
+    "keeps the indented paragraph marker %s literal after splitting", async (marker, escaped) => {
+      const { host } = makeHost();
+      const fetcher = outboundImageFetcher();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+      try {
+        await im.init();
+        await im.commitFinal({ userId: "owner-1", text: `# Result\n${"a".repeat(2000)}\n    ${marker} ${"b".repeat(4000)}`, terminal: "done" });
+        const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+          .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+        expect(chunks[1].trimStart().startsWith(escaped + " ")).toBe(true);
+        expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+        expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(4000));
+      } finally {
+        await im.dispose();
+      }
+    },
+  );
+
+  it("preserves many short emphasis spans across independent chunks", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = "# Result\n" + "*x* ".repeat(4000).trimEnd();
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.length).toBeGreaterThan(4);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/\*/g, "")).toBe(text.replace(/\*/g, ""));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("keeps a long inline code span beginning on an indented paragraph continuation", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${"a".repeat(2000)}\n    \`\`\`\n${"b".repeat(4000)}\n    \`\`\``;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).content as string);
+      expect(chunks.some((chunk) => chunk.includes("    ```"))).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(4000));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("keeps a whole link containing inline code across a chunk boundary", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const link = `[a \`code\` label](https://example.com/${"p".repeat(60)})`;
+    const text = "# Result\n" + "x".repeat(3480) + " " + link;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.some((chunk) => chunk.includes(link))).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("")).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([
+    ["2.", "", false], ["2)", "", false], ["2.", "> ", false], ["2)", "> ", false],
+    ["2.", "", true], ["2)", "", true], ["2.", "> ", true], ["2)", "> ", true],
+  ] as const)("keeps the ordered marker %s in its paragraph (quote %j, new list %s)", async (marker, quote, list) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${quote}${"a".repeat(2000)}\n${list ? "\n" : ""}${quote}${marker} ${"b".repeat(4000)}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      const expectedMarker = list ? marker : marker.slice(0, -1) + "\\" + marker.at(-1);
+      expect(chunks[1].trimStart().startsWith(quote + expectedMarker + " ")).toBe(true);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(4000));
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([
+    ["-", "-", 5], ["+", "+", 5], ["1.", "2.", 5], ["1)", "2)", 5],
+    ["-", "-", 1], ["+", "+", 1], ["1.", "2.", 1], ["1)", "2)", 1],
+  ] as const)("keeps excess padding in the next %s/%s item (%s spaces)", async (first, next, padding) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n${first} paragraph\n${next}${" ".repeat(padding)}![alt](url)`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(padding === 5 ? text : text.replace("![alt]", "!\\[alt]"));
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([
     ["=", false, false], ["==", false, false], ["=", false, true], ["==", false, true],
     ["paragraph\n=", true, false], ["paragraph\n--", true, false],
