@@ -164,8 +164,11 @@ export async function admitRemotePluginEngineSwitchTarget(
     listEngines(deviceId: string): Promise<{ ok: boolean; result?: unknown }>;
     /** Device Link controllers keep the older wire code. */
     unreachableCode: 'PRECONDITION_FAILED' | 'REMOTE_AGENT_DEVICE_UNREACHABLE';
-    /** The user turned this remote engine off here. */
-    suspended?(engine: PluginEngineView): boolean;
+    /**
+     * Reads which remote engines the user turned off here. Called after the other computer
+     * answers, so a setting saved while waiting still applies.
+     */
+    readSuspended?(): (engine: PluginEngineView) => boolean;
   },
   deviceId: string,
   target: Parameters<typeof admitPluginEngineSwitchTarget>[0],
@@ -177,8 +180,9 @@ export async function admitRemotePluginEngineSwitchTarget(
     reply = { ok: false };
   }
   if (!reply.ok) throwIpcError(deps.unreachableCode, 'could not check the plugin engines on the selected computer');
+  const suspended = deps.readSuspended?.();
   const engines = parseOfferedPluginEngines(reply.result)
-    .map((engine) => deps.suspended?.(engine) ? { ...engine, suspended: true as const } : engine);
+    .map((engine) => suspended?.(engine) ? { ...engine, suspended: true as const } : engine);
   return admitPluginEngineSwitchTarget(target, engines);
 }
 

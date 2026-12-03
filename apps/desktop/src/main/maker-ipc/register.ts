@@ -12429,11 +12429,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 任务中换到插件引擎(docs/plans/acp-plugin-bridge.md)：按本机此刻提供的引擎准入。
     admitPluginEngineTarget: (target) => admitPluginEngineSwitchTarget(target, listPluginEngineViews()),
     admitRemotePluginEngineTarget: async (deviceId, target) => {
-      const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
       return admitRemotePluginEngineSwitchTarget({
         listEngines: (id) => remoteBackgroundInvoke(id, PLUGIN_ENGINES_INVOKE.LIST, []),
         unreachableCode: isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_DEVICE_UNREACHABLE',
-        suspended: (engine) => !!access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId)),
+        readSuspended: () => {
+          const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
+          return (engine) => !!access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId));
+        },
       }, deviceId, target);
     },
     describePluginEngine,

@@ -234,6 +234,19 @@ describe('switching an existing task onto a plugin engine', () => {
     await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE' },
       'remote-device', target())).resolves.toMatchObject({ model: 'deepseek-v4' });
     await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
-      suspended: () => true }, 'remote-device', target())).rejects.toThrow('已在「设置 → 模型供应商」中停用');
+      readSuspended: () => () => true }, 'remote-device', target())).rejects.toThrow('已在「设置 → 模型供应商」中停用');
+  });
+  // 测试价值
+  // - 生产入口与可观察结果：admitRemotePluginEngineSwitchTarget；等对方回复期间用户刚停用的引擎，这次准入也要拒绝。
+  // - Bug／规则依据：PR #15224 审阅（停用设置在等远程回复之前读取，等待期间保存的停用被旧快照放行）。
+  // - 现有覆盖缺口：上一条只覆盖回复前就已停用的情况，不区分读取时机。
+  // - 最小失败输入：listEngines 等待期间把停用开关从关改为开。
+  // - tier：unit。
+  it('applies a turn-off saved while waiting for the other computer', async () => {
+    let turnedOff = false;
+    const listEngines = async () => { turnedOff = true; return { ok: true, result: [offered] }; };
+    await expect(admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE',
+      readSuspended: () => { const off = turnedOff; return () => off; } }, 'remote-device', target()))
+      .rejects.toThrow('已在「设置 → 模型供应商」中停用');
   });
 });
