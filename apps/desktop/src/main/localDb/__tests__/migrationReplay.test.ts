@@ -332,7 +332,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0168_acp_usage_reference_price.sql',
         '0169_pending-session-model-choice.sql',
         '0170_subagent_transcript_entries.sql',
-        '0171_stiff_lily_hollister.sql',
+        '0171_session_title_source.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -1264,6 +1264,7 @@ describeMigrationReplay('migration replay', () => {
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
       expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171]);
+      expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(db.prepare('SELECT schedule_revision FROM schedules').pluck().get()).toBe(alreadyPresent ? 5 : 0);
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
         input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,

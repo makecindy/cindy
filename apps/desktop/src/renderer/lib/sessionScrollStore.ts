@@ -66,6 +66,27 @@ interface SessionViewMemory {
 }
 
 const store = new Map<string, SessionViewMemory>();
+const bookmarkWriters = new Map<string, Set<() => void>>();
+
+export function sessionScrollKey(sessionId: string, deviceId?: string | null): string {
+  return deviceId ? JSON.stringify([deviceId, sessionId]) : sessionId;
+}
+
+export function subscribeSessionScrollInvalidation(key: string, invalidate: () => void): () => void {
+  const writers = bookmarkWriters.get(key) ?? new Set<() => void>();
+  writers.add(invalidate);
+  bookmarkWriters.set(key, writers);
+  return () => {
+    writers.delete(invalidate);
+    if (writers.size === 0) bookmarkWriters.delete(key);
+  };
+}
+
+export function invalidateSessionScrollBookmark(sessionId: string, deviceId?: string | null): void {
+  const key = sessionScrollKey(sessionId, deviceId);
+  resetSessionScrollToLatest(key);
+  bookmarkWriters.get(key)?.forEach((invalidate) => invalidate());
+}
 
 export function saveSessionScroll(sessionId: string, snapshot: SessionScrollSnapshot): void {
   const previous = store.get(sessionId);
@@ -166,6 +187,7 @@ export function restoreSessionAutomaticHistoryLoadAttempts(
 
 export function clearSessionScroll(sessionId: string): void {
   store.delete(sessionId);
+  bookmarkWriters.get(sessionId)?.forEach((invalidate) => invalidate());
 }
 
 /**

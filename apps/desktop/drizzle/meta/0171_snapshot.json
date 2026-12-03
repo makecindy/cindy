@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e851d305-189f-4512-b63a-262c1a540ada",
+  "id": "71880613-2645-4d87-8967-0b74a3dfcc22",
   "prevId": "cbc50c67-10bb-4bd2-947e-26c7064bda64",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -6068,6 +6061,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'New Maker'"
+        },
+        "title_source": {
+          "name": "title_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "working_dir": {
           "name": "working_dir",

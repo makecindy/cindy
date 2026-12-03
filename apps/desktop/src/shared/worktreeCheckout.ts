@@ -14,6 +14,19 @@ export type CheckoutBlock =
   | 'diverged'
   | 'missing'
   | 'git';
+/** Metadata for a linked worktree checked out on a local branch (optional; omitted by older hosts). */
+export interface LinkedWorktreeInfo {
+  /** Physical directory path of the linked worktree. */
+  path: string;
+  /** Checked-out local branch short name (e.g. 'feat/pilot-kit-3.0-ui'). */
+  branch: string;
+  /** True when inside Cindy's managed `.cindy-worktrees` / `.xdt-worktrees` root. */
+  managed: boolean;
+  /** Best-effort count of uncommitted files (omitted if scan skipped or timed out). */
+  dirtyFiles?: number;
+  /** Sessions currently bound to this linked worktree. */
+  sessions: CheckoutSession[];
+}
 export interface CheckoutStatus {
   current: string;
   head: string;
@@ -23,6 +36,8 @@ export interface CheckoutStatus {
   fingerprint: string;
   sessions: CheckoutSession[];
   occupied: string[];
+  /** Optional linked worktree details for direct entry & dirty-source warnings. */
+  linkedWorktrees?: LinkedWorktreeInfo[];
   blocked?: CheckoutBlock;
   carryAllowed: boolean;
   /** Optional detail for conflict; old peers can still use the generic block reason. */

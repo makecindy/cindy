@@ -640,3 +640,152 @@ describe('discord gateway guild messages', () => {
     await gateway.destroy();
   });
 });
+
+// Real SDK shard lifecycle. A failed proxy handshake can leave an idle shard
+// with recovery already scheduled when Client.login destroys its manager.
+// Drive that ordering without a socket or a real 500 ms wait.
+it('does not dial a destroyed SDK shard from scheduled recovery', async () => {
+  const { DefaultWebSocketManagerOptions, WebSocketShard, WebSocketShardDestroyRecovery } =
+    await import('@discordjs/ws');
+  const { createRequire, syncBuiltinESMExports } = await import('node:module');
+  const timers: typeof import('node:timers/promises') = createRequire(import.meta.url)('node:timers/promises');
+  const originalDelay = timers.setTimeout;
+  const releaseBackoff = Promise.withResolvers<void>();
+  const delay = vi.spyOn(timers, 'setTimeout').mockImplementation((ms, value, options) =>
+    ms === 500 ? releaseBackoff.promise.then(() => value) : originalDelay(ms, value, options));
+  syncBuiltinESMExports();
+  try {
+    const socket = {
+      readyState: 3,
+      onerror: null as ((event: { error: Error }) => void) | null,
+    };
+    const createWebSocket = vi.fn(() => socket as unknown as import('ws').WebSocket);
+    const shard = new WebSocketShard({
+      options: {
+        ...DefaultWebSocketManagerOptions,
+        token: 'synthetic-gateway-token',
+        intents: 0,
+        createWebSocket,
+        shardCount: 1,
+        gatewayInformation: {
+          url: 'wss://discord-fixture.invalid',
+          shards: 1,
+          session_start_limit: { total: 1, remaining: 1, reset_after: 0, max_concurrency: 1 },
+        },
+      },
+      retrieveSessionInfo: () => null,
+      updateSessionInfo: () => undefined,
+      waitForIdentify: async () => {},
+    }, 0);
+    const handshakeError = new Error('synthetic proxy rejection');
+    const login = expect(shard.connect()).rejects.toBe(handshakeError);
+    await Promise.resolve();
+    expect(createWebSocket).toHaveBeenCalledTimes(1);
+    socket.onerror?.({ error: handshakeError });
+    const recovering = shard.destroy({ recover: WebSocketShardDestroyRecovery.Resume });
+    await login;
+    await shard.destroy();
+    expect(delay).toHaveBeenCalledWith(500);
+    releaseBackoff.resolve();
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(createWebSocket).toHaveBeenCalledTimes(1);
+    } finally {
+      await shard.destroy();
+      await recovering;
+    }
+  } finally {
+    releaseBackoff.resolve();
+    delay.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
+
+// P2: a pending session lookup is idle from the SDK's point of view, but
+// the public connect call must still settle and release its listeners.
+it.each(['CJS', 'ESM'] as const)('cancels a pending public SDK connect in %s', async entry => {
+  const { createRequire } = await import('node:module');
+  const sdk: typeof import('@discordjs/ws') = entry === 'CJS'
+    ? createRequire(import.meta.url)('@discordjs/ws')
+    : await import('@discordjs/ws');
+  const { WebSocketShard, DefaultWebSocketManagerOptions } = sdk;
+  const readStarted = Promise.withResolvers<void>();
+  const previousSession = Promise.withResolvers<null>();
+  const opened = Promise.withResolvers<void>();
+  const identified = Promise.withResolvers<void>();
+  const socket = {
+    readyState: 1,
+    onopen: null as (() => void) | null,
+    onclose: null as (() => void) | null,
+    onmessage: null as ((event: { data: string }) => void) | null,
+    close() { this.onclose?.(); },
+    send(data: string) {
+      if (JSON.parse(data).op === 2) identified.resolve();
+    },
+  };
+  const createWebSocket = vi.fn(() => {
+    opened.resolve();
+    return socket as unknown as import('ws').WebSocket;
+  });
+  const retrieveSessionInfo = vi.fn<() => Promise<null> | null>()
+    .mockImplementationOnce(() => {
+      readStarted.resolve();
+      return previousSession.promise;
+    })
+    .mockReturnValue(null);
+  const shard = new WebSocketShard({
+    options: {
+      ...DefaultWebSocketManagerOptions,
+      token: 'synthetic-gateway-token',
+      intents: 0,
+      createWebSocket,
+      shardCount: 1,
+      gatewayInformation: {
+        url: 'wss://discord-fixture.invalid',
+        shards: 1,
+        session_start_limit: { total: 1, remaining: 1, reset_after: 0, max_concurrency: 1 },
+      },
+    },
+    retrieveSessionInfo,
+    updateSessionInfo: () => undefined,
+    waitForIdentify: async () => {},
+  }, 0);
+  const listeners = () => [shard.listenerCount('ready'), shard.listenerCount('resumed')];
+  const baseline = listeners();
+  const nextTurn = () => new Promise<'pending'>(resolve => setImmediate(() => resolve('pending')));
+  try {
+    const first = shard.connect().then(() => 'ready', (error: unknown) => error);
+    await readStarted.promise;
+    await shard.destroy();
+    const result = await Promise.race([first, nextTurn()]);
+    if (result === 'pending') {
+      // Let the old implementation finish the dial path before asserting the
+      // public promise and listeners. It correctly constructs no socket.
+      previousSession.resolve(null);
+      await nextTurn();
+    }
+    expect({ result, listeners: listeners(), sockets: createWebSocket.mock.calls.length }).toEqual({
+      result: expect.objectContaining({ name: 'AbortError', code: 'ABORT_ERR' }),
+      listeners: baseline,
+      sockets: 0,
+    });
+
+    const next = shard.connect();
+    await opened.promise;
+    previousSession.resolve(null);
+    await nextTurn();
+    expect(createWebSocket).toHaveBeenCalledTimes(1);
+    socket.onopen?.();
+    socket.onmessage?.({ data: JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }) });
+    await identified.promise;
+    socket.onmessage?.({ data: JSON.stringify({
+      op: 0, t: 'READY', s: 1, d: { session_id: 'fixture-session', resume_gateway_url: 'wss://discord-fixture.invalid' },
+    }) });
+    await next;
+    expect(listeners()).toEqual(baseline);
+  } finally {
+    previousSession.resolve(null);
+    await shard.destroy();
+  }
+});

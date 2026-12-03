@@ -231,6 +231,10 @@ bridge 共用这一顺序；OpenAI 订阅的 Pi 以公共 Pi 目录为基础，�
 清单补入新型号并排序，能力按 Pi 协议适配，沿用 Registry 条目的 `defaultEnabled: false`；
 用户本地 `sortOrder` patch 仍最高。
 
+账号清单会随上游上新而变化，很久以前或由更旧 Codex 写下的 `models_cache.json` 可能缺少新型号。
+内置 OpenAI 订阅启动或鉴权变化后，若 cache 缺少版本／时间、版本早于当前 Codex 或超过一天，
+即使已有模型也在后台经 app-server `model/list` 重新读取一次账号清单；失败仍按补拉的封顶计数。
+
 订阅账号池按 owner、账号 ID 和官方 CLI 目录分别发现模型，再按供应商内部 ID 聚合；供应商名称
 仅用于显示，改名、同名或名字包含 Claude/OpenAI 都不改变发现、认证和路由。独立 Claude 供应商
 不再依赖内置 Anthropic 默认账号登录，Codex 的独立供应商手动刷新同样按实际 ID 处理。
