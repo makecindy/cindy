@@ -19,9 +19,10 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Binding the bot to you:**
 
-- After it connects, send the bot any private message once. The first person to DM the bot becomes its **Owner**; until then the card shows "Waiting for first private-message bind".
-- DMs from anyone other than the owner are silently ignored.
-- The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer.
+- The bot has one **Owner**, and only the Owner can trigger it — DMs from anyone else are silently ignored.
+- If you bound it by **scanning the authorization code**, the account that completed the authorization becomes the Owner right away, before any message is sent (if the platform does not report that account, the card keeps waiting as below).
+- If you entered the **App ID / App Secret** yourself (cloud accounts), send the bot any private message once — the first person to DM the bot becomes the **Owner**; until then the card shows "Waiting for first private-message bind".
+- The connection row shows the service, the end of the App ID, and the status, with a reconnect button; **Unbind this bot** is below it. Unbinding disconnects the bot and removes the saved App ID / App Secret / owner from this computer. Binding the same bot again as a different account hands the Owner over to that account.
 
 **Who replies, project and model:**
 
