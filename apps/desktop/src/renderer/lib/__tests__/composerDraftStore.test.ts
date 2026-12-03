@@ -25,6 +25,7 @@ import {
   saveDraft,
   saveComposerTextAfterAsyncTransition,
   setComposerDraftOwner,
+  setDraftPermissionOverride,
   setBotGroupThreadAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
@@ -251,19 +252,31 @@ describe('owner isolation', () => {
       expect(listener).toHaveBeenCalledTimes(2);
     } finally { unsubscribe(); clearDraft('archive-draft'); setComposerDraftOwner(null); }
   });
-  it('does not expose a New Maker draft across data-owner switches', () => {
+  it('keeps a New Maker permission override with its draft until send or discard', () => {
     const key = '__new_maker_draft__';
     setComposerDraftOwner('owner-a');
-    saveDraft(key, draft({ text: textDoc }));
-    expect(getDraft(key)).toBeDefined();
+    try {
+      setDraftPermissionOverride(key, 'auto');
+      expect(getDraftPresence(key)).toBe(false);
+      saveDraft(key, draft({ text: textDoc }), { silent: true });
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
 
-    setComposerDraftOwner('local-v1');
-    expect(getDraft(key)).toBeUndefined();
+      setComposerDraftOwner('local-v1');
+      expect(getDraft(key)).toBeUndefined();
 
-    setComposerDraftOwner('owner-a');
-    expect(getDraft(key)).toBeDefined();
-    clearDraft(key);
-    setComposerDraftOwner(null);
+      setComposerDraftOwner('owner-a');
+      expect(getDraft(key)).toMatchObject({ text: textDoc, permissionModeOverride: 'auto' });
+      clearDraftAndNotify(key);
+      saveDraft(key, draft({ text: textDoc }));
+      expect(getDraft(key)?.permissionModeOverride).toBeUndefined();
+      setDraftPermissionOverride(key, 'auto');
+      discardDraft(key);
+      expect(getDraft(key)).toBeUndefined();
+    } finally {
+      setComposerDraftOwner('owner-a');
+      clearDraft(key);
+      setComposerDraftOwner(null);
+    }
   });
 
   it('merges current-owner draft URLs with pending remote attachment URLs', () => {

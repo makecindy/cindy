@@ -1894,6 +1894,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Reprendre le dernier choix",
       "title": "Autorisation par défaut des nouvelles tâches"
     },
     "imConnection": {
@@ -2924,7 +2925,39 @@
         "errorFailed": "Échec de l'envoi des journaux. Vérifiez votre connexion réseau et réessayez",
         "unavailableNotConfigured": "L'envoi des journaux n'est pas configuré dans cette version.",
         "unavailableNoConsent": "Vous devez d'abord accepter la Politique de confidentialité.",
-        "consentPrompt": "Avant l’envoi, lis la <policy>politique de confidentialité</policy> et sélectionne <accept>Accepter</accept>."
+        "consentPrompt": "Avant l’envoi, lis la <policy>politique de confidentialité</policy> et sélectionne <accept>Accepter</accept>.",
+        "previewButton": "Aperçu",
+        "previewTooltip": "Examiner les journaux expurgés et les métadonnées de l'appareil avant l'envoi",
+        "errorPreviewExpired": "L'aperçu a expiré ou le compte a changé. Aperçu actualisé : vérifiez-le avant d'envoyer.",
+        "preview": {
+          "title": "Aperçu des données de diagnostic",
+          "description": "Voici exactement les entrées autorisées et expurgées ainsi que les métadonnées qui seraient envoyées. L'aperçu reste local et n'envoie rien.",
+          "loading": "Collecte et masquage des journaux…",
+          "loadFailed": "Impossible de charger l'aperçu des diagnostics",
+          "refresh": "Actualiser",
+          "confirmUpload": "Envoyer ces journaux",
+          "summaryKept": "{{count}} entrées",
+          "summaryLookback": "{{days}} derniers jours",
+          "summaryFiltered": "{{count}} hors liste filtrées",
+          "summaryTrimmed": "{{count}} tronquées par la limite",
+          "metaAppVersion": "Version de l'app",
+          "metaPlatform": "Plateforme",
+          "metaOsVersion": "Version du système",
+          "metaRegion": "Région",
+          "metaLanguage": "Langue",
+          "metaDeviceId": "ID de l'appareil",
+          "metaUserId": "ID du compte",
+          "metaSignedOut": "Déconnecté (vide)",
+          "readOnlyNotice": "Aperçu local uniquement : l'envoi n'est pas disponible pour le moment.",
+          "empty": "Aucune entrée autorisée trouvée sur la période récente.",
+          "searchPlaceholder": "Filtrer par source, niveau ou texte…",
+          "levelFilterAria": "Filtrer par niveau de journal",
+          "filterAll": "Tous ({{count}})",
+          "filterWarn": "Avert. ({{count}})",
+          "filterError": "Erreurs ({{count}})",
+          "noMatches": "Aucune entrée correspondante.",
+          "showMore": "Afficher plus ({{count}} restantes)"
+        }
       },
       "openLogsDirError": "Impossible d'ouvrir le répertoire des journaux",
       "autoUpdateLabel": "Installer les mises à jour en période d'inactivité",
@@ -19005,6 +19038,8 @@
         "title": "Supprimer la session",
         "description": "Supprimer cette session ? Cette action est irréversible.",
         "dirtyWorktreeWarning": "Le worktree de cette session contient des modifications non commitées ; elles seront enregistrées sous forme de snapshot git avant la suppression (la branche est conservée et récupérable via git).",
+        "gitOperationWorktreeWarning": "Le worktree de cette session comporte une opération Git en cours ou des conflits non résolus ; cet état sera enregistré comme instantané git avant la suppression (la branche est conservée et récupérable via git).",
+        "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette session ; toute modification non validée sera protégée avant la suppression.",
         "confirm": "Confirmer",
         "cancel": "Annuler"
       },
@@ -19013,6 +19048,9 @@
         "description": "Archiver cette session ? Elle sera retirée de la liste.",
         "dirtyWorktreeWarning": "Cette tâche contient des modifications de fichiers non validées. Par défaut, elles sont enregistrées lors de l’archivage. Vous pourrez les restaurer depuis la tâche.",
         "unmergedWorktreeWarning": "Cette tâche contient des conflits de fusion Git non résolus. L’archivage conserve le répertoire du worktree pour vous permettre de les résoudre, ou cochez ci-dessous pour ignorer les modifications non validées.",
+        "gitOperationWorktreeWarning": "Cette tâche comporte une opération Git en cours ou des conflits non résolus. L’archivage enregistre cet état par défaut afin que vous puissiez le restaurer plus tard depuis la tâche.",
+        "timedOutWorktreeWarning": "Impossible de vérifier à temps l’état du worktree de cette tâche. L’archivage préserve le worktree par défaut afin que vous puissiez le restaurer plus tard.",
+        "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette tâche. L’archivage préserve le worktree par défaut afin que vous puissiez le restaurer plus tard.",
         "discardChanges": "Ignorer les modifications non validées",
         "discardWarning": "Les modifications non validées et les nouveaux fichiers seront perdus.",
         "discardAndArchive": "Ignorer et archiver",
@@ -19115,6 +19153,8 @@
           "title": "Supprimer les sessions sélectionnées",
           "description": "Supprimer {{count}} sessions sélectionnées ? Cette action est irréversible.",
           "dirtyWorktreeWarning": "{{count}} d'entre elles ont des worktrees avec des modifications non commitées ; ces modifications seront enregistrées sous forme de snapshots git avant la suppression.",
+          "gitOperationWorktreeWarning": "{{count}} d’entre elles ont des worktrees avec une opération Git en cours ou des conflits non résolus ; cet état sera enregistré sous forme de snapshot git avant la suppression.",
+          "unverifiedWorktreeWarning": "L’état du worktree n’a pas pu être vérifié pour {{count}} d’entre elles ; toute modification sera protégée avant la suppression.",
           "confirm": "Supprimer",
           "cancel": "Annuler"
         },
@@ -19123,6 +19163,8 @@
           "description": "Archiver {{count}} sessions sélectionnées ? Elles seront retirées de la liste.",
           "descriptionWithSkip": "Archiver {{count}} sessions sélectionnées ; {{skip}} seront ignorées. Les sessions archivées sont retirées de la liste.",
           "dirtyWorktreeWarning": "{{count}} d'entre elles ont des worktrees avec des modifications non commitées ; ces modifications seront enregistrées sous forme de snapshots git avant l'archivage et pourront être restaurées plus tard depuis leurs sessions.",
+          "gitOperationWorktreeWarning": "{{count}} d’entre elles ont des worktrees avec une opération Git en cours ou des conflits non résolus ; cet état sera enregistré sous forme de snapshot git avant l’archivage et pourra être restauré plus tard depuis leurs sessions.",
+          "unverifiedWorktreeWarning": "L’état du worktree n’a pas pu être vérifié pour {{count}} d’entre elles ; l’archivage préserve leurs worktrees par défaut.",
           "confirm": "Archiver",
           "cancel": "Annuler"
         },

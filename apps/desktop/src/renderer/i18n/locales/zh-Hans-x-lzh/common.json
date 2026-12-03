@@ -1826,6 +1826,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用前选",
       "title": "新差事预设权柄"
     },
     "imConnection": {
@@ -2856,7 +2857,39 @@
         "errorFailed": "日志上呈未成，请察网络后再试",
         "unavailableNotConfigured": "此版未设日志上呈。",
         "unavailableNoConsent": "须先允《隐私政策》。",
-        "consentPrompt": "上呈之前，请阅<policy>《隐私政策》</policy>而<accept>允之</accept>。"
+        "consentPrompt": "上呈之前，请阅<policy>《隐私政策》</policy>而<accept>允之</accept>。",
+        "previewButton": "先览",
+        "previewTooltip": "上呈之前，先观实际将遣之脱敏运行记录与设备环境信息",
+        "errorPreviewExpired": "先览之卷已过期或名籍已易，已为君重载，请察明再上呈",
+        "preview": {
+          "title": "先览将上呈之诊断数据",
+          "description": "以下皆经白名单筛滤与脱敏后实际将上呈之内容；本机先览不发任何网络请求。",
+          "loading": "方采集并脱敏运行记录…",
+          "loadFailed": "载入诊断数据先览未成",
+          "refresh": "重载",
+          "confirmUpload": "确认上呈",
+          "summaryKept": "凡 {{count}} 条记录",
+          "summaryLookback": "近 {{days}} 日",
+          "summaryFiltered": "已滤 {{count}} 条名单外记录",
+          "summaryTrimmed": "逾限裁去 {{count}} 条",
+          "metaAppVersion": "应用版本",
+          "metaPlatform": "平台架构",
+          "metaOsVersion": "系统版本",
+          "metaRegion": "服务区域",
+          "metaLanguage": "界面语言",
+          "metaDeviceId": "设备 ID",
+          "metaUserId": "名籍 ID",
+          "metaSignedOut": "未登门（留空）",
+          "readOnlyNotice": "今仅可本机先览，暂不可上呈。",
+          "empty": "近日之内，无可上呈之白名单运行记录。",
+          "searchPlaceholder": "寻来源、等级或内容…",
+          "levelFilterAria": "按日志等级筛选",
+          "filterAll": "全 ({{count}})",
+          "filterWarn": "警 ({{count}})",
+          "filterError": "误 ({{count}})",
+          "noMatches": "无所合之记录。",
+          "showMore": "再览余者（尚余 {{count}} 条）"
+        }
       },
       "openLogsDirError": "日志目录未能启",
       "autoUpdateLabel": "闲时自装更新",
@@ -18747,6 +18780,8 @@
         "title": "删除差事",
         "description": "确欲删此差事乎？删之则不可复原。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改动；删除前将自存为 git 快照（分支留存，可以 git 寻回）。",
+        "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之冲突；删除前将自存为 git 快照（分支留存，可以 git 寻回）。",
+        "unknownWorktreeWarning": "未能核定此差事之 worktree 状态；删除前将自护其中或有之未提交改动。",
         "confirm": "善",
         "cancel": "罢"
       },
@@ -18755,6 +18790,9 @@
         "description": "确欲封存此差事乎？封存后将自录中除去。",
         "dirtyWorktreeWarning": "此差事有文件改动尚未提交。封存时照例存之，日后可于差事中复原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合并冲突。封存时将留存该 worktree 目录以待处治，亦可勾选下项弃去未提交之改动。",
+        "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之冲突。封存时照例存其状态，日后可于差事中复原。",
+        "timedOutWorktreeWarning": "未能及时核定此差事之 worktree 状态。封存时照例保全其内容，日后可于差事中复原。",
+        "unknownWorktreeWarning": "无由核定此差事之 worktree 状态。封存时照例保全其内容，日后可于差事中复原。",
         "discardChanges": "弃未提交之改动",
         "discardWarning": "未提交之改动及新档，将不可复原。",
         "discardAndArchive": "弃而归档",
@@ -18850,6 +18888,8 @@
           "title": "删除所择差事",
           "description": "将删所择 {{count}} 个差事。删之则不可复原。",
           "dirtyWorktreeWarning": "其中 {{count}} 个差事之 worktree 有未提交之改动，删除前将自存为 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个差事之 worktree 有行中之 Git 事或未解之冲突，删除前将自存为 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 个差事未能核定 worktree 状态，删除前将自护其中之内容。",
           "confirm": "删之",
           "cancel": "罢"
         },
@@ -18858,6 +18898,8 @@
           "description": "将封存所择 {{count}} 个差事。封存后将自录中除去。",
           "descriptionWithSkip": "将封存所择 {{count}} 个差事，{{skip}}之差事将略过。封存后将自录中除去。",
           "dirtyWorktreeWarning": "其中 {{count}} 个差事之 worktree 有未提交之改动，封存前将自存为 git 快照，日后可于差事内一键复原。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 个差事之 worktree 有行中之 Git 事或未解之冲突，封存前将自存为 git 快照，日后可于差事内一键复原。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 个差事未能核定 worktree 状态，封存时照例保全其内容。",
           "confirm": "封存",
           "cancel": "罢"
         }
