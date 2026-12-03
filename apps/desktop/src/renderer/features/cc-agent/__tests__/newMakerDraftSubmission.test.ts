@@ -1061,31 +1061,41 @@ describe('homepage submission to Main admission and first-message handoff', () =
       agentDeviceId: 'model-pc', executionDeviceId: 'work-pc', workingDir: '/worker',
     }));
 
-    // 远控草稿选择远端插件引擎：普通发送与新建目标均保留 agentDeviceId（不被覆写成 null）。
-    runInNewContext(executable('onCreate'), { patchCollab, setCreateWorkerOpen: vi.fn() })({
-      role: 'advisor', agent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
-    });
-    const remoteCollab = patchCollab.mock.calls[2]![0];
-    const remoteSend = await submit({ entry: 'send', deviceId: 'host-b', collab: remoteCollab });
-    expect(remoteSend.errors).toEqual([]);
-    expect(remoteSend.setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
-      remoteCollab: expect.objectContaining({
-        deviceId: 'host-b',
-        options: expect.objectContaining({
-          workerAgent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+    // 远控草稿经真实 newMakerDraft.patchCollab 保存远端插件引擎，普通发送与新建目标均保留 agentDeviceId。
+    draftStore.__reloadForTest();
+    try {
+      draftStore.patchDraft({ deviceLinkDeviceId: 'host-b', deviceLinkDeviceName: 'Host B', workingDir: '/host-b/proj' });
+      runInNewContext(executable('onCreate'), { patchCollab: draftStore.patchCollab, setCreateWorkerOpen: vi.fn() })({
+        role: 'advisor', agent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+      });
+      const remoteCollab = draftStore.getDraft().collab;
+      expect(remoteCollab).toMatchObject({
+        enabled: true, worker: 'acp',
+        workerConfig: { role: 'advisor', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc' },
+      });
+      const remoteSend = await submit({ entry: 'send', deviceId: 'host-b', collab: remoteCollab });
+      expect(remoteSend.errors).toEqual([]);
+      expect(remoteSend.setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+        remoteCollab: expect.objectContaining({
+          deviceId: 'host-b',
+          options: expect.objectContaining({
+            workerAgent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+          }),
         }),
-      }),
-    }));
-    const remoteGoal = await submit({ entry: 'goal', deviceId: 'host-b', collab: remoteCollab });
-    expect(remoteGoal.errors).toEqual([]);
-    expect(remoteGoal.setPendingGoal).toHaveBeenCalledWith('remote-created', expect.objectContaining({
-      remoteCollab: expect.objectContaining({
-        deviceId: 'host-b',
-        options: expect.objectContaining({
-          workerAgent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+      }));
+      const remoteGoal = await submit({ entry: 'goal', deviceId: 'host-b', collab: remoteCollab });
+      expect(remoteGoal.errors).toEqual([]);
+      expect(remoteGoal.setPendingGoal).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+        remoteCollab: expect.objectContaining({
+          deviceId: 'host-b',
+          options: expect.objectContaining({
+            workerAgent: 'acp', providerId: engine.providerId, model: modelId, agentDeviceId: 'model-pc',
+          }),
         }),
-      }),
-    }));
+      }));
+    } finally {
+      draftStore.clearDraft();
+    }
   });
   // PR #6787, unit: the form stored both computers but the real draft builder
   // dropped the model computer. Existing route tests stubbed that builder. Use
