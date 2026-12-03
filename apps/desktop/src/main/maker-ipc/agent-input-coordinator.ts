@@ -820,6 +820,12 @@ export interface AgentInputCoordinatorDeps {
   restoreQueueAttachments?: (sessionId: string, clientId: string, receipts: QueuedAttachmentReceipt[]) => void;
 }
 
+/** The batch source and the members after its head, in their original order. */
+interface QueuedReplayBatch {
+  source: string;
+  followers: AgentInputQueuedMessage[];
+}
+
 interface ActiveTurn {
   /** Retained after steering receipt cleanup until this turn ends. */
   latestSteeringClientId?: string;
@@ -1658,6 +1664,11 @@ export class AgentInputCoordinator {
   /** Provenance survives a quota restore without reviving the expired FireContext. */
   private readonly quotaScheduleOrigins = new WeakMap<object, NonNullable<AgentInputQueuedMessage['origin']>>();
   private readonly acceptedHistoryReplays = new WeakSet<AgentInputQueuedMessage>();
+  /** Rows already persisted behind a batch head. An active-turn recovery of that head
+   * replays them with it; otherwise their stored rows would never reach the engine. */
+  private readonly persistedBatchFollowers = new WeakMap<AgentInputQueuedMessage, QueuedReplayBatch>();
+  /** Retry copies of one failed batch, linked by identity so they dispatch as one turn again. */
+  private readonly replayBatches = new WeakMap<AgentInputQueuedMessage, QueuedReplayBatch>();
   private readonly retrySwitchRevisions = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly scheduledQuotaRetryItems = new WeakSet<object>();
   /** Model-only diagnostics follow the exact failed recovery and its queued continuation. */
@@ -4579,12 +4590,10 @@ export class AgentInputCoordinator {
     const quotaOrigin = usageWait ? this.scheduledQuotaOrigin(sessionId) : undefined;
     let retryItem = recovery.kind === 'active-turn' ? recovery.item : null;
     if (retryItem && groupRecovery) retryItem = { ...retryItem, text: groupRecoveryText };
-    if (
-      !continueItem &&
-      retryItem &&
+    const stripUnsupportedImages = !continueItem && retryItem !== null &&
       // Claude's Messages error explains how the user can recover with their attachment intact.
-      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false })
-    ) {
+      isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false });
+    if (stripUnsupportedImages && retryItem) {
       retryItem = stripQueuedMessageImages(retryItem);
       if (!hasRetryableQueuedContent(retryItem)) {
         // An image-only turn has no truthful fallback. Keep the error/recovery intact so a later
@@ -4643,6 +4652,7 @@ export class AgentInputCoordinator {
     }
     if (recovery.kind === 'active-turn') {
       let item = continueItem;
+      let replayFollowers: AgentInputQueuedMessage[] = [];
       if (!item) {
         const clientId = crypto.randomUUID();
         item = acceptTaskActionRecoveryCopy(recovery.item, {
@@ -4660,6 +4670,26 @@ export class AgentInputCoordinator {
             createdAt: new Date().toISOString(),
           },
         });
+        // A failed batch replays every stored member, in order and in one turn, with the same
+        // supersede rule as its head; a CONTINUE above already resumes the whole batch.
+        const batch = this.persistedBatchFollowers.get(recovery.item);
+        replayFollowers = (batch?.followers ?? []).flatMap((member) => {
+          const source = stripUnsupportedImages ? stripQueuedMessageImages(member) : member;
+          if (stripUnsupportedImages && !hasRetryableQueuedContent(source)) return [];
+          const followerClientId = crypto.randomUUID();
+          return [acceptTaskActionRecoveryCopy(member, {
+            ...source,
+            clientId: followerClientId,
+            autoResume: automatic ? true : undefined,
+            autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
+            retrySourceClientId: member.retrySourceClientId ?? member.supersedesUserClientId ?? member.clientId,
+            supersedesUserClientId: automatic ? undefined : member.clientId,
+            chatMessage: { ...source.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
+          })];
+        });
+        if (batch && replayFollowers.length) {
+          this.replayBatches.set(item, { source: batch.source, followers: replayFollowers });
+        }
       }
       // Owner manual retry (and provider-group continuations derived from it)
       // may trigger companion group failover while preserving original origin
@@ -4673,7 +4703,7 @@ export class AgentInputCoordinator {
       }
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
-      this.acceptedHistoryReplays.add(item);
+      for (const replayItem of [item, ...replayFollowers]) this.acceptedHistoryReplays.add(replayItem);
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       inheritTelegramQuestionRetry(recovery.item, item);
       if ((opts?.auto && attemptToken !== null) || usageWait) {
@@ -4699,8 +4729,8 @@ export class AgentInputCoordinator {
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
       if (opts?.beforeDelivery) bindTaskActionInput(sessionId, item, opts.beforeDelivery);
       if (usageWait && state.queuePausedByRestore) this.restoredUsageLimitRetryItems.add(item);
-      state.pendingQueue.unshift(item);
-      this.prependPendingCompactWaitClientId(state, item.clientId);
+      state.pendingQueue.unshift(item, ...replayFollowers);
+      for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);
       // 「用户显式重试」信号 —— **只在 active-turn recovery 上发**。这一支重试的是
       // 那个真正跑起来又失败的 turn, 所以它可能正是渠道那条消息线的延续: 有产出走
       // 续跑指令、零产出走克隆重发, 但对回流而言意图相同。
@@ -6729,13 +6759,23 @@ export class AgentInputCoordinator {
    * an origin, dispatch settings, hold, edit, restore or compact boundary. */
   private selectDrainBatch(state: SessionInputState, head: AgentInputQueuedMessage): AgentInputQueuedMessage[] {
     const targets = [head];
+    const compact = state.pendingCompacts[0];
+    const replay = this.replayBatches.get(head);
+    if (replay) {
+      // Retry copies are never batch candidates by source; only the copies made together join.
+      for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
+        if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)) break;
+        if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
+        targets.push(item);
+      }
+      return targets;
+    }
     const source = queuedTurnBatchSource(head);
     const individuallyDispatched = (item: AgentInputQueuedMessage) =>
       this.localSessionReconnectTargets.has(item) || this.acceptedHistoryReplays.has(item)
       || this.botRouteIdleWaits.has(item) || this.botCapabilityRefreshWaits.has(item)
       || this.remoteAccountFallbackUsed.has(item) || this.priorityInputs.has(item);
     if (!source || individuallyDispatched(head)) return targets;
-    const compact = state.pendingCompacts[0];
     for (const item of state.pendingQueue.slice(1)) {
       if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || state.queueEditLocks.includes(item.clientId)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
@@ -6963,9 +7003,13 @@ export class AgentInputCoordinator {
     }
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(state, drainHead);
+    const replay = this.replayBatches.get(drainHead);
     this.botRouteIdleWaits.delete(drainHead);
     let head = drainHead;
-    for (const item of items) this.queuedRemoteCompatRefusals.delete(item);
+    for (const item of items) {
+      this.queuedRemoteCompatRefusals.delete(item);
+      this.persistedBatchFollowers.delete(item);
+    }
     state.staleLiveIdleSinceMs = null;
     state.pendingQueue = state.pendingQueue.slice(items.length);
     for (const item of items) this.removePendingCompactWaitClientId(state, item.clientId);
@@ -7092,8 +7136,9 @@ export class AgentInputCoordinator {
         }
       }
       head = items[0]!;
-      const screenedSource = queuedTurnBatchSource(head);
-      const boundary = items.findIndex((item, index) => index > 0 &&
+      // A replayed batch keeps the source it was first sent with; its copies carry retry marks.
+      const screenedSource = replay?.source ?? queuedTurnBatchSource(head);
+      const boundary = replay ? -1 : items.findIndex((item, index) => index > 0 &&
         (!screenedSource || queuedTurnBatchSource(item) !== screenedSource || !sameQueueBatchDispatchOptions(head, item)));
       if (boundary > 0) {
         this.restoreBatchRows(state, items.splice(boundary));
@@ -7201,6 +7246,10 @@ export class AgentInputCoordinator {
               active.batchPersistedClientIds?.add(item.clientId);
               active.persisted = !active.batchItems || active.batchItems.every(member =>
                 active.batchPersistedClientIds?.has(member.clientId));
+              if (active.batchItems && screenedSource) {
+                this.persistedBatchFollowers.set(head, { source: screenedSource, followers: active.batchItems.filter(member =>
+                  member !== head && active.batchPersistedClientIds?.has(member.clientId)) });
+              }
               active.persisting = false;
               active.dispatchLifecycle = 'awaiting-dispatch-hooks';
             }
@@ -7401,18 +7450,20 @@ export class AgentInputCoordinator {
       // await 而非 fire-and-forget:软删先落库再继续推进本 turn,把"克隆已落库、旧行
       // 还在"的窗口压到最小。软删失败(或崩在这个窗口里)只退回"显示两条"的旧观感,
       // 文本已经保存在克隆行里,用户的消息不会丢。
-      if (head.supersedesUserClientId) {
-        const supersededUserClientId = head.supersedesUserClientId;
+      // 重放的批次里每个克隆各自取代自己的旧行。
+      for (const item of items) {
+        if (!item.supersedesUserClientId) continue;
+        const supersededUserClientId = item.supersedesUserClientId;
         try {
           await this.deps.supersedeRetriedUserTurn?.(sessionId, {
             supersededUserClientId,
-            retryUserClientId: head.clientId,
+            retryUserClientId: item.clientId,
           });
         } catch (err) {
           log.warn('supersedeRetriedUserTurn failed', {
             sessionId,
             supersededUserClientId,
-            retryUserClientId: head.clientId,
+            retryUserClientId: item.clientId,
             error: err instanceof Error ? err.message : String(err),
           });
         }

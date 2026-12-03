@@ -553,7 +553,9 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    独立自动审核原话、落库行与 accepted / commit / rollback 回执。新批次每行的可选 agentMeta.queuedBatchHeadClientId
    指向同一队首（首行指向自己），不标为插话。协同批次行本身不提供回退或编辑；宿主拒绝直接以成员为目标的回退，
    回退到批次之前的消息时每批按一次原生派发计数。旧缺省字段与既有插话行沿用原有计数行为（Codex 插话回退的既有轮次计数问题见 #15286）；
-   未送达且结果确定时恢复原顺序，未知送达结果不自动重发。新批次不写合并后的队列行或合并身份。
+   未送达且结果确定时恢复原顺序，未知送达结果不自动重发。已落库的成员随队首的恢复入口一起恢复：
+   派发前停止或派发后零产出失败时，克隆重试按原顺序把队首和已落库成员一次交给引擎，人工重试的每个克隆各自取代旧行；
+   有产出时只续跑，不重发成员。新批次不写合并后的队列行或合并身份。
    系统兜底回报的模型正文仍以 `[Auto-bridged batch: N worker reports]` 开头，按顺序保留每条
    `[From Orca Worker ...(worker_id)]` 身份前缀、`[Auto-bridged: ...]` 状态及正文，历史和访客只使用各行原有可见内容。
    旧版本合批仍兼容：`origin.autoBridgeBatchCount`、`mergedDeliveryClientIds`、durable `members` 原样恢复与结算，
