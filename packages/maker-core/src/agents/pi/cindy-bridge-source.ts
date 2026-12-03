@@ -5175,7 +5175,6 @@ export default async function cindyBridge(piApi: any) {
   function dropRejectedToolCalls(
     payload: any,
     rejectedIds: Set<string>,
-    validationPrefix: string,
     joinTextBlocks: (content: any) => string,
   ): any {
     if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
@@ -5190,7 +5189,12 @@ export default async function cindyBridge(piApi: any) {
     // 按裸 ID 永久拉黑会误删同 ID 后续合法轮次(greptile P1)。只有「ID 命中
     // 拒收集 + 结果带校验失败证据」的那一对才删；调用块按出现次序 FIFO 与
     // 结果配对(pi 按调用次序记录结果)，保证删的是被拒的那一次。
-    const isEvidence = (text: string): boolean => text.trim().startsWith(validationPrefix);
+    // 证据判据与记账侧同源(isValidatorRejectionText)：完整校验器结构——自己的
+    // 工具名锚 + Received arguments 尾锚 + 尾随可解析 JSON。只看前缀会把「复用
+    // ID 的后续合法结果恰好以校验文案开头(引用日志/文档首行)」当成证据整对误删
+    // (codex review)；尾锚+JSON 要求引用者复刻整段结构才可能误判，意外引用被
+    // 排除。调用名缺失时按不构成证据处理(completeChatToolHistory 本就会把无名
+    // 调用剔出 wire，留着无害)。
     const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
       if (typeof entry?.content === 'string') return { text: entry.content };
       if (typeof entry?.output === 'string') return { text: entry.output };
@@ -5209,18 +5213,18 @@ export default async function cindyBridge(piApi: any) {
     };
     // 待配对调用只登记被拒 ID 的；每个结果按出现次序消费同 ID 队首，
     // 未被任何结果消费的调用按旧行为整块删除(孤立调用同样会被 provider 拒收)。
-    const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean }>>();
+    const pendingCalls = new Map<string, Array<{ array: any[]; index: number; drop: boolean; name?: unknown }>>();
     const removals = new Map<any[], Set<number>>();
     const markRemoval = (array: any[], index: number): void => {
       let set = removals.get(array);
       if (!set) removals.set(array, set = new Set());
       set.add(index);
     };
-    const pushCall = (id: string, array: any[], index: number): void => {
+    const pushCall = (id: string, array: any[], index: number, name?: unknown): void => {
       if (!rejectedIds.has(id)) return;
       let queue = pendingCalls.get(id);
       if (!queue) pendingCalls.set(id, queue = []);
-      queue.push({ array, index, drop: false });
+      queue.push({ array, index, drop: false, name });
     };
     const consumeResult = (id: string, entry: any): boolean => {
       if (!rejectedIds.has(id)) return false;
@@ -5230,7 +5234,8 @@ export default async function cindyBridge(piApi: any) {
       const info = resultText(entry);
       // 文本形态未知(未知编码)时沿用旧行为按拒收删(锁死安全侧)；明确标记为
       // 成功字段(output)的结果永不构成证据，直接保留。
-      front.drop = info === undefined || (info.evidenceField === false ? false : isEvidence(info.text));
+      front.drop = info === undefined
+        || (info.evidenceField === false ? false : isValidatorRejectionText(info.text, front.name));
       if (front.drop) markRemoval(front.array, front.index);
       return front.drop;
     };
@@ -5245,7 +5250,7 @@ export default async function cindyBridge(piApi: any) {
           const part = message.parts[i];
           if (!part || typeof part !== 'object') continue;
           if (part.functionCall && typeof part.functionCall.id === 'string') {
-            pushCall(part.functionCall.id, message.parts, i);
+            pushCall(part.functionCall.id, message.parts, i, part.functionCall.name);
           } else if (part.functionResponse && typeof part.functionResponse.id === 'string'
             && consumeResult(part.functionResponse.id, part)) {
             markRemoval(message.parts, i);
@@ -5265,7 +5270,7 @@ export default async function cindyBridge(piApi: any) {
       }
       // Responses 的调用是 input 里的顶层 function_call，不删它等于只删了结果。
       if (message.type === 'function_call' && typeof message.call_id === 'string') {
-        pushCall(message.call_id, payload[key], j);
+        pushCall(message.call_id, payload[key], j, message.name);
         continue;
       }
       if (Array.isArray(message.content)) {
@@ -5274,7 +5279,7 @@ export default async function cindyBridge(piApi: any) {
           if (!block || typeof block !== 'object') continue;
           if (block.type === 'tool_use' || block.type === 'function_call') {
             const id = block.id ?? block.call_id;
-            if (typeof id === 'string') pushCall(id, message.content, i);
+            if (typeof id === 'string') pushCall(id, message.content, i, block.name);
           } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string'
             && consumeResult(block.tool_use_id, block)) {
             markRemoval(message.content, i);
@@ -5285,7 +5290,7 @@ export default async function cindyBridge(piApi: any) {
         for (let i = 0; i < message.tool_calls.length; i++) {
           const call = message.tool_calls[i];
           if (call && typeof call === 'object' && typeof call.id === 'string') {
-            pushCall(call.id, message.tool_calls, i);
+            pushCall(call.id, message.tool_calls, i, call.function?.name ?? call.name);
           }
         }
       }
@@ -5362,7 +5367,7 @@ export default async function cindyBridge(piApi: any) {
     next = completeChatToolHistory(next, model);
     // 按原生 ID 剔除被拒调用对（证据判据见函数注释），再交给只看线上形态的哈希：
     // boundedChatToolIds 缩短 Chat 线的长 ID 后，原 ID 就认不出了。
-    next = dropRejectedToolCalls(next, rejectedToolCallIds, REJECTED_TOOL_CALL_TEXT, rejectedToolCallText);
+    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText);
     next = boundedChatToolIds(next, model);
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
