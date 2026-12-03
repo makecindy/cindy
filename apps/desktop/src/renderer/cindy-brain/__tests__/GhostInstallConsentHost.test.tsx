@@ -199,6 +199,44 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
+  it('reads the remote task recommendation again when its device reconnects', async () => {
+    setDataOwnerGeneration('local');
+    let presence: ((snapshot: DeviceLinkPresenceSnapshot) => void) | undefined;
+    const invoke = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      effects: [],
+      result: { taskId: 'task', messageClientId: 'message',
+        items: [{ pluginId: `c${'a'.repeat(24)}`, name: 'Recovered Board', releaseId: 'release' }] },
+    });
+    Object.assign(window.electronAPI, { deviceLink: {
+      invoke,
+      onRemotePush: () => () => {},
+      onStatusChanged: () => () => {},
+      onPresenceChanged: (callback: typeof presence) => { presence = callback; return () => {}; },
+    } });
+    function Task() {
+      const batch = useTaskPluginRecommendationBatch('task', 'task-host');
+      return batch ? <TaskPluginRecommendationCard items={batch.items} mute={vi.fn()} /> : null;
+    }
+    const connected: DeviceLinkPresenceSnapshot = {
+      deviceId: 'task-host', deviceName: 'Task host', platform: 'darwin', appVersion: '1.0.0',
+      online: true, lastSeenAt: 1, remoteControlEnabled: true, busy: false,
+    };
+    try {
+      render(<Task />);
+      await act(async () => { presence?.({ ...connected, deviceId: 'another-host' }); });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Recovered Board')).toBeNull();
+
+      await act(async () => { presence?.(connected); });
+      expect(screen.getByText('Recovered Board')).toBeTruthy();
+      await act(async () => { presence?.({ ...connected, busy: true }); });
+      expect(invoke.mock.calls.map(([device]) => device)).toEqual(['task-host', 'task-host']);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('installs on the displayed owner-linked computer through its existing confirmation receipt', async () => {
     let operationId: string | undefined;
     const localInstall = vi.fn();

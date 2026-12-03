@@ -326,6 +326,29 @@ it.each(sceneFixture.ranking.installedIdentityCases)('scene index: $case', async
   expect(runtime.install).not.toHaveBeenCalled();
 });
 
+it('returns the task IDs whose recommendations were removed by a local mute', async () => {
+  const otherPluginId = `c${'c'.repeat(24)}`;
+  const plugins = [
+    { pluginId: PLUGIN_ID, ghostId: 'shared', name: 'Shared', linkHosts: ['docs.example.com'] },
+    { pluginId: otherPluginId, ghostId: 'other', name: 'Other', linkHosts: ['other.example.com'] },
+  ].map(plugin => ({
+    ...plugin, namespace: null, scope: 'public', releaseId: 'release', official: false, heatRank: null,
+  }));
+  const api = new PluginMarketApi(vi.fn().mockResolvedValue({ schemaVersion: 1, nextCursor: null, plugins }));
+  const service = new PluginMarketService(api);
+  const recommend = (taskId: string, hostnames: string[]) => service.recommendPluginsForTask(
+    taskId, 'message', { fileNames: [], hostnames }, () => {},
+  );
+  await recommend('task-a', ['docs.example.com']);
+  await recommend('task-b', ['docs.example.com', 'other.example.com']);
+  await recommend('task-c', ['other.example.com']);
+
+  await expect(service.muteTaskPluginRecommendation('task-a', PLUGIN_ID)).resolves.toEqual(['task-a', 'task-b']);
+  expect(service.taskPluginRecommendations('task-a')?.items).toEqual([]);
+  expect(service.taskPluginRecommendations('task-b')?.items.map(item => item.pluginId)).toEqual([otherPluginId]);
+  expect(service.taskPluginRecommendations('task-c')?.items.map(item => item.pluginId)).toEqual([otherPluginId]);
+});
+
 /** 手动可控 deferred,用于精确编排"安装在飞行中"的交错。 */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;

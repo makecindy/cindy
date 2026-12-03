@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Tip } from '@/components/ui/tooltip';
 import { GhostInstallConsentContent, GHOST_INSTALL_CONSENT_TEXT_CLASS, ghostInstallConsentSourceLabel } from '@/cindy-brain/GhostInstallConsentHost';
+import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import { pluginMarketErrorKey } from '@/features/plugin/lib/pluginMarketErrorKey';
 import { invokePluginManagement } from '@/features/plugin/remotePluginManagementClient';
 import { extractIpcError } from '@/utils/ipcError';
@@ -24,6 +25,11 @@ export const TaskPluginRecommendationContext = createContext<{
 /** Discovery happens on the task device after input acceptance. This only reads the resulting card. */
 export function useTaskPluginRecommendationBatch(taskId?: string, deviceId?: string): TaskPluginRecommendationBatch | null {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const link = window.electronAPI?.deviceLink;
+  const reconnectEpoch = useDeviceLinkReconnectEpoch(
+    taskId && owner.dataOwnerId && typeof link?.onPresenceChanged === 'function' && typeof link.onStatusChanged === 'function'
+      ? deviceId : undefined,
+  );
   const [cached, setCached] = useState<{ owner: typeof owner; deviceId?: string; batch: TaskPluginRecommendationBatch | null }>();
   useEffect(() => {
     if (!taskId || !owner.dataOwnerId || !window.electronAPI) return;
@@ -52,7 +58,7 @@ export function useTaskPluginRecommendationBatch(taskId?: string, deviceId?: str
         });
     read();
     return () => { readVersion += 1; unsubscribe(); };
-  }, [taskId, owner, deviceId]);
+  }, [taskId, owner, deviceId, reconnectEpoch]);
   return cached?.owner === owner && cached.deviceId === deviceId && cached.batch?.taskId === taskId ? cached.batch : null;
 }
 

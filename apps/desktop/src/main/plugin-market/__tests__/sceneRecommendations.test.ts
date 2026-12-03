@@ -46,7 +46,7 @@ describe('task plugin recommendations', () => {
     const signals = readPluginSceneSignals({ text: ranking.localInput.urls.join(' '),
       files: ranking.localInput.fileNames.map(name => ({ name })) }, true);
     if (!signals) throw new Error('shared fixture provides scene inputs');
-    const loadIndex = async () => ranking.pages.flatMap(page => page.plugins).map(row => ({
+    const loadIndex = async () => ranking.pages.map(page => page.plugins).flat().map(row => ({
       ...row, extensions: row.fileExtensions ?? [], hostnames: row.linkHosts ?? [],
     }));
     const ids = async (installed: Parameters<typeof findPluginSceneRecommendations>[1]) =>

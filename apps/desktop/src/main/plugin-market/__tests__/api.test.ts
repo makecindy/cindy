@@ -139,7 +139,7 @@ describe('task scene index transport', () => {
     const fetcher = vi.fn();
     for (const page of sceneFixture.ranking.pages) fetcher.mockResolvedValueOnce(page);
     const api = new PluginMarketApi(fetcher, () => '2.0.0');
-    expect(await api.sceneIndex(() => {})).toEqual(sceneFixture.ranking.pages.flatMap(page => page.plugins));
+    expect(await api.sceneIndex(() => {})).toEqual(sceneFixture.ranking.pages.map(page => page.plugins).flat());
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
       '/api/plugins/catalog/scene-index?limit=50',
       '/api/plugins/catalog/scene-index?limit=50&cursor=opaque-page-two',

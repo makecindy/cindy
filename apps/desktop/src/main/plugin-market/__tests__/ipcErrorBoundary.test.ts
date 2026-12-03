@@ -39,9 +39,13 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
     expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
     expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    // The three new catalog/query/recommendation entry points must use the same
-    // sanitized boundary as the existing fourteen market operations.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(18);
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(20);
+    for (const action of ['task-recommendations', 'mute-task-recommendation']) {
+      const start = registerSource.indexOf(`ipcMain.handle('plugin-market:${action}'`);
+      const handler = registerSource.slice(start, registerSource.indexOf('\n  });', start));
+      expect(handler).toContain('assertTrustedAppRendererEvent(event);');
+      expect(handler).toContain('return invokePluginMarket(');
+    }
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {

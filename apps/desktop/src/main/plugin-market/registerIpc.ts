@@ -52,11 +52,12 @@ const SCENE_RECOMMENDATIONS_CHANGED_CHANNEL = 'plugin-market:scene-recommendatio
 const localIconRequestGate = new LocalIconRequestGate();
 const localShareWindows = new Set<number>();
 
-export function invalidateTaskPluginRecommendations(taskId: string, ownerStamp: ReturnType<typeof getActiveDataOwnerPushStamp>): void {
-  sendToTrustedAppWindows(SCENE_RECOMMENDATIONS_CHANGED_CHANNEL, { taskId, ownerStamp });
+function invalidateTaskPluginRecommendations(taskIds: readonly string[], ownerStamp: ReturnType<typeof getActiveDataOwnerPushStamp>): void {
+  if (!taskIds.length) return;
+  for (const taskId of taskIds) sendToTrustedAppWindows(SCENE_RECOMMENDATIONS_CHANGED_CHANNEL, { taskId, ownerStamp });
   tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, {
     collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION,
-    resourceRefs: [{ collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, kind: 'task', id: taskId }],
+    resourceRefs: taskIds.map(taskId => ({ collectionId: PLUGIN_TASK_RECOMMENDATIONS_COLLECTION, kind: 'task', id: taskId })),
   }, ownerStamp);
 }
 
@@ -67,7 +68,14 @@ export async function publishTaskPluginRecommendations(taskId: string, messageCl
   const batch = await service().recommendPluginsForTask(taskId, messageClientId, signals, assertCurrent);
   if (!batch) return;
   assertCurrent();
-  invalidateTaskPluginRecommendations(taskId, ownerStamp);
+  invalidateTaskPluginRecommendations([taskId], ownerStamp);
+}
+
+/** Both controllers and local windows receive the changes made by the shared mute. */
+export async function muteTaskPluginRecommendation(taskId: string, pluginId: string, assertCurrent?: () => void): Promise<void> {
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const affectedTasks = await service().muteTaskPluginRecommendation(taskId, pluginId, assertCurrent);
+  invalidateTaskPluginRecommendations(affectedTasks, ownerStamp);
 }
 
 function signalRemovalNoticeAvailable(): void {
@@ -243,15 +251,13 @@ export function registerPluginMarketIpc(): void {
   });
   ipcMain.handle('plugin-market:task-recommendations', (event, taskId: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return service().taskPluginRecommendations(requireString(taskId, 'taskId'));
+    return invokePluginMarket(async () => service().taskPluginRecommendations(requireString(taskId, 'taskId')));
   });
   ipcMain.handle('plugin-market:mute-task-recommendation', (event, taskId: unknown, pluginId: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return invokePluginMarket(async () => {
-      const ownerStamp = getActiveDataOwnerPushStamp();
-      await service().muteTaskPluginRecommendation(requireString(taskId, 'taskId'), requireString(pluginId, 'pluginId'));
-      invalidateTaskPluginRecommendations(requireString(taskId, 'taskId'), ownerStamp);
-    });
+    return invokePluginMarket(() =>
+      muteTaskPluginRecommendation(requireString(taskId, 'taskId'), requireString(pluginId, 'pluginId')),
+    );
   });
   const activeProviderPages = new WeakMap<Electron.WebContents, symbol>();
   ipcMain.handle('plugin-market:cancel-official-model-plugins', event => {

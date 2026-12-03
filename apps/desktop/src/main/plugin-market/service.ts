@@ -2227,7 +2227,7 @@ export class PluginMarketService {
     return this.sceneBatches.get(taskId) ?? null;
   }
 
-  async muteTaskPluginRecommendation(taskId: string, pluginId: string, assertController?: () => void): Promise<void> {
+  async muteTaskPluginRecommendation(taskId: string, pluginId: string, assertController?: () => void): Promise<string[]> {
     const owner = captureMarketOwner();
     const key = this.sceneScope(owner);
     if (!this.taskPluginRecommendations(taskId)?.items.some(item => item.pluginId === pluginId)) {
@@ -2238,12 +2238,15 @@ export class PluginMarketService {
       requireSameMarketOwner(owner);
     });
     requireSameMarketOwner(owner);
-    if (this.sceneScope(owner) !== key) return;
+    if (this.sceneScope(owner) !== key) return [];
+    const affectedTasks: string[] = [];
     for (const [id, batch] of this.sceneBatches) {
       if (batch.items.some(item => item.pluginId === pluginId)) {
         this.sceneBatches.set(id, { ...batch, items: batch.items.filter(item => item.pluginId !== pluginId) });
+        affectedTasks.push(id);
       }
     }
+    return affectedTasks;
   }
 
   async lookup(ghostIds: string[]): Promise<PluginMarketSnapshot> {
