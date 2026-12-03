@@ -1192,7 +1192,7 @@ export class GhostLibrarySlot {
     if (reason) return fail('PATH_INVALID', `dbPath 非法:${reason}`, 'INVALID_REQUEST');
     const abs = await session.vault.resolveDbTarget(dbPath as string);
     if (abs === null) return fail('PATH_INVALID', 'dbPath 越界或目标不可用作数据库', 'INVALID_REQUEST');
-    const gate = await session.vault.prepareExternalMutation(abs, assertCurrent);
+    const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
     if (gate) return vaultFail(gate);
     return { abs };
   }

@@ -1955,10 +1955,38 @@ export class LibraryVault {
       if (!('target' in resolved)) return resolved;
       const st = await this.lstatTarget(resolved.target);
       if (!st) return { ok: true as const, path: relPath, existed: false }; // 幂等
+      // 目标本体身份(bigint dev/ino):退避等待期间编辑器原子替换同名文件时,
+      // 祖先边界仍一致,只有本体身份能识别「已不是当初要删的那个对象」。
+      const stId = await this.lstatTargetBigInt(resolved.target);
+      if (!stId) return { ok: true as const, path: relPath, existed: false };
+      const expectedTarget = toLibraryFileIdentity(stId);
+      const isTargetIdentityCurrent = async (): Promise<boolean> => {
+        const current = await this.lstatTargetBigInt(resolved.target);
+        return current !== null
+          && current.isDirectory() === stId.isDirectory()
+          && current.isSymbolicLink() === stId.isSymbolicLink()
+          // ino=0(部分网络盘拿不到稳定身份)时无从比对,只保留类型复验,不误拒删除。
+          && (stId.ino === 0n || isSameLibraryFileObject(expectedTarget, toLibraryFileIdentity(current)));
+      };
       const boundaries = [{ relPath, target: resolved.target, usageTarget: resolved.usageTarget }];
       const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent, boundaries);
       if (checkpoint) return checkpoint;
-      const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent, boundaries });
+      if (!(await isTargetIdentityCurrent())) {
+        return fail('INTERNAL', '目标在等待期间已变更，删除已中止');
+      }
+      const baseGuard = this.createMutationCurrentGuard({ extra: req.assertCurrent, boundaries });
+      let targetChanged = false;
+      const guard = {
+        wasAborted: () => baseGuard.wasAborted() || targetChanged,
+        assertCurrent: async (): Promise<boolean> => {
+          if (!(await baseGuard.assertCurrent())) return false;
+          if (!(await isTargetIdentityCurrent())) {
+            targetChanged = true;
+            return false;
+          }
+          return true;
+        },
+      };
       let removedBytes = 0;
       let removedFiles = 0;
       if (st.isDirectory()) {
@@ -1973,6 +2001,7 @@ export class LibraryVault {
             const remaining = await this.scanDirUsage(resolved.usageTarget);
             this.usage.bytes = Math.max(0, this.usage.bytes - usage.bytes + remaining.bytes);
             this.usage.files = Math.max(0, this.usage.files - usage.files + remaining.files);
+            if (targetChanged) return fail('INTERNAL', '目标在重试期间已变更，删除已中止');
             if (guard.wasAborted()) {
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，删除已中止');
             }
@@ -1990,6 +2019,7 @@ export class LibraryVault {
               { assertCurrent: guard.assertCurrent },
             );
           } catch (err) {
+            if (targetChanged) return fail('INTERNAL', '目标在重试期间已变更，删除已中止');
             if (guard.wasAborted()) {
               return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，删除已中止');
             }
@@ -2007,6 +2037,7 @@ export class LibraryVault {
             { assertCurrent: guard.assertCurrent },
           );
         } catch (err) {
+          if (targetChanged) return fail('INTERNAL', '目标在重试期间已变更，删除已中止');
           if (guard.wasAborted()) {
             return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，删除已中止');
           }
@@ -2319,7 +2350,16 @@ export class LibraryVault {
     });
   }
 
-  async prepareExternalMutation(databasePath: string, assertCurrent?: LibraryAssertCurrent): Promise<LibraryFailure | null> {
+  /**
+   * relPath 给出时:用量脏标记首次落盘可能经历 Win32 退避,等待期间祖先目录
+   * 可被换成指向根外的链接;落盘后按 relPath 重新 resolveDbTarget,与调用方
+   * 先前解析出的 databasePath 不一致即中止,不把陈旧绝对路径交给 SQLite。
+   */
+  async prepareExternalMutation(
+    databasePath: string,
+    assertCurrent?: LibraryAssertCurrent,
+    relPath?: string,
+  ): Promise<LibraryFailure | null> {
     return this.runSerialized(async () => {
       const gate = this.requireWritable(false);
       if (gate) return gate;
@@ -2336,8 +2376,12 @@ export class LibraryVault {
       } catch (err) {
         return this.tmpFailure(err, '无法读取 SQLite 用量基线');
       }
+      const wasDirtyOnDisk = this.usageDirtyOnDisk;
       const checkpoint = await this.prepareUsageMutationUnlocked(assertCurrent);
       if (checkpoint) return checkpoint;
+      if (!wasDirtyOnDisk && relPath !== undefined && (await this.resolveDbTarget(relPath)) !== databasePath) {
+        return fail('LIBRARY_UNAVAILABLE', 'Library 目录已变更，写入已中止');
+      }
       for (const { key, target, size } of pending) this.sqliteUsage.set(key, { target, size });
       return null;
     });

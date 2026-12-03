@@ -2219,6 +2219,65 @@ describe('LibraryVault', () => {
       },
     );
 
+    it('win32 delete 首次 unlink 遇锁、退避期间文件被编辑器原子替换时中止重试，保留新保存的文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'notes/draft.txt', content: 'v1' });
+
+      const target = path.join(libraryRoot, 'notes', 'draft.txt');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const realUnlink = fs.promises.unlink.bind(fs.promises);
+      let unlinkAttempts = 0;
+      vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) === target) {
+          unlinkAttempts += 1;
+          if (unlinkAttempts === 1) {
+            const tmp = path.join(libraryRoot, 'notes', '.editor-atomic-save.tmp');
+            await fs.promises.writeFile(tmp, 'v2-user-save');
+            await realRename(tmp, target);
+            throw errno('EPERM', 'editor lock');
+          }
+        }
+        await realUnlink(p);
+      });
+      const res = await driveFakeRetryTimers(() => vault.delete({ path: 'notes/draft.txt' }));
+      expect(unlinkAttempts).toBe(1);
+      expect(res).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('v2-user-save');
+    });
+
+    it('win32 首次 delete 的用量脏标记落盘退避期间文件被原子替换时不删新文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const seed = makeVault();
+      await seed.open();
+      await seed.write({ path: 'notes/draft.txt', content: 'v1' });
+      await seed.invalidate();
+      const vault = makeVault();
+      await vault.open();
+
+      const target = path.join(libraryRoot, 'notes', 'draft.txt');
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile && usageAttempts === 0) {
+          usageAttempts += 1;
+          const tmp = path.join(libraryRoot, 'notes', '.editor-atomic-save.tmp');
+          await fs.promises.writeFile(tmp, 'v2-user-save');
+          await realRename(tmp, target);
+          throw errno('EPERM', 'usage ledger lock');
+        }
+        await realRename(src, dst);
+      });
+      const res = await driveFakeRetryTimers(() => vault.delete({ path: 'notes/draft.txt' }));
+      expect(usageAttempts).toBe(1);
+      expect(res).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect(await fs.promises.readFile(target, 'utf8')).toBe('v2-user-save');
+    });
+
     it('win32 atomicWrite(ifNotExists link) 与非递归 delete(rmdir) 遇瞬时锁后退避恢复', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');

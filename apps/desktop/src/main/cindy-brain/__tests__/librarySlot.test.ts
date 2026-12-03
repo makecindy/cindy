@@ -2807,6 +2807,71 @@ describe('GhostLibrarySlot', () => {
     }
   });
 
+  it('Win32 db.open 的用量脏标记落盘退避期间数据库父目录被换成库外链接时中止，不在库外建库', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const outside = path.join(path.dirname(defaultRootBase), `outside-db-${GHOST_ID}`);
+    try {
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'data/seed.txt', content: 'ok' }))
+        .toMatchObject({ ok: true });
+      // 关闭会话写下 clean checkpoint，重开后首个 db 变更必先落盘脏标记
+      await slot.disposeAll();
+      expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
+      await fs.promises.mkdir(outside, { recursive: true });
+
+      const usageFile = path.join(root, '.cindy-library', 'usage.json');
+      const data = path.join(root, 'data');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      let hit!: () => void;
+      const hitPromise = new Promise<void>((resolve) => { hit = resolve; });
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === usageFile && usageAttempts === 0) {
+          usageAttempts += 1;
+          await realRename(data, path.join(root, 'data-old'));
+          await fs.promises.symlink(outside, data, 'junction');
+          hit();
+          throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+        }
+        await realRename(src, dst);
+      });
+      let resolveTimer!: () => void;
+      const timerScheduled = new Promise<void>((resolve) => { resolveTimer = resolve; });
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+        cb: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        const handle = fakeSetTimeout(cb, ms, ...args);
+        resolveTimer();
+        return handle;
+      }) as typeof globalThis.setTimeout);
+      const pending = slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath: 'data/escape.sqlite' });
+      try {
+        await hitPromise;
+        await Promise.race([
+          timerScheduled,
+          pending.then(() => { throw new Error('db.open settled before scheduling retry timer'); }),
+        ]);
+        await vi.advanceTimersToNextTimerAsync();
+        const res = await pending;
+        expect(usageAttempts).toBe(1);
+        expect(res).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+        expect(fs.existsSync(path.join(outside, 'escape.sqlite'))).toBe(false);
+      } finally {
+        timeoutSpy.mockRestore();
+        renameSpy.mockRestore();
+        await pending.catch(() => {});
+      }
+    } finally {
+      platform.mockRestore();
+      vi.useRealTimers();
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it('Win32 重试等待期间触发迁库/作废即立即中止并回 CANCELLED，不执行后续写盘；活跃会话经 readOverviewSnapshot 读取', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
