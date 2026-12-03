@@ -2167,9 +2167,10 @@ describe('saved user routes', () => {
 
   // 测试价值
   // - 生产入口与可观察结果：真实 ModelSelector 合并 ACP 胶囊快捷思考强度菜单 + 双窗口独立 newMakerDraft store。
-  // - 规则/Bug 依据：Review #14634 (6165106022) P2：窗口一停留在合并路由 R（代表来源电脑 A），窗口二从具体成员行固定同一台电脑 A
-  //   （modelGroup: null, pluginEngineSourcePinned: true）后，存储事件到达前窗口一通过胶囊快捷菜单仅改档位，不得把持久化状态改回 R / unpinned。
-  // - 现有覆盖缺口：此前仅测 A→B 换设备的跨窗口调档与单窗口胶囊调档，未覆盖同一台设备 A 上路由态→固定态的跨窗口胶囊快捷调档。
+  // - 规则/Bug 依据：Review #14634 (6165106022 & 6165318557) P2：窗口一停留在合并路由 R（代表来源电脑 A），窗口二从具体成员行固定同一台电脑 A
+  //   （modelGroup: null, pluginEngineSourcePinned: true）——无论发生在窗口一调档写入之前还是调档写入之后、挂接之前，
+  //   窗口一通过胶囊快捷菜单仅改档位都不得把持久化状态改回 R / unpinned。
+  // - 现有覆盖缺口：此前仅测单窗口胶囊调档，未覆盖同一台设备 A 上「B 先固定」与「A 调档写入后、后续收尾前 B 固定」两类跨窗口竞态。
   // - 最小失败输入：窗口一（R, pinned=false, computer-a, medium）vs 窗口二（null, pinned=true, computer-a, low）共享 localStorage，窗口一点胶囊快捷菜单 ArrowRight。
   // - tier：unit（jsdom + 真实 ModelSelector 胶囊 + 双模块实例 store）。
   it('keeps another window’s pinned same-device ACP selection when a stale window adjusts effort from the merged ACP capsule shortcut', async () => {
@@ -2316,7 +2317,83 @@ describe('saved user routes', () => {
       expect(persistedAfterStale.pluginEngineSourcePinned).toBe(true);
       expect(win2.isDraftSourcePinned(persistedAfterStale)).toBe(true);
 
-      // 正面对照：共享存储与当前窗口同处合并路由 R 时，胶囊快捷菜单调档正常更新 effort 并保留合并路由 R。
+      // 场景 2（Review #14634 6165318557 P2）：窗口 A 在合并 ACP 路由 R 上调档写入成功后、后续收尾之前，
+      // 窗口 B 把同一设备/供应商/模型固定为单一来源（modelGroup: null, pluginEngineSourcePinned: true）。
+      // 胶囊快捷调档走 onSelectEffort 单次写入，不再触发 onAttach 二次写回 R，重载后仍保留 B 的固定选择。
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      const onAttachAfterWriteRace = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onTaskEffortAfterWriteRace = vi.fn();
+      const onSelectEffortAfterWriteRace = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        const applied = win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+        // 紧跟窗口 A 调档落盘成功之后、胶囊后续收尾前，模拟窗口 B 并发固定同一来源。
+        win2.__reloadForTest();
+        win2.setNewMakerDraftOwner(ownerId);
+        win2.patchDraft({
+          pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+          modelGroup: null,
+          sourcePinned: true,
+        });
+        return applied;
+      });
+      const interleaveView = renderSelector({
+        unifiedPanel: true,
+        quickConfig: {},
+        useMorphPopover: true,
+        showEffortShortcut: true,
+        onUnifiedSelect: vi.fn(),
+        modelGroups: {
+          config: mergedPluginConfig,
+          active: { type: 'route', id: routeId },
+          onSelect: vi.fn(),
+          onAttach: onAttachAfterWriteRace,
+          taskEffort: { value: null, onChange: onTaskEffortAfterWriteRace },
+        },
+        pluginEngines: {
+          engines: [agyA, agyB],
+          active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+          onSelect: vi.fn(),
+          onSelectEffort: onSelectEffortAfterWriteRace,
+        },
+      });
+      const interleaveEffortBtn = document.querySelector<HTMLElement>('[data-composer-effort-trigger]');
+      expect(interleaveEffortBtn).toBeTruthy();
+      await act(async () => fireEvent.click(interleaveEffortBtn!));
+      const interleaveSlider = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-effort-quick-menu] [role="slider"]');
+        expect(found).toBeTruthy();
+        return found!;
+      });
+      await act(async () => fireEvent.keyDown(interleaveSlider, { key: 'ArrowRight' }));
+      expect(onSelectEffortAfterWriteRace.mock.results[0]?.value).toBe(true);
+      expect(onAttachAfterWriteRace).not.toHaveBeenCalled();
+      interleaveView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterInterleave = win2.getDraft();
+      expect(persistedAfterInterleave.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedAfterInterleave.modelGroup).toBeNull();
+      expect(persistedAfterInterleave.pluginEngineSourcePinned).toBe(true);
+      expect(win2.isDraftSourcePinned(persistedAfterInterleave)).toBe(true);
+
+      // 场景 3（正面对照）：共享存储与当前窗口同处合并路由 R 时，胶囊快捷菜单调档单次更新 effort、
+      // 同步本窗口 taskEffort，不触发冗余 onAttach 写入，且落盘保留合并路由 R 与 unpinned。
       win1.patchDraft({
         pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
         modelGroup: { type: 'route', id: routeId },
@@ -2325,6 +2402,7 @@ describe('saved user routes', () => {
       const onAttachSynced = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
         win1.patchDraft({ modelGroup: selection, sourcePinned: false });
       });
+      const onTaskEffortSynced = vi.fn();
       const onSelectEffortSynced = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
         const current = win1.getDraft();
         return win1.updatePluginEngineEffortIfCurrent(selection, {
@@ -2344,6 +2422,7 @@ describe('saved user routes', () => {
           active: { type: 'route', id: routeId },
           onSelect: vi.fn(),
           onAttach: onAttachSynced,
+          taskEffort: { value: null, onChange: onTaskEffortSynced },
         },
         pluginEngines: {
           engines: [agyA, agyB],
@@ -2362,7 +2441,8 @@ describe('saved user routes', () => {
       });
       await act(async () => fireEvent.keyDown(syncedSlider, { key: 'ArrowRight' }));
       expect(onSelectEffortSynced.mock.results[0]?.value).toBe(true);
-      expect(onAttachSynced).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: routeId }, 'high');
+      expect(onAttachSynced).not.toHaveBeenCalled();
+      expect(onTaskEffortSynced).toHaveBeenCalledExactlyOnceWith('high');
       syncedView.unmount();
 
       win2.__reloadForTest();
