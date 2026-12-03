@@ -957,7 +957,9 @@ describe('findOpenShareFileInArgv', () => {
   // Gap: existing implementation only checked --open-share-file, silently dropping OS double-click launches on Linux.
   // Minimal failing input: ['cindy', '/tmp/session.cshare'] or ['cindy', 'file:///tmp/my%20chat.cshare'].
   // Tier: unit.
-  it.each([
+  // POSIX positional paths and file:// URIs only come from Linux .desktop launches;
+  // Windows argv routing deliberately accepts only drive/UNC paths.
+  it.runIf(process.platform !== 'win32').each([
     {
       label: 'positional POSIX .cshare path',
       argv: ['cindy', '/tmp/session.cshare'],
@@ -978,6 +980,11 @@ describe('findOpenShareFileInArgv', () => {
       argv: ['cindy', 'file://localhost/tmp/team.xdtshare'],
       expected: '/tmp/team.xdtshare',
     },
+  ])('parses Linux file-association argv: $label', ({ argv, expected }) => {
+    expect(findOpenShareFileInArgv(argv)).toBe(expected);
+  });
+
+  it.each([
     {
       label: 'remote host file:// URI is rejected',
       argv: ['cindy', 'file://evil.example/team.cshare'],
@@ -993,7 +1000,7 @@ describe('findOpenShareFileInArgv', () => {
       argv: ['cindy', OPEN_FOLDER_FLAG, '/tmp/dir.cshare'],
       expected: null,
     },
-  ])('parses OS file-association argv: $label', ({ argv, expected }) => {
+  ])('rejects unusable file-association argv: $label', ({ argv, expected }) => {
     expect(findOpenShareFileInArgv(argv)).toBe(expected);
   });
 });

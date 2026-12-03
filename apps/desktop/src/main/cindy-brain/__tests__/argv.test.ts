@@ -34,7 +34,9 @@ describe('findCindyFileInArgv · 双击 .cindy 的启动参数识别', () => {
   // Gap: existing tests only passed raw filesystem paths; file:///home/.../foo.cindy failed fs.stat in handleIncomingCindyFile.
   // Minimal failing input: ['cindy', 'file:///home/user/my%20plugin.cindy'].
   // Tier: unit.
-  it.each([
+  // POSIX file:// URIs only come from Linux .desktop launches; on Windows they
+  // have no drive letter and fileURLToPath rejects them by design.
+  it.runIf(process.platform !== 'win32').each([
     {
       label: 'local file:/// URI with percent-encoded spaces',
       argv: ['cindy', 'file:///home/user/my%20plugin.cindy'],
@@ -45,6 +47,11 @@ describe('findCindyFileInArgv · 双击 .cindy 的启动参数识别', () => {
       argv: ['cindy', 'file://localhost/tmp/Demo.CINDY'],
       expected: '/tmp/Demo.CINDY',
     },
+  ])('handles Linux desktop URI input: $label', ({ argv, expected }) => {
+    expect(findCindyFileInArgv(argv)).toBe(expected);
+  });
+
+  it.each([
     {
       label: 'remote host file:// URI is rejected',
       argv: ['cindy', 'file://evil.example/share/bad.cindy'],
@@ -55,7 +62,7 @@ describe('findCindyFileInArgv · 双击 .cindy 的启动参数识别', () => {
       argv: ['cindy', 'file:///tmp/%ZZbad.cindy'],
       expected: null,
     },
-  ])('handles Linux desktop URI input: $label', ({ argv, expected }) => {
+  ])('rejects unusable desktop URI input: $label', ({ argv, expected }) => {
     expect(findCindyFileInArgv(argv)).toBe(expected);
   });
 });
