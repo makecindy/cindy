@@ -78,7 +78,7 @@ function visit(node: ts.Node) {
     callbacks.sourcePinnedForRouting = node.initializer;
   }
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
-    && ['wtEffectiveSourceBranch', 'wtSourceReady'].includes(node.name.text)) {
+    && ['effectiveWtEnabledForDraft', 'wtEffectiveSourceBranch', 'wtSourceReady'].includes(node.name.text)) {
     worktreeDeclarations.push(`const ${node.getText(source)};`);
   }
   if (ts.isBinaryExpression(node) && node.left.getText(source) === 'wtRef.current') {
@@ -94,7 +94,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -218,6 +218,7 @@ async function submit(options: {
   createFailure?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
+  returnFromExistingWorktree?: boolean;
   checkoutBusy?: boolean;
   worktreeEnabled?: boolean;
   pluginRoute?: () => Promise<GhostStartTaskRouteResult>;
@@ -265,6 +266,8 @@ async function submit(options: {
     branchPreferenceReady?: boolean;
     baseRepo?: string | null;
     supportsRecoveryKeyDiscard?: boolean;
+    existingWorktreePath?: string;
+    existingWorktreeBranch?: string;
   };
   branchSaving?: boolean;
   currentBranch?: string | null;
@@ -338,7 +341,7 @@ async function submit(options: {
   const detectCwd = vi.fn(async () => {
     if (options.detectFailure) throw new Error('fixture probe failed');
     const gitInstalled = options.gitInstalled ?? true;
-    return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: false,
+    return { gitInstalled, isGitRepo: gitInstalled, isInsideWorktree: !!options.worktree?.existingWorktreePath,
       repoRoot: gitInstalled ? baseRepo : undefined, currentBranch: gitInstalled ? (options.currentBranch === null ? undefined : options.currentBranch ?? 'main') : undefined };
   });
   let worktreeSkills = options.worktreeSkills;
@@ -407,6 +410,7 @@ async function submit(options: {
   const toastWarning = vi.fn();
   const clearDraft = vi.fn();
   const refreshDisplayedBranch = vi.fn();
+  const setWtExistingWorktree = vi.fn();
   let started = false;
   const activeDraftPage = { current: {} as object | null };
   const checkAndConfirm = vi.fn(async (_vendor, params) => {
@@ -415,6 +419,7 @@ async function submit(options: {
   });
   const environment = {
     checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
+    setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
     prepareLocalGoalWorktree, RemotePrecreatedWorktreeOwnerChangedError,
     deviceDisplayName, dbToMakerAgentKind, chatEligibleSourcesForModel, askPluginModelRoute, writePluginModelRouteNote, modelCatalogKey,
@@ -567,14 +572,27 @@ async function submit(options: {
     toast: { error: toastError, warning: toastWarning },
   };
   if (options.defaultSourceBranch) {
-    environment.wtRef.current = runInNewContext(worktreeSnapshotCode, {
-      wtRef: {}, wtEnabled: true, wtName: 'creator', wtBaseRepo: baseRepo,
+    const worktreeState = {
+      wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
+      wtUseMainOnce: false, wtName: 'creator', wtBaseRepo: baseRepo,
       wtSourceBranch: options.sourceBranch ?? '', wtBranchPreferenceReady: true,
       wtBranchPreferenceSaving: false, wtPreferenceSaving: false,
       wtSupportsRecoveryKeyDiscard: true, wtConfirmedIneligible: false,
       effectiveDeviceLinkDeviceId: options.deviceId,
       wtDefaultSource: { baseRepo, deviceId: options.deviceId ?? null, sourceBranch: options.defaultSourceBranch },
-    });
+    };
+    if (options.returnFromExistingWorktree) {
+      const existingWorktree = { path: worktreePath, branch: 'feature' };
+      const state = { ...worktreeState, wtExistingWorktree: existingWorktree as typeof existingWorktree | null };
+      runInNewContext(executable('handleWtReturnToMain'), {
+        setWtExistingWorktree: (value: null) => { state.wtExistingWorktree = value; },
+        setWtOneOff: (value: null) => { state.wtOneOff = value; },
+        setWtUseMainOnce: (value: boolean) => { state.wtUseMainOnce = value; },
+      })();
+      environment.wtRef.current = runInNewContext(worktreeSnapshotCode, state);
+    } else {
+      environment.wtRef.current = runInNewContext(worktreeSnapshotCode, worktreeState);
+    }
   }
   if (options.collab) {
     environment.draftEnableOrcaOptions = runInNewContext(collabBuilderCode, {
@@ -869,6 +887,31 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.refreshDisplayedBranch).toHaveBeenCalledOnce();
     if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('ccAgent.draft.branchChanged');
     else expect(String(result.errors[0])).toContain('ccAgent.draft.branchChanged');
+  });
+
+  it('submits from the main directory after leaving a linked worktree with the saved default on', async () => {
+    const result = await submit({
+      defaultSourceBranch: 'feature', returnFromExistingWorktree: true, workingDir: '/fixture/repo',
+    });
+    expect(result.createWorktree).not.toHaveBeenCalled();
+    expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir: '/fixture/repo' }));
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each(['send', 'goal'] as const)('rechecks the selected existing worktree branch before %s', async entry => {
+    const existingWorktreePath = '/fixture/repo/.cindy-worktrees/existing';
+    const worktree = { enabled: false, sourceBranch: '', existingWorktreePath, existingWorktreeBranch: 'feature/selected' };
+    const stale = await submit({ entry, worktree, currentBranch: 'feature/moved' });
+    expect(stale.detectCwd).toHaveBeenCalledWith({ cwd: existingWorktreePath });
+    expect(stale.createSession).not.toHaveBeenCalled();
+    expect(stale.clearDraft).not.toHaveBeenCalled();
+    const [[refreshSelection]] = stale.environment.setWtExistingWorktree.mock.calls;
+    expect(refreshSelection({ path: existingWorktreePath, branch: 'feature/selected' })).toEqual({
+      path: existingWorktreePath, branch: 'feature/moved',
+    });
+    const retry = await submit({ entry, worktree: { ...worktree, existingWorktreeBranch: 'feature/moved' }, currentBranch: 'feature/moved' });
+    expect(retry.createSession).toHaveBeenCalledOnce();
+    expect(retry.createWorktree).not.toHaveBeenCalled();
   });
   it.each(['send', 'goal'] as const)('does not start %s while an OFF branch choice is still saving', async entry => {
     const result = await submit({ entry, branchSaving: true,
