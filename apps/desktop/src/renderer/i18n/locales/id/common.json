@@ -7289,7 +7289,9 @@
             "title": "Aturan perutean otomatis",
             "faster": "Memilih jalur dengan latensi lebih rendah, mengutamakan langsung bila keduanya hampir sama cepat.",
             "thresholds": "Beralih ke relay bila relay lebih cepat 25–50 ms+; kembali ke langsung setelah langsung dalam 15 ms dari relay.",
-            "cooldown": "Memakai jeda 30 dtk untuk mencegah bolak-balik; jeda dilewati langsung saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "idle": "Kedua jalur dibandingkan berdasarkan latensi saat senggang; tidak beralih karena latensi saat sibuk, misalnya saat mentransfer file besar.",
+            "cooldown": "Hanya beralih bila dua pemeriksaan berturut-turut sepakat; peralihan normal berjarak minimal 30 dtk, lebih cepat saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "returnToRelay": "Jika relay adalah jalur pilihan tetapi gangguan singkat pada relay memindahkan koneksi ke langsung, koneksi kembali ke relay setelah sekitar 30 dtk; bila gangguan berulang, waktu tunggu makin lama, paling lama 10 menit.",
             "peerOverride": "Jika perangkat lain menyematkan langsung/relay secara manual atau memakai versi lama, pengaturan atau kemampuan perangkat itulah yang berlaku."
           }
         },

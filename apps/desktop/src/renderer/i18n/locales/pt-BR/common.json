@@ -7357,7 +7357,9 @@
             "title": "Regras de roteamento automático",
             "faster": "Escolhe o caminho com menor latência, preferindo direto quando a diferença é mínima.",
             "thresholds": "Muda para relay quando ele é 25–50 ms+ mais rápido; volta ao direto quando fica dentro de 15 ms do relay.",
-            "cooldown": "Intervalo de 30 s para evitar alternâncias; ignora o intervalo em degradação severa (≥ 2× mais lento e ≥ 100 ms pior).",
+            "idle": "Compara os dois caminhos pela latência em repouso; não troca por latência quando há muita atividade, como numa transferência de arquivo grande.",
+            "cooldown": "Só troca quando duas verificações seguidas concordam; trocas normais têm intervalo mínimo de 30 s, menor em degradação severa (≥ 2× mais lento e ≥ 100 ms pior).",
+            "returnToRelay": "Se o relay é o caminho escolhido, mas uma queda breve do relay levou a conexão para o direto, ela volta ao relay após cerca de 30 s; se as quedas se repetem, a espera aumenta, até 10 minutos.",
             "peerOverride": "Se o outro dispositivo fixou direto/relay ou usa uma versão antiga, a configuração ou capacidade dele prevalece."
           }
         },

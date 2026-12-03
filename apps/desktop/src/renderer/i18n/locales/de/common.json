@@ -7290,7 +7290,9 @@
             "title": "Regeln für automatische Routenwahl",
             "faster": "Wählt den Weg mit geringerer Latenz und bevorzugt Direktverbindung bei minimalem Unterschied.",
             "thresholds": "Wechselt auf Relay, sobald es 25–50 ms+ schneller ist; kehrt zurück, wenn Direkt innerhalb von 15 ms liegt.",
-            "cooldown": "30 s Abkühlzeit gegen Hin-und-her-Wechsel; bei starker Verschlechterung (≥ 2× langsamer und ≥ 100 ms schlechter) sofortiger Wechsel.",
+            "idle": "Beide Wege werden nach ihrer Latenz im Leerlauf verglichen; bei hoher Auslastung, etwa während einer großen Dateiübertragung, wird nicht wegen der Latenz gewechselt.",
+            "cooldown": "Gewechselt wird erst, wenn zwei Prüfungen nacheinander übereinstimmen; normale Wechsel liegen mindestens 30 s auseinander, bei starker Verschlechterung (≥ 2× langsamer und ≥ 100 ms schlechter) früher.",
+            "returnToRelay": "Ist Relay der gewählte Weg und hat ein kurzer Relay-Ausfall die Verbindung auf Direkt umgestellt, kehrt sie nach etwa 30 s zum Relay zurück; bei wiederholten Ausfällen wird die Wartezeit länger, höchstens 10 Minuten.",
             "peerOverride": "Hat die Gegenseite Direkt/Relay fest gewählt oder nutzt eine ältere Version, gilt deren Einstellung bzw. Fähigkeit."
           }
         },

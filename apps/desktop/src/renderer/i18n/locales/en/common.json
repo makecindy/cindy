@@ -7289,7 +7289,9 @@
             "title": "Auto-routing rules",
             "faster": "Picks the lower-latency path, preferring direct when both are nearly as fast.",
             "thresholds": "Switches to relay when relay is faster by 25–50 ms+; returns to direct once direct is within 15 ms of relay.",
-            "cooldown": "Uses a 30s cooldown to prevent flapping; bypasses cooldown immediately on severe degradation (≥ 2× slower and ≥ 100 ms worse).",
+            "idle": "Compares both paths by their round trip when idle; does not switch on latency while busy, such as during a large file transfer.",
+            "cooldown": "Switches only when two checks in a row agree; normal switches are at least 30s apart, sooner on severe degradation (≥ 2× slower and ≥ 100 ms worse).",
+            "returnToRelay": "If relay is the chosen path but a brief relay outage moved the connection to direct, it returns to relay after about 30s; repeated outages lengthen the wait, up to 10 minutes.",
             "peerOverride": "If the peer manually pinned direct/relay or runs an older version, the peer’s setting or capability takes precedence."
           }
         },
