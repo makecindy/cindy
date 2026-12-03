@@ -1437,6 +1437,7 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
   };
   let previous: { content: string; quoteDepth: number; indentedCode: boolean } | undefined;
   let lists: Array<{ indent: number; markerColumn: number; marker: string; kind: string; quoteDepth: number }> = [];
+  let lastListPrefix: { tail: (typeof lists)[number]; quoteDepth: number; heading: string; value: string } | undefined;
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
     const lineText = expandMarkdownTabs(line[0]);
@@ -1561,13 +1562,21 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
         column += line[0][end++] === "\t" ? 4 - column % 4 : 1;
       }
       let listPrefix = "";
-      let depth = 0;
-      if (!indentedCode && !fence && content.trim()) {
-        for (const list of lists) {
-          listPrefix += "> ".repeat(Math.max(0, list.quoteDepth - depth)) + list.marker + " ";
-          depth = list.quoteDepth;
+      const tail = lists.at(-1);
+      if (tail && !indentedCode && !fence && content.trim()) {
+        // List frames are immutable: the same tail identifies the same full
+        // ancestry. Lazy lines can reuse its string instead of rebuilding it.
+        if (lastListPrefix?.tail === tail && lastListPrefix.quoteDepth === quoteDepth && lastListPrefix.heading === headingPrefix) {
+          listPrefix = lastListPrefix.value;
+        } else {
+          let depth = 0;
+          for (const list of lists) {
+            listPrefix += "> ".repeat(Math.max(0, list.quoteDepth - depth)) + list.marker + " ";
+            depth = list.quoteDepth;
+          }
+          listPrefix += "> ".repeat(Math.max(0, quoteDepth - depth)) + headingPrefix.trimStart();
+          lastListPrefix = { tail, quoteDepth, heading: headingPrefix, value: listPrefix };
         }
-        if (listPrefix) listPrefix += "> ".repeat(Math.max(0, quoteDepth - depth)) + headingPrefix.trimStart();
       }
       prefixes.set(line.index, { source: line[0].slice(0, end), lazyQuote, listPrefix: listPrefix || undefined });
     }
