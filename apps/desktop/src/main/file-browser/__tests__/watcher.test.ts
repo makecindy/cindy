@@ -162,6 +162,24 @@ describe('WatcherManager stop 宽限期', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
+  it('窗口在订阅启动期间关闭，立即释放迟到的句柄', async () => {
+    const win = makeWindow();
+    const unsubscribe = vi.fn(async () => undefined);
+    const manager = new WatcherManager(async () => {
+      vi.spyOn(win, 'isDestroyed').mockReturnValue(true);
+      win.emit('closed');
+      return { unsubscribe };
+    });
+
+    await manager.start(win, 'D:/repo', {}, vi.fn());
+
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(win.listenerCount('closed')).toBe(0);
+    await manager.stop(win.id, 'D:/repo');
+    await vi.runAllTimersAsync();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it('hideMetaFiles 变化触发完整重建(先拆后建,不吃宽限复用)', async () => {
     const { manager, subscribeFn, unsubscribe } = setup();
     const win = makeWindow();
