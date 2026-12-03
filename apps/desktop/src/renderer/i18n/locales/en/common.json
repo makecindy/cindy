@@ -25354,6 +25354,52 @@
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nRemote keyboard and mouse act anywhere on this Mac, so they need control of the whole Mac: when adding with +, choose Override System Protections; for an app already listed, turn on Control Your Entire Mac and All Apps under ⓘ. With chosen apps only, macOS blocks all remote keyboard and mouse input. Review the access macOS lists before you allow it.",
     "chosenAppsOnly": "{{app}} can control only the apps you chose, so macOS blocks all remote keyboard and mouse input. To control this Mac remotely, click ⓘ next to {{app}} in System & App Protection Override and turn on Control Your Entire Mac and All Apps."
   },
+  "modelArena": {
+    "title": "Model leaderboard",
+    "description": "Arena agent scores and cost per task. Used for routing only; makes no requests.",
+    "boardLabel": "Board",
+    "board": {
+      "code": "Code",
+      "work": "Work",
+      "chat": "Chat"
+    },
+    "onlyAvailable": "Only models this computer can run",
+    "available": "{{count}} route(s)",
+    "notConnected": "Not connected",
+    "loading": "Reading the local model catalog…",
+    "unavailable": "Could not read the local model catalog. Try again shortly.",
+    "empty": "No model is available on this computer.",
+    "footer": "Arena {{asOf}} · {{total}} models, {{available}} available here",
+    "chartTitle": "Pareto frontier · best score for the cost",
+    "frontierLegend": "Frontier",
+    "availableLegend": "Available here",
+    "chartAria": "Distribution of model index against cost per task",
+    "chartHint": "X is median cost per task (log scale), Y is the Arena index. Each frontier point is the best score at its price.",
+    "chartEmpty": "Not enough cost data on this board to plot.",
+    "offFrontierLegend": "Available, off frontier",
+    "perTask": "per task",
+    "routesHere": "{{count}} route(s) on this computer",
+    "trialRequest": "Try a task",
+    "trialPlaceholder": "e.g. fix an empty-list crash in a Python function",
+    "trialBudget": "Budget (cents)",
+    "trialRun": "Plan route",
+    "trialEconomics": "Self {{self}}c · Dispatch {{routed}}c · margin {{margin}}%",
+    "action": {
+      "self": "Do it here",
+      "delegate": "Dispatch",
+      "escalate": "Switch route",
+      "blocked": "Blocked"
+    },
+    "reason": {
+      "front_desk_on_frontier": "The front desk is already on the cost/quality frontier.",
+      "quality_required": "The front desk misses the quality floor, so a stronger route is required.",
+      "cost_margin_met": "Dispatch is cheaper at equal quality and clears the threshold.",
+      "dispatch_margin_not_met": "Dispatch saves too little to pay for handoff and verification.",
+      "previous_route_failed": "The previous route failed; switch to another one.",
+      "user_selected_route": "A route was chosen explicitly, which overrides the threshold.",
+      "front_desk_infeasible": "The front desk route is not usable here (model or effort mismatch), so dispatch is the only option."
+    }
+  },
   "shortcuts": {
     "palette": {
       "title": "Command Palette",

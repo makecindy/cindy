@@ -200,6 +200,8 @@ import {
 import { localCliDisplayName, type LocalCliDetection } from '../../../shared/localCliDetect';
 import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRefresh';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
+import { Collapse } from '@/components/ui/collapse';
+import { ModelArenaPanel } from '@/features/model-arena/ModelArenaPanel';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
 import { applyProviderOrder } from '../../../shared/providerOrder';
@@ -297,6 +299,7 @@ function RemoteProviderAccessRow({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const localGroups = useLocalProviderGroupsState();
+  const [arenaOpen, setArenaOpen] = useState(false);
   const [enabled, setEnabled] = useState(provider.remoteInvocationEnabled === true);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -2686,6 +2689,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
   const { t } = useTranslation();
+  // 模型榜默认收起：它自带滚动区，展开时不挤压下面的两栏列表。
+  const [arenaOpen, setArenaOpen] = useState(false);
   // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
@@ -3966,6 +3971,22 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           // 收到别人的供应商分享链接时从这里输入(加入网页唤起 Cindy 失败时也指引到这里)。
           action={<ProviderSharePasteButton />}
         />
+      </div>
+      {/* 模型榜：默认收起，展开后自带滚动区，不挤压下面的两栏列表。 */}
+      <div className="shrink-0">
+        <button
+          type="button"
+          className="text-13 text-[var(--text-secondary)] underline-offset-2 hover:underline"
+          onClick={() => setArenaOpen((open) => !open)}
+          aria-expanded={arenaOpen}
+        >
+          {t('modelArena.title')}
+        </button>
+        <Collapse open={arenaOpen}>
+          <div className="max-h-[560px] overflow-auto pt-2">
+            <ModelArenaPanel />
+          </div>
+        </Collapse>
       </div>
 
       {/* 先取数据再渲染卡片(规则 7:首帧即终态高度,不出现连接态翻转的跳变帧)。

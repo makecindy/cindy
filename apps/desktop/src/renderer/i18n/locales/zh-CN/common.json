@@ -25246,6 +25246,52 @@
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
     "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
   },
+  "modelArena": {
+    "title": "模型榜",
+    "description": "Arena 智能体榜的分数与每任务成本；只用于选路，不发请求。",
+    "boardLabel": "分榜",
+    "board": {
+      "code": "代码",
+      "work": "工作",
+      "chat": "问答"
+    },
+    "onlyAvailable": "只看本机可用",
+    "available": "可用 {{count}} 条",
+    "notConnected": "未连接",
+    "loading": "读取本机模型目录…",
+    "unavailable": "读不到本机模型目录，稍后再试。",
+    "empty": "本机没有可用的模型。",
+    "footer": "Arena {{asOf}} · 共 {{total}} 个模型，本机可用 {{available}} 个",
+    "chartTitle": "Pareto 前沿 · 同等质量里最便宜",
+    "frontierLegend": "前沿线",
+    "availableLegend": "本机可用",
+    "chartAria": "模型指数与每任务成本的分布图",
+    "chartHint": "横轴是每任务中位成本（对数），纵轴是 Arena 指数；线上每个点都是它价格档位里分数最高的模型。",
+    "chartEmpty": "这一榜没有足够的成本数据画图。",
+    "offFrontierLegend": "可用但不在前沿",
+    "perTask": "每任务",
+    "routesHere": "本机可用 {{count}} 条路线",
+    "trialRequest": "试算一条任务",
+    "trialPlaceholder": "例如：修一个 Python 函数的空列表崩溃",
+    "trialBudget": "预算（美分）",
+    "trialRun": "试算路线",
+    "trialEconomics": "自办 {{self}} 分 · 派单 {{routed}} 分 · 阈值 {{margin}}%",
+    "action": {
+      "self": "自己做",
+      "delegate": "派单",
+      "escalate": "换路线接手",
+      "blocked": "无法执行"
+    },
+    "reason": {
+      "front_desk_on_frontier": "前台就在成本/质量前沿上，自己做最划算。",
+      "quality_required": "前台达不到质量下限，必须交给更强的路线。",
+      "cost_margin_met": "同等质量下派单更便宜，且超过了阈值。",
+      "dispatch_margin_not_met": "派单省得不够多，不值得多一轮交接和验收。",
+      "previous_route_failed": "上一条路线失败了，换一条接手。",
+      "user_selected_route": "用户显式指定了路线，优先于阈值。",
+      "front_desk_infeasible": "前台这条路线在目录里不可用（模型或推理档对不上），只能派单。"
+    }
+  },
   "shortcuts": {
     "palette": {
       "title": "命令面板",

@@ -355,6 +355,49 @@ export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract
 export { alignModelApiRoute, providerWireProtocolForApi, providerBaseUrlForApi } from "./providerInterfaceRoutes.js";
 
 export { availableModelInterfaces, modelWithInterface, MODEL_INTERFACE_CAPABILITIES } from './providerInterfaceRoutes.js';
+export {
+  selectRoute,
+  deliveredForDispatch,
+  arenaScoreFor,
+  catalogEffortsFrom,
+  arenaFrontier,
+  RoutePolicyError,
+  ROUTE_FIELDS,
+} from './routePolicy.js';
+export {
+  buildLeaderboard,
+  arenaNameFor,
+} from './modelLeaderboard.js';
+export {
+  candidatesFromProviders,
+  capabilitiesForTask,
+  planTask,
+} from './routePreview.js';
+export type {
+  CandidateOptions,
+  ProviderDirectoryEntry,
+  ProviderModelEntry,
+  PlanTaskInput,
+} from './routePreview.js';
+export type {
+  CatalogRouteEntry,
+  Leaderboard,
+  LeaderboardRow,
+  LeaderboardRoute,
+} from './modelLeaderboard.js';
+export type {
+  RouteRequest,
+  RouteCandidate,
+  RouteDecision,
+  RouteAction,
+  RouteSelectionReason,
+  RouteExclusionReason,
+  RouteTaskType,
+  RouteTuple,
+  RouteEngine,
+  ArenaBoard,
+  CatalogEfforts,
+} from './routePolicy.js';
 export * from './providerDetection.js';
 
 export { validDiscoveredModelSource, modelSupplierLabel } from './modelSource.js';

@@ -1,0 +1,157 @@
+/**
+ * 工单生成与模型榜的连接层。
+ *
+ * 这两块都不发请求：工单决定“交给谁”，榜决定“本机能不能用”。
+ * 验收点：任务类型推断、默认能力与预算、显式指定优先、榜的本机可用标记。
+ */
+import { describe, expect, it } from 'vitest';
+import { buildLeaderboard } from '../modelLeaderboard.js';
+import { buildWorkOrder, inferTaskType, planRoute } from '../routeWorkOrder.js';
+import { catalogEffortsFrom, type RouteCandidate, type RouteTuple } from '@cindy/model-providers';
+import { candidatesFromProviders, planTask } from '../routeCandidates.js';
+
+const frontDesk: RouteTuple = ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'medium'];
+const catalog = catalogEffortsFrom([
+  { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
+  { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+  { engine: 'pi', provider: 'opencode-go', model: 'mimo-v2.6-flash', efforts: ['medium'] },
+]);
+const candidate = (model: string, extra: Partial<RouteCandidate> = {}): RouteCandidate => ({
+  engine: model.startsWith('gpt') ? 'codex' : 'pi',
+  provider: model.startsWith('gpt') ? 'openai' : 'opencode-go',
+  model,
+  effort: 'medium',
+  available: true,
+  capabilities: ['text', 'terminal'],
+  costCeilingCents: 1,
+  ...extra,
+});
+
+describe('任务类型推断', () => {
+  it('代码、文档、问答各归其类', () => {
+    expect(inferTaskType('帮我修一下这个函数的空指针')).toBe('code');
+    expect(inferTaskType('把这份会议记录整理成待办')).toBe('document');
+    expect(inferTaskType('78 人里至少几个人同月出生')).toBe('qa');
+  });
+
+  it('显式指定优先于推断', () => {
+    const order = buildWorkOrder({ request: '修个函数', budgetCents: 100, frontDesk, taskType: 'qa' });
+    expect(order.taskType).toBe('qa');
+    expect(order.requiredCapabilities).toEqual(['text']);
+  });
+});
+
+describe('工单', () => {
+  it('代码任务默认要求终端能力并可由机器验收', () => {
+    const order = buildWorkOrder({ request: '写个去重函数', budgetCents: 50, frontDesk });
+    expect(order.taskType).toBe('code');
+    expect(order.requiredCapabilities).toEqual(['text', 'terminal']);
+    expect(order.acceptanceMachineCheckable).toBe(true);
+    expect(order.qualityGap).toBe(20);
+    expect(order.originalRequest).toBe('写个去重函数');
+  });
+
+  it('文档任务不带终端能力，也不假设可机器验收', () => {
+    const order = buildWorkOrder({ request: '把订单按状态分组', budgetCents: 50, frontDesk });
+    expect(order.taskType).toBe('document');
+    expect(order.requiredCapabilities).toEqual(['text']);
+    expect(order.acceptanceMachineCheckable).toBe(false);
+  });
+
+  it('选路时前台达标就自己做', () => {
+    const decision = planRoute(
+      { request: '写个去重函数', budgetCents: 100, frontDesk, qualityGap: 20 },
+      [candidate('deepseek-v4.1-flash'), candidate('mimo-v2.6-flash')],
+      catalog,
+    );
+    expect(decision.action).toBe('self');
+    expect(decision.selectionReason).toBe('front_desk_on_frontier');
+  });
+
+  it('前台明显更弱时派给更强的路线', () => {
+    const decision = planRoute(
+      { request: '写个去重函数', budgetCents: 100, frontDesk, qualityGap: 20 },
+      [candidate('deepseek-v4.1-flash'), candidate('gpt-6.2-sol')],
+      catalog,
+    );
+    expect(decision.action).toBe('delegate');
+    expect(decision.route?.model).toBe('gpt-6.2-sol');
+    expect(decision.handoff?.originalRequest).toBe('写个去重函数');
+  });
+});
+
+describe('模型榜', () => {
+  const entries = [
+    { engine: 'pi', provider: 'opencode-go', model: 'deepseek-v4.1-flash', efforts: ['medium'] },
+    { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol', efforts: ['medium'] },
+  ];
+
+  it('全量榜：标出哪些本机能用', () => {
+    const board = buildLeaderboard(entries, 'code');
+    expect(board.total).toBeGreaterThan(10);
+    const deepseek = board.rows.find((row) => row.label.startsWith('DeepSeek-V4.1-Flash'));
+    expect(deepseek?.routes).toEqual([{ engine: 'pi', provider: 'opencode-go', effort: 'medium' }]);
+    const opus = board.rows.find((row) => row.label.startsWith('Claude Opus 5.5'));
+    expect(opus?.routes).toEqual([]);
+  });
+
+  it('只看本机可用时，未连接的高分模型被过滤掉', () => {
+    const board = buildLeaderboard(entries, 'code', { onlyAvailable: true });
+    expect(board.rows.every((row) => row.routes.length > 0)).toBe(true);
+    expect(board.availableCount).toBe(board.total);
+    expect(board.rows.some((row) => row.label.startsWith('Claude'))).toBe(false);
+  });
+
+  it('榜的来源与日期随结果带出，便于核对', () => {
+    const board = buildLeaderboard(entries, 'work');
+    expect(board.source).toContain('arena.ai');
+    expect(board.asOf).toBe('2026-11-22');
+  });
+});
+
+describe('从活动目录摊候选', () => {
+  const providers = [
+    { id: 'opencode-go', connected: true, models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['medium'] }, { id: 'mimo-v2.6-flash', efforts: ['medium'] }] } },
+    { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-6.2-sol', efforts: ['medium', 'high'] }] } },
+    // 未连接的供应商不该进候选
+    { id: 'anthropic', connected: false, models: { 'claude-code': [{ id: 'claude-opus-5', efforts: ['high'] }] } },
+  ];
+
+  it('只为已连接的供应商造候选，并按推理档展开', () => {
+    const { candidates } = candidatesFromProviders(providers, 'code');
+    expect(candidates.map((c) => `${c.provider}/${c.model}/${c.effort}`).sort()).toEqual([
+      'openai/gpt-6.2-sol/high',
+      'openai/gpt-6.2-sol/medium',
+      'opencode-go/deepseek-v4.1-flash/medium',
+      'opencode-go/mimo-v2.6-flash/medium',
+    ]);
+    expect(candidates.every((c) => c.available)).toBe(true);
+  });
+
+  it('代码任务要求终端能力，其余只要文本', () => {
+    expect(candidatesFromProviders(providers, 'code').candidates[0].capabilities).toEqual(['text', 'terminal']);
+    expect(candidatesFromProviders(providers, 'qa').candidates[0].capabilities).toEqual(['text']);
+  });
+
+  it('未连接的模型即使分数更高也不会被派出去', () => {
+    const decision = planTask({
+      request: '写个去重函数', taskType: 'code', acceptance: '断言通过',
+      budgetCents: 100, frontDesk, providers, qualityGap: 0,
+    });
+    // claude-opus-5 在 Coding 榜更高，但没连接，所以最高可行的只能是 Codex 或前台
+    expect(decision.route?.model).not.toBe('claude-opus-5');
+    expect(decision.action).toBe('delegate');
+    expect(decision.selectionReason).toBe('quality_required');
+  });
+
+  it('没有连接的供应商时退回前台，而不是凭空派单', () => {
+    const decision = planTask({
+      request: '写个去重函数', taskType: 'code', acceptance: '断言通过',
+      budgetCents: 100, frontDesk,
+      providers: [{ id: 'opencode-go', connected: true, models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['medium'] }] } }],
+      qualityGap: 20,
+    });
+    expect(decision.action).toBe('self');
+    expect(decision.route?.model).toBe('deepseek-v4.1-flash');
+  });
+});
