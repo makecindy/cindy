@@ -307,15 +307,18 @@ it.each([
   { query: '', tail: 'word rest', name: 'foobar', type: 'agent', expected: ' word rest' },
   { query: 'fo', tail: 'obar rest', name: 'forest', type: 'file', expected: ' obar rest' },
   { query: 'fo', tail: 'obar', name: 'foobar', type: 'file', expected: ' ' },
+  { query: 'Al', tail: 'pha Folder/Widget rest', name: 'Widget', relPath: 'Alpha Folder/Widget', type: 'file', expected: ' rest' },
   { query: 'fo', tail: 'word rest', name: 'foobar', type: 'dir', expected: '@foobar/ word rest' },
   { query: '', tail: 'word rest', name: 'extraDirs.addFiles', type: 'action', expected: 'word rest' },
-] as const)('selects $type $name at @$query|$tail without deleting unrelated draft text', async ({ query, tail, name, type, expected }) => {
+] as const)('selects $type $name at @$query|$tail without deleting unrelated draft text', async scenario => {
+  const { query, tail, name, type, expected } = scenario;
+  const relPath = 'relPath' in scenario ? scenario.relPath : name;
   vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
   h.showPluginChoices = true;
   const mockApi = window.electronAPI;
   window.electronAPI = new Proxy(mockApi, { get: (target, key) => key === 'maker'
     ? new Proxy(target.maker, { get: (maker, method) => method === 'scanAtResources'
-      ? async () => ({ success: true, items: type === 'action' ? [] : [{ type, name, relPath: name }], truncated: false })
+      ? async () => ({ success: true, items: type === 'action' ? [] : [{ type, name, relPath }], truncated: false })
       : Reflect.get(maker, method) })
     : Reflect.get(target, key) });
   render(<ChatInput {...props} deviceLinkDeviceId={null} onSend={vi.fn()} />);
@@ -330,7 +333,7 @@ it.each([
   await act(async () => { fireEvent.click(choice); });
   const paragraph = editor.state.doc.firstChild!;
   if (type === 'dir') expect(editor.state.selection.from).toBe('@foobar/'.length + 1);
-  else if (type !== 'action') expect(paragraph.firstChild?.attrs.path).toBe(name);
+  else if (type !== 'action') expect(paragraph.firstChild?.attrs.path).toBe(relPath);
   expect(paragraph.textContent).toBe(expected);
 });
 

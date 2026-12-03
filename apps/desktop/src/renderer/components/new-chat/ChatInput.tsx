@@ -5557,13 +5557,17 @@ export function ChatInput({
     if (!empty || cursor.pos !== to) return null;
     if (!query) return { from, to };
 
-    // The caret ends the owned query unless the entire adjacent token names
-    // the selected entry. A fuzzy search result does not own any draft text.
-    const maxSuffix = Math.max(0, ...names.map(name => name.length - query.length));
-    const end = Math.min(cursor.parentOffset + maxSuffix + 1, cursor.parent.content.size);
-    const suffix = cursor.parent.textBetween(cursor.parentOffset, end, '\n', '\n').split(/\s/, 1)[0];
-    const complete = (query + suffix).toLowerCase();
-    return { from, to: names.some(name => name.toLowerCase() === complete) ? to + suffix.length : to };
+    // Use the same exact-suffix and inline-boundary rule as slash selection;
+    // fuzzy results do not own any draft text.
+    return {
+      from,
+      to: resolveSlashCommandRunEnd(
+        editor.state.doc,
+        from,
+        query,
+        [...names].sort((a, b) => b.length - a.length),
+      ),
+    };
   }, [editor, effectiveAt]);
 
   const insertAtResource = useCallback(
