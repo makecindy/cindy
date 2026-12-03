@@ -1669,6 +1669,12 @@ export function TodaySpendChip({
       </span>
     );
   });
+  // 收起态摘要用哪一段额度: 有告警(crit 优先于 warn)就取告警的那一段, 没有就留
+  // 最近的一个窗口。索引与 windowSegments 一一对应(都按 chipWindows 的顺序渲染)。
+  const alertingWindowIndex = (() => {
+    const crit = chipWindows.findIndex((window) => window.level === 'crit');
+    return crit >= 0 ? crit : chipWindows.findIndex((window) => window.level === 'warn');
+  })();
 
   // 礼花按供应商共享去重，不依赖任务组件的挂载或数字滚动状态。
   const chipRef = React.useRef<HTMLDivElement | null>(null);
@@ -1837,21 +1843,31 @@ export function TodaySpendChip({
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
       : null;
+    const claudeRejectedSegment =
+      isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId) ? (
+        <span key="claude-rejected" className="text-[var(--error-fg)]">
+          {t('todaySpend.claude.temporarilyLimited')}
+        </span>
+      ) : null;
     const chipSegments = [
       ...(apiKeyLabel ? [apiKeyLabel] : []),
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
       ...windowSegments,
     ];
-    if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
-      chipSegments.push(
-        <span key="claude-rejected" className="text-[var(--error-fg)]">
-          {t('todaySpend.claude.temporarilyLimited')}
-        </span>,
-      );
-    }
+    if (claudeRejectedSegment) chipSegments.push(claudeRejectedSegment);
     if (sessionSegment) chipSegments.push(sessionSegment);
+    // 收起态摘要(#15000): 告警优先。健康数字不能把「总周限 剩余 24%」这类预警整个
+    // 挡在悬停之前 —— 收起只是压缩信息量, 不是隐藏额度状态。请求被拒时「暂时受限」
+    // 与告警窗口并列显示, 两个信号都不丢。
+    const alertingWindowSegment = alertingWindowIndex >= 0 ? windowSegments[alertingWindowIndex] : null;
+    const collapsedAlertSegments = [
+      ...(claudeRejectedSegment ? [claudeRejectedSegment] : []),
+      ...(alertingWindowSegment ? [alertingWindowSegment] : []),
+    ];
     // Prefer the nearest quota window or balance over the task's cumulative spend.
-    summaryNode ??= windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
+    summaryNode ??= collapsedAlertSegments.length > 0
+      ? renderSegmentedLabel(collapsedAlertSegments)
+      : windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
     // 订阅形态没有可展示的额度窗口、也没有金额时（典型：SSH 远程 Codex —— 账号快照
     // 读不到、反向隧道计费为 0），回退展示会话已记录的 token；与下方 codex-api 分支
     // 同一把尺子（#12149）：有额度或金额保持原展示，都没有而有 token 显示会话 token，

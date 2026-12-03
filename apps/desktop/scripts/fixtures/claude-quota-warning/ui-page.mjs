@@ -17,7 +17,10 @@ export default {
     'official-plan-name': { about: 'Official Ultra display name wins over the native pro machine code', data: { totalUsed: 76, planDisplayName: 'Ultra' } },
     'official-plan-name-narrow': { about: 'Official Ultra display name at 320-pixel content width', viewport: { width: 320, height: 400 }, data: { totalUsed: 76, planDisplayName: 'Ultra' } },
     default: { about: 'Hidden total week is shown in yellow, with neutral task value', data: { totalUsed: 76 } },
-    collapsed: { about: 'Compact label keeps the nearest quota and hover reveals every window without changing the preference', data: { totalUsed: 76, collapsed: true } },
+    collapsed: { about: 'Collapsed label keeps the total-week alarm visible before hover', data: { totalUsed: 76, collapsed: true } },
+    'collapsed-normal': { about: 'Collapsed label without an alarm stays a short summary', data: { totalUsed: 20, collapsed: true } },
+    'collapsed-rejected': { about: 'Collapsed label keeps the rejection status next to the alarm', data: { totalUsed: 76, rejected: true, collapsed: true } },
+    'collapsed-narrow': { about: 'Collapsed label at 320-pixel content width still shows the alarm', viewport: { width: 320, height: 400 }, data: { totalUsed: 76, collapsed: true } },
     normal: { about: 'Healthy total week stays compact', data: { totalUsed: 20 } },
     critical: { about: 'Only the depleted total-week percentage turns red', data: { totalUsed: 95 } },
     rejected: { about: 'Request rejection is a separate red status with quota details', data: { totalUsed: 76, rejected: true } },
@@ -25,15 +28,33 @@ export default {
     days: { about: 'Weekly window resets in 4 days 1 hour: the chip keeps the hour instead of rounding the day up', data: { totalUsed: 76, resetInDays: 4 } },
   },
   async ready(page) {
-    await page.getByTestId('task-usage-trigger').getByText(/75%/).waitFor();
+    await page.getByTestId('task-usage-trigger').waitFor();
+    // 收起态摘要按告警优先, 首屏可能只显示总周限(24%), 不一定有 75%。
+    await page.waitForFunction(() => /%/.test(
+      document.querySelector('[data-testid="task-usage-trigger"]')?.textContent ?? '',
+    ));
   },
   async check(page, ui) {
     const trigger = page.getByTestId('task-usage-trigger');
-    if (ui.case === 'collapsed') {
+    const totalWeekly = await ui.t('todaySpend.claude.totalWeeklyLabel');
+    const temporarilyLimited = await ui.t('todaySpend.claude.temporarilyLimited');
+    if (ui.case.startsWith('collapsed')) {
       await ui.capture('chip');
       const compact = (await trigger.textContent()) ?? '';
       const taskPrefix = (await ui.t('todaySpend.codex.sessionValueLabel', { cost: '' })).trim();
-      assert.ok(compact.includes('75%'), `compact label keeps the nearest quota: ${compact}`);
+      if (ui.case === 'collapsed-normal') {
+        // 正常态: 只留一段短摘要(最近的窗口), 不挤占输入区。
+        assert.ok(compact.includes('75%'), `compact label keeps the nearest quota: ${compact}`);
+        assert.equal(compact.includes(totalWeekly), false);
+      } else {
+        // 告警态: 未悬停的底栏就要能认出总周额度预警(24%)。
+        assert.ok(compact.includes(totalWeekly), `compact label keeps the total-week alarm: ${compact}`);
+        assert.ok(compact.includes('24%'), `compact label keeps the remaining percent: ${compact}`);
+      }
+      if (ui.case === 'collapsed-rejected') {
+        assert.ok(compact.includes(temporarilyLimited), `compact label keeps the rejection: ${compact}`);
+        assert.equal(await trigger.locator('[class*="error-fg"]').count(), 1);
+      }
       assert.equal(compact.includes(taskPrefix), false);
       assert.equal(await page.evaluate(() => localStorage.getItem('usageChip.collapsed')), 'true');
       await trigger.hover();
