@@ -498,6 +498,34 @@ function userExtraDirsForHandshake(
   return [...new Set(trimmed)];
 }
 
+/**
+ * One canonical spelling for the `cwd` every ACP handshake carries.
+ *
+ * Agents are free to compare `cwd` as an opaque string (Doubao CLI answers
+ * `session/load` with "The session belongs to a different working directory" when the
+ * spelling differs), while Cindy hands the same task in as `D:\…` on the first start and
+ * as the stored `D:/…` on every later resume. Sending one form makes the two match.
+ *
+ * The rules mirror the storage normalization of the task's own workingDir
+ * (apps/desktop/src/shared/workingDir.ts `normalizeWorkingDirForStorage`, duplicated here
+ * because maker-core does not depend on the desktop app): drop the Windows long-path
+ * prefix, use `/` for Windows-shaped paths, and trim trailing slashes except a drive root.
+ * Pure string work, so the same input normalizes the same way on every platform.
+ */
+export function canonicalAcpCwd(cwd: string): string {
+  const trimmed = cwd.trim();
+  if (!trimmed) return cwd;
+  const withoutLongPathPrefix = trimmed.startsWith('\\\\?\\UNC\\')
+    ? `\\\\${trimmed.slice(8)}`
+    : trimmed.startsWith('\\\\?\\') ? trimmed.slice(4) : trimmed;
+  const windowsShaped = /^[A-Za-z]:[\\/]/.test(withoutLongPathPrefix)
+    || withoutLongPathPrefix.startsWith('\\\\')
+    || withoutLongPathPrefix.startsWith('//');
+  let out = windowsShaped ? withoutLongPathPrefix.replace(/\\/g, '/') : withoutLongPathPrefix;
+  while (out.length > 1 && out.endsWith('/') && !/^[A-Za-z]:\/$/.test(out)) out = out.slice(0, -1);
+  return out;
+}
+
 export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSession> {
   const router = new AcpRouter();
   const connection = new AcpConnection(opts.transport, {
@@ -544,7 +572,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
-    const sessionParams: AcpRecord = { cwd: opts.cwd, mcpServers: accepted, ...additionalDirsField };
+    const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
     if (init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
