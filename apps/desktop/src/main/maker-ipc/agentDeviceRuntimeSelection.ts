@@ -356,6 +356,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         if (!axisOnly) await live.setModel?.(model, {
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
+          ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),
         });
         if (atomicSelection) {
           // Codex setModel changes only the route. Axis-only updates need setEffort for every
