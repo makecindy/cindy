@@ -1228,6 +1228,7 @@
     "directConnection": "Direct to computer",
     "videoRelay": "Server video relay",
     "screenshotRelay": "Server screenshot relay",
+    "packetLoss": "Loss {{value}}",
     "shortcut": {
       "open": "Open remote desktop",
       "checking": "Checking remote desktop…",
@@ -1250,6 +1251,7 @@
       "controlMode": "Control",
       "settings": "Controls",
       "sound": "Sound",
+      "showConnectionInfo": "Show connection info on the picture",
       "fullscreen": "Full screen",
       "exitFullscreen": "Exit full screen",
       "fps": "Frame rate",
@@ -1718,7 +1720,10 @@
       "resetExpires": "Valid until {{date}}",
       "resetAtLimit": "Usable at a usage limit",
       "device": "Computer",
-      "deviceSub": "One of your other computers"
+      "deviceSub": "One of your other computers",
+      "full": "Full",
+      "notStarted": "Starts on use",
+      "fromDevice": "From {{name}}"
     },
     "action": {
       "newTask": "Start a task with {{name}}",
@@ -1851,6 +1856,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Use last selection",
       "title": "Default permission for new tasks"
     },
     "imConnection": {
@@ -2881,7 +2887,39 @@
         "errorFailed": "Log upload failed. Check your network and try again",
         "unavailableNotConfigured": "Log upload is not configured in this build.",
         "unavailableNoConsent": "You need to accept the Privacy Policy first.",
-        "consentPrompt": "Before uploading, read the <policy>Privacy Policy</policy> and select <accept>Agree</accept>."
+        "consentPrompt": "Before uploading, read the <policy>Privacy Policy</policy> and select <accept>Agree</accept>.",
+        "previewButton": "Preview",
+        "previewTooltip": "Inspect the redacted run records and device metadata before uploading",
+        "errorPreviewExpired": "The preview expired or your account changed. Refreshed the preview — review it before uploading.",
+        "preview": {
+          "title": "Preview diagnostic data",
+          "description": "These are the exact allowlisted, redacted records and metadata that would be uploaded. Previewing stays local and sends nothing.",
+          "loading": "Collecting and redacting run records…",
+          "loadFailed": "Failed to load diagnostic preview",
+          "refresh": "Refresh",
+          "confirmUpload": "Upload these logs",
+          "summaryKept": "{{count}} records",
+          "summaryLookback": "Last {{days}} days",
+          "summaryFiltered": "{{count}} non-allowlisted filtered",
+          "summaryTrimmed": "{{count}} trimmed by cap",
+          "metaAppVersion": "App version",
+          "metaPlatform": "Platform",
+          "metaOsVersion": "OS version",
+          "metaRegion": "Region",
+          "metaLanguage": "Language",
+          "metaDeviceId": "Device ID",
+          "metaUserId": "Account ID",
+          "metaSignedOut": "Signed out (empty)",
+          "readOnlyNotice": "Local preview only — upload is currently unavailable.",
+          "empty": "No allowlisted run records were found in the recent window.",
+          "searchPlaceholder": "Filter by scope, level, or text…",
+          "levelFilterAria": "Filter by log level",
+          "filterAll": "All ({{count}})",
+          "filterWarn": "Warn ({{count}})",
+          "filterError": "Error ({{count}})",
+          "noMatches": "No matching records.",
+          "showMore": "Show more ({{count}} remaining)"
+        }
       },
       "openLogsDirError": "Failed to open logs directory",
       "autoUpdateLabel": "Install updates while idle",
@@ -3099,7 +3137,13 @@
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
         "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Auto-update window",
+      "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
+      "autoUpdateWindowDescriptionWithTimezone": "Uses local time ({{timeZone}}). Updates apply only during this window while idle with no running tasks.",
+      "autoUpdateWindowAnytime": "Anytime when idle",
+      "autoUpdateWindowDailyRange": "Daily {{range}}",
+      "autoUpdateWindowSavedToast": "Auto-update window saved"
     },
     "apiKey": {
       "showKey": "Show key",
@@ -4013,6 +4057,12 @@
           "createTitle": "Add a custom provider",
           "editTitle": "Edit connection settings",
           "desc": "Configure an OpenAI / Anthropic-compatible provider."
+        },
+        "keySync": {
+          "title": "Also update other engines in this connection",
+          "sameKey": "Previously used the same key",
+          "differentKey": "Currently uses a different key",
+          "help": "Only the API key is replaced when you save. Addresses and model settings stay unchanged."
         },
         "imageGenerationReload": {
           "title": "Reload Codex",
@@ -6515,7 +6565,7 @@
           "generating": "Creating link…",
           "scanHint": "If they scan it on a phone, they’ll be asked to open it on their computer first. Once their computer joins, their phones see this relay automatically.",
           "scanHintOwn": "Your phone can join by scanning the code with its camera.",
-          "ownAccountOnly": "Right now this relay works only for your own devices. To share it with other accounts, turn on Agent-Net (Beta) under Remote Connection first; a relay on your server also needs the latest version.",
+          "ownAccountOnly": "Right now this relay works only for your own devices. To share it with other accounts, turn on Agent-Net under Remote Connection first; a relay on your server also needs the latest version.",
           "qrAlt": "QR code to share the relay",
           "calloutIsolation": "They can only reach their own devices and can’t see yours. To let them use your agents or models, share those separately.",
           "calloutPrivacy": "Connections are end-to-end encrypted, so you can’t see the content. As the relay owner, you can see when their devices communicate and how much data they use.",
@@ -6631,7 +6681,7 @@
           "OWNER_UNAVAILABLE": "“{{device}}” didn’t respond. Make sure Cindy is open and online there, or ask for a share link.",
           "RELAY_UNAVAILABLE": "“{{device}}” is no longer using this relay.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Can’t reach the Cindy account service right now, so your account’s relays can’t be loaded. You can ask for a share link instead.",
-          "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (Beta) (a relay on their server also needs the latest version) and share it again."
+          "SHARE_UNSUPPORTED": "This relay belongs to another account and can’t be shared with other accounts yet. Ask them to turn on Agent-Net (a relay on their server also needs the latest version) and share it again."
         },
         "deploy": {
           "title": "Deploy to my server",
@@ -7155,10 +7205,10 @@
         "confirm": "Revoke access"
       },
       "v2": {
-        "sectionTitle": "Experimental Agent network",
+        "sectionTitle": "Agent network",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Experimental feature. Not recommended for use at this time. Shows the connection topology and recent activity. Connections are encrypted when both devices enable Agent-Net and have paired through Agent-Net. Other devices use the existing connection. Applies only to this computer."
+          "title": "Connection protocol",
+          "hint": "Uses Agent-Net by default. Applies only to this computer; devices using different protocols remain compatible."
         },
         "empty": "No other devices yet. Sign in to the same account on another computer or phone and it will appear here.",
         "stats": {
@@ -7481,6 +7531,13 @@
             "busy": "Orange dot: task running / machine busy",
             "error": "Red dotted: unresponsive or paused"
           }
+        },
+        "protocolInfo": {
+          "title": "Network protocol differences",
+          "defaultTag": "Default",
+          "agentNet": "Provides end-to-end encryption (E2EE) and LAN/P2P direct connections for lower latency, plus live connection topology, latency, and recent activity.",
+          "deviceLink": "Routes all traffic through the relay server without end-to-end encryption. Useful for network troubleshooting or older devices; topology view is unavailable.",
+          "interopNote": "Applies only to this computer. When two devices use different protocols, they automatically fall back to a shared protocol."
         }
       },
       "sshAccess": {
@@ -7703,6 +7760,47 @@
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
         "promptedHint": "Click Allow in the macOS prompt. If no prompt appeared, open System Settings to turn it on manually.",
         "settingsHint": "In Privacy & Security, open Local Network and turn on Cindy. If it isn't listed, click + to add this app—it takes effect as soon as you come back."
+      },
+      "actions": {
+        "settings": "Remote settings",
+        "settingsAria": "Open remote settings for {{name}}",
+        "update": "Updates",
+        "updateAria": "Check and manage updates for {{name}}",
+        "offlineReason": "Device is offline",
+        "controlOffReason": "Remote control for this device is turned off",
+        "notReadyReason": "Unavailable in current state"
+      },
+      "updateDialog": {
+        "title": "Updates · {{name}}",
+        "currentVersionSubtitle": "Current version {{version}}",
+        "subtitleFallback": "Remote device updates",
+        "versionSectionTitle": "Version & updates",
+        "statusChecking": "Checking",
+        "statusHostManaged": "Cindy background service",
+        "statusAvailable": "Update {{version}}",
+        "statusDownloading": "Downloading",
+        "statusRelaunching": "Restarting",
+        "statusUpToDate": "Up to date",
+        "statusUnsupported": "Unsupported",
+        "statusUnavailable": "Unavailable",
+        "recheck": "Check again",
+        "hostNote": "Update the Cindy background service with the computer’s package manager or command line. To update the Pi kernel, open Remote settings.",
+        "openRemoteSettings": "Open remote settings",
+        "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
+        "busyHint": "This device currently has running tasks or background work. Updating now will interrupt them.",
+        "downloadingNote": "Downloading {{version}} on this device. Cindy will restart automatically once ready. You can close this dialog.",
+        "relaunchingNote": "Restarting to apply {{version}}. The connection will briefly drop.",
+        "upToDateNote": "Version {{version}} is already the latest release on this device's channel.",
+        "unsupportedNote": "This device is running a development or older build that does not support remote updates.",
+        "unavailableNote": "Could not check update status for this device. Make sure it is online and try again.",
+        "policySectionTitle": "Auto-update policy",
+        "loadingPolicy": "Loading auto-update policy…",
+        "windowTimezoneHint": "Uses the device's local time ({{timeZone}}). Applies only when idle with no running tasks.",
+        "windowLocalHint": "Uses the device's local time. Applies only when idle with no running tasks.",
+        "legacyPolicyNote": "Update Cindy on this device to a newer release to manage idle auto-updates and update windows remotely.",
+        "policySaveFailed": "Failed to save auto-update settings for this device",
+        "installNow": "Update now to {{version}}",
+        "done": "Done"
       }
     },
     "imBot": {
@@ -10731,7 +10829,88 @@
     "viewControllers": "View",
     "collapseControlledNotice": "Collapse remote control notice",
     "expandControlledNotice": "Expand remote control notice: {{label}}",
-    "versionMismatch": "Version mismatch with the other device; some features may be limited"
+    "versionMismatch": "Version mismatch with the other device; some features may be limited",
+    "schedules": {
+      "title": "Scheduled tasks",
+      "description": "View and manage scheduled tasks on this device, pause or resume them, or run once now.",
+      "empty": "No scheduled tasks on this device yet.",
+      "loadFailedTitle": "Could not load scheduled tasks",
+      "loadFailed": "Make sure this device is online with remote control enabled, then try again.",
+      "actionFailed": "Action failed. Try again.",
+      "triggered": "Triggered “{{name}}” on this device",
+      "runNow": "Run now",
+      "runNowAria": "Run “{{name}}” now",
+      "toggleAria": "Enable or pause “{{name}}”",
+      "everyMinutes": "Every {{minutes}} min",
+      "manualOnly": "Manual only",
+      "nextRun": "Next run {{time}}",
+      "lastRun": "Last run {{time}}",
+      "expired": "Expired",
+      "resumed": "Resumed “{{name}}”",
+      "paused": "Paused “{{name}}”"
+    },
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "This device",
+        "thisDeviceOn": "On",
+        "thisDeviceOff": "Off"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "This device",
+      "thisDeviceDisabledHint": "Turn on remote control for this computer above to configure Remote Desktop and SSH access.",
+      "selfStrip": {
+        "allowControlShort": "Allow control",
+        "configure": "Settings",
+        "openAria": "Open detailed settings for this device (Remote Desktop, SSH, and relay route)",
+        "controlOff": "Control off"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "Delete account",
@@ -18681,6 +18860,8 @@
         "title": "Delete session",
         "description": "Delete this session? This cannot be undone.",
         "dirtyWorktreeWarning": "This session's worktree has uncommitted changes; they will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
+        "gitOperationWorktreeWarning": "This session’s worktree has an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion (the branch is kept and recoverable via git).",
+        "unknownWorktreeWarning": "Could not verify this session’s worktree status; any uncommitted changes will be protected before deletion.",
         "confirm": "Delete session",
         "cancel": "Cancel"
       },
@@ -18689,6 +18870,9 @@
         "description": "Archive this session? It will be removed from the list.",
         "dirtyWorktreeWarning": "This task has uncommitted file changes. Archiving saves them by default so you can restore them from the task later.",
         "unmergedWorktreeWarning": "This task has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
+        "gitOperationWorktreeWarning": "This task has an in-progress Git operation or unresolved conflicts. Archiving saves this state by default so you can restore it from the task later.",
+        "timedOutWorktreeWarning": "Could not check this task’s worktree status in time. Archiving keeps the worktree safe by default so you can restore it later.",
+        "unknownWorktreeWarning": "Could not verify this task’s worktree status. Archiving keeps the worktree safe by default so you can restore it later.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
         "discardAndArchive": "Discard and archive",
@@ -18784,6 +18968,8 @@
           "title": "Delete selected sessions",
           "description": "Delete {{count}} selected sessions? This cannot be undone.",
           "dirtyWorktreeWarning": "{{count}} of them have worktrees with uncommitted changes; the changes will be saved as git snapshots before deletion.",
+          "gitOperationWorktreeWarning": "{{count}} of them have worktrees with an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before deletion.",
+          "unverifiedWorktreeWarning": "{{count}} of them could not have their worktree status verified; any changes will be protected before deletion.",
           "confirm": "Delete",
           "cancel": "Cancel"
         },
@@ -18792,6 +18978,8 @@
           "description": "Archive {{count}} selected sessions? They'll be removed from the list.",
           "descriptionWithSkip": "Archive {{count}} selected sessions; {{skip}} will be skipped. Archived sessions are removed from the list.",
           "dirtyWorktreeWarning": "{{count}} of them have worktrees with uncommitted changes; the changes will be saved as git snapshots before archiving and can be restored from their sessions later.",
+          "gitOperationWorktreeWarning": "{{count}} of them have worktrees with an in-progress Git operation or unresolved conflicts; this state will be saved as a git snapshot before archiving and can be restored from their sessions later.",
+          "unverifiedWorktreeWarning": "{{count}} of them could not have their worktree status verified; archiving keeps their worktrees safe by default.",
           "confirm": "Archive",
           "cancel": "Cancel"
         }
@@ -25201,6 +25389,114 @@
       "noAttentionTasks": "No tasks currently waiting for your attention",
       "notificationsMuted": "Muted notifications for this task",
       "notificationsUnmuted": "Unmuted notifications for this task"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Cloud computer",
+    "defaultNameWithPlace": "Cloud computer · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB disk",
+      "bandwidth": "{{mbps}} Mbps bandwidth",
+      "transfer": "{{gb}} GB/mo transfer"
+    },
+    "status": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "starting": "Starting…",
+      "stopping": "Stopping…",
+      "rebooting": "Rebooting…",
+      "preparing": "Preparing…",
+      "reinstalling": "Reinstalling…",
+      "deleting": "Deleting…",
+      "blocked": "Action needed",
+      "reconnecting": "Waiting to reconnect…",
+      "offline": "Offline",
+      "unknown": "Unknown"
+    },
+    "menu": {
+      "aria": "Cloud computer actions",
+      "start": "Start",
+      "stop": "Shut down",
+      "reboot": "Reboot",
+      "reconnect": "Reconnect",
+      "billing": "Billing & renewal",
+      "resize": "Change specs",
+      "reinstall": "Reinstall OS…",
+      "delete": "Delete cloud computer"
+    },
+    "banner": {
+      "stopped": "This cloud computer is powered off. Start it to bring remote control and scheduled tasks back online.",
+      "reconnecting": "A 15-minute reconnect window is open. Waiting for the cloud computer to check in (usually 1–5 minutes)…",
+      "viewProgress": "View progress",
+      "likelyLostAuth": "This cloud computer is powered on but offline (sign-in may have expired). Your tasks and files are intact.",
+      "powerFailed": "The last power operation did not complete. Refresh status and try again."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mo",
+      "companyFunded": "Company-funded",
+      "autoRenewWithDate": "Auto-renew · renews {{date}}",
+      "autoRenewOn": "Auto-renew enabled",
+      "manualRenewWithDate": "Auto-renew off · expires {{date}}",
+      "autoRenewOff": "Does not auto-renew",
+      "monthly": "Monthly billing"
+    },
+    "details": {
+      "expand": "Details",
+      "collapse": "Collapse",
+      "systemLabel": "System",
+      "specsLabel": "Specs",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu (no desktop)",
+      "sshReady": "Ready",
+      "sshPending": "Configuring",
+      "sshUnavailable": "Unavailable",
+      "sshNotConfigured": "Not configured"
+    },
+    "power": {
+      "requested": {
+        "start": "Power-on requested; usually online in 1–2 minutes",
+        "stop": "Shutdown requested",
+        "reboot": "Reboot requested"
+      },
+      "stateChanged": "Cloud computer state changed. Status refreshed — try again.",
+      "permissionDenied": "Your account does not have permission to manage this cloud computer.",
+      "failed": "Power operation failed. Try again."
+    },
+    "confirm": {
+      "stopTitle": "Shut down “{{name}}”?",
+      "stopDescription": "Remote desktop, remote control, scheduled tasks, and IM bots will pause while powered off. Disk files are preserved.",
+      "rebootTitle": "Reboot “{{name}}”?",
+      "rebootDescription": "Rebooting briefly interrupts running tasks and remote connections. The cloud computer will reconnect automatically once started.",
+      "reinstallTitle": "Reinstall OS on “{{name}}”?",
+      "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
+      "reinstallAction": "Open console to reinstall"
+    },
+    "reconnect": {
+      "title": "Reconnect · {{name}}",
+      "readyIntro": "No reinstall needed—your files, environment, and scheduled tasks stay intact. Starting opens a single-use 15-minute window so the cloud computer can sign in again on its next check-in.",
+      "waitingIntro": "Reconnect window is open. The cloud computer usually checks in and comes back online within 1–5 minutes. You can run this in the background.",
+      "doneIntro": "The cloud computer has reconnected and is back online. Remote desktop, IM bots, and scheduled tasks are ready.",
+      "startAction": "Start reconnect",
+      "runInBackground": "Run in background",
+      "doneAction": "Done",
+      "errorUnavailable": "This cloud computer cannot reconnect right now (it may be powered off or expired). Refresh and try again.",
+      "errorPermission": "Your account does not have permission to reconnect this cloud computer.",
+      "errorFailed": "Failed to start reconnect. Try again.",
+      "steps": {
+        "windowTitle": "Open 15-minute reconnect window",
+        "windowDetail": "Single-use and expires automatically; valid only for this cloud computer.",
+        "checkinTitle": "Wait for cloud computer check-in",
+        "checkinDetail": "The cloud computer polls every few minutes (typically 1–5 minutes).",
+        "checkinRemaining": "Waiting for check-in (~{{minutes}} min left in window)…",
+        "verifyTitle": "Verify instance identity & issue new credentials",
+        "verifyDetail": "Validates the boot key and refreshes device credentials without touching your files or tasks.",
+        "restoreTitle": "Restore remote desktop, IM bots & scheduled tasks",
+        "restoreDetail": "Services resume automatically as soon as the device comes online."
+      }
     }
   }
 }
