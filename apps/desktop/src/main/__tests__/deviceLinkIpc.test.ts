@@ -192,6 +192,7 @@ import {
   normalizeCachedDeviceName,
 } from '../device-link/settings-store.desktop';
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
+import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
 import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
@@ -404,12 +405,36 @@ describe('device-link IPC handlers', () => {
     const second = handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(1);
     resolveFirst?.({ devices: [] });
-    await expect(first).resolves.toEqual({ devices: [],
+    await expect(first).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
-    await expect(second).resolves.toEqual({ devices: [],
+    await expect(second).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
     await handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  // PR #15182: a complete encrypted-only snapshot covers a transport subset.
+  it('does not mark the encrypted-only directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    const apiFetch = vi.fn().mockResolvedValue({ devices: [], encryptedOnly: true });
+    const result = await handleListDevices(makeDeps({ apiFetch }));
+    expect(result.accountDirectory).toBeUndefined();
+    expect(result.partial).toBeUndefined();
+  });
+
+  // PR #15182: a successful private directory only proves membership of that relay.
+  it('does not mark a complete self-hosted directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    setSelfHostedRelaySource(() => ({
+      relayId: 'private', name: 'Private', baseUrl: 'https://relay.example.invalid', role: 'member',
+      credential: 'test', deviceId: 'local', signingSeed: 'test', ownerPublicKey: 'test',
+    }));
+    try {
+      const result = await handleListDevices(makeDeps({ apiFetch: vi.fn().mockResolvedValue({ devices: [] }) }));
+      expect(result).toEqual({ devices: [], displayBudget: { remainingMs: expect.any(Number) } });
+    } finally {
+      setSelfHostedRelaySource(null);
+    }
   });
 
   // A directory read that consumes its whole display window (sleep / clock jump
@@ -1308,6 +1333,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1351,6 +1377,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1621,6 +1648,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',

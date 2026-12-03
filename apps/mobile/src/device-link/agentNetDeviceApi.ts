@@ -137,7 +137,7 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
           isSelf: view.certificate.deviceId === enrollment.deviceId }));
         return { devices };
       };
-      if (mobileAgentNetRequiresEncryption()) result = await readEncrypted();
+      if (mobileAgentNetRequiresEncryption()) result = { ...await readEncrypted(), encryptedOnly: true };
       else {
         const readMutationSeq = mobileMutationSeq;
         const startedAt = Date.now();

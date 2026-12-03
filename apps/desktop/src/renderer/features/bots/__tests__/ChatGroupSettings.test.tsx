@@ -34,8 +34,7 @@ vi.mock('../botPronounContext', () => ({
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.deviceList,
-  useDeviceLinkDeviceListAuthoritative: () => mocks.directoryAuthoritative,
-  useRegisteredDeviceIds: () => mocks.registeredDeviceIds,
+  useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
 }));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: [] as string[] }) }));
