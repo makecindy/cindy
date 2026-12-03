@@ -1521,7 +1521,9 @@ describe('scaffoldGhostDir', () => {
         }]);
         const callback = vi.fn<(handler: (message: object) => Promise<void>) => void>();
         const send = vi.fn();
-        const request = vi.fn(async () => ({ ok: true, result: { catalog: 'demo', state: 'available' } }));
+        const request = vi.fn()
+          .mockResolvedValueOnce({ ok: true, result: { catalog: 'demo', state: 'available' } })
+          .mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', message: 'synthetic-private-diagnostic' });
         runInNewContext(await fs.promises.readFile(path.join(scaffolded.dir, 'main.js'), 'utf8'), {
           cindy: { onHostMessage: callback, send, node: { request } },
         });
@@ -1530,6 +1532,9 @@ describe('scaffoldGhostDir', () => {
           method: 'catalog/status', callId: 'cli-1', cancelWithCall: true, params: { catalog: 'demo' },
         });
         expect(send).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: { catalog: 'demo', state: 'available' } }));
+        await callback.mock.calls[0]?.[0]({ type: 'tool-call', tool: 'catalog_status', callId: 'cli-2', args: { catalog: 'demo' } });
+        expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, errorCode: 'TIMEOUT' }));
+        expect(JSON.stringify(send.mock.calls)).not.toContain('synthetic-private-diagnostic');
       } else if (fixture === 'mcp-oauth') {
         expect(manifest.node).toBeUndefined();
         expect(manifest.network).toMatchObject({
@@ -1600,6 +1605,9 @@ describe('scaffoldGhostDir', () => {
       }));
       expect(fetchImpl.mock.calls.map(([, request]) => request.method)).toEqual(['POST', 'POST', 'POST', 'DELETE']);
       expect(JSON.stringify(fetch.mock.calls)).not.toContain(syntheticToken);
+      fetch.mockResolvedValueOnce({ ok: true, status: 403, body: syntheticToken });
+      await invoke({ type: 'tool-call', tool: 'lookup_record', callId: 'mcp-2', args: { id: 'rec-1' } });
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false, errorCode: 'MCP_ACCESS_DENIED' }));
       expect(JSON.stringify(send.mock.calls)).not.toContain(syntheticToken);
       const archive = await JSZip.loadAsync(packed.buf);
       for (const file of Object.values(archive.files).filter(file => !file.dir)) {

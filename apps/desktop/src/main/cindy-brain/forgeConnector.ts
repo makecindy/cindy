@@ -76,10 +76,20 @@ cindy.onHostMessage(async function (msg) {
       cancelWithCall: true
     });
   } catch {}
+  const failures = {
+    INVALID_REQUEST: 'The CLI operation rejected the input.',
+    PERMISSION_DENIED: 'Cindy did not authorize the CLI operation.',
+    HOST_INJECTION_REQUIRED: 'This connection requires Host network injection.',
+    PROTOCOL_ERROR: 'The CLI adapter reported an RPC error.',
+    TIMEOUT: 'The CLI operation timed out. Check its outcome before retrying.'
+  };
+  const code = response?.errorCode;
+  const known = Object.hasOwn(failures, code);
   await cindy.send(response?.ok
     ? { type: 'tool-result', callId: msg.callId, ok: true, result: response.result }
     : { type: 'tool-result', callId: msg.callId, ok: false,
-        errorCode: 'CONNECTOR_REQUEST_FAILED', message: 'The CLI operation did not return a successful result.' });
+        errorCode: known ? code : 'CONNECTOR_REQUEST_FAILED',
+        message: known ? failures[code] : 'The CLI operation did not return a successful result.' });
 });
 `;
 }
@@ -90,9 +100,25 @@ const targets = ${JSON.stringify(targets)};
 const protocolVersion = '2025-11-25';
 const supportedVersions = new Set([protocolVersion, '2025-06-18', '2025-03-26']);
 
+const failures = {
+  NETWORK_TIMEOUT: 'The MCP request timed out. Check its outcome before retrying.',
+  MCP_ACCESS_DENIED: 'The MCP service denied access. Check the connected account and its permissions.',
+  MCP_RATE_LIMITED: 'The MCP service is rate limiting requests.',
+  MCP_INVALID_PARAMS: 'The MCP service rejected the tool arguments.',
+  MCP_TOOL_ERROR: 'The MCP service reported a tool error.',
+  MCP_UNSUPPORTED_VERSION: 'The MCP service selected an unsupported protocol version.'
+};
+
+function requireSuccess(response) {
+  if (!response.ok) throw new Error(response.errorCode === 'NETWORK_TIMEOUT' ? 'NETWORK_TIMEOUT' : '');
+  if (response.status === 401 || response.status === 403) throw new Error('MCP_ACCESS_DENIED');
+  if (response.status === 429) throw new Error('MCP_RATE_LIMITED');
+  if (response.status < 200 || response.status >= 300) throw new Error();
+}
+
 function rpcResult(response, id) {
-  if (!response.ok || response.status < 200 || response.status >= 300 ||
-      response.truncated || typeof response.body !== 'string') throw new Error('MCP request failed');
+  requireSuccess(response);
+  if (response.truncated || typeof response.body !== 'string') throw new Error();
   const isEventStream = response.headers?.['content-type']?.split(';')[0] === 'text/event-stream';
   const messages = isEventStream
     ? response.body.split(/\\r?\\n\\r?\\n/).map(event => event.split(/\\r?\\n/)
@@ -103,7 +129,9 @@ function rpcResult(response, id) {
     if (message?.jsonrpc === '2.0' && message.id === id && Object.hasOwn(message, 'result')) {
       return message.result;
     }
-    if (message?.id === id && message.error) break;
+    if (message?.jsonrpc === '2.0' && message.id === id && message.error) {
+      throw new Error(id === 2 && message.error.code === -32602 ? 'MCP_INVALID_PARAMS' : '');
+    }
   }
   throw new Error('MCP response is incomplete');
 }
@@ -122,14 +150,15 @@ async function callMcp(msg) {
   }
   try {
     const initialized = rpcResult(init, 1);
-    if (!supportedVersions.has(initialized?.protocolVersion)) throw new Error('MCP version unsupported');
+    if (!supportedVersions.has(initialized?.protocolVersion)) throw new Error('MCP_UNSUPPORTED_VERSION');
     headers['mcp-protocol-version'] = initialized.protocolVersion;
     const ack = await post('notifications/initialized');
-    if (!ack.ok || ack.status < 200 || ack.status >= 300) throw new Error('MCP initialization failed');
+    requireSuccess(ack);
     const result = rpcResult(await post('tools/call', {
       name: targets[msg.tool], arguments: msg.args
     }, 2), 2);
-    if (!result || result.isError) throw new Error('MCP tool failed');
+    if (result?.isError) throw new Error('MCP_TOOL_ERROR');
+    if (!result) throw new Error();
     return result;
   } finally {
     if (headers['mcp-session-id']) {
@@ -145,9 +174,12 @@ cindy.onHostMessage(async function (msg) {
   let result;
   try {
     result = await callMcp(msg);
-  } catch {
+  } catch (error) {
+    const code = error?.message;
+    const known = Object.hasOwn(failures, code);
     await cindy.send({ type: 'tool-result', callId: msg.callId, ok: false,
-      errorCode: 'CONNECTOR_REQUEST_FAILED', message: 'The MCP operation did not return a successful result.' });
+      errorCode: known ? code : 'CONNECTOR_REQUEST_FAILED',
+      message: known ? failures[code] : 'The MCP operation did not return a successful result.' });
     return;
   }
   await cindy.send({ type: 'tool-result', callId: msg.callId, ok: true, result });
