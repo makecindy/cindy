@@ -254,28 +254,31 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each([["    ", false], ["\t", false], ["    ", true], ["\t", true]] as const)(
-    "normalizes a top-level paragraph continuation with indentation %j (blank separator %s)", async (indent, blank) => {
+  it.each([
+    ["    ", false, ""], ["\t", false, ""], ["    ", true, ""], ["\t", true, ""],
+    ["    ", false, "> "], ["\t  ", false, "> "], ["    ", true, "> "], ["\t  ", true, "> "],
+  ] as const)(
+    "normalizes a paragraph continuation with indentation %j (blank separator %s, quote %j)", async (indent, blank, quote) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
     try {
       await im.init();
-      const text = `# Result\n${"a".repeat(2000)}\n${blank ? "\n" : ""}${indent}${"b".repeat(3500)}`;
+      const text = `# Result\n${quote}${"a".repeat(2000)}\n${blank ? "\n" : ""}${quote}${indent}${"b".repeat(3500)}`;
       await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
       const bodies = fetcher.mock.calls.filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
         .map(([, init]) => JSON.parse(String(init?.body)));
       if (blank) {
         expect(bodies.every((body) => body.msgKey === "sampleText")).toBe(true);
         const chunks = bodies.map((body) => JSON.parse(body.msgParam).content as string);
-        expect(chunks[1].startsWith(indent + "b")).toBe(true);
+        expect(chunks[1].startsWith(quote + indent + "b")).toBe(true);
         expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
         expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(3500));
         return;
       }
       const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
-      expect(chunks[0]).toBe("# Result\n" + "a".repeat(2000));
-      expect(chunks.slice(1).every((chunk) => /^\n?b/.test(chunk))).toBe(true);
+      expect(chunks[0]).toBe("# Result\n" + quote + "a".repeat(2000));
+      expect(chunks.slice(1).every((chunk) => chunk.startsWith(quote + "b") || chunk.startsWith("\n" + quote + "b"))).toBe(true);
       expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
       expect(chunks.join("").replace(/[^b]/g, "")).toBe("b".repeat(3500));
     } finally {

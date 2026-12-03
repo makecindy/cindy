@@ -1085,7 +1085,7 @@ function formatMarkdownChunk(
   const padding = blockPrefix ? formattedText.slice(blockPrefix.length).match(/^[ \t]*/)?.[0] ?? "" : "";
   let contentOffset = blockPrefix.length;
   const reopenList = !continuationPrefix && sourcePrefix.listPrefix;
-  if (!continuationPrefix && (sourcePrefix.lazyQuote || reopenList)) {
+  if (!continuationPrefix && (sourcePrefix.lazyQuote || reopenList || sourcePrefix.paragraphContinuation)) {
     contentOffset += padding.length;
     if (reopenList) blockPrefix = reopenList;
   }
@@ -1095,7 +1095,8 @@ function formatMarkdownChunk(
   }
   const hasFormattedText = formattedText.length > contentOffset;
   // A new independent message has no paragraph before a lazy line. Its
-  // original indentation would become code; reopen a canonical quote instead.
+  // original indentation would become code; omit that padding and retain any
+  // quote/list prefix so the next message still presents a paragraph.
   const chunkWhitespace = !continuationPrefix && (sourcePrefix.lazyQuote || reopenList || sourcePrefix.paragraphContinuation)
     ? leadingWhitespace.replace(/[ \t]+$/, "")
     : leadingWhitespace;
@@ -1596,8 +1597,8 @@ function scanMarkdownBlocks(text: string): MarkdownBlocks {
       }
     }
     const headingPrefix = content.match(/^ {0,3}#{1,6}[ \t]+/)?.[0] ?? "";
-    const paragraphContinuation = Boolean(previous && !quoteDepth && !lists.length && !startsList && !block && !indentedCode &&
-      previous.content.trim() && !previous.block && /^ {4}/.test(content));
+    const paragraphContinuation = Boolean(previous && !lists.length && !startsList && !block && !indentedCode &&
+      previous.content.trim() && !previous.block && previous.quoteDepth === quoteDepth && /^ {4}/.test(content));
     if (hasContainers || startsList || headingPrefix || lazyQuote || lists.length || paragraphContinuation) {
       const prefixColumns = containerIndent + headingPrefix.length;
       let column = 0;
