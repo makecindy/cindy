@@ -81,9 +81,14 @@ function windowGroupId(window: MenubarWindowInput): string | null {
   return groupName ? groupName.toLowerCase() : null;
 }
 
+function windowNormalizedModels(window: MenubarWindowInput): string[] | null {
+  if (window.models === undefined) return null;
+  return [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort();
+}
+
 function windowModelScopeKey(window: MenubarWindowInput): string {
-  if (window.models === undefined) return '';
-  return [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join('\0');
+  const models = windowNormalizedModels(window);
+  return models === null ? '' : models.join('\0');
 }
 
 function primaryWindow(windows: MenubarWindowInput[]): MenubarWindowInput | undefined {
@@ -136,8 +141,16 @@ function selectSubscriptionGroupWindows(
   if (modelScopes.size >= 2) {
     const primary = primaryWindow(scoped);
     if (primary) {
-      const targetScope = windowModelScopeKey(primary);
-      scoped = scoped.filter((window) => windowModelScopeKey(window) === targetScope);
+      const targetModels = windowNormalizedModels(primary);
+      if (targetModels === null) {
+        scoped = scoped.filter((window) => windowNormalizedModels(window) === null);
+      } else {
+        const targetSet = new Set(targetModels);
+        scoped = scoped.filter((window) => {
+          const models = windowNormalizedModels(window);
+          return models === null || models.some((id) => targetSet.has(id));
+        });
+      }
     }
   }
   return scoped;
@@ -175,6 +188,10 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
       return item;
     }
 
+    const staleLabel = cell.stale && cell.when
+      ? input.t('fact.updatedAgo', { ago: cell.when })
+      : undefined;
+
     const detail = view.details[item.id];
     const windows = selectSubscriptionGroupWindows(source, detail?.defaultGroupId, input.nowMs);
     const short = windows.filter((window) =>
@@ -187,7 +204,15 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     const weeklyLimit = tightest(weekly);
     const fiveHours = percent(shortLimit);
     const week = percent(weeklyLimit);
-    if (fiveHours === null && week === null) return item;
+    if (fiveHours === null && week === null) {
+      if (!staleLabel) return item;
+      return {
+        ...item,
+        accountLabel: cell.name,
+        resetLabel: staleLabel,
+        accessibilityLabel: `${item.accessibilityLabel}. ${staleLabel}`,
+      };
+    }
 
     const text = `${fiveHours ?? '–'}/${week ?? '–'}%`;
     const labels = [input.t('window.session', { hours: 5 }), input.t('window.week')];
@@ -197,7 +222,7 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     const periodLabel = labels[shortLimit ? 0 : 1];
     const resetTitle = input.t('fact.windowResets', { window: periodLabel });
     const resetLabel = cell.stale
-      ? (cell.when ? input.t('fact.updatedAgo', { ago: cell.when }) : undefined)
+      ? staleLabel
       : `${resetTitle} · ${reset == null ? '—' : resetFormat.format(reset)}`;
     const accessibilityLabel = [item.accessibilityLabel, detailText, resetLabel].filter(Boolean).join('. ');
 
