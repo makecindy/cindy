@@ -323,7 +323,7 @@ describe('#14669 互斥清理 / SSH 不污染控制端 / 切换后 Agent 归属'
   });
 
   it('内置恢复清掉插件引擎/插件模型/模型组互斥残留(否则发送仍走旧插件引擎)', () => {
-    patchDraft({ pluginEngine: 'acp-x', pluginModel: { pluginId: 'p', modelId: 'm' } });
+    patchDraft({ pluginEngine: { providerId: 'acp-x', modelId: 'm' }, pluginModel: { pluginId: 'p', modelId: 'm' } });
     run([historyRow()], TO_SSH);
     const draft = getDraft();
     expect(draft.pluginEngine).toBeNull();
