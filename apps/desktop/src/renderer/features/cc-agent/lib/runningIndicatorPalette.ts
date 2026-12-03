@@ -1,5 +1,6 @@
 /**
  * runningIndicatorPalette — 状态动画的可选颜色(DESIGN.md §2 Orb / Pixel Cat status palette)。
+ * 闪光与点阵都是单色(图标与文字同色),共用一张预设表与自选色规则,各存各的选择。
  *
  * 2026-12-01 设计负责人:光球用流光配色加柔光(默认「绯红」:从品牌红 #DF0C27 过渡到玫红,只带一点
  * 洋红),闪光可换色且文字同色;两者都有几套预设 + 自选颜色(设置里 Cindy 自己的取色浮层)。
@@ -25,8 +26,13 @@ export type OrbStops = readonly [Hex, Hex, Hex, Hex];
 /** 预设顺序即设置里的色块顺序;第一个是默认。 */
 export const ORB_PRESET_IDS = ['crimson', 'aurora', 'ocean', 'sunset', 'mint', 'silver'] as const;
 export const SPARKLE_PRESET_IDS = ['orange', 'crimson', 'ocean', 'aurora', 'violet', 'silver'] as const;
+/** 点阵(2026-12-03):默认暖橙像琥珀色 LED,另加一档经典的荧绿 LED。 */
+export const MATRIX_PRESET_IDS = ['orange', 'green', 'crimson', 'ocean', 'violet', 'silver'] as const;
 export type OrbColorChoice = (typeof ORB_PRESET_IDS)[number] | Hex;
 export type SparkleColorChoice = (typeof SPARKLE_PRESET_IDS)[number] | Hex;
+export type MatrixColorChoice = (typeof MATRIX_PRESET_IDS)[number] | Hex;
+/** 单色样式(闪光 / 点阵):图标与状态文字同色。 */
+export type AccentColorChoice = SparkleColorChoice | MatrixColorChoice;
 
 /**
  * 深色用提亮的同色相;浅色用饱和、偏深的同色相(点本身半透明叠在浅底上,会自然变淡)。
@@ -60,11 +66,12 @@ const ORB_PRESETS: Record<(typeof ORB_PRESET_IDS)[number], Record<Mode, OrbStops
 };
 
 /**
- * 闪光星星与状态文字同色,每色按文字对比度取:浅色在 #F2F2ED 上 ≥ 4.8:1,深色在 #1F1F1F 上 ≥ 6:1。
+ * 闪光 / 点阵的图标与状态文字同色,每色按文字对比度取:浅色在 #F2F2ED 上 ≥ 4.8:1,深色在 #1F1F1F 上 ≥ 6:1。
  * 默认 'orange' 沿用 --status-bar-accent,不在这里。
  */
-const SPARKLE_PRESETS: Record<Exclude<(typeof SPARKLE_PRESET_IDS)[number], 'orange'>, Record<Mode, Hex>> = {
+const ACCENT_PRESETS: Record<Exclude<AccentColorChoice, 'orange' | Hex>, Record<Mode, Hex>> = {
   crimson: { light: '#C8102E', dark: '#FF6B7D' },
+  green: { light: '#167A3B', dark: '#4ADE80' },
   ocean: { light: '#1D4ED8', dark: '#7DB3FF' },
   aurora: { light: '#0F766E', dark: '#5EEAD4' },
   violet: { light: '#6D28D9', dark: '#B79CFF' },
@@ -160,21 +167,21 @@ export function orbSwatchFill(stops: OrbStops): string {
 }
 
 /** 对比度参照底色:浅色取最灰的页面底 #F2F2ED,深色取卡片底 #1F1F1F。 */
-const SPARKLE_REFERENCE_BG: Record<Mode, Rgb> = { light: { r: 242, g: 242, b: 237 }, dark: { r: 31, g: 31, b: 31 } };
+const ACCENT_REFERENCE_BG: Record<Mode, Rgb> = { light: { r: 242, g: 242, b: 237 }, dark: { r: 31, g: 31, b: 31 } };
 
 /**
- * 闪光实际颜色;null = 默认思考橙(沿用 --status-bar-accent)。自选色保留色相与饱和度,浅色逐步
- * 压暗、深色逐步提亮,直到与参照底色 ≥ 4.6:1——星星和文字同色,文字必须读得清。
+ * 闪光 / 点阵实际颜色;null = 默认思考橙(沿用 --status-bar-accent)。自选色保留色相与饱和度,浅色逐步
+ * 压暗、深色逐步提亮,直到与参照底色 ≥ 4.6:1——图标和文字同色,文字必须读得清。
  */
-export function resolveSparkleColor(choice: SparkleColorChoice, isDark: boolean): Hex | null {
+export function resolveAccentColor(choice: AccentColorChoice, isDark: boolean): Hex | null {
   if (choice === 'orange') return null;
   const mode = modeOf(isDark);
-  if (isPreset(SPARKLE_PRESET_IDS, choice)) return SPARKLE_PRESETS[choice][mode];
+  if (choice in ACCENT_PRESETS) return ACCENT_PRESETS[choice as keyof typeof ACCENT_PRESETS][mode];
   const [h, s, l] = hslOf(rgbOf(choice));
   let lightness = isDark ? Math.max(l, 0.6) : Math.min(l, 0.5);
   for (let i = 0; i < 60; i += 1) {
     const candidate = hslHex(h, s, lightness);
-    if (contrastRatio(rgbOf(candidate), SPARKLE_REFERENCE_BG[mode]) >= 4.6) return candidate;
+    if (contrastRatio(rgbOf(candidate), ACCENT_REFERENCE_BG[mode]) >= 4.6) return candidate;
     lightness = isDark ? Math.min(1, lightness + 0.02) : Math.max(0, lightness - 0.02);
   }
   return hslHex(h, s, lightness);

@@ -5842,7 +5842,8 @@
         "options": {
           "sparkle": "キラキラ",
           "orb": "オーブ",
-          "cat": "ドット絵の猫"
+          "cat": "ドット絵の猫",
+          "matrix": "ドットマトリクス"
         }
       },
       "sparkleColor": {
@@ -5864,6 +5865,17 @@
           "ocean": "オーシャン",
           "sunset": "サンセット",
           "mint": "ミント",
+          "silver": "シルバー"
+        }
+      },
+      "matrixColor": {
+        "label": "ドットマトリクスの色",
+        "presets": {
+          "orange": "ウォームオレンジ",
+          "green": "蛍光グリーン",
+          "crimson": "クリムゾン",
+          "ocean": "オーシャン",
+          "violet": "バイオレット",
           "silver": "シルバー"
         }
       },
