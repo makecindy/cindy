@@ -26,6 +26,7 @@ import {
 } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
 import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { Text } from '@/components/AppText';
 import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
@@ -87,8 +88,14 @@ export function InlineQueueSection({
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
 
+  const pendingQueue = projection.pendingQueue;
+  const hasVisiblePendingQueue = (pendingQueue ?? []).some(
+    (item) => !isHiddenPendingQueueClientId(item.clientId),
+  );
+  const onlyHiddenPendingQueue = Array.isArray(pendingQueue) && pendingQueue.length > 0 && !hasVisiblePendingQueue;
+  const showPausedBanner = projection.queuePaused && !onlyHiddenPendingQueue;
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
-    && (projection.pendingQueue?.length ?? 0) > 0
+    && hasVisiblePendingQueue
     && isRunning === true
     && !projection.queuePaused
     && !projection.queueAbortPending;
@@ -96,7 +103,7 @@ export function InlineQueueSection({
   const hasBanner = !!projection.error
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
-    || projection.queuePaused
+    || showPausedBanner
     || showSteerUnsupportedNotice;
   if (!hasBanner) return null;
 
@@ -235,7 +242,7 @@ export function InlineQueueSection({
           <ActivityIndicator color={colors.textTertiary} size="small" />
           <Text style={styles.bannerText}>{t('message.queue.aborting')}</Text>
         </View>
-      ) : projection.queuePaused ? (
+      ) : showPausedBanner ? (
         <View style={styles.banner} testID="queue.inline.pausedBanner">
           <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           <Text style={styles.bannerText}>{t('message.queue.paused')}</Text>

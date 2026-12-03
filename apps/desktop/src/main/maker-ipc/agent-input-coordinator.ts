@@ -20,6 +20,7 @@ import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 /**
  * AgentInputCoordinator — main 侧排队输入事务协调器。
  *
@@ -69,6 +70,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
+  canRecoverDirectSessionOrigin,
   isIndependentSchedulerOrigin,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -109,7 +111,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
 import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type { AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
 import { collectInlineMessageReferenceKeys } from '@cindy/maker-shared/agent-input-projection';
@@ -626,6 +628,8 @@ export interface AgentInputCoordinatorDeps {
     disposition: 'cancelled' | 'failed',
     error?: string,
   ) => void;
+  /** A durable input has a definitive Session dispatch refusal and no queue retry owner. */
+  onRecordedDispatchRejected?: (item: AgentInputQueuedMessage) => void;
   /** Called immediately before the durable user-row write begins. */
   onUserMessagePersisting?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /** Called after the durable user row exists; ownership of staged attachments may be released. */
@@ -654,7 +658,7 @@ export interface AgentInputCoordinatorDeps {
    * attemptToken is an existing automatic recovery owner: stash once in its
    * bookkeeping instead of persisting an error that recovery is still handling.
    */
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => void;
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => string | void;
   /** 已落库但 vendor reject：宿主可关掉卡住的原生会话，等用户重试再换窗。 */
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
@@ -1180,6 +1184,19 @@ export function isMatchingFencedStaleTerminal(
  * 首次进入 main 队列边界时冻结原始合成指令意图。IPC payload 属不可信输入，
  * 因此即使 renderer 带了同名字段也必须从当下原始 text 重新计算。
  */
+/**
+ * 停点(held)只能由宿主的 hold/release 与崩溃快照恢复写入。
+ *
+ * 入队/替换的正文都来自 renderer、device-link 控制端或共享任务访客,`held` 一旦
+ * 跟着 wire 载荷进来就会挡住这条及之后的派发(访客没有 set-hold 权限,却能用
+ * 允许的 enqueue 达到同样效果)。所以在每个外部入口剥掉它。
+ */
+function stripHostOwnedQueueMarkers(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  if (item.held === undefined) return item;
+  const { held: _held, ...rest } = item;
+  return rest;
+}
+
 function captureOriginalSyntheticTrigger(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
   return {
     ...item,
@@ -1373,6 +1390,14 @@ function isScheduledQuotaRecovery(
     isAccountUsageLimitError({ ...signals, message });
 }
 
+function isScheduledRestartRecovery(
+  item: AgentInputQueuedMessage | null | undefined,
+  signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
+): boolean {
+  return signals?.reason === 'remote_agent_restarted' &&
+    item?.origin?.kind === 'scheduler' && Boolean(item.origin.runId);
+}
+
 /** Scheduler / Orca / tool-sent session inputs are automation, not a fresh human intervention. */
 function isAutomaticOriginItem(item: AgentInputQueuedMessage | null | undefined): boolean {
   return !isManualSchedulerContinuation(item) && isAutomaticInputOriginKind(item?.origin?.kind);
@@ -1496,8 +1521,12 @@ export class AgentInputCoordinator {
   }
 
   rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
-    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
-    if (item.createOpts.orcaRole || (item.origin?.kind !== 'session' && !isIndependentSchedulerOrigin(item.origin))) return () => {};
+    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>,
+    options?: { allowTrustedHostDirect?: boolean }): () => void {
+    const trustedOrigin = canRecoverDirectSessionOrigin(item.origin)
+      || Boolean(item.sourcePlugin)
+      || options?.allowTrustedHostDirect === true;
+    if (item.createOpts.orcaRole || !trustedOrigin) return () => {};
     return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
   }
 
@@ -1566,6 +1595,12 @@ export class AgentInputCoordinator {
   /** Presentation only, owned by the exact pending input, never by its successor. */
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
   private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
+  /**
+   * Host-confirmed owner manual retries (and their provider-group continuations)
+   * may trigger companion provider-group failover without rewriting origin or
+   * owner-author boundaries. Never persisted or inherited by unattended inputs.
+   */
+  private readonly ownerManualCompanionFailoverItems = new WeakSet<AgentInputQueuedMessage>();
   // Provenance belongs to this queue object and this live target. An edit or
   // snapshot restore produces a new object and does not inherit eligibility.
   private readonly localSessionReconnectTargets = new WeakMap<AgentInputQueuedMessage, Session>();
@@ -1712,7 +1747,21 @@ export class AgentInputCoordinator {
       item = state.activeTurn?.item;
       if (item?.clientId !== context.clientId) return false;
     }
-    return this.inputHasOwnerAuthor(item, true);
+    return this.inputHasOwnerAuthor(item, true) || this.hasOwnerManualCompanionFailover(item);
+  }
+
+  private hasOwnerManualCompanionFailover(item: AgentInputQueuedMessage | null | undefined): boolean {
+    return Boolean(item && !item.sharedTaskAuthor && this.ownerManualCompanionFailoverItems.has(item));
+  }
+
+  private revokeOwnerManualCompanionFailover(state: SessionInputState): void {
+    if (state.activeTurn?.item) this.ownerManualCompanionFailoverItems.delete(state.activeTurn.item);
+    if (state.recovery?.kind === 'active-turn') {
+      this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
+    }
+    for (const item of state.pendingQueue) {
+      this.ownerManualCompanionFailoverItems.delete(item);
+    }
   }
 
   /** Host-owned quota input only; a scheduler-looking message is not a recovery lease. */
@@ -2072,11 +2121,10 @@ export class AgentInputCoordinator {
     // 排队/直发,不丢任务只丢陈旧副本。
     const restorable = boundaryFilteredItems.filter((item) => {
       if (existingIds.has(item.clientId)) return false;
-      // V1 private messages and delegation commands have no delivery owner in
-      // V2. Discard before transcript persistence/accepted callbacks: rejecting
-      // them there would leave a terminal error and block the following input
-      // (#10239). Completion receipts are still valid and must be retained.
-      if (isUnrestorableLegacyBotQueueClientId(item.clientId)) {
+      // V1 private messages, delegation commands, and ephemeral remote-exec
+      // background job wakeups (whose ShellSession dies on restart) cannot be
+      // meaningfully restored. Discard before persistence/accepted callbacks.
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId) || isRemoteExecBackgroundWakeupClientId(item.clientId)) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item);
         return false;
       }
@@ -2418,7 +2466,7 @@ export class AgentInputCoordinator {
     sharedReconnectTarget?: Session,
   ): AgentInputProjection {
     const state = this.getState(sessionId);
-    item = captureOriginalSyntheticTrigger(item);
+    item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.send');
     // 幂等去重(弱网重发防线,PR #881):同 clientId 重复投递说明是控制端(手机
     // 断连自动重试 / 用户对 ack 丢失的消息重发)在补发同一条消息,不是新消息。
@@ -2523,7 +2571,7 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       });
     }
-    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state);
+    if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     // —— queue-head recovery 解锁(2026-08 事故复盘)——
     // queue-head recovery 表示队首消息从未跨过 accepted 边界(派发前失败 /
     // cancelled-before-dispatch)。getDrainableHead 见 recovery 即返回 null,
@@ -2620,7 +2668,7 @@ export class AgentInputCoordinator {
     opts?: { onDuplicate?: () => void; onReserved?: () => void },
   ): { projection: AgentInputProjection; reserved: boolean } {
     const state = this.getState(sessionId);
-    item = captureOriginalSyntheticTrigger(item);
+    item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
     if (this.isDuplicateEnqueueClientId(state, item.clientId)) {
       log.info('priority enqueue ignored: duplicate clientId', {
         sessionId,
@@ -2663,7 +2711,7 @@ export class AgentInputCoordinator {
   async compact(
     sessionId: string,
     createOpts: AgentInputCreateOpts,
-    opts?: { userName?: string; beforeMutation?: () => Promise<void> },
+    opts?: { userName?: string; beforeMutation?: () => Promise<void>; ownerConfirmed?: boolean },
   ): Promise<AgentInputProjection> {
     const state = this.getState(sessionId);
     // 手动 /compact 是用户接管，与 composer 新消息同语义。先撤掉尚未跨过
@@ -2675,7 +2723,10 @@ export class AgentInputCoordinator {
     // 放弃 active-turn retry,让 /compact 在真实 dispatch boundary 空闲时立即执行,
     // 仍忙时则进入 pendingCompacts。queue-head recovery 表示消息从未受理且仍在
     // 队首,不能越过它静默改变顺序,继续保留原阻塞语义。
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(
+      state,
+      opts?.ownerConfirmed === true && !getDeviceLinkInvokeContext()?.sharedTask,
+    );
     if (state.recovery) {
       log.info('compact ignored while dispatch boundary is busy', { sessionId });
       state.error = 'Cannot compact while the session is busy';
@@ -2893,6 +2944,7 @@ export class AgentInputCoordinator {
       (state.activeTurn !== null && !isActiveTurnDispatched(state.activeTurn)) ||
       (opts.fromQueue &&
         (state.queueEditLocks.includes(clientId) ||
+          this.isHeldQueueRow(state, clientId) ||
           !state.pendingQueue.some((queued) => queued.clientId === clientId)))
     );
   }
@@ -2949,6 +3001,16 @@ export class AgentInputCoordinator {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
     const state = this.getState(sessionId);
+    // 从队列转插话的每个入口(界面菜单、IM、设备互连、宿主工具)都必须尊重别处设下的
+    // 停点:点击时这个窗口的投影可能还没刷新,判断只能以宿主队列为准。在这里拒绝还
+    // 没改动任何状态——条目留在停点上,用户「继续发送」后仍可再插话或按序发送。
+    if (opts?.removeFromQueue === true && this.isHeldQueueRow(state, item.clientId)) {
+      log.info('steer refused: queued message is paused', {
+        sessionId,
+        clientId: item.clientId,
+      });
+      return false;
+    }
     // Capture the clear boundary before any screening/reference/steer await.  The
     // live state may advance when `/clear` wins the race; this turn must retain
     // the token from the moment it entered the steer transaction.
@@ -3224,7 +3286,8 @@ export class AgentInputCoordinator {
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
-        ))) {
+        ))
+        || (opts?.removeFromQueue === true && this.isHeldQueueRow(current, item.clientId))) {
         const latest = current;
         const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
           generation: steerGeneration,
@@ -3796,6 +3859,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
     state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
@@ -3839,6 +3903,17 @@ export class AgentInputCoordinator {
       );
       state.queueEditLocks = [];
     } else {
+      // Ephemeral remote-exec background job exit wakeups must not keep a
+      // stopped task paused (the UI hides them, and abort invalidates the job).
+      const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
+      if (droppedWakeups.length > 0) {
+        state.pendingQueue = state.pendingQueue.filter((q) => !isRemoteExecBackgroundWakeupClientId(q.clientId));
+        const droppedIds = new Set(droppedWakeups.map((q) => q.clientId));
+        state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => !droppedIds.has(id));
+        for (const item of droppedWakeups) {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+        }
+      }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
       state.queueEditLocks = state.queueEditLocks.filter((id) => queuedIds.has(id));
     }
@@ -3956,20 +4031,137 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
+  /**
+   * 设置停点: 这一条及其之后的排队消息不再自动派发,当前轮照常执行完。
+   * 队列里至多一个停点 —— 新停点必须在同一个同步临界区内清掉旧停点,并且只
+   * emit 一次;不存在的条目、正在插话中的条目不修改队列。
+   */
+  hold(sessionId: string, clientId: string): AgentInputProjection {
+    const state = this.getState(sessionId);
+    const target = state.pendingQueue.find((item) => item.clientId === clientId);
+    assertSharedTaskQueueMutation(
+      getDeviceLinkInvokeContext()?.sharedTask,
+      sessionId,
+      'input.withdraw',
+      target,
+    );
+    // 正在投递(插话中 / 未跨过 accepted 边界的 active turn)的条目不接受停点:
+    // 它已经不属于可编排的队列内容。异步回答不在队列界面上,没有「继续」入口,
+    // 停点落上去就解不开 —— 与 remove() 迁移停点是同一条不变量,共用同一个判定。
+    if (!target || target.held === true || !this.acceptsQueueHold(state, clientId)) {
+      return this.getProjection(sessionId);
+    }
+    // 停点只动派发闸门,不是正文编辑:原地翻转标记,条目对象身份不变,所以
+    // 挂在对象上的恢复标记(restoredOrcaReports / restoredQueueItems)与 Orca
+    // 回报凭证都继续有效 —— 走编辑通道会把自动回报降级成「重启需人工」。
+    for (const item of state.pendingQueue) {
+      if (item.clientId === clientId) item.held = true;
+      else if (item.held === true) delete item.held;
+    }
+    this.emit(sessionId);
+    // 停点后移会放开原来被挡住的条目: 空闲会话必须当场重试派发,
+    // 否则它们要等到下一次发送 / 恢复才动。新停点在队首时闸门会照常挡住。
+    this.scheduleDrain(sessionId, 'hold-moved');
+    this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-moved');
+    return this.getProjection(sessionId);
+  }
+
+  /** 清除停点;空闲且没有其它闸门挡住时,队列首条会被立即派发。 */
+  releaseHold(sessionId: string): AgentInputProjection {
+    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw');
+    const state = this.getState(sessionId);
+    let cleared = false;
+    for (const item of state.pendingQueue) {
+      if (item.held !== true) continue;
+      delete item.held;
+      cleared = true;
+    }
+    if (!cleared) return this.getProjection(sessionId);
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'hold-released');
+    this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-released');
+    return this.getProjection(sessionId);
+  }
+
+  /**
+   * 从 from 开始第一条能承接停点的条目:除了界面可见,还必须仍在队列里等待。
+   * 正在转插话的条目已经离队,停点落上去同样没有可点的「继续」。
+   */
+  private nextHoldableQueueIndex(state: SessionInputState, from: number): number {
+    for (let index = Math.max(0, from); index < state.pendingQueue.length; index += 1) {
+      const item = state.pendingQueue[index];
+      if (item && this.acceptsQueueHold(state, item.clientId)) return index;
+    }
+    return -1;
+  }
+
+  /** 这条队列条目此刻是不是停点。挂点、迁移与所有「从队列转插话」的入口共用这一个判定。 */
+  private isHeldQueueRow(state: SessionInputState, clientId: string): boolean {
+    return state.pendingQueue.find((item) => item.clientId === clientId)?.held === true;
+  }
+
+  /**
+   * 这条条目此刻能不能承接停点。挂点与迁移共用这一个判定:两处各写一份,
+   * 迟早会分叉出「停点落在没有恢复入口的条目上」。
+   */
+  private acceptsQueueHold(state: SessionInputState, clientId: string): boolean {
+    // 界面上隐藏的条目(已回答的异步问题、后台命令唤醒)没有「继续发送」入口,
+    // 停点落在它们上面就再也解不开 —— 与「删除时迁移停点」共用这一个判定。
+    if (isHiddenPendingQueueClientId(clientId)) return false;
+    if (state.steeringQueueClientIds.includes(clientId)) return false;
+    if (state.directSteeringItems.some((item) => item.clientId === clientId)) return false;
+    // 刚派发、还没跨过 accepted 边界的条目已经在往模型走,同样回不去队列。
+    return !(
+      state.activeTurn?.item?.clientId === clientId && !isActiveTurnDispatched(state.activeTurn)
+    );
+  }
+
+  /** 只在真发生替换时新建数组,不改队列顺序。 */
+  private mapQueueRows(
+    queue: readonly AgentInputQueuedMessage[],
+    map: (item: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+  ): AgentInputQueuedMessage[] {
+    let changed = false;
+    const next = queue.map((item) => {
+      const mapped = map(item);
+      if (mapped !== item) changed = true;
+      return mapped;
+    });
+    return changed ? next : [...queue];
+  }
+
   /** 用户点「重试 / 继续任务」。行为见 performRetryLastError。 */
   async retryLastError(
     sessionId: string,
     expectedQueueHeadClientId?: string,
     expectedSwitchRevision?: number,
-    guards?: { beforeMutation: () => Promise<void>; beforeDelivery: () => Promise<void> },
+    guards?: {
+      beforeMutation?: () => Promise<void>;
+      beforeDelivery?: () => Promise<void>;
+      /**
+       * Interactive owner retries must opt in explicitly and bind their confirmation
+       * to the recovery item's clientId seen at click time. Internal, tool, automatic,
+       * or stale-target retries leave these unset/mismatched and never elevate
+       * unattended companion turns into provider-group failover.
+       */
+      ownerConfirmed?: boolean;
+      confirmedRecoveryClientId?: string;
+    },
   ): Promise<AgentInputProjection> {
+    const confirmedRecoveryClientId = typeof guards?.confirmedRecoveryClientId === 'string'
+      && guards.confirmedRecoveryClientId.trim().length > 0
+      ? guards.confirmedRecoveryClientId.trim()
+      : undefined;
+    const ownerConfirmed = guards?.ownerConfirmed === true
+      && Boolean(confirmedRecoveryClientId)
+      && !getDeviceLinkInvokeContext()?.sharedTask;
     const recovery = this.getState(sessionId).recovery;
     const claim = expectedQueueHeadClientId === undefined && recovery?.kind === 'active-turn'
       ? recovery : undefined;
     if (claim) this.manualRetryClaims.set(claim, (this.manualRetryClaims.get(claim) ?? 0) + 1);
     try {
       const { projection } = await this.performRetryLastError(sessionId, {
-        expectedQueueHeadClientId, expectedSwitchRevision, ...guards,
+        expectedQueueHeadClientId, expectedSwitchRevision, ...guards, ownerConfirmed, confirmedRecoveryClientId,
       });
       return projection;
     } finally {
@@ -4035,6 +4227,8 @@ export class AgentInputCoordinator {
       attemptToken?: number;
       beforeMutation?: () => Promise<void>;
       beforeDelivery?: () => Promise<void>;
+      ownerConfirmed?: boolean;
+      confirmedRecoveryClientId?: string;
       expectedQueueHeadClientId?: string;
       expectedSwitchRevision?: number;
       /** Quota/group continuation shares the wait token, but retains its actual recovery owner. */
@@ -4311,12 +4505,24 @@ export class AgentInputCoordinator {
     }
     state.usageLimitWait = null;
     state.recovery = null;
+    const recoveryClientId = recovery.kind === 'active-turn' ? recovery.item.clientId : recovery.clientId;
+    const ownerConfirmedManualRetry = !automatic
+      && opts?.ownerConfirmed === true
+      && typeof opts?.confirmedRecoveryClientId === 'string'
+      && opts.confirmedRecoveryClientId.length > 0
+      && opts.confirmedRecoveryClientId === recoveryClientId
+      && !getDeviceLinkInvokeContext()?.sharedTask;
     if (recovery.kind === 'queue-head' && state.pendingQueue[0]?.clientId === recovery.clientId) {
       const head = state.pendingQueue[0];
       if (expectedHead !== undefined && opts?.expectedSwitchRevision !== undefined) {
         this.retrySwitchRevisions.set(head, opts.expectedSwitchRevision);
       } else {
         this.retrySwitchRevisions.delete(head);
+      }
+      if (ownerConfirmedManualRetry && !head.sharedTaskAuthor) {
+        this.ownerManualCompanionFailoverItems.add(head);
+      } else if (usageWait?.recoveryOwner !== 'provider-group') {
+        this.ownerManualCompanionFailoverItems.delete(head);
       }
     }
     if (waitingQueueHead && automaticResumeInfo) {
@@ -4348,6 +4554,16 @@ export class AgentInputCoordinator {
             createdAt: new Date().toISOString(),
           },
         });
+      }
+      // Owner manual retry (and provider-group continuations derived from it)
+      // may trigger companion group failover while preserving original origin
+      // and authority boundaries.
+      if (!item.sharedTaskAuthor && (
+        ownerConfirmedManualRetry
+        || (usageWait?.recoveryOwner === 'provider-group'
+          && this.hasOwnerManualCompanionFailover(recovery.item))
+      )) {
+        this.ownerManualCompanionFailoverItems.add(item);
       }
       // This copy comes from the main process's saved active turn (or restored
       // active-turn receipt). Queue-head failures have never crossed that boundary.
@@ -4426,7 +4642,10 @@ export class AgentInputCoordinator {
       state.detachedSteerPersistenceError = null;
     }
     const head = state.pendingQueue[0];
-    if (head) this.queuedRemoteCompatRefusals.delete(head);
+    if (head) {
+      this.queuedRemoteCompatRefusals.delete(head);
+    }
+    this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
     this.cancelPreparedAutoResume(sessionId, state);
     const shouldDrainTail = state.recovery?.kind === 'active-turn';
@@ -4453,6 +4672,7 @@ export class AgentInputCoordinator {
   private retireFailedQueueHead(sessionId: string, state: SessionInputState, clientId: string): void {
     const failed = state.pendingQueue.find(item => item.clientId === clientId);
     if (failed) {
+      this.ownerManualCompanionFailoverItems.delete(failed);
       state.pendingQueue = state.pendingQueue.filter(item => item.clientId !== clientId);
       this.removePendingCompactWaitClientId(state, clientId);
       state.queueEditLocks = state.queueEditLocks.filter(id => id !== clientId);
@@ -4508,7 +4728,7 @@ export class AgentInputCoordinator {
     state.queueInteractionLocks = toggleList(state.queueInteractionLocks, lock, true);
     this.cancelPreparedAutoResume(sessionId, state);
     state.unsentInputs.delete(item.clientId);
-    this.clearTurnRecoveryForNewInput(state);
+    this.clearTurnRecoveryForNewInput(state, !getDeviceLinkInvokeContext()?.sharedTask);
     const recovery = state.recovery;
     if (recovery?.kind === 'queue-head' && !this.accountWaits.has(recovery)) {
       this.retireFailedQueueHead(sessionId, state, recovery.clientId);
@@ -4554,8 +4774,19 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const before = state.pendingQueue.length;
-    const removed = state.pendingQueue.find((q) => q.clientId === clientId);
+    const removedIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
+    const removed = removedIndex >= 0 ? state.pendingQueue[removedIndex] : undefined;
     state.pendingQueue = state.pendingQueue.filter((q) => q.clientId !== clientId);
+    // 停点被删掉时把停点交给原位置之后的第一条**可见**消息:删除不等于恢复自动发送。
+    // 跳过不可见的异步回答 —— 它没有队列菜单入口,停点落到它身上用户就再也解不开了。
+    // 后面没有可见消息时停点自然消失:队列里只剩系统回答,没有可暂停的对象。
+    if (removed?.held === true) {
+      const nextIndex = this.nextHoldableQueueIndex(state, removedIndex);
+      const next = nextIndex >= 0 ? state.pendingQueue[nextIndex] : undefined;
+      // 继承停点只改闸门标志:原地置位,对象身份与凭证(自动回报的交付资格、
+      // 恢复标记)全部保留——走编辑通道会把回报降级成「重启需人工」。
+      if (next) next.held = true;
+    }
     if (removed) {
       if (admissionFailed) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { admissionFailed: true });
       else this.deps.onDiscardedQueuedMessage?.(sessionId, removed);
@@ -4733,6 +4964,9 @@ export class AgentInputCoordinator {
       if (this.manualUiInputs.has(current) && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
         this.manualUiInputs.add(replacement);
       }
+      if (this.ownerManualCompanionFailoverItems.has(current) && !replacement.sharedTaskAuthor) {
+        this.ownerManualCompanionFailoverItems.add(replacement);
+      }
       // Editing content cannot erase or forge the host's stable retry lineage.
       replacement.retrySourceClientId = current.retrySourceClientId;
     }
@@ -4765,9 +4999,11 @@ export class AgentInputCoordinator {
     // of public projections. Never let an edit erase or forge the clear/restart
     // recovery boundary even if a future caller accidentally rebuilds from a
     // projected row again.
-    const replacement = { ...next };
+    const replacement = { ...stripHostOwnedQueueMarkers(next) };
     if (current.hostAcceptedAtMs === undefined) delete replacement.hostAcceptedAtMs;
     else replacement.hostAcceptedAtMs = current.hostAcceptedAtMs;
+    // 停点是宿主状态:外部载荷带不进来,而编辑一条已经挂起的消息必须保留停点。
+    if (current.held === true) replacement.held = true;
     const nextQueue = [...state.pendingQueue];
     nextQueue[index] = this.preserveRestoredQueueProvenance(current, replacement);
     state.pendingQueue = nextQueue;
@@ -4817,6 +5053,11 @@ export class AgentInputCoordinator {
       return { merged: false, projection: this.getProjection(sessionId) };
     }
     const presentTargets = targets as AgentInputQueuedMessage[];
+    // 停点是用户的手。合并会删掉这条并重建结果,后面的消息就被动恢复了自动发送;
+    // 拒绝放在协调器这唯一入口,Lead 合并与 Worker 回报合并走同一保护。
+    if (presentTargets.some(item => item.held === true)) {
+      return { merged: false, projection: this.getProjection(sessionId) };
+    }
     const replacement = buildReplacement(presentTargets);
     const survivor = presentTargets[0];
     if (
@@ -4881,6 +5122,21 @@ export class AgentInputCoordinator {
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
+    // 停点边界在这里判,不信发起侧的投影:renderer 缓存、device-link 控制端与
+    // 插件都有可能拿着旧队列算目标位置,而停点可能刚被另一处改动过。停点之前的
+    // 条目一旦被挪到停点之后,原本承诺先发的消息就不再自动发送;停点之后的条目
+    // 被提刍到停点之前则会提前发送。两种穿越都拒绝,停点之前的越界目标钳到停点
+    // 前(与桌面 drag 入口同一口径)。停点行本身的移动就是边界移动,不受此限。
+    const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
+    if (stopIndex >= 0) {
+      if (fromIndex < stopIndex) {
+        targetIndex = Math.min(targetIndex, stopIndex);
+      } else if (fromIndex > stopIndex) {
+        let probe = Math.max(0, Math.min(targetIndex, state.pendingQueue.length));
+        if (fromIndex < probe) probe -= 1;
+        if (probe <= stopIndex) return this.getProjection(sessionId);
+      }
+    }
     const next = [...state.pendingQueue];
     const [entry] = next.splice(fromIndex, 1);
     if (!entry) return this.getProjection(sessionId);
@@ -4893,8 +5149,15 @@ export class AgentInputCoordinator {
     if (this.clearDisplacedAccountWait(state)) {
       this.scheduleDrain(sessionId, 'account-wait-head-moved');
     }
-    if (previousHead !== next[0] && (this.botCapabilityRefreshWaits.has(previousHead) || this.botRouteIdleWaits.has(previousHead))) {
-      this.scheduleDrain(sessionId, 'bot-capability-refresh-head-moved');
+    // 换队首就得重新判一次闸门:旧队首的等待/重试都绑在它身上(能力刷新等待、
+    // 停点被挪走后的空闲队首),而重排本身不会触发任何 drain —— 不在这里补,
+    // 新队首可能一直没人派发。停点域的等待类型不在上游的两个已知集合里,
+    // 所以保持无条件触发;事件名按等待类型区分,供遥测归因。
+    if (previousHead !== next[0]) {
+      this.scheduleDrain(sessionId,
+        this.botCapabilityRefreshWaits.has(previousHead) || this.botRouteIdleWaits.has(previousHead)
+          ? 'bot-capability-refresh-head-moved'
+          : 'queue-moved');
     }
     // 拖拽重排后等待中的消息不再是队首 → 等待态失效(横幅/自动重发都以队首为目标)。
     // 清掉并重新 drain:新队首仍撞 busy 会带自己的 clientId 重建等待,不撞则直接派发。
@@ -4997,6 +5260,7 @@ export class AgentInputCoordinator {
   clearSession(sessionId: string, clearedAt: string | number = Date.now()): AgentInputProjection {
     this.deps.noteSessionClearBoundary?.(sessionId, clearedAt);
     const prev = this.getState(sessionId);
+    this.revokeOwnerManualCompanionFailover(prev);
     this.supersedePendingAutoResumeRecoveries(sessionId);
     const observedClearBoundaryMs = normalizeAgentInputClearBoundaryMs(clearedAt) ?? Date.now();
     const clearBoundaryMs =
@@ -5137,10 +5401,22 @@ export class AgentInputCoordinator {
    * The live event delivers the ID; future projection reads must retain the same identity.
    * Keep the message with it so a different dispatch/sticky error cannot inherit the row.
    */
-  bindErrorPersistId(sessionId: string, persistId: string, message: string): void {
+  bindErrorPersistId(
+    sessionId: string,
+    persistId: string,
+    message: string,
+    opts?: { emit?: boolean },
+  ): void {
     const state = this.states.get(sessionId);
-    if (!persistId || !message || !state?.error || state.error !== message) return;
-    state.errorPersistBinding = { message, persistId };
+    if (!persistId || !message || !state?.error) return;
+    const redactedStateError = redactSensitiveText(state.error);
+    const redactedMessage = redactSensitiveText(message);
+    if (state.error !== message && redactedStateError !== message && redactedStateError !== redactedMessage) return;
+    const changed =
+      state.errorPersistBinding?.persistId !== persistId ||
+      state.errorPersistBinding?.message !== state.error;
+    state.errorPersistBinding = { message: state.error, persistId };
+    if (opts?.emit && changed) this.emit(sessionId);
   }
 
   /**
@@ -5318,9 +5594,10 @@ export class AgentInputCoordinator {
         const schedulerItem = item && isSchedulerManagedInput(item);
         const resumableCandidate = this.isResumableTurnErrorCandidate(sessionId, message, signals, item);
         const scheduledQuota = isScheduledQuotaRecovery(item, message, signals);
+        const scheduledRestart = isScheduledRestartRecovery(item, signals);
         setErrorProjectionSignals(state, signals);
         const outcome = this.setActiveTurnRecovery(state, item, {
-          allowSchedulerAutoResume: Boolean(schedulerItem && resumableCandidate) || scheduledQuota,
+          allowSchedulerAutoResume: Boolean(schedulerItem && resumableCandidate) || scheduledQuota || scheduledRestart,
           persistedFailure: true,
         });
         if (active && (activePastDispatchHooks || pendingSteerWorkerItem) &&
@@ -5377,7 +5654,7 @@ export class AgentInputCoordinator {
         } else {
           state.error = message ?? previousError;
           // 限额失败保留 Retry 与等待；其它确定性错误仍交给 runner 收口。
-          if (schedulerItem && !scheduledQuota) {
+          if (schedulerItem && !scheduledQuota && !(scheduledRestart && state.providerGroupSwitchHold)) {
             this.setActiveTurnRecovery(state, item, { persistedFailure: true });
             this.markPendingExternalTerminalDone(sessionId, state);
             this.emit(sessionId);
@@ -5806,7 +6083,7 @@ export class AgentInputCoordinator {
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
     return [...queued, ...steeringReports]
-      .filter((item) => !isSchedulerManagedInput(item))
+      .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         // Enqueue IPC can retain unknown properties. Only Main's settlement
         // evidence may write a refusal into the snapshot.
@@ -6321,6 +6598,8 @@ export class AgentInputCoordinator {
     if (state.queuePaused && !(state.queuePausedByRestore && (this.restoredUsageLimitRetryItems.has(state.pendingQueue[0])
       || this.restoredOrcaReports.has(state.pendingQueue[0]))))
       return state.queuePausedByRestore ? 'queue-paused-by-restore' : 'queue-paused';
+    // 用户停点: 到这一条为止不再自动派发,后面的条目也不能越队。
+    if (state.pendingQueue[0]?.held === true) return 'queue-head-held';
     if (state.queueAbortPending) return 'abort-pending';
     if (state.queueInteractionLocks.length > 0) return 'interaction-lock';
     if (state.steeringQueueClientIds.length > 0) return 'steering-in-flight';
@@ -6348,6 +6627,9 @@ export class AgentInputCoordinator {
     // 预估最终正文长度：计入批次头与分隔符，避免包装把字符预算撑破。
     let projectedChars = AUTO_BRIDGE_BATCH_HEADER_RESERVE + head.text.length;
     for (const item of state.pendingQueue.slice(1)) {
+      // 停点条目不能被合批带走：合批只保留首条字段，会把用户设的停点抹掉，
+      // 被挂起的回报与后续可合批回报也会跟着提前发出去。
+      if (item.held === true) break;
       if (!isOrcaAutoBridgeQueueItem(item) || !sameAutoBridgeDispatchOptions(head, item)) break;
       // Each restored row must independently cross its restore-only pause.
       // A valid head cannot grant an archived/reassigned tail automatic delivery.
@@ -6389,6 +6671,8 @@ export class AgentInputCoordinator {
     if (!first) return null;
     if (first.waitForClientIds.length > 0) return null;
     if (state.queuePaused) return null;
+    // 停点在队首时,同一队列里的 /compact 也必须等它被恢复。
+    if (state.pendingQueue[0]?.held === true) return null;
     if (state.queueAbortPending) return null;
     if (state.queueInteractionLocks.length > 0) return null;
     if (state.steeringQueueClientIds.length > 0) return null;
@@ -7276,6 +7560,7 @@ export class AgentInputCoordinator {
       item,
       cancelledByUserBoundary ? 'cancelled' : 'failed',
       cancelledByUserBoundary ? undefined : message,
+      !rewoundScheduler && !recovering && result.kind === 'session-dispatch' ? true : undefined,
     );
     if (latest.queueAbortPending && cancelledBeforeDispatch) {
       latest.queueAbortPending = false;
@@ -8113,7 +8398,7 @@ export class AgentInputCoordinator {
       this.deps.onUserEnqueue?.(sessionId);
       this.deps.previewQueuedUserTurn?.(sessionId, item);
     }
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, this.isOwnerTakeoverInput(item));
     this.clearErrorUnlessQueueHeadBlocked(state, item.clientId);
     state.queuePaused = false;
     this.clearSteeringMarker(state, item.clientId);
@@ -8446,11 +8731,19 @@ export class AgentInputCoordinator {
     });
   }
 
-  private clearTurnRecoveryForNewInput(state: SessionInputState): void {
+  private isOwnerTakeoverInput(item: AgentInputQueuedMessage): boolean {
+    return !isAutomaticOriginItem(item)
+      && !item.autoResume
+      && !item.clientId.startsWith('plugin-task:')
+      && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) })
+      && !getDeviceLinkInvokeContext()?.sharedTask;
+  }
+
+  private clearTurnRecoveryForNewInput(state: SessionInputState, revokeOwnerFailover = false): void {
     state.autoResumePending = null;
     state.autoResumeAttemptToken = null;
     markPendingTerminalSupersededByUser(state.activeTurn);
-    this.abandonActiveTurnRecoveryForUserAction(state);
+    this.abandonActiveTurnRecoveryForUserAction(state, revokeOwnerFailover);
     this.clearErrorUnlessQueueHeadBlocked(state);
   }
 
@@ -8492,8 +8785,10 @@ export class AgentInputCoordinator {
    * 新消息是对会话现状的明确表态,三类来源一视同仁(2026-07-13 拍板口径
    * "上一条消息失败了 → 新消息 = 不重试",Stop/派发失败同属"没执行成功")。
    */
-  private abandonActiveTurnRecoveryForUserAction(state: SessionInputState): void {
+  private abandonActiveTurnRecoveryForUserAction(state: SessionInputState, revokeOwnerFailover = false): void {
+    if (revokeOwnerFailover) this.revokeOwnerManualCompanionFailover(state);
     if (state.recovery?.kind !== 'active-turn') return;
+    this.ownerManualCompanionFailoverItems.delete(state.recovery.item);
     state.workerRecoveryAbandonment += 1;
     state.error = null;
     clearErrorProjectionSignals(state);
@@ -8629,7 +8924,8 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, false);
-    return cause === 'overload' || cause === 'usage-limit';
+    return cause === 'overload' || cause === 'usage-limit'
+      || (signals?.reason === 'remote_agent_restarted' && cause !== null);
   }
 
   private notifyResumableTurnError(
@@ -8940,9 +9236,6 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): void {
     state.providerGroupSwitchHold = null;
-    // Scheduled recovery belongs to the runner callback, which claims the group
-    // budget itself. Do not claim or hide its error through this ordinary hold.
-    if (isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return;
     if (!this.willNotifyUsageLimitedTurnError(state, item)) return;
     const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals, true);
     if (!cause) return;
@@ -8975,7 +9268,8 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     consumeBudget = false,
   ): AutoResumeAgentSwitchCause | null {
-    if (!this.deps.onUsageLimitedTurnError || isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item)) return null;
+    if (!this.deps.onUsageLimitedTurnError || ((isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item))
+      && !isScheduledRestartRecovery(item, signals))) return null;
     try {
       const cause = this.deps.providerGroupSwitchCandidate?.(sessionId, { ...(signals ?? {}), message }, item) ?? null;
       if (!cause) return null;
@@ -9242,6 +9536,7 @@ export class AgentInputCoordinator {
     for (const item of [...state.pendingQueue]) {
       if (restore(item)) this.remove(sessionId, item.clientId);
     }
+    this.revokeOwnerManualCompanionFailover(state);
     return this.getProjection(sessionId);
   }
 
@@ -9304,7 +9599,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -9320,6 +9615,13 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(state);
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
+    const canBindPersistId = Boolean(
+      persistId &&
+      state.error &&
+      (!message ||
+        state.error === message ||
+        redactSensitiveText(state.error) === redactSensitiveText(message)),
+    );
     if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     if (
       state.activeTurn === null &&
@@ -9330,6 +9632,9 @@ export class AgentInputCoordinator {
       // that attempt ends, the runner settles the failed run; keeping Retry
       // here would block every later fire (and replay outside run accounting).
       this.setActiveTurnRecovery(state, state.recovery.item, { persistedFailure: true });
+      if (canBindPersistId) {
+        state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+      }
       // Reuse normal scheduler failure settlement, including its bounded wait
       // for a paired done, so an old terminal cannot clear the next turn.
       this.markPendingExternalTerminalDone(sessionId, state);
@@ -9337,9 +9642,17 @@ export class AgentInputCoordinator {
       this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-auto-resume-abandoned');
       return;
     }
+    const boundPersistId = Boolean(
+      canBindPersistId &&
+      (state.errorPersistBinding?.persistId !== persistId ||
+        state.errorPersistBinding?.message !== state.error),
+    );
+    if (boundPersistId) {
+      state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+    }
     // cancelPreparedAutoResume 已为队列 / active 变化 emit；纯退避态仍需
     // 单独投影接管结束。没有任何接管状态时保持既有 no-op 语义。
-    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage)) this.emit(sessionId);
+    if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage || boundPersistId)) this.emit(sessionId);
   }
 
   private notifyUndispatchedUserTurn(
@@ -9347,8 +9660,10 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     disposition: 'cancelled' | 'failed',
     error?: string,
+    confirmedNotDispatched?: true,
   ): void {
     try {
+      if (confirmedNotDispatched) this.deps.onRecordedDispatchRejected?.(item);
       if (error === undefined) this.deps.onUndispatchedUserTurn?.(sessionId, item, disposition);
       else this.deps.onUndispatchedUserTurn?.(sessionId, item, disposition, error);
     } catch (err) {
@@ -9442,8 +9757,13 @@ export class AgentInputCoordinator {
   private persistTerminalSendError(sessionId: string, message: string, attemptToken?: number): void {
     if (!message.trim()) return;
     try {
-      if (attemptToken === undefined) this.deps.persistTerminalSendError?.(sessionId, message);
-      else this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      const persistId =
+        attemptToken === undefined
+          ? this.deps.persistTerminalSendError?.(sessionId, message)
+          : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
+      if (typeof persistId === 'string' && persistId) {
+        this.bindErrorPersistId(sessionId, persistId, message);
+      }
     } catch (err) {
       log.warn('persistTerminalSendError failed', {
         sessionId,
@@ -9672,9 +9992,10 @@ export class AgentInputCoordinator {
       const deferredPersistSuppressed = terminalEvent.resumableCandidate === true;
       const schedulerItem = active.item && isSchedulerManagedInput(active.item);
       const scheduledQuota = isScheduledQuotaRecovery(active.item, terminalEvent.message, terminalEvent.signals);
+      const scheduledRestart = isScheduledRestartRecovery(active.item, terminalEvent.signals);
       setErrorProjectionSignals(state, terminalEvent.signals);
       const outcome = this.setActiveTurnRecovery(state, active.item, {
-        allowSchedulerAutoResume: Boolean(schedulerItem && deferredPersistSuppressed) || scheduledQuota,
+        allowSchedulerAutoResume: Boolean(schedulerItem && deferredPersistSuppressed) || scheduledQuota || scheduledRestart,
         persistedFailure: true,
       });
       if (outcome === 'dropped-scheduler') {
@@ -9758,7 +10079,7 @@ export class AgentInputCoordinator {
             ...(holdId !== null ? { providerGroupSwitchHoldId: holdId } : {}),
           });
         }
-        if (schedulerItem && !scheduledQuota) {
+        if (schedulerItem && !scheduledQuota && !(scheduledRestart && state.providerGroupSwitchHold)) {
           this.setActiveTurnRecovery(state, active.item, { persistedFailure: true });
           this.markPendingExternalTerminalDone(sessionId, state);
           this.emit(sessionId);

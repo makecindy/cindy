@@ -1,11 +1,11 @@
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 /** Group progress stays with the timeline. Each execution opens its original standard
  * task, locally or on its authenticated home computer; confirmations stay inline. */
 import { useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -85,7 +85,7 @@ export function BotGroupSpeakingLine({ speaker, showStatus = true }: { speaker: 
               <span className="flex min-w-0 items-center gap-1 text-[var(--text-secondary)]">
                 {/* 呼吸只挂在 HTML 包装层上(DESIGN §7:常驻动画 compositor-only)。 */}
                 <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-                  <Sparkles size={12} />
+                  <RunningSparkle size={12} />
                 </span>
                 <span className="min-w-0 truncate">
                   {speakerActivity === 'planning' ? (
@@ -296,7 +296,7 @@ export function BotGroupHeaderStatusText({ text, className }: { text: string; cl
   return (
     <span className={cn('flex min-w-0 items-center gap-1 text-[var(--status-bar-accent)]', className)}>
       <span aria-hidden className="session-status-breathing inline-flex shrink-0">
-        <Sparkles size={11} />
+        <RunningSparkle size={11} />
       </span>
       <span className="min-w-0 truncate">{text}</span>
     </span>

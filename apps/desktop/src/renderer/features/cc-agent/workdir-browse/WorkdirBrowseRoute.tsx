@@ -372,8 +372,6 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
       );
       if (!confirmation.confirmed) return;
 
-      makerChatStore.closeSessionQuery(closingId);
-
       try {
         if (confirmation.discardWorktreeChanges) {
           await sessionService.setStatus(closingId, 'archived', undefined, true);
@@ -385,6 +383,8 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         toast.error(t('ccAgent.workdirBrowse.archiveSession.failed'));
         return;
       }
+
+      makerChatStore.closeSessionQuery(closingId, undefined, { onlyIfIdle: true });
 
       if (confirmation.deleteSchedules.length > 0) {
         const { failed } = await deleteBoundSchedules(confirmation.deleteSchedules);

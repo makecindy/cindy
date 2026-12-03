@@ -404,7 +404,6 @@
     "forkConfirm": "Démarrer une nouvelle session",
     "forkCancel": "Annuler",
     "modelSwitchPreparation": {
-      "pending": "Prochain message",
       "preparing": "Préparation…",
       "failed": "Échec du changement",
       "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
@@ -512,6 +511,12 @@
     "createRejectedResend": "Votre contenu a été restauré. Modifiez-le si besoin, puis renvoyez-le."
   },
   "menu": {
+    "fork": "Créer une branche de la tâche",
+    "forkDescription": "Commencer une nouvelle tâche avec la conversation jusqu’à la dernière réponse terminée.",
+    "forkFailed": "Impossible de créer la branche",
+    "forkNoReply": "Aucune réponse terminée dans l’historique récent. Ouvrez la tâche pour choisir une réponse.",
+    "forkPending": "L’ordinateur n’a pas encore confirmé la création. Vous pouvez vérifier à nouveau cette demande.",
+    "forkCheckList": "Consultez la liste des tâches avant de créer une autre branche. L’ordinateur l’a peut-être déjà créée.",
     "moveToProject": "Déplacer la tâche",
     "moveFailed": "Échec du déplacement de la tâche",
     "moveRunning": "Cette tâche est en cours d'exécution. Déplacez-la une fois terminée.",

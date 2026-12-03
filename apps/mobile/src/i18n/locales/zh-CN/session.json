@@ -404,7 +404,6 @@
     "forkConfirm": "开启新任务",
     "forkCancel": "取消",
     "modelSwitchPreparation": {
-      "pending": "下条消息",
       "preparing": "准备中…",
       "failed": "切换失败",
       "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
@@ -511,6 +510,12 @@
     "createRejectedResend": "内容已带回，可调整后重新发送。"
   },
   "menu": {
+    "fork": "分支新任务",
+    "forkDescription": "从最近一条已完成的回复处分支，之前的对话会带入新任务。",
+    "forkFailed": "无法创建分支任务",
+    "forkNoReply": "最近的对话中没有找到已完成的回复。可以打开任务，选择一条回复作为分支起点。",
+    "forkPending": "电脑尚未确认是否已创建分支任务。可以查询这次创建的结果。",
+    "forkCheckList": "电脑可能已创建分支任务。请先查看任务列表，再决定是否重新创建。",
     "moveToProject": "移动任务",
     "moveFailed": "移动任务失败",
     "moveRunning": "任务正在运行，结束后再移动",

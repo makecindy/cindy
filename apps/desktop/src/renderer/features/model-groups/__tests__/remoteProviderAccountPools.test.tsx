@@ -72,10 +72,19 @@ it('reads another computer once, folds a burst of changes into one later read, r
   expect(invoke).toHaveBeenCalledTimes(4);
   expect(view.result.current.size).toBe(1);
 
+  // #14738: an older successful reply cannot restore an offline device's balance.
+  let finish!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); changed(); await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { presence({ deviceId: 'mini', online: false }); });
+  expect(view.result.current.size).toBe(0);
+  await act(async () => { finish(pool('stale@example.com')); });
+  expect(view.result.current.size).toBe(0);
+
   view.unmount();
   expect(offPush).toHaveBeenCalledTimes(1);
   await act(async () => { changed(); await vi.advanceTimersByTimeAsync(60_000); });
-  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(invoke).toHaveBeenCalledTimes(5);
 });
 
 // 2026-11-30：模型选择器左栏和任务右下角的用量指示器也读这一份(混合余额)。几处界面同时开着时，对那台电脑的调用次数

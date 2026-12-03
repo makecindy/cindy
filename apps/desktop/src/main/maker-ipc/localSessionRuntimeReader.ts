@@ -5,14 +5,19 @@ import { isPluginEngineProviderIdShape } from '../../shared/subscriptionAccounts
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import type { SessionRuntimeResult } from './sessionControlService.js';
 
-type LocalProfileRow = Pick<SessionMeta, 'model' | 'providerId' | 'effort' | 'permissionMode'>;
+type LocalProfileRow = Pick<SessionMeta, 'model' | 'providerId' | 'effort' | 'permissionMode'> & {
+  agentDeviceId?: string | null;
+};
 
-/** Local MCP reads only. Catalog-backed controls and the remote handoff retain their own profiles. */
+/** Reads local or remote-provider ACP task runtimes alongside catalog-backed built-in profiles. */
 export function createLocalSessionRuntimeReader(deps: {
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
   readActivity(id: string): Promise<SessionActivitySnapshot>;
   live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> | undefined;
-  readControl(id: string): Promise<Pick<SessionRuntimeSnapshot,
+  readControl(
+    id: string,
+    agentDeviceId: string | null,
+  ): Promise<Pick<SessionRuntimeSnapshot,
     'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource'>>;
   ownerGuard(): () => boolean;
   readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;
@@ -26,14 +31,17 @@ export function createLocalSessionRuntimeReader(deps: {
     const missing = { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` } as const;
     if (!current()) return missing;
     if (!row) return deps.readOther(params);
-    const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id)]);
+    const agentDeviceId = typeof row.agentDeviceId === 'string' && row.agentDeviceId.trim()
+      ? row.agentDeviceId.trim()
+      : null;
+    const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id, agentDeviceId)]);
     if (!current()) return missing;
     const live = deps.live(id);
     const turn = live?.getTurnControlSnapshot();
     const baseline = {
       agentKind: 'acp' as const, model: row.model,
       providerId: isPluginEngineProviderIdShape(row.providerId) ? row.providerId : null,
-      agentDeviceId: null, effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
+      agentDeviceId, effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
     };
     return { ok: true, runtime: {
       ...activity, ...control, permissionMode: row.permissionMode,
