@@ -640,3 +640,63 @@ describe('discord gateway guild messages', () => {
     await gateway.destroy();
   });
 });
+
+// Real SDK shard lifecycle. A failed proxy handshake can leave an idle shard
+// with recovery already scheduled when Client.login destroys its manager.
+// Drive that ordering without a socket or a real 500 ms wait.
+it('does not dial a destroyed SDK shard from scheduled recovery', async () => {
+  const { DefaultWebSocketManagerOptions, WebSocketShard, WebSocketShardDestroyRecovery } =
+    await import('@discordjs/ws');
+  const { createRequire, syncBuiltinESMExports } = await import('node:module');
+  const timers: typeof import('node:timers/promises') = createRequire(import.meta.url)('node:timers/promises');
+  const originalDelay = timers.setTimeout;
+  const releaseBackoff = Promise.withResolvers<void>();
+  const delay = vi.spyOn(timers, 'setTimeout').mockImplementation((ms, value, options) =>
+    ms === 500 ? releaseBackoff.promise.then(() => value) : originalDelay(ms, value, options));
+  syncBuiltinESMExports();
+  try {
+    const socket = {
+      readyState: 3,
+      onerror: null as ((event: { error: Error }) => void) | null,
+    };
+    const createWebSocket = vi.fn(() => socket as unknown as import('ws').WebSocket);
+    const shard = new WebSocketShard({
+      options: {
+        ...DefaultWebSocketManagerOptions,
+        token: 'synthetic-gateway-token',
+        intents: 0,
+        createWebSocket,
+        shardCount: 1,
+        gatewayInformation: {
+          url: 'wss://discord-fixture.invalid',
+          shards: 1,
+          session_start_limit: { total: 1, remaining: 1, reset_after: 0, max_concurrency: 1 },
+        },
+      },
+      retrieveSessionInfo: () => null,
+      updateSessionInfo: () => undefined,
+      waitForIdentify: async () => {},
+    }, 0);
+    const handshakeError = new Error('synthetic proxy rejection');
+    const login = expect(shard.connect()).rejects.toBe(handshakeError);
+    await Promise.resolve();
+    expect(createWebSocket).toHaveBeenCalledTimes(1);
+    socket.onerror?.({ error: handshakeError });
+    const recovering = shard.destroy({ recover: WebSocketShardDestroyRecovery.Resume });
+    await login;
+    await shard.destroy();
+    expect(delay).toHaveBeenCalledWith(500);
+    releaseBackoff.resolve();
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(createWebSocket).toHaveBeenCalledTimes(1);
+    } finally {
+      await shard.destroy();
+      await recovering;
+    }
+  } finally {
+    releaseBackoff.resolve();
+    delay.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
