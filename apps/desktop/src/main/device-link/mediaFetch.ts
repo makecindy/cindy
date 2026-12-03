@@ -28,21 +28,60 @@ import { open, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { FILE_INLINE_MAX_BYTES } from '@cindy/device-link';
 
-import * as imageCacheStore from '../imageCacheStore.desktop.js';
-import * as videoCacheStore from '../videoCacheStore.js';
-import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from '../filePathPolicy.js';
-import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
-import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
-import { mimeOf, uploadLocalFile } from './mediaTransfer.desktop.js';
 import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
-import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
 import { readFileVersion } from './fileVersion.js';
-import { activeOwnerScopeKey } from '../appSessionState.js';
-import { agentNetMediaCacheScope } from './agentNetMediaRouting.js';
+import { mimeOf } from './mediaMime.js';
 
+export interface MediaFetchResult {
+  /** OSS object key(内嵌 userId);控制端凭此 presign-get。inline 缩略图回包时为空串。 */
+  ossKey: string;
+  mimeType: string;
+  size: number;
+  /**
+   * 聊天缩略图 inline 回包(仅请求方带 thumbnail:true 且缩图成功时存在):
+   * webp 字节 base64,随 invoke 帧直接返回,不经 OSS——省一次「被控端上传 +
+   * presign + 控制端下载」整往返(与 file-browser thumbnail op 同取舍)。
+   */
+  inlineBase64?: string;
+  transferRequired?: boolean;
+  version?: string;
+}
+
+/** 缩略图渲染实现(可注入,单测用假实现避免触碰 sharp);null = 放弃走原图路径。 */
+export type ChatThumbnailRenderer = (absPath: string) => Promise<Buffer | null>;
+
+type ResolvedBlob = { absPath: string; mimeType: string };
+
+export interface MediaFetchPorts {
+  /** xdt-image:// cache; a platform without one refuses those URLs. */
+  imageCacheStore: { resolveSafe(url: string): ResolvedBlob | Promise<ResolvedBlob> };
+  /** xdt-video:// cache; a platform without one refuses those URLs. */
+  videoCacheStore: Pick<typeof import('../videoCacheStore.js'), 'resolveSafe'>;
+  resolveBlob(url: string): ResolvedBlob | Promise<ResolvedBlob>;
+  /** Launcher-specific authorization of canonical local file/audio paths. */
+  assertLocalMediaPath?(absPath: string): Promise<void>;
+  // Structural, not `typeof import(...)`: the bundler follows type-only imports, and the desktop
+  // session/SSH modules behind them would drag their UI graph into the Host bundle.
+  materializeSshRemoteMedia: (...args: any[]) => Promise<
+    | { ok: true; cachePath: string; sourceVersion?: string; mime?: string }
+    | { ok: false; status: number; message: string }>;
+  getSessionFsSnapshot: (sessionId: string) => Promise<{ remoteHostId?: string | null; workingDir?: string | null } | null>;
+  // Structural for the same reason; shared tasks are M3 on the Host, which never captures one.
+  assertSharedTaskMedia: (url: string, capture: any) => Promise<string | { file: string } | undefined>;
+  uploadLocalFile: ReturnType<typeof import('./mediaTransfer.js').createMediaTransfer>['uploadLocalFile'];
+  /** The account whose bytes this fetch serves; a change fails the in-flight request. */
+  ownerScopeKey(): string;
+  /** Agent-Net media cache scope, or empty when that transport is not installed. */
+  mediaCacheScope(): string;
+}
+
+/** One media fetch per launcher; the desktop and the Host bind their own ports. */
+export function createMediaFetch(ports: MediaFetchPorts) {
+const { imageCacheStore, videoCacheStore, resolveBlob, materializeSshRemoteMedia,
+  getSessionFsSnapshot, assertSharedTaskMedia, uploadLocalFile, ownerScopeKey, mediaCacheScope } = ports;
 const log = createLogger('device-link:mediaFetch');
 
 const WIN_ABS_RE = /^[A-Za-z]:[\\/]/;
@@ -64,21 +103,6 @@ interface UploadCacheEntry {
 /** url → 上次上传结果(仅 xdt-image:// 与 cindy-media://,见 cacheable 判定)。 */
 const uploadCache = new Map<string, UploadCacheEntry>();
 
-export interface MediaFetchResult {
-  /** OSS object key(内嵌 userId);控制端凭此 presign-get。inline 缩略图回包时为空串。 */
-  ossKey: string;
-  mimeType: string;
-  size: number;
-  /**
-   * 聊天缩略图 inline 回包(仅请求方带 thumbnail:true 且缩图成功时存在):
-   * webp 字节 base64,随 invoke 帧直接返回,不经 OSS——省一次「被控端上传 +
-   * presign + 控制端下载」整往返(与 file-browser thumbnail op 同取舍)。
-   */
-  inlineBase64?: string;
-  transferRequired?: boolean;
-  version?: string;
-}
-
 /** 缩略图最长边:手机聊天气泡最宽 ~360pt@3x≈1080px,1024 足够清晰;点开查看器仍取原图。 */
 const THUMB_MAX_EDGE = 1024;
 /** 缩略图 webp 质量。 */
@@ -93,8 +117,6 @@ const THUMB_RENDER_TIMEOUT_MS = 5000;
 const THUMBNAILABLE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const THUMBNAILABLE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
-/** 缩略图渲染实现(可注入,单测用假实现避免触碰 sharp);null = 放弃走原图路径。 */
-export type ChatThumbnailRenderer = (absPath: string) => Promise<Buffer | null>;
 let thumbnailRenderer: ChatThumbnailRenderer = renderChatThumbnailSharp;
 
 /** mime(缺省时按扩展名)判断是否值得缩图。 */
@@ -263,12 +285,12 @@ async function parseSshMediaOrigin(
 }
 
 /** 原始媒体 URL → { absPath, mimeType? }(按 scheme 选解析器)。 */
-function resolveLocalMedia(url: string): { absPath: string; mimeType?: string } {
+async function resolveLocalMedia(url: string): Promise<{ absPath: string; mimeType?: string }> {
   if (url.startsWith('xdt-image://')) return imageCacheStore.resolveSafe(url);
   if (url.startsWith('xdt-video://')) return videoCacheStore.resolveSafe(url);
   // cindy-media 内容寻址 blob(统一媒体仓):resolveSafe 自带指纹校验
   // 与仓内前缀双保险,mime 由扩展名白名单定死。
-  if (url.startsWith('cindy-media://')) return cindyMediaBlobStore.resolveSafe(url);
+  if (url.startsWith('cindy-media://')) return resolveBlob(url);
   // file/audio 是 ?path= 直引本机文件,mime 交给 uploadLocalFile 按 ext 推断。
   if (url.startsWith('xdt-file://') || url.startsWith('xdt-audio://')) {
     return { absPath: parsePathQuery(url) };
@@ -314,7 +336,7 @@ function rememberUpload(url: string, entry: UploadCacheEntry): void {
  *   invoke 帧 inline 返回(不经 OSS);不可缩(gif/svg/解码失败/超限)自动退回原图路径。
  *   老被控端不识别该字段,自然回落原图 ossKey,控制端两种回包都要兼容。
  */
-export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
+async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
   const record =
     arg && typeof arg === 'object'
       ? (arg as { url?: unknown; skipCache?: unknown; thumbnail?: unknown })
@@ -354,7 +376,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
     sourceVersion = materialized.sourceVersion;
     mimeType = materialized.mime;
   } else {
-    ({ absPath, mimeType } = resolveLocalMedia(url));
+    ({ absPath, mimeType } = await resolveLocalMedia(url));
     if (!isPathMedia && mimeType?.startsWith('image/')) {
       try {
         const source = await stat(absPath);
@@ -402,6 +424,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
       log.warn(`media:fetch blocked sensitive realpath ${url.slice(0, 60)}`);
       throw new Error('该路径位于敏感目录,已阻止远程取件');
     }
+    await ports.assertLocalMediaPath?.(real);
     // baseDir 包含判定(review P1 security):blocklist 只挡"敏感目录",挡不住"产物目录里
     // 一个指向别的普通用户目录的软链"。两侧都取 realpath 后比较,才是真正的同目录约束。
     if (constraints.baseDir) {
@@ -444,9 +467,9 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
   };
 }
 
-export function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
-  const scope = activeOwnerScopeKey();
-  const assertCurrent = () => { if (scope !== activeOwnerScopeKey()) throw new Error('DEVICE_LINK_SCOPE_CHANGED'); };
+function fetchLocalMediaToOss(arg: unknown): Promise<MediaFetchResult> {
+  const scope = ownerScopeKey();
+  const assertCurrent = () => { if (scope !== ownerScopeKey()) throw new Error('DEVICE_LINK_SCOPE_CHANGED'); };
   return fetchLocalMediaForOwner(arg, assertCurrent).then((result) => { assertCurrent(); return result; });
 }
 async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void): Promise<MediaFetchResult> {
@@ -459,8 +482,10 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   const url = record.url as string;
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
-  const transportScope = agentNetMediaCacheScope();
-  const cacheKey = (transportScope ? transportScope + '\0' : '') + (mediaScope ? `${mediaScope}:${url}` : url);
+  const transportScope = mediaCacheScope();
+  // Owner first: the same URL under another account must not reuse a stale key.
+  const ownerScope = ownerScopeKey();
+  const cacheKey = ownerScope + '\0' + (transportScope ? transportScope + '\0' : '') + (mediaScope ? `${mediaScope}:${url}` : url);
   const skipCache = record.skipCache === true;
   if (record.prepareOnly === true && record.thumbnail !== true) {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -592,7 +617,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   return { ossKey: uploaded.key, mimeType: uploaded.contentType, size: uploaded.size, ...(version ? { version } : {}) };
 }
 
-export const __testing = {
+const __testing = {
   resolveLocalMedia,
   parsePathQuery,
   parsePathMediaConstraints,
@@ -609,3 +634,8 @@ export const __testing = {
     thumbnailRenderer = renderer ?? renderChatThumbnailSharp;
   },
 };
+
+return { resolveAuthorizedMedia, fetchLocalMediaToOss, __testing };
+}
+
+export type MediaFetch = ReturnType<typeof createMediaFetch>;

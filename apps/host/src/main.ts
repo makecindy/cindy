@@ -93,6 +93,8 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
+import { createHostMediaTransfer } from './media-transfer.js';
+import { createHostMediaFetch } from './media-fetch.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
@@ -842,6 +844,13 @@ const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
+/** Relay presigning for remote attachments, over the Host's own transport. */
+const mediaTransfer = createHostMediaTransfer({
+  serverApiFetch: serverApi,
+  deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl ?? '',
+});
+/** Relay media fetch: a controller reads Host media by object key, never through the relay frame. */
+const mediaFetch = createHostMediaFetch({ uploadLocalFile: mediaTransfer.uploadLocalFile });
 
 /** No renewal of the ended session or disposed runtime runs or is armed again. */
 function endAuthRefreshes(): void {
@@ -1853,7 +1862,7 @@ const inputQueue = createInputQueue({
   pendingHandoff,
   ...contextRecovery,
   createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({
-    getOwner: getCurrentDbClientSnapshot, assertCurrent,
+    getOwner: getCurrentDbClientSnapshot, assertCurrent, mediaTransfer,
   }),
   interactions,
   getMaker: () => {
@@ -3401,6 +3410,7 @@ function startDeviceLink(): void {
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   deviceLink = createHostDeviceLink({
     companionEntry,
+    fetchLocalMediaToOss: mediaFetch.fetchLocalMediaToOss,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
       captureAccess,
       hasViewer,

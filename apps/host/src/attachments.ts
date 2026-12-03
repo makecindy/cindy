@@ -5,7 +5,10 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isAttachmentOssRef, isPeerAttachmentRef } from '@cindy/device-link';
+import { isAttachmentOssRef, isPeerAttachmentRef, parseAttachmentOssRef, type AttachmentIntegrity } from '@cindy/device-link';
+import { isAgentNetMediaReference } from '../../desktop/src/main/device-link/agentNetMediaRouting.js';
+import type { RemoteAttachment } from '../../desktop/src/main/device-link/remoteAttachment.js';
+import type { HostMediaTransfer } from './media-transfer.js';
 import { createAttachmentNormalizer, type AttachmentNormalizerIO } from '../../desktop/src/main/maker-ipc/normalizeAttachments.js';
 import { buildMakerUserMessage, type AgentInputQueuedMessage } from '../../desktop/src/shared/agentInputQueue.js';
 import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
@@ -30,12 +33,52 @@ export function createHostAttachments(deps: {
   blobStore?: typeof hostBlobStore;
   ingest?: typeof hostMediaIngest;
   journal?: typeof hostMediaJournal;
+  /** Relay transfer for remote attachments; absent means the feature is unavailable. */
+  mediaTransfer?: Pick<HostMediaTransfer, 'downloadToFile' | 'removeRemote'>;
 }) {
   const blobs = deps.blobStore ?? hostBlobStore;
   const images = deps.imageCacheStore ?? createImageCacheStore(getUserDataDir);
   const ingest = deps.ingest ?? hostMediaIngest;
   const journal = deps.journal ?? hostMediaJournal;
-  const operations = new AsyncLocalStorage<{ owner: CurrentDbClientSnapshot; check(): void; error?: unknown }>();
+  const transfer = deps.mediaTransfer;
+  // Boolean wrappers keep the type guards from narrowing a string to never.
+  const isRemoteRef = (value: string): boolean => isAttachmentOssRef(value) || isPeerAttachmentRef(value);
+  const isOssRef = (value: string): boolean => isAttachmentOssRef(value);
+  // The controller uploads bytes to the relay's object store and sends only this
+  // reference; the Host downloads them into its own media store, or refuses.
+  const downloadRemote = async (
+    ref: RemoteAttachment,
+    destination: string,
+    integrity?: AttachmentIntegrity,
+    signal?: AbortSignal,
+  ) => {
+    if (!transfer) return unsupportedRemote();
+    if (ref.peer) throwIpcError('UNSUPPORTED_CAPABILITY', 'Peer attachments are not supported on this Host');
+    if (isAgentNetMediaReference(ref.ossKey)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Agent-Net encrypted media is not supported on this Host');
+    }
+    await transfer.downloadToFile(ref.ossKey, destination, integrity, undefined, signal);
+  };
+  const dropRemote = async (key: string) => { if (transfer) await transfer.removeRemote(key); };
+  const parseRemote = (value: string): RemoteAttachment | null => {
+    if (!isAttachmentOssRef(value)) {
+      if (isPeerAttachmentRef(value)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Peer attachments are not supported on this Host');
+      return null;
+    }
+    const parsed = parseAttachmentOssRef(value);
+    // The normalizer collapses every other code into INTERNAL; this one reaches the controller.
+    if (!parsed) throwIpcError('UNSUPPORTED_CAPABILITY', 'Attachment reference is malformed');
+    if (isAgentNetMediaReference(parsed.ossKey)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Agent-Net encrypted media is not supported on this Host');
+    }
+    return parsed;
+  };
+  const operations = new AsyncLocalStorage<{
+    owner: CurrentDbClientSnapshot;
+    check(): void;
+    signal?: AbortSignal;
+    error?: unknown;
+  }>();
   const captureIO = (): AttachmentNormalizerIO => {
     const operation = operations.getStore();
     if (!operation) throw new Error('Attachment operation is not bound to an account');
@@ -66,8 +109,18 @@ export function createHostAttachments(deps: {
           throw error;
         }
       },
-      materializeRemoteAttachment: async () => unsupportedRemote(),
-      removeRemote: async () => unsupportedRemote(),
+      materializeRemoteAttachment: async (ref, destination, integrity) => {
+        operation.check();
+        try {
+          await downloadRemote(ref, destination, integrity, operation.signal);
+        } catch (error) {
+          try { operation.check(); }
+          catch (cancelled) { operation.error = cancelled; throw cancelled; }
+          throw error;
+        }
+        operation.check();
+      },
+      removeRemote: key => dropRemote(key),
     };
   };
   // Defaults are never used: every non-text entry is bound by run(). No current
@@ -79,9 +132,9 @@ export function createHostAttachments(deps: {
     cindyMediaLedger: ledger,
     ingestMedia: ingest.ingestMedia,
     isRemoteAttachmentRef: (value): value is string => isAttachmentOssRef(value) || isPeerAttachmentRef(value),
-    parseRemoteAttachmentRef: () => unsupportedRemote(),
-    materializeRemoteAttachment: async () => unsupportedRemote(),
-    removeRemote: async () => unsupportedRemote(),
+    parseRemoteAttachmentRef: parseRemote,
+    materializeRemoteAttachment: downloadRemote,
+    removeRemote: dropRemote,
     captureIO,
     // Keep Host's pre-dispatch classifications and the original account-bound ingest failure.
     rejectAttachment: cause => {
@@ -94,11 +147,15 @@ export function createHostAttachments(deps: {
   normalizer.configureTempAttachmentOwner(processOwner);
   let ready: Promise<unknown> | undefined;
 
-  async function run<T>(checkAdmission: () => void, fn: (check: () => void) => Promise<T>): Promise<T> {
+  async function run<T>(
+    checkAdmission: () => void,
+    fn: (check: () => void) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     deps.assertCurrent();
     const owner = deps.getOwner();
     if (!owner) throw new Error('DbClient not ready');
-    const operation = { owner, check() {
+    const operation = { owner, signal, check() {
       deps.assertCurrent();
       if (deps.getOwner() !== owner) throw new Error('Attachment owner changed');
       checkAdmission();
@@ -114,7 +171,14 @@ export function createHostAttachments(deps: {
   async function validateRef(ref: string, allowCleanedImage = false): Promise<boolean> {
     const operation = operations.getStore()!;
     operation.check();
-    if (isAttachmentOssRef(ref) || isPeerAttachmentRef(ref)) unsupportedRemote();
+    if (isRemoteRef(ref)) {
+      if (!isOssRef(ref)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Peer attachments are not supported on this Host');
+      const parsed = parseAttachmentOssRef(ref);
+      if (parsed && isAgentNetMediaReference(parsed.ossKey)) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Agent-Net encrypted media is not supported on this Host');
+      }
+      return true;
+    }
     let file = ref;
     let cachedImage = false;
     if (ref.startsWith('cindy-media://')) {
@@ -170,7 +234,7 @@ export function createHostAttachments(deps: {
       };
       return operations.run({ owner, check }, () => normalizer.restoreQueuedAttachmentParts(id, receipts, check));
     },
-    async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void) {
+    async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void, signal?: AbortSignal) {
       return run(checkAdmission, async check => {
         await validateMessage(buildMakerUserMessage(item));
         // Validate hidden transcript refs as well as the model's input. No
@@ -182,16 +246,21 @@ export function createHostAttachments(deps: {
         const result = await normalizer.materializeQueuedOssAttachmentsDeferred(id, item);
         try { check(); return result; }
         catch (error) { await result.cleanupBeforeAcceptance?.(); throw error; }
-      });
+      }, signal);
     },
-    async prepareUserMessage(id: string, message: UserMessage, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY) {
+    async prepareUserMessage(
+      id: string,
+      message: UserMessage,
+      replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
+      signal?: AbortSignal,
+    ) {
       return run(() => {}, async check => {
         const validated = await validateMessage(message, replay === ACCEPTED_ATTACHMENT_REPLAY ? id : undefined);
         check();
         const normalized = await normalizer.normalizeUserMessage(id, validated);
         check();
         return normalized;
-      });
+      }, signal);
     },
     closeSession: normalizer.cleanupSessionTempAttachments,
   };

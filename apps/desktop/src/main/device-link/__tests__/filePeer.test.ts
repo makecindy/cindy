@@ -39,7 +39,7 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'cache-owner:0',
 }));
 vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: vi.fn() }));
-vi.mock('../mediaFetch', () => ({ resolveAuthorizedMedia: mock.resolve }));
+vi.mock('../mediaFetch.desktop', () => ({ resolveAuthorizedMedia: mock.resolve }));
 vi.mock('../settings-store.desktop', () => ({ readDeviceLinkSettings: () => mock.settings }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),

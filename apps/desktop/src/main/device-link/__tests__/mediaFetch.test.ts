@@ -39,7 +39,7 @@ vi.mock('node:fs/promises', () => ({ stat: statMock, realpath: realpathMock, ope
 const assertSharedTaskMedia = vi.hoisted(() => vi.fn());
 vi.mock('../sharedTaskMediaAccess.js', () => ({ assertSharedTaskMedia }));
 
-import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.js';
+import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.desktop.js';
 import { runDeviceLinkInvokeContext } from '../invoke-context.js';
 import { sharedTaskMediaId } from '../sharedTaskMediaContext.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
@@ -602,8 +602,8 @@ describe('fetchLocalMediaToOss — 图片上传去重', () => {
       await fetchLocalMediaToOss({ url: `xdt-image://sess/${i}.png` });
     }
     expect(__testing.uploadCache.size).toBe(__testing.UPLOAD_CACHE_MAX);
-    expect(__testing.uploadCache.has('xdt-image://sess/0.png')).toBe(false);
-    expect(__testing.uploadCache.has(`xdt-image://sess/${__testing.UPLOAD_CACHE_MAX}.png`)).toBe(
+    expect(__testing.uploadCache.has('owner-a\0xdt-image://sess/0.png')).toBe(false);
+    expect(__testing.uploadCache.has(`owner-a\0xdt-image://sess/${__testing.UPLOAD_CACHE_MAX}.png`)).toBe(
       true,
     );
   });

@@ -292,6 +292,9 @@ function rememberElectronNetPreference(host: string, now: number): void {
 }
 
 function transportOrderFor(host: string): OssPutTransport[] {
+  // Single-transport launchers (such as standalone Host) bind fetch and uploadFetch
+  // to the same function; avoid retrying the same transport twice per presigned URL.
+  if (ports.uploadFetch === ports.fetch) return [UNDICI_TRANSPORT];
   const preferredAt = electronNetPreferredHosts.get(host);
   if (preferredAt !== undefined && Date.now() - preferredAt < TRANSPORT_PREFERENCE_TTL_MS) {
     return [ELECTRON_NET_TRANSPORT, UNDICI_TRANSPORT];
