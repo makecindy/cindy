@@ -781,6 +781,80 @@ describe('RemoteVoiceCallBridge', () => {
     expect(speak.mock.calls.slice(5).map((args) => args[3])).toEqual(['新的回复。']);
   });
 
+  // Guard the mobile recovery path at the bridge boundary: both an empty failed
+  // reply and a failed streaming reply must leave thinking/playback without ending the call.
+  it.each([false, true])('settles a failed speech reply with partial audio=%s', async (withAudio) => {
+    const speechModel: VoiceConversationModel = {
+      id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS', providerId: 'xd', providerName: 'Cindy AI',
+      protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy',
+    };
+    const speak = vi.fn<VoiceConversationService['speak']>().mockResolvedValue({ sampleRate: 24_000 });
+    const chunk = { pcm: new Uint8Array(4800).buffer, done: true };
+    const readSpeech = vi.fn<VoiceConversationService['readSpeech']>().mockResolvedValue(chunk);
+    let releaseAudio = () => {};
+    if (withAudio) {
+      readSpeech.mockResolvedValueOnce({ ...chunk, done: false }).mockImplementationOnce(
+        () => new Promise((resolve) => { releaseAudio = () => resolve(chunk); }),
+      );
+    }
+    const interrupt = vi.fn();
+    const bridge = new RemoteVoiceCallBridge({
+      service: {
+        isBusy: () => false, start: vi.fn(), end: vi.fn(), interrupt,
+        submitTurn: vi.fn(async () => true), speak, readSpeech,
+      } as unknown as VoiceConversationService,
+      assertCompanion: async () => {},
+      assertSession: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => normalizeVoiceInputSettings({ voiceCallMode: 'speech' }),
+      realtimeModels: () => [],
+      speechModels: () => [speechModel],
+    });
+    bridges.push(bridge);
+
+    const callId = 'reply-failure';
+    const events: Array<RemoteVoiceCallPushPayload['event']> = [];
+    await bridge.handleInvoke('mobile-1', { op: 'start', callId, sessionId: 'session' },
+      (_channel, payload) => { events.push(payload.event); });
+    const emit = (event: VoiceConversationEvent['event']) =>
+      bridge.handleServiceEvent('remote:mobile-1', { callId, event });
+    const publish = (turns: Extract<VoiceConversationEvent['event'], { type: 'call-record' }>['record']['turns']) =>
+      emit({ type: 'call-record', record: { version: 1, callId, startedAt: 1, turns, handoffs: [] } });
+
+    emit({ type: 'utterance', id: 'failed', text: 'First question' });
+    expect(events.at(-1)?.type).toBe('realtime-thinking');
+    const partial = { id: 'failed:reply', role: 'assistant' as const, text: 'Partial answer.', createdAt: 1, complete: false };
+    if (withAudio) {
+      publish([{ ...partial, text: 'Partial answer. More' }]);
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'realtime-audio-chunk' }));
+      publish([{ ...partial, text: 'Partial answer. Queued sentence. More' }]);
+    }
+
+    const failed = { ...partial, text: withAudio ? partial.text : '', failed: true, complete: true };
+    publish([failed]);
+    expect(events.at(-1)).toMatchObject({ type: 'realtime-interrupt' });
+    expect(interrupt).toHaveBeenCalledTimes(2);
+    const firstAudio = events.find((event) => event.type === 'realtime-audio-chunk');
+    releaseAudio();
+    expect(events.some((event) => event.type === 'error' || event.type === 'ended')).toBe(false);
+
+    emit({ type: 'utterance', id: 'next', text: 'Next question' });
+    const stopCount = events.filter((event) => event.type === 'realtime-interrupt').length;
+    publish([failed, { ...partial, id: 'next:reply', text: 'Recovered answer.', complete: true }]);
+    await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
+      'remote:mobile-1', callId, expect.any(String), 'Recovered answer.', false,
+    ));
+    expect(events.filter((event) => event.type === 'realtime-interrupt')).toHaveLength(stopCount);
+    expect(speak.mock.calls.map((args) => args[3])).toEqual(
+      withAudio ? ['Partial answer.', 'Recovered answer.'] : ['Recovered answer.'],
+    );
+    if (firstAudio) {
+      expect(events.filter((event) => event.type === 'realtime-audio-chunk' &&
+        event.itemId === firstAudio.itemId)).toEqual([firstAudio]);
+    }
+  });
+
   it('exposes openingGreeting/playInteractionSound in global settings and start, and streams speech-mode opening greeting best-effort', async () => {
     let settings = normalizeVoiceInputSettings({
       voiceCallMode: 'speech',

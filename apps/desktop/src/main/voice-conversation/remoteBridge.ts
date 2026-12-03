@@ -346,7 +346,7 @@ export class RemoteVoiceCallBridge {
     await this.deps.service.end(call.sender, call.callId);
   }
 
-  private interruptSpeech(call: ActiveRemoteCall, pushInterrupt = true): void {
+  private interruptSpeech(call: ActiveRemoteCall, notify: 'if-playing' | 'always' | 'never'): void {
     const speech = call.speech;
     if (!speech) return;
     speech.epoch += 1;
@@ -371,7 +371,7 @@ export class RemoteVoiceCallBridge {
     } catch {
       /* Call may already be tearing down. */
     }
-    if (pushInterrupt && shouldNotifyMobile) {
+    if (notify === 'always' || (notify === 'if-playing' && shouldNotifyMobile)) {
       speech.interruptSeq += 1;
       this.pushWireEvent(call, {
         type: 'realtime-interrupt',
@@ -562,7 +562,7 @@ export class RemoteVoiceCallBridge {
       if (!text || speech.questionPending) return;
       // An acoustic onset can be noise. Keep the reply and its buffered audio
       // until ASR confirms an utterance that can replace it.
-      this.interruptSpeech(call, true);
+      this.interruptSpeech(call, 'if-playing');
       if (remoteVoiceExitIntent(text)) return;
       speech.activeInputId = inner.id;
       this.pushWireEvent(call, { type: 'realtime-thinking' }, event.inputGeneration);
@@ -585,6 +585,15 @@ export class RemoteVoiceCallBridge {
   private scheduleSpeechFromRecord(call: ActiveRemoteCall, record: VoiceCallRecord): void {
     const speech = call.speech;
     if (!speech || this.active !== call) return;
+    const replyId = speech.activeInputId ? `${speech.activeInputId}:reply` : null;
+    const reply = replyId
+      ? record.turns.find((turn) => turn.id === replyId && turn.role === 'assistant')
+      : undefined;
+    if (reply?.failed && reply.complete !== false) {
+      // The input was accepted, so generation failure arrives only in the record.
+      // End the current playback cycle even if it never produced audio.
+      this.interruptSpeech(call, 'always');
+    }
     speech.latestRecord = record;
 
     if (
@@ -599,14 +608,8 @@ export class RemoteVoiceCallBridge {
     }
 
     const candidates: Array<{ id: string; text: string; complete: boolean }> = [];
-    if (speech.activeInputId) {
-      const replyId = `${speech.activeInputId}:reply`;
-      const reply = record.turns.find(
-        (turn) => turn.id === replyId && turn.role === 'assistant' && !turn.failed,
-      );
-      if (reply) {
-        candidates.push({ id: reply.id, text: reply.text, complete: reply.complete !== false });
-      }
+    if (speech.activeInputId && reply && !reply.failed) {
+      candidates.push({ id: reply.id, text: reply.text, complete: reply.complete !== false });
     }
     for (const turn of record.turns) {
       if (
@@ -1084,7 +1087,7 @@ export class RemoteVoiceCallBridge {
         if (call.mode === 'speech') {
           // Older mobile clients echo our stop event with its response boundary.
           // That playback receipt cannot stop a newer reply.
-          if (req.throughResponse === undefined) this.interruptSpeech(call, false);
+          if (req.throughResponse === undefined) this.interruptSpeech(call, 'never');
         } else {
           this.cancelPumps(call);
           this.deps.service.interrupt(sender, req.callId, req.position, req.throughResponse);
