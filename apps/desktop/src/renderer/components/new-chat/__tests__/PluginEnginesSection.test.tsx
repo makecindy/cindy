@@ -2018,4 +2018,73 @@ describe('plugin engine favorites', () => {
     }));
     expect(document.querySelector('button[aria-haspopup="listbox"] [data-route-source-mark]')).toBeNull();
   });
+
+  // 测试价值：旧来源已断开(sourceDisconnected: true)时，切入待生效智能路由(pendingSwitch: true)后，
+  // ModelSelector 触发器与浮层顶部均不再显示旧来源的「已断开 / 重新连接」告警，解除托管后恢复提示。tier: unit。
+  it('suppresses disconnected source warning banner while a deferred smart route switch is pending', async () => {
+    const deadProvider = {
+      id: 'dead-source',
+      name: 'Dead Source',
+      kind: 'builtin',
+      category: 'direct',
+      connected: false,
+      agents: ['claude-code'],
+      models: { 'claude-code': [{ id: 'claude-opus-5', name: 'Opus 5', efforts: ['medium', 'high'] }] },
+      routing: { 'claude-code': { enabled: true } },
+    } as unknown as NonNullable<React.ComponentProps<typeof ModelSelector>['providersOverride']>[number];
+    const healthyRoute = {
+      id: 'healthy-route',
+      name: 'Healthy Route',
+      strategy: 'order' as const,
+      autoSwitch: false as const,
+      candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }],
+    };
+    const onReconnectSource = vi.fn();
+    const baseProps = {
+      purpose: 'chat' as const,
+      modelId: 'claude-opus-5',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      providersOverride: [deadProvider],
+      currentProviderId: 'dead-source',
+      actualRoute: true,
+      sourceDisconnected: true,
+      onReconnectSource,
+      vendorKey: 'cc' as const,
+      remoteAgent: undefined,
+    };
+
+    const view = render(React.createElement(ModelSelector, {
+      ...baseProps,
+      modelGroups: {
+        config: { routes: [healthyRoute] },
+        active: { type: 'route', id: 'healthy-route' },
+        managedMeta: {
+          selection: { type: 'route', id: 'healthy-route' },
+          routeName: 'Healthy Route',
+          autoSwitch: false,
+          pendingSwitch: true,
+        },
+        onSelect: vi.fn(),
+      },
+    }));
+
+    const trigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
+    expect(trigger.getAttribute('aria-label')).not.toContain('disconnected');
+    await act(async () => { fireEvent.click(trigger); });
+    expect(screen.queryByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeNull();
+
+    // Without pendingSwitch, the disconnected source reconnect banner is still rendered.
+    view.rerender(React.createElement(ModelSelector, {
+      ...baseProps,
+      modelGroups: {
+        config: { routes: [healthyRoute] },
+        active: null,
+        managedMeta: null,
+        onSelect: vi.fn(),
+      },
+    }));
+    expect(screen.getByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeTruthy();
+  });
 });

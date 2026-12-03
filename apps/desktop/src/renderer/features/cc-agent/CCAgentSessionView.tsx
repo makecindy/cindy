@@ -160,7 +160,7 @@ import {
   hasPendingAgentSendDispatch,
   hasPendingAgentSwitchOperation,
 } from '@/lib/agentSwitchCoordinator';
-import type { ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { CindyMakeComposerMask } from '@/components/cindy-make/CindyMakeComposerMask';
 import {
   getCindyMakeTestRecovery,
@@ -3146,7 +3146,9 @@ function CCAgentSessionContent({
   // 右下角用量指示器的混合余额(features/model-groups/TaskMixedBalance.tsx)：任务在本机运行、账号也读本机的时才给；绑着本机的路由按路由查，
   // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号；同时带上当前模型，按该模型筛成员与配额窗口。看不见的任务视图不读。
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
-  const allowManagedSourceSwitch = effectiveManagedBinding?.autoSwitch === true && !usageSwitchPending;
+  const allowManagedSourceSwitch =
+    (effectiveManagedBinding?.autoSwitch === true || effectiveManagedBinding?.pendingSwitch === true) &&
+    !usageSwitchPending;
   const taskMixedRouteId = !usageSwitchPending && effectiveManagedBinding && !effectiveManagedBinding.selection.deviceId
     ? effectiveManagedBinding.selection.id : null;
   const taskMixedModelId = pluginUsageKey
@@ -3197,12 +3199,13 @@ function CCAgentSessionContent({
       const navigationVersion = sessionNavigationVersionRef.current;
       const sshHostId = session?.remoteHostId || undefined;
       // 非 SSH 任务不锁位置，允许按路由规则跨本机 / 分享 / 其他电脑交接；SSH 任务按远端主机能力过滤并保持本机发起。
+      const fallbackName = (modelGroupsConfig ? findModelGroupRoute(modelGroupsConfig, selection)?.name : undefined) || '';
       const result = modelGroupsTaskDeviceId
         ? await resolveDeviceModelGroup(modelGroupsTaskDeviceId, selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) })
         : await resolveModelGroup(selection, context, undefined, { existingSession: true, ...(sshHostId ? { sshHostId } : {}) });
       if (sessionNavigationVersionRef.current !== navigationVersion) return false;
       if (!result || result.outcome !== 'routed') {
-        if (result) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
+        toast.warning(t('modelGroups.picker.switchUnavailable', { name: result?.groupName || fallbackName }));
         return false;
       }
       if (result.supportsDeferredSessionSelection && !isSameAcpModelRoute({
@@ -3211,7 +3214,7 @@ function CCAgentSessionContent({
         const saved = modelGroupsTaskDeviceId
           ? await stageDeviceSessionModelGroup(modelGroupsTaskDeviceId, sessionId, selection, context ?? {})
           : await stageSessionModelGroup(sessionId, selection, context ?? {});
-        if (!saved) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName }));
+        if (!saved) toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
         else {
           setDetachedBindingKey(null);
           toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
@@ -3221,7 +3224,10 @@ function CCAgentSessionContent({
       let applied: boolean;
       if (result.route.agentKind === 'acp') {
         const switchPlugin = pluginEngineSwitchSelectRef.current;
-        if (!switchPlugin) return false;
+        if (!switchPlugin) {
+          toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+          return false;
+        }
         applied = await switchPlugin({
           providerId: result.route.providerId,
           modelId: result.route.model,
@@ -3230,7 +3236,10 @@ function CCAgentSessionContent({
         }, { alreadyLocked: true });
       } else {
         const pick = sessionModelPickRef.current;
-        if (!pick) return false;
+        if (!pick) {
+          toast.warning(t('modelGroups.picker.switchUnavailable', { name: result.groupName || fallbackName }));
+          return false;
+        }
         applied = await pick({
           agent: dbToMakerAgentKind(result.route.agentKind), providerId: result.route.providerId, modelId: result.route.model,
           // 模式指定了推理强度 / Fast 且选中的模型支持时一起换(选路时已按目录核对过)。
@@ -3254,14 +3263,14 @@ function CCAgentSessionContent({
     } finally {
       finishSwitch();
     }
-  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, t, modelGroupsTaskDeviceId]);
+  }, [sessionId, session?.remoteHostId, session?.agentKind, session?.providerId, session?.agentDeviceId, modelGroupsConfig, t, modelGroupsTaskDeviceId]);
   const taskModelGroups = useMemo(() => (modelGroupsInTask && modelGroupsConfig
     ? {
         config: modelGroupsConfig,
         active: effectiveManagedBinding?.selection ?? null,
         managedMeta: effectiveManagedBinding,
         onDetach: effectiveManagedBinding ? detachTaskModelGroup : undefined,
-        onSelect: (selection: ModelGroupSelection) => { void switchTaskByModelGroup(selection); },
+        onSelect: (selection: ModelGroupSelection) => switchTaskByModelGroup(selection),
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
           onPickMerged: (selection: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) =>
@@ -5288,11 +5297,17 @@ function CCAgentSessionContent({
           (allowGatewaySilentSwitch && deliveryMode !== 'steer' && !isRunningRef.current));
       // A managed next turn may choose a different vendor. Checking the previous
       // vendor here would reject the message before the host can evaluate that route.
-      const managedNextTurn = opts?.managedSourceRecovery === true && allowManagedSourceSwitch && deliveryMode !== 'steer' && !!session &&
-        !session.runtimePending && model === (session.runtimeEffective?.model ?? session.model) &&
-        displayAgentKind === (session.runtimeEffective?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
-        (opts?.providerId ?? null) === (session.runtimeEffective
-          ? session.runtimeEffective.providerId ?? null : session.providerId ?? null);
+      const managedPendingSwitch = effectiveManagedBinding?.pendingSwitch === true && !usageSwitchPending;
+      const managedHostRoute = managedPendingSwitch && session?.runtimePending
+        ? session.runtimePending.profile
+        : session?.runtimeEffective;
+      const managedNextTurn = (opts?.managedSourceRecovery === true || managedPendingSwitch) &&
+        allowManagedSourceSwitch && deliveryMode !== 'steer' && !!session &&
+        (!session.runtimePending || managedPendingSwitch) &&
+        model === (managedHostRoute?.model ?? session.model) &&
+        displayAgentKind === (managedHostRoute?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
+        (opts?.providerId ?? null) === (managedHostRoute
+          ? managedHostRoute.providerId ?? null : session.providerId ?? null);
       const authAgentKind = deliveryMode === 'steer' ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
       // Steer joins the current turn; only the next send applies a location switch.
@@ -5545,6 +5560,8 @@ function CCAgentSessionContent({
       controlledModelRoute.catalogHostDeviceId,
       allowGatewaySilentSwitch,
       allowManagedSourceSwitch,
+      effectiveManagedBinding?.pendingSwitch,
+      usageSwitchPending,
       sessionHandoffPreparing,
       cindyMakeInputLocked,
       botChatIdentity,

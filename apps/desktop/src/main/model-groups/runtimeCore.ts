@@ -63,6 +63,7 @@ export interface ModelGroupRuntimePorts {
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
   onCommitPick?(candidate: { providerId: string; agentDeviceId?: string | null; model: string }): void;
+  onCatalogInvalidated?(): void;
   onDispose?(): void;
   remoteInvocable?: ModelGroupResolverDeps['remoteInvocable'];
   locations?(): Promise<{
@@ -138,6 +139,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   function invalidateLocalCatalog(): void {
     localCatalogInvalidated = true;
     refreshedAt = 0;
+    ports.onCatalogInvalidated?.();
   }
 
   /**
@@ -149,6 +151,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: -Infinity, provisional: true };
     if (remoteReading?.scope === ports.scope()) remoteReading.invalidated = true;
     refreshedAt = 0;
+    ports.onCatalogInvalidated?.();
   }
 
   function readRemoteCatalogs(waitForStartup = false): Promise<void> {
