@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
-import { createLoopbackCertificate, listenOnAvailableLoopbackPort } from '../../../packages/anthropic-compat-proxy/src/test-loopback-server.ts';
 import { deriveLinuxOsCryptKey } from '../src/credentials/oscrypt.mjs';
 import { createCredentialStore } from '../src/credentials/store.mjs';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../src/control.mjs';
@@ -119,7 +119,13 @@ esac
     email: null, orgId: null, orgName: null };
   const accessToken = 'synthetic-lifecycle-access';
   const refreshToken = 'synthetic-lifecycle-refresh';
-  const cert = await createLoopbackCertificate(['localhost']);
+  const keyFile = path.join(profile, 'fixture-key.pem');
+  await promisify(execFile)('openssl', [
+    'req', '-x509', '-newkey', 'rsa:2048', '-noenc', '-days', '1',
+    '-keyout', keyFile, '-out', ca, '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=IP:127.0.0.1',
+  ]);
+  const cert = { key: await fs.readFile(keyFile), cert: await fs.readFile(ca) };
   let refreshed = 0;
   const server = createServer(cert, async (req, res) => {
     let body;
@@ -136,15 +142,16 @@ esac
       if (req.url === '/api/me') body = { passportId: owner, membership, identities: [membership] };
       if (req.url === '/api/model-access/models') body = { schemaVersion: 5, accountTier: 'paid', models: [] };
       if (req.url === '/api/model-access/credentials') {
-        body = { apiKey: 'synthetic-lifecycle-gateway-key', endpoint: `https://localhost:${server.address().port}/gateway` };
+        body = { apiKey: 'synthetic-lifecycle-gateway-key', endpoint: `https://127.0.0.1:${server.address().port}/gateway` };
       }
     }
     res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body ?? {}));
   });
   try {
-    const auth = `https://localhost:${await listenOnAvailableLoopbackPort(server)}`;
-    await fs.writeFile(ca, cert.cert);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const auth = `https://127.0.0.1:${server.address().port}`;
     await fs.writeFile(path.join(endpoints, 'endpoint.global.json'), JSON.stringify({
       authApiBaseUrl: auth, deviceLinkApiBaseUrl: auth, modelAccessApiBaseUrl: auth,
     }));
