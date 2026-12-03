@@ -11705,18 +11705,36 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     });
     expect(pushed).toHaveLength(4);
 
-    // A stale response arriving after a new request must not overwrite the new turn.
+    // Observe headers before supersession, then finish the old gzip stream after the
+    // new request starts. Wait for its real decoder so a late notification cannot escape the assertion.
     const stale = await startRequest(100);
-    // Two proxy handles may assign the same numeric request ID.
-    const current = await startRequest(100);
     const response = { status: 200, responseHeaders: {
       'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'retry-after': '368',
     } };
     const frame = gzipSync('data: {"type":"error","code":"server_overloaded"}\n\n');
-    for (const request of [stale, current]) {
-      const observer = proxy.responseObserver({ ...request, ...response });
-      observer?.onData?.(frame);
-      observer?.onEnd?.();
+    const pricing = await import('../model-usage-pricing.js');
+    const decoder = pricing.createStreamingDecompressor('gzip');
+    const closed = once(decoder, 'close');
+    const factory = vi.spyOn(pricing, 'createStreamingDecompressor').mockReturnValueOnce(decoder);
+    try {
+      const prior = proxy.responseObserver({ ...stale, ...response });
+      prior?.onData?.(frame.subarray(0, 2));
+      // Two proxy handles may assign the same numeric request ID.
+      const current = await startRequest(100);
+      prior?.onData?.(frame.subarray(2));
+      prior?.onEnd?.();
+      await closed;
+      expect(pushed).toHaveLength(4);
+      expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
+
+      for (const request of [stale, current]) {
+        const observer = proxy.responseObserver({ ...request, ...response });
+        observer?.onData?.(frame);
+        observer?.onEnd?.();
+      }
+    } finally {
+      factory.mockRestore();
+      decoder.destroy();
     }
     await vi.waitFor(() => expect(pushed).toHaveLength(5));
     expect(pushed[4]).toEqual({ threadId: 'cap-root', signal: {
