@@ -799,6 +799,7 @@ const outboundFetch = (async (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
   beforeDispatch?: () => void,
+  onProxyFetchFailure?: () => void,
 ) => {
   const target =
     typeof input === 'string'
@@ -819,13 +820,19 @@ const outboundFetch = (async (
   if (request.init.redirect !== 'follow') {
     // 调用方要 manual / error 语义(插件 network 槽靠 manual 逐跳守门),原样交给 undici。
     beforeDispatch?.();
-    return undiciFetch(request.url as never, { ...request.init, dispatcher } as never);
+    const response = undiciFetch(request.url as never, { ...request.init, dispatcher } as never);
+    if (!onProxyFetchFailure) return response;
+    return response.catch(error => {
+      if (!signal?.aborted) onProxyFetchFailure();
+      throw error;
+    });
   }
   return followRedirectsThroughProxy(request, dispatcher, signal);
 }) as unknown as (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
   beforeDispatch?: () => void,
+  onProxyFetchFailure?: () => void,
 ) => Promise<Response>;
 
 function signalOf(

@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { getCurrentMainLogPath, initLogger } from '../../desktop/src/main/logger.ts';
+import { createCredentialStore } from './credentials/store.mjs';
+import { createHostDiscord } from './discord.ts';
+import { hostOutbound } from './outbound.mjs';
+import { useHostChromiumProxySession } from './outbound-proxy.ts';
+import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
+
+// Host integration: the existing gateway loopback injects makeRequest. A rejected
+// CONNECT on this real REST path must fail the write without a direct retry and
+// leave a safe diagnostic that identifies the proxy failure (engineering §3.2).
+test('Host Discord reports a refused REST tunnel without retrying the write directly', { timeout: 10_000 }, async t => {
+  const profileDir = await mkdtemp(path.join(tmpdir(), 'cindy-discord-rest-'));
+  const ownerRoot = path.join(profileDir, 'owner');
+  await mkdir(ownerRoot);
+  initLogger({ logDir: path.join(profileDir, 'logs'), level: 'debug', isPackaged: true, version: 'discord-rest-fixture' });
+  const credentials = await createCredentialStore({
+    userDataDir: profileDir, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 23)),
+  });
+  const platform = await createDiscordPlatformFixture();
+  const proxy = await platform.useProxiedRest(t);
+  let im;
+  const host = createHostDiscord({
+    profileDir, ownerRoot, ownerId: 'discord-rest-fixture', credentials,
+    isCurrent: () => true,
+    assertWritable() {},
+    media: {}, files: {}, resolveImageUrl: () => null,
+    attach(transport) {
+      im = transport;
+      return { async drain() {}, unregister() {} };
+    },
+  });
+  const counts = () => ({
+    connects: proxy.connects.length,
+    direct: proxy.directDials.length,
+    rest: platform.restRequests.length,
+    messages: platform.restRequests.filter(({ method, endpoint }) =>
+      method === 'POST' && endpoint.endsWith('/messages')).length,
+  });
+  async function measure(name, action) {
+    const before = counts();
+    await action();
+    const after = counts();
+    const delta = Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]]));
+    const status = host.readStatus().status.kind;
+    t.diagnostic(JSON.stringify({ name, status, ...delta }));
+    assert.equal(status, 'connected');
+    return delta;
+  }
+  const send = text => im.sendText(platform.ownerUserId, text);
+  try {
+    await host.start();
+    const binding = await host.control({ action: 'connect', token: platform.token, ownerUserId: platform.ownerUserId });
+    assert.equal(binding.configured, true);
+    if (host.readStatus().status.kind === 'connecting') {
+      await new Promise(resolve => {
+        const unsubscribe = im.onStatusChange(status => {
+          if (status.kind === 'connected' || status.kind === 'error') {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+    }
+    assert.deepEqual(await measure('healthy', async () => {
+      assert.ok((await send('first fixture message')).messageId);
+    }), { connects: 1, direct: 0, rest: 1, messages: 1 });
+
+    proxy.refuse(502);
+    assert.deepEqual(await measure('refused', async () => {
+      await assert.rejects(send('refused fixture message'), TypeError);
+    }), { connects: 1, direct: 0, rest: 0, messages: 0 });
+
+    proxy.refuse(407);
+    assert.deepEqual(await measure('authentication rejected', async () => {
+      await assert.rejects(send('auth rejected fixture message'), TypeError);
+    }), { connects: 1, direct: 0, rest: 0, messages: 0 });
+
+    proxy.refuse(undefined);
+    assert.deepEqual(await measure('recovered', async () => {
+      assert.ok((await send('recovered fixture message')).messageId);
+    }), { connects: 1, direct: 0, rest: 1, messages: 1 });
+
+    process.env.HTTPS_PROXY = process.env.HTTPS_PROXY.replace(/^http:/, 'https:');
+    assert.deepEqual(await measure('unsupported proxy configuration', async () => {
+      assert.ok((await send('fixture message after direct fallback')).messageId);
+    }), { connects: 0, direct: 1, rest: 1, messages: 1 });
+
+    proxy.useDirect();
+    useHostChromiumProxySession({
+      async resolveProxy() { throw new Error('synthetic proxy resolution failure'); },
+    });
+    assert.deepEqual(await measure('proxy resolution failed', async () => {
+      assert.ok((await send('fixture message after resolution failure')).messageId);
+    }), { connects: 0, direct: 1, rest: 1, messages: 1 });
+    assert.deepEqual(platform.unexpected, []);
+    assert.ok(proxy.connects.every(target => target === 'discord.com:443'));
+
+    const log = await readFile(getCurrentMainLogPath(), 'utf8');
+    for (const canary of [platform.token, platform.rejectedToken, ...proxy.canaries]) {
+      assert.equal(log.includes(canary) || log.includes(encodeURIComponent(canary)), false, 'log contained a credential');
+    }
+    const warnings = log.split('\n').filter(line => /\[WARN \]/.test(line) && /discord|proxy/i.test(line));
+    for (const line of warnings) t.diagnostic(line);
+    assert.equal(warnings.filter(line => /unsupported-proxy-scheme — using direct connection/.test(line)).length, 1);
+    assert.equal(warnings.filter(line => /system proxy resolution failed — using direct connection/.test(line)).length, 1);
+    assert.equal(warnings.filter(line => /Discord REST request failed on the selected proxy route/.test(line)).length, 2);
+  } finally {
+    useHostChromiumProxySession(null);
+    await host.close();
+    hostOutbound.resetOutboundFetchStateForTest();
+    await platform.close();
+    await rm(profileDir, { recursive: true, force: true });
+  }
+});
