@@ -102,7 +102,7 @@ function viewer(
   });
   api = vm.runInContext(
     `
-    let pc=null,dc=null,generation=0,epoch='lease',statsTimer=null,statsSample=null;
+    let pc=null,dc=null,generation=0,epoch='lease';
     ${DESKTOP_RTC_SCRIPT}
     trickleIce=${trickle};
     ({start:connect,answer:receiveAnswer,ice:receiveIce,config:receiveIceConfig,fail:failRtc,

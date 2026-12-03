@@ -15,8 +15,9 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, radius, spacing, textStyles } from '@/theme/tokens';
 import { BotGroupMenu } from './BotGroupMenu';
 import { botGroupActionErrorText } from './botGroupCopy';
+import { useAssistantComputerOptions } from './useAssistantComputerOptions';
 
-type Group = Pick<BotGroupRemoteChatData, 'assistantComputers' | 'assistantDeviceWaits'>;
+type Group = Pick<BotGroupRemoteChatData, 'assistantComputers' | 'assistantDeviceId' | 'assistantDeviceWaits'>;
 
 export function BotGroupAssistantDeviceCard({ group, online, act }: {
   group: Group;
@@ -26,7 +27,8 @@ export function BotGroupAssistantDeviceCard({ group, online, act }: {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const computers = group.assistantComputers ?? [];
+  const { computers: resolvedComputers, menuOptionsFor, formatTriggerLabel } = useAssistantComputerOptions(group);
+  const computers = resolvedComputers ?? [];
   const waits = group.assistantDeviceWaits ?? [];
   const [deviceId, setDeviceId] = useState('');
   const [pending, setPending] = useState<'continue' | 'cancel' | null>(null);
@@ -63,11 +65,14 @@ export function BotGroupAssistantDeviceCard({ group, online, act }: {
         {chosen ? <Text style={styles.body}>{t('groupChat.assistantDevice.remember')}</Text> : null}
       </View>
       {chosen ? <BotGroupMenu testID="botGroup.assistantDevice.computer" title={label} accessibilityLabel={label} disabled={disabled}
-        sections={[{ id: 'computer', options: computers.map(computer => ({ id: computer.id, title: computer.name, selected: computer.id === chosen.id })) }]}
+        sections={[{ id: 'computer', options: menuOptionsFor(chosen.id) }]}
         onSelect={setDeviceId}>
-        {open => <MainWindowActionButton density="compact" style={styles.picker}
-          action={{ label: chosen.name, accessibilityLabel: `${label}: ${chosen.name}`, disabled, onPress: open, testID: 'botGroup.assistantDevice.computerButton' }}
-          textStyle={styles.pickerText} />}
+        {open => {
+          const triggerLabel = formatTriggerLabel(chosen);
+          return <MainWindowActionButton density="compact" style={styles.picker}
+            action={{ label: triggerLabel, accessibilityLabel: `${label}: ${triggerLabel}`, disabled, onPress: open, testID: 'botGroup.assistantDevice.computerButton' }}
+            textStyle={styles.pickerText} />;
+        }}
       </BotGroupMenu> : null}
       <View style={styles.actions}>
         <MainWindowActionButton density="compact" grow action={{ label: t('groupChat.assistantDevice.cancel'), disabled, busy: pending === 'cancel',

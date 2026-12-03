@@ -609,7 +609,7 @@ interface ChatInputProps {
    * 不能用 vendorKey 的 Claude Code 默认回退冒充真实身份。
    */
   runtimeAgentKind?: AgentKind | null;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host offers a baseline restoration attempt for this companion, not a connected source. */
   allowBaselineRecovery?: boolean;
@@ -973,7 +973,7 @@ interface ChatInputProps {
   pluginModels?: PluginModelsPickerProps;
   /** 新任务的模型组(只有新任务草稿传)。 */
   modelGroups?: ModelGroupsPickerProps;
-  readModelGroupDevices?(): void;
+  readModelGroupDevices?(): void | (() => void);
   /**
    * 插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)。只有本机新任务草稿在至少有一个引擎时传。
    * 选中引擎时：模型 pill 显示引擎与模型，权限只给引擎的两档，计划模式等内置引擎专属入口不出现，
@@ -2343,8 +2343,14 @@ export function ChatInput({
     activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
     (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
 
+  const pendingManagedRouteSwitch = !!sessionId &&
+    modelGroups?.managedMeta?.pendingSwitch === true &&
+    !agentSwitchIntent && !pendingRemoteSwitch &&
+    activeModel === composerSelection.display.model && currentModelAgentKind === composerSelection.display.agentKind &&
+    (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
+
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
-  const canRecoverManagedSource = unchangedHostSelection && allowManagedSourceSwitch &&
+  const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
     !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
@@ -6116,6 +6122,7 @@ export function ChatInput({
           }
           if (sourceStorageKey) {
             if (
+              existingDraft?.permissionModeOverride !== undefined ||
               shouldPreservePlanModeComposerDraft(attachmentsForSend.length, commentsForSend.length)
             ) {
               saveComposerDraft(
@@ -8618,8 +8625,10 @@ export function ChatInput({
           })) !== false
         );
       }
-      // 自定义智能路由持续托管中调思考强度：只改当前任务，不覆盖底层具体模型的全局草稿默认记忆（2026-12-02 用户裁决）。
-      const persistGlobalModelEffort = !(modelGroups?.managedMeta && !modelGroups.managedMeta.isSourceRoute);
+      // 自定义智能路由持续托管中，或任意待用智能路由切换尚未落地（pendingSwitch）时调思考强度：
+      // 只更新当前任务/待用路由，绝不覆盖旧运行模型的全局草稿默认记忆与当前会话 effort（2026-12-02 用户裁决）。
+      const isPendingManagedRoute = modelGroups?.managedMeta?.pendingSwitch === true;
+      const persistGlobalModelEffort = !(modelGroups?.managedMeta && (!modelGroups.managedMeta.isSourceRoute || isPendingManagedRoute));
       // 用户在当前模型上显式选了 effort → 记下来, 切走再切回来时能恢复
       if (activeModel && persistGlobalModelEffort) {
         setRememberedEffort(activeModel, newEffort);
@@ -8635,20 +8644,24 @@ export function ChatInput({
             // 面板同一时刻只提交一笔,调档期间的后续点击由面板排队。平铺选择器 / 快捷键等其它
             // 入口没有这层串行,仍在隧道 await 期间置灰,防止多笔远程写入交错。
             const lockSelector = options?.serializedByPanel !== true;
-            const optimisticSwitch = {
-              model: activeModel,
-              effort: newEffort,
-              providerId: selectedProviderId,
-              fastMode: fastMode ?? false,
-            };
-            setPendingRemoteSwitch(optimisticSwitch);
+            const optimisticSwitch = isPendingManagedRoute
+              ? null
+              : {
+                  model: activeModel,
+                  effort: newEffort,
+                  providerId: selectedProviderId,
+                  fastMode: fastMode ?? false,
+                };
+            if (optimisticSwitch) setPendingRemoteSwitch(optimisticSwitch);
             if (lockSelector) setRemoteSwitchInFlight(true);
             try {
               await makerApiForDevice(remoteDeviceId).setEffort(sessionId, newEffort, { taskChoice: true });
             } catch (err) {
               if (isSessionScopeCurrent(sessionId, currentSessionIdRef.current)) {
                 // 之后又调过档时,乐观显示已是那一笔的目标,不能被这笔的失败撤掉。
-                setPendingRemoteSwitch((current) => (current === optimisticSwitch ? null : current));
+                if (optimisticSwitch) {
+                  setPendingRemoteSwitch((current) => (current === optimisticSwitch ? null : current));
+                }
                 toast.error(
                   t(
                     mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' }),
@@ -8676,8 +8689,9 @@ export function ChatInput({
               onCommitted: (targetSessionId, effort) => {
                 if (activeModel && persistGlobalModelEffort)
                   syncSessionDraftModelPrefs(activeModel, { effort, fast: fastMode });
-                // SSoT:持久化成功后直接把确切值交给父级，不再依赖一次竞态 GET。
-                onEffortDidChange?.(effort, targetSessionId);
+                // 待用路由调档时 Main 只更新 deferredRoute 并广播投影，不改旧运行会话的 effort，
+                // 不可调用 onEffortDidChange 把新档位写到旧运行模型上。
+                if (!isPendingManagedRoute) onEffortDidChange?.(effort, targetSessionId);
                 // 记进当前来源的槽:effort 与 model 同维度记忆。
                 if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, effort);
               },
@@ -8686,7 +8700,7 @@ export function ChatInput({
           }
           // 远程会话由被控端 patch 回流；把稳定 device scope 一并传给父级，避免 relay
           // origin 短暂缺失时被误当成本地 session patch。
-          onEffortDidChange?.(newEffort, sessionId, remoteDeviceId);
+          if (!isPendingManagedRoute) onEffortDidChange?.(newEffort, sessionId, remoteDeviceId);
           if (activeModel && persistGlobalModelEffort) rememberProviderChoice(activeModel, newEffort);
           return true;
         }

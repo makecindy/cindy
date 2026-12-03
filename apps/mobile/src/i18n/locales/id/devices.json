@@ -54,6 +54,36 @@
       "lastSeen": "Terakhir online",
       "deviceId": "Device ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Host cloud",
+      "unknown": "Komputer"
+    },
+    "connection": {
+      "direct": "Langsung (E2EE)",
+      "relay": "Relay (E2EE)",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Jalur belum diketahui"
+    },
+    "signal": {
+      "excellent": "Sangat baik",
+      "good": "Baik",
+      "fair": "Sedang",
+      "slow": "Lambat",
+      "unavailable": "Latensi tidak tersedia",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "{{transport}} di perangkat lain",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Tindakan cepat",
     "infoSection": "Info perangkat",
     "manageSection": "Kelola",
@@ -671,9 +701,7 @@
       "title": "Ganti nama sesi",
       "placeholder": "Judul sesi",
       "savingA11y": "Menyimpan judul sesi",
-      "saveA11y": "Simpan judul sesi",
-      "aiAction": "Ganti nama dengan AI",
-      "aiGenerate": "Buat dengan AI"
+      "saveA11y": "Simpan judul sesi"
     },
     "revoked": {
       "title": "Akses dicabut",
@@ -1063,7 +1091,8 @@
     "bots": "Bot pesan",
     "botsNote": "Setelah impor, bot ini akan nonaktif di {{source}} dan diambil alih oleh Rekan.",
     "sourceDisabled": "Sudah nonaktif sebelumnya",
-    "botOwner": "ID pemilik {{id}}"
+    "botOwner": "ID pemilik {{id}}",
+    "loading": "Memeriksa Agent yang terpasang…"
   },
   "glance": {
     "open": "Sekilas {{name}}",

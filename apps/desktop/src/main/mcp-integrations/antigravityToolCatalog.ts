@@ -7,6 +7,7 @@ import {
   isJSONRPCErrorResponse, isJSONRPCRequest, isJSONRPCResultResponse,
   type JSONRPCMessage, type RequestId, type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
+import { ANTIGRAVITY_MCP_CLIENT_NAME } from '@cindy/maker-shared/branding';
 
 /*
  * agy (Antigravity CLI) puts every tool of the MCP servers it receives over ACP `session/new`
@@ -24,7 +25,7 @@ import {
  * normal registration, argument validation and authorization run unchanged.
  */
 
-const ANTIGRAVITY_CLIENT_NAME = 'antigravity-client';
+const ANTIGRAVITY_CLIENT_NAME = ANTIGRAVITY_MCP_CLIENT_NAME;
 /** Bytes of tool JSON all Cindy servers may declare to one agy session together. */
 export const ANTIGRAVITY_TOTAL_DECLARATION_BYTES = 12_000;
 const DESCRIBE_TOOL = 'describe_tool';
