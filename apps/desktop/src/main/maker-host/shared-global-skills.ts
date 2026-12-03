@@ -39,8 +39,6 @@ export interface SharedGlobalSkillLinksResult {
    * them once instead of on every run.
    */
   persistentWarnings: string[];
-  /** True when a transient scan failure or held lease prevented full verification. */
-  incomplete?: boolean;
 }
 
 export const SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE =
@@ -76,7 +74,9 @@ interface PrepareProjectOptions {
 const SKILL_SCAN_CONCURRENCY = 4;
 const PROJECT_LINKS_CACHE_TTL_MS = 60_000;
 const PROJECT_LINKS_CACHE_MAX_ENTRIES = 64;
-const PROJECT_LINKS_MAX_WATCHED_SUBDIRS = 256;
+const MAX_WATCHED_SUBDIRS = 256;
+
+let uncacheableFingerprintSeq = 0;
 
 type RealPathCache = Map<string, Promise<string | null>>;
 
@@ -111,6 +111,12 @@ async function withLinkMutation<T>(names: string[], operation: () => Promise<T>)
 function isMissingPathError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
+function reportScanFailure(error: unknown, warnings: string[], reason: string): void {
+  if (!isMissingPathError(error) && !warnings.includes(reason)) {
+    warnings.push(reason);
+  }
 }
 
 function sourceIdentity(file: string): string | null {
@@ -193,50 +199,67 @@ async function pathExists(value: string): Promise<boolean> {
   }
 }
 
-async function isSymlinkDirectoryStatus(
-  target: string,
-): Promise<{ isSymlink: boolean; scanError: boolean }> {
+async function isDirectory(value: string, warnings: string[]): Promise<boolean> {
   try {
-    return { isSymlink: (await fsp.lstat(target)).isSymbolicLink(), scanError: false };
+    return (await fsp.stat(value)).isDirectory();
   } catch (error) {
-    return { isSymlink: false, scanError: !isMissingPathError(error) };
+    reportScanFailure(error, warnings, 'could not inspect Skill source directory');
+    return false;
   }
 }
 
-async function hasSkillFile(
-  dirPath: string,
-): Promise<{ present: boolean; scanError: boolean }> {
+async function isSymlinkDirectoryAsync(target: string, warnings: string[]): Promise<boolean> {
+  try {
+    return (await fsp.lstat(target)).isSymbolicLink();
+  } catch (error) {
+    reportScanFailure(error, warnings, 'could not inspect Skill source entry');
+    return false;
+  }
+}
+
+async function hasSkillFile(dirPath: string, warnings: string[]): Promise<boolean> {
   const candidates = ['SKILL.md', 'skill.md'];
-  let scanError = false;
   for (const name of candidates) {
     try {
-      if ((await fsp.stat(path.join(dirPath, name))).isFile()) {
-        return { present: true, scanError: false };
-      }
+      if ((await fsp.stat(path.join(dirPath, name))).isFile()) return true;
     } catch (error) {
-      if (!isMissingPathError(error)) scanError = true;
+      reportScanFailure(error, warnings, 'could not inspect Skill source file');
+      // continue
     }
   }
-  return { present: false, scanError };
+  return false;
 }
 
 async function readSkillEntry(
   root: SkillRootName,
   skillPath: string,
   isSymlink: boolean,
+  warnings: string[],
   realPathCache?: RealPathCache,
 ): Promise<SkillEntry | null> {
   let stat: fs.BigIntStats;
-  let realPath: string | null;
+  let realPath: string;
   try {
-    [stat, realPath] = await Promise.all([
+    const [resolvedStat, resolvedReal] = await Promise.all([
       fsp.stat(skillPath, { bigint: true }),
-      realPathOrNull(skillPath, realPathCache),
+      (async () => {
+        const key = normalizeForCompare(skillPath);
+        const existing = realPathCache?.get(key);
+        if (existing) {
+          const cached = await existing;
+          if (cached) return cached;
+        }
+        const resolved = normalizeForCompare(await fsp.realpath(skillPath));
+        realPathCache?.set(key, Promise.resolve(resolved));
+        return resolved;
+      })(),
     ]);
-  } catch {
+    stat = resolvedStat;
+    realPath = resolvedReal;
+  } catch (error) {
+    reportScanFailure(error, warnings, 'could not verify Skill source identity');
     return null;
   }
-  if (!realPath) return null;
   const identity = JSON.stringify([
     realPath,
     stat.dev.toString(),
@@ -284,26 +307,20 @@ export function projectWorkingDirFromSkillPath(skillPath: string): string | null
 async function listSkillEntries(
   root: SkillRootName,
   rootPath: string,
+  warnings: string[],
   realPathCache?: RealPathCache,
   watchedSubdirs?: string[],
-): Promise<{ entries: SkillEntry[]; scanError: boolean }> {
-  let rootStat: fs.Stats;
-  try {
-    rootStat = await fsp.stat(rootPath);
-  } catch (error) {
-    return { entries: [], scanError: !isMissingPathError(error) };
-  }
-  if (!rootStat.isDirectory()) return { entries: [], scanError: false };
-
+): Promise<SkillEntry[]> {
+  if (!(await isDirectory(rootPath, warnings))) return [];
   const skills: SkillEntry[] = [];
   const seenNames = new Set<string>();
-  let scanError = false;
 
   let entries;
   try {
     entries = await fsp.readdir(rootPath, { withFileTypes: true });
   } catch (error) {
-    return { entries: skills, scanError: !isMissingPathError(error) };
+    reportScanFailure(error, warnings, 'could not list Skill sources');
+    return skills;
   }
 
   const candidateTopEntries = entries
@@ -313,47 +330,38 @@ async function listSkillEntries(
   // Direct Skills win over nested Skills with the same leaf name, matching the
   // `/` panel's priority; collect them before walking namespaces.
   type TopOutcome =
-    | { kind: 'skill'; entry: SkillEntry; scanError: boolean }
-    | { kind: 'namespace'; path: string; scanError: boolean }
-    | { kind: 'watch-only'; path: string; scanError: boolean }
-    | { kind: 'ignore'; scanError: boolean };
+    | { kind: 'skill'; entry: SkillEntry }
+    | { kind: 'namespace'; path: string }
+    | { kind: 'watch-only'; path: string }
+    | { kind: 'ignore' };
 
   const topOutcomes = await mapWithConcurrency(
     candidateTopEntries,
     SKILL_SCAN_CONCURRENCY,
     async (ent): Promise<TopOutcome> => {
-      if (!ent.isDirectory() && !ent.isSymbolicLink()) return { kind: 'ignore', scanError: false };
+      if (!ent.isDirectory() && !ent.isSymbolicLink()) return { kind: 'ignore' };
       const skillPath = path.join(rootPath, ent.name);
       // Dirent can report a Windows junction as a directory; lstat keeps the
       // no-recursive-symlink guarantee consistent across platforms.
-      const [symlinkStatus, skillCheck] = await Promise.all([
-        ent.isSymbolicLink()
-          ? Promise.resolve({ isSymlink: true, scanError: false })
-          : isSymlinkDirectoryStatus(skillPath),
-        hasSkillFile(skillPath),
-      ]);
-      const itemError = symlinkStatus.scanError || skillCheck.scanError;
-      if (skillCheck.present) {
-        const entry = await readSkillEntry(root, skillPath, symlinkStatus.isSymlink, realPathCache);
-        return entry
-          ? { kind: 'skill', entry, scanError: itemError }
-          : { kind: 'ignore', scanError: true };
+      const isSymlink = ent.isSymbolicLink() || (await isSymlinkDirectoryAsync(skillPath, warnings));
+      if (await hasSkillFile(skillPath, warnings)) {
+        const entry = await readSkillEntry(root, skillPath, isSymlink, warnings, realPathCache);
+        return entry ? { kind: 'skill', entry } : { kind: 'ignore' };
       }
       // Direct symlinked Skills remain supported; a symlinked namespace is not walked,
       // but still watched so adding SKILL.md inside its target invalidates the cache.
-      if (symlinkStatus.isSymlink) {
-        return { kind: 'watch-only', path: skillPath, scanError: itemError };
+      if (isSymlink) {
+        return { kind: 'watch-only', path: skillPath };
       }
       if (!ent.isDirectory() || shouldPruneSkillScanDirectory(ent.name)) {
-        return { kind: 'ignore', scanError: itemError };
+        return { kind: 'ignore' };
       }
-      return { kind: 'namespace', path: skillPath, scanError: itemError };
+      return { kind: 'namespace', path: skillPath };
     },
   );
 
   const namespaces: string[] = [];
   for (const outcome of topOutcomes) {
-    if (outcome.scanError) scanError = true;
     if (outcome.kind === 'skill') {
       skills.push(outcome.entry);
       seenNames.add(outcome.entry.name);
@@ -375,34 +383,28 @@ async function listSkillEntries(
       try {
         namespaceEntries = await fsp.readdir(namespacePath, { withFileTypes: true });
       } catch (error) {
-        return {
-          items: [] as Array<{ nestedPath: string; name: string; isDir: boolean; isSym: boolean }>,
-          scanError: !isMissingPathError(error),
-        };
+        reportScanFailure(error, warnings, 'could not list Skill sources');
+        return [] as Array<{ nestedPath: string; name: string; isDir: boolean; isSym: boolean }>;
       }
-      return {
-        items: namespaceEntries
-          .filter((nested) =>
-            !nested.name.startsWith('.')
-            && !/\.bak\.\d+$/.test(nested.name)
-            && (nested.isDirectory() || nested.isSymbolicLink()),
-          )
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map((nested) => ({
-            nestedPath: path.join(namespacePath, nested.name),
-            name: nested.name,
-            isDir: nested.isDirectory(),
-            isSym: nested.isSymbolicLink(),
-          })),
-        scanError: false,
-      };
+      return namespaceEntries
+        .filter((nested) =>
+          !nested.name.startsWith('.')
+          && !/\.bak\.\d+$/.test(nested.name)
+          && (nested.isDirectory() || nested.isSymbolicLink()),
+        )
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((nested) => ({
+          nestedPath: path.join(namespacePath, nested.name),
+          name: nested.name,
+          isDir: nested.isDirectory(),
+          isSym: nested.isSymbolicLink(),
+        }));
     },
   );
 
   const nestedCandidates: Array<{ nestedPath: string; name: string; isDir: boolean; isSym: boolean }> = [];
   for (const listing of namespaceListings) {
-    if (listing.scanError) scanError = true;
-    for (const item of listing.items) {
+    for (const item of listing) {
       // Watch every candidate nested directory (including empty dirs awaiting SKILL.md)
       // so creating or removing SKILL.md inside <root>/<namespace>/<skill>/ invalidates cache.
       watchedSubdirs?.push(item.nestedPath);
@@ -411,29 +413,23 @@ async function listSkillEntries(
     }
   }
 
-  const nestedOutcomes = await mapWithConcurrency(
+  const nestedEntries = await mapWithConcurrency(
     nestedCandidates,
     SKILL_SCAN_CONCURRENCY,
-    async (item): Promise<{ entry: SkillEntry | null; scanError: boolean }> => {
-      const skillCheck = await hasSkillFile(item.nestedPath);
-      if (!skillCheck.present) return { entry: null, scanError: skillCheck.scanError };
-      const symlinkStatus = item.isSym
-        ? { isSymlink: true, scanError: false }
-        : item.isDir
-          ? await isSymlinkDirectoryStatus(item.nestedPath)
-          : { isSymlink: false, scanError: false };
-      const entry = await readSkillEntry(root, item.nestedPath, symlinkStatus.isSymlink, realPathCache);
-      return { entry, scanError: skillCheck.scanError || symlinkStatus.scanError || entry === null };
+    async (item): Promise<SkillEntry | null> => {
+      if (!(await hasSkillFile(item.nestedPath, warnings))) return null;
+      const nestedIsSymlink = item.isSym
+        || (item.isDir && await isSymlinkDirectoryAsync(item.nestedPath, warnings));
+      return readSkillEntry(root, item.nestedPath, nestedIsSymlink, warnings, realPathCache);
     },
   );
 
-  for (const outcome of nestedOutcomes) {
-    if (outcome.scanError) scanError = true;
-    if (!outcome.entry || seenNames.has(outcome.entry.name)) continue;
-    seenNames.add(outcome.entry.name);
-    skills.push(outcome.entry);
+  for (const entry of nestedEntries) {
+    if (!entry || seenNames.has(entry.name)) continue;
+    seenNames.add(entry.name);
+    skills.push(entry);
   }
-  return { entries: skills, scanError };
+  return skills;
 }
 
 function pointsInto(entry: SkillEntry, roots: string[]): boolean {
@@ -469,20 +465,24 @@ async function cleanupBrokenManagedLinks(
   staleManagedDiscoveryRoots: string[] = [],
   assertMutationAllowed?: () => void,
   realPathCache?: RealPathCache,
-): Promise<{ changed: boolean; leaseSkipped: boolean; scanError: boolean }> {
+): Promise<{ changed: boolean; warnings: string[] }> {
+  const warnings: string[] = [];
   let entries;
   try {
     entries = await fsp.readdir(rootPath, { withFileTypes: true });
   } catch (error) {
-    return { changed: false, leaseSkipped: false, scanError: !isMissingPathError(error) };
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      warnings.push('could not inspect Skill projection directory for cleanup');
+    }
+    return { changed: false, warnings };
   }
 
   const symlinkEntries = entries.filter((ent) => ent.isSymbolicLink());
-  if (symlinkEntries.length === 0) return { changed: false, leaseSkipped: false, scanError: false };
+  if (symlinkEntries.length === 0) return { changed: false, warnings };
 
   type InspectedBrokenLink =
     | { kind: 'candidate'; name: string; linkPath: string; identity: string; targetPath: string }
-    | { kind: 'scan-error' }
+    | { kind: 'warning'; warning: string }
     | null;
 
   const inspected = await mapWithConcurrency(
@@ -494,14 +494,23 @@ async function cleanupBrokenManagedLinks(
       if (await realPathOrNull(linkPath, realPathCache)) return null;
 
       let identity: string;
+      try {
+        identity = await linkIdentityAsync(linkPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return { kind: 'warning', warning: 'could not verify Skill projection identity for cleanup' };
+        }
+        return null;
+      }
+
       let rawTarget: string;
       try {
-        [identity, rawTarget] = await Promise.all([
-          linkIdentityAsync(linkPath),
-          fsp.readlink(linkPath),
-        ]);
+        rawTarget = await fsp.readlink(linkPath);
       } catch (error) {
-        return isMissingPathError(error) ? null : { kind: 'scan-error' };
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return { kind: 'warning', warning: 'could not read Skill projection target for cleanup' };
+        }
+        return null;
       }
 
       const targetPath = path.isAbsolute(rawTarget) ? rawTarget : path.resolve(rootPath, rawTarget);
@@ -518,12 +527,10 @@ async function cleanupBrokenManagedLinks(
   );
 
   let changed = false;
-  let leaseSkipped = false;
-  let scanError = false;
   for (const candidate of inspected) {
     if (!candidate) continue;
-    if (candidate.kind === 'scan-error') {
-      scanError = true;
+    if (candidate.kind === 'warning') {
+      warnings.push(candidate.warning);
       continue;
     }
     try {
@@ -533,19 +540,23 @@ async function cleanupBrokenManagedLinks(
         fs.unlinkSync(candidate.linkPath);
         return true;
       });
-      if (removed === undefined) {
-        leaseSkipped = true;
-      } else if (removed === true) {
+      if (removed === true) {
         changed = true;
         realPathCache?.clear();
+      } else {
+        warnings.push(
+          removed === undefined
+            ? 'could not clean Skill projection because its mutation lease is unavailable'
+            : 'Skill projection changed during cleanup',
+        );
       }
-    } catch (error) {
-      // Replaced entries and inaccessible paths are not proof of a broken link,
-      // but non-missing I/O failures must prevent caching this run as clean.
-      if (!isMissingPathError(error)) scanError = true;
+    } catch {
+      // Replaced entries and inaccessible paths are not proof of a broken link.
+      // They are not proof of a complete scan either: allow the next call to retry.
+      warnings.push('could not verify or remove Skill projection during cleanup');
     }
   }
-  return { changed, leaseSkipped, scanError };
+  return { changed, warnings: [...new Set(warnings)] };
 }
 
 async function inspectDirectoryLink(
@@ -655,12 +666,14 @@ async function linkEntriesIntoRoot(
 
     // Missing targets are inspected again inside the lease before any mutation.
     const result = item.existing ?? await withLinkMutation([entry.name, path.basename(entry.realPath)], async () => {
-      if (sourceIdentity(entry.path) !== entry.identity) return { status: 'skipped' as const, changed: false };
+      if (sourceIdentity(entry.path) !== entry.identity) {
+        return { status: 'error' as const, changed: false, reason: 'Skill source changed before projection' };
+      }
       return ensureDirectoryLink(entry, targetPath, useRelativeTarget, () => {
         assertMutationAllowed?.();
         if (sourceIdentity(entry.path) !== entry.identity) throw new Error('Skill source changed during link projection');
       });
-    }) ?? { status: 'skipped' as const, changed: false };
+    }) ?? { status: 'error' as const, changed: false, reason: 'Skill mutation lease is unavailable' };
     if (result.changed) {
       changed = true;
       realPathCache?.clear();
@@ -782,7 +795,7 @@ export async function prepareSharedGlobalSkillLinks(
     realPathCache,
   );
   changed = sharedCleanup.changed || changed;
-  let incomplete = sharedCleanup.leaseSkipped || sharedCleanup.scanError;
+  warnings.push(...sharedCleanup.warnings);
   if (claudeProjectionEnabled) {
     const claudeCleanup = await cleanupBrokenManagedLinks(
       paths.claudeSkillsDir,
@@ -792,18 +805,16 @@ export async function prepareSharedGlobalSkillLinks(
       realPathCache,
     );
     changed = claudeCleanup.changed || changed;
-    incomplete = incomplete || claudeCleanup.leaseSkipped || claudeCleanup.scanError;
+    warnings.push(...claudeCleanup.warnings);
   }
 
   // 其它 Agent 根里、且不是「指向受管根」投影的用户技能，才是跨 Agent 拉入的对象。
-  const [rawClaudeListing, rawCodexListing] = await Promise.all([
-    listSkillEntries('claude', paths.claudeSkillsDir, realPathCache),
-    listSkillEntries('codex', paths.codexSkillsDir, realPathCache),
-  ]);
-  incomplete = incomplete || rawClaudeListing.scanError || rawCodexListing.scanError;
-  const claudeEntries = rawClaudeListing.entries
+  // Sequential across roots so peak filesystem concurrency stays strictly within 4 lanes (§8.7).
+  const rawClaudeEntries = await listSkillEntries('claude', paths.claudeSkillsDir, warnings, realPathCache);
+  const rawCodexEntries = await listSkillEntries('codex', paths.codexSkillsDir, warnings, realPathCache);
+  const claudeEntries = rawClaudeEntries
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [sharedRootCompare, codexRootCompare])));
-  const codexEntries = rawCodexListing.entries
+  const codexEntries = rawCodexEntries
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [sharedRootCompare, claudeRootCompare])));
 
   if (crossAgentSyncEnabled) {
@@ -849,10 +860,9 @@ export async function prepareSharedGlobalSkillLinks(
   }
 
   if (claudeProjectionEnabled) {
-    const sharedListing = await listSkillEntries('shared', paths.sharedSkillsDir, realPathCache);
-    incomplete = incomplete || sharedListing.scanError;
+    const sharedEntries = await listSkillEntries('shared', paths.sharedSkillsDir, warnings, realPathCache);
     const sharedToClaude = await linkEntriesIntoRoot(
-      sharedListing.entries,
+      sharedEntries,
       paths.claudeSkillsDir,
       false,
       opts.assertOwnerStable,
@@ -864,10 +874,6 @@ export async function prepareSharedGlobalSkillLinks(
     changed = changed || sharedToClaude.changed;
   }
 
-  if (actions.some((action) => action.status === 'skipped' && action.reason !== 'source is already inside target root')) {
-    incomplete = true;
-  }
-
   opts.assertOwnerStable?.();
   return {
     ...paths,
@@ -875,49 +881,7 @@ export async function prepareSharedGlobalSkillLinks(
     actions,
     warnings,
     persistentWarnings,
-    ...(incomplete ? { incomplete: true } : {}),
   };
-}
-
-/**
- * Cheap inputs of `prepareSharedGlobalSkillLinks` for completion caches: the opt-in
- * setting, whether Claude projection is currently allowed (setting / observed Claude
- * session / existing `~/.claude`), plus each global root's mtime (adding, removing or
- * renaming a top-level skill entry bumps it). A cached run must not hide a settings
- * toggle, a first Claude launch, or a new/removed skill.
- */
-export async function sharedGlobalSkillLinksFingerprint(
-  opts: Pick<PrepareOptions, 'homeDir' | 'isCrossAgentSyncEnabled'> = {},
-): Promise<string> {
-  const paths = sharedGlobalSkillsPaths(opts.homeDir);
-  let crossAgentSyncEnabled: boolean | null;
-  try {
-    crossAgentSyncEnabled = opts.isCrossAgentSyncEnabled
-      ? opts.isCrossAgentSyncEnabled()
-      : (await import('./shared-global-skills-settings.js')).readSharedGlobalSkillsSettings().crossAgentSyncEnabled;
-  } catch {
-    crossAgentSyncEnabled = null;
-  }
-  const [claudeDirExists, stamps] = await Promise.all([
-    claudeSessionObserved || crossAgentSyncEnabled === true
-      ? Promise.resolve(true)
-      : pathExists(path.join(paths.homeDir, '.claude')),
-    Promise.all(
-      [paths.sharedSkillsDir, paths.claudeSkillsDir, paths.codexSkillsDir].map(async (dir) => {
-        try {
-          const stat = await fsp.stat(dir, { bigint: true });
-          return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
-        } catch {
-          return null;
-        }
-      }),
-    ),
-  ]);
-  const claudeProjectionAllowed =
-    claudeSessionObserved ||
-    crossAgentSyncEnabled === true ||
-    claudeDirExists;
-  return JSON.stringify([crossAgentSyncEnabled, claudeProjectionAllowed, ...stamps]);
 }
 
 /**
@@ -933,6 +897,168 @@ async function statStamp(dirPath: string): Promise<string | null> {
   } catch (error) {
     return isMissingPathError(error) ? 'missing' : null;
   }
+}
+
+type RootTreeFingerprint =
+  | 'missing'
+  | [
+      string,
+      string[],
+      Array<[string, string] | [string, string, Array<[string, string]>]>,
+    ];
+
+/**
+ * Samples the exact discovery surface of a skills root without resolving symlinks via
+ * `realpath`: root stat + entry names, top-level candidate dir/symlink stamps, and for
+ * non-symlink namespaces (directories without a direct `SKILL.md`/`skill.md`), every
+ * nested candidate dir/symlink stamp (including empty dirs awaiting `SKILL.md`).
+ *
+ * Runs within 4 concurrent filesystem lanes and caps total watched directories via
+ * `budget`. Returns `null` on transient read failures or budget overflow so callers
+ * never cache an incomplete view.
+ */
+async function skillRootTreeFingerprint(
+  rootPath: string,
+  budget: { remaining: number },
+): Promise<RootTreeFingerprint | null> {
+  const rootStamp = await statStamp(rootPath);
+  if (rootStamp === null) return null;
+  if (rootStamp === 'missing') return 'missing';
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(rootPath, { withFileTypes: true });
+  } catch (error) {
+    return isMissingPathError(error) ? 'missing' : null;
+  }
+
+  const sortedNames = entries.map((ent) => ent.name).sort();
+  const candidates = entries
+    .filter((ent) =>
+      !ent.name.startsWith('.')
+      && !/\.bak\.\d+$/.test(ent.name)
+      && (ent.isDirectory() || ent.isSymbolicLink()),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (candidates.length > budget.remaining) return null;
+  budget.remaining -= candidates.length;
+
+  const childStamps = await mapWithConcurrency(
+    candidates,
+    SKILL_SCAN_CONCURRENCY,
+    async (ent): Promise<[string, string] | [string, string, Array<[string, string]>] | null> => {
+      const childPath = path.join(rootPath, ent.name);
+      const childStamp = await statStamp(childPath);
+      if (childStamp === null) return null;
+      if (ent.isSymbolicLink() || !ent.isDirectory() || shouldPruneSkillScanDirectory(ent.name)) {
+        return [ent.name, childStamp];
+      }
+
+      let childEntries: fs.Dirent[];
+      try {
+        childEntries = await fsp.readdir(childPath, { withFileTypes: true });
+      } catch (error) {
+        return isMissingPathError(error) ? [ent.name, 'missing'] : null;
+      }
+
+      let isDirectSkill = false;
+      for (const childEnt of childEntries) {
+        if (childEnt.name !== 'SKILL.md' && childEnt.name !== 'skill.md') continue;
+        if (childEnt.isFile()) {
+          isDirectSkill = true;
+          break;
+        }
+        if (childEnt.isSymbolicLink()) {
+          try {
+            if ((await fsp.stat(path.join(childPath, childEnt.name))).isFile()) {
+              isDirectSkill = true;
+              break;
+            }
+          } catch (error) {
+            if (!isMissingPathError(error)) return null;
+          }
+        }
+      }
+      if (isDirectSkill) return [ent.name, childStamp];
+
+      // Dirent can report a Windows junction as a directory; never walk a symlinked namespace.
+      try {
+        if ((await fsp.lstat(childPath)).isSymbolicLink()) return [ent.name, childStamp];
+      } catch (error) {
+        return isMissingPathError(error) ? [ent.name, 'missing'] : null;
+      }
+
+      const nestedCandidates = childEntries
+        .filter((nested) =>
+          !nested.name.startsWith('.')
+          && !/\.bak\.\d+$/.test(nested.name)
+          && (nested.isDirectory() || nested.isSymbolicLink()),
+        )
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (nestedCandidates.length > budget.remaining) return null;
+      budget.remaining -= nestedCandidates.length;
+
+      // Stay sequential inside this outer worker lane so peak concurrency never exceeds 4.
+      const nestedStamps: Array<[string, string]> = [];
+      for (const nested of nestedCandidates) {
+        const nestedStamp = await statStamp(path.join(childPath, nested.name));
+        if (nestedStamp === null) return null;
+        nestedStamps.push([nested.name, nestedStamp]);
+      }
+      return [ent.name, childStamp, nestedStamps];
+    },
+  );
+
+  if (childStamps.some((item) => item === null)) return null;
+  return [
+    rootStamp,
+    sortedNames,
+    childStamps as Array<[string, string] | [string, string, Array<[string, string]>]>,
+  ];
+}
+
+/**
+ * Inputs of `prepareSharedGlobalSkillLinks` for completion caches: the opt-in setting,
+ * whether Claude projection is currently allowed (setting / observed Claude session /
+ * existing `~/.claude`), plus each global root's tree fingerprint (root stat, entry names,
+ * top-level candidate dirs/symlinks, and nested candidate dirs under namespaces).
+ * A cached run must not hide a settings toggle, a first Claude launch, a new/removed skill,
+ * or a nested skill added inside an existing namespace.
+ */
+export async function sharedGlobalSkillLinksFingerprint(
+  opts: Pick<PrepareOptions, 'homeDir' | 'isCrossAgentSyncEnabled'> = {},
+): Promise<string> {
+  const paths = sharedGlobalSkillsPaths(opts.homeDir);
+  let crossAgentSyncEnabled: boolean | null;
+  try {
+    crossAgentSyncEnabled = opts.isCrossAgentSyncEnabled
+      ? opts.isCrossAgentSyncEnabled()
+      : (await import('./shared-global-skills-settings.js')).readSharedGlobalSkillsSettings().crossAgentSyncEnabled;
+  } catch {
+    crossAgentSyncEnabled = null;
+  }
+  const claudeDirExists = claudeSessionObserved || crossAgentSyncEnabled === true
+    ? true
+    : await pathExists(path.join(paths.homeDir, '.claude'));
+  const claudeProjectionAllowed =
+    claudeSessionObserved ||
+    crossAgentSyncEnabled === true ||
+    claudeDirExists;
+
+  // Evaluate roots sequentially so peak filesystem concurrency stays strictly <= 4 (§8.7).
+  const budget = { remaining: MAX_WATCHED_SUBDIRS };
+  const rootFingerprints: RootTreeFingerprint[] = [];
+  for (const dir of [paths.sharedSkillsDir, paths.claudeSkillsDir, paths.codexSkillsDir]) {
+    const fp = await skillRootTreeFingerprint(dir, budget);
+    if (fp === null) {
+      uncacheableFingerprintSeq += 1;
+      return JSON.stringify(['uncacheable', uncacheableFingerprintSeq]);
+    }
+    rootFingerprints.push(fp);
+  }
+  return JSON.stringify([crossAgentSyncEnabled, claudeProjectionAllowed, ...rootFingerprints]);
 }
 
 async function rootDirFingerprint(dirPath: string): Promise<string | null> {
@@ -962,11 +1088,10 @@ async function computeProjectSkillLinksFingerprint(
   paths: ReturnType<typeof sharedProjectSkillsPaths>,
   watchedSubdirs: readonly string[],
 ): Promise<string | null> {
-  const [rootsFp, subStamps] = await Promise.all([
-    computeProjectRootsFingerprint(paths),
-    mapWithConcurrency(watchedSubdirs, SKILL_SCAN_CONCURRENCY, statStamp),
-  ]);
-  if (rootsFp === null || subStamps.some((stamp) => stamp === null)) return null;
+  const rootsFp = await computeProjectRootsFingerprint(paths);
+  if (rootsFp === null) return null;
+  const subStamps = await mapWithConcurrency(watchedSubdirs, SKILL_SCAN_CONCURRENCY, statStamp);
+  if (subStamps.some((stamp) => stamp === null)) return null;
   return JSON.stringify([rootsFp, subStamps]);
 }
 
@@ -999,7 +1124,7 @@ interface CachedProjectSkillLinksEntry {
 /**
  * Bounded completion cache for `prepareSharedProjectSkillLinks` validated on every hit
  * against root stat + entry names + watched skill/namespace subdirs (or global fingerprint
- * when workingDir === homedir). Never caches mutating runs, retryable errors, or lease-skipped runs.
+ * when workingDir === homedir). Never caches mutating runs, retryable errors, or incomplete scans.
  */
 const projectSkillLinksCache = new Map<string, CachedProjectSkillLinksEntry>();
 
@@ -1022,8 +1147,6 @@ async function prepareProjectSkillLinks(
   result: Omit<SharedProjectSkillLinksResult, 'warningsToReport'>;
   watchedSubdirs: string[];
   isHomeDir: boolean;
-  leaseSkipped: boolean;
-  scanError: boolean;
 }> {
   const paths = sharedProjectSkillsPaths(opts.workingDir);
   if (normalizeForCompare(paths.workingDir) === normalizeForCompare(os.homedir())) {
@@ -1038,27 +1161,26 @@ async function prepareProjectSkillLinks(
       },
       watchedSubdirs: [],
       isHomeDir: true,
-      leaseSkipped: false,
-      scanError: Boolean(global.incomplete),
     };
   }
 
   // Fast path: projects with neither `.agents/skills` nor `.claude/skills` need zero scanning.
-  // Transient read errors (`null`) must not be treated as a cacheable empty project.
+  // Transient read errors (`null`) report a non-persistent warning so the run is never cached.
+  const warnings: string[] = [];
   const [sharedStamp, claudeStamp] = await Promise.all([
     statStamp(paths.sharedSkillsDir),
     statStamp(paths.claudeSkillsDir),
   ]);
-  let scanError = sharedStamp === null || claudeStamp === null;
+  if (sharedStamp === null || claudeStamp === null) {
+    warnings.push('could not inspect Skill source directory');
+  }
   const sharedPresent = sharedStamp !== null && sharedStamp !== 'missing';
   const claudePresent = claudeStamp !== null && claudeStamp !== 'missing';
   if (!sharedPresent && !claudePresent) {
     return {
-      result: { ...paths, changed: false, actions: [], warnings: [], persistentWarnings: [] },
+      result: { ...paths, changed: false, actions: [], warnings, persistentWarnings: [] },
       watchedSubdirs: [],
       isHomeDir: false,
-      leaseSkipped: false,
-      scanError,
     };
   }
 
@@ -1077,7 +1199,6 @@ async function prepareProjectSkillLinks(
     normalizeForCompare(paths.claudeSkillsDir),
   ]));
   let changed = false;
-  let leaseSkipped = false;
   // Windows junctions use absolute targets. After a checkout moves, repair only broken links
   // whose target still has the exact opposite discovery-root + skill-name shape we create.
   if (sharedPresent) {
@@ -1089,8 +1210,7 @@ async function prepareProjectSkillLinks(
       realPathCache,
     );
     changed = sharedCleanup.changed || changed;
-    leaseSkipped = sharedCleanup.leaseSkipped || leaseSkipped;
-    scanError = sharedCleanup.scanError || scanError;
+    warnings.push(...sharedCleanup.warnings);
   }
   if (claudePresent) {
     const claudeCleanup = await cleanupBrokenManagedLinks(
@@ -1101,36 +1221,30 @@ async function prepareProjectSkillLinks(
       realPathCache,
     );
     changed = claudeCleanup.changed || changed;
-    leaseSkipped = claudeCleanup.leaseSkipped || leaseSkipped;
-    scanError = claudeCleanup.scanError || scanError;
+    warnings.push(...claudeCleanup.warnings);
   }
 
   const watchedSubdirs: string[] = [];
-  const [rawClaudeListing, rawSharedListing] = await Promise.all([
-    claudePresent
-      ? listSkillEntries('claude', paths.claudeSkillsDir, realPathCache, watchedSubdirs)
-      : Promise.resolve({ entries: [] as SkillEntry[], scanError: false }),
-    sharedPresent
-      ? listSkillEntries('shared', paths.sharedSkillsDir, realPathCache, watchedSubdirs)
-      : Promise.resolve({ entries: [] as SkillEntry[], scanError: false }),
-  ]);
-  scanError = scanError || rawClaudeListing.scanError || rawSharedListing.scanError;
-  const initialClaudeEntries = rawClaudeListing.entries
+  // Sequential across roots so peak filesystem concurrency stays strictly <= 4 (§8.7).
+  const rawClaudeEntries = claudePresent
+    ? await listSkillEntries('claude', paths.claudeSkillsDir, warnings, realPathCache, watchedSubdirs)
+    : [];
+  const rawSharedEntries = sharedPresent
+    ? await listSkillEntries('shared', paths.sharedSkillsDir, warnings, realPathCache, watchedSubdirs)
+    : [];
+  const initialClaudeEntries = rawClaudeEntries
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [sharedRootCompare])));
-  const initialSharedEntries = rawSharedListing.entries
+  const initialSharedEntries = rawSharedEntries
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [claudeRootCompare])));
   if (initialClaudeEntries.length === 0 && initialSharedEntries.length === 0) {
     return {
-      result: { ...paths, changed, actions: [], warnings: [], persistentWarnings: [] },
+      result: { ...paths, changed, actions: [], warnings, persistentWarnings: [] },
       watchedSubdirs,
       isHomeDir: false,
-      leaseSkipped,
-      scanError,
     };
   }
 
   const actions: LinkAction[] = [];
-  const warnings: string[] = [];
 
   const claudeToShared = await linkEntriesIntoRoot(
     initialClaudeEntries,
@@ -1161,8 +1275,6 @@ async function prepareProjectSkillLinks(
     },
     watchedSubdirs,
     isHomeDir: false,
-    leaseSkipped,
-    scanError,
   };
 }
 
@@ -1204,7 +1316,7 @@ export async function prepareSharedProjectSkillLinks(
     ? await sharedGlobalSkillLinksFingerprint({ homeDir: paths.workingDir })
     : await computeProjectRootsFingerprint(paths);
 
-  const { result, watchedSubdirs, isHomeDir, leaseSkipped, scanError } = await prepareProjectSkillLinks(opts);
+  const { result, watchedSubdirs, isHomeDir } = await prepareProjectSkillLinks(opts);
   const previous = projectConflictWarnings.get(key);
   const persistent = new Set(result.persistentWarnings);
   const warningsToReport = result.warnings.filter(warning => !persistent.has(warning) || !previous?.has(warning));
@@ -1213,11 +1325,9 @@ export async function prepareSharedProjectSkillLinks(
   while (projectConflictWarnings.size > 128) projectConflictWarnings.delete(projectConflictWarnings.keys().next().value!);
 
   if (
-    !leaseSkipped
-    && !scanError
-    && preFp !== null
+    preFp !== null
     && isCacheableLinkResult(result)
-    && watchedSubdirs.length <= PROJECT_LINKS_MAX_WATCHED_SUBDIRS
+    && watchedSubdirs.length <= MAX_WATCHED_SUBDIRS
   ) {
     const uniqueSubdirs = [...new Set(watchedSubdirs)].sort();
     const postRootFp = isHomeDir

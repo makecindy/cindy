@@ -94,10 +94,9 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
   let reportedPersistentSkillWarnings = '[]';
 
   async function readFingerprint(): Promise<string> {
-    const [linksFingerprint, manifestStamp] = await Promise.all([
-      sharedGlobalSkillLinksFingerprint(),
-      builtInManifestFingerprint(ports.userDataDir(), ports.appDataDir()),
-    ]);
+    // Run sequentially so peak filesystem concurrency stays strictly <= 4 lanes (§8.7).
+    const linksFingerprint = await sharedGlobalSkillLinksFingerprint();
+    const manifestStamp = await builtInManifestFingerprint(ports.userDataDir(), ports.appDataDir());
     return JSON.stringify([linksFingerprint, manifestStamp]);
   }
 
@@ -146,7 +145,7 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
             ...migrationWarnings,
             ...sharedProjection.warnings.filter((warning) => !persistent.has(warning)),
           ];
-          if (warnings.length || sharedProjection.incomplete || !scope.current()) {
+          if (warnings.length || !scope.current()) {
             return { warnings, persistentWarnings, verified: null };
           }
           const after = await readFingerprint();
