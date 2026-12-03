@@ -2356,3 +2356,59 @@ it('backs off retryAfterMs exponentially for unqueried expected sources and rese
   expect(fresh.authorityIncomplete).toBe(true);
   expect(fresh.retryAfterMs).toBe(5_000);
 });
+
+// PR #15077 review (Greptile P2): forgetting an inactive private relay while a
+// multi-source listOwned is in flight must invalidate that source's read and
+// skip it safely in both completeSource and final aggregation without breaking
+// healthy sibling sources or re-persisting the forgotten route.
+it.each(['during-source-fetch', 'after-source-complete'] as const)(
+  'skips a private relay forgotten mid-listOwned (%s) without crashing healthy sibling sources',
+  async (timing) => {
+    const { share } = await authorityHostFixture();
+    const selected = selectedAgentNetSharingRoute('provider-share')!;
+    const relayId = selected.networkId.slice('private:'.length);
+    const nativeShare = {
+      ...share, shareId: 'forgotten-relay-share',
+      members: [{ ...share.members[0], memberId: 'forgotten-member' }],
+    };
+    rememberAgentNetSharingHost('provider-share', nativeShare.shareId, selected);
+
+    const legacyGate = Promise.withResolvers<unknown>(), legacyStarted = Promise.withResolvers<void>();
+    const nativeGate = Promise.withResolvers<Response>(), nativeStarted = Promise.withResolvers<void>();
+    const nativeCompleted = Promise.withResolvers<void>();
+    const unsub = onProviderShareAuthorityObservation((obs) => {
+      if (obs.owned?.shares.some(row => row.shareId === nativeShare.shareId)) nativeCompleted.resolve();
+    });
+    state.card.mockImplementation(async (url: string) => {
+      if (url.endsWith('/provider-shares')) { legacyStarted.resolve(); return legacyGate.promise; }
+      return unitIdentityCard();
+    });
+    state.http.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      nativeStarted.resolve();
+      return nativeGate.promise;
+    });
+
+    try {
+      const listed = providerShareApi.listOwned();
+      await Promise.all([legacyStarted.promise, nativeStarted.promise]);
+      if (timing === 'during-source-fetch') {
+        forgetAgentNetSharingRelay(relayId);
+        nativeGate.resolve(Response.json({ shares: [nativeShare] }));
+        legacyGate.resolve({ shares: [share] });
+      } else {
+        nativeGate.resolve(Response.json({ shares: [nativeShare] }));
+        await nativeCompleted.promise;
+        forgetAgentNetSharingRelay(relayId);
+        legacyGate.resolve({ shares: [share] });
+      }
+
+      const result = await listed;
+      expect(result.authorityIncomplete).toBeUndefined();
+      expect(result.map(row => row.shareId)).toEqual([share.shareId]);
+      expect(agentNetSharingRoute('provider-share', nativeShare.shareId)).toBeNull();
+    } finally {
+      unsub();
+    }
+  },
+);

@@ -86,6 +86,7 @@ interface ProviderListRead {
   key: string;
   departedMembers: Set<string>;
   memberChanges?: { member: ProviderShareMemberIdentity; status: 'paused' | 'removed' }[];
+  forgotten?: boolean;
 }
 interface Session {
   key: string;
@@ -351,6 +352,9 @@ export function forgetAgentNetSharingRelay(relayId: string): void {
     state.providerListHealth.delete(listKey);
     state.unavailableProviderOrigins.delete(listKey);
     state.unqueriedFailures.delete(listKey);
+  }
+  for (const read of state.providerListReads) {
+    if (removedListKeys.has(read.key)) read.forgotten = true;
   }
 
   const nextRoutes = state.vault.routes.filter(route => !isRemovedHost(route));
@@ -874,7 +878,12 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   // A slow or hanging service must never postpone an observed revocation.
   const completeSource = (i: number, input: PromiseSettledResult<unknown>) => {
     assertListScope();
-    const source = sources[i], currentHealth = state.providerListHealth.get(source.key)!;
+    const source = sources[i] as (typeof sources)[number] & ProviderListRead;
+    const currentHealth = state.providerListHealth.get(source.key);
+    if (source.forgotten || !currentHealth) {
+      values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_FORGOTTEN') };
+      return;
+    }
     if (revisions[i] < (currentHealth.evidenceRevision ?? 0)) {
       values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
       return;
@@ -1016,10 +1025,14 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     for (const source of sources) state.providerListReads.delete(source);
   }
   assertListScope();
+  const activeEntries = sources
+    .map((source, i) => ({ source: source as (typeof sources)[number] & ProviderListRead, i }))
+    .filter(({ source }) => !source.forgotten && state.providerListHealth.has(source.key));
+  const activeSources = activeEntries.map(({ source }) => source);
   // A completed authority observation, not an in-flight request, fences older
   // results. A later transient failure cannot hide an earlier explicit refusal.
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i], health = state.providerListHealth.get(source.key)!;
+  for (const { source, i } of activeEntries) {
+    const health = state.providerListHealth.get(source.key)!;
     if (revisions[i] < (health.evidenceRevision ?? 0)) {
       values[i] = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
     }
@@ -1029,7 +1042,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const sourceBudgets = new Map<string, number>(), failedSources = new Set<string>();
   const nextHealth = new Map<string, ProviderListHealth>();
   let retryAfterMs = 60_000;
-  for (const source of sources) {
+  for (const source of activeSources) {
     const key = source.key, health = state.providerListHealth.get(key)!;
     const requestedBudget = remainingAuthorityGraceMs(health.confirmed, requested);
     const remaining = Math.min(remainingAuthorityGraceMs(health.confirmed), requestedBudget);
@@ -1057,8 +1070,8 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     return currentSources.size === expectedSources.size && [...currentSources].every(key => expectedSources.has(key))
       && [...nextHealth].every(([key, health]) => state.providerListHealth.get(key) === health);
   };
-  const unavailableSources = new Set(sources.filter(source => !usable.has(source.key)).map(source => source.key));
-  const queriedSources = new Set(sources.map(source => source.key));
+  const unavailableSources = new Set(activeSources.filter(source => !usable.has(source.key)).map(source => source.key));
+  const queriedSources = new Set(activeSources.map(source => source.key));
   for (const key of queriedSources) state.unqueriedFailures.delete(key);
   for (const key of [...state.unqueriedFailures.keys()]) {
     if ((key.startsWith(path + '[') || key.startsWith(path + ':')) && !expectedSources.has(key)) {
@@ -1071,25 +1084,24 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     state.unqueriedFailures.set(key, failures);
     retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, failures - 1));
   }
-  const confirmedSources = new Set(sources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
+  const confirmedSources = new Set(activeSources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
   const authorityIncomplete = failedSources.size > 0 || unavailableSources.size > 0;
   const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
     incomplete: authorityIncomplete, unavailableSources,
     isCurrent: authorityCurrent });
   const refused = new Set<string>();
-  for (const source of sources) if (!usable.has(source.key)) {
+  for (const source of activeSources) if (!usable.has(source.key)) {
     for (const item of state.lists.get(source.key) ?? []) refused.add((item as { shareId: string }).shareId);
     if (source.route) for (const route of known) if (listIdentityKey(route) === listIdentityKey(source.route)) refused.add(route.resourceId);
   }
   publishUnavailable(refused);
-  if (values.every(v => v.status === 'rejected') && !sources.some(s => state.lists.has(s.key))) {
+  if (activeEntries.every(({ i }) => values[i].status === 'rejected') && !activeSources.some(s => state.lists.has(s.key))) {
     throw new ProviderShareListUnavailableError([...refused], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
   }
   const rows = new Map<string, unknown>(), unavailable = new Set<string>();
   const rowSources = new Map<string, string>();
   const shareBudgets: { shareId: string; remainingMs: number }[] = [];
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i];
+  for (const source of activeSources) {
     // A local leave may update the cache after this source completed while
     // another source was pending. Its earlier return value cannot restore it.
     const items = state.lists.get(source.key) ?? [];
@@ -1100,7 +1112,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       const row = item as { shareId: string };
       if (rows.has(row.shareId) || rows.size >= 10_000) {
         // Invalid aggregate state is never a reason to keep old execution open.
-        const ids = new Set([...rows.keys(), ...sources.flatMap(s =>
+        const ids = new Set([...rows.keys(), ...activeSources.flatMap(s =>
           (state.lists.get(s.key) ?? []).map(value => (value as { shareId: string }).shareId))]);
         publishUnavailable(ids);
         throw new ProviderShareListUnavailableError([...ids], authorityCurrent);
