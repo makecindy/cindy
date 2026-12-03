@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginReviewEditor } from '../PluginReviewEditor';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -26,20 +27,24 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 // 生产入口：真实编辑器，经 IPC fake 观察写请求。契约 §4.3 明确点星不保存、取消不写；
 // 原详情测试未覆盖新评价状态。最小输入：已有3星、改5星、空文字；tier: unit。
 describe('PluginReviewEditor', () => {
-  it('enables submission and sends once from the focused rating after a stars-only edit', async () => {
+  it('selects the focused star on Enter and saves only from the submit button', async () => {
+    const user = userEvent.setup();
     render(<PluginReviewEditor request={target} name="Example" />);
     await screen.findByDisplayValue('Old review');
     const submit = screen.getByRole('button', { name: 'settings.ghosts.reviews.update' }) as HTMLButtonElement;
     const fourth = screen.getByRole('radio', { name: 'star 4' });
     expect(submit.disabled).toBe(true);
-    fireEvent.keyDown(fourth, { key: 'Enter' });
-    expect(putMyReview).not.toHaveBeenCalled();
-    fireEvent.click(fourth);
+    fourth.focus();
+    await user.keyboard('{Enter}');
+    expect(fourth.getAttribute('aria-checked')).toBe('true');
     expect(submit.disabled).toBe(false);
-    fireEvent.keyDown(fourth, { key: 'Enter', repeat: true });
+    const fifth = screen.getByRole('radio', { name: 'star 5' });
+    fifth.focus();
+    await user.keyboard('{Enter}');
+    expect(fifth.getAttribute('aria-checked')).toBe('true');
     expect(putMyReview).not.toHaveBeenCalled();
-    fireEvent.keyDown(fourth, { key: 'Enter' });
-    await waitFor(() => expect(putMyReview).toHaveBeenCalledExactlyOnceWith(target, { anonymous: true, stars: 4, text: 'Old review' }));
+    await user.click(submit);
+    await waitFor(() => expect(putMyReview).toHaveBeenCalledExactlyOnceWith(target, { anonymous: true, stars: 5, text: 'Old review' }));
   });
 
   it('submits on plain Enter only with a valid changed draft, leaving IME and Shift+Enter alone', async () => {

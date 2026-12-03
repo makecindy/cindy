@@ -42,6 +42,8 @@ describe('PluginReviewsSection', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.withdraw' })).toBeNull();
     fireEvent.click(edit);
     await screen.findByRole('button', { name: 'settings.ghosts.reviews.update' });
+    expect(myReview).toHaveBeenCalledOnce();
+    expect(screen.getByRole('radio', { name: 'star 3' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.withdraw' })).toBeNull();
     expect(putMyReview).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();

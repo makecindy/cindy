@@ -8,7 +8,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
-import { PluginReviewEditor, PluginReviewModerationStatus } from './PluginReviewEditor';
+import { PluginReviewEditorForm, PluginReviewModerationStatus } from './PluginReviewEditor';
 import { usePluginReviews } from './lib/usePluginReviews';
 import { useReviewScrollAnchor } from './lib/useReviewScrollAnchor';
 
@@ -79,9 +79,9 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
     if (mine.current?.contains(document.activeElement)) toggle.current?.focus({ preventScroll: true });
     setEditing(false);
     setSaved(submitted);
-    if (submitted) onChanged?.();
   };
   const editableTarget = state.canWrite ? state.target : null;
+  const editorOpen = editing && Boolean(editableTarget);
   const signInRequired = state.target?.installedVersion && state.target.canReadOwnReview === false;
   const action = editableTarget && !state.loading ? <Button ref={toggle} size="sm" variant="cta"
         compact className="relative h-auto min-h-7 max-w-full whitespace-normal py-1 leading-tight" aria-expanded={editing}
@@ -102,7 +102,7 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
   return <section aria-label={t('settings.ghosts.reviews.title')} className="min-w-0 pt-5 [container-type:inline-size]">
     {!compact ? <h2 className="mb-3 text-16 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.title')}</h2> : null}
     {state.loading ? <p role="status" className="mb-3 text-13 text-[var(--text-tertiary)]">{t('settings.ghosts.reviews.loading')}</p> : null}
-    {state.error ? <ErrorNotice className="mb-3" role="alert" message={t(state.error)} actions={<Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>} /> : null}
+    {state.error && !editorOpen ? <ErrorNotice className="mb-3" role="alert" message={t(state.error)} actions={<Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>} /> : null}
     <div className={hasRating ? 'grid min-w-0 items-start gap-4 [@container(min-width:560px)]:grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)]' : undefined}>
       {hasRating ? <div className="row-start-1 min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
         <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -136,11 +136,11 @@ export function PluginReviewsSection({ request, name, installedVersion, onChange
           <ReviewContent review={privateReview} own moderationStatus={privateReview.textModerationStatus} />
         </article> : null}
         <div ref={mine} className="plugin-review-motion" data-review-closing={!editing || undefined} data-reduced={reducedMotion || undefined}>
-          <Collapse open={editing && Boolean(editableTarget)} openAfterPaint className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
+          <Collapse open={editorOpen} openAfterPaint className="plugin-review-collapse" aria-hidden={!editing || undefined} inert={!editing || undefined}>
             {editing && editableTarget ? <div className="pb-3">
               <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
                 <h3 className="mb-2 text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.mine')}</h3>
-                <PluginReviewEditor key={pluginEditorKey(editableTarget)} request={editableTarget}
+                <PluginReviewEditorForm key={pluginEditorKey(editableTarget)} state={state}
                   name={name} disabled={!state.ready} onSaved={() => closeEditor(true)} />
               </div>
             </div> : null}

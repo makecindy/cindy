@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GhostFulfillmentContext, GhostSummonCard } from '../GhostSummonCard';
 import { CARD_EXPAND_TOGGLE_EVENT } from '../GhostToolCard';
@@ -82,4 +82,27 @@ it('uses the review entrance as the scroll anchor only after the save resolves',
   await waitFor(() => expect(entrance.getAttribute('aria-expanded')).toBe('false'));
   expect(anchor).toHaveBeenCalledOnce();
   expect(anchor.mock.results[0]?.value).toBe(entrance);
+});
+
+it('keeps the second plugin draft open when the first plugin save finishes', async () => {
+  let finishSave!: (value: { review: null }) => void;
+  putMyReview.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+  render(<GhostFulfillmentContext.Provider value={new Map([['message', {
+    ghostIds: new Set(['_root__one', '_root__two']), pendingGhostIds: new Set(), running: false,
+  }]])}>
+    <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" />
+  </GhostFulfillmentContext.Provider>);
+  const entrance = screen.getByRole('button', { name: 'settings.ghosts.reviews.open' });
+  fireEvent.click(entrance);
+  const firstStar = await screen.findByRole('radio', { name: 'star 4' }) as HTMLButtonElement;
+  await waitFor(() => expect(firstStar.disabled).toBe(false));
+  fireEvent.click(firstStar);
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }));
+  expect(putMyReview).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'two' }));
+  await screen.findByText('v2.0');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft for the second plugin' } });
+  await act(async () => finishSave({ review: null }));
+  expect(entrance.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByDisplayValue('Draft for the second plugin')).toBeTruthy();
 });

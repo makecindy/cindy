@@ -364,6 +364,13 @@ describe('More plugins', () => {
 });
 
 describe('MarketPluginDetailView', () => {
+  it('keeps the remote marketplace from offering a local review entry', () => {
+    render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
+      busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+    expect(screen.queryByRole('tab', { name: 'settings.ghosts.reviews.tab' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '4.0 settings.ghosts.reviews.score' })).toBeNull();
+  });
+
   // Unit: a rated detail without optional download/usage counters must retain
   // the permission fact that the main-branch hero supplies for sparse metadata.
   it('keeps the hero permission fact when rating is the only optional statistic', () => {

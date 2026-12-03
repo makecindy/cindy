@@ -26,13 +26,18 @@ export function PluginReviewModerationStatus({ status }: { status: MyPluginRevie
   </p>;
 }
 
-interface PluginReviewEditorProps {
-  request: PluginReviewTargetRequest | PluginReviewTarget;
+interface PluginReviewEditorFormProps {
+  state: ReturnType<typeof usePluginReviews>;
   name: string;
   disabled?: boolean;
   onSaved?: () => void;
   onRatingRow?: (row: HTMLDivElement | null) => void;
 }
+
+interface PluginReviewEditorProps extends Omit<PluginReviewEditorFormProps, 'state'> {
+  request: PluginReviewTargetRequest | PluginReviewTarget;
+}
+
 export function PluginReviewEditor(props: PluginReviewEditorProps) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const targetKey = 'ownerKey' in props.request ? pluginReviewKey(props.request) : null;
@@ -40,12 +45,17 @@ export function PluginReviewEditor(props: PluginReviewEditorProps) {
   if (binding.current.targetKey !== targetKey) binding.current = { targetKey, owner };
   // A resolved target belongs to the account that opened the editor.
   if (targetKey && !isDataOwnerGenerationCurrent(binding.current.owner)) return null;
-  return <PluginReviewEditorForm key={JSON.stringify([owner.dataOwnerId, owner.generation])} {...props} />;
+  return <PluginReviewEditorWithTarget key={JSON.stringify([owner.dataOwnerId, owner.generation])} {...props} />;
 }
-function PluginReviewEditorForm({ request, name, disabled, onSaved, onRatingRow }: PluginReviewEditorProps) {
+
+function PluginReviewEditorWithTarget({ request, ...formProps }: PluginReviewEditorProps) {
+  const state = usePluginReviews(request);
+  return <PluginReviewEditorForm {...formProps} state={state} />;
+}
+
+export function PluginReviewEditorForm({ state, name, disabled, onSaved, onRatingRow }: PluginReviewEditorFormProps) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
-  const state = usePluginReviews(request);
   const [stars, setStars] = useState<PluginReviewStars | 0>(0);
   const [previewStars, setPreviewStars] = useState<PluginReviewStars | null>(null);
   const [pulse, setPulse] = useState(0);
@@ -82,8 +92,7 @@ function PluginReviewEditorForm({ request, name, disabled, onSaved, onRatingRow 
   return <form className="relative flex min-w-0 flex-col gap-3 text-[var(--text-primary)] [container-type:inline-size]" aria-label={t('settings.ghosts.reviews.reviewPlugin', { name })}
     aria-busy={state.loading || state.busy}
     onKeyDown={event => {
-      const target = event.target;
-      if (!(target instanceof HTMLTextAreaElement) && !(target instanceof HTMLButtonElement && target.getAttribute('role') === 'radio')) return;
+      if (!(event.target instanceof HTMLTextAreaElement)) return;
       if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
         || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       event.preventDefault();
@@ -91,7 +100,8 @@ function PluginReviewEditorForm({ request, name, disabled, onSaved, onRatingRow 
     }}
     onSubmit={async event => {
       event.preventDefault();
-      if (canSubmit && stars && await state.save(stars, text, anonymous)) onSaved?.();
+      const form = event.currentTarget;
+      if (canSubmit && stars && await state.save(stars, text, anonymous) && form.isConnected) onSaved?.();
     }}>
     <div className={state.loading ? 'invisible space-y-3' : 'space-y-3'} aria-hidden={state.loading || undefined}>
       {state.error ? <ErrorNotice role="alert" message={t(state.error)} actions={

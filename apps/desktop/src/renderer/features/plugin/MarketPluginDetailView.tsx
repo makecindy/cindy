@@ -38,6 +38,7 @@ interface MarketPluginDetailViewProps {
    * Plugin page turns it on; a remote computer's market view is not about installs here.
    */
   showInstallProgress?: boolean;
+  remote?: boolean;
   onBack: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -56,6 +57,7 @@ export function MarketPluginDetailView({
   installedControls,
   busy,
   showInstallProgress = false,
+  remote = false,
   onBack,
   backLabel,
   relatedCatalog,
@@ -120,7 +122,7 @@ export function MarketPluginDetailView({
   ].filter(Boolean).join(' ') || undefined;
 
   return (
-    <PluginDetailReviewNavigation identity={`market:${detail.pluginId}`} pluginId={detail.sourceType === 'server' ? detail.pluginId : undefined}
+    <PluginDetailReviewNavigation identity={`market:${detail.pluginId}`} pluginId={!remote && detail.sourceType === 'server' ? detail.pluginId : undefined}
       name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
     {({ openReviews, leaveDetail, renderDetails }) => (
     <main
