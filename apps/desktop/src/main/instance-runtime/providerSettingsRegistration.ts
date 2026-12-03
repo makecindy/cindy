@@ -4,8 +4,14 @@ import { storedCustomProviderId } from '@cindy/model-providers';
 import { resolveProviderLogoKind, type ProviderLogoRouting } from '@cindy/model-providers/branding';
 import { applyCustomModelEdit } from '../../shared/customModelEdit.js';
 import * as authManager from '../authManager.js';
-import { projectRoutingForDisplay, setCloudPrivateInvokeHandler } from '../device-link/dispatch.desktop.js';
+import {
+  projectRoutingForDisplay,
+  setCloudPrivateInvokeHandler,
+  setDeviceRemoteSettingsRemoteHandler,
+} from '../device-link/dispatch.desktop.js';
+import { createDesktopDeviceRemoteSettingsHandler } from '../host-settings/deviceLinkRuntime.js';
 import { callCloudManagement } from '../host-settings/managementCalls.js';
+import { startCloudManagementMaintenance } from '../host-settings/managementRuntime.js';
 import { modelVisibilityRevision, setModelVisibility } from '../host-settings/modelPresentationDomains.js';
 import { manageAppPreferences } from '../app-settings/preferences.js';
 import { commitPersonalization, currentSettingsOwner, readPersonalization } from '../host-settings/personalization.js';
@@ -23,13 +29,19 @@ import { createImSettingsChannel } from './imSettingsChannel.js';
 import { createStorageUsageChannel } from './storageUsageChannel.js';
 import { createProviderSetup, setProviderSetup } from './providerSetup.js';
 
-/** Managed cloud instances only: the owner's cloud settings page manages providers, the prompt and IM settings, and reads storage usage over DeviceLink. */
-export function registerCloudProviderSettings(): () => void {
+/**
+ * Registers remote device settings channels over Device Link on EVERY Desktop
+ * (ordinary Mac/Windows/Linux desktop, cloud host, and legacy CIS cloud instance).
+ * Same-account ownership, remote-control enablement and revocation are enforced
+ * by Device Link dispatch before these handlers run.
+ */
+export function registerRemoteDeviceSettings(): () => void {
   const instance = getInstanceConfig();
-  if (!instance) return () => {};
-  const isInstanceOwner = () =>
-    getInstanceConfig()?.membershipId === instance.membershipId &&
-    authManager.getCurrentUserId() === instance.membershipId;
+  const isInstanceOwner = instance
+    ? () =>
+        getInstanceConfig()?.membershipId === instance.membershipId &&
+        authManager.getCurrentUserId() === instance.membershipId
+    : () => Boolean(currentSettingsOwner());
   const setup = createProviderSetup(callCloudManagement);
   setProviderSetup({
     setup,
@@ -38,6 +50,8 @@ export function registerCloudProviderSettings(): () => void {
       return owner ? `${owner.dataOwnerId}:${owner.ownerGeneration}` : null;
     },
   });
+  setDeviceRemoteSettingsRemoteHandler(createDesktopDeviceRemoteSettingsHandler());
+  const stopManagement = startCloudManagementMaintenance();
   setCloudPrivateInvokeHandler(
     createProviderSettingsChannel({
       isInstanceOwner,
@@ -86,7 +100,7 @@ export function registerCloudProviderSettings(): () => void {
       },
     }),
   );
-  // The owner's cloud page edits the instance prompt like the local page (text stays on DeviceLink).
+  // The owner's remote settings page edits the target prompt like the local page (text stays on DeviceLink).
   setCloudPrivateInvokeHandler(
     createPersonalizationChannel({
       isInstanceOwner,
@@ -95,7 +109,7 @@ export function registerCloudProviderSettings(): () => void {
       commit: commitPersonalization,
     }),
   );
-  // The local IM settings handlers for the owner's cloud IM cards (binding stays on tickets).
+  // The local IM settings handlers for the owner's remote IM cards.
   setCloudPrivateInvokeHandler(
     createImSettingsChannel({
       isInstanceOwner,
@@ -103,7 +117,7 @@ export function registerCloudProviderSettings(): () => void {
       call: (channel, args, execution) => callCloudManagement(channel, args, execution),
     }),
   );
-  // Read-only storage totals and the instance disk for the owner's cloud storage page.
+  // Read-only storage totals and target disk usage for the remote storage page.
   setCloudPrivateInvokeHandler(
     createStorageUsageChannel({
       isInstanceOwner,
@@ -115,8 +129,18 @@ export function registerCloudProviderSettings(): () => void {
       },
     }),
   );
-  // The settings half of an instance handover: keep the owner's portable preferences where CIS
-  // can pick them up, and take in what a handover left for this instance.
+  return () => {
+    stopManagement();
+    setDeviceRemoteSettingsRemoteHandler(null);
+    setCloudPrivateInvokeHandler(null);
+    setProviderSetup(null);
+  };
+}
+
+/** Managed CIS cloud instances only: portable handover preferences alongside CIS. */
+export function registerCloudProviderSettings(): () => void {
+  const instance = getInstanceConfig();
+  if (!instance) return () => {};
   const stopHandoverSettings = startCloudHandoverSettings({
     membershipId: instance.membershipId,
     activeOwnerId: activeDataOwnerId,
@@ -126,7 +150,5 @@ export function registerCloudProviderSettings(): () => void {
   });
   return () => {
     stopHandoverSettings();
-    setCloudPrivateInvokeHandler(null);
-    setProviderSetup(null);
   };
 }

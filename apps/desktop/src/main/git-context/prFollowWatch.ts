@@ -108,6 +108,29 @@ function withBenignGithubBaseline(previous: string, current: string): string {
   return parts.join('|');
 }
 
+function parseCheckCounts(checks: string): [number, number, number, number, number] | null {
+  if (!checks) return null;
+  const parts = checks.split(',').map(Number);
+  if (parts.length !== 5 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts as [number, number, number, number, number];
+}
+
+/**
+ * Pure mid-flight CI count ticks (jobs registering or passing while other checks remain
+ * pending, with unchanged failure count) do not need immediate full-snapshot wakeups.
+ * Wakes still fire immediately whenever `failed` changes, when all pending checks finish
+ * (`pending: >0 -> 0`), or when completed check counts change while `pending === 0`.
+ */
+function isNonActionableCiProgress(oldChecks: string, checks: string): boolean {
+  const prev = parseCheckCounts(oldChecks);
+  const next = parseCheckCounts(checks);
+  if (!prev || !next) return false;
+  const [, oldFailed, , oldPending] = prev;
+  const [, failed, , pending] = next;
+  if (failed !== oldFailed || pending === 0) return false;
+  return oldPending >= 0 && pending > 0;
+}
+
 export function changesBetween(previous: string | undefined, current: string | undefined, provider?: PrStatusQuery['provider']): PrChange[] {
   if (!previous || !current || previous === current) return [];
   // When detail first becomes available, establish its baseline without treating it as a change.
@@ -120,9 +143,34 @@ export function changesBetween(previous: string | undefined, current: string | u
     previous = withBenignGithubBaseline(previous, current);
     if (previous === current) return [];
   }
+  const [oldStatus, oldHead, oldChecks, oldThreads, oldMergeState, oldConflicts, oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
+  const [status, head, checks, threads, mergeState, conflicts, review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
+  const onlyChecksOrMergeabilityChanged =
+    oldStatus === status &&
+    oldHead === head &&
+    oldThreads === threads &&
+    oldReview === review &&
+    oldNotes === notes &&
+    oldPipeline === pipeline &&
+    oldBlocking === blocking &&
+    oldPipelineId === pipelineId &&
+    oldFinishedAt === finishedAt;
+  // Draft PRs stay silent on CI/mergeability churn; leaving draft, closing/merging, new commits,
+  // or human review/thread changes still wake immediately.
+  if (oldStatus === 'draft' && status === 'draft' && onlyChecksOrMergeabilityChanged) {
+    return [];
+  }
+  // Suppress mid-flight CI count ticks (e.g. pending 40 -> 39) when nothing else changed.
+  if (
+    onlyChecksOrMergeabilityChanged &&
+    oldMergeState === mergeState &&
+    oldConflicts === conflicts &&
+    oldChecks !== checks &&
+    isNonActionableCiProgress(oldChecks, checks)
+  ) {
+    return [];
+  }
   const changes: PrChange[] = ['any'];
-  const [oldStatus, , oldChecks, oldThreads, , , oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
-  const [status, , checks, threads, , , review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
   if (oldStatus !== status && status === 'merged') changes.push('merged');
   if ((checks && checks !== oldChecks) || (pipeline && pipeline !== oldPipeline) ||
       (pipelineId && pipelineId !== oldPipelineId) || (finishedAt && finishedAt !== oldFinishedAt)) changes.push('ci');

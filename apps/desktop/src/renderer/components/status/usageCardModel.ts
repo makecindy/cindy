@@ -43,7 +43,7 @@ export interface UsageCardWindow {
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
 
-/** 一份快到期、照现在的速度还用不完的额度：是谁的、还剩多少、什么时候重置(epoch 秒)、有多急。 */
+/** 一份快过期、照现在的速度还用不完的额度：是谁的、还剩多少、什么时候重置(epoch 秒)、有多急。 */
 export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
 
 export interface UsageCardAccount {
@@ -53,7 +53,7 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
-  /** 这张卡片说的这几个成员里，快到期还没用完的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
+  /** 这张卡片说的这几个成员里，快过期还没用完的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
   expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;

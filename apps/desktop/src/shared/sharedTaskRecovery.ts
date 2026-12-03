@@ -52,7 +52,7 @@ export function sharedTaskFailureReason(error: unknown): SharedTaskRecoveryReaso
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const explicit = (error as { code?: unknown } | null)?.code;
   // An authoritative transport denial outranks even an older diagnostic marker.
-  if (['ACCESS_REVOKED', 'PERMISSION_DENIED', 'REMOTE_DISABLED', 'UNAUTHORIZED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(String(explicit))) return 'denied';
+  if (['ACCESS_REVOKED', 'PERMISSION_DENIED', 'REMOTE_DISABLED', 'UNAUTHORIZED', 'REMOTE_AGENT_ACCOUNT_CHANGED', 'REMOTE_AGENT_ACCESS_DENIED'].includes(String(explicit))) return 'denied';
   const retained = sharedTaskRecoveryReason(message);
   if (retained) return retained;
   if (explicit === 'INSUFFICIENT_QUOTA' || isQuotaExhaustedErrorMessage(message)) return 'budget';
@@ -69,8 +69,8 @@ export function sharedTaskFailureReason(error: unknown): SharedTaskRecoveryReaso
     case 'TIMEOUT': case 'INVOKE_TIMEOUT': case 'DEVICE_UNRESPONSIVE': return 'timeout';
     case 'NOT_CONNECTED': case 'LINK_NOT_OPEN': case 'LINK_CLOSED': case 'PEER_RESET': return 'relay';
     case 'ACCESS_REVOKED': case 'PERMISSION_DENIED': case 'REMOTE_DISABLED': case 'UNAUTHORIZED': return 'denied';
-    case 'REMOTE_AGENT_ACCOUNT_CHANGED': return 'denied';
-    case 'RATE_LIMITED': case 'BACKPRESSURE': return 'rate';
+    case 'REMOTE_AGENT_ACCOUNT_CHANGED': case 'REMOTE_AGENT_ACCESS_DENIED': return 'denied';
+    case 'RATE_LIMITED': case 'BACKPRESSURE': case 'REMOTE_AGENT_RATE_LIMITED': return 'rate';
     case 'NETWORK_ERROR': return 'service';
     case 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED': case 'REMOTE_AGENT_MODEL_NOT_ALLOWED': return 'model';
     case 'REMOTE_AGENT_GROUP_USAGE_LIMIT': case 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED': case 'USAGE_LIMIT_REACHED': case 'INSUFFICIENT_QUOTA': return 'budget';

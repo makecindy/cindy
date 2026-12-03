@@ -78,7 +78,6 @@ vi.mock('@/platform/chrome/homeMenuIcon', () => ({ homeMenuIcon: 'home-menu', ho
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: () => null }));
 vi.mock('@/platform/chrome/homeDisplayIcon', () => ({
   homeDisplayIcon: 'plain-ellipsis',
-  homeDisplayAttentionIcon: { light: 'ellipsis-dot-light', dark: 'ellipsis-dot-dark' },
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -115,32 +114,26 @@ afterEach(async () => {
   expect(h.appListeners.size).toBe(0);
 });
 
-async function renderMenu(displayBadge: boolean) {
+async function renderMenu(displayA11y: string) {
   await act(async () => root.render(el(HomeNativeStackHeader, {
-    displayA11y: 'Display settings', displayActions: [], displayBadge, menuA11y: 'Open menu',
+    displayA11y, displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
     onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
   })));
   return node.querySelector('[data-testid="display-menu"]')!;
 }
 
-// 在看「已归档」任务时首页「⋯」带 6pt 提醒点。点是 statusAccent 色的原色图,不随模板着色,
-// 所以按深浅色各一张;无提醒时保持模板着色的同一 glyph。空 Stack.Toolbar.Badge 会被画成大圆,不可替代。
-it.each([
-  [false, false, 'plain-ellipsis', 'template'],
-  [true, false, 'ellipsis-dot-light', 'original'],
-  [true, true, 'ellipsis-dot-dark', 'original'],
-] as const)('badge=%s dark=%s gives the display menu icon %s (%s)', async (badge, dark, icon, rendering) => {
+it.each([false, true])('uses a plain display menu icon and reads the archive status (dark=%s)', async (dark) => {
   h.dark = dark;
-  const menu = await renderMenu(badge);
-  expect(menu.getAttribute('data-icon')).toBe(icon);
-  expect(menu.getAttribute('data-rendering')).toBe(rendering);
-  expect(menu.getAttribute('aria-label')).toBe('Display settings');
+  const menu = await renderMenu('Display settings, Archived');
+  expect(menu.getAttribute('data-icon')).toBe('plain-ellipsis');
+  expect(menu.getAttribute('data-rendering')).toBe('template');
+  expect(menu.getAttribute('aria-label')).toBe('Display settings, Archived');
 });
 
 async function renderTitleWidth(props: { statusRowReserve?: number; remoteDesktop: boolean; keepMenuTopLeft?: boolean }) {
   await act(async () => root.render(el(HomeNativeStackHeader, {
-    displayA11y: 'Display settings', displayActions: [], displayBadge: false, menuA11y: 'Open menu',
+    displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
     onOpenRemoteDesktop: props.remoteDesktop ? vi.fn() : undefined, statusRowReserve: props.statusRowReserve,
     keepMenuTopLeft: props.keepMenuTopLeft,
@@ -179,7 +172,7 @@ it('carries visibility into a native title rendered outside the home route', asy
   const headerNode = document.createElement('div');
   const headerRoot = createRoot(headerNode);
   const props = {
-    displayA11y: 'Display settings', displayActions: [], displayBadge: false, menuA11y: 'Open menu',
+    displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
     onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
   };
@@ -269,7 +262,7 @@ it('carries visibility into the Duo trailing title item rendered outside the hom
   const itemNode = document.createElement('div');
   const itemRoot = createRoot(itemNode);
   const props = {
-    displayA11y: 'Display settings', displayActions: [], displayBadge: false, menuA11y: 'Open menu',
+    displayA11y: 'Display settings', displayActions: [], menuA11y: 'Open menu',
     onDisplayAction: vi.fn(), onOpenDeviceMenu: vi.fn(), onOpenMenu: vi.fn(), remoteDesktopA11y: 'Remote desktop',
     onSelectScope: vi.fn(), scopeActions: [], showRemoteGuide: false, title: 'All tasks', titleA11y: 'Select scope',
     keepMenuTopLeft: true, syncing: true,
