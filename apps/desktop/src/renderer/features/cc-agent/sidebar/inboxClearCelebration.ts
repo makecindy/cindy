@@ -7,6 +7,10 @@ const dispositions = new Map<string, InboxDisposition>();
 let lastInputOrigin: InboxClearOrigin | null = null;
 const listeners = new Set<() => void>();
 
+function isExpiredDisposition(disposition: InboxDisposition, now: number): boolean {
+  return disposition.status === 'success' && now - disposition.at > INBOX_DISPOSITION_TTL_MS;
+}
+
 export function recordInboxPointer(x: number, y: number): void {
   lastInputOrigin = { x, y };
 }
@@ -19,7 +23,7 @@ export function recordInboxKeyboard(): void {
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
 export function markInboxDisposition(rowKey: string, now = Date.now()): InboxDisposition {
   for (const [key, entry] of dispositions) {
-    if (entry.status !== 'pending' && now - entry.at > INBOX_DISPOSITION_TTL_MS) dispositions.delete(key);
+    if (isExpiredDisposition(entry, now)) dispositions.delete(key);
   }
   const disposition: InboxDisposition = { at: now, status: 'pending', origin: lastInputOrigin };
   dispositions.set(rowKey, disposition);
@@ -62,7 +66,7 @@ export function takeInboxClear(
 ): { status: 'waiting' | 'invalid' } | { status: 'success'; origin: InboxClearOrigin | null } {
   if (departedKeys.length === 0) return { status: 'invalid' };
   const entries = departedKeys.map(key => dispositions.get(key));
-  if (entries.some(entry => !entry || now - entry.at > INBOX_DISPOSITION_TTL_MS)) return { status: 'invalid' };
+  if (entries.some(entry => !entry || isExpiredDisposition(entry, now))) return { status: 'invalid' };
   if (entries.some(entry => entry?.status === 'pending')) return { status: 'waiting' };
   const last = entries.reduce((latest, entry) => entry!.at >= latest!.at ? entry : latest)!;
   for (const key of departedKeys) dispositions.delete(key);

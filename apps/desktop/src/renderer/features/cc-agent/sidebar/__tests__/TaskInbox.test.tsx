@@ -705,19 +705,30 @@ describe('clearing Pending', () => {
     }
   });
 
-  it('celebrates when an archive confirmation stays open longer than 30 seconds before confirming', async () => {
+  it.each([true, false])('waits through an expired optimistic archive refresh (confirmed=%s)', async (confirmed) => {
     let now = 2_000_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
     try {
-      let finish!: (result: 'handled') => void;
-      const a = task('a');
-      const props = base([a], () => new Promise<'handled'>(resolve => { finish = resolve; }));
-      const view = render(<TaskInbox {...props} />);
+      let finish!: (result: 'handled' | undefined) => void;
+      const session = task('a', { deviceLinkDeviceId: 'remote' });
+      const props = base([session], () => new Promise<'handled' | undefined>(resolve => { finish = resolve; }));
+      const archivedSessions = [{ ...session, status: 'archived' as const }];
+      const view = render(<TaskInbox {...props} now={now} />);
       fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+      view.rerender(<TaskInbox {...props} now={now} sessions={archivedSessions} />);
+      expect(screen.queryByTestId('confetti')).toBeNull();
+
       now += INBOX_DISPOSITION_TTL_MS + 10_000;
-      await act(async () => finish('handled'));
-      view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }]} />);
-      expect(screen.queryByTestId('confetti')).not.toBeNull();
+      view.rerender(<TaskInbox {...props} now={now} sessions={archivedSessions} />);
+      expect(screen.queryByTestId('confetti')).toBeNull();
+      await act(async () => finish(confirmed ? 'handled' : undefined));
+      if (confirmed) {
+        expect(screen.getByTestId('confetti')).toBeTruthy();
+      } else {
+        expect(screen.queryByTestId('confetti')).toBeNull();
+        view.rerender(<TaskInbox {...props} now={now} />);
+        expect(screen.getByTestId('row').textContent).toBe('a');
+      }
     } finally {
       nowSpy.mockRestore();
     }
