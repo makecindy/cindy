@@ -2626,7 +2626,7 @@ it.each([
     const { createModelGroupHandlers } = await import('../../model-groups/handlersCore.js');
     const { readModelGroupSessionBinding } = await import('../../model-groups/sessionBindings.js');
     const { resolvePluginTaskReadRoute } = await import('../pluginTaskModelRoute.js');
-    const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
+    const { findModelGroupRoute, modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
     const store = createSessionModelChoiceStore(() => db);
     const readRow = async () => (await db.drizzle.select().from(schema.sessions).where(eq(schema.sessions.id, task.taskId)).limit(1))[0]!;
     const route = { type: 'route' as const, id: 'new-route' };
@@ -2657,6 +2657,7 @@ it.each([
       const pick = compile(callback + '\nreturn switchTaskByModelGroup;', {
         ...modelRoute, useCallback: (fn: unknown) => fn, sessionId: task.taskId, session: a,
         pluginEngineTask: true, pluginEngineAgentDeviceId: a.agentDeviceId,
+        modelGroupsConfig: config(), findModelGroupRoute, hasPendingAgentSwitchOperation: () => false,
         t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
         beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
         resolveModelGroup: async () => result, setDetachedBindingKey: () => {},

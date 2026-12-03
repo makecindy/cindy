@@ -159,6 +159,7 @@ import {
   beginAgentSwitchOperation,
   hasPendingAgentSendDispatch,
   hasPendingAgentSwitchOperation,
+  subscribeAgentSwitchPending,
 } from '@/lib/agentSwitchCoordinator';
 import { findModelGroupRoute, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { CindyMakeComposerMask } from '@/components/cindy-make/CindyMakeComposerMask';
@@ -3174,15 +3175,21 @@ function CCAgentSessionContent({
       }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
     taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
+  const taskModelGroupSwitchBusy = useSyncExternalStore(
+    subscribeAgentSwitchPending,
+    () => !!sessionId && hasPendingAgentSwitchOperation(sessionId),
+  );
   const detachTaskModelGroup = useCallback(() => {
-    if (!sessionId) return;
+    if (!sessionId || hasPendingAgentSwitchOperation(sessionId)) return false;
+    const finishSwitch = beginAgentSwitchOperation(sessionId);
     if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);
     const req = modelGroupsTaskDeviceId
       ? unbindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId)
       : unbindModelGroupSession(sessionId);
     void req.then((unbound) => {
       if (unbound) toast.success(t('modelGroups.picker.detached'));
-    });
+    }).finally(finishSwitch);
+    return true;
   }, [sessionId, sessionManagedKey, modelGroupsTaskDeviceId, t]);
   const switchTaskByModelGroup = useCallback(async (
     selection: ModelGroupSelection,
@@ -3192,7 +3199,7 @@ function CCAgentSessionContent({
     if (!sessionId) return false;
     // 和在选择器里点一行同一个顺序保证：已经点了发送就不再换；选路期间占住这个任务的切换门，
     // 这时点发送会等换完，而不是先用旧模型发出去。
-    if (hasPendingAgentSendDispatch(sessionId)) return false;
+    if (hasPendingAgentSendDispatch(sessionId) || hasPendingAgentSwitchOperation(sessionId)) return false;
     const finishSwitch = beginAgentSwitchOperation(sessionId);
     try {
       // 选路期间切到了别的任务：换模型的入口已属于那个任务，这次作废，不动任何一个。
@@ -3270,6 +3277,7 @@ function CCAgentSessionContent({
         active: effectiveManagedBinding?.selection ?? null,
         managedMeta: effectiveManagedBinding,
         onDetach: effectiveManagedBinding ? detachTaskModelGroup : undefined,
+        detachDisabled: taskModelGroupSwitchBusy,
         onSelect: (selection: ModelGroupSelection) => switchTaskByModelGroup(selection),
         // 合并整个供应商的路由也像一个供应商列出来(SSH 除外)：点其中一个模型 = 按这条路由挑成员换过去并纳入持续托管。
         ...(session?.remoteHostId ? {} : {
@@ -3279,7 +3287,7 @@ function CCAgentSessionContent({
         // 管理入口只在本机：另一台电脑的模式在那台上改。
         ...(modelGroupsTaskDeviceId ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
       }
-    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, switchTaskByModelGroup, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
+    : undefined), [modelGroupsInTask, modelGroupsConfig, effectiveManagedBinding, detachTaskModelGroup, taskModelGroupSwitchBusy, switchTaskByModelGroup, session?.remoteHostId, navigate, modelGroupsTaskDeviceId]);
   // 本地隐藏态:点主按钮后立即隐藏,不等新消息入流(视觉连续性,规则 7)。
   // 「忽略/关闭」走 store 的乐观 errorDismissed 更新,无需本地态。
   // 按错误行 clientId 归属(不是 sessionId,review P2):续跑后同一会话再次以
