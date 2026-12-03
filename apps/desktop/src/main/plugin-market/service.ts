@@ -857,6 +857,11 @@ export interface PluginMarketSnapshotOptions {
   onDeferredReconciliationSettled?: () => void;
   /** Main-only completion signal; it is not part of the Renderer snapshot. */
   onDefaultReconciliationOutcome?: (outcome: 'completed' | 'failed') => void;
+  /**
+   * Main-only: rediscover and reconcile custom sources without the official catalog.
+   * Used after a background Git refresh whose cycle already ran the official pass.
+   */
+  customSourcesOnly?: boolean;
   /** Main-only signal when the remote market catalog failed or was skipped due to HTTP 429. */
   onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
   /**
@@ -2233,7 +2238,8 @@ export class PluginMarketService {
     if (options.onConsentHoldsChanged) this.consentHoldsChangedListener = options.onConsentHoldsChanged;
     const owner = getActiveAppSession();
     const ownerKey = marketOwnerKey(owner);
-    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation, ...(options.legacyCatalog ? [true] : [])]);
+    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation,
+      ...(options.legacyCatalog ? [true] : []), ...(options.customSourcesOnly ? ['custom-only'] : [])]);
     const generation = this.installGeneration();
     const existing = this.snapshotFlights.get(key);
     // 只读的发现快照只并入同代次的在途读取；带对账的快照照旧合并（保持对账的串行与执行顺序）。
@@ -2354,7 +2360,8 @@ export class PluginMarketService {
       }
       const local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
       requireSameMarketOwner(owner);
-      if (!options.discoveryOnly) {
+      // A custom-only pass follows an official pass; it must not resume namespace work offline.
+      if (!options.discoveryOnly && !options.customSourcesOnly) {
         getGhostManager().resumePendingResidentsOffline?.(local.ghosts);
       }
       const snapshot: PluginMarketSnapshot = {
@@ -2379,11 +2386,12 @@ export class PluginMarketService {
       }
       return snapshot;
     };
-    if (!getClientEndpoint('pluginApiBaseUrl')) {
+    const endpointConfigured = !!getClientEndpoint('pluginApiBaseUrl');
+    if (!endpointConfigured || options.customSourcesOnly) {
       const customDiscovery = await customDiscoveryPromise;
       return customOnlySnapshot(
         customDiscovery,
-        customSourceNames.length > 0 ? null : 'not-configured',
+        endpointConfigured || customSourceNames.length > 0 ? null : 'not-configured',
       );
     }
     let plugins: VisiblePluginSummary[];
@@ -3239,7 +3247,8 @@ export class PluginMarketService {
     }
     requireSameMarketOwner(owner);
     // Reconcile the newly discovered versions through the existing install policy.
-    return refreshed ? this.snapshot(options) : null;
+    // The caller's cycle already reconciled the official catalog; do not request it again.
+    return refreshed ? this.snapshot({ ...options, customSourcesOnly: true }) : null;
   }
 
   async gitPreflight(): Promise<GitPreflightResult> {

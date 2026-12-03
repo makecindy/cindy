@@ -442,7 +442,7 @@ describe('PluginMarketService 自定义市场聚合', () => {
     try {
       await Promise.all([h.service.refreshCustomGitSourcesForBackground(), h.service.refreshCustomGitSourcesForBackground()]);
       expect(refresh).toHaveBeenCalledExactlyOnceWith('team');
-      expect(snapshot).toHaveBeenCalledOnce();
+      expect(snapshot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customSourcesOnly: true }));
       expect(snapshot.mock.invocationCallOrder[0]).toBeGreaterThan(refresh.mock.invocationCallOrder[0]!);
       expect(h.sourceStore.get('team')?.lastRevision).toBe('new-revision');
       await h.service.refreshCustomGitSourcesForBackground();
@@ -565,6 +565,55 @@ describe('PluginMarketService 自定义市场聚合', () => {
       expect(await background).toBeNull();
       expect(refresh).toHaveBeenCalledOnce();
     } finally { release(); refresh.mockRestore(); }
+  });
+
+  // Unit, PR #4498 review r4783152135: the post-refresh pass re-requested the official
+  // defaults/resolve batches already fetched by the same maintenance cycle. Entry:
+  // snapshot() then refreshCustomGitSourcesForBackground(); observable: the tracked custom
+  // plugin is upgraded while the official API sees no second request. Neighbouring tests
+  // replace snapshot() with a spy, so they could not count official requests.
+  it('upgrades refreshed custom contents without requesting the official catalog again', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-refresh-requests-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '1.0.0' }]);
+    const h = harness([serverSummary()], [{ name: 'team-lib', dir }]);
+    gitSource(h, 'team');
+    const installedDir = path.join(root, 'installed-alpha');
+    fs.mkdirSync(installedDir, { recursive: true });
+    fs.writeFileSync(path.join(installedDir, 'ghost.json'), JSON.stringify(ghostManifest('alpha', '1.0.0')));
+    runtime.ghosts = [{ manifest: ghostManifest('alpha', '1.0.0'), dir: installedDir, enabled: true }];
+    h.ledger.upsertInstallation({
+      pluginId: customMarketPluginId('team-lib', 'alpha'), ghostId: 'alpha',
+      releaseId: customMarketReleaseId('team-lib', 'alpha', '1.0.0'), version: '1.0.0',
+      sha256: 'custom-unverified', scope: 'public', organizationId: null, source: 'local-market',
+      installed: true, updatedAt: '2026-07-30T02:00:00.000Z',
+      sourceKey: marketSourceKey({ type: 'local', path: dir }),
+      manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0')),
+    });
+    const refresh = vi.spyOn(MarketSourceManager.prototype, 'refreshSource').mockImplementation(async name => {
+      // The refreshed contents advance the tracked plugin version.
+      writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha', version: '2.0.0' }]);
+      h.sourceStore.update(name, { lastSyncedAt: new Date().toISOString() });
+      return {} as never;
+    });
+    runtime.install.mockImplementation(async () => {
+      const upgraded = installedGhost(root, 'alpha', '2.0.0');
+      runtime.ghosts = [upgraded];
+      return upgraded;
+    });
+    try {
+      await h.service.snapshot();
+      const official = () => h.api.defaults.mock.calls.length + h.api.resolve.mock.calls.length
+        + h.api.catalog.mock.calls.length + h.api.listAll.mock.calls.length;
+      const officialAfterFullPass = official();
+      expect(officialAfterFullPass).toBeGreaterThan(0);
+      runtime.install.mockClear();
+      await h.service.refreshCustomGitSourcesForBackground();
+      expect(refresh).toHaveBeenCalledExactlyOnceWith('team');
+      expect(runtime.install).toHaveBeenCalledOnce();
+      expect(h.ledger.installationForGhost('alpha')?.version).toBe('2.0.0');
+      expect(official()).toBe(officialAfterFullPass);
+    } finally { refresh.mockRestore(); }
   });
 
   it('never starts Git refresh from ordinary or discovery-only snapshots', async () => {
