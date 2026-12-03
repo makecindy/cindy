@@ -11,6 +11,7 @@ interface ExpansionState {
   after: Rectangle;
   desiredDelta: number;
   contained: boolean;
+  expanding: boolean;
 }
 
 /** Per-window, temporary geometry only; never changes the saved panel proportions. */
@@ -25,26 +26,36 @@ export class SidebarWindowExpansion {
   /** Read the unexpanded window geometry without mutating expansion state. */
   getStandaloneBounds(win: BrowserWindow, screenApi?: WorkAreaScreen): Rectangle {
     const state = this.expanded.get(win);
-    return state ? standaloneTarget(state, win.getBounds(), readMinWidth(win), screenApi) : win.getBounds();
+    if (!state) return win.getBounds();
+    return state.expanding
+      ? { ...state.before }
+      : standaloneTarget(state, win.getBounds(), readMinWidth(win), screenApi);
   }
 
   /**
    * Persist the standalone rectangle even while the combined window is open.
    * `getLiveBounds` stays the real window so Snap / work-area fill detection still
-   * sees it; our own expansion (live equals what we set) reads as the baseline.
+   * sees it; our own expansion (while applying or when live equals what we set)
+   * reads as the baseline.
    */
   persistenceView(win: BrowserWindow, screenApi?: WorkAreaScreen) {
     const open = () => this.expanded.get(win);
     return {
       ...windowStateView(win, () => {
         const state = open();
-        return state ? standaloneTarget(state, win.getBounds(), readMinWidth(win), screenApi) : win.getBounds();
+        if (!state) return win.getBounds();
+        return state.expanding
+          ? { ...state.before }
+          : standaloneTarget(state, win.getBounds(), readMinWidth(win), screenApi);
       }),
       getLiveBounds: () => {
         const live = win.getBounds();
         const state = open();
-        const ours = state && (['x', 'y', 'width', 'height'] as const).every((k) => live[k] === state.after[k]);
-        return ours ? state.before : live;
+        const ours = state && (
+          state.expanding ||
+          (['x', 'y', 'width', 'height'] as const).every((k) => live[k] === state.after[k])
+        );
+        return ours ? { ...state.before } : live;
       },
     };
   }
@@ -67,18 +78,25 @@ export class SidebarWindowExpansion {
     const room = Math.max(0, workArea.x + workArea.width - bounds.x - bounds.width);
     const desiredDelta = this.lastExpansionDelta.get(win) ?? Math.ceil(requested);
     const growth = Math.max(0, Math.min(desiredDelta, room));
-    // Record before setBounds: native resize listeners may persist synchronously.
+    const target = growth > 0 ? { ...bounds, width: bounds.width + growth } : bounds;
+    // Mark expanding across setBounds: native resize listeners can fire synchronously
+    // (before or after bounds update, and even if the OS clamps the result) and read
+    // persistenceView() before setBounds returns.
     const state: ExpansionState = {
       before: bounds,
-      after: bounds,
+      after: target,
       desiredDelta,
       contained: rectInsideWorkArea(bounds, workArea),
+      expanding: growth > 0,
     };
     this.expanded.set(win, state);
-    if (growth > 0) win.setBounds({ ...bounds, width: bounds.width + growth });
-    const after = win.getBounds();
-    state.after = after;
-    return after.width - bounds.width;
+    try {
+      if (growth > 0) win.setBounds(target);
+    } finally {
+      state.expanding = false;
+      state.after = win.getBounds();
+    }
+    return state.after.width - bounds.width;
   }
 }
 

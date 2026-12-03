@@ -159,6 +159,45 @@ describe('sidebar window expansion', () => {
     fresh.update(restarted.native, 0, area);
     expect(restarted.win.getBounds()).toEqual(before);
   });
+  // 测试价值:
+  // - 生产入口与可观察结果: SidebarWindowExpansion.update + manageWindowStatePreservingNormalBounds；
+  //   验证 setBounds 修改矩形后同步触发 resize 事件时，Windows 持久化视图仍记回独立宽度，后续贴满退出不会保存含侧栏的宽度。
+  // - Bug／规则依据: PR #15033 Greptile P1；同步 resize 发生在 setBounds 返回前，state.after 若尚未登记目标矩形会少扣扩宽增量。
+  // - 现有覆盖缺口: 此前 restart 用例在修改 bounds 之前校验 keeper.getBounds() 且未触发 resize 监听。
+  // - 最小失败输入: 900×800 在 win32 展开 400，setBounds 先写 1300 再同步 emit resize，随后窗口贴满工作区读取 keeper.getBounds()。
+  // - tier: unit（纯内存 Electron mock）。
+  it('keeps the standalone normal bounds when setBounds synchronously emits resize on win32', () => {
+    const { win, native, area } = fixture();
+    const listeners = new Map<string, (() => void)[]>();
+    (win as Record<string, unknown>).on = (event: string, listener: () => void) => {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+      return win;
+    };
+    const emit = (event: string) => { listeners.get(event)?.forEach((fn) => fn()); };
+    const controller = new SidebarWindowExpansion();
+    let keeper!: PersistableWindow;
+    manageWindowStatePreservingNormalBounds(
+      { manage: (view) => { keeper = view; } },
+      controller.persistenceView(native),
+      { getDisplayMatching: () => ({ bounds: area, workArea: area }) },
+      'win32',
+    );
+    const before = win.getBounds();
+    let live = before;
+    win.getBounds = () => ({ ...live });
+    win.setBounds.mockImplementation((next) => {
+      live = { ...next };
+      emit('resize');
+    });
+    controller.update(native, 400, area);
+    expect(keeper.getBounds()).toEqual(before);
+    // User then snaps the expanded window to fill the work area; saved normal bounds stay standalone.
+    win.setBounds({ x: -1919, y: 1, width: 1918, height: 1079 });
+    expect(keeper.isMaximized()).toBe(true);
+    expect(keeper.getBounds()).toEqual(before);
+  });
   it('keeps user-added width when opening had no space to expand', () => {
     const { win, native, area } = fixture();
     win.setBounds({ x: -900, y: 40, width: 900, height: 800 });
