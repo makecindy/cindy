@@ -5259,6 +5259,38 @@ it('waits for a verified read before alerting or paging backwards when locating 
   expect(h.alert).toHaveBeenCalledWith('groupChat.quote.unavailable');
 });
 
+// #15046 review, unit: a quiet group shows one clock for two own messages in the same minute, then gains Yesterday
+// while the same timeline stays open or on foreground resume. Prior tests only loaded static dates.
+it.each(['foreground', 'background'])('updates a quiet group after midnight (%s)', async state => {
+  vi.useFakeTimers();
+  const sentAt = new Date(2026, 11, 3, 23, 59, 55).getTime();
+  vi.setSystemTime(sentAt + 2_000);
+  try {
+    h.chat.server = true;
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'zh-CN' });
+    await render(group({ serverBacked: true, messages: [
+      message('late', 1, { authorKind: 'user', isSelf: true, createdAt: sentAt }),
+      message('same-minute', 2, { authorKind: 'user', isSelf: true, createdAt: sentAt + 2_000 }),
+    ] }), 'ready', undefined, '');
+    const time = () => byId('botGroup.selfInlineTime')?.textContent;
+    expect(time()).toBe('23:59');
+    expect(node.querySelectorAll('[data-testid="botGroup.selfInlineTime"]')).toHaveLength(1);
+
+    if (state === 'background') {
+      await act(async () => { h.appState = 'background'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+      vi.setSystemTime(sentAt + 5_000);
+      await act(async () => { h.appState = 'active'; h.appStateListeners.forEach(listener => listener(h.appState)); });
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+
+    expect(time()).toBe('昨天 23:59');
+    expect(byId('botGroup.dateDivider')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // User feedback (2026-12-03), unit: active days get one centered date divider (never 5-minute cuts),
 // sparse 1–2 message days (including self bubbles) fold date + clock inline with zero dividers,
 // system notices across days never create date dividers, and same-speaker messages within 5 minutes merge.

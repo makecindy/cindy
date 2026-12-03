@@ -192,11 +192,12 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
+  timelineDay?: number;
   /** A reply to bring into view; a new nonce repeats the jump. */
   focus?: { messageId: string; nonce: number } | null;
   sharedReplies?: BotGroupSharedReplies;
@@ -565,8 +566,8 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   );
   const rootRows = useMemo(() => projectBotGroupExecutionFailures(root ? [root] : [], executionFailures), [root, executionFailures]);
   const layout = useMemo(
-    () => layoutBotGroupTimeline(replyRows, { allowDateDividers: false, initialDayTimestamp: root?.createdAt ?? null }),
-    [replyRows, root?.createdAt],
+    () => layoutBotGroupTimeline(replyRows, { allowDateDividers: false, initialDayTimestamp: root?.createdAt ?? null, now: timelineDay }),
+    [replyRows, root?.createdAt, timelineDay],
   );
   const lastRealSequenceRef = useRef(0);
   lastRealSequenceRef.current = realReplies[realReplies.length - 1]?.sequence ?? 0;
@@ -736,6 +737,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
         message={message}
         continued={continued}
         inlineDate={inlineDate}
+        timelineDay={inlineDate ? timelineDay : undefined}
         authorName={authorName}
         avatar={{ name: authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
         ownerOf={owned || undefined}

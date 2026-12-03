@@ -95,6 +95,13 @@ export function findFirstUnreadBotReplyClientId(
   return null;
 }
 
+/** Use calendar arithmetic so the interval to the next day follows local DST. */
+export function botTimelineDayStart(timestamp = Date.now(), dayOffset = 0): number {
+  const date = new Date(timestamp);
+  date.setDate(date.getDate() + dayOffset);
+  return date.setHours(0, 0, 0, 0);
+}
+
 function isSameLocalDay(left: Date, right: Date): boolean {
   return (
     left.getFullYear() === right.getFullYear() &&

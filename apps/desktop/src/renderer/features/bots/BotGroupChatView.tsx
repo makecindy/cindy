@@ -1,3 +1,4 @@
+import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupOwnedCompanionLabels, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -1544,9 +1545,28 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => collapseBotGroupMemberJoined(rows),
     [rows],
   );
+  const [timelineDay, setTimelineDay] = useState(botTimelineDayStart);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshDay = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const now = Date.now();
+      setTimelineDay(botTimelineDayStart(now));
+      timer = setTimeout(refreshDay, botTimelineDayStart(now, 1) - now);
+    };
+    refreshDay();
+    document.addEventListener('visibilitychange', refreshDay);
+    window.addEventListener('focus', refreshDay);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshDay);
+      window.removeEventListener('focus', refreshDay);
+    };
+  }, []);
   const layout = useMemo(
-    () => layoutBotGroupTimeline(displayRows, { unreadBoundaryId: firstUnreadId }),
-    [displayRows, firstUnreadId],
+    () => layoutBotGroupTimeline(displayRows, { unreadBoundaryId: firstUnreadId, now: timelineDay }),
+    [displayRows, firstUnreadId, timelineDay],
   );
   const stepNumbers = useMemo(() => botGroupHandoffStepNumbers(realMessages, planById), [realMessages, planById]);
   /** Finish time of each done step (1-based) per plan, from the hand-off messages; stable per content. */
@@ -1812,13 +1832,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const quotable = canQuote && isBotGroupMessageQuotable(message);
             return (
               <Fragment key={adoptedKeysRef.current.get(message.id) ?? message.id}>
-                {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} /> : null}
+                {rowLayout?.dateDivider != null ? <BotGroupDateDivider timestamp={rowLayout.dateDivider} locale={locale} timelineDay={timelineDay} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider /> : null}
                 <BotGroupTimelineItem
                   pluginUi={pluginUi}
                   message={message}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}
                   inlineDate={rowLayout?.inlineDate ?? false}
+                  timelineDay={rowLayout?.inlineDate ? timelineDay : undefined}
                   authorName={authorName}
                   avatar={identity ? avatarById.get(identity.botId) : undefined}
                   ownerOf={owned || undefined}
@@ -1948,7 +1969,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       ) : null}
     </BotGroupChatMain>
     {group.serverBacked && !direct && threadRootId ? (
-      <ChatThreadPanel key={`${group.id}:${threadRootId}`} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
+      <ChatThreadPanel key={`${group.id}:${threadRootId}`} timelineDay={timelineDay} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : group.serverBacked && !direct && threadListOpen ? (

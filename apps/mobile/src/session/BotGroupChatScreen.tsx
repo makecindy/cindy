@@ -94,6 +94,7 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import {
   BOT_MESSAGE_TIME_GROUP_MS,
+  botTimelineDayStart,
   collectBotGroupTimelineMarks,
   formatBotTimelineClock,
   formatBotTimelineDate,
@@ -1435,6 +1436,18 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     }
     return findFirstUnreadBotGroupMessageId(messages, unreadBoundary);
   }, [messages, readBefore, threadRootId, unreadBoundary]);
+  const [timelineDay, setTimelineDay] = useState(botTimelineDayStart);
+  useEffect(() => {
+    if (!active) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const refreshDay = () => {
+      const now = Date.now();
+      setTimelineDay(botTimelineDayStart(now));
+      timer = setTimeout(refreshDay, botTimelineDayStart(now, 1) - now);
+    };
+    refreshDay();
+    return () => clearTimeout(timer);
+  }, [active]);
   const timelineMarks = useMemo(() => collectBotGroupTimelineMarks(
     displayMessages.map((message) => ({
       clientId: message.id,
@@ -1444,9 +1457,10 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     {
       allowDateDividers: !threadRootId,
       unreadBoundaryId: firstNewId,
+      now: timelineDay,
     },
-  ), [displayMessages, firstNewId, threadRootId]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds }), [firstNewId, highlightId, expandedJoinedIds]);
+  ), [displayMessages, firstNewId, threadRootId, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, expandedJoinedIds, timelineDay]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -1517,6 +1531,12 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const revealShare = () => onRevealShare?.(shared?.messageId ?? null);
       const ownMessage = message.authorKind === 'user' && message.isSelf !== false
         && (!message.threadShare || message.threadShare.status === 'available' && message.threadShare.sharedByAuthor);
+      // The surrounding messages already establish the minute of a burst of my own bubbles.
+      const repeatsOwnMinute = ownMessage && previous?.kind === 'message' && previous.authorKind === 'user'
+        && previous.isSelf !== false && previous.createdAt > 0 && !previousHasFooter
+        && !previous.maskAttribution && !message.maskAttribution && !message.threadShare
+        && timeline[timelineIndex - 1]?.kind === 'message' && previous.id !== threadRootId
+        && Math.floor(previous.createdAt / 60_000) === Math.floor(message.createdAt / 60_000);
       const canActionMessage = !selectedImages && !queued && message.kind === 'message' && !message.deleted;
       const quotable = canActionMessage && !readOnlyGroup && !!onReply && isMobileGroupMessageQuotable(message);
       const canReact = canActionMessage && !readOnlyGroup && !!onReact && online;
@@ -1576,7 +1596,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           footer={messageFooter}
           shareThreadHeader={shareThreadHeaderNode}
           onLongPressMessage={canActionMessage ? openMessageMenu : undefined}
-          topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!selectedImages && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={continued} inlineDate={inlineDate} dateLabels={dateLabels} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
+          topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!selectedImages && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={continued} inlineDate={inlineDate} repeatsOwnMinute={repeatsOwnMinute} timelineDay={timelineDay} dateLabels={dateLabels} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
           onMentionBot={onMentionBot}
           quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quotableMessages) : undefined}
           onLocateQuote={message.quote && onLocateMessage ? () => onLocateMessage(message.quote!.messageId) : undefined}
@@ -1603,7 +1623,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const leadingDividers = <>
         {!threadRootId && dateDivider !== null ? (
           <Text style={styles.time} testID="botGroup.dateDivider">
-            {formatBotTimelineDate(dateDivider, i18n.language, Date.now(), dateLabels)}
+            {formatBotTimelineDate(dateDivider, i18n.language, timelineDay, dateLabels)}
           </Text>
         ) : null}
         {message.id === firstNewId && (
@@ -1693,7 +1713,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
 });
 
 function BotGroupTimelineItem({
-  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, topic = false, isRoot = false, onRetrySource, continued = false, inlineDate = false, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
+  groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, topic = false, isRoot = false, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
   plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionBot, interactive = true, active = true,
   joinedNames, joinedExpanded = false, onToggleJoinedExpanded,
 }: {
@@ -1714,6 +1734,8 @@ function BotGroupTimelineItem({
   continued?: boolean;
   /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
   inlineDate?: boolean;
+  repeatsOwnMinute: boolean;
+  timelineDay: number;
   dateLabels?: BotTimelineDateLabels;
   /** 引用回复: how the quoted message reads now. */
   quoteDisplay?: BotGroupQuoteDisplay;
@@ -1823,7 +1845,7 @@ function BotGroupTimelineItem({
   const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
   const headerTime = timed
     ? (inlineDate
-      ? formatBotTimelineInlineTime(message.createdAt, i18n.language, Date.now(), dateLabels)
+      ? formatBotTimelineInlineTime(message.createdAt, i18n.language, timelineDay, dateLabels)
       : formatBotTimelineClock(message.createdAt, i18n.language))
     : '';
   const shareFooter = authoredShare?.edited ? <Text style={styles.threadCaption}>{t('groupChat.thread.edited')}</Text> : null;
@@ -1834,7 +1856,7 @@ function BotGroupTimelineItem({
     const compact = !quoteDisplay && !shareThreadHeader && content.length <= COMPACT_BUBBLE_MAX_CHARS && !content.includes('\n');
     return <View style={styles.userRow} testID="botGroup.message.user">
       <View style={styles.userColumn}>
-        {inlineDate && headerTime ? <Text numberOfLines={1} style={styles.messageTime} testID="botGroup.selfInlineTime">{headerTime}</Text> : null}
+        {headerTime && (inlineDate || !repeatsOwnMinute) ? <Text numberOfLines={1} style={styles.messageTime} testID="botGroup.selfInlineTime">{headerTime}</Text> : null}
         <BotGroupPressableMessage
           variant="bubble"
           disabled={!onLongPressMessage}

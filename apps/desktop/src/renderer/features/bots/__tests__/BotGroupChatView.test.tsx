@@ -4812,6 +4812,30 @@ describe('Telegram / Slack-grade timeline', () => {
     expect(article('今天第一条').querySelector('time')?.textContent).toContain('Today');
   });
 
+  // #15046 review, unit: a mounted group with one self message must reveal Yesterday at local
+  // midnight. Static history tests don't exercise invalidation while the message array stays unchanged.
+  it('refreshes a quiet group across midnight without a new message', async () => {
+    vi.useFakeTimers();
+    const beforeMidnight = new Date(2026, 11, 3, 23, 59, 59).getTime();
+    vi.setSystemTime(beforeMidnight);
+    try {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ messages: [
+        msg({ id: 'late', sequence: 1, createdAt: beforeMidnight, content: '午夜前发的一句', authorKind: 'user', isSelf: true }),
+      ] }) });
+      renderView();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('午夜前发的一句')).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-self-inline-time')).toBeNull();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+
+      expect(screen.getByTestId('bot-group-self-inline-time').textContent).toContain('Yesterday');
+      expect(screen.queryByTestId('bot-group-date-divider')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('folds dates inline without centered dividers on 1-message-per-day stretches including self bubbles', async () => {
     const day1 = new Date(2026, 10, 28, 14, 20, 0).getTime();
     const day2 = new Date(2026, 10, 29, 10, 5, 0).getTime();

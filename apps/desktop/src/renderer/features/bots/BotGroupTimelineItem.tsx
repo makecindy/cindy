@@ -302,11 +302,11 @@ export function BotGroupNameTag({ children, title }: { children: ReactNode; titl
 }
 
 /** One quiet centered line per local day, in the flow like the private chat's time stamps. */
-export function BotGroupDateDivider({ timestamp, locale }: { timestamp: number; locale: string }) {
+export function BotGroupDateDivider({ timestamp, locale, timelineDay }: { timestamp: number; locale: string; timelineDay: number }) {
   return (
     <div data-testid="bot-group-date-divider" className="mt-6 flex select-none justify-center first:mt-0">
       <span className="text-11 leading-4 text-[var(--text-tertiary)]">
-        {formatBotTimelineDate(timestamp, locale)}
+        {formatBotTimelineDate(timestamp, locale, timelineDay)}
       </span>
     </div>
   );
@@ -341,6 +341,7 @@ export interface BotGroupTimelineItemProps {
   continued: boolean;
   /** Fold compact date + clock into this row's timestamp instead of a centered date divider. */
   inlineDate?: boolean;
+  timelineDay?: number;
   /** Author name as this reader sees it (`伙伴名 (主人昵称)` where it applies). */
   authorName: string;
   /** Avatar identity of the author (the organizer on a 安排卡). */
@@ -621,7 +622,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const timed = Number.isFinite(message.createdAt) && message.createdAt > 0;
   const clock = timed ? formatBotTimelineClock(message.createdAt, locale) : '';
   const headerTime = timed
-    ? (props.inlineDate ? formatBotTimelineInlineTime(message.createdAt, locale) : clock)
+    ? (props.inlineDate ? formatBotTimelineInlineTime(message.createdAt, locale, props.timelineDay) : clock)
     : '';
   const dateTime = timed ? new Date(message.createdAt).toISOString() : undefined;
   const selfMember = self ? members.find(member => member.isSelf === true) : undefined;
@@ -661,7 +662,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             <time
               dateTime={dateTime}
               data-testid="bot-group-self-inline-time"
-              className="select-none whitespace-nowrap text-11 leading-4 tabular-nums text-[var(--text-tertiary)]"
+              className="select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]"
             >
               {headerTime}
             </time>
@@ -739,7 +740,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           <span aria-hidden className="w-7 shrink-0" />
           <div data-testid="bot-group-arrangement" className={cn('w-full min-w-0', CHAT_BUBBLE_COLUMN_CLASS)}>
             {props.inlineDate && timed ? (
-              <time dateTime={dateTime} className="mb-1 block select-none whitespace-nowrap text-11 leading-4 tabular-nums text-[var(--text-tertiary)]">
+              <time dateTime={dateTime} className="mb-1 block select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]">
                 {headerTime}
               </time>
             ) : null}
