@@ -717,6 +717,99 @@ describe('plugin engine account pool', () => {
     expect(after.accounts).toHaveLength(4);
   });
 
+  // 2026-12-04 (unit): adding the first account to a plugin engine whose CLI default login was never
+  // signed in persisted the synthetic `default` placeholder alongside the new account, so the
+  // settings page suddenly showed an extra "Account 1 · Sign in required" row above it.
+  // Minimal failing input: no saved pool and `default` confirmed `signed-out`, then `action: 'add'`.
+  it('drops the unused signed-out default placeholder when adding the first account, while preserving real or uncertain defaults', async () => {
+    h.files.clear();
+    h.status.clear();
+    h.status.set('default', { state: 'signed-out' });
+    // Mirror the settings page reading the empty slot before the user clicks Add account.
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'first@example.com' } });
+      return { ok: true };
+    });
+
+    const first = await runPluginEngineAccountCommand({
+      action: 'add', providerId: PROVIDER, loginKey: 'first', methodId: 'api-key', secret: 'sk-first',
+    });
+    expect(first.accounts.map(account => ({ id: account.id, identity: account.identity, status: account.status }))).toEqual([
+      { id: expect.stringMatching(/^cindy-/), identity: 'first@example.com', status: 'ready' },
+    ]);
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(account => account.id)).toEqual([first.accounts[0]!.id]);
+
+    const keepCases: Array<{
+      name: string;
+      prepare: () => Promise<void>;
+      expectedDefaultStatus: 'ready' | 'unavailable' | 'signed-out';
+    }> = [
+      {
+        name: 'default signed in via terminal after an earlier signed-out read',
+        prepare: async () => {
+          h.status.set('default', { state: 'signed-out' });
+          await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+          h.status.set('default', { state: 'signed-in', identity: { email: 'orig@example.com' } });
+        },
+        expectedDefaultStatus: 'ready',
+      },
+      {
+        name: 'default status probe fails (unknown original login)',
+        prepare: async () => {
+          h.status.delete('default');
+        },
+        expectedDefaultStatus: 'unavailable',
+      },
+      {
+        name: 'default was previously confirmed and then signed out',
+        prepare: async () => {
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: [{ id: 'default', paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'orig@example.com' }],
+          }));
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+      {
+        name: 'default has an existing task binding',
+        prepare: async () => {
+          await writePluginEngineBindings(ENGINE, ['task:existing'], 'default', PROVIDER);
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+      {
+        name: 'default has an explicit user setting (paused)',
+        prepare: async () => {
+          await updatePluginEnginePool(ENGINE, pool => ({
+            ...pool,
+            accounts: [{ id: 'default', paused: true, limit: 4, weight: 1 }],
+          }));
+          h.status.set('default', { state: 'signed-out' });
+        },
+        expectedDefaultStatus: 'signed-out',
+      },
+    ];
+
+    for (const entry of keepCases) {
+      h.files.clear();
+      h.status.clear();
+      resetPluginEngineAccountsRuntimeForTests();
+      await entry.prepare();
+      h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+        h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'added@example.com' } });
+        return { ok: true };
+      });
+      const view = await runPluginEngineAccountCommand({
+        action: 'add', providerId: PROVIDER, loginKey: 'k-keep', methodId: 'api-key', secret: 'sk-keep',
+      });
+      expect(view.accounts.map(account => account.id), entry.name).toEqual(['default', expect.stringMatching(/^cindy-/)]);
+      expect(view.accounts[0]?.status, entry.name).toBe(entry.expectedDefaultStatus);
+    }
+  });
+
   // 2026-11-29 (unit): a Google account added to Antigravity signed in fine, but Google refused its
   // quota until the account was verified in a browser; the row showed no quota and no reason, and
   // tasks still went to it. Minimal input: the plugin learns "verify first" only from the quota read

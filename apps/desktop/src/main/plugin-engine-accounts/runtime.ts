@@ -79,6 +79,7 @@ import {
 import {
   DEFAULT_PLUGIN_ENGINE_ACCOUNT,
   effectivePluginEnginePool,
+  readBoundPluginEngineAccountIds,
   readPluginEngineBinding,
   readPluginEnginePool,
   updatePluginEnginePool,
@@ -1787,6 +1788,29 @@ function requireAccount(pool: PluginEnginePoolConfig, ref: PluginEngineProviderR
   return account;
 }
 
+function hasActiveLogin(state: RuntimeState, engineKey: string, accountId: string): boolean {
+  return [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === accountId);
+}
+
+/** True only when the pool still holds nothing but the untouched synthetic `default` slot. */
+function isUntouchedDefaultPool(pool: PluginEnginePoolConfig): boolean {
+  if (pool.accounts.length !== 1) return false;
+  const [only] = pool.accounts;
+  return !!only
+    && only.id === 'default'
+    && !only.paused
+    && !Number.isFinite(effectiveConcurrencyLimit(only))
+    && only.weight === 1
+    && !only.label
+    && !only.lastConfirmedIdentity
+    && !only.reloginIdentity
+    && !pool.placement?.default;
+}
+
+function isConfirmedSignedOutDefault(snapshot: StatusSnapshot | undefined): boolean {
+  return !!snapshot && !snapshot.failed && snapshot.status?.state === 'signed-out' && !displayIdentity(snapshot.status);
+}
+
 async function runLogin(
   state: RuntimeState,
   ref: PluginEngineProviderRef,
@@ -1798,7 +1822,7 @@ async function runLogin(
   beforeLogin?: () => Promise<void>,
 ): Promise<void> {
   const fullKey = `${ref.engineKey}|${loginKey}`;
-  if (state.logins.has(fullKey) || [...state.logins.values()].some(login => login.engineKey === ref.engineKey && login.accountId === accountId))
+  if (state.logins.has(fullKey) || hasActiveLogin(state, ref.engineKey, accountId))
     throw new Error('login_in_progress');
   const dir = dirOf(ref, accountId);
   const login: LoginState = { engineKey: ref.engineKey, accountId, dir, created };
@@ -1886,11 +1910,29 @@ export async function runPluginEngineAccountCommand(
         throw error;
       }
       const identity = displayIdentity(state.status.get(accountKey(ref.engineKey, accountId))?.status);
+      const defaultKey = accountKey(ref.engineKey, 'default');
+      const canDropDefault = (current: PluginEnginePoolConfig): boolean =>
+        ref.suffix === null
+        && isUntouchedDefaultPool(current)
+        && (state.running.get(defaultKey)?.size ?? 0) === 0
+        && !hasActiveLogin(state, ref.engineKey, 'default')
+        && !readBoundPluginEngineAccountIds(ref.engineKey).has('default');
+      let freshDefaultStatus: StatusSnapshot | undefined;
+      if (canDropDefault(effectivePluginEnginePool(ref.engineKey))) {
+        // Freshly confirm the original CLI login is still signed out before discarding its
+        // synthetic placeholder slot, so a terminal sign-in or unreadable original login is kept.
+        freshDefaultStatus = await readStatus(state, ref, 'default', true);
+        assertOwner(state);
+      }
       await withPool(ref, current => {
-        if (current.accounts.length >= MAX_SUBSCRIPTION_ACCOUNTS) throw new Error('Too many subscription accounts');
+        const dropDefault = isConfirmedSignedOutDefault(freshDefaultStatus)
+          && canDropDefault(current)
+          && isConfirmedSignedOutDefault(state.status.get(defaultKey));
+        const baseAccounts = dropDefault ? [] : current.accounts;
+        if (baseAccounts.length >= MAX_SUBSCRIPTION_ACCOUNTS) throw new Error('Too many subscription accounts');
         return {
           ...current,
-          accounts: [...current.accounts, { ...DEFAULT_PLUGIN_ENGINE_ACCOUNT, id: accountId, ...(identity ? { lastConfirmedIdentity: identity } : {}) }],
+          accounts: [...baseAccounts, { ...DEFAULT_PLUGIN_ENGINE_ACCOUNT, id: accountId, ...(identity ? { lastConfirmedIdentity: identity } : {}) }],
           ...(ref.suffix ? { placement: { ...current.placement, [accountId]: ref.suffix } } : {}),
         };
       });
