@@ -2172,6 +2172,28 @@ describe('LibraryVault', () => {
       }
     });
 
+    it('ino=0 卷上无锁冲突的覆盖与非覆盖 rename 照旧成功（存量兼容）', async () => {
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'z/a.txt', content: 'aaa' })).toMatchObject({ ok: true });
+      expect(await vault.write({ path: 'z/b.txt', content: 'bbb' })).toMatchObject({ ok: true });
+      const realLstat = fs.promises.lstat.bind(fs.promises) as (p: fs.PathLike, o?: fs.StatOptions) => Promise<fs.Stats | fs.BigIntStats>;
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, opts?: fs.StatOptions) => {
+        const st = await realLstat(p, opts);
+        if (!opts?.bigint) return st;
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino: 0n });
+      }) as typeof fs.promises.lstat);
+      try {
+        expect(await vault.rename({ from: 'z/a.txt', to: 'z/c.txt' })).toMatchObject({ ok: true });
+        expect(await vault.rename({ from: 'z/c.txt', to: 'z/b.txt', overwrite: true })).toMatchObject({ ok: true });
+      } finally {
+        lstatSpy.mockRestore();
+      }
+      expect(await fs.promises.readFile(path.join(libraryRoot, 'z', 'b.txt'), 'utf8')).toBe('aaa');
+      await expect(fs.promises.access(path.join(libraryRoot, 'z', 'a.txt'))).rejects.toThrow();
+      await expect(fs.promises.access(path.join(libraryRoot, 'z', 'c.txt'))).rejects.toThrow();
+    });
+
     it('win32 退避期间父目录被换成指向库外的链接时，write 与 delete 的重试都中止且不碰库外文件', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
