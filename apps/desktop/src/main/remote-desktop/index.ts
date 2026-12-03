@@ -201,6 +201,12 @@ const permissions = new RemoteDesktopPermissionsService({
       window.focus();
     }
   },
+  // Only the main window shows the guide (RemoteDesktopHost). A window created
+  // later reads the current state on mount, so a missed push needs no replay.
+  guideChanged: () => {
+    const window = getDeepLinkMainWindow();
+    if (window && !window.isDestroyed()) window.webContents.send(DESKTOP_LOCAL.GUIDE_CHANGED);
+  },
 });
 
 let host: WebContents | null = null;
@@ -1073,13 +1079,12 @@ export async function requestRemoteDesktop(
   ) {
     if (value.kind === 'status') return { version: 1, state: await readDesktopLockState() };
     if (value.kind === 'prepare') {
-      const credentials = remoteCredentialHost.currentToken?.();
+      const credentials = remoteCredentialHost.currentIdentity?.();
       if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
       const descriptor = await remoteCredentialHost.configure(
         credentials.realm,
         credentials.membership,
         credentials.authDevice,
-        credentials.token,
       );
       return { version: 1, ready: true, descriptor };
     }

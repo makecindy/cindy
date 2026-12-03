@@ -27,6 +27,19 @@ public enum CredentialError: String, Codable, LocalizedError, CustomNSError {
 @MainActor
 enum CredentialForegroundGate {
   enum State { case active, inactive, background }
+  static func waitForActive(isCurrent: () -> Bool, state: () -> State,
+    now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+    pause: () async throws -> Void = { try await Task.sleep(nanoseconds: 50_000_000) }) async throws {
+    let deadline = now() + 2
+    while isCurrent() {
+      switch state() {
+      case .active: return
+      case .inactive where now() < deadline: try await pause()
+      default: throw CredentialError.applicationInactive
+      }
+    }
+    throw CredentialError.cancelled
+  }
   static func require(isCurrent: Bool, state: State) throws {
     guard isCurrent, state != .background else { throw CredentialError.cancelled }
   }

@@ -50,7 +50,7 @@ import { RemoteViewerConnection } from './connection.js';
 import { EmbeddedLiveScreens } from './embedded.js';
 import type { PluginLiveScreenViews } from './pluginViews.js';
 import { LIVE_SCREEN_RELAY } from '../../shared/liveScreenView.js';
-import { ViewerCredentials } from './credentials.js';
+import { disposeIdleViewerCredentials, ViewerCredentials } from './credentials.js';
 import { readViewerPreferences, writeViewerPreferences } from './preferences.js';
 import { readViewerResolution, writeViewerResolution } from './resolutionMemory.js';
 import { resolveDesktopInputBinary } from '../remote-desktop/inputHost.js';
@@ -204,6 +204,7 @@ export class RemoteDesktopViewerWindows {
       e.controller.dispose();
     }
     this.entries.clear();
+    disposeIdleViewerCredentials();
   }
   private setInputCaptured(entry: Entry, captured: boolean): void {
     entry.inputCaptured = captured;
