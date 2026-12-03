@@ -13486,6 +13486,7 @@
         "settings": {
           "assistantComputer": "実行するコンピュータ",
           "chooseComputer": "コンピュータを選択",
+          "thisComputer": "このパソコン",
           "notifications": {
             "title": "メッセージ通知",
             "all": "すべてのメッセージ",

@@ -574,6 +574,7 @@
   "groupSettings": {
     "assistantComputer": "Execution computer",
     "chooseComputer": "Choose a computer",
+    "thisComputer": "This computer",
     "tabSettings": "Settings",
     "youAreOwner": "You’re the owner",
     "youAreAdmin": "You’re an admin",

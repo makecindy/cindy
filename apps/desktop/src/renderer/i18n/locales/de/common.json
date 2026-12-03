@@ -13667,6 +13667,7 @@
           "accessMenu": "Berechtigungen in dieser Gruppe",
           "assistantComputer": "Ausführender Computer",
           "chooseComputer": "Computer auswählen",
+          "thisComputer": "Dieser Computer",
           "notifications": {
             "title": "Nachrichtenbenachrichtigungen",
             "all": "Alle Nachrichten",

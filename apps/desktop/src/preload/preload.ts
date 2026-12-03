@@ -5704,6 +5704,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
        * absence proves nothing, so nothing may be pruned on it.
        */
       partial?: boolean;
+      accountDirectory?: true;
       displayBudget?: { remainingMs: number };
       /** Server rate-limit deadline (wall-clock ms) for the next directory read. */
       retryAtMs?: number;

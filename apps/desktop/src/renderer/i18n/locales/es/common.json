@@ -13773,6 +13773,7 @@
           "accessMenu": "Permisos aquí",
           "assistantComputer": "Equipo de ejecución",
           "chooseComputer": "Elegir equipo",
+          "thisComputer": "Esta computadora",
           "notifications": {
             "title": "Notificaciones de mensajes",
             "all": "Todos los mensajes",

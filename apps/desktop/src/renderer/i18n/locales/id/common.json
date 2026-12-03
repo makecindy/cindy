@@ -13535,6 +13535,7 @@
         "settings": {
           "assistantComputer": "Komputer pelaksana",
           "chooseComputer": "Pilih komputer",
+          "thisComputer": "Komputer ini",
           "notifications": {
             "title": "Notifikasi pesan",
             "all": "Semua pesan",

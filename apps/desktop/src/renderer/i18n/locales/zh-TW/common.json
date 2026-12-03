@@ -13486,6 +13486,7 @@
         "settings": {
           "assistantComputer": "執行電腦",
           "chooseComputer": "選擇電腦",
+          "thisComputer": "本機",
           "notifications": {
             "title": "訊息通知",
             "all": "所有訊息",
