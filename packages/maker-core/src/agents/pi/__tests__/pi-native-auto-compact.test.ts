@@ -157,7 +157,7 @@ vi.mock("../rpc-client.js", () => ({
   },
 }));
 
-import { buildPiSettingsJsonContent, PiAgent } from "../index.js";
+import { buildPiSettingsJsonContent, codemodeToolEligible, PiAgent } from "../index.js";
 import type { AgentDeps, AgentSessionHandle } from "../../base-agent.js";
 import { AgentStartupStoppedError } from "../../base-agent.js";
 import type { Logger } from "../../../interfaces/logger.js";
@@ -184,6 +184,8 @@ describe("Pi native settings", () => {
       baseDelayMs: 2000,
       provider: { maxRetries: 0 },
     };
+    // codemode 默认不启用（维护者裁决，PR #10212）：settings 默认不携带 defaultTools；
+    // 未来启用 PR 显式传 true 时才写入，且仍走同一资格判定。
     expect(JSON.parse(buildPiSettingsJsonContent(128_000, 75))).toEqual({
       transport: "sse",
       retry,
@@ -200,6 +202,24 @@ describe("Pi native settings", () => {
       compaction: { reserveTokens: 25_000 },
     });
     expect(JSON.parse(buildPiSettingsJsonContent(128_000))).toEqual({ transport: "sse", retry });
+  });
+
+  it("writes defaultTools only when codemode is explicitly enabled, and eligibility stays the single gate", () => {
+    // codex review：settings 单独写 defaultTools 会让 classic Bot 在 buildArgs
+    // 刻意排除 codemode 后仍经内置扩展拿到它。资格与启用两个开关都必须为真。
+    const enabled = JSON.parse(buildPiSettingsJsonContent(128_000, 75, [], undefined, true));
+    expect(enabled.defaultTools).toEqual(["+codemode"]);
+    const disabled = JSON.parse(buildPiSettingsJsonContent(128_000, 75, [], undefined, false));
+    expect(disabled.defaultTools).toBeUndefined();
+    expect(disabled.transport).toBe("sse");
+
+    // 资格判定是唯一口径：review / 受邀者 / classic Bot / hostTools-only 都不合格。
+    expect(codemodeToolEligible({ reviewMode: true })).toBe(false);
+    expect(codemodeToolEligible({ hostedGuest: true })).toBe(false);
+    expect(codemodeToolEligible({ botRuntimeProfile: { projectContext: false } as never })).toBe(false);
+    expect(codemodeToolEligible({ hostToolsOnly: true })).toBe(false);
+    expect(codemodeToolEligible({})).toBe(true);
+    expect(codemodeToolEligible({ botRuntimeProfile: { projectContext: true } as never })).toBe(true);
   });
 });
 

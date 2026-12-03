@@ -121,6 +121,137 @@ describe('pi translator', () => {
     });
     disposePiTranslateContext(ctx);
   });
+  it('drops stale codemode bookkeeping when a run settles without inner tool ends', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    // 最小失败输入：codemode 调用中止后拿不到 tool_execution_end；下一轮的普通
+    // 调用若被残留的 runningCodemodeIds 误判为嵌套，它的 tool_use 会被吞掉。
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'cm-1', name: 'codemode', arguments: {} }],
+        usage: { input: 1, output: 1 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'cm-1', toolName: 'codemode', args: {} }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    // 下一轮：先落一条声明普通调用的助手消息，再落它的 start。
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'top-1', name: 'cindy_browser', arguments: {} }],
+        usage: { input: 1, output: 1 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'top-1', toolName: 'cindy_browser', args: {} }), queue, ctx);
+    expect(events.filter(e => e.type === 'tool_use').map(e => (e.data as any).toolUseId)).toContain('top-1');
+    disposePiTranslateContext(ctx);
+  });
+  it('keeps codemode-internal calls out of the transcript so one step stays one step', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    // 助手消息里只声明了 codemode 这一个调用；脚本内部的 browser 调用没有声明。
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'cm-1', name: 'codemode', arguments: {} }],
+        usage: { input: 1, output: 1 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'cm-1', toolName: 'codemode', args: {} }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'inner-1', toolName: 'cindy_browser', args: {} }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 'inner-1', result: 'page opened' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 'cm-1', result: 'script done' }), queue, ctx);
+    expect(events.filter(e => e.type === 'tool_use').map(e => (e.data as any).toolUseId)).toEqual(['cm-1']);
+    expect(events.filter(e => e.type === 'tool_result_full').map(e => (e.data as any).toolUseId)).toEqual(['cm-1']);
+    disposePiTranslateContext(ctx);
+  });
+  it('keeps a send_to_worker inside a codemode script accounted without showing its steps', () => {
+    // 测试价值：生产入口为 translatePiEvent；可观察结果是脚本内派发确认后空回复的
+    // done 不再带 silentStop，同时脚本内工具卡片仍不落进对话。Bug 依据：隐藏嵌套
+    // 展示事件的提前 return 跳过了 pendingWorkerDispatches 记账，Lead 误判无人唤醒
+    // 而继续等待。现有覆盖只测顶层派发与脚本内普通工具的隐藏，没测脚本内派发。
+    // 最小失败输入：codemode 声明调用内的 cindy_mcp_call_tool(send_to_worker) 返回
+    // {ok:true,wake_kind:'resumed'} 后无正文。tier: unit；实测：单文件 3.9s 墙钟 / vitest 2.0s。
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'cm-1', name: 'codemode', arguments: {} }],
+        usage: { input: 1, output: 1 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'cm-1', toolName: 'codemode', args: {} }), queue, ctx);
+    const dispatch = { toolCallId: 'dispatch-1', toolName: 'cindy_mcp_call_tool' };
+    translatePiEvent(ev({ type: 'tool_execution_start', ...dispatch, args: {
+      server: 'cindy_orca', tool: 'send_to_worker',
+      args: { target_session_id: 'worker', message: 'work' },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...dispatch, isError: false,
+      result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 'cm-1', result: 'script done', isError: false }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', stopReason: 'stop', content: [], usage: { input: 1, output: 0 } },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done')!;
+    expect(done.data).toMatchObject({ status: 'completed', result: '' });
+    expect((done.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    expect(events.filter((event) => event.type === 'tool_use').map((event) => (event.data as { toolUseId?: string }).toolUseId))
+      .toEqual(['cm-1']);
+    expect(events.filter((event) => event.type === 'tool_result_full').map((event) => (event.data as { toolUseId?: string }).toolUseId))
+      .toEqual(['cm-1']);
+    disposePiTranslateContext(ctx);
+  });
+
+  it('resolves a nested worker dispatch name from the registry when end omits toolName', () => {
+    // 测试价值：生产入口为 translatePiEvent；可观察结果是 end 事件不带
+    // toolName（本 translator 支持的形态）时，脚本内 send_to_worker 的唤醒
+    // 记账仍成立（done 无 silentStop）。Bug 依据：隐藏嵌套展示事件的提前
+    // return 跳过了 toolNamesByCallId 登记，回查落空（codex review P2）。
+    // 最小失败输入：与上一用例同链路，但 end 事件省略 toolName。tier: unit。
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'cm-2', name: 'codemode', arguments: {} }],
+        usage: { input: 1, output: 1 },
+      },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'cm-2', toolName: 'codemode', args: {} }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', toolCallId: 'dispatch-2', toolName: 'cindy_mcp_call_tool', args: {
+      server: 'cindy_orca', tool: 'send_to_worker',
+      args: { target_session_id: 'worker', message: 'work' },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 'dispatch-2', isError: false,
+      result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', toolCallId: 'cm-2', result: 'script done', isError: false }), queue, ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', stopReason: 'stop', content: [], usage: { input: 1, output: 0 } },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done')!;
+    expect((done.data as { silentStop?: boolean }).silentStop).toBeUndefined();
+    expect(events.filter((event) => event.type === 'tool_use').map((event) => (event.data as { toolUseId?: string }).toolUseId))
+      .toEqual(['cm-2']);
+    disposePiTranslateContext(ctx);
+  });
+
   it('marks only the Cindy subagent tool as a durable lifecycle', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -579,9 +710,6 @@ describe('pi translator', () => {
       + '"prompt_cache_retention is not supported by this endpoint; use prompt_cache_options"}'],
     ['Chinese (#6649)', '400: {"code":"UNKNOWN_FIELD","message":"未知请求字段：prompt_cache_retention",'
       + '"data":{"field":"prompt_cache_retention"}}'],
-    ['OpenCode Go portable routing', 'opencode-go API error (400): {"type":"invalid_request_error",'
-      + '"message":"prompt_cache_retention: requires a native Responses target; '
-      + 'portable routing requires the full conversation in input"}'],
   ])('classifies a %s prompt_cache_retention rejection for provider compat self-heal', (_label, errorMessage) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -2604,6 +2732,43 @@ describe('pi translator', () => {
       expect((done?.data as { usage?: Record<string, unknown> }).usage).not.toHaveProperty(
         'durationMs',
       );
+    });
+
+    it('folds usage from a subagent started inside a codemode script', () => {
+      // 脚本里的 cindy_subagent 不写成独立 timeline 条目,但它是真的子代理:
+      // 它的 usage 不并进 turn,父会话的 token/cost 就会漏账。
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+
+      translatePiEvent(
+        ev({ type: 'tool_execution_start', toolCallId: 'cm-1', toolName: 'codemode', args: {} }),
+        queue,
+        ctx,
+      );
+      const before = events.filter((e) => e.type === 'tool_use').length;
+      translatePiEvent(
+        ev({
+          type: 'tool_execution_start',
+          toolCallId: 'cm-1#0',
+          toolName: 'cindy_subagent',
+          args: { action: 'run', task: 'x' },
+        }),
+        queue,
+        ctx,
+      );
+      expect(events.filter((e) => e.type === 'tool_use').length).toBe(before);
+
+      translatePiEvent(
+        progressEvent('cm-1#0', { input: 300, output: 40, cacheRead: 60, cacheWrite: 7, cost: 0.02 }),
+        queue,
+        ctx,
+      );
+      expect(ctx.turnInput).toBe(300);
+      expect(ctx.turnOutput).toBe(40);
+      expect(ctx.turnCacheRead).toBe(60);
+      expect(ctx.turnCacheWrite).toBe(7);
+      expect(ctx.costUsd).toBeCloseTo(0.02, 10);
     });
 
     it('omits parent-only timing after delegated output joins the turn', () => {

@@ -643,7 +643,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
     expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
-    expect(captured.args).not.toContain('--tools');
+    // codemode 默认启用暂缓（维护者裁决，PR #10212）：合格会话也不自动授予，
+    // argv 与 settings 两个授予点都必须保持沉默；启用 PR 翻 CODEMODE_DEFAULT_ENABLED。
+    expect(captured.args).not.toContain('+codemode');
+    expect(JSON.parse(readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8'))
+      .defaultTools).toBeUndefined();
     expect(captured.env.PI_OFFLINE).toBe('1');
     expect(captured.env.PI_CACHE_RETENTION).toBe('long');
     const privateRgPath = captured.env.CINDY_PI_MANAGED_RG_PATH;
@@ -722,6 +726,22 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     // A remote computer's prompts must not reach this computer's owner.
     expect(captured.env.CINDY_INPUT_HANDOFF_ROUTE).toBe(mode === 'local' ? 'route-askpass' : undefined);
     await handle.close();
+  });
+
+  it('does not grant codemode to resumed sessions while default enablement is withheld', async () => {
+    const deps = buildDeps();
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'codemode-resume',
+      workingDir: cwd,
+      model: 'm',
+    });
+    try {
+      // 默认启用暂缓期间，resume 也不再自动补 +codemode；显式 --tools 由调用方自带。
+      expect(captured.args).not.toContain('+codemode');
+      expect(captured.args).not.toContain('builtin:codemode');
+    } finally {
+      await handle.close();
+    }
   });
 
   it('lets Pi discover user-installed packages natively instead of gating them on Cindy metadata', async () => {
@@ -3388,6 +3408,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(captured.args[toolsIndex + 1]).toBe('read,grep,find,ls');
       expect(captured.args).toContain('--no-approve');
       expect(captured.args).toContain('--no-extensions');
+      // review 会话不合格，codemode 侧门（builtin:codemode）也不得开启。
+      expect(captured.args).not.toContain('builtin:codemode');
       expect(captured.args).not.toContain('--skill');
       expect(captured.env.CINDY_PI_PACKAGE_MANAGEMENT).toBeUndefined();
       expect(captured.mcpVendorOptions).toBeUndefined();
@@ -3474,6 +3496,10 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     });
     try {
       expect(captured.args).not.toContain('--tools');
+      // codex review：Bot 在 buildArgs 被刻意排除 codemode 后，settings 的 defaultTools
+      // 也不得再经内置扩展把工具发给它——两个授予点共用同一资格判定。
+      expect(JSON.parse(readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8'))
+        .defaultTools).toBeUndefined();
       expect(captured.mcpVendorOptions).toBeDefined();
       expect(captured.mcpMemoryEnabled).toBe(true);
       const extensionPaths = captured.args.flatMap((arg, index) =>

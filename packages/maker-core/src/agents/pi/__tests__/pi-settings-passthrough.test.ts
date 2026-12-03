@@ -48,7 +48,8 @@ describe('mergePiUserSettingsPassthrough (#3643)', () => {
     });
     const merged = JSON.parse(mergePiUserSettingsPassthrough(built, existing));
     expect(merged.shellPath).toBeUndefined();
-    // 白名单之外的键(defaultTools 会与 bridge 工具面冲突)不透传。
+    // 用户写的 defaultTools(会与 bridge 工具面冲突)不透传；codemode 默认不启用
+    // （维护者裁决，PR #10212），built 不携带 defaultTools，合并结果也不得出现该键。
     expect(merged.defaultTools).toBeUndefined();
     // Cindy 自有 compaction 以新生成内容为准。
     expect(merged.compaction).toEqual(JSON.parse(built).compaction);

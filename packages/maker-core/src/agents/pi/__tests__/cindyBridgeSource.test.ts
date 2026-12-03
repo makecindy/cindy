@@ -201,6 +201,140 @@ const canLinkFile = (() => {
   }
 })();
 
+/**
+ * 装载 tool_call handler。
+ * 脚本内部调用在 Pi 里的 event 形状与顶层调用相同（没有「嵌套」字段），
+ * 所以这条测试同时用几种「可能被未来代码当作嵌套标记」的附加字段做对照：
+ * 只要某个附加字段能改变判定，就说明门可以用「包在脚本里」绕过。
+ */
+function loadToolCallHandlerForNested(options: {
+  mode: string;
+  agentHomeDir?: string;
+  asks: unknown[];
+  decisions: unknown[];
+}) {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const handlerStart = source.indexOf("  pi.on('tool_call', async");
+  const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const compiled = ts.transpileModule(
+    source.slice(handlerStart, handlerEnd) + '\nresult = true;',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const sandbox: Record<string, unknown> = {
+    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
+    result: undefined,
+    guestToolGate: null,
+    JSON, Set, Promise, path,
+    process: { env: options.agentHomeDir ? { PI_CODING_AGENT_DIR: options.agentHomeDir } : {} },
+    PERMISSION_TITLE: 'cindy:permission',
+    TURN_CHANGE_CAPTURE_TITLE: 'cindy:turn-change-capture',
+    PERMISSION_ALLOW: 'allow',
+    SUBAGENT_RUN_DIR_ENV: 'CINDY_PI_SUBAGENT_RUN_DIR',
+    CINDY_HOSTED: null,
+    CINDY_MCP_LIST_TOOLS: 'cindy_mcp_list_tools',
+    CINDY_MCP_CALL_TOOL: 'cindy_mcp_call_tool',
+    CINDY_DIRECT_BOT_TOOLS: new Set<string>(),
+    CINDY_LIST_MACHINES_TOOL: 'list_machines',
+    CINDY_ASYNC_QUESTION_TOOL: 'ask_user_question_async',
+    CINDY_MANAGE_QUESTIONS_TOOL: 'manage_user_questions',
+    CINDY_INPUT_HANDOFF_TOOL: 'request_input_handoff',
+    CINDY_BOT_MEMORY_TOOL: 'cindy_memory',
+    toolsDisabledForTurn: () => false,
+    currentPermissionState: () => ({ reviewOnly: false, mode: options.mode, writableRoots: [] }),
+    normalizeReviewReadInput: () => true,
+    READONLY_BUILTINS: new Set(['read', 'grep', 'find', 'ls']),
+    FILE_WRITE_BUILTINS: new Set(['edit', 'write']),
+    bashInputReadEvidence: () => ({ targets: ['/home/u/.ssh/id_rsa'], unresolved: false }),
+    powershellInputReadEvidence: () => ({ targets: [], unresolved: false }),
+    collectReadonlyCredentialEvidence: () => ({ paths: [], touchesCredential: false }),
+    collectResolvedCredentialPaths: (paths: string[]) => paths,
+    commandReadsProcessEnviron: () => false,
+    touchesCredentialPath: (paths: string[]) => paths.some((entry) => entry.endsWith('id_rsa')),
+    resolvedCredentialEvidenceForHost: () => ['/home/u/.ssh/id_rsa'],
+    isInsideRoot: (target: string, root: string) => Boolean(target && root && target.startsWith(root)),
+    resolveFileWriteTargetPath: (target: string) => (target ? path.resolve(target) : null),
+    isCindyShellTool: (name: unknown) => name === 'bash' || name === 'powershell',
+    resolveWritableRootsForHost: () => [],
+    mcpGateway: {
+      resolveHookedCall: (_name: string, input: any) => (input && input.server ? { qualifiedName: `${input.server}/${input.tool}`, args: input.args ?? {} } : undefined),
+      isSchemaDisclosed: () => true,
+      markPermissionSkipped: () => undefined,
+      rememberApproval: () => undefined,
+      approvalDefinition: () => undefined,
+    },
+    permissionDenialReason: (decision: unknown) => { options.decisions.push(decision); return 'blocked by Cindy'; },
+  };
+  runInNewContext(compiled, sandbox);
+  return handlers.get('tool_call')!;
+}
+
+it('applies the same per-call approval to calls made inside a script in Ask, Auto and Full Access', async () => {
+  const asks: unknown[] = [];
+  const decisions: unknown[] = [];
+  const events = [
+    { toolName: 'bash', input: { command: 'cat ~/.ssh/id_rsa' } },
+    { toolName: 'edit', input: { path: '/repo/src/a.ts' } },
+    { toolName: 'write', input: { path: '/repo/src/b.ts' } },
+    { toolName: 'cindy_mcp_call_tool', input: { server: 'cindy', tool: 'list_machines', args: {} } },
+  ];
+  const makeCtx = (sink: unknown[] = asks) => ({
+    isIdle: () => true,
+    ui: {
+      confirm: async () => true,
+      input: async (_title: string, payload: string) => {
+        sink.push(JSON.parse(payload));
+        return 'allow';
+      },
+    },
+  });
+  const nestedMarkers = [
+    {},
+    { parentToolCallId: 'call-codemode-1' },
+    { scope: 'codemode' },
+    { codemode: { scriptId: 'script-1' } },
+  ];
+
+  const matrix: Record<string, Record<string, unknown>> = {};
+  for (const mode of ['default', 'acceptEdits', 'bypassPermissions']) {
+    const toolCall = loadToolCallHandlerForNested({ mode, asks, decisions });
+    for (const base of events) {
+      const results: unknown[] = [];
+      for (const marker of nestedMarkers) {
+        results.push(await toolCall({ ...base, toolCallId: `call-${mode}-${base.toolName}`, ...marker }, makeCtx()));
+      }
+      // 同一次调用带不带「嵌套」附加字段，判定必须完全一致。
+      for (const result of results) expect(result).toEqual(results[0]);
+      matrix[mode] = matrix[mode] ?? {};
+      matrix[mode][base.toolName] = results[0];
+    }
+  }
+
+  // Ask 与 Auto 由 Host 审批策略区分，bridge 对这两档都逐个询问；Full Access 才放行。
+  for (const toolName of ['bash', 'edit', 'write', 'cindy_mcp_call_tool']) {
+    expect(matrix.default[toolName]).toBeUndefined();
+    expect(matrix.acceptEdits[toolName]).toBeUndefined();
+    expect(matrix.bypassPermissions[toolName]).toBeUndefined();
+  }
+  // 4 类工具 × 4 种附加字段 × Ask/Auto 两档 = 32 次询问，每次调用各问一次。
+  expect(asks).toHaveLength(4 * 4 * 2);
+
+  // 控制面写（agent 运行时目录）即使 Full Access 也必须确认。
+  const controlAsks: unknown[] = [];
+  const control = loadToolCallHandlerForNested({
+    mode: 'bypassPermissions',
+    agentHomeDir: '/repo/.cindy-agent',
+    asks: controlAsks,
+    decisions: [],
+  });
+  const controlResults = await Promise.all([
+    control({ toolName: 'write', toolCallId: 'call-cp-1', input: { path: '/repo/.cindy-agent/models.json' } }, makeCtx(controlAsks)),
+    control({ toolName: 'write', toolCallId: 'call-cp-2', input: { path: '/repo/.cindy-agent/perm.json' }, codemode: { scriptId: 's2' } }, makeCtx(controlAsks)),
+  ]);
+  expect(controlResults).toEqual([undefined, undefined]);
+  expect(controlAsks.length).toBeGreaterThanOrEqual(2);
+});
+
 type ReviewSearchHelpers = {
   collectReadonlyCredentialEvidence: (
     toolName: string,

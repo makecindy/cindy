@@ -1820,11 +1820,34 @@ export function mergePiUserSettingsPassthrough(
   return JSON.stringify(built, null, 2) + '\n';
 }
 
+/**
+ * codemode 工具授予资格的唯一判定。argv(`--tools +codemode`)与 settings(`defaultTools`)
+ * 两个授予点都必须经由它——资格口径只允许存在这一份，避免 settings 单独把 codemode
+ * 发给 buildArgs 已刻意排除的会话形态(codex review)。
+ */
+// codemode 默认启用开关（维护者裁决，PR #10212 review）：默认关闭，只允许
+// 显式 --tools +codemode 的会话使用；通过 UI 呈现、主模型对比、授予门控
+// 三道门槛后，由单独的 PR 把这里翻回 true 并同步 settings 与 argv 两个授予点。
+const CODEMODE_DEFAULT_ENABLED = false;
+
+export function codemodeToolEligible(input: {
+  reviewMode?: boolean;
+  hostedGuest?: boolean;
+  botRuntimeProfile?: Parameters<typeof isolatedBotProfile>[0];
+  hostToolsOnly?: boolean;
+}): boolean {
+  return !input.reviewMode
+    && !input.hostedGuest
+    && !isolatedBotProfile(input.botRuntimeProfile)
+    && !input.hostToolsOnly;
+}
+
 export function buildPiSettingsJsonContent(
   contextWindow: number,
   piCompactionPct?: number,
   packages: readonly PiNativePackageEntry[] = [],
   workingContextWindow?: number,
+  codemodeDefault = false,
 ): string {
   const effectiveContextWindow = contextWindow > 0 ? contextWindow : 128_000;
   // Pi also uses model.contextWindow to clamp request max_tokens (including a
@@ -1836,6 +1859,10 @@ export function buildPiSettingsJsonContent(
     ? undefined
     : Math.max(1, Math.ceil(effectiveContextWindow - budget * ((piCompactionPct ?? 90) / 100)));
   return JSON.stringify({
+    // Native codemode is opt-in upstream; `+name` keeps the inherited tool set and only adds it.
+    // Ineligible sessions (classic Bot / review / hosted guest / host-tools-only) must not
+    // receive codemode through settings either — same eligibility as the `--tools` grant.
+    ...(codemodeDefault ? { defaultTools: ['+codemode'] } : {}),
     transport: 'sse',
     retry: {
       enabled: true,
@@ -2222,12 +2249,14 @@ export class PiAgent extends BaseAgent {
     piCompactionPct?: number,
     packages: readonly PiNativePackageEntry[] = [],
     workingContextWindow?: number,
+    codemode: boolean = true,
   ): string {
     return buildPiSettingsJsonContent(
       contextWindow && contextWindow > 0 ? contextWindow : 128_000,
       piCompactionPct,
       packages,
       workingContextWindow,
+      codemode,
     );
   }
 
@@ -2254,6 +2283,8 @@ export class PiAgent extends BaseAgent {
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
       compactionModelOverrides?: Record<string, { reserveTokens: number }>;
+      /** codemode 授予资格：写 settings 的路径必须显式携带，不留隐含默认。 */
+      codemode: boolean;
     },
   ): Promise<string> {
     let built = this.buildCurrentPiSettingsJson(
@@ -2261,6 +2292,7 @@ export class PiAgent extends BaseAgent {
       opts.piCompactionPct,
       opts.packages,
       opts.workingContextWindow ?? opts.sessionContextWindowBudget ?? undefined,
+      opts.codemode,
     );
     if (opts.compactionModelOverrides) {
       const settings = JSON.parse(built);
@@ -2319,7 +2351,9 @@ export class PiAgent extends BaseAgent {
       piCompactionPct?: number;
       packages?: readonly PiNativePackageEntry[];
       disabledSkills?: DisabledSkillLaunchSnapshot;
-    } = {},
+      /** codemode 授予资格：写 settings 的路径必须显式携带，不留隐含默认。 */
+      codemode: boolean;
+    },
   ): Promise<void> {
     const settingsJsonPath = joinRemotePosixPath(agentHome, 'settings.json');
     const settingsJsonContent = await this.buildSettingsJsonPreservingUserKeys(
@@ -2342,14 +2376,16 @@ export class PiAgent extends BaseAgent {
    */
   private async writeModelsJson(
     agentHome: string,
-    nativeProviders: PiNativeProviderSpec[] = [],
-    retainedRuntimeModel?: ModelDescriptor,
-    gatewayProviderId?: string | null,
+    nativeProviders: PiNativeProviderSpec[],
+    retainedRuntimeModel: ModelDescriptor | undefined,
+    gatewayProviderId: string | null | undefined,
     opts: {
       remote?: boolean;
       fileOps?: PiRemoteFileOps;
       preview?: boolean;
       offlineValidationOnly?: boolean;
+      /** codemode 授予资格：settings.json 的 defaultTools 与 argv --tools 同一判定。 */
+      codemode: boolean;
       /** Current model context window used to translate the Pi percentage setting. */
       contextWindow?: number;
       workingContextWindow?: number;
@@ -2370,7 +2406,7 @@ export class PiAgent extends BaseAgent {
       /** 受邀者分享的不是 Cindy 网关：网关 provider 块不写任何模型(Pi 选不到网关路由)。 */
       omitGatewayModels?: boolean;
       allowedModelIds?: readonly string[];
-    } = {},
+    },
   ): Promise<{
     cacheRoutes: Map<string, PiCacheCompatibility>;
     gatewayImageInputByModel: Map<string, boolean>;
@@ -2615,7 +2651,7 @@ export class PiAgent extends BaseAgent {
       // 同一口径)，否则顶层 reserveTokens 会被同模型的 model-level override 盖掉。
       const effectiveWorkingWindow = opts.sessionContextWindowBudget ?? workingWindow;
       const pct = this.deps.resolveModelCompactionPct?.(source, sourceModel) ?? opts.piCompactionPct;
-      const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow));
+      const settings = JSON.parse(buildPiSettingsJsonContent(window, pct, [], effectiveWorkingWindow, true));
       compactionModelOverrides[`${provider}/${id}`] = { reserveTokens: settings.compaction?.reserveTokens ?? 16_384 };
     };
     for (const model of models) addBudget(PI_PROVIDER_ID, model.id, model.contextWindow,
@@ -2783,6 +2819,17 @@ export class PiAgent extends BaseAgent {
     // 受邀者(另一个账号)：本机用户的 Pi 包、扩展、托管技能、全局说明与技能偏好都不进入会话，
     // 受邀者带来的项目扩展也不在本机执行；说明文件只取会话目录内的(见 device-hosted-guest.ts)。
     const hostedGuest = hosted?.guest === true;
+    // codemode 授予资格在 startSession 只算一次：settings(defaultTools)与
+    // argv(--tools +codemode)两个授予点共用同一结果，见 codemodeToolEligible。
+    // 维护者裁决（PR #10212 review）：默认全量启用暂缓，先过 UI 呈现、主模型
+    // 对比与授予门控三道门槛，后续单独 PR 再开默认；当前只有显式 --tools
+    // +codemode 的会话（resume 等）能用它，准入判定保持同一份资格。
+    const appendCodemodeTool = CODEMODE_DEFAULT_ENABLED && codemodeToolEligible({
+      reviewMode,
+      hostedGuest,
+      botRuntimeProfile: opts.botRuntimeProfile,
+      hostToolsOnly: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly,
+    });
     const nativeRecovery = !reviewMode && !remote && !opts.deviceHosted && opts.sessionId
       ? this.deps.nativeRecoveryObserver?.(opts.sessionId)
       : undefined;
@@ -3452,6 +3499,7 @@ export class PiAgent extends BaseAgent {
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        codemode: appendCodemodeTool,
       });
       configHome = joinRemotePosixPath(
         agentHome,
@@ -3470,6 +3518,7 @@ export class PiAgent extends BaseAgent {
         sessionContextWindowBudget,
         piCompactionPct: sessionPiAutoCompactPct,
         runtimeBinaryPath: sessionRuntimeBinaryPath,
+        codemode: appendCodemodeTool,
         ...(guestOmitsGateway ? { omitGatewayModels: true } : {}),
         ...(hostedGuest ? { allowedModelIds: hosted?.guestProvider?.modelIds } : {}),
       },
@@ -4138,6 +4187,7 @@ export class PiAgent extends BaseAgent {
             workingContextWindow: startupWorkingContextWindow,
             piCompactionPct: sessionPiAutoCompactPct,
             packages: nativePackagePaths,
+            codemode: appendCodemodeTool,
           });
         } catch {
           // Projection runs after config/runtime files and the MCP session route
@@ -4269,6 +4319,9 @@ export class PiAgent extends BaseAgent {
         await writeFile(taskSystemPromptPath, taskSystemPrompt, 0o600);
       }
 
+      // Pi 的 resume 用会话记录里的工具集，settings 的 defaultTools 对既有会话不再生效；
+      // 非收紧模式补 +codemode，否则老会话重启多少次都拿不到它。
+      // appendCodemodeTool 由 startSession 前部的 codemodeToolEligible 统一判定。
       const buildArgs = (projectResourceArgs: readonly string[]): string[] => [
         '--mode',
         'rpc',
@@ -4276,7 +4329,12 @@ export class PiAgent extends BaseAgent {
         // --prompt-template / --extension pass original in-repo paths without
         // trusting `.pi/settings.json` or auto-installing project packages.
         '--no-approve',
+        // 上游口径：无原生扩展包时锁定扩展面；codemode 是 pi 的内置扩展，
+        // --no-extensions 会连它一起关掉，授予时须显式补回。补回与
+        // --tools +codemode 同源同判（appendCodemodeTool）：不给 codemode 的
+        // 会话（经典 Bot / 受邀者等）也不能经 builtin:codemode 侧门拿到它。
         ...(nativePackagePaths.length === 0 ? ['--no-extensions'] : []),
+        ...(appendCodemodeTool ? ['-e', 'builtin:codemode'] : []),
         '--session-dir',
         sessionDir,
         '--provider',
@@ -4284,6 +4342,7 @@ export class PiAgent extends BaseAgent {
         '--model',
         initialWireModel,
         ...(reviewMode ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(appendCodemodeTool ? ['--tools', '+codemode'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         // Classic Bot sessions must not absorb project/global AGENTS.md or CLAUDE.md from
         // the cwd chain — their context is the Bot profile. V2 teammates load them like any task.
@@ -7446,7 +7505,7 @@ export class PiAgent extends BaseAgent {
     ): number => {
       const settings = JSON.parse(buildPiSettingsJsonContent(window,
         this.deps.resolveModelCompactionPct?.(source, model) ?? sessionPiAutoCompactPct, [],
-        budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined));
+        budget ?? this.deps.resolveModelContextLimit?.(source, model) ?? undefined, true));
       return settings.compaction?.reserveTokens ?? 16_384;
     };
     const loopbackProxyRebuildReason = 'Pi must restart to apply the changed loopback provider proxy bypass';
@@ -7603,6 +7662,7 @@ export class PiAgent extends BaseAgent {
           sessionContextWindowBudget: previewBudget,
           piCompactionPct: sessionPiAutoCompactPct,
           runtimeBinaryPath: sessionRuntimeBinaryPath,
+          codemode: appendCodemodeTool,
           packages: nativePackagePaths, disabledSkills: disabledSkillLaunch,
           ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
       );
@@ -7748,6 +7808,7 @@ export class PiAgent extends BaseAgent {
             sessionContextWindowBudget,
             piCompactionPct: sessionPiAutoCompactPct,
             runtimeBinaryPath: sessionRuntimeBinaryPath,
+            codemode: appendCodemodeTool,
             packages: nativePackagePaths,
             disabledSkills: disabledSkillLaunch,
             ...(guestOmitsGateway ? { omitGatewayModels: true } : {}) },
@@ -8126,6 +8187,7 @@ export class PiAgent extends BaseAgent {
           sessionContextWindowBudget,
           piCompactionPct: sessionPiAutoCompactPct, packages: nativePackagePaths,
           disabledSkills: disabledSkillLaunch,
+          codemode: appendCodemodeTool,
         });
         ctx.contextWindow = verifiedWindow;
         // 任务预算不能在这里被模型级上限顶掉:下一次预演要按同一个口径算保留量。
@@ -9544,6 +9606,9 @@ export class PiAgent extends BaseAgent {
     const forkHome = joinRemotePosixPath(agentHome, 'fork-tmp', randomBytes(8).toString('hex'));
     await this.writeModelsJson(forkHome, [], undefined, undefined, {
       offlineValidationOnly: true,
+      // fork 的工具面由子代理 runner 的 --tools 决定；settings 形态保持不变(true)，
+      // 不在本 PR 改变 fork 的默认工具授予。
+      codemode: true,
     });
 
     // fork 全程离线(clone/fork 是纯 session 文件操作),真凭证拿不到也不影响;
