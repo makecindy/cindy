@@ -155,7 +155,11 @@ describe('createDeviceLinkSettingsClient & RemoteSchedulesSection', () => {
 
     // When inflight > 0, pausing prompts confirmation before invoking maker:schedule:pause.
     inflightCount = 2;
-    fireEvent.click(screen.getByRole('switch'));
+    // 运行中的「立即运行」会把这一行标忙、禁用开关；等它回到可用再点，
+    // 否则慢设备上这一下会被吞掉，确认框永远不出现（Linux shard 5 曾偶发失败）。
+    const toggle = screen.getByRole('switch') as HTMLButtonElement;
+    await waitFor(() => expect(toggle.disabled).toBe(false));
+    fireEvent.click(toggle);
     const confirmBtn = await screen.findByRole('button', { name: 'scheduler.confirm.pause.confirm' });
     expect(invoke).not.toHaveBeenCalledWith('dev-linux-1', 'maker:schedule:pause', ['sched-1']);
     fireEvent.click(confirmBtn);
