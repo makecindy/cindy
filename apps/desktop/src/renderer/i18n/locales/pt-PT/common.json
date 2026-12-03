@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "O controlo remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nessa tarefa.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está a utilizar a ligação remota. Feche-a para que esta instância assuma o controlo automaticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "A ligação remota não está pronta. Verifique a sua rede e tente novamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode mudar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness de que precisa.",

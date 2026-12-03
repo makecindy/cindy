@@ -16,7 +16,10 @@ import { providerShareGuestPeer, type ProviderShareOwned, type RemoteAgentFastPo
 const state = vi.hoisted(() => ({
   owner: 'test',
   stopHost: () => Promise.resolve(),
-  hostHandler: null as null | { handle(controller: string, raw: unknown): Promise<unknown> },
+  hostHandler: null as null | {
+    handle(controller: string, raw: unknown): Promise<unknown>;
+    purgeControllers?: (match: (controller: string) => boolean, requireComplete?: boolean) => Promise<void>;
+  },
   config: null as ProviderGroupConfig | null,
   subscription: true,
   old: new Set<string>(),
@@ -26,7 +29,7 @@ const state = vi.hoisted(() => ({
   invokeRefusal: undefined as undefined | 'caps' | 'fast-policy',
   calls: [] as Array<{ device: string; command: Record<string, any> }>,
   notify: vi.fn(async () => {}),
-  self: 'self',
+  self: 'self' as string | null,
   direct: false,
   planDevice: 'one',
   plan: vi.fn(),
@@ -132,6 +135,8 @@ vi.mock('../../remote-agent/host/runHost.js', () => ({
     dispose: state.stopHost,
     handle: async () => ({ version: 1 }),
     issueDirectGroupSwitchToken: (...args: unknown[]) => state.switchToken(...args),
+    purgeControllers: vi.fn(async () => undefined),
+    activeControllers: () => [],
   }; },
 }));
 vi.mock('../../remote-agent/controller/runClient.js', () => ({
@@ -1880,4 +1885,14 @@ it('does not retry another executor on server/executor/rollback rate-limit, owne
     op: 'allocate', sessionId: 'pinned-task', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
   })).rejects.toThrow();
   expect(plannedDevices).toEqual(['one', 'one', 'one', 'one', 'one']);
+});
+
+// Production 2026-12-03 (startup revoke failed on cooker02/profiling/entity), unit:
+// installRemoteAgentHost wired createProviderShareMemberPurger with getSelfDeviceId(),
+// which is null before the primary Device Link relay hello ack, whereas startup
+// providerShareHost.prepareSnapshot/reconcile already runs with authManager.getDeviceId().
+it('purges revoked provider share controllers on startup before Device Link hello assigns selfDeviceId', async () => {
+  await installDirectHost();
+  state.self = null;
+  await expect(state.hostHandler!.purgeControllers!((peer) => peer === guestPeer, false)).resolves.toBeUndefined();
 });

@@ -42,6 +42,8 @@ const providerListLog = createLogger('provider-share:authority');
 interface ProviderListHealth {
   revision: number;
   evidenceRevision?: number;
+  /** Highest local mutation commit revision that invalidated cached snapshots. */
+  invalidatedRevision?: number;
   confirmed?: { wall: number; mono: number; expired?: true };
   failed?: { wall: number; mono: number };
   failures: number;
@@ -96,6 +98,7 @@ interface Session {
   sockets: Map<string, { api: AgentNetClient; socket: import('@cindy/agent-net').AgentNetAppSocket }>;
   lists: Map<string, unknown[]>;
   providerListHealth: Map<string, ProviderListHealth>;
+  unqueriedFailures: Map<string, number>;
   unavailableProviderOrigins: Set<string>;
   providerListReads: Set<ProviderListRead>;
   originSync?: Promise<void>;
@@ -107,7 +110,7 @@ let session: Session | null = null;
 // Authority outlives a transport book rebuild, never an account generation or
 // process. Keeping the original timestamps also preserves explicit refusals
 // and prevents a rebuild from either renewing or discarding a bounded lease.
-let providerAuthority: Pick<Session, 'lists' | 'providerListHealth'> & { key: string } | undefined;
+let providerAuthority: Pick<Session, 'lists' | 'providerListHealth' | 'unqueriedFailures'> & { key: string } | undefined;
 type ScopedConnectionOptions = Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
 /** `via`: where each installed resource is registered — the main connection, a resource-only connection (its
  * `connectionKey`), or blocked (retired, unavailable, or its pin released). Agent-Net sessions follow it. */
@@ -192,10 +195,11 @@ function owner(): Session {
   };
   const authorityKey = providerAuthorityOwnerKey();
   if (providerAuthority?.key !== authorityKey) providerAuthority = {
-    key: authorityKey, lists: new Map(), providerListHealth: new Map(),
+    key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map(),
   };
   session = { key, ...readVault(), guard, clients: new Map(), connections: new Map(), leases: new Set(), committed: new Map(), sockets: new Map(),
     lists: providerAuthority.lists, providerListHealth: providerAuthority.providerListHealth,
+    unqueriedFailures: providerAuthority.unqueriedFailures,
     unavailableProviderOrigins: new Set(), providerListReads: new Set() };
   return session;
 }
@@ -292,6 +296,75 @@ function hostClient(route: AgentNetSharingRoute, outgoing = false): AgentNetClie
     const api = outgoing ? outgoingAgentNetClientForRelay(relayId, route.server) : agentNetClientForRelay(relayId, route.server);
     return api.rootPublicKey === route.rootPublicKey ? api : null;
   } catch { return null; }
+}
+/** True only for a hosted route whose self-hosted private relay has been
+ * explicitly removed from this device (absent from active/host/deployments AND
+ * its secrets file no longer exists). Configured relays whose secrets are
+ * temporarily locked/unreadable keep their file/config entry and stay fail-closed. */
+function isRemovedPrivateHostRoute(route: AgentNetSharingRoute): boolean {
+  if (route.memberId || route.guest || !route.networkId.startsWith('private:')) return false;
+  if (hostClient(route)) return false;
+  const config = readRelayConfig();
+  if (!config) return false;
+  const relayId = route.networkId.slice('private:'.length);
+  if (
+    config.active?.relayId === relayId
+    || config.host?.relayId === relayId
+    || config.deployments?.some(item => item.relayId === relayId)
+  ) {
+    return false;
+  }
+  return !fs.existsSync(relayDataPath('secrets', `${relayId}.enc`));
+}
+/** Remove hosted routes and discovered service origins for a deleted self-hosted
+ * private relay so stale entries never poison authority completeness. Guest
+ * routes hosted by other accounts stay pinned. */
+export function forgetAgentNetSharingRelay(relayId: string): void {
+  if (!relayId || isAppSessionBoundaryPending() || !getCurrentUserId() || !getAuthState().isAuthenticated) return;
+  const state = owner();
+  const networkId = 'private:' + relayId;
+  const isRemovedHost = (route: AgentNetSharingRoute) => !route.memberId && !route.guest && route.networkId === networkId;
+  const removedRoutes = state.vault.routes.filter(isRemovedHost);
+  const removedServices = (state.vault.services ?? []).filter(isRemovedHost);
+  if (removedRoutes.length === 0 && removedServices.length === 0) return;
+
+  const removedConnKeys = new Set<string>();
+  const removedListKeys = new Set<string>();
+  for (const route of removedRoutes) {
+    dropConnection(state, keyOf(route.kind, route.resourceId));
+    removedConnKeys.add(connectionKey(route));
+    removedListKeys.add(providerListKey(false, route));
+    removedListKeys.add(providerListKey(true, route));
+  }
+  for (const route of removedServices) {
+    const asProvider: AgentNetSharingRoute = { ...route, kind: 'provider-share' };
+    removedListKeys.add(providerListKey(false, asProvider));
+    removedListKeys.add(providerListKey(true, asProvider));
+  }
+  for (const connKey of removedConnKeys) {
+    state.connections.get(connKey)?.stop();
+    state.connections.delete(connKey);
+    state.sockets.delete(connKey);
+  }
+  for (const listKey of removedListKeys) {
+    state.lists.delete(listKey);
+    state.providerListHealth.delete(listKey);
+    state.unavailableProviderOrigins.delete(listKey);
+    state.unqueriedFailures.delete(listKey);
+  }
+
+  const nextRoutes = state.vault.routes.filter(route => !isRemovedHost(route));
+  const nextServices = state.vault.services?.filter(route => !isRemovedHost(route));
+  const nextVault: Vault = { ...state.vault, routes: nextRoutes, services: nextServices };
+  for (const version of [2, 3] as const) {
+    if (removedRoutes.some(r => r.v === version) || removedServices.some(r => r.v === version)) {
+      if (fs.existsSync(state.files[version])) {
+        save(state, nextVault, version);
+      } else {
+        state.vault = nextVault;
+      }
+    }
+  }
 }
 function privateSubject(state: Session, route: AgentNetSharingRoute): string {
   return hostClient(route)?.certificate.subject ?? 'guest:' + business(state, route).options.signer.identity.signingKey;
@@ -681,7 +754,7 @@ export function invalidateAgentNetProviderListAuthority(received: boolean): void
   for (const [key, health] of state.providerListHealth) if (key.startsWith(prefix + '[') || key.startsWith(prefix + ':')) {
     const revision = health.revision + 1;
     state.providerListHealth.set(key, { ...health, confirmed: undefined, failed: health.failed ?? now,
-      failures: health.failures + 1, revision, evidenceRevision: revision });
+      failures: health.failures + 1, revision, evidenceRevision: revision, invalidatedRevision: revision });
   }
 }
 
@@ -726,7 +799,7 @@ export function captureAgentNetProviderShareMemberCommit(memberId: string, route
     const current = state.providerListHealth.get(key);
     const resume = !!quiescent && current === health && current?.revision === revision;
     // Invalidate old receipts, without superseding their source-level evidence.
-    const next = current && { ...current, revision: current.revision + 1 };
+    const next = current && { ...current, revision: current.revision + 1, invalidatedRevision: current.revision + 1 };
     if (next) state.providerListHealth.set(key, next);
     if (status !== 'active' || resume) {
       state.lists.set(key, ((state.lists.get(key) ?? []) as ProviderShareOwned[]).map(share => !matchesMemberShare(share, member) ? share : ({ ...share,
@@ -761,6 +834,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const known = state.vault.routes.filter(r => r.kind === 'provider-share');
   const origins = new Map<string, AgentNetSharingRoute>();
   for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'provider-share' as const }))]) {
+    if (isRemovedPrivateHostRoute(route)) continue;
     if (received || !route.memberId && hostClient(route)) origins.set(listIdentityKey(route), route);
   }
   const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
@@ -772,6 +846,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     const expected = new Set([...state.lists].filter(([key, items]) => items.length > 0
       && (key.startsWith(path + '[') || key.startsWith(path + ':'))).map(([key]) => key));
     for (const route of state.vault.routes) if (route.kind === 'provider-share'
+      && !isRemovedPrivateHostRoute(route)
       && (received || !route.memberId && !route.guest && route.hostDeviceId === getDeviceId())) {
       expected.add(providerListKey(received, route));
     }
@@ -959,11 +1034,12 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     const requestedBudget = remainingAuthorityGraceMs(health.confirmed, requested);
     const remaining = Math.min(remainingAuthorityGraceMs(health.confirmed), requestedBudget);
     if (remaining > 0) usable.add(key);
-    if (health.failed || health.revision > (health.evidenceRevision ?? 0)) {
+    const unconfirmedCommit = (health.invalidatedRevision ?? 0) > (health.evidenceRevision ?? 0);
+    if (health.failed || unconfirmedCommit) {
       failedSources.add(key);
       // An invalidated receipt needs a quick confirmation, but a completed
       // failure already owns its retry count and must keep backing off.
-      if (!health.failed && health.revision > (health.evidenceRevision ?? 0)) retryAfterMs = Math.min(retryAfterMs, 5_000);
+      if (!health.failed && unconfirmedCommit) retryAfterMs = Math.min(retryAfterMs, 5_000);
       // A longstanding outage must not slow the first retry of a new failure.
       if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
     }
@@ -971,15 +1047,30 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     nextHealth.set(key, health);
   }
   const expectedSources = expectedSourceKeys();
-  const authorityCurrent = () => {
+  const authorityCurrent = (sourceKey?: string) => {
     try { assertListScope(); } catch { return false; }
+    if (sourceKey !== undefined) {
+      const health = nextHealth.get(sourceKey);
+      return health !== undefined && state.providerListHealth.get(sourceKey) === health;
+    }
     const currentSources = expectedSourceKeys();
     return currentSources.size === expectedSources.size && [...currentSources].every(key => expectedSources.has(key))
       && [...nextHealth].every(([key, health]) => state.providerListHealth.get(key) === health);
   };
   const unavailableSources = new Set(sources.filter(source => !usable.has(source.key)).map(source => source.key));
   const queriedSources = new Set(sources.map(source => source.key));
-  for (const key of expectedSources) if (!queriedSources.has(key)) unavailableSources.add(key);
+  for (const key of queriedSources) state.unqueriedFailures.delete(key);
+  for (const key of [...state.unqueriedFailures.keys()]) {
+    if ((key.startsWith(path + '[') || key.startsWith(path + ':')) && !expectedSources.has(key)) {
+      state.unqueriedFailures.delete(key);
+    }
+  }
+  for (const key of expectedSources) if (!queriedSources.has(key)) {
+    unavailableSources.add(key);
+    const failures = (state.unqueriedFailures.get(key) ?? 0) + 1;
+    state.unqueriedFailures.set(key, failures);
+    retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, failures - 1));
+  }
   const confirmedSources = new Set(sources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
   const authorityIncomplete = failedSources.size > 0 || unavailableSources.size > 0;
   const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
@@ -1027,7 +1118,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     authoritySource: (shareId: string) => rowSources.get(shareId),
     authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
     ...(authorityIncomplete ? { authorityIncomplete: true, retainedShareIds: [...retained],
-      retryAfterMs: failedSources.size ? retryAfterMs : 5_000 } : {}) };
+      retryAfterMs } : {}) };
 }
 export async function joinAgentNetSharedTask(input: string, displayName: string): Promise<Awaited<ReturnType<SharedTaskApi['join']>> | null> {
   const parsed = parseAgentNetSharingInvitation(input, 'shared-task'); if (!parsed) return null;
@@ -1054,7 +1145,10 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   const known = state.vault.routes.filter(r => r.kind === 'shared-task');
   if (!selected && known.length === 0 && !state.vault.services?.length) return null;
   const services = new Map<string, AgentNetSharingRoute>();
-  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'shared-task' as const }))]) services.set(listIdentityKey(route), route);
+  for (const route of [...(selected ? [selected] : []), ...known, ...(state.vault.services ?? []).map(r => ({ ...r, kind: 'shared-task' as const }))]) {
+    if (isRemovedPrivateHostRoute(route)) continue;
+    services.set(listIdentityKey(route), route);
+  }
   const db = getCurrentDbClientSnapshot();
   const journal = db ? await createSharedTaskJournal(db.client).latest() : [];
   state.guard();
