@@ -6,9 +6,9 @@ import { appearanceSettings } from './AppearanceSection.settings-search';
  *   同帧浮现,见 rehypeStreamWordFade):开(默认)= 新内容淡入;关 = 文字直接显示。
  *   系统 reduced-motion 开启时动效无条件关闭,本开关不覆盖该行为。
  *   存储走 useStreamFadePreference。
- * - 状态动画:运行状态栏左侧用闪光(默认)、光球还是像素猫,用下拉选择(以后还会加动画)。
+ * - 状态动画:运行状态栏左侧用闪光(默认)、光球、点阵还是像素猫,用下拉选择。
  *   下方预览按「思考 → 写回复 → 编辑文件 → 压缩 → 等待 → 完成」轮播。
- * - 闪光 / 光球的颜色:色块排在预览右侧、靠右对齐,不另起标题(2026-12-01 负责人要求)。几套预设 +
+ * - 闪光 / 光球 / 点阵的颜色:色块排在预览右侧、靠右对齐,不另起标题(2026-12-01 负责人要求)。几套预设 +
  *   最后一个「自定义」:点开 Cindy 自己的取色浮层(色相滑条 + 色值输入)。色块沿用任务标签色块的写法。
  *
  * 偏好都只存 override,切回默认即清除(规则 20);切换即时生效,正在运行的任务也立刻应用。
@@ -30,6 +30,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useInViewport } from '@/hooks/useInViewport';
 import { useHueDrag } from './useHueDrag';
 import {
+  useMatrixColorPreference,
   useOrbColorPreference,
   useRunningIndicatorPreference,
   useSparkleColorPreference,
@@ -38,18 +39,19 @@ import {
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { cn } from '@/lib/utils';
 import { RunningIndicator } from '@/features/cc-agent/RunningIndicator';
-import { RunningText, runningTextClass, useSparkleAccent } from '@/features/cc-agent/RunningStatusText';
+import { RunningText, runningTextClass, useIndicatorAccent } from '@/features/cc-agent/RunningStatusText';
 import {
+  MATRIX_PRESET_IDS,
   ORB_PRESET_IDS,
   SPARKLE_PRESET_IDS,
   hexHue,
   hueToHex,
   normalizeHex,
   orbSwatchFill,
+  resolveAccentColor,
   resolveOrbStops,
-  resolveSparkleColor,
+  type AccentColorChoice,
   type OrbColorChoice,
-  type SparkleColorChoice,
 } from '@/features/cc-agent/lib/runningIndicatorPalette';
 import type { RunningIndicatorPhase } from '@/features/cc-agent/lib/runningIndicatorPhase';
 
@@ -60,7 +62,7 @@ const PREVIEW_STEPS: readonly { phase: RunningIndicatorPhase; labelKey: string }
   { phase: 'editing', labelKey: 'ccAgent.agentStatus.editingFiles' },
   { phase: 'compacting', labelKey: 'ccAgent.agentStatus.compacting' },
   { phase: 'waiting', labelKey: 'ccAgent.agentStatus.waiting' },
-  // 最后一步演示完成的收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼)。
+  // 最后一步演示完成的收尾(闪光对勾 / 光球提亮后停下 / 猫眯眼 / 点阵写出对勾)。
   { phase: 'done', labelKey: 'ccAgent.agentStatus.done' },
 ];
 /**
@@ -72,7 +74,7 @@ const PREVIEW_STEP_MS = 3600;
 function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
-  const accent = useSparkleAccent(style);
+  const accent = useIndicatorAccent(style);
   // 预览滚出设置页可视区(挂载但看不见)时,图标、文字动画与轮播一并停。
   const [previewEl, setPreviewEl] = useState<HTMLDivElement | null>(null);
   const inViewport = useInViewport(previewEl);
@@ -156,22 +158,29 @@ function ColorPickerPanel({ value, choice, onPick }: { value: string; choice: st
   );
 }
 
+type ColorableStyle = 'sparkle' | 'orb' | 'matrix';
+const isColorable = (style: RunningIndicatorStyle): style is ColorableStyle => style !== 'cat';
+const PRESET_IDS: Record<ColorableStyle, readonly string[]> = {
+  sparkle: SPARKLE_PRESET_IDS,
+  orb: ORB_PRESET_IDS,
+  matrix: MATRIX_PRESET_IDS,
+};
+
 /**
- * 闪光 / 光球的颜色:一排预设色块 + 最后一个「自定义」(打开取色浮层)。两种偏好都读,按样式取其一,
+ * 闪光 / 光球 / 点阵的颜色:一排预设色块 + 最后一个「自定义」(打开取色浮层)。三种偏好都读,按样式取其一,
  * 避免切换样式时 hook 顺序变化。取色拖动时连续触发,偏好落盘已去抖。
  */
-function IndicatorColorSwatches({ style }: { style: 'sparkle' | 'orb' }) {
+function IndicatorColorSwatches({ style }: { style: ColorableStyle }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
-  const orb = useOrbColorPreference();
-  const sparkle = useSparkleColorPreference();
-  const { color, setColor } = (style === 'orb' ? orb : sparkle) as { color: string; setColor: (next: string) => void };
-  const ids: readonly string[] = style === 'orb' ? ORB_PRESET_IDS : SPARKLE_PRESET_IDS;
+  const prefs = { sparkle: useSparkleColorPreference(), orb: useOrbColorPreference(), matrix: useMatrixColorPreference() };
+  const { color, setColor } = prefs[style] as { color: string; setColor: (next: string) => void };
+  const ids = PRESET_IDS[style];
   const fill = (choice: string): CSSProperties =>
     style === 'orb'
       ? { backgroundImage: orbSwatchFill(resolveOrbStops(choice as OrbColorChoice, isDark)) }
       : // 默认思考橙直接取状态栏强调色,与真实状态栏同源。
-        { background: resolveSparkleColor(choice as SparkleColorChoice, isDark) ?? 'var(--status-bar-accent)' };
+        { background: resolveAccentColor(choice as AccentColorChoice, isDark) ?? 'var(--status-bar-accent)' };
   const custom = ids.includes(color) ? null : color;
   const customLabel = custom
     ? t('settings.streamFade.colorPicker.customSelected', { color: custom.toUpperCase() })
@@ -263,12 +272,12 @@ export function StreamFadeSection() {
             />
           }
         >
-          {/* 预览在左;闪光 / 光球的颜色色块在右、靠右对齐,窄宽时换到下一行。 */}
+          {/* 预览在左;闪光 / 光球 / 点阵的颜色色块在右、靠右对齐,窄宽时换到下一行。 */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="min-w-0 flex-1">
               <RunningIndicatorPreview style={style} />
             </div>
-            {style !== 'cat' && <IndicatorColorSwatches style={style} />}
+            {isColorable(style) && <IndicatorColorSwatches style={style} />}
           </div>
         </SettingsField>
       </SettingsCard>

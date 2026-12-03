@@ -59,7 +59,7 @@ const deps = {
   // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
   useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
   RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
-  useSparkleAccent: () => undefined,
+  useIndicatorAccent: () => undefined,
   runningTextClass: () => undefined,
   RunningText: ({ text }: { text: string }) => text,
   resolveRunningIndicatorPhase: () => 'thinking',

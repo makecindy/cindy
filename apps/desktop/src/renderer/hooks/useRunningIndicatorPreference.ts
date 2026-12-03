@@ -1,9 +1,9 @@
 /**
  * useRunningIndicatorPreference — 运行状态栏左侧动画的样式偏好(Settings → 外观 → 回复动效)。
  * ---------------------------------------------------------------------------
- * 三态，默认 'sparkle'(2026-11-18 裁决：默认体验不变，其余为用户主动选用):闪光 / 点阵光球 /
- * 像素猫,都随运行阶段换动作。光球与闪光的颜色(2026-12-01)各存一项:预设 id 或自选 `#rrggbb`,
- * 默认分别是 'crimson'(绯红)与 'orange'(思考橙,即状态栏强调色)。
+ * 四选一，默认 'sparkle'(2026-11-18 裁决：默认体验不变，其余为用户主动选用):闪光 / 点阵光球 /
+ * 点阵(2026-12-03)/ 像素猫,都随运行阶段换动作。光球、闪光(2026-12-01)与点阵(2026-12-03)的颜色
+ * 各存一项:预设 id 或自选 `#rrggbb`,默认分别是 'crimson'(绯红)、'orange' 与 'orange'(思考橙,即状态栏强调色)。
  *
  * 存储与 useStreamFadePreference 同一套落法(configuration-and-overrides §2/§4):
  * localStorage 只存 override，选回默认即删除 key；模块级内存值做跨实例 SoT，
@@ -13,14 +13,16 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import {
+  MATRIX_PRESET_IDS,
   ORB_PRESET_IDS,
   SPARKLE_PRESET_IDS,
   parseColorChoice,
+  type MatrixColorChoice,
   type OrbColorChoice,
   type SparkleColorChoice,
 } from '@/features/cc-agent/lib/runningIndicatorPalette';
 
-export type RunningIndicatorStyle = 'sparkle' | 'orb' | 'cat';
+export type RunningIndicatorStyle = 'sparkle' | 'orb' | 'matrix' | 'cat';
 
 interface PreferenceStore<T> {
   read: () => T;
@@ -127,7 +129,7 @@ function usePreference<T extends string>(store: PreferenceStore<T>): [T, (next: 
 }
 
 const styleStore = createPreferenceStore<RunningIndicatorStyle>('chat.runningIndicatorStyle', 'sparkle', (raw) =>
-  raw === 'sparkle' || raw === 'orb' || raw === 'cat' ? raw : null,
+  raw === 'sparkle' || raw === 'orb' || raw === 'matrix' || raw === 'cat' ? raw : null,
 );
 
 // 颜色:取色器拖动时连续触发,界面立即跟随,落盘去抖 300ms。
@@ -135,6 +137,8 @@ const orbColorStore = createPreferenceStore<OrbColorChoice>('chat.runningIndicat
   parseColorChoice(ORB_PRESET_IDS, raw), 300);
 const sparkleColorStore = createPreferenceStore<SparkleColorChoice>('chat.runningIndicatorSparkleColor', 'orange', (raw) =>
   parseColorChoice(SPARKLE_PRESET_IDS, raw), 300);
+const matrixColorStore = createPreferenceStore<MatrixColorChoice>('chat.runningIndicatorMatrixColor', 'orange', (raw) =>
+  parseColorChoice(MATRIX_PRESET_IDS, raw), 300);
 
 export function useRunningIndicatorPreference(): {
   style: RunningIndicatorStyle;
@@ -157,5 +161,13 @@ export function useSparkleColorPreference(): {
   setColor: (next: SparkleColorChoice) => void;
 } {
   const [color, setColor] = usePreference(sparkleColorStore);
+  return { color, setColor };
+}
+
+export function useMatrixColorPreference(): {
+  color: MatrixColorChoice;
+  setColor: (next: MatrixColorChoice) => void;
+} {
+  const [color, setColor] = usePreference(matrixColorStore);
   return { color, setColor };
 }
