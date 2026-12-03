@@ -11,10 +11,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
+import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup.js';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts.js';
 import { pluginEngineSource } from '../../menubar/collect.js';
 import type { MenubarSubscriptionInput, QuotaRoutingSnapshot } from '../../menubar/snapshot.js';
 import type { LocalPluginEngineAccountSource } from '../../plugin-engine-accounts/runtime.js';
+import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { desktopModelGroupRuntime, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
@@ -40,6 +42,8 @@ const host = vi.hoisted(() => ({
   pluginAccounts: new Map<string, LocalPluginEngineAccountSource[]>(),
   poolScheduling: vi.fn<(...args: unknown[]) => Promise<{ accounts: number; full: boolean } | null>>()
     .mockResolvedValue(null),
+  providerGroupPick: vi.fn<ProviderGroupRouter['pick']>(),
+  openAiGroup: null as ProviderGroupConfig | null,
   engines: [] as PluginEngineView[],
   quotaSources: [] as MenubarSubscriptionInput[],
   quotaRouting: null as QuotaRoutingSnapshot | null,
@@ -96,8 +100,10 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({}));
 vi.mock('../../provider-group/localOpenAiAccounts.js', () => ({
   isOpenAiGroupAccountUnavailable: () => false,
 }));
-vi.mock('../../provider-group/runtime.js', () => ({}));
-vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => null }));
+vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupRouter: () => ({ pick: host.providerGroupPick }) }));
+vi.mock('../../provider-group/store.js', () => ({
+  readProviderGroup: (providerId: string) => providerId === 'openai' ? host.openAiGroup : null,
+}));
 vi.mock('../../quota-overview/service.js', () => ({
   getQuotaOverviewService: () => ({
     lease: () => {},
@@ -176,6 +182,8 @@ afterEach(() => {
   host.cachedPoolUsage.clear();
   host.pluginAccounts.clear();
   host.poolScheduling.mockReset().mockResolvedValue(null);
+  host.providerGroupPick.mockReset();
+  host.openAiGroup = null;
   host.engines = [];
   host.quotaSources = [];
   host.quotaRouting = null;
@@ -428,6 +436,18 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
 
+  host.quotaRouting = {
+    subscriptions: [],
+    pools: [{
+      deviceId: 'mac-mini', providerId: 'anthropic',
+      accounts: [{
+        id: 'a1', paused: false, status: 'limited',
+        windows: [{ kind: 'week', label: null, usedPercent: 100, resetsAtMs: now - 1_000, windowMinutes: 10_080 }],
+      }],
+    }],
+  };
+  expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({ agentDeviceId: 'mac-mini', providerId: 'anthropic' });
+
   // Deduplicated non-pool remote reading: absent from input.sources, present in pre-dedup routing.subscriptions -> limited -> no offer.
   host.quotaSources = [];
   host.quotaRouting = {
@@ -533,11 +553,36 @@ it('skips exhausted, cooling, paused, or signed-out remote pools in recovery swi
       deviceId: 'mac-mini',
       providerId: remoteAgy.providerId,
       accounts: [{
-        id: 'p1', paused: false, status: 'ready', windows: [], coolingScopes: { 'model:claude': now + 3_600_000 },
+        id: 'p1', paused: false, status: 'limited', windows: [], coolingScopes: { '': now - 1_000, 'model:claude': now + 3_600_000 },
       }],
     }],
   };
   expect(await readModelGroupRecoveryOffer('s1')).toBeNull();
+  const [remotePool] = host.quotaRouting.pools;
+  host.quotaRouting = {
+    subscriptions: [],
+    pools: [{ ...remotePool, accounts: [{ ...remotePool.accounts[0], coolingScopes: { '': now - 1_000 } }] }],
+  };
+  expect(await readModelGroupRecoveryOffer('s1')).toMatchObject({ agentDeviceId: 'mac-mini', providerId: remoteAgy.providerId });
+});
+
+it('routes to a provider computer group with a healthy remote member even when the local subscription is paused', async () => {
+  host.accounts = [{ id: 'default', label: 'Primary', paused: true, usable: false, running: 0 }];
+  const member: ProviderGroupMember = {
+    kind: 'device', key: 'device:mac-mini:openai', agentDeviceId: 'mac-mini', providerId: 'openai',
+    limit: 1, weight: 1, paused: false,
+  };
+  host.openAiGroup = { strategy: 'order', autoSwitch: true, members: [member] };
+  host.providerGroupPick.mockResolvedValue({
+    kind: 'member', label: 'Mac mini', resolved: [], member,
+    facts: { key: member.key, usable: true, paused: false, running: 0, limit: 1, weight: 1 },
+  });
+  host.route = {
+    ...route, id: 'computer-group', strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }, route.candidates[0]],
+  };
+  expect(await resolver.resolve({ selection: { type: 'route', id: host.route.id }, dryRun: true }))
+    .toMatchObject({ outcome: 'routed', route: { providerId: 'openai' } });
 });
 
 // 测试价值：

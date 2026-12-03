@@ -506,13 +506,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         // 只对某个模型生效的窗口，只在候选就是那个模型时参与。
         ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
-      const poolFact = !sshHostId && !candidate.accountId && deps.poolQuota
-        ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: candidate.agentKind }, now, quota)
-        : null;
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
       const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
         ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
+        : null;
+      const poolFact = !inner?.providerGroupMemberAvailable && !sshHostId && !candidate.accountId && deps.poolQuota
+        ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: candidate.agentKind }, now, quota)
         : null;
       const effectiveInner = inner
         ? (inner.limited && inner.limitedUntilMs == null && poolFact?.inner?.limitedUntilMs != null
@@ -523,7 +523,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? true
         : !agentDeviceId && (!deps.sshFilter || await Promise.resolve(deps.sshFilter(sshHostId, candidate, view)).catch(() => false));
       const baseAvailable = sshAllowed
-        && (!view || !!agentDeviceId || useSshCodex || !!candidate.accountId || deps.localCandidateAvailable?.(view, agent, candidate.model) !== false)
+        && (inner?.providerGroupMemberAvailable || !view || !!agentDeviceId || useSshCodex || !!candidate.accountId || deps.localCandidateAvailable?.(view, agent, candidate.model) !== false)
         && (poolFact === null || poolFact.available)
         && (!!agentDeviceId || !heldProviders.has(candidate.providerId)) && (agentDeviceId
         // 与插件卡片里的远程模型同一判断：位置此刻能选，模型也在那里允许远程调用的目录里。

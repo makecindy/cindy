@@ -856,9 +856,11 @@ describe('collectMenubarInputs', () => {
     const resetSec = Math.floor((NOW + 4 * 3_600_000) / 1000);
     const fullClaude = {
       updatedAt: NOW,
-      fiveHour: { utilization: 100, resetsAt: resetSec },
+      fiveHour: { utilization: 98, resetsAt: resetSec },
       sevenDay: { utilization: 100, resetsAt: resetSec },
       scoped: [],
+      rateLimitStatus: 'rejected',
+      representativeClaim: 'five_hour',
       accountFingerprint: 'same-claude-fp',
     };
     const remotePool: SubscriptionPoolView = {
@@ -918,7 +920,10 @@ describe('collectMenubarInputs', () => {
       deviceId: 'peer',
       providerId: 'anthropic',
       accounts: [
-        { id: 'default', paused: false, status: 'limited' },
+        { id: 'default', paused: false, status: 'limited', windows: [
+          expect.objectContaining({ kind: 'session', usedPercent: 100, resetsAtMs: resetSec * 1000 }),
+          expect.objectContaining({ kind: 'week', usedPercent: 100 }),
+        ] },
         { id: 'paused-slot', paused: true, status: 'ready', windows: [] },
         { id: 'signed-out-slot', paused: false, status: 'signed-out', windows: [] },
       ],

@@ -579,8 +579,11 @@ export function subscriptionAccountUsageWindows(
     if (resetsAtMs === undefined) return;
     windows.push({ kind: windowKind, label: label ?? null, usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
   };
-  add('session', FIVE_HOUR_MINUTES, snapshot?.fiveHour?.utilization, snapshot?.fiveHour?.resetsAt);
-  add('week', WEEK_MINUTES, snapshot?.sevenDay?.utilization, snapshot?.sevenDay?.resetsAt);
+  const rejected = snapshot?.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
+  const fiveHour = snapshot?.fiveHour;
+  const sevenDay = snapshot?.sevenDay;
+  if (fiveHour) add('session', FIVE_HOUR_MINUTES, rejected === 'five_hour' ? 100 : fiveHour.utilization, fiveHour.resetsAt);
+  if (sevenDay) add('week', WEEK_MINUTES, rejected === 'seven_day' ? 100 : sevenDay.utilization, sevenDay.resetsAt);
   for (const scoped of snapshot?.scoped ?? []) {
     add('scoped', WEEK_MINUTES, scoped.utilization, scoped.resetsAt, scoped.modelDisplayName);
   }

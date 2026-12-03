@@ -115,6 +115,7 @@ function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
   source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
+  statusFromSnapshot = false,
 ): ModelGroupPoolQuotaFact {
   const usable = accounts.filter((account) => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (usable.length === 0) return { available: false, windows: null };
@@ -129,12 +130,16 @@ function evaluatePoolQuota(
       typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
       typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
     );
-    const limited = account.status === 'limited' || coolingUntil > now || state?.limited === true;
+    const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
+      || account.windows.some((window) => window.kind !== 'scoped' && window.models === undefined && window.usedPercent >= 100);
+    const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
+    const limited = statusLimited || coolingUntil > now || state?.limited === true;
     const resets = [
       coolingUntil > now ? coolingUntil : null,
       state?.limited ? state.resetAtMs : null,
     ].filter((value): value is number => value !== null);
-    const limitedUntilMs = limited && resets.length > 0 ? Math.max(...resets) : null;
+    const unknownReset = (statusFromSnapshot && statusLimited) || (state?.limited && state.resetAtMs === null);
+    const limitedUntilMs = limited && !unknownReset && resets.length > 0 ? Math.max(...resets) : null;
     return { account, applicable, state, limited, limitedUntilMs };
   });
   const ready = evaluated.filter((item) => !item.limited);
@@ -202,7 +207,7 @@ function readPoolQuota(
   );
 
   if (source.agentDeviceId) {
-    if (matchedPool) return evaluatePoolQuota(matchedPool.accounts, source, now);
+    if (matchedPool) return evaluatePoolQuota(matchedPool.accounts, source, now, true);
     // Compatibility fallback when a test supplies raw pooled MenubarSubscriptionInputs without `routing`.
     if (build && !build.routing) {
       const pooledInputs = (build.input.sources ?? []).filter(
@@ -254,7 +259,7 @@ function readPoolQuota(
       });
       return evaluatePoolQuota(accounts, source, now);
     }
-    return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now) : null;
+    return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
   }
 
   const view = desktopModelGroupRuntime.localProviderView(source.providerId);
@@ -294,7 +299,7 @@ function readPoolQuota(
     });
     return evaluatePoolQuota(accounts, source, now);
   }
-  return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now) : null;
+  return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
 }
 
 async function quotaWindows(options?: {
@@ -516,8 +521,13 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
           if (picked.kind === 'none') return null;
           if (picked.kind === 'unavailable') return { limited: !picked.full, urgency: null, fiveHourTight: false, headroom: null };
           const facts = picked.facts;
-          if (!facts) return null;
-          return { limited: false, urgency: facts.urgency ?? null, fiveHourTight: fiveHourTightFor(facts), headroom: facts.headroom ?? null };
+          return {
+            providerGroupMemberAvailable: true,
+            limited: false,
+            urgency: facts?.urgency ?? null,
+            fiveHourTight: facts ? fiveHourTightFor(facts) : false,
+            headroom: facts?.headroom ?? null,
+          };
         })
         .catch(() => null);
       innerGroups.set(key, { at: Date.now(), value });

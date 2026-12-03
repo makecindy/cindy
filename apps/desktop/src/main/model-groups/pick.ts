@@ -25,6 +25,7 @@ import {
  * 外层按它判断能不能用、快满没、急不急、余量，与内层实际会用的一致；只看本机那一份快照会和内层判断对不上。
  */
 export interface ModelGroupInnerQuota {
+  providerGroupMemberAvailable?: true;
   /** 内层一个能接的都没有，且不是因为都满载(满载只是忙，不算额度用完)。 */
   limited: boolean;
   /** 内层全员受限时最早的恢复时刻(Unix ms)，不知道为 null。 */
