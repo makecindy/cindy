@@ -225,6 +225,29 @@ export function chatHttpsUrl(value: string): string {
 export function chatAccessLost(error: unknown): boolean {
   return !!error && typeof error === 'object' && 'status' in error && (error.status === 403 || error.status === 404);
 }
+/** A server POST receipt that carries the full canonical message body for immediate display/cache projection. */
+export function isCompleteChatMessage(value: unknown): value is ChatMessage {
+  const message = value as ChatMessage | null;
+  return !!message && typeof message === 'object'
+    && typeof message.id === 'string' && message.id.length > 0
+    && typeof message.seq === 'string' && /^\d{1,30}$/.test(message.seq)
+    && typeof message.authorId === 'string' && message.authorId.length > 0
+    && !!message.author && typeof message.author.kind === 'string' && typeof message.author.name === 'string'
+    && Array.isArray(message.content) && message.content.every(block => !!block && typeof block.type === 'string')
+    && typeof message.createdAt === 'string' && message.createdAt.length > 0;
+}
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(Object.assign(new Error('Request cancelled'), { name: 'AbortError' }));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error('Request cancelled'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
 /** A typed server rejection: its `details` object (possibly empty), or null when it is another error. */
 export function chatRejection(error: unknown, status: number, code: string): Record<string, unknown> | null {
   if (!error || typeof error !== 'object' || !('status' in error) || error.status !== status) return null;
@@ -921,8 +944,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   }
   // A screen opened after another already knows what the account's server supports.
   if (account.known) adopt(account.known.capabilities);
-  async function identity() {
-    if (openHistory && account.known && Date.now() - account.known.at < 60_000) { adopt(account.known.capabilities); return account.known.id; }
+  async function identity(options?: { allowStale?: boolean; signal?: AbortSignal }) {
+    if (account.known && (options?.allowStale || (openHistory && Date.now() - account.known.at < 60_000))) {
+      adopt(account.known.capabilities);
+      return account.known.id;
+    }
     const generation = account.readGeneration;
     const reading = account.reading ??= (async () => {
       const me = await (account.request ?? request)<ChatMe>('/me');
@@ -936,7 +962,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       chatGroupAssistantChanged(account);
       return { id, capabilities };
     })().finally(() => { if (account.reading === reading) account.reading = undefined; });
-    const me = await reading;
+    const me = await raceAbort(reading, options?.signal);
     adopt(me.capabilities);
     return me.id;
   }
@@ -1137,9 +1163,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       if (account.reading) { account.readGeneration = (account.readGeneration ?? 0) + 1; account.reading = undefined; }
       personalList.interruptPendingSync();
     },
-    async syncListState(force = false) {
-      await identity();
-      if (supportsListRemoval) await (force ? personalList.sync(request) : personalList.ensureSynced(request));
+    async syncListState(force = false, options?: { allowStaleIdentity?: boolean; signal?: AbortSignal }) {
+      await identity({ allowStale: options?.allowStaleIdentity, signal: options?.signal });
+      if (supportsListRemoval) await raceAbort(force ? personalList.sync(request) : personalList.ensureSynced(request), options?.signal);
     },
     async resyncListState() { await identity(); if (supportsListRemoval) await personalList.resync(request); },
     async hide(roomId: string, operationId: string) {
@@ -1182,8 +1208,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       } while (after);
       return [...rooms.values()].filter(room => !personalList.hidden(room.id));
     },
-    async me(): Promise<string> {
-      return identity();
+    async me(options?: { allowStale?: boolean; signal?: AbortSignal }): Promise<string> {
+      return identity(options);
     },
     /** Server feature switches; an older server without them keeps per-computer companions. */
     async capabilities(): Promise<ChatCapabilities> {
@@ -1314,8 +1340,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       noteChatServerMediaAuthorized(roomId);
       return value;
     },
-    async members(roomId: string): Promise<ChatMember[]> {
-      const members = await request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`);
+    async members(roomId: string, signal?: AbortSignal): Promise<ChatMember[]> {
+      const members = await request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`, 'GET', undefined, undefined, signal);
       if (!Array.isArray(members)) throw new Error('INVALID_CHAT_MEMBERS');
       return members;
     },
@@ -1935,10 +1961,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async send(roomId: string, input: ChatSendInput, durable?: {
       body?: ChatSendBody;
       signal?: AbortSignal;
+      members?: readonly ChatMember[];
       save(body: ChatSendBody): Promise<void>;
     }) {
       if (durable?.body) return postMessage(roomId, durable.body, durable.signal);
-      const self = input.mentions.all || input.mentions.allBots ? await identity() : undefined;
+      const self = input.mentions.all || input.mentions.allBots ? await identity({ allowStale: true, signal: durable?.signal }) : undefined;
       if (input.mentions.allBots && (!supportsMentionAudiences || input.conversationKind === 'direct')) throw new Error('ALL_BOTS_MENTION_DISABLED');
       const key = JSON.stringify([roomId, input.clientId, input.text, input.mentions, input.quote?.messageId, input.threadRootId, input.attachments]);
       const known = input.quote ? postedQuotes.get(key) : undefined;
@@ -1949,14 +1976,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const mentions = new Set(known?.mentions ?? input.mentions.botIds.map(chatId));
       if (input.quote && !known) {
         const [original, members] = await Promise.all([
-          request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(input.quote.messageId)}`),
-          request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`),
+          request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(input.quote.messageId)}`, 'GET', undefined, undefined, durable?.signal),
+          durable?.members ? Promise.resolve(durable.members)
+            : request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`, 'GET', undefined, undefined, durable?.signal),
         ]);
         if (original.deleted || (original.threadRootId && original.threadRootId !== input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
         const shareCard = readBotGroupThreadShareCard(original);
         let source = original;
         if (shareCard) {
-          source = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(shareCard.messageId)}`);
+          source = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(shareCard.messageId)}`, 'GET', undefined, undefined, durable?.signal);
           if (source.deleted || source.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
         }
         const member = members.find(member => member.id === source.authorId);

@@ -58,6 +58,8 @@ interface ChatAccountSession {
   peekHistory(human: string): ChatHistory | undefined;
   noteRateLimit(error: unknown): number | undefined;
   rateLimitRemainingMs(): number;
+  notifyPosted(roomId: string, message: ChatMessage): void;
+  subscribePosted(listener: (roomId: string, message: ChatMessage) => void): () => void;
 }
 let accountSession: ChatAccountSession | undefined;
 // The newest 「群里的 Cindy」 values belong to one signed-in account; a switch or sign-out drops them.
@@ -109,11 +111,21 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   };
   const histories = new Map<string, Promise<ChatHistory>>();
   const resolvedHistories = new Map<string, ChatHistory>();
+  const postedListeners = new Set<(roomId: string, message: ChatMessage) => void>();
   const userId = auth.user?.id ?? '';
   const peekHistory = (human: string) => resolvedHistories.get(human);
+  const notifyPosted = (roomId: string, message: ChatMessage) => {
+    if (!current()) return;
+    for (const listener of [...postedListeners]) listener(roomId, message);
+  };
+  const subscribePosted = (listener: (roomId: string, message: ChatMessage) => void) => {
+    postedListeners.add(listener);
+    return () => { postedListeners.delete(listener); };
+  };
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
     identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
+    notifyPosted, subscribePosted,
     history(human) {
       let opened = histories.get(human);
       if (!opened) {
@@ -210,6 +222,8 @@ export function useChatClient() {
       knownSelfId: () => session.identity.known?.id,
       rateLimitRemainingMs: session.rateLimitRemainingMs,
       noteRateLimit: session.noteRateLimit,
+      notifyPosted: (roomId: string, message: ChatMessage) => { if (current()) session.notifyPosted(roomId, message); },
+      subscribePosted: session.subscribePosted,
       token: async () => { check(); await client.me(); const token = await deps.current.getAccessToken(); check(); return token; }, enabled: !!auth.user };
   }, [owner, !!auth.user]);
 }
@@ -949,9 +963,46 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     notificationRef.current.triggeredKey = notificationKey;
     reload();
   }, [enabled, api.enabled, groupId, focused, notificationKey, reload]);
-  const receipts = pending.filter(row => row.chat?.messageId).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
-  const previousReceipts = useRef('');
-  useEffect(() => { if (receipts || previousReceipts.current) reload(); previousReceipts.current = receipts; }, [receipts, reload]);
+  useEffect(() => {
+    if (!enabled || !api.enabled || !groupId) return;
+    return api.subscribePosted((roomId, message) => {
+      if (roomId !== groupId || !valid()) return;
+      const matches = threadRootId
+        ? message.threadRootId === threadRootId || message.id === threadRootId
+        : !message.threadRootId;
+      if (!matches) return;
+      const currentEntry = page.current?.identity === identity ? page.current : null;
+      if (!currentEntry) return;
+      const merged = mergeTimelineMessages(currentEntry.page.messages, [message], threadRootId);
+      const nextPage: ChatPage = { ...currentEntry.page, messages: merged };
+      page.current = { ...currentEntry, page: nextPage };
+      setState(old => ({
+        identity,
+        value: { kind: 'ready', group: view(nextPage, currentEntry.self, currentEntry.actors) },
+        online: true,
+        verified: old.identity === identity && old.verified,
+        verifiedNotification: old.identity === identity ? old.verifiedNotification : undefined,
+        loadingOlder: false,
+      }));
+    });
+  }, [api, enabled, groupId, identity, threadRootId, valid, view]);
+  const unresolvedReceipts = pending.filter(row => {
+    if (!row.chat?.messageId) return false;
+    const currentEntry = page.current?.identity === identity ? page.current : null;
+    if (!currentEntry) return true;
+    if (!currentEntry.page.messages.some(message => message.id === row.chat!.messageId)) return true;
+    if (row.chat.shareToMain?.state === 'sent') {
+      return !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[row.chat.messageId]?.bySelf;
+    }
+    return false;
+  }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
+  const previousUnresolvedReceipts = useRef('');
+  useEffect(() => {
+    if (unresolvedReceipts && unresolvedReceipts !== previousUnresolvedReceipts.current) {
+      void request({ reason: 'changed' });
+    }
+    previousUnresolvedReceipts.current = unresolvedReceipts;
+  }, [unresolvedReceipts, request]);
   const pendingAction = useCallback(async (clientId: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     const row = pending.find(row => row.item.clientId === clientId);
     if (!row || !valid()) return;
