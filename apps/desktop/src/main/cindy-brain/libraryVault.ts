@@ -65,6 +65,13 @@ export type LibrarySuccess<T> = { ok: true } & T;
 export type LibraryResult<T> = LibrarySuccess<T> | LibraryFailure;
 export type LibraryAssertCurrent = () => void | boolean | Promise<void | boolean>;
 
+/** 首次解析得到的目标路径;重试前据此复验祖先边界未被替换。 */
+interface LibraryTargetBoundary {
+  relPath: string;
+  target: string;
+  usageTarget: string;
+}
+
 export interface LibraryOverviewSnapshot {
   meta: Readonly<LibraryMeta> | null;
   usage: { usedBytes: number; fileCount: number; dirty: boolean } | null;
@@ -986,9 +993,21 @@ export class LibraryVault {
 
   /* ── 原子写核心 ─────────────────────────────────────────────────── */
 
+  /**
+   * 重试等待窗口内复验目标路径边界:祖先目录被换成指向根外(或根内别处)的
+   * junction/symlink 时,重新解析结果与首次解析不一致,必须中止,不沿用旧 target。
+   */
+  private async isTargetBoundaryCurrent(boundary: LibraryTargetBoundary): Promise<boolean> {
+    const current = await this.resolveTarget(boundary.relPath);
+    return 'target' in current
+      && current.target === boundary.target
+      && current.usageTarget === boundary.usageTarget;
+  }
+
   private createMutationCurrentGuard(opts?: {
     allowInvalidating?: boolean;
     extra?: LibraryAssertCurrent;
+    boundaries?: readonly LibraryTargetBoundary[];
   }): { assertCurrent: () => Promise<boolean>; wasAborted: () => boolean } {
     let aborted = false;
     return {
@@ -1001,6 +1020,12 @@ export class LibraryVault {
         if (this.usageDirectory !== null && !(await this.isUsageDirectoryCurrent())) {
           aborted = true;
           return false;
+        }
+        for (const boundary of opts?.boundaries ?? []) {
+          if (!(await this.isTargetBoundaryCurrent(boundary))) {
+            aborted = true;
+            return false;
+          }
         }
         if (!opts?.allowInvalidating && this.deps.assertCurrent) {
           try {
@@ -1046,6 +1071,7 @@ export class LibraryVault {
       trackUsage?: boolean;
       assertCurrent?: LibraryAssertCurrent;
       allowInvalidating?: boolean;
+      boundary?: LibraryTargetBoundary;
     } = {},
   ): Promise<LibraryResult<{ dev: bigint; ino: bigint }>> {
     const tmp = path.join(this.tmpDir, `${randomUUID()}.tmp`);
@@ -1055,6 +1081,7 @@ export class LibraryVault {
     const guard = this.createMutationCurrentGuard({
       allowInvalidating: opts.allowInvalidating,
       extra: opts.assertCurrent,
+      boundaries: opts.boundary ? [opts.boundary] : undefined,
     });
     try {
       if (opts.createParent !== false) await fs.promises.mkdir(path.dirname(target), { recursive: true });
@@ -1373,6 +1400,7 @@ export class LibraryVault {
         ifNotExists: req.ifNotExists === true,
         trackUsage: true,
         assertCurrent: req.assertCurrent,
+        boundary: { relPath, target: resolved.target, usageTarget: resolved.usageTarget },
       });
       if (!w.ok) return w;
       // 用量增量记账(files/bytes);覆盖写扣除旧体积。
@@ -1563,7 +1591,10 @@ export class LibraryVault {
       }
       const prior = await this.lstatTarget(resolved.target);
       const publishing = path.join(path.dirname(resolved.target), `.cindy-library-publish-${randomUUID()}.tmp`);
-      const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent });
+      const guard = this.createMutationCurrentGuard({
+        extra: req.assertCurrent,
+        boundaries: [{ relPath: stream.relPath, target: resolved.target, usageTarget: resolved.usageTarget }],
+      });
       let published = false;
       let movedToPublishing = false;
       try {
@@ -1911,7 +1942,10 @@ export class LibraryVault {
       if (!st) return { ok: true as const, path: relPath, existed: false }; // 幂等
       const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
       if (checkpoint) return checkpoint;
-      const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent });
+      const guard = this.createMutationCurrentGuard({
+        extra: req.assertCurrent,
+        boundaries: [{ relPath, target: resolved.target, usageTarget: resolved.usageTarget }],
+      });
       let removedBytes = 0;
       let removedFiles = 0;
       if (st.isDirectory()) {
@@ -2046,7 +2080,13 @@ export class LibraryVault {
       if (disk) return disk;
       const checkpoint = await this.prepareUsageMutationUnlocked(req.assertCurrent);
       if (checkpoint) return checkpoint;
-      const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent });
+      const guard = this.createMutationCurrentGuard({
+        extra: req.assertCurrent,
+        boundaries: [
+          { relPath: from, target: src.target, usageTarget: src.usageTarget },
+          { relPath: to, target: dst.target, usageTarget: dst.usageTarget },
+        ],
+      });
       const expectedSrc = toLibraryFileIdentity(st);
       const identity = { dev: st.dev, ino: st.ino };
       let linked = false;

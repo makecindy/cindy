@@ -2124,6 +2124,61 @@ describe('LibraryVault', () => {
       }
     });
 
+    it('win32 退避期间父目录被换成指向库外的链接时，write 与 delete 的重试都中止且不碰库外文件', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      await vault.write({ path: 'docs/victim.txt', content: 'inside' });
+
+      const outside = path.join(tmpRoot, 'outside');
+      await fs.promises.mkdir(outside);
+      await fs.promises.writeFile(path.join(outside, 'victim.txt'), 'outside-original');
+      const docs = path.join(libraryRoot, 'docs');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      const swapDocsToOutside = async () => {
+        await realRename(docs, path.join(libraryRoot, 'docs-old'));
+        await fs.promises.symlink(outside, docs, 'junction');
+      };
+
+      // 覆盖写：首次 rename 遇锁，等待窗口内 docs 被换成库外 junction。
+      const writeTarget = path.join(docs, 'escape.txt');
+      let writeAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
+        if (String(dst) === writeTarget) {
+          writeAttempts += 1;
+          if (writeAttempts === 1) await swapDocsToOutside();
+          throw errno('EPERM', 'defender lock');
+        }
+        await realRename(src, dst);
+      });
+      const w = await driveFakeRetryTimers(() => vault.write({ path: 'docs/escape.txt', content: 'escaped' }));
+      expect(writeAttempts).toBe(1);
+      expect(w).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(fs.existsSync(path.join(outside, 'escape.txt'))).toBe(false);
+
+      // 恢复库内目录后删除：首次 unlink 遇锁，等待窗口内再次换成库外 junction。
+      await fs.promises.unlink(docs);
+      await realRename(path.join(libraryRoot, 'docs-old'), docs);
+      const deleteTarget = path.join(docs, 'victim.txt');
+      const realUnlink = fs.promises.unlink.bind(fs.promises);
+      let unlinkAttempts = 0;
+      vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) === deleteTarget) {
+          unlinkAttempts += 1;
+          if (unlinkAttempts === 1) {
+            await swapDocsToOutside();
+            throw errno('EBUSY', 'indexer lock');
+          }
+        }
+        await realUnlink(p);
+      });
+      const d = await driveFakeRetryTimers(() => vault.delete({ path: 'docs/victim.txt' }));
+      expect(unlinkAttempts).toBe(1);
+      expect(d).toMatchObject({ ok: false, errorCode: 'LIBRARY_UNAVAILABLE' });
+      expect(await fs.promises.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('outside-original');
+    });
+
     it('win32 atomicWrite(ifNotExists link) 与非递归 delete(rmdir) 遇瞬时锁后退避恢复', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
