@@ -353,6 +353,28 @@ describe('getSubscriptionValuePriceFor', () => {
 });
 
 describe('readUsageHistoryWith', () => {
+  // Unit, PR #14779: existing alias coverage never used two separately priced
+  // catalog models that share a tier-shaped suffix. History, menu and widget must keep both.
+  it('retains separately listed models and folds only unlisted reasoning variants', async () => {
+    const result = await readUsageHistoryWith(makeDeps({
+      getModelUsageSince: async () => [
+        modelRow(TODAY, 'codex', 'gpt-5.1-codex#billing=api', actual(2), { inputTokens: 10 }),
+        modelRow(TODAY, 'codex', 'openai/gpt-5.1-codex-max[200k]#billing=api', actual(3), { inputTokens: 20 }),
+        modelRow(TODAY, 'codex', 'openai/gpt-5.1-codex-xhigh', actual(1), { inputTokens: 5 }),
+      ],
+    }), { currency: 'USD' });
+    expect(result.models.map(({ model, money, inputTokens }) => [model, money.amount, inputTokens])).toEqual([
+      ['gpt-5.1-codex-max', 3, 20], ['gpt-5.1-codex', 3, 15],
+    ]);
+    const scope = usageScope(result, [TODAY], []);
+    expect(scope.models['30']).toEqual([
+      { name: 'GPT-5.1 Codex Max', harness: 'codex', money: 3, tokens: 20 },
+      { name: 'GPT-5.1 Codex', harness: 'codex', money: 3, tokens: 15 },
+    ]);
+    expect(scope.modelSeries?.models.map(({ name }) => name)).toEqual(['GPT-5.1 Codex Max', 'GPT-5.1 Codex']);
+    expect(scope.modelSeries?.tokens).toEqual([[20, 15, 0]]);
+  });
+
   // Unit, usage history contract: an API variant and a subscription spelling share a
   // model row, with each amount retained. Previous tests used different model ids.
   it('merges Claude wire variants without merging payment and reference value', async () => {
@@ -975,7 +997,7 @@ describe('readUsageHistoryWith', () => {
 describe('production cache and empty payload', () => {
   // 单测：v5 曾把旧 USD 缓存为 0，升级必须重算；v6 则继续走原有磁盘复用路径。
   // 真实 readUsageHistory 读取临时磁盘文件；旧覆盖只检查写出的版本号，不能发现误复用。
-  it.each([5, 6, 7, 8])('recomputes old caches and reuses v8 cache (version %i)', async (version) => {
+  it.each([5, 6, 7, 8, 9])('recomputes old caches and reuses v9 cache (version %i)', async (version) => {
     setActiveLedgerCurrency('CNY');
     const usd: RegionalMoney = { amount: 10, currency: 'USD', approximate: false, kind: 'actual-cost' };
     const cached = emptyUsageHistoryPayload();
@@ -987,8 +1009,8 @@ describe('production cache and empty payload', () => {
     await writeFile(file, JSON.stringify({ version, optsKey: 'user=user-a|days=30', payload: cached }));
     vi.mocked(getAllSpendDays).mockResolvedValue([{ day: TODAY, monies: [usd] }]);
     const result = await readUsageHistory({ days: 30 });
-    expect(result.totals.today.amount).toBe(version === 8 ? 67 : 10);
-    expect(result.stale).toBe(version === 8);
+    expect(result.totals.today.amount).toBe(version === 9 ? 67 : 10);
+    expect(result.stale).toBe(version === 9);
     // 等待既有后台刷新完成，避免清理临时目录时还有写入。
     await readUsageHistory({ days: 30, forceRefresh: true });
   });
@@ -1063,7 +1085,7 @@ describe('production cache and empty payload', () => {
       );
       expect(raw).toMatchObject({
         // v6 作废曾丢弃旧 USD 的展示缓存。
-        version: 8,
+        version: 9,
         optsKey: 'user=user-a|days=30',
         payload: {
           totals: {

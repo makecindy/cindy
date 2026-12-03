@@ -9,11 +9,15 @@ function localModelId(raw: string): string {
   return raw.trim().replace(/#billing=(?:api|subscription)$/, '').replace(BYOK_PREFIX, '').toLowerCase();
 }
 
-export function usageModelIdentity(raw: string): string {
-  const id = localModelId(raw);
+function canonicalModelId(id: string, stripReasoningTier: boolean): string {
   let key = id;
-  for (const candidate of modelCandidates([id])) key = candidate;
+  for (const candidate of modelCandidates([id], stripReasoningTier)) key = candidate;
   return key;
+}
+
+// A catalog entry ending in a tier (e.g. Codex Max) can identify a different model.
+export function usageModelIdentity(raw: string): string {
+  return canonicalModelId(localModelId(raw), false);
 }
 
 export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {
@@ -30,9 +34,10 @@ export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {
   return (raw: string) => {
     const cached = cache.get(raw);
     if (cached) return cached;
-    const identity = usageModelIdentity(raw);
-    const model = known.has(identity) ? identity : publicUsagePolicyModel(known, localModelId(raw)) ?? identity;
-    const modelLabel = names.get(model);
+    const id = localModelId(raw);
+    const identity = canonicalModelId(id, false);
+    const model = known.has(identity) ? identity : publicUsagePolicyModel(known, id) ?? canonicalModelId(id, true);
+    const modelLabel = names.get(model) ?? (known.has(model) ? formatCanonicalModel(model) : undefined);
     const result = { model, ...(modelLabel ? { modelLabel } : {}) };
     if (cache.size < 4096) cache.set(raw, result);
     return result;
@@ -42,7 +47,10 @@ export function createUsageModelResolver(entries: Iterable<UsageModelEntry>) {
 /** Local fallback for models that have no name in the current catalog. */
 export function formatModelShort(id: string): string {
   if (typeof id !== 'string' || !id.trim()) return id;
-  const model = usageModelIdentity(id);
+  return formatCanonicalModel(canonicalModelId(localModelId(id), true)) || id;
+}
+
+function formatCanonicalModel(model: string): string {
   const claude = /^claude-(opus|sonnet|haiku|fable|mythos)(?:-([0-9]+)(?:[-.]([0-9]+))?)?/.exec(model);
   if (claude) {
     const [prefix, family, major, minor] = claude;
@@ -60,5 +68,5 @@ export function formatModelShort(id: string): string {
       (space ? ' ' : '') + letter.toUpperCase());
     return label + ' ' + variant;
   }
-  return model || id;
+  return model;
 }

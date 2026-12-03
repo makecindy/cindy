@@ -33,6 +33,7 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
 import type { UsageHistoryPayload } from '../usage/usageHistory.js';
+import { usageModelResolver } from '../usage/usageModelCatalog.js';
 import { ANTIGRAVITY_LOGO, familyLogo, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
 import {
   topModels,
@@ -909,11 +910,13 @@ async function collectTasks(
   for (const row of usage?.modelDaily ?? []) {
     if (row.agentKind === 'auxiliary' || row.agentKind === 'acp') continue;
     if (row.day !== today) continue;
-    const rate = rates.get(usageModelIdentity(row.model)) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
+    const model = usageModelIdentity(row.model);
+    const rate = rates.get(model) ?? { money: 0, tokens: 0, harness: harnessOf(row.agentKind) };
     rate.money += finite(row.money?.amount);
     rate.tokens += finite(row.tokens);
-    rates.set(usageModelIdentity(row.model), rate);
+    rates.set(model, rate);
   }
+  const resolveModel = usageModelResolver();
 
   const activities = new Map(deps.activities().map((activity) => [activity.sessionId, activity]));
   const ids = new Set(tokensBySession.keys());
@@ -940,14 +943,15 @@ async function collectTasks(
         const title = row?.title?.trim() || info?.title?.trim() || '';
         if (!title && !model) return null;
         const tokens = tokensBySession.get(sessionId) ?? 0;
-        const rate = rates.get(usageModelIdentity(model));
+        const identity = resolveModel(model);
+        const rate = rates.get(identity.model);
         const harness = harnessOf(row?.agentKind ?? rate?.harness);
         const running = activity ? isSessionActivityRunning(activity) : false;
         return {
           sessionId,
           title,
           harness,
-          model: info?.modelLabel ?? (model ? formatModelShort(model) : ''),
+          model: info?.modelLabel ?? identity.modelLabel ?? (model ? formatModelShort(model) : ''),
           tokensToday: tokens,
           valueToday: harness !== 'acp' && rate && rate.tokens > 0 ? ((conversationTokensBySession.get(sessionId) ?? 0) * rate.money) / rate.tokens : 0,
           contextPercent: info && info.contextWindow > 0 ? clampPercent((info.contextTokens / info.contextWindow) * 100) : null,

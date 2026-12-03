@@ -1,6 +1,7 @@
 import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
-import { createUsageModelResolver, formatModelShort } from '../../shared/usageModelLabel.js';
+import { formatModelShort } from '../../shared/usageModelLabel.js';
+import { usageModelResolver } from './usageModelCatalog.js';
 import { usageEngineKey, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import { setAuxiliaryUsageChangedListener } from './auxiliaryUsage.js';
 import { rebroadcastTodaySpend } from '../usageBroadcaster.js';
@@ -92,7 +93,8 @@ const MODEL_WINDOW_DAYS = 30;
 //    的聚合值，直接沿用会让升级后的首页继续显示按错币种算出的历史。整份作废重算。
 // v4:恢复 CN usage 的 CNY 账本口径，并让订阅 USD 估值按 6.7 投影到 CNY。
 // v6：重算每日展示投影，避免迁移前的 USD 历史继续沿用已归零的旧缓存。
-const DISK_CACHE_VERSION = 8;
+// v9：重算曾将独立目录模型按推理档位后缀合并的展示聚合。
+const DISK_CACHE_VERSION = 9;
 const DISK_CACHE_FILE = 'usage-history.json';
 /** 后台刷新完成后, renderer 的短轮询能拿到 fresh payload, 避免 stale 状态自循环。 */
 const MEMORY_FRESH_MS = 10_000;
@@ -644,26 +646,7 @@ function refreshUsageHistoryInBackground(expectedOptsKey: string, opts?: UsageHi
   void refreshUsageHistory(expectedOptsKey, opts);
 }
 
-function* catalogUsageModels(catalog: Catalog) {
-  for (const base of catalog.modelRegistry?.baseModels ?? []) {
-    yield { id: base.id, name: base.defaults.name };
-  }
-  for (const provider of catalog.providers) {
-    for (const models of Object.values(provider.models)) yield* models ?? [];
-  }
-}
-
-const usageModelResolvers = new WeakMap<Catalog, ReturnType<typeof createUsageModelResolver>>();
-
-function usageModelResolver(catalog: Catalog) {
-  const cached = usageModelResolvers.get(catalog);
-  if (cached) return cached;
-  const resolve = createUsageModelResolver(catalogUsageModels(catalog));
-  usageModelResolvers.set(catalog, resolve);
-  return resolve;
-}
-
-function usageTaskModelLabel(resolve: ReturnType<typeof createUsageModelResolver>, raw: string) {
+function usageTaskModelLabel(resolve: ReturnType<typeof usageModelResolver>, raw: string) {
   const { model, modelLabel } = resolve(raw);
   return modelLabel ?? formatModelShort(model);
 }
@@ -1130,7 +1113,7 @@ async function withCurrentLocalTasks(payload: UsageHistoryPayload): Promise<Usag
     log.debug('read usage task meta failed:', err instanceof Error ? err.message : String(err));
     return payload;
   }
-  const resolveModel = usageModelResolver(getActiveCatalog());
+  const resolveModel = usageModelResolver();
   return {
     ...payload,
     tasks: payload.tasks.flatMap((task) => {

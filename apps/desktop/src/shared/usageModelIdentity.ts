@@ -2,6 +2,7 @@ const VENDOR_ID_PREFIX =
   /^(?:chatgpt|codex|openai-codex|x-ai|x-ai-grok|xai|anthropic-claude|anthropic|openai|google|deepseek-ai|deepseek|z-ai|zhipu|zai-org|moonshotai|moonshot|minimax|qwen|alibaba|bytedance-seed|bytedance|tencent|xiaomimimo|xiaomi|meta-llama|meta|nvidia|mistralai|mistral|cohere|amazon|stepfun|baichuan|01-ai|perplexity|microsoft|ibm|poolside|iflytek)\//i;
 
 const TRAILING_VERSION_OR_TIER = /(?:-(?:20\d{6}|\d{4})|:(?:free|thinking|fast|beta|batch|auto))$/i;
+const REASONING_TIER = /-(?:minimal|low|medium|high|xhigh|max|ultra)$/i;
 const MODEL_ID_TRANSFORMS = [
   [/\[\d+[km]\]$/i, ''],
   [/^x-ai\//i, 'xai/'],
@@ -9,7 +10,7 @@ const MODEL_ID_TRANSFORMS = [
   [/^(?:anthropic|meta|amazon|cohere|mistral|deepseek|ai21|twelvelabs|writer)\./i, ''],
   [/^(?:@cf\/|workers-ai\/(?:@cf\/)?|accounts\/fireworks\/(?:models|routers)\/)/i, ''],
   [VENDOR_ID_PREFIX, ''],
-  [/-(?:minimal|low|medium|high|xhigh|max|ultra)$/i, ''],
+  [REASONING_TIER, ''],
   [TRAILING_VERSION_OR_TIER, ''],
   [/(?:-v\d+:\d+|(?<=\d)-v\d+)$/i, ''],
   [/(claude-(?:opus|sonnet|haiku|fable|mythos)-\d+)\.(\d+)/i, '$1-$2'],
@@ -18,7 +19,7 @@ const MODEL_ID_TRANSFORMS = [
 export const LAST_RESORT_TIER = /-(?:fast|ultrafast|spot|thinking)$/i;
 export const BYOK_PREFIX = /^byok-[^/]+\//i;
 
-export function* modelCandidates(initial: string[]): Iterable<string> {
+export function* modelCandidates(initial: string[], stripReasoningTier = true): Iterable<string> {
   const limit = 128;
   const queue = new Set(initial);
   let visited = 0;
@@ -27,7 +28,9 @@ export function* modelCandidates(initial: string[]): Iterable<string> {
     if (visited++ >= limit) return;
     yield candidate;
     for (const [pattern, replacement] of MODEL_ID_TRANSFORMS) {
-      queue.add(candidate.replace(pattern, replacement));
+      if (stripReasoningTier || pattern !== REASONING_TIER) {
+        queue.add(candidate.replace(pattern, replacement));
+      }
     }
   }
 }
