@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
+    "DEVICE_LINK_NOT_CONNECTED": "La conexión remota no está lista. Revisa tu red e inténtalo de nuevo.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarea SSH no permite cambiar de Harness. Elige un modelo en su Harness actual o crea otra tarea SSH con el Harness que necesitas.",
@@ -1894,6 +1895,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Usar la última selección",
       "title": "Permiso predeterminado para nuevas tareas"
     },
     "imConnection": {
@@ -9686,8 +9688,8 @@
         "subscribeStartTask": "Puede elegir el modelo de las tareas nuevas",
         "subscribeStartTaskDetail": "Cuando una tarea nueva usa un modelo que ofrece, lee el primer mensaje y elige uno de tus modelos conectados. Este punto solo se ejecuta antes del primer mensaje.",
         "card": "Representa tarjetas de mensajes",
-        "cardExternalLink": "Las tarjetas pueden declarar enlaces externos que abren tu navegador tras tu confirmación",
-        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta se muestra un cuadro de diálogo de confirmación; la URL se abre en el navegador de tu sistema solo después de que lo apruebes. Solo se permiten direcciones http/https.",
+        "cardExternalLink": "Al pulsar un enlace externo de una tarjeta, se abre directamente en el navegador",
+        "cardExternalLinkDetail": "Al hacer clic en el enlace de una tarjeta, la URL se abre directamente en el navegador de tu sistema. Solo se permiten direcciones http/https.",
         "notify": "Puede mostrar avisos del sistema (un banner discreto en la parte superior de la pantalla)",
         "notifyDetail": "El texto del aviso lo proporciona este complemento y lleva su nombre; los avisos desaparecen automáticamente y nunca bloquean tu trabajo.",
         "badge": "Puede iluminar una marca de no leído en la entrada de Complementos",
@@ -13785,6 +13787,7 @@
           "accessMenu": "Permisos aquí",
           "assistantComputer": "Equipo de ejecución",
           "chooseComputer": "Elegir equipo",
+          "thisComputer": "Esta computadora",
           "notifications": {
             "title": "Notificaciones de mensajes",
             "all": "Todos los mensajes",
@@ -19051,6 +19054,8 @@
         "title": "Eliminar sesión",
         "description": "¿Eliminar esta sesión? Esta acción no se puede deshacer.",
         "dirtyWorktreeWarning": "El worktree de esta sesión tiene cambios sin commit; se guardarán como una instantánea de git antes de eliminarla (la rama se conserva y se puede recuperar mediante git).",
+        "gitOperationWorktreeWarning": "El worktree de esta sesión tiene una operación de Git en curso o conflictos sin resolver; este estado se guardará como una instantánea de git antes de eliminar (la rama se conserva y se puede recuperar mediante git).",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta sesión; cualquier cambio sin confirmar quedará protegido antes de eliminar.",
         "confirm": "Confirmar",
         "cancel": "Cancelar"
       },
@@ -19059,6 +19064,9 @@
         "description": "¿Archivar esta sesión? Se quitará de la lista.",
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
         "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
+        "gitOperationWorktreeWarning": "Esta tarea tiene una operación de Git en curso o conflictos sin resolver. Al archivar se guarda este estado de forma predeterminada para que puedas restaurarlo más tarde desde la tarea.",
+        "timedOutWorktreeWarning": "No se pudo comprobar a tiempo el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
+        "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",
         "discardAndArchive": "Descartar y archivar",
@@ -19161,6 +19169,8 @@
           "title": "Eliminar sesiones seleccionadas",
           "description": "¿Eliminar {{count}} sesiones seleccionadas? Esta acción no se puede deshacer.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de eliminarlas.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de eliminarlas.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; cualquier cambio quedará protegido antes de eliminar.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -19169,6 +19179,8 @@
           "description": "¿Archivar {{count}} sesiones seleccionadas? Se quitarán de la lista.",
           "descriptionWithSkip": "Archivar {{count}} sesiones seleccionadas; se omitirán {{skip}}. Las sesiones archivadas se quitarán de la lista.",
           "dirtyWorktreeWarning": "{{count}} de ellas tienen worktrees con cambios sin commit; los cambios se guardarán como instantáneas de git antes de archivarlas y se podrán restaurar desde sus sesiones más adelante.",
+          "gitOperationWorktreeWarning": "{{count}} de ellas tienen worktrees con una operación de Git en curso o conflictos sin resolver; este estado se guardará como instantánea de git antes de archivarlas y se podrá restaurar desde sus sesiones más adelante.",
+          "unverifiedWorktreeWarning": "En {{count}} de ellas no se pudo verificar el estado del worktree; al archivar se mantienen protegidos de forma predeterminada.",
           "confirm": "Archivar",
           "cancel": "Cancelar"
         },
@@ -25258,7 +25270,11 @@
       "lessBusy": "Otras fuentes están ejecutando tareas, así que esta libre va primero",
       "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso",
       "paygReserve": "Reserva de pago por uso; solo se usa si las demás fuentes no están disponibles",
-      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez"
+      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez",
+      "secondaryFallback": "Las fuentes principales no están disponibles o van justas; se usa una fuente de respaldo",
+      "secondaryReserve": "Nivel de respaldo; se reserva mientras haya fuentes principales disponibles",
+      "tierFallback": "Las fuentes principales y de respaldo no están disponibles; se usa una fuente de reserva",
+      "tierReserve": "Nivel de reserva; solo se usa cuando los niveles superiores no están disponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25343,7 +25359,17 @@
         "needOtherRoute": "Crea otra ruta para poder cambiar a ella por horario."
       },
       "sourceEffortFollow": "Seguir la ruta",
-      "sourceEffort": "Esfuerzo de razonamiento de esta fuente"
+      "sourceEffort": "Esfuerzo de razonamiento de esta fuente",
+      "tier": "Prioridad",
+      "tierAria": "Prioridad de «{{name}}»",
+      "tierHint": "Usa Principal, luego Respaldo y por último Reserva. Dentro de cada nivel, elige según cuota y carga.",
+      "tierDefault": "Predeterminado",
+      "tierFollowSource": "Según origen",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Respaldo",
+        "fallback": "Reserva"
+      }
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",

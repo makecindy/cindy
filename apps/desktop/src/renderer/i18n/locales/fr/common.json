@@ -1380,6 +1380,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
+    "DEVICE_LINK_NOT_CONNECTED": "La connexion à distance n’est pas prête. Vérifiez votre réseau et réessayez.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Cette tâche SSH ne peut pas changer de Harness. Choisissez un modèle dans son Harness actuel, ou créez une nouvelle tâche SSH avec le Harness souhaité.",
@@ -1894,6 +1895,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Reprendre le dernier choix",
       "title": "Autorisation par défaut des nouvelles tâches"
     },
     "imConnection": {
@@ -9686,8 +9688,8 @@
         "subscribeStartTask": "Peut choisir le modèle des nouvelles tâches",
         "subscribeStartTaskDetail": "Lorsqu’une nouvelle tâche utilise un modèle qu’il propose, il lit le premier message et choisit l’un de vos modèles connectés. Ce point intervient uniquement avant le premier message.",
         "card": "Affiche des cartes de message",
-        "cardExternalLink": "Les cartes peuvent déclarer des liens externes qui ouvrent votre navigateur après confirmation",
-        "cardExternalLinkDetail": "Cliquer sur un lien de carte affiche une boîte de dialogue de confirmation ; l'URL ne s'ouvre dans le navigateur du système qu'après votre approbation. Seules les adresses http/https sont autorisées.",
+        "cardExternalLink": "Cliquer sur un lien externe dans une carte l’ouvre directement dans le navigateur",
+        "cardExternalLinkDetail": "Cliquer sur un lien de carte ouvre directement l'URL dans le navigateur du système. Seules les adresses http/https sont autorisées.",
         "notify": "Peut afficher des bannières système (bandeau discret en haut de l'écran)",
         "notifyDetail": "Le texte des bannières est fourni par ce plugin et porte son nom ; elles disparaissent automatiquement et ne bloquent jamais votre travail.",
         "badge": "Peut afficher une marque de non-lu sur l'entrée Plugins",
@@ -13785,6 +13787,7 @@
           "accessMenu": "Autorisations ici",
           "assistantComputer": "Ordinateur d’exécution",
           "chooseComputer": "Choisir un ordinateur",
+          "thisComputer": "Cet ordinateur",
           "notifications": {
             "title": "Notifications de messages",
             "all": "Tous les messages",
@@ -19051,6 +19054,8 @@
         "title": "Supprimer la session",
         "description": "Supprimer cette session ? Cette action est irréversible.",
         "dirtyWorktreeWarning": "Le worktree de cette session contient des modifications non commitées ; elles seront enregistrées sous forme de snapshot git avant la suppression (la branche est conservée et récupérable via git).",
+        "gitOperationWorktreeWarning": "Le worktree de cette session comporte une opération Git en cours ou des conflits non résolus ; cet état sera enregistré comme instantané git avant la suppression (la branche est conservée et récupérable via git).",
+        "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette session ; toute modification non validée sera protégée avant la suppression.",
         "confirm": "Confirmer",
         "cancel": "Annuler"
       },
@@ -19059,6 +19064,9 @@
         "description": "Archiver cette session ? Elle sera retirée de la liste.",
         "dirtyWorktreeWarning": "Cette tâche contient des modifications de fichiers non validées. Par défaut, elles sont enregistrées lors de l’archivage. Vous pourrez les restaurer depuis la tâche.",
         "unmergedWorktreeWarning": "Cette tâche contient des conflits de fusion Git non résolus. L’archivage conserve le répertoire du worktree pour vous permettre de les résoudre, ou cochez ci-dessous pour ignorer les modifications non validées.",
+        "gitOperationWorktreeWarning": "Cette tâche comporte une opération Git en cours ou des conflits non résolus. L’archivage enregistre cet état par défaut afin que vous puissiez le restaurer plus tard depuis la tâche.",
+        "timedOutWorktreeWarning": "Impossible de vérifier à temps l’état du worktree de cette tâche. L’archivage préserve le worktree par défaut afin que vous puissiez le restaurer plus tard.",
+        "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette tâche. L’archivage préserve le worktree par défaut afin que vous puissiez le restaurer plus tard.",
         "discardChanges": "Ignorer les modifications non validées",
         "discardWarning": "Les modifications non validées et les nouveaux fichiers seront perdus.",
         "discardAndArchive": "Ignorer et archiver",
@@ -19161,6 +19169,8 @@
           "title": "Supprimer les sessions sélectionnées",
           "description": "Supprimer {{count}} sessions sélectionnées ? Cette action est irréversible.",
           "dirtyWorktreeWarning": "{{count}} d'entre elles ont des worktrees avec des modifications non commitées ; ces modifications seront enregistrées sous forme de snapshots git avant la suppression.",
+          "gitOperationWorktreeWarning": "{{count}} d’entre elles ont des worktrees avec une opération Git en cours ou des conflits non résolus ; cet état sera enregistré sous forme de snapshot git avant la suppression.",
+          "unverifiedWorktreeWarning": "L’état du worktree n’a pas pu être vérifié pour {{count}} d’entre elles ; toute modification sera protégée avant la suppression.",
           "confirm": "Supprimer",
           "cancel": "Annuler"
         },
@@ -19169,6 +19179,8 @@
           "description": "Archiver {{count}} sessions sélectionnées ? Elles seront retirées de la liste.",
           "descriptionWithSkip": "Archiver {{count}} sessions sélectionnées ; {{skip}} seront ignorées. Les sessions archivées sont retirées de la liste.",
           "dirtyWorktreeWarning": "{{count}} d'entre elles ont des worktrees avec des modifications non commitées ; ces modifications seront enregistrées sous forme de snapshots git avant l'archivage et pourront être restaurées plus tard depuis leurs sessions.",
+          "gitOperationWorktreeWarning": "{{count}} d’entre elles ont des worktrees avec une opération Git en cours ou des conflits non résolus ; cet état sera enregistré sous forme de snapshot git avant l’archivage et pourra être restauré plus tard depuis leurs sessions.",
+          "unverifiedWorktreeWarning": "L’état du worktree n’a pas pu être vérifié pour {{count}} d’entre elles ; l’archivage préserve leurs worktrees par défaut.",
           "confirm": "Archiver",
           "cancel": "Annuler"
         },
@@ -25258,7 +25270,11 @@
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
       "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
       "paygReserve": "Réserve en paiement à l’usage, utilisée seulement si les autres sources sont indisponibles",
-      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois"
+      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois",
+      "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
+      "secondaryReserve": "Niveau de secours ; mis en réserve tant que les sources principales sont disponibles",
+      "tierFallback": "Sources principales et de secours indisponibles : bascule sur une source de repli",
+      "tierReserve": "Niveau de repli ; utilisé uniquement lorsque les niveaux supérieurs sont indisponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25343,7 +25359,17 @@
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
       },
       "sourceEffortFollow": "Suivre la route",
-      "sourceEffort": "Effort de raisonnement de cette source"
+      "sourceEffort": "Effort de raisonnement de cette source",
+      "tier": "Priorité",
+      "tierAria": "Priorité pour « {{name}} »",
+      "tierHint": "Utilise Principal, puis Secours, puis Repli. Au sein d’un niveau, choisit selon le quota et la charge.",
+      "tierDefault": "Par défaut",
+      "tierFollowSource": "Suivre la source",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Secours",
+        "fallback": "Repli"
+      }
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",

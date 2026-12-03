@@ -6387,7 +6387,21 @@ export class PiAgent extends BaseAgent {
                 const live = this.subagentRunners.has(runId);
                 if (action === 'status') {
                   const message = this.subagentRunnerExitErrors.get(runId);
-                  if (message) throw new PiSubagentRunnerHostExitedError(message);
+                  if (message) {
+                    // A runner exits as soon as its terminal status is on disk. A caller that read
+                    // status.json just before that publication must re-read the real result, not be
+                    // told the run died: the exit notice only stands while no terminal record exists.
+                    const exited = (await listPiSubagentRuns(subagentRunRoot))
+                      .find((candidate) => candidate.runId === runId);
+                    if (
+                      exited
+                      && exited.runtimeOwnerId === subagentRuntimeOwnerId
+                      && isPiSubagentTerminal(exited.state)
+                    ) {
+                      return true;
+                    }
+                    throw new PiSubagentRunnerHostExitedError(message);
+                  }
                   if (live) return true;
                 }
                 if (action === 'terminate' && live) {

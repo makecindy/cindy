@@ -201,6 +201,12 @@ const permissions = new RemoteDesktopPermissionsService({
       window.focus();
     }
   },
+  // Only the main window shows the guide (RemoteDesktopHost). A window created
+  // later reads the current state on mount, so a missed push needs no replay.
+  guideChanged: () => {
+    const window = getDeepLinkMainWindow();
+    if (window && !window.isDestroyed()) window.webContents.send(DESKTOP_LOCAL.GUIDE_CHANGED);
+  },
 });
 
 let host: WebContents | null = null;
@@ -235,7 +241,9 @@ async function ensurePortalCapture(lease: string): Promise<void> {
 const captureWindow = new DesktopCaptureWindow(() =>
   remoteDesktop.stop(undefined, undefined, 'capture-exited'),
 );
-const nativeCapture = new NativeDesktopCapture();
+// Demand encoding: the helper encodes only frames the capture surface pulls,
+// never every screen update, and names an unchanged picture instead of resending it.
+const nativeCapture = new NativeDesktopCapture({ encodeOnRequest: true });
 const hyprlandCapture = new HyprlandCapture();
 const linuxAudio = new LinuxDesktopAudio();
 const linuxMute = new LinuxDesktopMute();
@@ -425,6 +433,9 @@ function linuxAudioPowerMonitorUnlocked(): boolean {
   }
 }
 const LINUX_AUDIO_LOCK_INTERVAL_MS = 250;
+// After unlock, give macOS this long to finish switching login state before a
+// new capture helper queries ScreenCaptureKit; failures then back off further.
+const UNLOCK_CAPTURE_SETTLE_MS = 750;
 let linuxAudioLock: ReturnType<typeof watchLogindAudioLock> | null = null;
 
 /** Electron does not emit Linux lock/unlock events on all desktops. Poll only
@@ -1077,13 +1088,12 @@ export async function requestRemoteDesktop(
   ) {
     if (value.kind === 'status') return { version: 1, state: await readDesktopLockState() };
     if (value.kind === 'prepare') {
-      const credentials = remoteCredentialHost.currentToken?.();
+      const credentials = remoteCredentialHost.currentIdentity?.();
       if (!credentials) throw new Error('CREDENTIAL_INVALID_IDENTITY');
       const descriptor = await remoteCredentialHost.configure(
         credentials.realm,
         credentials.membership,
         credentials.authDevice,
-        credentials.token,
       );
       return { version: 1, ready: true, descriptor };
     }
@@ -1676,6 +1686,10 @@ export function registerRemoteDesktopIpc(
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
     nativeCapture.stop(); // do not retain pixels from the previous OS session state
+    // ScreenCaptureKit rejects content queries while macOS is still switching
+    // login state; restarting capture in that window fails the helper (code 5).
+    if (unlock && process.platform === 'darwin')
+      nativeCapture.deferRestart(UNLOCK_CAPTURE_SETTLE_MS);
     hyprlandCapture.stop();
     linuxAudioLock?.invalidate();
     linuxAudio.stop(); // Clear buffered PCM as well as pixels across lock transitions.
@@ -1735,7 +1749,7 @@ export function registerRemoteDesktopIpc(
     sessionChanged(true);
     void linuxWindows.unlock().catch(() => {});
   });
-  ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown) => {
+  ipcMain.handle(DESKTOP_LOCAL.NATIVE_FRAME, async (event, lease: unknown, keyframe: unknown) => {
     captureWindow.assertSender(event);
     if (
       event.sender !== host ||
@@ -1751,7 +1765,9 @@ export function registerRemoteDesktopIpc(
     const jpeg = await (
       nativeWayland()
         ? hyprlandCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
-        : nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
+        : typeof keyframe === 'boolean'
+          ? nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings, { unchanged: true, keyframe })
+          : nativeCapture.frame(nativeDisplay, nativeOverlay, nativeSettings)
     ).catch(() => null);
     if (generation !== offerGeneration || !remoteDesktop.hasLease(lease)) return null;
     return jpeg;

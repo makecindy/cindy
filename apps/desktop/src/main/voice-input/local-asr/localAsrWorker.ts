@@ -1,5 +1,3 @@
-// eslint-disable-next-line no-restricted-imports -- dedicated non-DB worker entry for local offline ASR inference.
-import { parentPort } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 
@@ -12,8 +10,8 @@ import {
 } from './localAsrWorkerProtocol.js';
 
 /*
- * Local offline ASR inference thread. sherpa-onnx runs ONNX models synchronously
- * on CPU, so inference lives in this dedicated worker thread rather than blocking
+ * Local offline ASR inference process. sherpa-onnx runs ONNX models synchronously
+ * on CPU, so inference lives in this dedicated utility process rather than blocking
  * Electron main. Requests are processed strictly sequentially.
  */
 
@@ -34,8 +32,8 @@ type SherpaModule = {
   OfflineRecognizer: new (config: unknown) => SherpaOfflineRecognizer;
 };
 
-const port = parentPort;
-if (!port) throw new Error('Local ASR worker must run in a worker thread.');
+const port = process.parentPort;
+if (!port) throw new Error('Local ASR must run in an Electron utility process.');
 
 let sherpa: SherpaModule | null = null;
 let recognizer: SherpaOfflineRecognizer | null = null;
@@ -118,15 +116,10 @@ function handle(request: LocalAsrWorkerRequest): LocalAsrWorkerResponse {
       const text = decodeSamples(request.samples, request.sampleRate);
       return { id: request.id, ok: true, text };
     }
-    case 'dispose': {
-      recognizer = null;
-      loadedKey = '';
-      return { id: request.id, ok: true };
-    }
   }
 }
 
-port.on('message', (request: LocalAsrWorkerRequest) => {
+port.on('message', ({ data: request }: { data: LocalAsrWorkerRequest }) => {
   try {
     port.postMessage(handle(request));
   } catch (error) {

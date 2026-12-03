@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "이 작업을 시작한 컴퓨터에서 원격 제어가 꺼져 있습니다. 대상 작업을 열고 거기에서 직접 조작하세요.",
     "DEVICE_LINK_STANDBY": "이 컴퓨터의 다른 Cindy 인스턴스가 원격 연결을 사용하고 있습니다. 그것을 닫으면 이 인스턴스가 자동으로 이어받습니다.",
+    "DEVICE_LINK_NOT_CONNECTED": "원격 연결이 아직 준비되지 않았습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
@@ -1826,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "이전 선택 사용",
       "title": "새 작업의 기본 권한"
     },
     "imConnection": {
@@ -9564,8 +9566,8 @@
         "subscribeStartTask": "새 작업의 모델을 선택할 수 있음",
         "subscribeStartTaskDetail": "새 작업에서 이 플러그인의 모델을 고르면 첫 메시지를 읽고 연결된 모델 중 하나를 고릅니다. 이 단계는 첫 메시지를 보내기 전에 한 번만 실행됩니다.",
         "card": "메시지 카드 렌더링",
-        "cardExternalLink": "카드에서 외부 링크를 선언할 수 있으며, 확인 후 브라우저에서 열립니다",
-        "cardExternalLinkDetail": "카드의 링크를 클릭하면 확인 대화 상자가 표시되며, 승인 후에만 시스템 브라우저에서 열립니다. http/https 주소만 허용됩니다.",
+        "cardExternalLink": "카드의 외부 링크를 누르면 브라우저에서 바로 열립니다",
+        "cardExternalLinkDetail": "카드의 링크를 클릭하면 시스템 브라우저에서 URL이 바로 열립니다. http/https 주소만 허용됩니다.",
         "notify": "시스템 알림 표시 가능(화면 상단의 가벼운 알림)",
         "notifyDetail": "알림 내용은 이 플러그인이 제공하며 알림에는 이름이 표시됩니다. 자동으로 사라지며 작업을 방해하지 않습니다.",
         "badge": "플러그인 항목에 읽지 않음 표시를 켤 수 있음",
@@ -13496,6 +13498,7 @@
         "settings": {
           "assistantComputer": "실행할 컴퓨터",
           "chooseComputer": "컴퓨터 선택",
+          "thisComputer": "이 컴퓨터",
           "notifications": {
             "title": "메시지 알림",
             "all": "모든 메시지",
@@ -18791,6 +18794,8 @@
         "title": "세션 삭제",
         "description": "이 세션을 삭제하시겠습니까? 삭제 후에는 복구할 수 없습니다.",
         "dirtyWorktreeWarning": "이 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
+        "gitOperationWorktreeWarning": "이 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 저장됩니다(브랜치는 유지되며 git으로 복구할 수 있습니다).",
+        "unknownWorktreeWarning": "이 세션의 worktree 상태를 확인하지 못했습니다. 커밋되지 않은 변경 사항이 있으면 삭제 전에 보호됩니다.",
         "confirm": "확인",
         "cancel": "취소"
       },
@@ -18799,6 +18804,9 @@
         "description": "이 세션을 보관하시겠습니까? 보관 후 목록에서 사라집니다.",
         "dirtyWorktreeWarning": "이 작업에는 아직 커밋하지 않은 파일 변경 사항이 있습니다. 보관할 때 기본적으로 변경 사항이 저장되며, 나중에 작업에서 복원할 수 있습니다.",
         "unmergedWorktreeWarning": "이 작업에는 해결되지 않은 Git 병합 충돌이 있습니다. 보관 시 나중에 해결할 수 있도록 worktree 디렉터리를 유지하며, 아래 옵션을 선택해 커밋하지 않은 변경 사항을 버릴 수도 있습니다.",
+        "gitOperationWorktreeWarning": "이 작업에는 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 보관 시 기본적으로 이 상태가 저장되며 나중에 작업에서 복원할 수 있습니다.",
+        "timedOutWorktreeWarning": "시간 내에 이 작업의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지되며 나중에 복원할 수 있습니다.",
+        "unknownWorktreeWarning": "이 작업의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지되며 나중에 복원할 수 있습니다.",
         "discardChanges": "커밋하지 않은 변경 사항 삭제",
         "discardWarning": "커밋하지 않은 변경 사항과 새 파일은 복원할 수 없습니다.",
         "discardAndArchive": "삭제하고 보관",
@@ -18894,6 +18902,8 @@
           "title": "선택한 세션 삭제",
           "description": "선택한 {{count}}개 세션을 삭제합니다. 삭제 후에는 복구할 수 없습니다.",
           "dirtyWorktreeWarning": "그중 {{count}}개 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다.",
+          "gitOperationWorktreeWarning": "그중 {{count}}개 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 삭제 전에 git 스냅샷으로 자동 저장됩니다.",
+          "unverifiedWorktreeWarning": "그중 {{count}}개의 worktree 상태를 확인하지 못했습니다. 변경 사항이 있으면 삭제 전에 보호됩니다.",
           "confirm": "삭제",
           "cancel": "취소"
         },
@@ -18902,6 +18912,8 @@
           "description": "선택한 {{count}}개 세션을 보관합니다. 보관 후 목록에서 사라집니다.",
           "descriptionWithSkip": "선택한 {{count}}개 세션을 보관합니다({{skip}}는 건너뜁니다). 보관 후 목록에서 사라집니다.",
           "dirtyWorktreeWarning": "그중 {{count}}개 세션의 worktree에 커밋되지 않은 변경 사항이 있습니다. 보관 전에 git 스냅샷으로 자동 저장되며 나중에 각 세션에서 복원할 수 있습니다.",
+          "gitOperationWorktreeWarning": "그중 {{count}}개 세션의 worktree에 진행 중인 Git 작업 또는 해결되지 않은 충돌이 있습니다. 보관 전에 git 스냅샷으로 자동 저장되며 나중에 각 세션에서 복원할 수 있습니다.",
+          "unverifiedWorktreeWarning": "그중 {{count}}개의 worktree 상태를 확인하지 못했습니다. 보관 시 기본적으로 worktree가 안전하게 유지됩니다.",
           "confirm": "보관",
           "cancel": "취소"
         }
@@ -24910,7 +24922,11 @@
       "lessBusy": "다른 소스가 작업 실행 중이어서 여유 있는 이 소스를 먼저 사용",
       "paygFallback": "구독 및 공유 소스를 사용할 수 없어 종량제 소스로 대체",
       "paygReserve": "종량제 예비 소스(다른 소스를 사용할 수 없을 때만 사용)",
-      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택"
+      "standbyQuotaNeutral": "할당량 {{left}}% 남음({{reset}} 초기화 예정), 이번에는 미선택",
+      "secondaryFallback": "주력 소스를 사용할 수 없거나 여유가 부족해 예비 소스를 사용",
+      "secondaryReserve": "예비 단계. 주력 소스를 사용할 수 있는 동안 대기",
+      "tierFallback": "주력 및 예비 소스를 사용할 수 없어 폴백 소스를 사용",
+      "tierReserve": "폴백 단계. 상위 단계를 사용할 수 없을 때만 사용"
     },
     "settings": {
       "autoSwitch": {
@@ -24995,7 +25011,17 @@
         "needOtherRoute": "시간대별로 바꾸려면 라우트를 하나 더 만드세요."
       },
       "sourceEffortFollow": "경로 따르기",
-      "sourceEffort": "이 소스의 추론 강도"
+      "sourceEffort": "이 소스의 추론 강도",
+      "tier": "우선순위",
+      "tierAria": "“{{name}}” 우선순위",
+      "tierHint": "주력 → 예비 → 폴백 순으로 선택하며, 같은 단계 안에서는 할당량과 부하에 따라 자동으로 배분합니다.",
+      "tierDefault": "기본값",
+      "tierFollowSource": "소스 따르기",
+      "tierOptions": {
+        "primary": "주력",
+        "secondary": "예비",
+        "fallback": "폴백"
+      }
     },
     "overview": {
       "mapTitle": "새 작업이 모델을 정하는 방식",

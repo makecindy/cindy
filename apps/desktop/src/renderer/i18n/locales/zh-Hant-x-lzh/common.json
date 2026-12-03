@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作之電腦已關閉遠端控制。請開目標差事，於其中直接操作。",
     "DEVICE_LINK_STANDBY": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請察網路而後再試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暫不支援易 Harness。請擇今 Harness 下之模型，或以所需 Harness 新立 SSH 差事。",
@@ -1826,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用前選",
       "title": "新差事預設權柄"
     },
     "imConnection": {
@@ -9530,8 +9532,8 @@
         "subscribeAssistantReply": "可讀並改寫 AI 之答",
         "subscribeAssistantReplyDetail": "AI 每輪答畢，先經其處置：可潤色改寫正文(直接替換，不留原文)，或以自繪卡片替換答之氣泡(卡片替換時原文保留，一鍵可觀)。",
         "card": "繪製訊之卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經君確認後啟瀏覽器",
-        "cardExternalLinkDetail": "點卡片中之連結即彈確認框，君允之方於系統瀏覽器中開啟；僅限 http/https 位址。",
+        "cardExternalLink": "點卡中外鏈，即逕啟瀏覽器",
+        "cardExternalLinkDetail": "點卡片中之連結即逕於系統瀏覽器中開啟；僅限 http/https 位址。",
         "notify": "可彈系統提示(螢幕頂部之輕提示)",
         "notifyDetail": "提示之文由此法器所供，其上標其名；自行消散，不擾君之操作。",
         "badge": "可於法器入口亮未讀之記",
@@ -13627,6 +13629,7 @@
           "accessMenu": "於本群之權柄",
           "assistantComputer": "執行之機",
           "chooseComputer": "擇機",
+          "thisComputer": "此機",
           "notifications": {
             "title": "訊息告知",
             "all": "凡訊皆告",
@@ -18791,6 +18794,8 @@
         "title": "刪除差事",
         "description": "確欲刪此差事乎？刪之則不可復原。",
         "dirtyWorktreeWarning": "此差事之 worktree 有未提交之改動；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
+        "gitOperationWorktreeWarning": "此差事之 worktree 有行中之 Git 事或未解之衝突；刪除前將自存為 git 快照（分支留存，可以 git 尋回）。",
+        "unknownWorktreeWarning": "未能核定此差事之 worktree 狀態；刪除前將自護其中或有之未提交改動。",
         "confirm": "善",
         "cancel": "罷"
       },
@@ -18799,6 +18804,9 @@
         "description": "確欲封存此差事乎？封存後將自錄中除去。",
         "dirtyWorktreeWarning": "此差事有檔案改動尚未提交。封存時照例存之，日後可於差事中復原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合併衝突。封存時將留存該 worktree 目錄以待處治，亦可勾選下項棄去未提交之改動。",
+        "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之衝突。封存時照例存其狀態，日後可於差事中復原。",
+        "timedOutWorktreeWarning": "未能及時核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
+        "unknownWorktreeWarning": "無由核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "discardChanges": "棄未提交之改動",
         "discardWarning": "未提交之改動及新檔，將不可復原。",
         "discardAndArchive": "棄而歸檔",
@@ -18894,6 +18902,8 @@
           "title": "刪除所擇差事",
           "description": "將刪所擇 {{count}} 個差事。刪之則不可復原。",
           "dirtyWorktreeWarning": "其中 {{count}} 個差事之 worktree 有未提交之改動，刪除前將自存為 git 快照。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 個差事之 worktree 有行中之 Git 事或未解之衝突，刪除前將自存為 git 快照。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個差事未能核定 worktree 狀態，刪除前將自護其中之內容。",
           "confirm": "刪之",
           "cancel": "罷"
         },
@@ -18902,6 +18912,8 @@
           "description": "將封存所擇 {{count}} 個差事。封存後將自錄中除去。",
           "descriptionWithSkip": "將封存所擇 {{count}} 個差事，{{skip}}之差事將略過。封存後將自錄中除去。",
           "dirtyWorktreeWarning": "其中 {{count}} 個差事之 worktree 有未提交之改動，封存前將自存為 git 快照，日後可於差事內一鍵復原。",
+          "gitOperationWorktreeWarning": "其中 {{count}} 個差事之 worktree 有行中之 Git 事或未解之衝突，封存前將自存為 git 快照，日後可於差事內一鍵復原。",
+          "unverifiedWorktreeWarning": "其中 {{count}} 個差事未能核定 worktree 狀態，封存時照例保全其內容。",
           "confirm": "封存",
           "cancel": "罷"
         }
@@ -24910,7 +24922,11 @@
       "lessBusy": "他源方有事務在行，先用此閒源",
       "paygFallback": "訂閱與共享皆暫不可用，暫以按量之源兜底",
       "paygReserve": "按量計費之源，待他源皆不可用再啟",
-      "standbyQuotaNeutral": "限額尚餘 {{left}}%，{{reset}} 重設，今次未輪及"
+      "standbyQuotaNeutral": "限額尚餘 {{left}}%，{{reset}} 重設，今次未輪及",
+      "secondaryFallback": "主力之源暫不可用或方緊，改用備用之源",
+      "secondaryReserve": "備用之級，主力尚可用時姑留之",
+      "tierFallback": "主力與備用皆暫不可用，改用兜底之源",
+      "tierReserve": "兜底之級，待前級皆不可用再啟"
     },
     "settings": {
       "autoSwitch": {
@@ -24995,7 +25011,17 @@
         "needOtherRoute": "再立一路，方可依時段改行之。"
       },
       "sourceEffortFollow": "從路",
-      "sourceEffort": "此源之思深"
+      "sourceEffort": "此源之思深",
+      "tier": "先後層級",
+      "tierAria": "「{{name}}」之先後層級",
+      "tierHint": "循「主力 → 備用 → 兜底」之序擇用，同級之中依限額與負載自理。",
+      "tierDefault": "常例",
+      "tierFollowSource": "從其源",
+      "tierOptions": {
+        "primary": "主力",
+        "secondary": "備用",
+        "fallback": "兜底"
+      }
     },
     "overview": {
       "mapTitle": "今如何行",

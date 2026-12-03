@@ -27,7 +27,12 @@ import {
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
-import { implicitSourceRouteSelection, userDefinedModelGroupRoutes } from '../model-groups/sourceRouteProviders';
+import {
+  attachedSourceRouteForPluginEngine,
+  implicitSourceRouteSelection,
+  resolveDraftPluginSourceRoute,
+  userDefinedModelGroupRoutes,
+} from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
 import { findModelGroupRoute, MODEL_GROUPS_DEFAULTS, type ModelGroupResolvedRoute, type ModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, isPluginEnginePermissionModeId } from '../../../shared/pluginEngines';
@@ -158,6 +163,7 @@ import {
   useNewMakerDraft,
   switchVendor,
   getDraft,
+  rebaseDraftFromStorage,
   getDraftPermissionPreference,
   resolveBuiltinVendorPermissionMode,
   setDraftPermissionMode,
@@ -210,6 +216,8 @@ import {
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
+  setDraftPermissionOverride,
+  subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
@@ -1467,7 +1475,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readDevicePluginEngines();
   }, [controlledPluginEnginesAllowed, controlledPluginRefresh, readDevicePluginEngines]);
-  const draftPermissionPreference = getDraftPermissionPreference(draft);
+  const subscribePermissionOverride = useCallback(
+    (listener: () => void) => subscribeDraftContent(NEW_MAKER_DRAFT_KEY, listener),
+    [NEW_MAKER_DRAFT_KEY, dataOwnerId],
+  );
+  const getPermissionOverride = useCallback(
+    () => getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride,
+    [NEW_MAKER_DRAFT_KEY],
+  );
+  const permissionOverride = useSyncExternalStore(subscribePermissionOverride, getPermissionOverride);
+  const draftPermissionPreference = permissionOverride ?? getDraftPermissionPreference(draft);
   const activePluginEngine = useMemo(() => {
     if (controlledPluginEnginesAllowed) {
       return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice);
@@ -1495,7 +1512,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       const selectPluginEngine = (selection: PluginEngineSelection) => {
         if (controlledPluginEnginesAllowed && effectiveDeviceLinkDeviceId) {
-          const currentDraft = getDraft();
+          const currentDraft = rebaseDraftFromStorage();
           if (currentDraft.agentDeviceId || currentDraft.modelGroup) {
             if (currentDraft.agentDeviceId) {
               setDlSel(null);
@@ -1531,7 +1548,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         setAlternateModel(null);
         forgetRemoteAlternateDraftModel();
-        const currentDraft = getDraft();
+        const currentDraft = rebaseDraftFromStorage();
         const leavesAgentDevice = !!currentDraft.agentDeviceId;
         if (leavesAgentDevice) {
           // 草稿的「Agent 在另一台电脑」只描述内置模型的目录选择：选中插件引擎就与模型面板里「回到本机」
@@ -1586,7 +1603,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           return;
         }
-        const currentDraft = getDraft();
+        const currentDraft = rebaseDraftFromStorage();
         const previous = currentDraft.pluginEngine;
         const sameLocal =
           previous?.providerId === selection.providerId
@@ -1656,11 +1673,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       .map((device) => device.deviceId).sort().join('\n')
     : '';
   const modelGroupDeviceIds = useMemo(() => (modelGroupDeviceIdsKey ? modelGroupDeviceIdsKey.split('\n') : []), [modelGroupDeviceIdsKey]);
-  const { groups: devicesModelGroups, read: readDevicesModelGroups } = useDevicesModelGroups(modelGroupDeviceIds);
-  // 草稿记住了另一台电脑的模式：进来就读一次，免得发送时还不知道那台的模式在不在。
+  const { groups: devicesModelGroups, read: readDevicesModelGroups, readDeviceOnce: readDeviceModelGroupsOnce } = useDevicesModelGroups(modelGroupDeviceIds);
+  const hasRememberedModelGroupDevice = Boolean(
+    rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
+  );
+  // 草稿记住了另一台电脑的模式：进来只按记住的那台单次读取，免得选择器未打开就激活所有在线设备的后台推送补读。
   useEffect(() => {
-    if (rememberedModelGroupDeviceId) readDevicesModelGroups();
-  }, [rememberedModelGroupDeviceId, readDevicesModelGroups]);
+    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice) {
+      readDeviceModelGroupsOnce(rememberedModelGroupDeviceId);
+    }
+  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, readDeviceModelGroupsOnce]);
   const modelGroupDevices = useMemo(
     () => modelGroupDeviceIds.flatMap((deviceId) => {
       const routes = userDefinedModelGroupRoutes(devicesModelGroups.get(deviceId)?.config);
@@ -1670,9 +1692,29 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     }),
     [modelGroupDeviceIds, devicesModelGroups, selectableDevices],
   );
+  // 非 SSH 草稿、没在用插件模型时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
+  // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
+  const sourcePinnedForRouting = dlPluginEngine ? !draft.modelGroup : draft.sourcePinned;
+  const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
+    && !sourcePinnedForRouting;
+  // 远端/被控端记住的插件引擎目录未就绪或离线时，与发送层一致地不启用合并路由，也不退回休眠内置模型的隐式路由。
+  const unresolvedDraftPluginEngine =
+    !activePluginEngine && !!(dlPluginEngine || (rememberedPluginEngineDeviceId && draft.pluginEngine));
   const activeModelGroup = useMemo(() => {
     const selection = draft.modelGroup;
-    if (!modelGroupsAllowed || activePluginModel || !!dlPluginEngine || !selection) return null;
+    if (!modelGroupsAllowed || activePluginModel || !selection) return null;
+    if (unresolvedDraftPluginEngine) return null;
+    // 草稿选中插件引擎时，与 resolveDraftPluginSourceRoute 同口径：仅在未锁单成员时保留归属该引擎与模型的合并路由(acp 候选)，
+    // 防止休眠内置模型或跨窗口残留的 modelGroup 污染展示、快捷调档与发送。
+    if (activePluginEngine) {
+      return sourceRoutesImplicit
+        ? attachedSourceRouteForPluginEngine(modelGroupsConfig, selection, {
+            providerId: activePluginEngine.engine.providerId,
+            modelId: activePluginEngine.modelId,
+            deviceId: activePluginEngine.engine.deviceId,
+          })
+        : null;
+    }
     if (selection.deviceId) {
       // 远程控制草稿只认被控那台的模式，不带位置；本机草稿里那台还没答复时先保留，发送时由那台决定。
       if (isDeviceLinkDraft) return null;
@@ -1680,12 +1722,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (!snapshot || snapshot.unsupported) return null;
       return !snapshot.config || findModelGroupRoute(snapshot.config, selection) ? selection : null;
     }
-    return findModelGroupRoute(modelGroupsConfig, selection) ? selection : null;
-  }, [modelGroupsAllowed, activePluginModel, dlPluginEngine, modelGroupsConfig, draft.modelGroup, isDeviceLinkDraft, devicesModelGroups]);
-  // 非 SSH 草稿、没在用插件模型或插件引擎时，供应商路由成员的模型一律经路由开任务(本机与被控端一致)。
-  // 用户在某一家自己那一格里选的(draft.sourcePinned)不算：那是「只用这一家」。没有这个标记的旧草稿照旧交给路由。
-  const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel && !dlPluginEngine
-    && !draft.sourcePinned;
+    const route = findModelGroupRoute(modelGroupsConfig, selection);
+    if (!route) return null;
+    return selection;
+  }, [modelGroupsAllowed, activePluginModel, unresolvedDraftPluginEngine, activePluginEngine, sourceRoutesImplicit, modelGroupsConfig, draft.modelGroup, isDeviceLinkDraft, devicesModelGroups]);
   /** 组里没有能用的模型时，说明里写用户原来选的那个模型的显示名。 */
   const localProvidersForGroupNoteRef = useRef<ReturnType<typeof useProviders>['providers']>([]);
   const keptModelNameForGroupNote = (agentKind: Parameters<typeof dbToMakerAgentKind>[0], providerId: string | null | undefined, model: string) =>
@@ -3049,23 +3089,27 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 草稿里只记着某个成员(含分享/远端成员)但发送时会走未隐藏的合并路由时，横幅、按钮与选择器初始落点必须如实
   // 显示「由路由决定」，不能先写「Agent 在某分享上运行」发出去又切走。
   const implicitDraftSourceRoute = useMemo(
-    () =>
-      !activeModelGroup && sourceRoutesImplicit
-        ? implicitSourceRouteSelection(modelGroupsConfig, activePluginEngine
-            ? {
-                providerId: activePluginEngine.engine.providerId,
-                model: activePluginEngine.modelId,
-                agentDeviceId: activePluginEngine.engine.deviceId,
-              }
-            : {
-                providerId: chatInitialProviderId,
-                model: draftInitialModel,
-                agentDeviceId: effectiveAgentDeviceId,
-              })
-        : null,
+    () => {
+      if (activeModelGroup || !sourceRoutesImplicit || unresolvedDraftPluginEngine) return null;
+      if (activePluginEngine) {
+        return implicitSourceRouteSelection(modelGroupsConfig, {
+          agentKind: 'acp',
+          providerId: activePluginEngine.engine.providerId,
+          model: activePluginEngine.modelId,
+          agentDeviceId: activePluginEngine.engine.deviceId ?? null,
+        });
+      }
+      return implicitSourceRouteSelection(modelGroupsConfig, {
+        providerId: chatInitialProviderId,
+        model: draftInitialModel,
+        agentDeviceId: effectiveAgentDeviceId,
+      });
+    },
     [
       activeModelGroup,
       sourceRoutesImplicit,
+      unresolvedDraftPluginEngine,
+      activePluginEngine,
       modelGroupsConfig,
       activePluginEngine,
       chatInitialProviderId,
@@ -3102,21 +3146,42 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           // 供应商路由下的模型在面板里是普通模型行：选中后只补记这条路由，不动刚选的模型、思考深度与 Fast(SSH 不合并跨机供应商路由)。
           // 若刚刚落进临时替代模型分支(localModelIssue)，挂接到该临时替代模型本身，避免被 applyAlternateDraftModel 吞掉。
           ...(effectiveRemoteHostId ? {} : {
-            onAttach: (selection: ModelGroupSelection) => {
-              const currentDraft = getDraft();
+            onAttach: (selection: ModelGroupSelection, taskEffort?: string) => {
+              const currentDraft = rebaseDraftFromStorage();
+              if (!isDeviceLinkDraft) {
+                const currentPluginEngine = currentDraft.pluginEngine;
+                if (currentPluginEngine) {
+                  const resolved = resolveActivePluginEngine(pluginEngineChoices, currentPluginEngine);
+                  if (resolved) {
+                    if (
+                      !attachedSourceRouteForPluginEngine(modelGroupsConfig, selection, {
+                        providerId: resolved.engine.providerId,
+                        modelId: resolved.modelId,
+                        deviceId: resolved.engine.deviceId,
+                      })
+                    ) {
+                      return;
+                    }
+                  } else if (currentPluginEngine.deviceId) {
+                    return;
+                  }
+                }
+              }
               if (
-                !currentDraft.deviceLinkDeviceId
+                !isDeviceLinkDraft
                 && !currentDraft.remoteHostId
                 && !currentDraft.agentDeviceId
+                && !currentDraft.pluginEngine
                 && attachAlternateModelGroup(selection)
               ) {
                 return;
               }
               patchDraft({ modelGroup: selection, sourcePinned: false });
+              if (taskEffort) setRouteTaskEffort({ key: `${selection.deviceId ?? ''}\n${selection.id}`, effort: taskEffort });
             },
           }),
-          // 这份草稿是在某一家自己那一格里选的（或被控电脑当前选了具体插件引擎）：面板不再把它算进合并后的供应商。
-          memberPinned: draft.sourcePinned || !!dlPluginEngine,
+          // 这份草稿是在某一家自己那一格里选的（或远端插件引擎目录尚未就绪）：面板不再把休眠内置模型算进合并供应商。
+          memberPinned: sourcePinnedForRouting || unresolvedDraftPluginEngine,
           // 「管理模型组」只在本机：另一台电脑的模式在那台上改。
           ...(isDeviceLinkDraft ? {} : { onManage: () => navigate('/settings?tab=model-groups') }),
           ...(modelGroupDevices.length > 0 ? { devices: modelGroupDevices } : {}),
@@ -3128,7 +3193,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           } : {}),
         }
       : undefined,
-    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, attachAlternateModelGroup, routeTaskEffortKey, routeTaskEffortValue, draft.sourcePinned, dlPluginEngine],
+    [modelGroupsAllowed, modelGroupsConfig, effectiveDisplayModelGroup, navigate, isDeviceLinkDraft, effectiveRemoteHostId, pluginEngineChoices, modelGroupDevices, setAlternateModel, forgetRemoteAlternateDraftModel, routeTaskEffortKey, routeTaskEffortValue, attachAlternateModelGroup, sourcePinnedForRouting, unresolvedDraftPluginEngine],
   );
 
   const readModelGroupDevices = deviceLinkModelGroupsId
@@ -4254,9 +4319,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       // 新建任务的权限选择跨内置 Harness 与插件引擎统一记住：
       // 无论当前选着内置模型还是插件引擎，切换其他 Harness / 插件模型时都沿用这次选择。
+      setDraftPermissionOverride(NEW_MAKER_DRAFT_KEY, newMode);
       setDraftPermissionMode(newMode);
     },
-    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId],
+    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
   );
   // 计划模式草稿开关:写当前 vendor prefs(发送建会话时经 planModeEnabled 落库)。
   // 远程草稿随创建参数提交，不修改被控端的新建默认值。
@@ -4383,13 +4449,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
           : null,
       );
-      // 必须无条件进入 store 的 rebase：当前 renderer 的 draft.vendor 可能还停在 storage
-      // event 到达前的旧 Harness。switchVendor 自身同值早返，不会制造额外写入。
+      // 必须无条件先经 patchDraft rebase 再清空互斥选择，避免跨窗口 storage 事件未到时用旧内存跳过清空，
+      // 紧接着 switchVendor rebase 把另一窗口刚选的 pluginEngine / modelGroup 拉回覆盖本次显式选模。
       // 手动选了普通模型 = 取消插件模型、模型组与插件引擎，并记下「只用这一家」(选的是合并后的供应商里的一行时，
       // 面板随后补记那条路由并清掉这个标记，见 modelGroupsProps.onAttach)。
-      if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
-        patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
-      }
+      patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
       switchVendor(selection.vendor, { userSelected: true });
       // ── 远程 Agent:模型面板里选到了另一台电脑上的模型(或从那台回到任务所在电脑)──────
       // 连 Agent 的运行位置一起换。任务、项目、附件都在任务所在电脑(本机或被控电脑),一概不动;
@@ -5420,6 +5484,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                if (!remoteDeviceId) setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 clearComposerDraftAndNotify(presetSessionId);
                 patchDraft({
                   workingDir: targetDraft.workingDir,
@@ -5849,13 +5914,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         toast.warning(localModelIssueText);
         return false;
       }
-      const pluginSourceRoute = activePluginEngine && sourceRoutesImplicit
-        ? activeModelGroup ?? implicitSourceRouteSelection(modelGroupsConfig, {
-            providerId: activePluginEngine.engine.providerId,
-            model: activePluginEngine.modelId,
-            agentDeviceId: activePluginEngine.engine.deviceId,
-          })
-        : null;
+      const pluginSourceRoute = resolveDraftPluginSourceRoute(modelGroupsConfig, {
+        activeModelGroup,
+        sourceRoutesImplicit,
+        pluginEngine: activePluginEngine
+          ? {
+              providerId: activePluginEngine.engine.providerId,
+              modelId: activePluginEngine.modelId,
+              deviceId: activePluginEngine.engine.deviceId,
+            }
+          : null,
+      });
       if (activePluginEngine && !pluginSourceRoute) {
         return sendWithPluginEngine(activePluginEngine, message, permissionMode, files, mentions, opts);
       }
@@ -6087,7 +6156,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 // 选中的来源支持才生效(主进程核对)。
                 context: {
                   hasImages: !!files?.some((file) => file.category === 'image'),
-                  effort: routeTaskEffortAtSend || activePluginEngine?.effort || sendBaseRoute.submittedEffort || undefined,
+                  effort: routeTaskEffortAtSend || (pluginSourceRoute ? undefined : sendBaseRoute.submittedEffort || undefined),
                   ...(routeTaskEffortAtSend ? { taskEffort: true as const } : {}),
                   ...(sendBaseRoute.effectiveFastMode ? { fastMode: sendBaseRoute.effectiveFastMode } : {}),
                 },
@@ -8693,9 +8762,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onRecoveryKeyDiscardSupportChange={handleWtRecoveryKeyDiscardSupportChange}
                   onConfirmedIneligibleChange={handleWtConfirmedIneligibleChange}
                   onSuggestedNameChange={handleWtNameChange}
-                  // SSH 远程仍禁用 worktree(远端 git 探测未落地);device-link 远程可用:
-                  // 探测/建议名/创建全部经隧道在被控端执行(与 488cb33 前口径一致)。
+                  // SSH only reads the selected project's HEAD. Device Link keeps
+                  // using the controlled computer for detection and worktree actions.
                   worktreeDisabled={isRemoteProjectDraft}
+                  sshHostId={effectiveRemoteHostId}
+                  sshOwnerGeneration={dataOwnerGeneration}
                   deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
                   deviceLinkReconnectEpoch={remoteDraftRefreshEpoch}
                   disabled={wtCreating || sendInFlight || directoryRecoverySelecting}

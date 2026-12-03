@@ -32,6 +32,7 @@ const h = vi.hoisted(() => ({
   authChanged: () => {},
   write: vi.fn(),
   deleteSecrets: vi.fn(),
+  forgetSharingRelay: vi.fn(),
   restart: vi.fn(),
   deploy: vi.fn(),
   uninstall: vi.fn(),
@@ -83,6 +84,7 @@ vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => 
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Test computer' }));
 vi.mock('../providerShareApi.js', () => ({ providerShareLinkApp: () => 'cindy' }));
+vi.mock('../agentNetSharing.js', () => ({ forgetAgentNetSharingRelay: h.forgetSharingRelay }));
 vi.mock('../settings-store.desktop.js', () => {
   const read = (): Record<string, unknown> => ({ keepAwake: true, agentNetEnabled: h.agentNetEnabled, agentNetOnlyEncrypted: h.onlyEncrypted, ...h.switchSettings });
   const waitForCommit = async (key: string) => {
@@ -925,6 +927,7 @@ it('joins a relay shared by another account as its own network only after approv
   await command({ type: 'use-official' });
   expect(calls).toContain('DELETE /tenants/' + encodeURIComponent('private:' + networkId));
   expect(h.deleteSecrets).toHaveBeenCalledWith(networkId);
+  expect(h.forgetSharingRelay).toHaveBeenCalledWith(networkId);
 });
 
 // 用户 2026-11-09:主人电脑不在线时尽早提示,不用等 45 秒。在线的主人电脑读到申请先回一声「收到」;
