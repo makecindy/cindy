@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { gitExec } from './gitExec';
+import { gitExec, GitExecError } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { createLogger } from '../logger';
 
@@ -224,20 +224,41 @@ function consumedSnapshotRefForSession(sessionId: string): string {
   return `refs/xdt/snapshots-consumed/${sessionId}`;
 }
 
+interface SnapshotProbeOptions {
+  /** Preserve probe failures and disable automatic Git trust changes. */
+  strict?: boolean;
+}
+
 /** 读取会话快照 commit sha；无快照返回 null。repoPath 传 baseRepo 或 worktree 均可（refs 共享）。 */
 export async function getSnapshotSha(
   repoPath: string,
   sessionId: string,
+  options?: SnapshotProbeOptions,
+): Promise<string | null> {
+  return readSnapshotRef(repoPath, snapshotRefForSession(sessionId), options);
+}
+
+async function readSnapshotRef(
+  repoPath: string,
+  ref: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
   try {
     const { stdout } = await gitExec(
-      ['rev-parse', '--verify', '--quiet', snapshotRefForSession(sessionId)],
+      ['rev-parse', '--verify', '--quiet', ref],
       repoPath,
+      options?.strict ? { repairSafeDirectory: false } : undefined,
     );
-    const sha = stdout.trim();
-    return sha || null;
-  } catch {
-    return null;
+    return stdout.trim() || null;
+  } catch (error) {
+    // A quiet lookup of a missing ref exits 1 without output. Other failures
+    // leave the snapshot state unknown.
+    if (!options?.strict || (
+      error instanceof GitExecError && error.exitCode === 1
+      && !error.stdout.trim() && !error.stderr.trim()
+      && !error.timedOut && !error.aborted && !error.cleanupUnconfirmed
+    )) return null;
+    throw error;
   }
 }
 
@@ -245,10 +266,11 @@ export async function getSnapshotSha(
 export async function getRestorableSnapshotSha(
   repoPath: string,
   sessionId: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
-  const sha = await getSnapshotSha(repoPath, sessionId);
+  const sha = await getSnapshotSha(repoPath, sessionId, options);
   if (!sha) return null;
-  const consumedSha = await getConsumedSnapshotSha(repoPath, sessionId);
+  const consumedSha = await readSnapshotRef(repoPath, consumedSnapshotRefForSession(sessionId), options);
   return consumedSha === sha ? null : sha;
 }
 
@@ -286,8 +308,13 @@ function withStashLock<T>(fn: () => Promise<T>): Promise<T> {
 /** `git stash list` 解析为 [{sha, subject}]。 */
 async function listStashEntries(
   worktreePath: string,
+  options?: SnapshotProbeOptions,
 ): Promise<Array<{ sha: string; subject: string }>> {
-  const { stdout } = await gitExec(['stash', 'list', '--format=%H%x09%gs'], worktreePath);
+  const { stdout } = await gitExec(
+    ['stash', 'list', '--format=%H%x09%gs'],
+    worktreePath,
+    options?.strict ? { repairSafeDirectory: false } : undefined,
+  );
   return stdout
     .split('\n')
     .filter(Boolean)
@@ -301,9 +328,10 @@ export async function getAutoStashSha(
   repoPath: string,
   sessionId: string,
   worktreeName?: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
   try {
-    const entries = await listStashEntries(repoPath);
+    const entries = await listStashEntries(repoPath, options);
     if (worktreeName) {
       const marker = `xdt-auto-stash: session ${sessionId} worktree=${worktreeName}`;
       return entries.find((e) => e.subject.endsWith(marker))?.sha ?? null;
@@ -311,6 +339,7 @@ export async function getAutoStashSha(
     const marker = `xdt-auto-stash: session ${sessionId} worktree=`;
     return entries.find((e) => e.subject.includes(marker))?.sha ?? null;
   } catch (err) {
+    if (options?.strict) throw err;
     log.warn(
       `[dirty] stash fallback lookup failed for session ${sessionId}:`,
       err instanceof Error ? err.message : String(err),
@@ -323,27 +352,12 @@ export async function getRestorableAutoStashSha(
   repoPath: string,
   sessionId: string,
   worktreeName?: string,
+  options?: SnapshotProbeOptions,
 ): Promise<string | null> {
-  const sha = await getAutoStashSha(repoPath, sessionId, worktreeName);
+  const sha = await getAutoStashSha(repoPath, sessionId, worktreeName, options);
   if (!sha) return null;
-  const consumedSha = await getConsumedSnapshotSha(repoPath, sessionId);
+  const consumedSha = await readSnapshotRef(repoPath, consumedSnapshotRefForSession(sessionId), options);
   return consumedSha === sha ? null : sha;
-}
-
-async function getConsumedSnapshotSha(
-  repoPath: string,
-  sessionId: string,
-): Promise<string | null> {
-  try {
-    const { stdout } = await gitExec(
-      ['rev-parse', '--verify', '--quiet', consumedSnapshotRefForSession(sessionId)],
-      repoPath,
-    );
-    const sha = stdout.trim();
-    return sha || null;
-  } catch {
-    return null;
-  }
 }
 
 export async function markSnapshotConsumed(
