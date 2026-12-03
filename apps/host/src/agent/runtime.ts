@@ -1165,6 +1165,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     resolveConfiguredContextWindow: startOptions.resolveConfiguredContextWindow,
     readStoredSessionContextWindowBudget: startOptions.readStoredSessionContextWindowBudget,
     contextWindowBudgetChangesEffectiveWindow: startOptions.contextWindowBudgetChangesEffectiveWindow,
+    resolveSessionContextWindowBounds: startOptions.resolveSessionContextWindowBounds,
   };
   const hasEngine = (kind: EngineKind): boolean => {
     if (kind !== 'acp') return Boolean(agents[kind]);

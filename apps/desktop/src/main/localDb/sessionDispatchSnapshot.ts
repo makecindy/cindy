@@ -39,6 +39,8 @@ export interface SessionRowSnapshot {
   /** 会话来源(`bot` = 伙伴会话);限额自动继续据此排除伙伴。 */
   source?: string | null;
   sideChatPromoted?: boolean;
+  /** True while a linked follow-up archive has committed locally and awaits Orca team teardown. */
+  sideChatClosePending?: boolean;
   /** 会话当前模型;限额判定据此只看该模型的额度窗口。 */
   model?: string | null;
   /** Stored reasoning effort preserved across cold resumes (`sendToSessionInternal`, etc.). */
@@ -82,6 +84,7 @@ async function selectSessionRowSnapshot(id: string): Promise<SessionRowSnapshot 
       agentKind: sessions.agentKind,
       source: sessions.source,
       sideChatPromoted: sessions.sideChatPromoted,
+      sideChatClosePending: sessions.sideChatClosePending,
       model: sessions.model,
       effort: sessions.effort,
       fastMode: sessions.fastMode,

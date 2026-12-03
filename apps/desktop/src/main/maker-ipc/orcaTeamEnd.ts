@@ -31,7 +31,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
   } = ports;
 
   return async function disableOrcaInternal(leadSessionId: string, assertCurrent?: () => Promise<void>,
-    requireWorkerClosed = false): Promise<{ ok: true }> {
+    requireWorkerClosed = false, persistRole = !requireWorkerClosed): Promise<{ ok: true }> {
     const team = await getActiveTeamByLead(leadSessionId);
     await assertCurrent?.();
     if (!team) {
@@ -64,7 +64,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
             count: orphanedWorkerSessionIds.length,
           });
         }
-        await clearLeadOrcaRoleState(leadSessionId, assertCurrent, !requireWorkerClosed);
+        await clearLeadOrcaRoleState(leadSessionId, assertCurrent, persistRole);
       } else {
         log.info('disableOrca: no active team, no-op', { leadSessionId });
       }
@@ -140,7 +140,7 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
     );
 
     // The confirmed archive clears its marker and role together before publishing.
-    await clearLeadOrcaRoleState(leadSessionId, assertCurrent, !requireWorkerClosed);
+    await clearLeadOrcaRoleState(leadSessionId, assertCurrent, persistRole);
 
     log.info('disableOrca done', {
       leadSessionId,

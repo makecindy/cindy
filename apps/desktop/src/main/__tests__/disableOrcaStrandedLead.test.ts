@@ -83,7 +83,8 @@ describe('disableOrcaInternal stranded-lead recovery', () => {
   });
 
   it('reuses clearLeadOrcaRoleState on BOTH the normal-close and stranded-recovery paths', () => {
-    const calls = closeSource.match(/await clearLeadOrcaRoleState\(leadSessionId, assertCurrent, !requireWorkerClosed\)/g) ?? [];
+    expect(closeSource).toContain('persistRole = !requireWorkerClosed');
+    const calls = closeSource.match(/await clearLeadOrcaRoleState\(leadSessionId, assertCurrent, persistRole\)/g) ?? [];
     expect(calls.length).toBeGreaterThanOrEqual(2);
   });
 });
