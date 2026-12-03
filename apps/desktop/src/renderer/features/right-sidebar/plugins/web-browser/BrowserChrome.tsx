@@ -54,11 +54,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 
 import { parseOmnibox } from './lib/parseOmnibox';
 
 export interface BrowserChromeProps {
+  /** 保活宿主失活/隐藏时，取消地址编辑并关闭挂在 body 上的菜单。 */
+  visible?: boolean;
   url: string;
   isLoading: boolean;
   canGoBack: boolean;
@@ -88,6 +91,8 @@ export interface BrowserChromeProps {
   onCopyLink: () => void;
   /** 原生 popup view 必须在 renderer portal 打开时暂时让出层叠空间。 */
   onOverlayOpenChange?: (open: boolean) => void;
+  /** Restore a native guest, which has no focusable element in the host DOM. */
+  onRestorePageFocus?: () => void;
 }
 
 /** Imperative ref —— 父组件(BrowserTabBody)用 keydown 监听 Cmd/Ctrl+L,调
@@ -99,6 +104,7 @@ export interface BrowserChromeHandle {
 export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>(
   function BrowserChrome(
     {
+      visible = true,
       url,
       isLoading,
       canGoBack,
@@ -116,10 +122,28 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
       onOpenInSystemBrowser,
       onCopyLink,
       onOverlayOpenChange,
+      onRestorePageFocus,
     },
     ref,
   ) {
     const { t } = useTranslation();
+    const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+    const moreMenuHiddenCloseRef = useRef(false);
+    const moreMenuPointerFocusRef = useRef<HTMLElement | null>(null);
+    const handleMoreMenuOpenChange = useCallback(
+      (open: boolean) => {
+        if (open) moreMenuHiddenCloseRef.current = false;
+        setMoreMenuOpen(open);
+        onOverlayOpenChange?.(open);
+      },
+      [onOverlayOpenChange],
+    );
+    useLayoutEffect(() => {
+      if (!visible) {
+        moreMenuHiddenCloseRef.current = true;
+        handleMoreMenuOpenChange(false);
+      }
+    }, [visible, handleMoreMenuOpenChange]);
 
     // URL pill 编辑态 —— 点 / focus 进入,Enter / Esc / blur 退出。
     // editingValue 是编辑态的临时 buffer,提交才 onNavigate 出去。
@@ -128,16 +152,26 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const inputRef = useRef<HTMLInputElement | null>(null);
     const suppressNextBlurSubmitRef = useRef(false);
 
+    useLayoutEffect(() => {
+      if (!visible) {
+        // Set the latch before removing the focused input: hiding a retained
+        // host must never commit an unfinished address through blur.
+        suppressNextBlurSubmitRef.current = true;
+        setEditing(false);
+      }
+    }, [visible]);
+
     // 进入编辑态时只负责 focus/select。editingValue 在 beginEdit 同步写入,避免
     // input 首帧先显示空值 / 旧值、下一帧再跳成 URL 的视觉闪动。
     useLayoutEffect(() => {
-      if (editing) {
-        requestAnimationFrame(() => {
+      if (editing && visible) {
+        const frame = requestAnimationFrame(() => {
           inputRef.current?.focus();
           inputRef.current?.select();
         });
+        return () => cancelAnimationFrame(frame);
       }
-    }, [editing]);
+    }, [editing, visible]);
 
     const beginEdit = useCallback(() => {
       suppressNextBlurSubmitRef.current = false;
@@ -171,13 +205,13 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
 
     const handleBlur = useCallback(
       (e: React.FocusEvent<HTMLInputElement>) => {
-        if (suppressNextBlurSubmitRef.current) {
+        if (!visible || suppressNextBlurSubmitRef.current) {
           suppressNextBlurSubmitRef.current = false;
           return;
         }
         submitValue(e.currentTarget.value);
       },
-      [submitValue],
+      [submitValue, visible],
     );
 
     const handleKey = useCallback(
@@ -212,29 +246,40 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     // 其它 file/data/custom scheme 不应显示一个点击必失败的可用菜单项。
     const hasValidLink = Boolean(url) && url !== 'about:blank';
 
+    const backShortcut = useAppShortcutDisplay('browser-back');
+    const forwardShortcut = useAppShortcutDisplay('browser-forward');
+    const reloadShortcut = useAppShortcutDisplay('browser-reload');
+    const focusUrlShortcut = useAppShortcutDisplay('browser-focus-url');
+
     return (
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-[var(--border-default)] bg-content-area px-2">
         {/* 左:导航按钮 */}
         <ChromeIconButton
+          visible={visible}
           icon={ArrowLeft}
           disabled={!canGoBack}
           onClick={onGoBack}
           tooltip={t('rightSidebar.browser.goBack')}
+          tooltipShortcut={backShortcut}
           disabledTooltip={t('rightSidebar.browser.goBackUnavailable')}
         />
         <ChromeIconButton
+          visible={visible}
           icon={ArrowRight}
           disabled={!canGoForward}
           onClick={onGoForward}
           tooltip={t('rightSidebar.browser.goForward')}
+          tooltipShortcut={forwardShortcut}
           disabledTooltip={t('rightSidebar.browser.goForwardUnavailable')}
         />
         <ChromeIconButton
+          visible={visible}
           icon={RotateCw}
           reducedMotionIcon={isLoading ? XIcon : undefined}
           spinning={isLoading}
           onClick={isLoading ? onStop : onReload}
           tooltip={isLoading ? t('rightSidebar.browser.stop') : t('rightSidebar.browser.reload')}
+          tooltipShortcut={isLoading ? undefined : reloadShortcut}
         />
 
         {/* 中:URL pill */}
@@ -263,20 +308,26 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
               placeholder={t('rightSidebar.browser.urlPlaceholder')}
               className={cn(
                 'min-w-0 flex-1 bg-transparent text-12 leading-none text-[var(--text-primary)]',
-                'placeholder:text-[var(--text-tertiary)] outline-none',
+                'placeholder:text-[var(--text-placeholder)] outline-none',
               )}
             />
           ) : (
-            <button
-              type="button"
-              onClick={beginEdit}
-              // 整个 pill 中部区域都可点 → 进编辑态。truncate 让长 URL 单行省略。
-              className="min-w-0 flex-1 truncate text-left text-12 leading-none text-[var(--text-primary)]"
-              title={url}
-              data-native-title="truncated-text"
+            <Tip
+              text={hasValidLink ? url : t('settings.shortcuts.items.browser-focus-url.label')}
+              shortcut={focusUrlShortcut}
+              mono={hasValidLink}
+              side="bottom"
+              disabled={!visible}
             >
-              {displayValue}
-            </button>
+              <button
+                type="button"
+                onClick={beginEdit}
+                // 整个 pill 中部区域都可点 → 进编辑态。truncate 让长 URL 单行省略。
+                className="min-w-0 flex-1 truncate text-left text-12 leading-none text-[var(--text-primary)]"
+              >
+                {displayValue}
+              </button>
+            </Tip>
           )}
         </div>
         {/* 右侧工具区交互约定:
@@ -284,6 +335,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           message-square-plus = 页面评论(评论模式点选元素 → 评论进 composer,
           已实现,active 态高亮);ellipsis = 更多菜单(系统浏览器打开 / 复制链接)。 */}
         <ChromeIconButton
+          visible={visible}
           icon={Camera}
           onClick={onCaptureScreenshot}
           tooltip={t('rightSidebar.browser.screenshot')}
@@ -291,6 +343,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
         {/* detached 子窗口无 composer,评论无处落点 —— 直接不渲染该按钮。 */}
         {commentSupported && (
           <ChromeIconButton
+            visible={visible}
             icon={MessageSquarePlus}
             active={commentActive}
             onClick={onToggleComment}
@@ -303,14 +356,23 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
         )}
         {/* 更多菜单:trigger 复用 chrome 图标按钮视觉(默认态 + 菜单打开时 active 高亮,
           走 data-[state=open])。菜单项在无有效链接(新标签空白态)时置灰。 */}
-        <DropdownMenu onOpenChange={onOverlayOpenChange}>
+        <DropdownMenu open={visible && moreMenuOpen} onOpenChange={handleMoreMenuOpenChange}>
           <DropdownMenuTrigger asChild>
-            <Tip text={t('rightSidebar.browser.moreTools')} side="bottom">
+            <Tip text={t('rightSidebar.browser.moreTools')} side="bottom" disabled={!visible}>
               <button
                 type="button"
                 aria-label={t('rightSidebar.browser.moreTools')}
+                onPointerDown={(event) => {
+                  if (event.button === 0 && !event.ctrlKey && !moreMenuOpen) {
+                    const focused = document.activeElement;
+                    moreMenuPointerFocusRef.current = focused instanceof HTMLElement ? focused : null;
+                  }
+                }}
+                onKeyDown={() => {
+                  moreMenuPointerFocusRef.current = null;
+                }}
                 className={cn(
-                  'flex size-6 shrink-0 items-center justify-center rounded-md transition-colors',
+                  'flex size-6 shrink-0 items-center justify-center rounded-lg transition-colors',
                   'text-sidebar-action-icon hover:bg-sidebar-item-active hover:text-sidebar-item-active-foreground',
                   'data-[state=open]:bg-sidebar-item-active data-[state=open]:text-sidebar-item-active-foreground',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
@@ -320,7 +382,30 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
               </button>
             </Tip>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-[9rem]">
+          <DropdownMenuContent
+            align="end"
+            className="min-w-[9rem]"
+            onInteractOutside={() => {
+              moreMenuPointerFocusRef.current = null;
+            }}
+            onCloseAutoFocus={(event) => {
+              const previousFocus = moreMenuPointerFocusRef.current;
+              moreMenuPointerFocusRef.current = null;
+              // Hidden hosts must never reclaim focus after their exit animation.
+              if (!visible || moreMenuHiddenCloseRef.current) {
+                event.preventDefault();
+              } else if (previousFocus?.isConnected) {
+                // Pointer tools return to the page (including its webview), while
+                // keyboard-opened menus retain Radix's normal trigger focus.
+                event.preventDefault();
+                if (previousFocus === document.body && onRestorePageFocus) {
+                  onRestorePageFocus();
+                } else {
+                  previousFocus.focus({ preventScroll: true });
+                }
+              }
+            }}
+          >
             <DropdownMenuItem
               disabled={!hasValidLink || !canOpenInSystemBrowser}
               onSelect={onOpenInSystemBrowser}
@@ -344,6 +429,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
  * star 用)。disabled 时半透明 + 不可点。
  */
 function ChromeIconButton({
+  visible,
   icon: Icon,
   reducedMotionIcon: ReducedMotionIcon,
   size = 14,
@@ -353,8 +439,10 @@ function ChromeIconButton({
   spinning = false,
   onClick,
   tooltip,
+  tooltipShortcut,
   disabledTooltip,
 }: {
+  visible: boolean;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
   /** reduced-motion 下用静态动作图标表达 loading 状态，避免刷新/空闲态无法区分。 */
   reducedMotionIcon?: React.ComponentType<{
@@ -371,20 +459,25 @@ function ChromeIconButton({
   spinning?: boolean;
   onClick: () => void;
   tooltip: string;
+  tooltipShortcut?: string;
   /** 禁用态必须解释不可用原因，不能只重复可用态动作名。 */
   disabledTooltip?: string;
 }) {
   const accessibleLabel = disabled ? (disabledTooltip ?? tooltip) : tooltip;
+  const effectiveShortcut = disabled ? undefined : tooltipShortcut;
   const button = (
     <button
       type="button"
       disabled={disabled}
       onClick={onClick}
+      // Prevent the mouse's default focus transfer before the click action;
+      // blurring afterwards would already have lost the page's selection/IME.
+      onMouseDown={(event) => event.preventDefault()}
       aria-label={accessibleLabel}
       aria-hidden={disabled ? true : undefined}
       aria-busy={spinning || undefined}
       className={cn(
-        'flex shrink-0 items-center justify-center rounded-md transition-colors',
+        'flex shrink-0 items-center justify-center rounded-lg transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         inlinePill ? 'size-[18px]' : 'size-6',
         disabled
@@ -413,15 +506,18 @@ function ChromeIconButton({
     </button>
   );
 
+  // Disabling Tip unmounts its Radix root, clearing open portals and pending
+  // hover timers even if this host returns before the delay expires.
   return (
-    <Tip text={accessibleLabel} side="bottom">
+    <Tip text={accessibleLabel} shortcut={effectiveShortcut} side="bottom" disabled={!visible}>
       {disabled ? (
         <span
           role="button"
           aria-disabled="true"
+          onMouseDown={(event) => event.preventDefault()}
           aria-label={accessibleLabel}
           tabIndex={0}
-          className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          className="inline-flex rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           {button}
         </span>

@@ -1,4 +1,3 @@
-import { Button } from '@/components/ui/button';
 /**
  * BrowserTabBody —— web-browser tab 的 TabBody。
  *
@@ -13,8 +12,9 @@ import { Button } from '@/components/ui/button';
  *
  * webview slot 是一个 `<div ref>` —— useBrowserWebview 给我们 wrapper(模块级
  * pool 持有的同一个 DOM 节点),useLayoutEffect 里用 vanilla `appendChild` 把
- * wrapper 搬过来。TabBody 卸载时 cleanup 把 wrapper 挪回 pool container(
- * off-screen),保证 webContents 不被销毁。
+ * wrapper 首次附着到 slot。之后由 Shell 保持池内存活浏览器的宿主与祖先位置，
+ * 切换只隐藏宿主。真正卸载时 cleanup 把仍归 pool 的 wrapper 停回 container
+ * 暂存 DOM；这次跨父节点移动可能重建 guest，不保证页面运行上下文保留。
  *
  * webview 事件 → 同步 plugin state:
  *   - did-navigate / did-navigate-in-page → state.url
@@ -29,8 +29,12 @@ import { Button } from '@/components/ui/button';
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, Gauge, RotateCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { Gauge, RotateCw, X } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
+import { Tip } from '@/components/ui/tooltip';
 
 import { normalizePersistableFavicon } from '../../../../../shared/faviconPersistence';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
@@ -38,7 +42,6 @@ import { createLogger } from '@/lib/logger';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { Tip } from '@/components/ui/tooltip';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 import { browserWebviewPool } from '../../lib/browserWebviewPool';
@@ -46,13 +49,14 @@ import { findNativePopupSurfaceForTab } from '../../lib/nativePopupTabs';
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
 import { closeTab } from '../../store';
-import { useBrowserWebview } from '../../hooks/useBrowserWebview';
+import { useBrowserWebview, type UseBrowserWebviewResult } from '../../hooks/useBrowserWebview';
 import { useNativePopupSurface } from '../../hooks/useNativePopupSurface';
 import type { TabKindHostContext } from '../../types';
 
 import { BrowserChrome, type BrowserChromeHandle } from './BrowserChrome';
 import { BrowserCommentPopover } from './BrowserCommentPopover';
 import { useBrowserComment } from './useBrowserComment';
+import { useHiddenPageAudioMute } from './useHiddenPageAudioMute';
 import { useLocalHtmlAutoReload } from './useLocalHtmlAutoReload';
 import type { WebBrowserState } from './index';
 
@@ -96,6 +100,8 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   // 测试)按可见处理,与 active 的既有缺省语义一致。
   const tabVisible = active === true && shellVisible !== false;
   const [chromeOverlayOpen, setChromeOverlayOpen] = useState(false);
+  const [nativeFocusRequest, setNativeFocusRequest] = useState(0);
+  const restoreNativePageFocus = useCallback(() => setNativeFocusRequest((value) => value + 1), []);
   // BrowserChrome 的 imperative ref —— Cmd/Ctrl+L 快捷键调它的 focusUrlBar()。
   const chromeRef = useRef<BrowserChromeHandle>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -114,8 +120,11 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     tabId,
     slotRef,
     tabVisible && !chromeOverlayOpen,
+    nativeFocusRequest,
   );
   const browser = isNativePopup ? nativeBrowser : webviewBrowser;
+  // 页面看不见（切走页签／任务、收起侧栏、最小化窗口）时静音，重新可见时恢复（#9308）。
+  useHiddenPageAudioMute(webviewBrowser.webview, tabVisible);
   const lastNavigatedWrapperRef = useRef<HTMLDivElement | null>(null);
   const stateUrlRef = useRef(state.url);
   const browserUrlRef = useRef(browser.url);
@@ -137,8 +146,8 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   });
 
   // 把 pool 的 wrapper 挂进 slot —— useLayoutEffect(在 paint 前移 DOM,避免闪)。
-  // Shell 会常驻挂载所有 TabBody，并用父节点 display:none 隐藏后台 tab；wrapper
-  // 一旦进入自己的 slot 就不要再随 active 切换搬回 parking。Electron 的 webview
+  // Shell 常驻挂载池内存活的浏览器 TabBody，后台仅隐藏；wrapper 一旦进入
+  // 自己的 slot 就不要再随 active 切换搬回 parking。Electron 的 webview
   // 在跨父节点 reparent 时可能重建 guest WebContents，这会销毁 window.open 的
   // opener browsing context，连带 outlivesOpener:false 的原生 popup 一起销毁。
   // 只有 TabBody 真正卸载或 wrapper 代际变化时 effect cleanup 才停回 parking。
@@ -352,18 +361,19 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     };
   }, [tabVisible, tabId]);
 
-  // webview guest 内 Cmd/Ctrl+L:main 推送过来,只有 active tab 响应。
+  // Several tab groups may be visible. An embedded guest's shortcut belongs
+  // to its focused group; native popup surfaces use the active browser tab.
   useEffect(() => {
     if (!active) return;
-    const off = window.electronAPI.onRsbBrowserFocusUrlBar(() => {
-      chromeRef.current?.focusUrlBar();
+    const ownsFocus = () => {
+      const focused = document.activeElement;
+      return focused?.tagName !== 'WEBVIEW' || rootRef.current?.contains(focused);
+    };
+    const offFocus = window.electronAPI.onRsbBrowserFocusUrlBar(() => {
+      if (ownsFocus()) chromeRef.current?.focusUrlBar();
     });
-    return off;
-  }, [active]);
-
-  useEffect(() => {
-    if (!active) return;
-    const off = window.electronAPI.onRsbBrowserCommand(({ command }) => {
+    const offCommand = window.electronAPI.onRsbBrowserCommand(({ command }) => {
+      if (!ownsFocus()) return;
       if (command === 'go-back') {
         if (canGoBackRef.current) goBackRef.current();
       } else if (command === 'go-forward') {
@@ -378,7 +388,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         reloadRef.current();
       }
     });
-    return off;
+    return () => { offFocus(); offCommand(); };
   }, [active, sessionId, tabId]);
 
   // 截图:main 端对当前 tab 的 webview capturePage → 系统剪贴板。
@@ -398,7 +408,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
   const pageUrlRef = useRef(browser.url || state.url || 'about:blank');
   pageUrlRef.current = browser.url || state.url || 'about:blank';
   const getPageUrl = useCallback(() => pageUrlRef.current, []);
-  const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl);
+  const comment = useBrowserComment(tabId, sessionId, browser.webview, getPageUrl, tabVisible);
   // 页面评论的落点是主窗 composer 的「N 条注释」胶囊。detached 独立子窗口
   // (SidebarWindowLayout)只挂 RightSidebarShell、不挂 ChatInput,评论写进
   // 子窗口自己的 composerDraftStore 无处可发(还会误报成功 toast),故子窗口里
@@ -477,6 +487,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
     <div ref={rootRef} className="flex h-full w-full flex-col bg-content-area">
       <BrowserChrome
         ref={chromeRef}
+        visible={tabVisible}
         url={state.url || 'about:blank'}
         isLoading={browser.isLoading}
         canGoBack={browser.canGoBack}
@@ -494,6 +505,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         onOpenInSystemBrowser={handleOpenInSystemBrowser}
         onCopyLink={handleCopyLink}
         onOverlayOpenChange={setChromeOverlayOpen}
+        onRestorePageFocus={isNativePopup ? restoreNativePageFocus : undefined}
       />
       {/* webview slot:flex-1 占满剩余空间。pool 的 wrapper 用 100% width/height
           填满,所以这里不需要再设尺寸。
@@ -505,60 +517,13 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         className="relative min-h-0 flex-1 overflow-hidden"
         data-browser-tab-slot={tabId}
       >
-        {browser.crash && (
-          <BrowserCrashBanner
-            reason={browser.crash.reason}
-            cause={browser.crash.cause}
-            onRecover={handleRecover}
-            onForceKill={
-              browser.crash.reason === 'unresponsive'
-                ? () => void forceKillBrowserTab(tabId)
-                : undefined
-            }
-          />
-        )}
-        {/* 资源看门狗 cpu-alert 提示条:非阻断,固定在 slot 顶部居中。用户可
-            「强制终止」失控页面,或「忽略」继续(可能是正经的重页面)。 */}
-        {!browser.crash && browser.resourceAlert && (
-          <div
-            className={cn(
-              'absolute left-1/2 top-2 z-10 flex -translate-x-1/2 items-center gap-2',
-              'rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)]',
-              'py-1 pl-3 pr-1 text-11 text-[var(--text-secondary)] shadow-sm',
-            )}
-          >
-            <Gauge size={12} strokeWidth={2} className="shrink-0 text-[var(--warning-fg)]" />
-            <span>{t('rightSidebar.browser.resourceAlert.cpuHint')}</span>
-            <Button
-              variant="secondary"
-              size="xxs"
-              compact
-              tone="danger"
-              type="button"
-              onClick={() => {
-                browser.dismissResourceAlert();
-                void forceKillBrowserTab(tabId);
-              }}
-            >
-              {t('rightSidebar.browser.resourceAlert.terminate')}
-            </Button>
-            <Tip text={t('rightSidebar.browser.resourceAlert.dismiss')} side="bottom">
-              <button
-                type="button"
-                aria-label={t('rightSidebar.browser.resourceAlert.dismiss')}
-                onClick={browser.dismissResourceAlert}
-                className="flex size-5 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
-              >
-                <X size={12} strokeWidth={2} />
-              </button>
-            </Tip>
-          </div>
-        )}
+        <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
+          resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />
         {/* 评论模式提示条:点选中显示操作说明,固定在 slot 顶部居中,不挡 chrome。 */}
         {comment.mode === 'selecting' && (
           <div
             className={cn(
-              'pointer-events-none absolute left-1/2 top-2 z-10 -translate-x-1/2',
+              'pointer-events-none absolute left-1/2 top-2 z-raised -translate-x-1/2',
               'rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)]',
               'px-3 py-1 text-11 text-[var(--text-secondary)]',
             )}
@@ -585,6 +550,71 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
           )}
       </div>
     </div>
+  );
+}
+
+interface BrowserResourceNoticesProps extends Pick<UseBrowserWebviewResult, 'crash' | 'resourceAlert' | 'dismissResourceAlert'> {
+  tabId: string;
+  tabVisible: boolean;
+  onRecover: () => void;
+}
+
+export function BrowserResourceNotices({
+  tabId, tabVisible, crash, resourceAlert, dismissResourceAlert, onRecover,
+}: BrowserResourceNoticesProps) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {crash && (
+        <BrowserCrashBanner
+          reason={crash.reason}
+          cause={crash.cause}
+          onRecover={onRecover}
+          onForceKill={
+            crash.reason === 'unresponsive'
+              ? () => void forceKillBrowserTab(tabId)
+              : undefined
+          }
+        />
+      )}
+      {/* 资源看门狗 cpu-alert 提示条:非阻断,固定在 slot 顶部居中。用户可
+          「强制终止」失控页面,或「忽略」继续(可能是正经的重页面)。 */}
+      {!crash && resourceAlert && (
+        <div
+          className={cn(
+            'absolute left-1/2 top-2 z-raised flex w-max max-w-[calc(100%_-_1rem)] -translate-x-1/2 items-center gap-2',
+            'rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)]',
+            'py-1 pl-3 pr-1 text-11 text-[var(--text-secondary)] shadow-[shadow:var(--shadow-menu)]',
+          )}
+        >
+          <Gauge size={12} strokeWidth={2} className="shrink-0 text-[var(--warning-fg)]" />
+          <span>{t('rightSidebar.browser.resourceAlert.cpuHint')}</span>
+          <Button
+            variant="secondary"
+            size="xxs"
+            compact
+            tone="danger"
+            type="button"
+            onClick={() => {
+              dismissResourceAlert();
+              void forceKillBrowserTab(tabId);
+            }}
+          >
+            {t('rightSidebar.browser.resourceAlert.terminate')}
+          </Button>
+          <Tip text={t('rightSidebar.browser.resourceAlert.dismiss')} side="bottom" disabled={!tabVisible}>
+            <button
+              type="button"
+              aria-label={t('rightSidebar.browser.resourceAlert.dismiss')}
+              onClick={dismissResourceAlert}
+              className="flex size-5 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+            >
+              <X size={12} strokeWidth={2} />
+            </button>
+          </Tip>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -630,12 +660,8 @@ function BrowserCrashBanner({
           : 'rightSidebar.browser.crash.crashedDesc';
   return (
     <div className="modal-scrim absolute inset-0 flex items-center justify-center">
-      <div className="modal-panel flex max-w-xs flex-col items-center gap-3 px-6 py-5 text-center">
-        <AlertTriangle size={28} strokeWidth={1.5} className="text-[var(--error-fg)]" />
-        <div className="text-13 font-medium text-[var(--text-primary)]">{t(titleKey)}</div>
-        <div className="text-12 text-[var(--text-secondary)]">{t(descKey)}</div>
-        <div className="mt-1 flex items-center gap-2">
-          <Button variant="cta" size="sm" compact type="button" onClick={onRecover}>
+      <ErrorNotice className="modal-panel max-w-xs" message={t(titleKey)} description={t(descKey)} actions={<>
+          <Button size="sm" compact type="button" onClick={onRecover}>
             <RotateCw size={12} strokeWidth={2.5} />
             {t('rightSidebar.browser.crash.reload')}
           </Button>
@@ -644,8 +670,7 @@ function BrowserCrashBanner({
               {t('rightSidebar.browser.crash.forceKill')}
             </Button>
           )}
-        </div>
-      </div>
+        </>} />
     </div>
   );
 }

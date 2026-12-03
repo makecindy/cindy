@@ -20,10 +20,6 @@ vi.mock('node:os', async () => {
   };
 });
 
-vi.mock('electron', () => ({
-  app: { getPath: () => pathMock.userDataDir },
-}));
-
 vi.mock('../logger.js', () => ({
   createLogger: () => ({ info: () => {}, warn: () => {}, error: () => {} }),
 }));
@@ -44,6 +40,8 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
 
 import {
   __testing,
+  configureProjectionBoundaryOwnerCommit,
+  configureProjectionBoundaryPassive,
   isGhostSkillProjectionBoundaryStableForOwner,
   readGhostSkillProjectionBoundaryState,
   withGhostSkillProjectionOwnerCommit,
@@ -53,6 +51,19 @@ import {
   withSharedSkillRootsLock,
   withStableOwnerBoundaryMutation,
 } from '../authBoundaryQuarantine.js';
+
+import { removeGhostSkillLinksForRoots } from '../cindy-brain/skillSlot.js';
+import { configureUserDataDir } from '../userDataPath.js';
+
+// The desktop's own predicate minus `!app.isPackaged` (a test run is never packaged); see
+// main/index.ts and the injection-order guard in authPassiveSharedInstance.test.ts.
+configureProjectionBoundaryPassive(() => process.env.XDT_PASSIVE_SHARED_USER_DATA === '1');
+
+/** The instance's profile, as each launcher pins it at startup (main/userDataPath.ts). */
+function useUserDataDir(dir: string): void {
+  pathMock.userDataDir = dir;
+  configureUserDataDir(dir);
+}
 
 function readPersistedState(): unknown {
   return JSON.parse(
@@ -74,7 +85,7 @@ async function commitOwner(ownerId: string | null): Promise<void> {
 
 beforeEach(() => {
   pathMock.homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-auth-boundary-'));
-  pathMock.userDataDir = path.join(pathMock.homeDir, 'profile-user-data');
+  useUserDataDir(path.join(pathMock.homeDir, 'profile-user-data'));
   lockMock.held = true;
   lockMock.busyPaths.clear();
   lockMock.acquired.length = 0;
@@ -90,6 +101,29 @@ afterEach(() => {
 });
 
 describe('Ghost skill projection boundary state', () => {
+  // Release table row 25 (25b): the Node Host's resident process injects a refusal so that only the
+  // window or `cindy-host login` publishes the owner; the desktop injects nothing and keeps
+  // committing (every other case in this file commits under the default). Minimal failure: the gate
+  // checked after the quarantine/pending writes, or a refusal that still runs the teardown.
+  it('an injected refusal blocks sign-in and logout commits before anything is written', async () => {
+    configureProjectionBoundaryOwnerCommit(() => false);
+    try {
+      const prepareTransition = vi.fn(async () => {});
+      for (const nextOwnerId of ['owner-a', null]) {
+        await expect(withGhostSkillProjectionOwnerCommit({
+          previousOwnerId: null, nextOwnerId, prepareTransition, commit: () => undefined,
+        })).rejects.toThrow('This process cannot publish the Ghost projection owner');
+      }
+      expect(prepareTransition).not.toHaveBeenCalled();
+      expect(fs.existsSync(__testing.filePath())).toBe(false);
+      expect(fs.existsSync(__testing.quarantinePath())).toBe(false);
+    } finally {
+      configureProjectionBoundaryOwnerCommit(() => true);
+    }
+    await commitOwner('owner-a');
+    expect(isGhostSkillProjectionBoundaryStableForOwner('owner-a')).toBe(true);
+  });
+
   it('stores owner state per instance and keeps only the shared-roots lock machine-wide', () => {
     expect(__testing.filePath()).toBe(
       path.join(pathMock.userDataDir, 'ghost-skill-projection-boundary.json'),
@@ -110,11 +144,11 @@ describe('Ghost skill projection boundary state', () => {
     const instanceB = path.join(pathMock.homeDir, 'isolated-dev-user-data');
     await commitOwner('cloud-user');
 
-    pathMock.userDataDir = instanceB;
+    useUserDataDir(instanceB);
     await commitOwner('local-v1');
     expect(isGhostSkillProjectionBoundaryStableForOwner('local-v1')).toBe(true);
 
-    pathMock.userDataDir = instanceA;
+    useUserDataDir(instanceA);
     expect(isGhostSkillProjectionBoundaryStableForOwner('cloud-user')).toBe(true);
     await expect(
       withSharedGlobalSkillProjectionMutation('cloud-user', async () => 'codex-home'),
@@ -171,6 +205,66 @@ describe('Ghost skill projection boundary state', () => {
       'lock is busy or unavailable',
     );
     expect(shared).not.toHaveBeenCalled();
+  });
+
+  it('commits the account and revokes private links while unrelated shared roots are busy', async () => {
+    const root = path.join(pathMock.userDataDir, 'owner-a');
+    const privateDir = path.join(root, 'agent-skills', 'skills');
+    const snapshot = path.join(root, 'snapshot');
+    fs.mkdirSync(privateDir, { recursive: true });
+    fs.mkdirSync(snapshot);
+    fs.symlinkSync(snapshot, path.join(privateDir, 'plugin'), 'junction');
+    lockMock.busyPaths.add(__testing.sharedSkillRootsLockPath());
+    const commit = vi.fn(async () => 'signed-in');
+
+    await expect(withGhostSkillProjectionOwnerCommit({
+      previousOwnerId: null,
+      nextOwnerId: 'owner-b',
+      prepareTransition: async () => {
+        const cleanup = await removeGhostSkillLinksForRoots(
+          [root], pathMock.homeDir, [privateDir], withSharedSkillRootsLock,
+        );
+        if (cleanup.blockers.length) throw new Error('cleanup blocked');
+      },
+      commit,
+    })).resolves.toBe('signed-in');
+
+    expect(commit).toHaveBeenCalledOnce();
+    expect(fs.existsSync(path.join(privateDir, 'plugin'))).toBe(false);
+    expect(fs.existsSync(snapshot)).toBe(true);
+    expect(isGhostSkillProjectionBoundaryStableForOwner('owner-b')).toBe(true);
+    expect(lockMock.acquired).toEqual([__testing.lockPath()]);
+  });
+
+  it('keeps the account quarantined until real legacy shared links can be revoked', async () => {
+    const root = path.join(pathMock.userDataDir, 'owner-a');
+    const sharedDir = path.join(pathMock.homeDir, '.agents', 'skills');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(sharedDir, { recursive: true });
+    const link = path.join(sharedDir, 'legacy-plugin');
+    fs.symlinkSync(root, link, 'junction');
+    lockMock.busyPaths.add(__testing.sharedSkillRootsLockPath());
+    const commit = vi.fn(async () => 'signed-in');
+    const transition = () => withGhostSkillProjectionOwnerCommit({
+      previousOwnerId: null,
+      nextOwnerId: 'owner-b',
+      prepareTransition: async () => {
+        const cleanup = await removeGhostSkillLinksForRoots(
+          [root], pathMock.homeDir, [], withSharedSkillRootsLock,
+        );
+        if (cleanup.blockers.length) throw new Error('cleanup blocked');
+      },
+      commit,
+    });
+
+    await expect(transition()).rejects.toThrow('lock is busy or unavailable');
+    expect(commit).not.toHaveBeenCalled();
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(isGhostSkillProjectionBoundaryStableForOwner('owner-b')).toBe(false);
+    lockMock.busyPaths.clear();
+    await expect(transition()).resolves.toBe('signed-in');
+    expect(fs.existsSync(link)).toBe(false);
+    expect(isGhostSkillProjectionBoundaryStableForOwner('owner-b')).toBe(true);
   });
 
   it('accepts only versioned stable and pending records', () => {

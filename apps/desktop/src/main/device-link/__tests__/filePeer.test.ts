@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, truncate } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile, truncate } from 'node:fs/promises';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,7 @@ const mock = vi.hoisted(() => ({
   commands: [] as Record<string, any>[],
   commandReply: vi.fn((_action: string): string | undefined => 'v=0'),
   now: undefined as number | undefined,
+  userData: '',
   receiving: undefined as undefined | { sink: string; reply: () => void },
 }));
 vi.mock('@cindy/device-link', async (importOriginal) => {
@@ -31,10 +32,15 @@ vi.mock('node:crypto', async (importOriginal) => {
 });
 vi.mock('electron', () => ({
   ipcMain: { handle: (key: string, fn: (...args: any[]) => any) => mock.handlers.set(key, fn) },
-  app: { on: vi.fn(), getPath: () => os.tmpdir() },
+  app: { on: vi.fn(), getPath: (kind: string) => kind === 'userData' && mock.userData ? mock.userData : os.tmpdir() },
 }));
+vi.mock('../../appSessionState', () => ({
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'cache-owner' }),
+  activeOwnerScopeKey: () => 'cache-owner:0',
+}));
+vi.mock('../mediaTransfer.desktop', () => ({ removeRemote: vi.fn() }));
 vi.mock('../mediaFetch', () => ({ resolveAuthorizedMedia: mock.resolve }));
-vi.mock('../settings-store', () => ({ readDeviceLinkSettings: () => mock.settings }));
+vi.mock('../settings-store.desktop', () => ({ readDeviceLinkSettings: () => mock.settings }));
 vi.mock('../broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({}),
   isDataOwnerBroadcastScopeCurrent: () => mock.current,
@@ -73,15 +79,42 @@ vi.mock('../../remote-desktop/captureWindow', () => ({
 import {
   registerFilePeerIpc,
   requestFilePeer,
+  setFilePeerStreamTransport,
+  stopFilePeerStreams,
   stopFilePeers,
   tryPeerInvoke,
   tryPeerFile,
   tryUploadPeerAttachment,
 } from '../filePeer';
+import { readRemoteDeviceFile } from '../fileAccess';
 import { DesktopCaptureWindow } from '../../remote-desktop/captureWindow';
 import { createHash } from 'node:crypto';
+import { isSourceFileAccessError } from '../sourceFileError';
 
 describe('peer attachment upload preflight', () => {
+  // #6530: an unreadable local file must not cool down a healthy peer or trigger OSS fallback.
+  it.each(['EPERM', 'EACCES'])('keeps the peer usable after source open fails with %s', async code => {
+    const source = path.resolve('unreadable-inventory.xlsx');
+    const error = Object.assign(new Error(`${code}: open '${source}'`), { code, syscall: 'open', path: source });
+    const open = vi.spyOn(fsPromises, 'open').mockRejectedValueOnce(error);
+    const invoke = vi.fn(async () => ({ ok: true, result: { version: 1 } }));
+    const peer = `source-access-${code}`;
+    try {
+      // The generic helper also serves plugin picking and directory export, outside outboundMedia.
+      const failure = await tryUploadPeerAttachment(peer, source, undefined, invoke).catch(error => error);
+      expect(failure).toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+      expect(String(failure)).not.toContain(source);
+      expect(failure).not.toHaveProperty('path');
+      expect(failure).not.toHaveProperty('cause');
+      expect(invoke).not.toHaveBeenCalled();
+      // A subsequent readable attachment still probes the peer (no permission-error cooldown).
+      await tryUploadPeerAttachment(peer, Buffer.from('readable copy'), undefined, invoke);
+      expect(invoke).toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it('checks the peer before reading a large file and never connects to an old peer', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-peer-upload-'));
     try {
@@ -103,6 +136,70 @@ describe('peer attachment upload preflight', () => {
 });
 
 describe('authorized file peer source', () => {
+  // Oct 30: a healthy but slow TURN connection was reused forever. Unit coverage
+  // uses real receive/write/cleanup entrypoints; existing tests only cover stalls.
+  it.each(['direct', 'relay', 'failed', 'cancel', 'revoked'] as const)(
+    'reprobes between slow files and preserves the usable connection when candidate is %s',
+    async candidatePath => {
+      const realNow = Date.now.bind(Date);
+      let offset = 0, offers = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offset);
+      const abort = new AbortController();
+      const closed: string[] = [];
+      const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+        const request = args[0] as { action: string; connection?: string };
+        if (request.action === 'caps') return { ok: true, result: { version: 1, streaming: true, sessionBound: true } };
+        if (request.action === 'close') { closed.push(request.connection!); return { ok: true }; }
+        if (request.action === 'open') return { ok: true, result: { ticket: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', size: 5, mimeType: 'text/plain' } };
+        offers++;
+        if (offers === 2 && candidatePath === 'failed') throw new Error('offer failed');
+        if (offers === 2 && candidatePath === 'cancel') abort.abort();
+        if (offers === 2 && candidatePath === 'revoked') stopFilePeers('route-peer');
+        return { ok: true, result: { connection: offers === 1 ? 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' : 'cccccccc-cccc-cccc-cccc-cccccccccccc', sdp: 'v=0' } };
+      });
+      mock.commandReply.mockImplementation(action => action === 'stats'
+        ? JSON.stringify({ path: offers > 1 ? candidatePath : 'relay' }) : 'v=0');
+      const finish = async () => {
+        await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+        await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, 'aGVsbG8=');
+        mock.receiving!.reply();
+        mock.receiving = undefined;
+      };
+      try {
+        const first = tryPeerFile('route-peer', 'xdt-file://test', invoke);
+        await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+        offset += 16_000; // A completed low-throughput sample, never a stalled download.
+        await finish();
+        await (await first)?.dispose();
+        const other = await connect('other-peer');
+        const oldConnection = mock.commands.find(c => c.action === 'receive')!.connection;
+        const second = tryPeerFile('route-peer', 'xdt-file://test', invoke, abort.signal);
+        if (candidatePath === 'cancel' || candidatePath === 'revoked') {
+          await expect(second).rejects.toThrow('FILE_PEER_CANCELLED');
+          expect(mock.commands.filter(c => c.action === 'receive')).toHaveLength(1);
+          expect(closed).toContain('cccccccc-cccc-cccc-cccc-cccccccccccc');
+          const source = await open(other.connection, 'other-peer');
+          expect(await read(other.connection, source.ticket, 0)).toBe('aGVsbG8=');
+          return;
+        }
+        await finish();
+        await (await second)?.dispose();
+        expect(offers).toBe(2);
+        const source = await open(other.connection, 'other-peer');
+        expect(await read(other.connection, source.ticket, 0)).toBe('aGVsbG8=');
+        const current = mock.commands.filter(c => c.action === 'receive').at(-1)!.connection;
+        expect(current === oldConnection).toBe(candidatePath !== 'direct');
+        expect(closed.includes('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')).toBe(candidatePath === 'direct');
+        // No repeated negotiation on the next file while the route-check budget is warm.
+        // A successful direct upgrade must stay reusable beyond that budget too.
+        if (candidatePath === 'direct') offset += 61_000;
+        const third = tryPeerFile('route-peer', 'xdt-file://test', invoke);
+        await finish();
+        await (await third)?.dispose();
+        expect(offers).toBe(2);
+      } finally { clock.mockRestore(); }
+    },
+  );
   it.each([0, 15_001])(
     'preserves a file receive after concurrent RPC failure (reply delay %i)',
     async (delay) => {
@@ -130,19 +227,29 @@ describe('authorized file peer source', () => {
       await vi.waitFor(() => expect(mock.receiving).toBeDefined());
       expect(progress).toHaveBeenLastCalledWith(0, 5);
       mock.replyDelay = delay;
+      // An unrelated RPC can wait 15s while this file keeps making progress.
+      // A genuinely idle file now deliberately falls back after 8s.
+      let next = 0;
+      const chunks = ['aA==', 'ZQ==', 'bA=='];
+      const flowing = delay ? setInterval(() => {
+        const offset = next++;
+        if (offset < chunks.length)
+          void mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, offset, chunks[offset]);
+      }, 4000) : undefined;
       expect(
         await tryPeerInvoke(peer, 'file-browser:remote-op', [{ op: 'readFile' }], invoke),
       ).toBeNull();
-      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, 'aGU=');
+      clearInterval(flowing);
+      if (!delay) await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, 'aGU=');
       // Partial writes must reach the UI before EOF, even when diagnostic RPCs fail.
-      expect(progress).toHaveBeenLastCalledWith(2, 5);
-      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 2, 'bGxv');
+      expect(progress).toHaveBeenLastCalledWith(delay ? 3 : 2, 5);
+      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, delay ? 3 : 2, delay ? 'bG8=' : 'bGxv');
       expect(progress).toHaveBeenLastCalledWith(5, 5);
       mock.receiving!.reply();
       const result = await transfer;
       expect(result?.size).toBe(5);
       await result?.dispose();
-      expect(progress.mock.calls.map(([received]) => received)).toEqual([0, 2, 5]);
+      expect(progress.mock.calls.map(([received]) => received)).toEqual(delay ? [0, 1, 2, 3, 5] : [0, 2, 5]);
     },
     20_000,
   );
@@ -197,7 +304,7 @@ describe('authorized file peer source', () => {
       ]);
     },
   );
-  it('warms reads, preserves application errors, and retries transport failure only after cooldown', async () => {
+  it('reuses file connections for reads, preserves application errors and cools down transport failures', async () => {
     const peer = 'warm-recovery-peer';
     const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
       const action = (args[0] as { action: string }).action;
@@ -206,6 +313,7 @@ describe('authorized file peer source', () => {
         result:
           action === 'caps'
             ? { version: 1, streaming: true }
+            : action === 'open' ? { ticket: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', size: 5, mimeType: 'text/plain' }
             : {
                 connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
                 sdp: 'v=0',
@@ -213,10 +321,22 @@ describe('authorized file peer source', () => {
       };
     });
     const read = () => tryPeerInvoke(peer, 'file-browser:remote-op', [{ op: 'readFile' }], invoke);
+    const fetchFile = async () => {
+      mock.receiving = undefined;
+      const promise = tryPeerFile(peer, 'test-file', invoke);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, Buffer.from('hello').toString('base64'));
+      mock.receiving!.reply();
+      const result = await promise;
+      expect(result).not.toBeNull();
+      await result!.dispose();
+    };
     mock.commandReply.mockImplementation((action) =>
       action === 'invoke' ? JSON.stringify({ ok: false, error: 'FILE_NOT_FOUND' }) : 'v=0',
     );
     expect(await read()).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    await fetchFile();
     await vi.waitFor(() => expect(mock.commandReply).toHaveBeenCalledWith('stats'));
     expect(await read()).toEqual({ ok: false, error: 'FILE_NOT_FOUND' });
     expect(invoke.mock.calls.filter((call) => (call[2][0] as any).action === 'caps')).toHaveLength(
@@ -237,6 +357,7 @@ describe('authorized file peer source', () => {
           action === 'invoke' ? JSON.stringify({ ok: true, result: 'recovered' }) : 'v=0',
         );
       expect(await read()).toBeNull();
+      await fetchFile();
       await vi.waitFor(() => expect(mock.commandReply).toHaveBeenCalledWith('stats'));
       expect(await read()).toEqual({ ok: true, result: 'recovered' });
       expect(
@@ -246,27 +367,18 @@ describe('authorized file peer source', () => {
       mock.now = undefined;
     }
   });
-  it('returns cold reads immediately while a single capability request remains pending', async () => {
-    let resolve!: (value: { ok: boolean }) => void;
-    const invoke = vi.fn(
-      () =>
-        new Promise<{ ok: boolean }>((done) => {
-          resolve = done;
-        }),
-    );
+  it('does not create a file connection for ordinary cold reads', async () => {
+    const invoke = vi.fn();
     expect(
       await tryPeerInvoke('cold-peer', 'file-browser:remote-op', [{ op: 'listDir' }], invoke),
     ).toBeNull();
     expect(
       await tryPeerInvoke('cold-peer', 'file-browser:remote-op', [{ op: 'readFile' }], invoke),
     ).toBeNull();
-    expect(invoke).toHaveBeenCalledTimes(1);
-    resolve({ ok: false });
-    await new Promise((done) => setImmediate(done));
     expect(
       await tryPeerInvoke('cold-peer', 'file-browser:remote-op', [{ op: 'listDir' }], invoke),
     ).toBeNull();
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
   });
   it('reuses host dispatch for peer reads and rechecks revocation without closing another peer', async () => {
     const invoke = vi.fn(async () => ({ ok: true, result: 'preview' }));
@@ -323,10 +435,193 @@ describe('authorized file peer source', () => {
       action: 'open',
       connection,
       url: 'xdt-file://local/?path=/test',
-    })) as { ticket: string; size: number };
+    })) as { ticket: string; size: number; version: string };
   }
-  const read = (connection: string, ticket: string, offset: number) =>
-    mock.handlers.get('file-peer:host:read')!({}, connection, ticket, offset);
+  // Unit regression: an authorized path without a MIME was sent as octet-stream,
+  // so the mobile player rejected a completely downloaded MP4.
+  it.each([['.mp4', 'video/mp4'], ['.MP4', 'video/mp4'], ['mp4', 'video/mp4'], ['.webm', 'video/webm'], ['.html', 'text/html']])(
+    'returns playable direct-file metadata for extension %s', async (uploadExtHint, mimeType) => {
+      mock.resolve.mockResolvedValue({ absPath: file, uploadExtHint, maxBytes: 100 });
+      const { connection } = await connect();
+      await expect(open(connection)).resolves.toMatchObject({ mimeType, size: 5 });
+    },
+  );
+  const read = (connection: string, ticket: string, offset: number, requestedBytes?: number) =>
+    mock.handlers.get('file-peer:host:read')!({}, connection, ticket, offset, requestedBytes);
+  it('keeps negotiated connections until release, isolates transport failure and still expires stalled files', async () => {
+    vi.useFakeTimers();
+    try {
+      const bind = async (peer: string) => (await requestFilePeer(peer, { action: 'offer', sdp: 'v=0', sessionBound: true })) as { connection: string };
+      const a = await bind('device-a'), b = await bind('device-b');
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await mock.handlers.get('file-peer:host:closed')!({}, a.connection);
+      await expect(open(a.connection)).rejects.toThrow('FILE_PEER_CLOSED');
+      const source = await open(b.connection, 'device-b');
+      expect(await read(b.connection, source.ticket, 0)).toBe(Buffer.from('hello').toString('base64'));
+      await vi.advanceTimersByTimeAsync(60_001);
+      await expect(read(b.connection, source.ticket, 5)).rejects.toThrow();
+      const c = await bind('device-c');
+      stopFilePeers('device-c');
+      await expect(open(c.connection, 'device-c')).rejects.toThrow('FILE_PEER_CLOSED');
+    } finally { vi.useRealTimers(); }
+  });
+  const receiveInvoke = (version?: string) => vi.fn(async (_peer: string, _channel: string, [request]: any[]) => ({
+    ok: true,
+    result: request.action === 'caps' ? { version: 1, streaming: true, idleMs: 300_000 }
+      : request.action === 'open' ? { ticket: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', size: 5, mimeType: 'text/plain', version }
+      : { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' },
+  }));
+  it.each([false, true])('cancels pending caps and queued reads on release (all=%s), without reconnecting', async (all) => {
+    let answer!: (value: any) => void;
+    const invoke = vi.fn(() => new Promise<any>(resolve => { answer = resolve; }));
+    const first = tryPeerFile('released-peer', 'first', invoke);
+    const second = tryPeerFile('released-peer', 'second', invoke);
+    const failures = Promise.all([
+      expect(first).rejects.toThrow('FILE_PEER_CANCELLED'),
+      expect(second).rejects.toThrow('FILE_PEER_CANCELLED'),
+    ]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    stopFilePeers(all ? undefined : 'released-peer');
+    answer({ ok: true, result: { version: 1, sessionBound: true } });
+    await failures;
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(mock.sent).not.toContain('offer');
+    // A later intentional request gets a new scope; stopping is not a cooldown.
+    const fresh = receiveInvoke();
+    const read = tryPeerFile('released-peer', 'third', fresh);
+    await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+    await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, 'aGVsbG8=');
+    mock.receiving!.reply();
+    const result = await read;
+    expect(result?.size).toBe(5);
+    await result?.dispose();
+  });
+  it.each(
+    (['offer', 'receive', 'idle'] as const).flatMap(stage =>
+      (['abort', 'stop', 'owner'] as const).map(reason => ({ stage, reason }))),
+  )('closes only the original owner connection after $reason during $stage', async ({ stage, reason }) => {
+    const peer = `adapter-close-${stage}-${reason}`;
+    const remote = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    let answer!: (value: { ok: boolean; result: unknown }) => void;
+    const invoke = vi.fn(async (_peer: string, channel: string, [request]: any[]) => {
+      if (channel === 'device-link:media:fetch')
+        return { ok: true, result: { ossKey: '', size: 5, mimeType: 'text/plain', transferRequired: true } };
+      if (request.action === 'caps') return { ok: true, result: { version: 1, sessionBound: true } };
+      if (request.action === 'offer' && stage === 'offer')
+        return new Promise<{ ok: boolean; result: unknown }>(resolve => { answer = resolve; });
+      if (request.action === 'open')
+        return { ok: true, result: { ticket: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', size: 5, mimeType: 'text/plain' } };
+      return { ok: true, result: { connection: remote, sdp: 'v=0' } };
+    });
+    const abort = new AbortController();
+    const fallback = vi.fn();
+    const pending = readRemoteDeviceFile(peer, 'xdt-file://test', invoke, { signal: abort.signal, fallback });
+    const rejected = stage === 'idle' ? undefined : expect(pending).rejects.toThrow('FILE_PEER_CANCELLED');
+    if (stage === 'offer') await vi.waitFor(() => expect(answer).toBeDefined());
+    else {
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      if (stage === 'idle') {
+        await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, 'aGVsbG8=');
+        mock.receiving!.reply();
+        const result = await pending;
+        if ('dispose' in result) await result.dispose();
+      }
+    }
+    if (reason === 'owner') mock.current = false;
+    if (reason === 'abort') abort.abort();
+    // Idle connections outlive a completed read; its old signal must not block later teardown.
+    if (reason !== 'abort' || stage === 'idle') stopFilePeers(peer);
+    if (stage === 'offer') answer({ ok: true, result: { connection: remote, sdp: 'v=0' } });
+    await rejected;
+    const closes = invoke.mock.calls.filter(([, channel, [request]]) =>
+      channel === 'device-link:file-peer' && request.action === 'close');
+    if (reason === 'owner') expect(closes).toHaveLength(0);
+    else expect(closes.length).toBeGreaterThan(0);
+    for (const [target, , requests] of closes)
+      expect([target, requests]).toEqual([peer, [{ action: 'close', connection: remote }]]);
+    if (stage === 'offer') {
+      expect(mock.sent).not.toContain('answer');
+      expect(invoke.mock.calls.some(([, , [request]]) => request.action === 'open')).toBe(false);
+    }
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('falls back a stalled file while another peer keeps writing and completes', async () => {
+    vi.useFakeTimers();
+    try {
+      const invoke = receiveInvoke();
+      const stalled = tryPeerFile('slow-file', 'url', invoke);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      mock.receiving = undefined;
+      const healthy = tryPeerFile('healthy-file', 'url', invoke);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      const sink = mock.receiving!;
+      for (let offset = 0; offset < 5; offset++) {
+        await mock.handlers.get('file-peer:host:write')!({}, sink.sink, offset, 'YQ==');
+        await vi.advanceTimersByTimeAsync(3200);
+      }
+      await expect(stalled).resolves.toBeNull();
+      sink.reply();
+      const result = await healthy;
+      expect(await fsPromises.readFile(result!.path, 'utf8')).toBe('aaaaa');
+      await result!.dispose();
+      // The failed peer is cooled down; its next file does not pay another handshake.
+      const calls = invoke.mock.calls.length;
+      await expect(tryPeerFile('slow-file', 'next', invoke)).resolves.toBeNull();
+      expect(invoke.mock.calls.length).toBe(calls);
+    } finally { vi.useRealTimers(); }
+  });
+  it('keeps verified copies after consumer disposal, revalidates versions and isolates devices', async () => {
+    mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-file-cache-'));
+    const version = 'a'.repeat(64), changed = 'b'.repeat(64);
+    const invoke = receiveInvoke(version);
+    const fetch = async (peer: string, expected = version, content = 'hello', skipCache = false) => {
+      mock.receiving = undefined;
+      const transfer = tryPeerFile(peer, 'cache-url', invoke, undefined, undefined, { version: expected, size: 5, mimeType: 'text/plain', skipCache });
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, Buffer.from(content).toString('base64'));
+      mock.receiving!.reply();
+      return (await transfer)!;
+    };
+    try {
+      const first = await fetch('cache-a'); await first.dispose();
+      const before = invoke.mock.calls.length;
+      const hit = await tryPeerFile('cache-a', 'cache-url', invoke, undefined, undefined, { version, size: 5, mimeType: 'text/plain' });
+      expect(invoke.mock.calls.length).toBe(before);
+      expect(await fsPromises.readFile(hit!.path, 'utf8')).toBe('hello');
+      await hit!.dispose();
+      const otherDevice = await fetch('cache-b'); await otherDevice.dispose();
+      invoke.mockImplementation(receiveInvoke(changed));
+      const newer = await fetch('cache-a', changed, 'world');
+      expect(await fsPromises.readFile(newer.path, 'utf8')).toBe('world');
+      await newer.dispose();
+      const refreshed = await fetch('cache-a', changed, 'fixed', true);
+      await refreshed.dispose();
+      const callsAfterRefresh = invoke.mock.calls.length;
+      const repaired = await tryPeerFile('cache-a', 'cache-url', invoke, undefined, undefined,
+        { version: changed, size: 5, mimeType: 'text/plain' });
+      expect(await fsPromises.readFile(repaired!.path, 'utf8')).toBe('fixed');
+      expect(invoke.mock.calls.length).toBe(callsAfterRefresh);
+      await repaired!.dispose();
+    } finally {
+      mock.current = false;
+      await expect(tryPeerFile('cache-a', 'cache-url', invoke)).rejects.toThrow('FILE_PEER_CANCELLED');
+      mock.current = true;
+      await rm(mock.userData, { recursive: true, force: true });
+      mock.userData = '';
+    }
+  });
+  it('retains an idle incoming connection past one minute but expires it after five', async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection } = await connect();
+      await vi.advanceTimersByTimeAsync(120_000);
+      const { ticket } = await open(connection);
+      await read(connection, ticket, 0); await read(connection, ticket, 5);
+      await vi.advanceTimersByTimeAsync(301_000);
+      await expect(open(connection)).rejects.toThrow('FILE_PEER_CLOSED');
+    } finally { vi.useRealTimers(); }
+  });
   it('fits slow config, cold host and command reply within the 30s offer RPC', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
@@ -395,6 +690,10 @@ describe('authorized file peer source', () => {
       attachments: true,
       largeAttachments: true,
       streamAttachments: true,
+      rangeReads: true,
+      idleMs: 300_000,
+      sessionBound: true,
+      streamTransport: true,
     });
     const first = await connect();
     expect((await open(first.connection)).size).toBe(limit);
@@ -477,6 +776,223 @@ describe('authorized file peer source', () => {
       Buffer.alloc(0.5 * 1024 * 1024, 7),
     );
   });
+  // §3.2 unit (mocked RTC): Host advertises package-only transfer. The real sender
+  // must skip chat bytes, offer the native picker file, and close only that transfer.
+  // The ordinary attachment cases above only advertise general attachment support.
+  it('negotiates a package-only Host from the plugin picker and skips ordinary attachments', async () => {
+    const peer = 'package-host';
+    const connection = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const invoke = vi.fn(async (_peer: string, _channel: string, [request]: unknown[]) => ({
+      ok: true,
+      result: (request as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, pluginPackages: true }
+        : { connection, sdp: 'v=0' },
+    }));
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: { ticket } })
+      : 'v=0');
+    const bytes = Buffer.from('package fixture');
+    const mime = 'application/octet-stream';
+    await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke)).resolves.toBeNull();
+    expect(invoke.mock.calls.map(call => call[2][0])).toEqual([{ action: 'caps' }]);
+    await expect(tryUploadPeerAttachment(peer, bytes, mime, invoke, undefined, undefined, 'plugin-package'))
+      .resolves.toContain(ticket);
+    expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [
+      { action: 'offer', sdp: 'v=0', purpose: 'plugin-package' },
+    ]);
+    expect(invoke).toHaveBeenCalledWith(peer, 'device-link:file-peer', [{ action: 'close', connection }]);
+  });
+  // 2026-11-17 audit: between two Desktops on Agent-Net the bytes still went over WebRTC (TURN settings from the server)
+  // while the session carried everything else. With both ends advertising streamTransport and a session, setup, open,
+  // blocks, end and attachment writes are invokes on that channel, through the same host handlers and checks.
+  it('carries a download and an upload over the Agent-Net session instead of WebRTC, with the same checks', async () => {
+    const big = Buffer.alloc(700 * 1024, 7);
+    big.write('start', 0);
+    big.write('end', big.length - 3);
+    await writeFile(file, big);
+    mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/octet-stream', maxBytes: 4 * 1024 * 1024 });
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const attachmentWrites: Array<{ offset: unknown; bytes: number }> = [];
+    // The host answers as its dispatch does: this module's handler for the controller 'device-ctl'.
+    const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+      const request = args[0] as { action: string; request?: { op: string; offset?: unknown; data?: unknown } };
+      if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+      if (request.action !== 'attachment') return requestFilePeer('device-ctl', request, hostInvoke);
+      if (request.request!.op === 'begin') return { ok: true, result: { ticket } };
+      if (request.request!.op === 'write') attachmentWrites.push({ offset: request.request!.offset,
+        bytes: Buffer.isBuffer(request.request!.data) ? request.request!.data.length : -1 });
+      return { ok: true, result: {} };
+    };
+    const actions: string[] = [];
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+      actions.push((args[0] as { action: string }).action);
+      try { return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) }; }
+      catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: String(error) } }; }
+    });
+    setFilePeerStreamTransport(() => true);
+    try {
+      const received = await tryPeerFile('device-host', 'xdt-file://local/?path=/test', invoke);
+      expect(received?.size).toBe(big.length);
+      expect(Buffer.compare(await readFile(received!.path), big)).toBe(0);
+      await received?.dispose();
+      // No capture window, no WebRTC offer/accept/receive, no TURN settings.
+      expect(mock.sent).toEqual([]);
+      expect(mock.iceConfig).not.toHaveBeenCalled();
+      expect(actions.slice(0, 3)).toEqual(['caps', 'stream-open', 'open']);
+      // 256 KiB blocks in order, then the empty read that lets the sender close the source.
+      expect(actions.filter((action) => action === 'stream-read')).toHaveLength(Math.ceil(big.length / (256 * 1024)) + 1);
+      // Upload on the same connection: each block's bytes reach the host's attachment write as raw bytes.
+      const ref = await tryUploadPeerAttachment('device-host', Buffer.alloc(1.5 * 1024 * 1024, 9), 'application/octet-stream', invoke);
+      expect(ref).toContain(ticket);
+      expect(attachmentWrites).toEqual([{ offset: 0, bytes: 1024 * 1024 }, { offset: 1024 * 1024, bytes: 512 * 1024 }]);
+      expect(mock.sent).toEqual([]);
+      // The host's revocation check is the data channel's: a revoked controller gets no more bytes.
+      mock.settings = { remoteControlEnabled: true, revokedControllers: ['device-ctl'] };
+      expect(await tryPeerFile('device-host', 'xdt-file://local/?path=/test', invoke)).toBeNull();
+    } finally {
+      setFilePeerStreamTransport(() => false);
+    }
+  });
+  // 2026-11-17 real-machine retest: a session file connection kept the calls of the transfer that opened it. A read ends its
+  // own calls (fileAccess.ts rejects them FILE_PEER_CANCELLED once it is done), so the next download right after it, reusing
+  // the connection, failed at once, went into the 30 s cooldown and fell back to the cloud relay.
+  it('carries the next download on a reused session connection with that download\'s own calls', async () => {
+    const content = Buffer.alloc(300 * 1024, 5);
+    await writeFile(file, content);
+    mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/octet-stream', maxBytes: 4 * 1024 * 1024 });
+    const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+      if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+      return requestFilePeer('device-ctl', args[0], hostInvoke);
+    };
+    const transfer = () => {
+      let done = false;
+      const actions: string[] = [];
+      const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+        if (done) throw new Error('FILE_PEER_CANCELLED');
+        actions.push((args[0] as { action: string }).action);
+        try { return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) }; }
+        catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: String(error) } }; }
+      });
+      return { invoke, actions, finish: () => { done = true; } };
+    };
+    setFilePeerStreamTransport(() => true);
+    try {
+      const first = transfer();
+      const a = await tryPeerFile('device-host-reuse', 'xdt-file://local/?path=/test', first.invoke);
+      first.finish();
+      expect(a?.size).toBe(content.length);
+      await a?.dispose();
+      const second = transfer();
+      const b = await tryPeerFile('device-host-reuse', 'xdt-file://local/?path=/test', second.invoke);
+      expect(b?.size).toBe(content.length);
+      expect(Buffer.compare(await readFile(b!.path), content)).toBe(0);
+      await b?.dispose();
+      // The same connection: no new caps or stream-open, and its blocks went on the second download's calls.
+      expect(second.actions[0]).toBe('open');
+      expect(second.actions.filter((action) => action === 'stream-read').length).toBeGreaterThan(1);
+      expect(mock.sent).toEqual([]);
+    } finally {
+      setFilePeerStreamTransport(() => false);
+      stopFilePeers();
+    }
+  });
+  // 2026-11-17 review: a session-bound connection opened on the Agent-Net session has no idle timer on the host. A controller that
+  // restarted or lost the session left it there, and four of them made every later transfer FILE_PEER_BUSY. The session closing
+  // ends that peer's session connections; another peer's stays.
+  it('ends a peer\'s session file connections with its Agent-Net session and frees their slots', async () => {
+    const open = async (peer: string) => (await requestFilePeer(peer, { action: 'stream-open', sessionBound: true },
+      async () => ({ ok: true, result: {} }))) as { connection: string };
+    const kept = await open('device-other');
+    const leaked = [await open('device-gone'), await open('device-gone'), await open('device-gone')];
+    await expect(open('device-gone')).rejects.toThrow('FILE_PEER_BUSY');
+    stopFilePeerStreams('device-gone');
+    await expect(requestFilePeer('device-gone', { action: 'stream-rpc', connection: leaked[0].connection, payload: '{}' },
+      async () => ({ ok: true, result: {} }))).rejects.toThrow('FILE_PEER_CLOSED');
+    const reopened = await open('device-gone');
+    expect(reopened.connection).toMatch(/^[a-f0-9-]{36}$/);
+    await expect(requestFilePeer('device-other', { action: 'stream-rpc', connection: kept.connection, payload: '{}' },
+      async () => ({ ok: true, result: {} }))).rejects.not.toThrow('FILE_PEER_CLOSED');
+    stopFilePeers();
+  });
+  // #6530 / review r4322213153, unit: open errors do not cover pathless fd failures.
+  // Exercise the upload entry with a real source handle failing at stat, hash or transfer read;
+  // it must reject as a source denial, close the handle, cancel staging and reuse the warm peer.
+  it.each([
+    ['stat', 'EPERM'],
+    ['hash', 'EACCES'],
+    ['transfer', 'EPERM'],
+  ] as const)('preserves the peer after pathless %s denial (%s)', async (phase, code) => {
+    const peer = `fd-denial-${phase}`;
+    const ticket = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => ({
+      ok: true,
+      result: (args[0] as { action: string }).action === 'caps'
+        ? { version: 1, streaming: true, attachments: true }
+        : { connection: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', sdp: 'v=0' },
+    }));
+    const ops = () => mock.commands.filter(c => c.action === 'invoke')
+      .map(c => JSON.parse(c.payload).args[0].request.op as string);
+    mock.commandReply.mockImplementation(action => action === 'invoke'
+      ? JSON.stringify({ ok: true, result: ops().at(-1) === 'begin' ? { ticket } : {} })
+      : 'v=0');
+    // Warm up the connection before injecting the source-only failure.
+    expect(await tryUploadPeerAttachment(peer, Buffer.from('hello'), undefined, invoke)).toContain(ticket);
+    const offers = mock.sent.filter(action => action === 'offer').length;
+    mock.commands.length = 0;
+    const handle = await fsPromises.open(file, 'r');
+    const close = vi.spyOn(handle, 'close');
+    const denial = Object.assign(new Error('fd access denied'), {
+      code, syscall: phase === 'stat' ? 'fstat' : 'read',
+    });
+    if (phase === 'stat') vi.spyOn(handle, 'stat').mockRejectedValueOnce(denial);
+    else {
+      const read = handle.read.bind(handle);
+      let reads = 0;
+      vi.spyOn(handle, 'read').mockImplementation(async (...args: any[]) => {
+        if (++reads === (phase === 'hash' ? 1 : 2)) throw denial;
+        return (read as (...args: any[]) => Promise<any>)(...args);
+      });
+    }
+    const openSource = vi.spyOn(fsPromises, 'open').mockResolvedValueOnce(handle);
+    try {
+      let caught: unknown;
+      try {
+        await tryUploadPeerAttachment(peer, file, undefined, invoke);
+      } catch (error) { caught = error; }
+      expect(isSourceFileAccessError(caught, file)).toBe(true);
+      expect(caught).toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
+      expect(caught).not.toHaveProperty('path');
+      expect(caught).not.toHaveProperty('cause');
+      expect(close).toHaveBeenCalledOnce();
+      if (phase === 'transfer') expect(ops()).toEqual(['begin', 'cancel']);
+      else expect(ops()).toEqual([]);
+      expect(await tryUploadPeerAttachment(peer, Buffer.from('copy'), undefined, invoke)).toContain(ticket);
+      expect(mock.sent.filter(action => action === 'offer')).toHaveLength(offers);
+    } finally {
+      openSource.mockRestore();
+      await handle.close();
+    }
+  });
+
+  // The source handle context must not turn network or explicitly different-file errors
+  // into local attachment guidance. These still return null for the existing OSS fallback.
+  it.each(['network', 'other-file'] as const)('retains fallback for %s permission failures', async kind => {
+    const denial = Object.assign(new Error('permission denied'), kind === 'network'
+      ? { code: 'EACCES', syscall: 'connect' }
+      : { code: 'EPERM', syscall: 'fstat', path: path.join(directory, 'another-file') });
+    const handle = await fsPromises.open(file, 'r');
+    if (kind === 'other-file') vi.spyOn(handle, 'stat').mockRejectedValueOnce(denial);
+    const openSource = vi.spyOn(fsPromises, 'open').mockResolvedValueOnce(handle);
+    const invoke = vi.fn().mockRejectedValue(denial);
+    try {
+      expect(await tryUploadPeerAttachment(`non-source-${kind}`, file, undefined, invoke)).toBeNull();
+    } finally {
+      openSource.mockRestore();
+      await handle.close();
+    }
+  });
+
   it('stops a cancelled upload mid-file, discards the staging and keeps the peer usable', async () => {
     const peer = 'cancel-upload-peer';
     const source = path.join(directory, 'upload');
@@ -739,12 +1255,104 @@ describe('authorized file peer source', () => {
     mock.resolve.mockResolvedValueOnce({ absPath: file, maxBytes: 4 });
     await expect(open(connection)).rejects.toThrow('SIZE');
   });
+  // Unit: seek reads must return only the requested bytes and reject stale metadata.
+  it('serves a version-bound range through the existing file read endpoint', async () => {
+    // Windows can report identical metadata even with bigint timestamps after a
+    // same-length rewrite. Freeze only stat; exercise real descriptor reads.
+    const metadata = await fsPromises.stat(file);
+    const openFile = fsPromises.open.bind(fsPromises);
+    const opened = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      const handle = await openFile(...args);
+      vi.spyOn(handle, 'stat').mockResolvedValue(metadata);
+      return handle;
+    });
+    try {
+      const { connection } = await connect();
+      const initial = await open(connection);
+      await read(connection, initial.ticket, 0); await read(connection, initial.ticket, 5);
+      const request = { action: 'open', connection, url: 'xdt-file://test',
+        range: { start: 1, end: 3, version: initial.version } };
+      const part = await requestFilePeer('device-a', request) as { ticket: string; size: number };
+      expect(part.size).toBe(3);
+      expect(Buffer.from(await read(connection, part.ticket, 0), 'base64').toString()).toBe('ell');
+      expect(await read(connection, part.ticket, 3)).toBe('');
+      await expect(requestFilePeer('device-a', { ...request, range: { ...request.range, end: 5 } })).rejects.toThrow('CHANGED');
+      await writeFile(file, 'world');
+      await expect(requestFilePeer('device-a', request)).rejects.toThrow('CHANGED');
+      const updated = await open(connection);
+      expect(updated.version).not.toBe(initial.version);
+      await writeFile(file, 'hello');
+      await expect(read(connection, updated.ticket, 0)).rejects.toThrow('CHANGED');
+    } finally {
+      opened.mockRestore();
+    }
+  });
+  // Unit: a range on a large file must not scan content to produce its version.
+  // The 64 KiB boundary is shared with inline reads; older coverage used 5 bytes.
+  it.each([65_536, 65_537])('bounds content version reads at the inline limit (%s bytes)', async (size) => {
+    await truncate(file, size);
+    mock.resolve.mockResolvedValue({ absPath: file, maxBytes: size });
+    const openFile = fsPromises.open.bind(fsPromises);
+    const handles: Awaited<ReturnType<typeof fsPromises.open>>[] = [];
+    const opened = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      const handle = await openFile(...args);
+      vi.spyOn(handle, 'read');
+      handles.push(handle);
+      return handle;
+    });
+    try {
+      const { connection } = await connect();
+      const initial = await open(connection);
+      if (size === 65_537) expect(handles[0].read).not.toHaveBeenCalled();
+      else expect(handles[0].read).toHaveBeenCalledOnce();
+      await read(connection, initial.ticket, 0, size);
+      await read(connection, initial.ticket, size);
+      const part = await requestFilePeer('device-a', { action: 'open', connection,
+        url: 'xdt-file://test', range: { start: 1, end: 3, version: initial.version },
+      }) as { ticket: string };
+      if (size === 65_537) expect(handles[1].read).not.toHaveBeenCalled();
+      expect(Buffer.from(await read(connection, part.ticket, 0), 'base64').toString()).toBe('ell');
+      if (size === 65_537) expect(handles[1].read).toHaveBeenCalledWith(expect.any(Buffer), 0, 3, 1);
+    } finally {
+      opened.mockRestore();
+    }
+  });
   it('rejects changed files and subsequent reads on the stopped connection', async () => {
     const { connection } = await connect(),
       { ticket } = await open(connection);
     await writeFile(file, 'changed');
     await expect(read(connection, ticket, 0)).rejects.toThrow('CHANGED');
     await expect(read(connection, ticket, 0)).rejects.toThrow();
+  });
+  it.each([false, true])('handles LRU touches only for versioned cache sources (%s)', async (versionedCache) => {
+    mock.resolve.mockResolvedValue({ absPath: file, maxBytes: 100, sourceVersion: versionedCache ? 'remote-version-a' : undefined });
+    const { connection } = await connect();
+    const first = await open(connection);
+    await fsPromises.utimes(file, new Date(1_000), new Date(1_000));
+    if (!versionedCache) {
+      await expect(read(connection, first.ticket, 0)).rejects.toThrow('CHANGED');
+      return;
+    }
+    expect(await read(connection, first.ticket, 0)).toBe(Buffer.from('hello').toString('base64'));
+    await fsPromises.utimes(file, new Date(2_000), new Date(2_000));
+    expect(await read(connection, first.ticket, 5)).toBe('');
+    const second = await open(connection);
+    expect(second.version).toBe(first.version);
+    await read(connection, second.ticket, 0);
+    await read(connection, second.ticket, 5);
+    const relocated = `${file}-new-generation`;
+    await fsPromises.copyFile(file, relocated);
+    mock.resolve.mockResolvedValue({ absPath: relocated, maxBytes: 100, sourceVersion: 'remote-version-a' });
+    const third = await open(connection);
+    expect(third.version).toBe(first.version);
+    await read(connection, third.ticket, 0);
+    await read(connection, third.ticket, 5);
+    mock.resolve.mockResolvedValue({ absPath: relocated, maxBytes: 100, sourceVersion: 'remote-version-b' });
+    const changed = await open(connection);
+    expect(changed.version).not.toBe(first.version);
+    // Ignoring LRU timestamps must not hide truncated or corrupt cache copies.
+    await truncate(relocated, 4);
+    await expect(read(connection, changed.ticket, 0)).rejects.toThrow('CHANGED');
   });
   it('rejects revoked or old-owner chunks without affecting a second peer', async () => {
     const a = await connect(),
@@ -807,7 +1415,7 @@ describe('authorized file peer source', () => {
       expect(invoke).toHaveBeenCalledWith(peer, expect.any(String), [
         { action: 'close', connection: remote },
       ]);
-      expect(await transfer).toBeNull();
+      await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
       await vi.waitFor(() => expect(sink.closed && source.closed).toBe(true));
       await expect(read(other.connection, ticket, 0)).rejects.toThrow();
       await expect(
@@ -838,7 +1446,7 @@ describe('authorized file peer source', () => {
       await vi.advanceTimersByTimeAsync(150_000);
       finish({ ok: true });
       await expect(handled).resolves.toBe(JSON.stringify({ ok: true }));
-      await vi.advanceTimersByTimeAsync(61_000);
+      await vi.advanceTimersByTimeAsync(301_000);
       await expect(
         mock.handlers.get('file-peer:host:invoke')!({}, connection, payload),
       ).rejects.toThrow('FILE_PEER_CLOSED');
@@ -875,7 +1483,7 @@ describe('authorized file peer source', () => {
       finishB({ ok: 'b' });
       await expect(inflightB).resolves.toBe(JSON.stringify({ ok: 'b' }));
       // A 的保活只刷新 A 自己的连接:B 按自身空闲时限关闭,不被 A 延长。
-      await vi.advanceTimersByTimeAsync(61_000);
+      await vi.advanceTimersByTimeAsync(301_000);
       await expect(handle(b)).rejects.toThrow('FILE_PEER_CLOSED');
       finishA({ ok: 'a' });
       await expect(stalledA).resolves.toBe(JSON.stringify({ ok: 'a' }));

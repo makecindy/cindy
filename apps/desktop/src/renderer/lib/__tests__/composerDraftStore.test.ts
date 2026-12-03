@@ -10,10 +10,12 @@ import {
   clearDraft,
   clearDraftAndNotify,
   discardDraft,
+  discardDraftTree,
   draftHasContent,
   getAllDraftAttachmentUrls,
   getDraft,
   getDraftPresence,
+  getComposerDraftSessionIds,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
   isDraftDiscardTokenCurrent,
   plainTextToTiptapDoc,
@@ -23,14 +25,57 @@ import {
   saveDraft,
   saveComposerTextAfterAsyncTransition,
   setComposerDraftOwner,
+  setDraftPermissionOverride,
+  setBotGroupThreadAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
   subscribeDraftPresence,
+  subscribeAllDraftPresence,
   tiptapDocHasContent,
   type ComposerDraft,
 } from '@/lib/composerDraftStore';
+import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
 const emptyDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
+
+// Tier: unit at the renderer's production draft boundary. The minimum input
+// is one Main-delivered attachment, and the observable result is that the
+// existing unsent draft survives while a repeated receipt stays idempotent.
+it('appends a local MCP attachment without replacing the existing draft', () => {
+  const key = 'mcp-composer-attachment';
+  const existing = {
+    text: plainTextToTiptapDoc('/cindy:cindy-plugin-creator make a page'),
+    attachments: [attachment('existing')],
+    quotes: [],
+    browserComments: [],
+    builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' },
+    pendingGhostId: 'plugin-1',
+    focusAtEnd: true,
+  } satisfies ComposerDraft;
+  const added = {
+    id: 'mcp-1', name: 'notes.txt', path: '/cache/notes.txt', ext: '.txt', size: 5,
+    category: 'text' as const, mimeType: 'text/plain',
+  };
+  saveDraft(key, existing);
+  appendMcpAppComposerAttachment(key, added);
+  expect(getDraft(key)).toEqual({ ...existing, attachments: [...existing.attachments, added] });
+  appendMcpAppComposerAttachment(key, added);
+  expect(getDraft(key)?.attachments).toHaveLength(2);
+  clearDraft(key);
+});
+
+// Unit: a routed built-in must survive the editor/attachment snapshot saves, but
+// cease owning the draft when the user replaces its command (PR #6433).
+it('retains a built-in draft intent through body edits and releases it when the command changes', () => {
+  const key = 'builtin-creator-intent';
+  const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };
+  saveDraft(key, { text: plainTextToTiptapDoc('/cindy:cindy-plugin-creator Create a plugin'), attachments: [], builtInSkillIntent: intent });
+  saveDraft(key, { text: plainTextToTiptapDoc('/cindy:cindy-plugin-creator Create a calendar plugin'), attachments: [] }, { silent: true });
+  expect(getDraft(key)?.builtInSkillIntent).toEqual(intent);
+  saveDraft(key, { text: plainTextToTiptapDoc('/custom Create a calendar plugin'), attachments: [] }, { silent: true });
+  expect(getDraft(key)?.builtInSkillIntent).toBeUndefined();
+  clearDraft(key);
+});
 const whitespaceDoc: JSONContent = {
   type: 'doc',
   content: [{ type: 'paragraph', content: [{ type: 'text', text: '   ' }] }],
@@ -189,19 +234,49 @@ describe('draftHasContent', () => {
 });
 
 describe('owner isolation', () => {
-  it('does not expose a New Maker draft across data-owner switches', () => {
+  // #10310, unit: the archive bridge needs current-owner identifiers and one
+  // notification per presence change, never the draft content or every keystroke.
+  it('reports draft identifiers without leaking another owner or emitting per keystroke', () => {
+    setComposerDraftOwner('archive-owner');
+    const listener = vi.fn(); const unsubscribe = subscribeAllDraftPresence(listener);
+    try {
+      saveDraft('archive-draft', draft({ text: textDoc }));
+      saveDraft('archive-draft', draft({ text: plainTextToTiptapDoc('more text') }));
+      expect(getComposerDraftSessionIds()).toEqual(['archive-draft']);
+      expect(listener).toHaveBeenCalledTimes(1);
+      setComposerDraftOwner('archive-other-owner');
+      expect(getComposerDraftSessionIds()).toEqual([]);
+      setComposerDraftOwner('archive-owner');
+      clearDraft('archive-draft');
+      expect(getComposerDraftSessionIds()).toEqual([]);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally { unsubscribe(); clearDraft('archive-draft'); setComposerDraftOwner(null); }
+  });
+  it('keeps a New Maker permission override with its draft until send or discard', () => {
     const key = '__new_maker_draft__';
     setComposerDraftOwner('owner-a');
-    saveDraft(key, draft({ text: textDoc }));
-    expect(getDraft(key)).toBeDefined();
+    try {
+      setDraftPermissionOverride(key, 'auto');
+      expect(getDraftPresence(key)).toBe(false);
+      saveDraft(key, draft({ text: textDoc }), { silent: true });
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
 
-    setComposerDraftOwner('local-v1');
-    expect(getDraft(key)).toBeUndefined();
+      setComposerDraftOwner('local-v1');
+      expect(getDraft(key)).toBeUndefined();
 
-    setComposerDraftOwner('owner-a');
-    expect(getDraft(key)).toBeDefined();
-    clearDraft(key);
-    setComposerDraftOwner(null);
+      setComposerDraftOwner('owner-a');
+      expect(getDraft(key)).toMatchObject({ text: textDoc, permissionModeOverride: 'auto' });
+      clearDraftAndNotify(key);
+      saveDraft(key, draft({ text: textDoc }));
+      expect(getDraft(key)?.permissionModeOverride).toBeUndefined();
+      setDraftPermissionOverride(key, 'auto');
+      discardDraft(key);
+      expect(getDraft(key)).toBeUndefined();
+    } finally {
+      setComposerDraftOwner('owner-a');
+      clearDraft(key);
+      setComposerDraftOwner(null);
+    }
   });
 
   it('merges current-owner draft URLs with pending remote attachment URLs', () => {
@@ -212,6 +287,7 @@ describe('owner isolation', () => {
     const commentUrl = 'cindy-media://blobs/comment.png';
     const commentSourceUrl = 'cindy-media://blobs/comment-source.png';
     const pendingUrl = 'cindy-media://blobs/pending.png';
+    const threadUrl = 'cindy-media://blobs/held-thread.png';
     const reportDraftUrls = vi.fn();
     const previousWindow = globalThis.window;
     Object.defineProperty(globalThis, 'window', {
@@ -244,10 +320,11 @@ describe('owner isolation', () => {
         }),
       );
       setRemoteOptimisticAttachmentUrls([pendingUrl, pendingUrl]);
+      setBotGroupThreadAttachmentUrls([threadUrl]);
 
       const expectedUrls = [pendingUrl, sharedUrl, sharedSourceUrl, commentUrl, commentSourceUrl];
-      expect(getAllDraftAttachmentUrls().sort()).toEqual(expectedUrls.sort());
-      expect(reportDraftUrls).toHaveBeenLastCalledWith(expect.arrayContaining(expectedUrls));
+      expect(getAllDraftAttachmentUrls().sort()).toEqual([...expectedUrls, threadUrl].sort());
+      expect(reportDraftUrls).toHaveBeenLastCalledWith(expect.arrayContaining([...expectedUrls, threadUrl]));
 
       setComposerDraftOwner('owner-b');
       saveDraft(otherOwnerKey, draft({ text: textDoc }));
@@ -255,6 +332,7 @@ describe('owner isolation', () => {
       expect(reportDraftUrls).toHaveBeenLastCalledWith(expect.arrayContaining(expectedUrls));
     } finally {
       setRemoteOptimisticAttachmentUrls([]);
+      setBotGroupThreadAttachmentUrls([]);
       setComposerDraftOwner('owner-b');
       clearDraft(otherOwnerKey);
       setComposerDraftOwner('owner-a');
@@ -273,6 +351,42 @@ describe('owner isolation', () => {
 });
 
 describe('draft discard lifecycle', () => {
+  // #8084: group deletion must release thread media and fence an unfinished first picker,
+  // while keeping similarly named groups and other owners. Unit: real draft store boundary.
+  it('discards a group draft tree without touching a sibling scope or another owner', () => {
+    const root = 'bot-group:discard-tree';
+    const child = `${root}:thread:root`;
+    const pending = `${root}:thread:empty-picker`;
+    const sibling = `${root}-other:thread:root`;
+    const url = 'cindy-media://blobs/discarded-thread.png';
+    setComposerDraftOwner('tree-owner-a');
+    saveDraft(root, draft({ text: textDoc }));
+    saveDraft(child, draft({ attachments: [{ ...attachment('tree-photo'), url }] }));
+    saveDraft(sibling, draft({ text: textDoc }));
+    const childToken = captureDraftDiscardToken(child);
+    const pendingToken = captureDraftDiscardToken(pending);
+    setComposerDraftOwner('tree-owner-b');
+    saveDraft(child, draft({ text: textDoc }));
+    setComposerDraftOwner('tree-owner-a');
+    try {
+      discardDraftTree(root);
+      expect(getDraft(root)).toBeUndefined();
+      expect(getDraft(child)).toBeUndefined();
+      expect(isDraftDiscardTokenCurrent(childToken)).toBe(false);
+      expect(isDraftDiscardTokenCurrent(pendingToken)).toBe(false);
+      expect(getAllDraftAttachmentUrls()).not.toContain(url);
+      expect(getDraft(sibling)?.text).toEqual(textDoc);
+      setComposerDraftOwner('tree-owner-b');
+      expect(getDraft(child)?.text).toEqual(textDoc);
+    } finally {
+      clearDraft(child);
+      setComposerDraftOwner('tree-owner-a');
+      discardDraftTree(root);
+      clearDraft(sibling);
+      setComposerDraftOwner(null);
+    }
+  });
+
   it('invalidates async work only for explicit discard and not an ordinary clear', () => {
     const key = 'session-draft-discard-generation';
     const beforeClear = captureDraftDiscardToken(key);
@@ -293,6 +407,26 @@ describe('draft discard lifecycle', () => {
 });
 
 describe('remote optimistic draft recovery', () => {
+  // PR #6433: a failed creator send must retain its built-in identity through
+  // the real optimistic clear/restore path, including a later failure fragment.
+  it('restores the leading built-in identity along with failed message text', () => {
+    const key = 'creator-retry';
+    const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
+    restoreRemoteOptimisticDraft(key, {
+      clientId: 'creator-first', text: plainTextToTiptapDoc('/cindy-plugin-creator Make a plugin'),
+      attachments: [], browserComments: [], builtInSkillIntent: intent,
+    });
+    restoreRemoteOptimisticDraft(key, {
+      clientId: 'later-message', text: plainTextToTiptapDoc('/learn Also add a panel'),
+      attachments: [], browserComments: [], builtInSkillIntent: { name: 'learn', commandName: 'learn' },
+    });
+    expect(getDraft(key)?.builtInSkillIntent).toEqual(intent);
+    expect(getDraft(key)?.text?.content?.[0]).toEqual(
+      plainTextToTiptapDoc('/cindy-plugin-creator Make a plugin').content![0],
+    );
+    clearDraft(key);
+  });
+
   it('removes a sent prefix while preserving newer composer input', () => {
     const current = {
       text: recoveredTextDoc(['sent'], ['newer']),

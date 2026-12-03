@@ -30,6 +30,7 @@
  */
 
 import { GhostKvError } from '../ghostKvStore.js';
+import { assertGhostProtocolTargetCurrent, GhostProtocolTargetChangedError } from './ghostProtocolTargetGuard.js';
 import { GHOST_SECRET_VALUE_MAX_CHARS } from './ghostSecretsEndpoint.js';
 import { normalizeGhostConnectionHost } from '../ghostConnections.js';
 import type { GhostConnectionUpsertResult, GhostConnectionView } from '../ghostConnections.js';
@@ -58,10 +59,13 @@ export async function handleGhostConnectionsRequest(args: {
   pathname: string;
   /** 惰性读 body(调用方给有界读取器;只在 POST 消费)。 */
   readBodyText: () => Promise<string>;
-  /** 当前清单里的连接声明(key → {label, maxConnections};现查在装清单,不吃缓存)。 */
-  decls: ReadonlyMap<string, { label: string; maxConnections: number }>;
+  /** 当前清单里的连接声明(key → {label, maxConnections, source};现查在装清单,不吃缓存)。 */
+  decls: ReadonlyMap<string, { label: string; maxConnections: number; source?: 'glab-cli' }>;
   manager: GhostConnectionsEndpointManager;
+  /** 已批准 glab-cli 连接声明时读取本机 glab 已登录实例域名(小写裸域;不返回任何 token)。 */
+  readGlabHosts?: () => Promise<readonly string[]>;
   ghostId: string;
+  isCurrent?: () => boolean;
   /**
    * 新增地址的主机受信确认(main 侧模态弹窗;index.ts 注入)。返回 false =
    * 用户拒绝。弹窗抛错按拒绝收(fail-closed:确认不了就不扩白名单)。
@@ -74,6 +78,7 @@ export async function handleGhostConnectionsRequest(args: {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }): Promise<GhostConnectionsRequestOutcome> {
   const { method, pathname, readBodyText, decls, manager, ghostId, log } = args;
+  if (args.isCurrent?.() === false) return { status: 403 };
   const notifyChanged = (declKey: string): void => {
     try {
       args.onChanged?.(declKey);
@@ -94,14 +99,54 @@ export async function handleGhostConnectionsRequest(args: {
   if (pathname === '/connections') {
     if (method !== 'GET') return { status: 405 };
     try {
-      const list = Array.from(decls.entries()).map(([key, decl]) => ({
-        key,
-        label: decl.label,
-        maxConnections: decl.maxConnections,
-        connections: manager.list(ghostId, key),
-      }));
+      let glabHosts: string[] | null = null;
+      const getGlabHosts = async (): Promise<string[]> => {
+        if (glabHosts !== null) return glabHosts;
+        if (!args.readGlabHosts) return (glabHosts = []);
+        try {
+          const raw = await args.readGlabHosts();
+          glabHosts = [];
+          for (const item of raw) {
+            const host = normalizeGhostConnectionHost(item);
+            if (host && !glabHosts.includes(host)) glabHosts.push(host);
+          }
+        } catch {
+          glabHosts = [];
+        }
+        return glabHosts;
+      };
+      const list = [];
+      for (const [key, decl] of decls.entries()) {
+        const saved = manager.list(ghostId, key);
+        let connections = saved;
+        if (decl.source === 'glab-cli') {
+          const savedHosts = new Set(saved.map((c) => c.host));
+          const extra = (await getGlabHosts()).filter((host) => !savedHosts.has(host));
+          if (extra.length > 0) {
+            connections = [
+              ...saved,
+              ...extra.map((host, idx) => ({
+                id: `glab:${host}`,
+                host,
+                label: null,
+                isDefault: saved.length === 0 && extra.length === 1 && idx === 0,
+                tail: null,
+                source: 'glab-cli' as const,
+              })),
+            ];
+          }
+        }
+        list.push({
+          key,
+          label: decl.label,
+          maxConnections: decl.maxConnections,
+          connections,
+        });
+      }
+      assertGhostProtocolTargetCurrent(args.isCurrent);
       return json(200, list);
     } catch (err) {
+      if (err instanceof GhostProtocolTargetChangedError) return { status: 403 };
       log?.warn('ghost connections 状态回查失败', { ghostId, err: String(err) });
       return { status: 500 };
     }
@@ -121,9 +166,11 @@ export async function handleGhostConnectionsRequest(args: {
     try {
       text = await readBodyText();
     } catch (err) {
+      if (args.isCurrent?.() === false || err instanceof GhostProtocolTargetChangedError) return { status: 403 };
       if (err instanceof GhostKvError && err.code === 'TOO_LARGE') return { status: 413 };
       return { status: 400 };
     }
+    if (args.isCurrent?.() === false) return { status: 403 };
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -162,8 +209,10 @@ export async function handleGhostConnectionsRequest(args: {
           log?.warn('ghost connections 受信确认弹窗异常(按拒绝收)', { ghostId, declKey, err: String(err) });
           allowed = false;
         }
+        assertGhostProtocolTargetCurrent(args.isCurrent);
         if (!allowed) return json(200, { ok: false, error: 'CONFIRM_DENIED' });
       }
+      assertGhostProtocolTargetCurrent(args.isCurrent);
       const result = manager.upsert(ghostId, declKey, {
         host,
         token,
@@ -179,6 +228,7 @@ export async function handleGhostConnectionsRequest(args: {
       }
       return json(200, { ok: true, connection: result.connection });
     } catch (err) {
+      if (err instanceof GhostProtocolTargetChangedError) return { status: 403 };
       log?.warn('ghost connections 入库意外失败', { ghostId, declKey, err: String(err) });
       return { status: 500 };
     }
@@ -192,9 +242,11 @@ export async function handleGhostConnectionsRequest(args: {
       try {
         text = await readBodyText();
       } catch (err) {
+        if (args.isCurrent?.() === false || err instanceof GhostProtocolTargetChangedError) return { status: 403 };
         if (err instanceof GhostKvError && err.code === 'TOO_LARGE') return { status: 413 };
         return { status: 400 };
       }
+      if (args.isCurrent?.() === false) return { status: 403 };
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -207,10 +259,12 @@ export async function handleGhostConnectionsRequest(args: {
           : undefined;
       if (typeof connectionId !== 'string' || connectionId.length === 0) return { status: 400 };
       try {
+        assertGhostProtocolTargetCurrent(args.isCurrent);
         if (!manager.setDefault(ghostId, declKey, connectionId)) return { status: 404 };
         notifyChanged(declKey);
         return { status: 204 };
       } catch (err) {
+        if (err instanceof GhostProtocolTargetChangedError) return { status: 403 };
         log?.warn('ghost connections 设默认连接意外失败', { ghostId, declKey, err: String(err) });
         return { status: 500 };
       }
@@ -220,10 +274,12 @@ export async function handleGhostConnectionsRequest(args: {
     const connectionId = segments[1];
     if (!connectionId) return { status: 404 };
     try {
+      assertGhostProtocolTargetCurrent(args.isCurrent);
       manager.remove(ghostId, declKey, connectionId);
       notifyChanged(declKey);
       return { status: 204 };
     } catch (err) {
+      if (err instanceof GhostProtocolTargetChangedError) return { status: 403 };
       log?.warn('ghost connections 删除连接意外失败', { ghostId, declKey, err: String(err) });
       return { status: 500 };
     }

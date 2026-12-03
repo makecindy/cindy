@@ -102,6 +102,11 @@ describe('messageHandler !stop routing', () => {
     notificationSessionId?: string,
     prepareAgentTurnText?: ImChannelAdapter['prepareAgentTurnText'],
     turnPermissionPolicyFor?: ImChannelAdapter['turnPermissionPolicyFor'],
+    options: {
+      channel?: string;
+      companionBotIdFor?: (botContextId: string) => string | null;
+      companionLane?: ImChannelAdapter['companionLane'];
+    } = {},
   ): void {
     stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
     runAgentTurn = vi.fn(async () => undefined);
@@ -124,7 +129,7 @@ describe('messageHandler !stop routing', () => {
     } as unknown as ChannelIM;
 
     const adapter = {
-      channel: 'slack',
+      channel: options.channel ?? 'slack',
       ...(notificationSessionId ? {
         resolveNotificationReply: async () => notificationSessionId,
         notificationReplyText: { unavailable: 'unavailable', commands: 'topic commands' },
@@ -135,12 +140,17 @@ describe('messageHandler !stop routing', () => {
       threadScoped,
       ...(prepareAgentTurnText ? { prepareAgentTurnText } : {}),
       ...(turnPermissionPolicyFor ? { turnPermissionPolicyFor } : {}),
+      ...(options.companionLane ? { companionLane: options.companionLane } : {}),
     } as unknown as ImChannelAdapter;
 
     const attach = createMessageHandler(
       adapter,
       { handleSlashCommand } as unknown as ImSlashHandlers,
-      { stopActiveTurn, runAgentTurn } as unknown as ImTurnRunner,
+      {
+        stopActiveTurn,
+        runAgentTurn,
+        ...(options.companionBotIdFor ? { companionBotIdFor: options.companionBotIdFor } : {}),
+      } as unknown as ImTurnRunner,
     );
     attach(im);
   }
@@ -169,6 +179,22 @@ describe('messageHandler !stop routing', () => {
     expect(turn.text).toBe('');
     expect(turn.agentText).toContain('用户显式召唤了机器人');
     expect(turn.agentText).not.toMatch(/检查|看看|继续|附件/);
+  });
+
+  // Unit regression r4674015074: production never told the facts builder a message was in a
+  // topic, so a bare @ inside a topic had no hint to read the topic. A message that opens a
+  // new topic from the main stream is not yet "in" it. Minimal input: empty text on a topic lane.
+  it.each([
+    [{}, true],
+    [{ groupContextLane: { chatId: 'oc_chat', threadId: '' } }, false],
+  ])('tells the model a bare topic mention sits in a topic (%j)', async (extra, inThread) => {
+    wire(false, undefined, undefined, undefined, {
+      channel: 'feishu',
+      companionLane: () => ({ kind: 'group', chatId: 'oc_chat', threadId: 'omt_topic' }),
+    });
+    deliver(makeEvent({ channelName: 'feishu', text: '', invoked: true, ...extra }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0].agentText.includes('根据话题内容判断')).toBe(inThread);
   });
 
   it('keeps an empty reply and its quoted content separate from the user text', async () => {
@@ -220,6 +246,35 @@ describe('messageHandler !stop routing', () => {
     deliver(makeEvent({ text: '更新 Cindy' }));
     await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
     expect(runAgentTurn.mock.calls[0][0].requesterIsOwner).toBe(false);
+  });
+
+  // 回归(PR #6289 review): 企业微信 / 钉钉 / Discord 没有 channelToolScopeFor, 伙伴专线轮次之前不登记
+  // 作用域, 伙伴技能连主人也判只读。现在登记不带 transport 的 LaneTurnScope(触发者判定与本轮同一个)。
+  it.each([
+    ['the owner', { speaker: { id: 'owner', name: 'Owner', isOwner: true } }, true],
+    ['a group member', { speaker: { id: 'guest', name: 'Guest', isOwner: false } }, false],
+  ])('gives a WeCom companion lane turn from %s a transport-less tool scope', async (_label, patch, owner) => {
+    wire(false, undefined, undefined, undefined, { channel: 'wecom', companionBotIdFor: () => 'bot-mimi' });
+    deliver(makeEvent({ text: '记住这个做法', senderId: 'group/Y2hhdA', chatId: 'chat-1', ...patch } as Partial<IMMessageEvent>));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    const turn = runAgentTurn.mock.calls[0][0];
+    expect(turn.requesterIsOwner).toBe(owner);
+    expect(turn.channelToolScope).toEqual({
+      channel: 'wecom',
+      botId: 'bot-ctx',
+      laneUserId: 'group/Y2hhdA',
+      chatId: 'chat-1',
+      chatKind: 'group',
+      requesterIsOwner: owner,
+      companion: true,
+    });
+  });
+
+  it('gives a WeCom turn that is not handed to a teammate no tool scope', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'wecom', companionBotIdFor: () => null });
+    deliver(makeEvent({ text: '你好' }));
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn.mock.calls[0][0]).not.toHaveProperty('channelToolScope');
   });
 
   it('still drops an empty event without a summon, quote or attachment', async () => {
@@ -362,6 +417,25 @@ describe('messageHandler !stop routing', () => {
     expect(sendMarkdownText).toHaveBeenCalledWith('U123456789', slackUi.agent.stopDone(2), {
       threadTs: '1234.5678',
     });
+  });
+
+  // Tier 1, #9250 review4503463411: external receipt writes may fail while
+  // cancelling a queue. Existing stop tests only exercised runner failures.
+  // The production handler must still abort and report the cancellation error.
+  it('stops an active turn even when external queue cancellation throws', async () => {
+    wire(false, undefined, undefined, undefined, { channel: 'imessage' });
+    const cancelPending = vi.fn(() => { throw new Error('ENOSPC'); });
+    deliver(makeEvent({ channelName: 'imessage', text: '/stop', delivery: {
+      cancelPending, accept() {}, awaitPersistence() {}, defer() {},
+    } }));
+    await flushMicrotasks();
+
+    expect(cancelPending).toHaveBeenCalledTimes(1);
+    expect(stopActiveTurn).toHaveBeenCalledWith({ botContextId: 'bot-ctx', userId: 'U123456789', scopeKey: undefined });
+    expect(sendMarkdownText).toHaveBeenCalledWith('U123456789',
+      `${slackUi.agent.stopDone(0)}\n\n${slackUi.agent.sendInternalError('ENOSPC')}`, { threadTs: '1234.5678' });
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(handleSlashCommand).not.toHaveBeenCalled();
   });
 
   it('replies stopIdle when nothing is running', async () => {
@@ -721,6 +795,19 @@ describe('messageHandler !stop routing', () => {
 
     expect(handleSlashCommand).toHaveBeenCalledTimes(1);
     expect(capturedCtx?.consumePendingOpener).toBeUndefined();
+  });
+
+  // Review (#12146): a lone oversize video only carried a retrievable note, so the handler replied
+  // "unsupported" and never invoked the model, which therefore could not fetch the original.
+  it('可按编号取回的附件照样进入模型轮次, 也不向对方报不支持', async () => {
+    deliver(makeEvent({
+      text: '',
+      unsupported: [{ type: 'oversize', retrievable: true, label: 'clip.MOV（96.0 MB）' }] as IMMessageEvent['unsupported'],
+    }));
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(runAgentTurn).toHaveBeenCalledTimes(1));
+    expect(sendText).not.toHaveBeenCalled();
+    expect(consumePendingOpenerCard).not.toHaveBeenCalled();
   });
 
   it('同话题后续纯 unsupported 不消费上一轮的 pending opener', async () => {

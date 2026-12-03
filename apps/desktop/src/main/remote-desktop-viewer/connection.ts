@@ -1,7 +1,9 @@
 import {
+  handoffWindowCapabilities,
+  liveScreenCapabilities,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopRequest,
-  REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+  remoteDesktopChannelTimeoutMs,
   remoteDesktopVideoSettingsWire,
   isDesktopAttemptId,
   REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS,
@@ -17,6 +19,7 @@ import type {
 } from '../../shared/remoteDesktopViewer.js';
 import {
   DEFAULT_VIEWER_PREFERENCES,
+  sameViewerScope,
   parseRememberedViewerResolution,
   parseRemoteViewerChannelOutcome,
   type RemoteViewerChannelOutcome,
@@ -26,6 +29,9 @@ import {
 } from '../../shared/remoteDesktopViewer.js';
 import { ViewerSafety, type ViewerClipboard } from './safety.js';
 import type { ViewerCredentials } from './credentials.js';
+
+/** After the window leaves the foreground, one last pass may still read the local clipboard. */
+const CLIPBOARD_GRACE_MS = 1000;
 
 /** Main owns the target, account generation and lease for one lightweight viewer.
  * A destroyed/hidden window cannot leave late starts or inputs alive. No closeLink.
@@ -50,6 +56,7 @@ export class RemoteViewerConnection {
   private preferencesValue = { ...DEFAULT_VIEWER_PREFERENCES };
   private safetyState = new ViewerSafety();
   private clipboardProgress: number | null = null;
+  private clipboardGrace = 0;
   private channelRequests = new Map<string, (outcome: RemoteViewerChannelOutcome) => void>();
   private channelRequestId = 0;
   constructor(
@@ -78,7 +85,7 @@ export class RemoteViewerConnection {
   ) {}
   bind(target: RemoteViewerTarget): void {
     const owner = this.deps.owner();
-    const sameScope = this.owner === owner && this.target?.deviceId === target.deviceId;
+    const sameScope = this.owner === owner && sameViewerScope(this.target, target);
     this.deactivate();
     if (!sameScope) this.lifecycle = null;
     this.owner = owner;
@@ -119,10 +126,13 @@ export class RemoteViewerConnection {
     )
       throw new Error('DESKTOP_STOPPED');
   }
-  beginMedia(generation: number, attempt: unknown): void {
+  beginMedia(generation: number, attempt: unknown): string {
     this.check(generation);
-    if (!this.lease || !isDesktopAttemptId(attempt)) throw new Error('DESKTOP_VIDEO_STOPPED');
+    const target = this.target;
+    if (!target || !this.lease || !isDesktopAttemptId(attempt))
+      throw new Error('DESKTOP_VIDEO_STOPPED');
     this.mediaAttempt = attempt;
+    return target.deviceId;
   }
   checkMedia(generation: number, attempt: unknown): void {
     this.check(generation);
@@ -191,6 +201,17 @@ export class RemoteViewerConnection {
       if ('lease' in request && request.lease !== this.lease)
         throw new Error('DESKTOP_LEASE_EXPIRED');
       if (request.op === 'start' && this.starting) throw new Error('DESKTOP_BUSY');
+      // The window decides whether this is a 代输入 window view; the page cannot widen or swap it.
+      if (request.op === 'start' && request.handoff !== this.target?.handoff)
+        throw new Error('DESKTOP_UNAVAILABLE');
+      // Likewise a device screen: the page shows exactly the one this window was opened for.
+      if (
+        request.op === 'start' &&
+        (request.screen?.plugin !== this.target?.screen?.plugin ||
+          request.screen?.pluginIdentity !== this.target?.screen?.pluginIdentity ||
+          request.screen?.id !== this.target?.screen?.id)
+      )
+        throw new Error('DESKTOP_UNAVAILABLE');
       // Clipboard contents and credentials are handled only by dedicated Main adapters.
       if (
         request.op === 'clipboard' ||
@@ -232,13 +253,27 @@ export class RemoteViewerConnection {
           const outgoing =
             request.op === 'offer' && request.settings
               ? { ...request, settings: remoteDesktopVideoSettingsWire(request.settings) }
-              : request.op === 'start' || request.op === 'heartbeat'
-                ? { ...request, lockOnExit: this.preferencesValue.lockOnExit }
+              : (request.op === 'start' || request.op === 'heartbeat') && !target.screen
+                ? {
+                    ...request,
+                    lockOnExit: this.preferencesValue.lockOnExit,
+                    ...(this.caps?.idleLock && !target.handoff
+                      ? { idleTimeoutMinutes: this.preferencesValue.idleTimeoutMinutes }
+                      : {}),
+                  }
                 : request;
           const result = await this.send(outgoing, check);
           if (request.op === 'capabilities') {
             check();
-            this.caps = result as RemoteDesktopCapabilities;
+            const caps = result as RemoteDesktopCapabilities;
+            // A window view never runs whole-desktop safety features (masks, mute, clipboard sync).
+            // Nor does a device screen: nothing on it acts on the computer itself.
+            this.caps =
+              target.handoff && caps?.handoffWindow
+                ? handoffWindowCapabilities(caps)
+                : target.screen && caps?.liveScreens
+                  ? liveScreenCapabilities(caps)
+                  : caps;
           }
           if (isStart) {
             const lease = result as RemoteDesktopLease;
@@ -260,6 +295,7 @@ export class RemoteViewerConnection {
                   .catch(() => {});
               throw new Error('DESKTOP_STOPPED');
             }
+            if (this.lease !== lease.lease) this.mediaAttempt = null;
             this.lease = lease.lease;
           }
           this.check(generation);
@@ -277,7 +313,10 @@ export class RemoteViewerConnection {
               result.controlling === true;
             if (wasControlling && !this.controlling) this.safetyState.invalidate();
           }
-          if (request.op === 'stop' && this.lease === request.lease) this.lease = null;
+          if (request.op === 'stop' && this.lease === request.lease) {
+            this.lease = null;
+            this.mediaAttempt = null;
+          }
           return result;
         };
         const result = await (isStart || request.op === 'stop'
@@ -388,7 +427,10 @@ export class RemoteViewerConnection {
       const reset = value.clipboardSync !== this.preferencesValue.clipboardSync;
       this.preferencesValue = value;
       this.safetyState.invalidate(reset);
-      if (patch.lockOnExit !== undefined && this.lease) {
+      if (
+        (patch.lockOnExit !== undefined || patch.idleTimeoutMinutes !== undefined) &&
+        this.lease
+      ) {
         // Saving is local; a slow or failed sync must not leave the switch
         // showing the old value. Regular heartbeats also carry this policy.
         void this.request(generation, { op: 'heartbeat', lease: this.lease });
@@ -406,6 +448,7 @@ export class RemoteViewerConnection {
     if (
       !this.deps.channel ||
       this.caps?.channelRequests !== true ||
+      (request.op === 'heartbeat' && this.caps.signalingContinuity !== true) ||
       !('lease' in request) ||
       request.lease !== this.lease ||
       !isRemoteDesktopChannelRequest(request)
@@ -417,7 +460,7 @@ export class RemoteViewerConnection {
     const outcome = await new Promise<RemoteViewerChannelOutcome>((resolve) => {
       const timer = setTimeout(
         () => settle({ kind: 'error', code: 'INVOKE_TIMEOUT' }),
-        REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+        remoteDesktopChannelTimeoutMs(request),
       );
       const settle = (value: RemoteViewerChannelOutcome) => {
         if (this.channelRequests.get(id) !== settle) return;
@@ -461,13 +504,41 @@ export class RemoteViewerConnection {
     this.check(generation);
     return parsed;
   }
+  private focused(): boolean {
+    return this.deps.focused?.() ?? true;
+  }
+  /**
+   * Focus only decides when this window reads its own clipboard; the computer's
+   * sync stays enabled for the whole control session. Regaining focus syncs at
+   * once; leaving runs one pass at once (so a copy made on the computer arrives
+   * here before the user pastes). New local reads stay
+   * allowed for CLIPBOARD_GRACE_MS after the blur, not just for that pass: a
+   * copy chord's delayed pull (about 200 ms after the key) may land after it.
+   */
   async focusChanged(): Promise<void> {
     const generation = this.generation;
-    // Cancel local reads immediately, then reconcile after any old enable has
-    // settled. Use current focus when reconciling (blur/focus may race).
-    await this.safetyState.pauseClipboard();
-    if (!this.active || generation !== this.generation) return;
+    const live = () => this.active && generation === this.generation;
+    if (this.focused()) {
+      // Wake only after in-flight work settles: its failure would re-arm the backoff.
+      await this.safetyState.idle();
+      this.safetyState.wake();
+      if (live()) await this.safety(generation).catch(() => {});
+      return;
+    }
+    this.clipboardGrace = Date.now() + CLIPBOARD_GRACE_MS;
+    await this.safetyState.idle();
+    if (!live() || this.focused()) return;
     await this.safety(generation).catch(() => {});
+    // No blur cleanup: idle() waiters may already have started the delayed
+    // copy pass. The grace gates new passes; ClipboardCounter retires itself
+    // when idle. Only authority changes cancel work already admitted.
+  }
+  /** A copy or paste in the picture: sync now instead of at the next poll. */
+  async syncClipboard(generation: number): Promise<RemoteViewerSafety> {
+    this.check(generation);
+    await this.safetyState.idle();
+    this.safetyState.wake();
+    return this.safety(generation);
   }
   async safety(generation: number, retry = false): Promise<RemoteViewerSafety> {
     this.check(generation);
@@ -482,18 +553,18 @@ export class RemoteViewerConnection {
         return false;
       }
     };
+    // Focus and blur grace only admit a pass. Once admitted it finishes across
+    // focus changes and deadline expiry; authority and manual transfers still
+    // invalidate it through current()/clipboardPending.
+    const clipboardAllowed = this.focused() || Date.now() < this.clipboardGrace;
     const value =
       lease && this.caps
         ? await this.safetyState.tick({
             lease,
             caps: this.caps,
-            preferences: {
-              ...this.preferencesValue,
-              clipboardSync: this.preferencesValue.clipboardSync && (this.deps.focused?.() ?? true),
-            },
+            preferences: { ...this.preferencesValue },
             current,
-            clipboardCurrent: () =>
-              current() && !this.clipboardPending && (this.deps.focused?.() ?? true),
+            clipboardCurrent: () => current() && !this.clipboardPending && clipboardAllowed,
             clipboard: this.deps.clipboard,
             request: async (message, check) => {
               check();
@@ -508,7 +579,8 @@ export class RemoteViewerConnection {
   }
   async credential(generation: number, action: unknown, enabled: unknown) {
     this.check(generation);
-    if (!this.deps.credentials) throw new Error('CREDENTIAL_UNAVAILABLE');
+    // A device screen never unlocks or signs in to the computer that shows it.
+    if (!this.deps.credentials || this.target?.screen) throw new Error('CREDENTIAL_UNAVAILABLE');
     return this.deps.credentials.run(
       this.target!.deviceId,
       this.caps?.platform,
@@ -519,9 +591,13 @@ export class RemoteViewerConnection {
       },
     );
   }
-  close(generation: number): void {
+  close(generation: number, forceLock = false): void {
     this.check(generation);
-    const lockScreen = this.preferencesValue.lockOnExit && this.caps?.lockOnExit === true;
+    const lockScreen =
+      !this.target?.handoff &&
+      !this.target?.screen &&
+      (forceLock || this.preferencesValue.lockOnExit) &&
+      this.caps?.lockOnExit === true;
     // A start reply may arrive after close. Its own cleanup must retain the
     // explicit exit policy even if this window has already opened a new target.
     if (this.starting) this.starting.lockScreen = lockScreen;

@@ -14,7 +14,42 @@
  * 由 hydrate 回填(老会话该列为空 → 不写入 → 默认路由)。
  */
 
+interface HostedBinding {
+  allowsModel?: (providerId: string, model: string) => boolean;
+  abort: AbortController;
+}
+
 const bySession = new Map<string, string | null>();
+const hostedBindings = new Map<string, HostedBinding>();
+const sessionSignals = new Map<string, AbortController>();
+const MAX_REVOKED_HOSTED_SESSIONS = 512;
+const revokedHostedModelSessions = new Set<string>();
+
+function rememberRevokedHostedModelSession(sessionId: string): void {
+  revokedHostedModelSessions.delete(sessionId);
+  if (revokedHostedModelSessions.size >= MAX_REVOKED_HOSTED_SESSIONS) {
+    const oldest = revokedHostedModelSessions.values().next().value;
+    if (oldest !== undefined) revokedHostedModelSessions.delete(oldest);
+  }
+  revokedHostedModelSessions.add(sessionId);
+}
+
+function abortSessionSignal(sessionId: string): void {
+  const controller = sessionSignals.get(sessionId);
+  if (!controller) return;
+  sessionSignals.delete(sessionId);
+  controller.abort();
+}
+
+function abortHostedBinding(sessionId: string, recordRevocation = false): void {
+  const existing = hostedBindings.get(sessionId);
+  if (!existing) return;
+  hostedBindings.delete(sessionId);
+  if (recordRevocation && existing.allowsModel) {
+    rememberRevokedHostedModelSession(sessionId);
+  }
+  existing.abort.abort();
+}
 
 /** Canonical provider id used by runtime routing and every persistence adapter. */
 export function normalizeSessionProviderId(
@@ -27,7 +62,91 @@ export function normalizeSessionProviderId(
 
 /** 设定某会话的供应商(SET_MODEL 携带 providerId 时调用)。null/'' = 清除显式选择。 */
 export function setSessionProvider(sessionId: string, providerId: string | null): void {
+  revokedHostedModelSessions.delete(sessionId);
+  abortHostedBinding(sessionId);
+  const next = normalizeSessionProviderId(providerId) ?? null;
+  if (bySession.get(sessionId) !== next) abortSessionSignal(sessionId);
+  bySession.set(sessionId, next);
+}
+
+/**
+ * 托管任务不创建本机 Session，也不经过 prepareStartOptions，须在启动 Agent 前登记来源。
+ * 每次运行持有独立登记：重连后的新运行、普通写入或账号清理都会令旧登记失效，
+ * 迟到的换源/回滚/收尾不能覆盖新运行或重新写回已清掉的来源。
+ */
+export function bindHostedSessionProvider(
+  sessionId: string,
+  providerId: string,
+  allowsModel?: (providerId: string, model: string) => boolean,
+): {
+  setProvider(providerId: string): void;
+  currentProvider(): string | null;
+  release(): void;
+} {
+  revokedHostedModelSessions.delete(sessionId);
+  abortHostedBinding(sessionId);
+  abortSessionSignal(sessionId);
+  const binding: HostedBinding = { allowsModel, abort: new AbortController() };
+  hostedBindings.set(sessionId, binding);
   bySession.set(sessionId, normalizeSessionProviderId(providerId) ?? null);
+  return {
+    currentProvider: () => hostedBindings.get(sessionId) === binding ? getSessionProvider(sessionId) : null,
+    setProvider(nextProviderId) {
+      if (hostedBindings.get(sessionId) !== binding) return;
+      const next = normalizeSessionProviderId(nextProviderId) ?? null;
+      if (bySession.get(sessionId) !== next) abortSessionSignal(sessionId);
+      bySession.set(sessionId, next);
+    },
+    release() {
+      if (hostedBindings.get(sessionId) !== binding) return;
+      clearSessionProvider(sessionId);
+    },
+  };
+}
+
+/** Only remote owner tasks carry this gate; ordinary local sessions retain their routing behavior. */
+export function hasHostedSessionModelAccess(sessionId: string | null | undefined): boolean {
+  return !!sessionId && !!hostedBindings.get(sessionId)?.allowsModel;
+}
+
+/** True after a hosted model-gated binding was released/cleared before a fresh provider assignment. */
+export function wasHostedSessionModelAccessRevoked(sessionId: string | null | undefined): boolean {
+  return !!sessionId && revokedHostedModelSessions.has(sessionId);
+}
+
+/** A runtime minted under one hosted grant may not inherit a later binding for the same task. */
+export function captureHostedSessionModelAccess(sessionId: string) {
+  const binding = hostedBindings.get(sessionId);
+  if (!binding?.allowsModel) return undefined;
+  const isCurrent = () => hostedBindings.get(sessionId) === binding;
+  return {
+    isCurrent,
+    signal: binding.abort.signal,
+    allowsModel: (providerId: string, model: string) => isCurrent()
+      && hostedSessionModelAllowed(sessionId, providerId, model) && isCurrent(),
+  };
+}
+
+/** Signal aborted immediately when a bindHostedSessionProvider binding is released or replaced. */
+export function getHostedSessionSignal(sessionId: string): AbortSignal | undefined {
+  return hostedBindings.get(sessionId)?.abort.signal;
+}
+
+/** Signal aborted immediately when this session's provider binding changes or is cleared. */
+export function getSessionProviderSignal(sessionId: string): AbortSignal {
+  if (!bySession.has(sessionId)) return AbortSignal.abort();
+  let controller = sessionSignals.get(sessionId);
+  if (!controller) {
+    controller = new AbortController();
+    sessionSignals.set(sessionId, controller);
+  }
+  return controller.signal;
+}
+
+/** Model is the exact catalog identity, resolved from the request's actual provider and wire model. */
+export function hostedSessionModelAllowed(sessionId: string, providerId: string, model: string): boolean {
+  try { return hostedBindings.get(sessionId)?.allowsModel?.(providerId, model) ?? true; }
+  catch { return false; }
 }
 
 /**
@@ -66,10 +185,17 @@ export function hydrateSessionProvider(sessionId: string, providerId: string | n
 
 /** 会话关闭/销毁时清理内存条目。 */
 export function clearSessionProvider(sessionId: string): void {
+  abortHostedBinding(sessionId, true);
+  abortSessionSignal(sessionId);
   bySession.delete(sessionId);
 }
 
 /** 账户 / app-session 边界清理全部 owner-scoped 路由。 */
 export function clearAllSessionProviders(): void {
+  for (const binding of hostedBindings.values()) binding.abort.abort();
+  hostedBindings.clear();
+  for (const controller of sessionSignals.values()) controller.abort();
+  sessionSignals.clear();
+  revokedHostedModelSessions.clear();
   bySession.clear();
 }

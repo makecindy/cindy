@@ -1,17 +1,19 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const scopeMocks = vi.hoisted(() => ({
   owner: 'cloud-a',
+  dir: '',
   join: null as unknown as (...parts: string[]) => string,
   claimLegacy: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
   app: {
-    getPath: vi.fn(() => '/tmp/xdt-maker-test'),
+    getPath: vi.fn(() => scopeMocks.dir),
   },
 }));
 
@@ -26,7 +28,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 
 vi.mock('../ownerScopedStorage.js', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) =>
-    scopeMocks.join('/tmp/xdt-maker-test', 'owners', scopeMocks.owner, ...parts),
+    scopeMocks.join(scopeMocks.dir, 'owners', scopeMocks.owner, ...parts),
   claimLegacyImPath: scopeMocks.claimLegacy,
 }));
 
@@ -42,12 +44,32 @@ import {
   writeImDefaultSettingsPatch,
 } from '../defaultSettingsStore';
 
-const settingsDir = '/tmp/xdt-maker-test';
+const settingsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-im-defaults-'));
 const settingsFile = () =>
   path.join(settingsDir, 'owners', scopeMocks.owner, 'im-default-settings.json');
 
 describe('im default settings store', () => {
+  it('keeps automatic defaults sparse and retains explicit old-model overrides until reset', () => {
+    writeImDefaultSettingsPatch({ groupPermissionMode: 'bypassPermissions' }, 'feishu');
+    expect(readImDefaultSettings('feishu').agents['claude-code'].model).toBe('');
+    expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')).channels.feishu).toEqual({ groupPermissionMode: 'bypassPermissions' });
+    const manual = { providerId: 'openai', model: 'old-but-explicit', effort: 'high' as const };
+    writeImDefaultSettingsPatch({ agentKind: 'codex', agents: { codex: manual } }, 'feishu');
+    expect(readImDefaultSettings('feishu').agents.codex).toEqual(manual);
+    writeImDefaultSettingsPatch({ agentKind: IM_DEFAULT_SETTINGS.agentKind, agents: IM_DEFAULT_SETTINGS.agents }, 'feishu');
+    expect(readImDefaultSettings('feishu').groupPermissionMode).toBe('bypassPermissions');
+    expect(JSON.parse(fs.readFileSync(settingsFile(), 'utf-8')).channels.feishu).toEqual({ groupPermissionMode: 'bypassPermissions' });
+  });
+  it('persists the shared location per channel and can switch back to local', () => {
+    const route = { ...IM_DEFAULT_SETTINGS.agents.codex, providerId: 'openai', agentDeviceId: 'share:alice' };
+    writeImDefaultSettingsPatch({ agentKind: 'codex', agents: { codex: route } }, 'feishu');
+    expect(readImDefaultSettings('feishu').agents.codex).toEqual(route);
+    expect(readImDefaultSettings('telegram').agents.codex.agentDeviceId).toBeUndefined();
+    writeImDefaultSettingsPatch({ agents: { codex: { ...route, agentDeviceId: null } } }, 'feishu');
+    expect(readImDefaultSettings('feishu').agents.codex.agentDeviceId).toBeUndefined();
+  });
   beforeEach(() => {
+    scopeMocks.dir = settingsDir;
     scopeMocks.join = path.join;
     scopeMocks.owner = 'cloud-a';
     scopeMocks.claimLegacy.mockReset();
@@ -186,7 +208,7 @@ describe('im default settings store', () => {
       // legacy root mirror 是 resolved 满射快照(global 才做 diff),pi 槽为系统默认。
       pi: {
         providerId: null,
-        model: 'claude-sonnet-5',
+        model: '',
         effort: 'high',
       },
     });
@@ -483,5 +505,82 @@ describe('im default settings store', () => {
     const persisted = JSON.parse(fs.readFileSync(settingsFile(), 'utf-8'));
     expect(persisted.channels.feishu.groupPermissionMode).toBe('bypassPermissions');
     expect(persisted.channels.feishu.groupCtrPermissionMode).toBeUndefined();
+  });
+
+  // 回归：IM 默认设置持久化/清除插件引擎(acp)且不破坏旧版文件无 acp 键时的默认结构。
+  // 最小失败输入与 tier：unit，写入 acp 路由后读取、清空回自动选择、或落盘孤立 agentKind='acp'。
+  it('persists, clears, and safely normalizes plugin engine (acp) defaults', () => {
+    const acpRoute = {
+      providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+      model: 'gemini-4-neon',
+      effort: 'high' as const,
+      agentDeviceId: 'mini',
+    };
+    writeImDefaultSettingsPatch({ agentKind: 'acp', agents: { acp: acpRoute } }, 'feishu');
+    const saved = readImDefaultSettings('feishu');
+    expect(saved.agentKind).toBe('acp');
+    expect(saved.agents.acp).toEqual(acpRoute);
+
+    // 清空回内置自动选择后，agents.acp 应被移除而不是残留空对象。
+    writeImDefaultSettingsPatch(
+      { agentKind: 'claude-code', agents: { acp: { providerId: null, model: '', effort: '' } } },
+      'feishu',
+    );
+    expect(readImDefaultSettings('feishu').agents.acp).toBeUndefined();
+
+    // 若磁盘只写了 agentKind='acp' 但缺少有效 agents.acp，回落到出厂默认内置引擎。
+    const orphan = __testing.normalize({ agentKind: 'acp', agents: IM_DEFAULT_SETTINGS.agents });
+    expect(orphan.agentKind).toBe(IM_DEFAULT_SETTINGS.agentKind);
+  });
+
+  it('preserves modelGroup on effort-only patches and clears it when concrete route identity changes', () => {
+    writeImDefaultSettingsPatch({
+      agentKind: 'codex',
+      modelGroup: 'coding',
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'high' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu').modelGroup).toBe('coding');
+
+    // Effort-only update on the same concrete route keeps modelGroup attached.
+    writeImDefaultSettingsPatch({
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'xhigh' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu')).toMatchObject({
+      modelGroup: 'coding',
+      agents: { codex: { providerId: 'openai', model: 'gpt-5', effort: 'xhigh' } },
+    });
+
+    // Changing concrete model clears modelGroup.
+    writeImDefaultSettingsPatch({
+      agents: { codex: { providerId: 'openai', model: 'gpt-5-mini', effort: 'xhigh' } },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu').modelGroup).toBeUndefined();
+  });
+
+  // 回归(2026-11-29)：IM 默认选的智能路由此刻预览到插件引擎(acp)时，落盘重读不能丢掉 modelGroup。tier: unit。
+  it('preserves modelGroup when IM default settings preview resolves to a plugin engine (acp)', () => {
+    writeImDefaultSettingsPatch({
+      agentKind: 'acp',
+      modelGroup: 'dashen',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:antigravity:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+          agentDeviceId: null,
+        },
+      },
+    }, 'feishu');
+    expect(readImDefaultSettings('feishu')).toMatchObject({
+      agentKind: 'acp',
+      modelGroup: 'dashen',
+      agents: {
+        acp: {
+          providerId: 'acp-plugin:antigravity:agy',
+          model: 'gemini-4-neon',
+          effort: 'high',
+        },
+      },
+    });
   });
 });

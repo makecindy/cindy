@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MobilePluginPages } from '../mobilePageService.js';
+import { GhostModelPicker } from '../ghostModelPicker.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { toGhostPluginDetail } from '../../../renderer/features/plugin/lib/ghostPluginViewModel.js';
-
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { parseRemoteResourceGetRequest, type PluginPageDocument } from '@cindy/device-link';
 function setup(
   projection: Pick<
     ConstructorParameters<typeof MobilePluginPages>[0],
-    'setupAssessment' | 'runtimeState' | 'listOrder'
+    'setupAssessment' | 'runtimeState' | 'listOrder' | 'answerModelPicker' | 'readme'
   > = {},
 ) {
   let owner = 'a',
@@ -23,6 +25,12 @@ function setup(
     enabled: true,
     approval: { state: 'approved', revision: 'r1' },
   } as InstalledGhost;
+  const ghosts = [ghost];
+  const setEnabled = vi.fn(async (id: string, enabled: boolean) => {
+    const target = ghosts.find((candidate) => installedGhostStoragePart(candidate) === id);
+    if (target) target.enabled = enabled;
+  });
+  const taskSettings = { read: vi.fn(() => ({} as never)), update: vi.fn(async () => ({} as never)) };
   const clearUnread = vi.fn(),
     post = vi.fn(),
     disconnect = vi.fn(async () => {}),
@@ -38,7 +46,7 @@ function setup(
       const captured = peerGeneration;
       return () => captured === peerGeneration;
     },
-    list: () => [ghost],
+    list: () => ghosts,
     revision: () => revision,
     captureOwner: () => {
       const expected = owner;
@@ -46,9 +54,8 @@ function setup(
     },
     unread: () => ({ at: unreadAt, summary: 'New course' }),
     clearUnread,
-    setEnabled: async (_id, enabled) => {
-      ghost.enabled = enabled;
-    },
+    setEnabled,
+    taskSettings,
     bundle: async () => [{ path: 'panel.html', mime: 'text/html', size: 3 }],
     asset: async () => ({ mime: 'text/html', base64: 'YWJj' }),
     connect: async () => {},
@@ -82,6 +89,9 @@ function setup(
     invoke,
     open,
     ghost,
+    ghosts,
+    setEnabled,
+    taskSettings,
     clearUnread,
     post,
     disconnect,
@@ -105,6 +115,138 @@ function setup(
   };
 }
 describe('mobile plugin pages', () => {
+  // #8460 / unit: old controllers strip agentDeviceId from a remote initial selection.
+  // Existing page tests only forwarded answers; they did not exercise the broker accepting a
+  // local namesake. Real page-open → request → poll → answer must reject before delivery when
+  // source support is absent, while preserving new controllers' explicit return to this computer.
+  it.each([
+    { controller: 'legacy', capable: false, remoteInitial: true, localAnswer: true },
+    { controller: 'source-aware', capable: true, remoteInitial: true, localAnswer: false },
+    { controller: 'source-aware returning home', capable: true, remoteInitial: true, localAnswer: true },
+    { controller: 'legacy local request', capable: false, remoteInitial: false, localAnswer: true },
+  ])('keeps the execution source safe for $controller', async ({ capable, remoteInitial, localAnswer }) => {
+    let picker!: GhostModelPicker;
+    const h = setup({ answerModelPicker: (page, id, route) => picker.resolve(page, id, route) });
+    const { pageId } = (await h.invoke('open:panel', capable ? { modelPickerRemoteSources: true } : {})).result as { pageId: string };
+    // The same provider/model is available at home: availability alone cannot detect a lost source.
+    const available = vi.fn(async () => true);
+    picker = new GhostModelPicker({ getGhost: () => h.ghost, installation: () => 'r1',
+      target: (id, page) => page ? h.service.modelPickerTarget(page, id) : null, available });
+    const local = { agentKind: 'codex' as const, providerId: 'same-provider', model: 'same-model', effort: '', fastMode: false };
+    const remote = { ...local, agentDeviceId: 'share:fixture' };
+    try {
+      const selected = picker.request('practice', { mobilePageId: pageId, allowRemote: true,
+        initial: remoteInitial ? remote : local });
+      const poll = (await h.invoke('poll', { pageId, after: 0 })).result as { modelPickers: Array<{ requestId: string }> };
+      if (poll.modelPickers.length) {
+        await h.invoke('answer-model-picker', { pageId, requestId: poll.modelPickers[0].requestId,
+          route: localAnswer ? local : remote });
+      }
+      if (remoteInitial && !capable) {
+        expect(await selected).toMatchObject({ ok: false, errorCode: 'UNAVAILABLE' });
+        expect(poll.modelPickers).toEqual([]);
+        expect(available).not.toHaveBeenCalled();
+      } else {
+        expect(await selected).toEqual({ ok: true, route: localAnswer ? local : remote });
+      }
+    } finally {
+      picker.cancel();
+      await h.invoke('close', { pageId });
+    }
+  });
+  // New Host picker round trip: page/controller ownership and suspend cancellation are
+  // not covered by the existing directory picker. Minimal input: one native request. Tier: unit.
+  it('delivers model selection only to its source controller and cancels it when the page suspends', async () => {
+    const answer = vi.fn(async () => ({ handled: true, accepted: true }));
+    const h = setup({ answerModelPicker: answer }), { pageId } = await h.open();
+    await h.invoke('poll', { pageId, after: 0 });
+    const target = h.service.modelPickerTarget(pageId, 'practice')!;
+    const cancel = vi.fn();
+    const request = { requestId: 'model-choice', ghostId: 'practice', ghostName: 'Practice', expiresAt: Date.now() + 90_000 };
+    expect(target.send(request, cancel)).toBe(true);
+    const poll = (await h.invoke('poll', { pageId, after: 0 })).result as { modelPickers: unknown[] };
+    expect(poll.modelPickers).toEqual([request]);
+    await expect(h.invoke('answer-model-picker', { pageId, requestId: request.requestId, route: null }, 'phone-b')).rejects.toThrow();
+    expect(answer).not.toHaveBeenCalled();
+    expect((await h.invoke('answer-model-picker', { pageId, requestId: request.requestId, route: null })).result)
+      .toEqual({ handled: true, accepted: true });
+    expect(answer).toHaveBeenCalledWith(pageId, request.requestId, null);
+    await h.invoke('suspend', { pageId });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(h.service.modelPickerTarget(pageId, 'practice')).toBeNull();
+    target.dismiss(request.requestId);
+    await h.invoke('close', { pageId });
+  });
+  it.each([undefined, true, false])('projects task card visibility without removing task settings access: %s', async (showTaskPreferences) => {
+    const h = setup();
+    h.ghost.manifest.agent = { tasks: true };
+    h.ghost.manifest.showTaskPreferences = showTaskPreferences;
+    const context = { controllerDeviceId: 'phone-a' };
+    const client = { protocolVersion: 1, primitives: ['plugin-capabilities'] };
+    const ref = { collectionId: 'plugins', kind: 'plugin', id: 'practice' };
+    const detail = await h.provider.get!(context, { ref, client });
+    expect(detail.blocks?.find(block => block.id === 'capabilities')?.data)
+      .toMatchObject({ tasks: showTaskPreferences !== false });
+    expect(h.ghost.manifest.agent.tasks).toBe(true);
+    await h.invoke('task-settings:get');
+    expect(h.taskSettings.read).toHaveBeenCalledWith('practice', 'r1');
+  });
+
+  // Workspace plugins create ordinary tasks too; reuse the same trusted Host settings API.
+  // Opt-out hides the card without revoking the existing owner's settings access. tier: unit.
+  it.each([true, false])('offers workspace task settings with card visibility %s', async (showTaskPreferences) => {
+    const h = setup();
+    h.ghost.manifest.workspace = true;
+    h.ghost.manifest.showTaskPreferences = showTaskPreferences;
+    const detail = await h.provider.get!({ controllerDeviceId: 'phone-a' }, {
+      ref: { collectionId: 'plugins', kind: 'plugin', id: 'practice' },
+      client: { protocolVersion: 1, primitives: ['plugin-capabilities'] },
+    });
+    expect(detail.blocks?.find(block => block.id === 'capabilities')?.data)
+      .toMatchObject({ tasks: showTaskPreferences });
+    await h.invoke('task-settings:get');
+    expect(h.taskSettings.read).toHaveBeenCalledWith('practice', 'r1');
+    await h.invoke('task-settings:set', { expectedRevision: 'settings-r1', permissionMode: 'ask' });
+    expect(h.taskSettings.update).toHaveBeenCalledWith('practice', 'r1',
+      { expectedRevision: 'settings-r1', permissionMode: 'ask' }, expect.any(Function));
+  });
+
+  // Detailed introduction: the detail resource only carries a flag; the phone fetches the
+  // content for its own locale, and one reply stays within the device-link message budget.
+  it('offers the detailed introduction on demand within the reply budget', async () => {
+    const image = (fill: string) => 'data:image/png;base64,' + fill.repeat(1_500_000);
+    const readme = vi.fn(async (_ghost: InstalledGhost, locale: string) => ({
+      path: 'docs/README.md',
+      markdown: '# ' + locale,
+      images: { 'docs/a.png': image('A'), 'docs/b.png': image('B') },
+    }));
+    const h = setup({ readme });
+    const ref = { collectionId: 'plugins', kind: 'plugin', id: 'practice' };
+    const capabilities = async () =>
+      (await h.provider.get!(
+        { controllerDeviceId: 'phone-a' },
+        { ref, client: { protocolVersion: 1, primitives: ['plugin-capabilities'] } },
+      )).blocks?.find((block) => block.id === 'capabilities')?.data as { readme?: boolean };
+    const fetchReadme = () =>
+      h.provider.invoke!(
+        { controllerDeviceId: 'phone-a' },
+        { collectionId: 'plugins', resourceRef: ref, actionId: 'readme:get', client: { protocolVersion: 1, primitives: [], locale: 'zh-TW' } },
+      );
+    expect((await capabilities()).readme).toBeUndefined();
+    await expect(fetchReadme()).rejects.toThrow();
+    expect(readme).not.toHaveBeenCalled();
+
+    h.ghost.manifest.readme = { en: 'docs/README.md' };
+    expect((await capabilities()).readme).toBe(true);
+    const reply = await fetchReadme();
+    expect(readme).toHaveBeenCalledWith(h.ghost, 'zh-TW');
+    expect(reply.result).toEqual({
+      path: 'docs/README.md',
+      markdown: '# zh-TW',
+      images: { 'docs/a.png': image('A') },
+    });
+  });
+
   it('adds usage facts to the existing capabilities block and preserves unknown setup on a failed read', async () => {
     const h = setup({
       setupAssessment: () => {
@@ -134,6 +276,40 @@ describe('mobile plugin pages', () => {
       },
     );
     expect(list.items[0].actions?.find((action) => action.id === 'enable')?.disabled).toBe(true);
+  });
+  it.each([true, false])('keeps same-name resource details and mutations instance-bound (root first: %s)', async (rootFirst) => {
+    const fixture = setup();
+    const root = { ...fixture.ghost, namespace: null, dir: '/ghosts/_ns/_root/practice',
+      manifest: { ...fixture.ghost.manifest, name: 'Root', agent: { tasks: true } } } as InstalledGhost;
+    const organization = { ...fixture.ghost, namespace: 'acme', dir: '/ghosts/practice',
+      manifest: { ...fixture.ghost.manifest, name: 'Organization', agent: { tasks: true } } } as InstalledGhost;
+    fixture.ghosts.splice(0, 1, ...(rootFirst ? [root, organization] : [organization, root]));
+    const context = { controllerDeviceId: 'phone-a' };
+    const client = { protocolVersion: 1, primitives: ['plugin-page'] };
+    const list = await fixture.provider.list(context, { collectionId: 'plugins', client });
+    expect(new Set(list.items.map((item) => item.ref.id)).size).toBe(2);
+    const ref = list.items.find((item) => item.display.title === 'Root')!.ref;
+    expect((await fixture.provider.get!(context, { ref, client })).display.title).toBe('Root');
+    const opened = await fixture.provider.invoke!(context, { collectionId: 'plugins', resourceRef: ref,
+      actionId: 'open:panel', input: {}, client });
+    expect((opened.result as PluginPageDocument).pluginId).toBe('_root__practice');
+    await fixture.provider.invoke!(context, { collectionId: 'plugins', resourceRef: ref,
+      actionId: 'task-settings:set', input: { permissionMode: 'auto' }, client });
+    expect(fixture.taskSettings.update).toHaveBeenCalledWith('_root__practice', 'r1', { permissionMode: 'auto' }, expect.any(Function));
+    await fixture.provider.invoke!(context, { collectionId: 'plugins', resourceRef: ref, actionId: 'disable', input: {}, client });
+    expect(fixture.setEnabled).toHaveBeenCalledWith('_root__practice', false);
+    expect(organization.enabled).toBe(true);
+  });
+  it('keeps the longest valid physical identity usable through the wire parser', async () => {
+    const fixture = setup();
+    fixture.ghost.namespace = 'a'.repeat(128);
+    fixture.ghost.manifest.id = 'p'.repeat(32);
+    fixture.ghost.dir = '/ghosts/_ns/' + fixture.ghost.namespace + '/' + fixture.ghost.manifest.id;
+    const context = { controllerDeviceId: 'phone-a' }, client = { protocolVersion: 1, primitives: ['plugin-page'] };
+    const list = await fixture.provider.list(context, { collectionId: 'plugins', client });
+    const request = parseRemoteResourceGetRequest({ ref: list.items[0].ref, client });
+    expect(request).not.toBeNull();
+    expect((await fixture.provider.get!(context, request!)).display.title).toBe('Practice');
   });
   it('keeps a covered native preview readable but rejects source writes, unread consumption and another controller', async () => {
     const h = setup(),
@@ -377,6 +553,37 @@ describe('mobile plugin pages', () => {
     expect(list.items[0].actions?.some((action) => action.id.startsWith('open:'))).toBe(false);
     await expect(h.open()).rejects.toThrow();
   });
+
+  // Bug (2026-12-01): unified mail plugins declare `mail: true` without `card`, so
+  // `open-interaction` rejected remote mobile/desktop mail card actions with NOT_FOUND.
+  // Existing mobilePageService tests never exercised `open-interaction`.
+  // Minimal input: enabled/disabled plugins across `card` / `mail` / neither. Tier: unit.
+  it.each([
+    { label: 'card plugin', card: {}, mail: undefined, enabled: true, allowed: true },
+    { label: 'mail-only plugin', card: undefined, mail: true as const, enabled: true, allowed: true },
+    { label: 'plugin without card or mail', card: undefined, mail: undefined, enabled: true, allowed: false },
+    { label: 'disabled mail plugin', card: undefined, mail: true as const, enabled: false, allowed: false },
+  ])('gates open-interaction leases for $label', async ({ card, mail, enabled, allowed }) => {
+    const h = setup();
+    delete h.ghost.manifest.panel;
+    delete h.ghost.manifest.mobile;
+    h.ghost.manifest.card = card;
+    h.ghost.manifest.mail = mail;
+    h.ghost.enabled = enabled;
+    if (!allowed) {
+      await expect(h.invoke('open-interaction')).rejects.toThrow();
+      return;
+    }
+    const { pageId } = (await h.invoke('open-interaction')).result as { pageId: string };
+    expect(typeof pageId).toBe('string');
+    expect(() => h.service.assertInteraction(pageId, 'practice', 'phone-a')).not.toThrow();
+    expect(() => h.service.assertInteraction(pageId, 'practice', 'phone-b')).toThrow();
+    // Interaction leases remain card-action-only and never grant page post/fetch access.
+    await expect(h.invoke('post', { pageId, channel: 'practice-ui', data: {} })).rejects.toThrow();
+    await expect(h.invoke('fetch', { pageId, path: '/kv' })).rejects.toThrow();
+    await h.invoke('close', { pageId });
+    expect(() => h.service.assertInteraction(pageId, 'practice', 'phone-a')).toThrow();
+  });
 });
 
 describe('native remote plugin directory consent', () => {
@@ -446,6 +653,8 @@ it('projects optional Host ordering facts without changing legacy lists on metad
 });
 
 
+// The real get projection must retain semantic icon keys alongside localized copy;
+// checking both prevents controllers from having to infer permission kinds from text.
 it('projects PC permission facts in the phone locale, excludes tools and keeps OAuth scopes', async () => {
   const h = setup();
   h.ghost.manifest.tools = [{name: 'calendar_events', description: 'Read events', parameters: {type: 'object'}}];
@@ -460,10 +669,14 @@ it('projects PC permission facts in the phone locale, excludes tools and keeps O
     ref: {collectionId: 'plugins', kind: 'plugin', id: 'practice'},
     client: {protocolVersion: 1, primitives: ['plugin-capabilities'], locale: 'zh-CN'},
   });
-  const facts = detail.blocks?.find(block => block.id === 'capabilities')?.data as {tools: unknown[]; permissions: Array<{title: string; description: string}>};
+  const facts = detail.blocks?.find(block => block.id === 'capabilities')?.data as {tools: unknown[]; permissions: Array<{kind?: string; labelKey?: string; title: string; description: string}>};
   expect(facts.tools).toEqual([{name: 'calendar_events', description: 'Read events'}]);
-  expect(facts.permissions.some(item => item.title.includes('calendar.example'))).toBe(true);
-  expect(facts.permissions.some(item => item.description.includes('calendar.read'))).toBe(true);
+  expect(facts.permissions.find(item => item.title.includes('calendar.example'))).toMatchObject({
+    kind: 'network', labelKey: 'networkHost',
+  });
+  expect(facts.permissions.find(item => item.description.includes('calendar.read'))).toMatchObject({
+    kind: 'network', labelKey: 'networkSecretOauth',
+  });
   expect(JSON.stringify(facts.permissions)).not.toContain('calendar_events');
   expect(JSON.stringify(facts.permissions)).not.toContain('public-client-id');
   expect(JSON.stringify(facts.permissions)).not.toContain('settings.ghosts.perm');
@@ -489,8 +702,8 @@ it('projects the same installed Details as PC, with factual unsigned trust and n
   const pc = toGhostPluginDetail(h.ghost);
   const facts = await read();
   const values = Object.fromEntries(facts.map(fact => [fact.key, fact.value]));
-  expect(values).toMatchObject({version: 'v' + pc.version, author: pc.author, identifier: pc.id, location: pc.installDir, trust: 'Unverified / unsigned', panel: 'This plugin has no panel'});
-  expect(facts.map(fact => fact.title)).toEqual(['Version', 'Author', 'Source & signature', 'Identifier', 'Contains', 'Panel', 'Install location']);
+  expect(values).toMatchObject({version: 'v' + pc.version, author: pc.author, identifier: pc.id, location: pc.installDir, source: 'Unknown source', trust: 'Unverified / unsigned', panel: 'This plugin has no panel'});
+  expect(facts.map(fact => fact.title)).toEqual(['Version', 'Author', 'Source', 'Signature', 'Identifier', 'Contains', 'Panel', 'Install location']);
   expect(values.contents).toBe('Custom settings UI · Executable code');
   h.ghost.trust = {level: 'unverified', publisherSigned: true, publisherVerified: false, reviewed: false, publisherName: 'Independent publisher', publisherKeyId: 'not-a-display-field'};
   const signed = await read();
@@ -498,4 +711,9 @@ it('projects the same installed Details as PC, with factual unsigned trust and n
   expect(JSON.stringify(signed)).not.toContain('not-a-display-field');
   h.ghost.manifest.panel = {html: 'panel.html', position: 'tab'};
   expect((await read()).find(fact => fact.key === 'panel')?.value).toBe('Panel');
+  h.ghost.publishingSource = { kind: 'public-market', pluginId: 'public-practice' };
+  expect(toGhostPluginDetail(h.ghost).author).toBeNull();
+  expect((await read()).some(fact => fact.key === 'author')).toBe(false);
+  h.ghost.publishingSource = { kind: 'local', source: 'manual' };
+  expect((await read()).find(fact => fact.key === 'author')?.value).toBe('Cindy');
 });

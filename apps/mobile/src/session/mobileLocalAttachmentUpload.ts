@@ -43,10 +43,10 @@ export interface MobileLocalAttachmentUploadCandidate {
   height?: number | null;
   /**
    * 任务真正开跑时的异步就位钩子(相册 ph:// → file:// 换址、HEIC 转码缩边等重活)。
-   * 返回的字段覆盖到 candidate 上再进后续管线;托盘预览始终用原始 uri,所以入队
-   * 当帧就有缩略图,重活全在后台。
+   * 返回的字段覆盖到 candidate 上再进后续管线;入队时先显示缩略图,就位后
+   * 立即切换预览地址,无需等待压缩和上传结束。重活全在后台。
    */
-  resolve?: () => Promise<Partial<Pick<
+  resolve?: (signal?: AbortSignal) => Promise<Partial<Pick<
     MobileLocalAttachmentUploadCandidate,
     'uri' | 'name' | 'mimeType' | 'size' | 'width' | 'height' | 'skipPreprocess'
   >>>;
@@ -61,6 +61,11 @@ export interface MobileLocalAttachmentUploadCandidate {
   cleanupLocalUris?: (uris: readonly string[]) => Promise<void>;
   /** 宿主侧溯源 id(相册 asset.id → attachment 映射用),管线不消费。 */
   sourceId?: string;
+  /**
+   * Source position within one batch added together (an external share, or recent photos
+   * picked together); retained across retries.
+   */
+  incomingShareOrder?: { batchId: string; index: number };
   /**
    * 圈点标注元数据(uri 已是烧录产物时携带;管线不消费,onUploaded 原样回传,
    * 宿主据此给附件打 annotated 标并记录「矢量笔迹 + 原图」的再编辑真相)。
@@ -85,6 +90,8 @@ export interface MobileLocalAttachmentUploadCandidate {
    * 供自行生成了输入文件的调用方(标注烧录图等)按生命周期回收;管线不消费。
    */
   onAbandoned?: () => void;
+  /** 上传已交付后释放原生选图句柄；失败仍保留，供原地重试。 */
+  onConsumed?: () => void;
 }
 
 /** 托盘 pending 卡的渲染数据(image → 缩略卡;file → 文件名 chip)。 */
@@ -145,6 +152,8 @@ export interface PreparedOutboxAttachment {
 }
 export interface MobileAttachmentHandoff {
   prepare(): Promise<PreparedOutboxAttachment[]>;
+  /** Legacy Plan enqueues online. Keep its original PUTs and report exactly the captured slots. */
+  finishPickerUploads(onSettled: (localId: string, outcome: TaskOutcome) => void): Promise<void>;
   /** Commit cancels the old PUT; its late result is discarded by this controller. */
   release(commit: boolean): void;
 }
@@ -207,7 +216,7 @@ export interface MobileLocalAttachmentUploadController {
    * 要带走哪些在途上传」。failed = 已失败结算的卡(claim 后随消息进失败态);
    * kind / previewUri 供乐观消息气泡直接渲染本地缩略图(图片 = candidate.uri)。
    */
-  claimableTasks(): Array<{ localId: string; failed: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string }>;
+  claimableTasks(): Array<{ localId: string; failed: boolean; kind: MobileLocalAttachmentKind; previewUri: string; name: string; incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'] }>;
   /** 退屏兜底:全部标记丢弃(不再回调 onUploaded/onFailed,完成后回收 OSS)。 */
   dispose(): void;
 }
@@ -280,7 +289,7 @@ export function createMobileLocalAttachmentUploadController(
       pending.push({
         localId: task.localId,
         kind: task.candidate.kind,
-        previewUri: task.candidate.uri,
+        previewUri: task.resolvedSource?.uri || task.candidate.uri,
         name: task.candidate.name,
         size: task.candidate.size,
         sourceId: task.candidate.sourceId,
@@ -322,6 +331,8 @@ export function createMobileLocalAttachmentUploadController(
     if (keepOriginal) task.prepared = undefined;
     const cleanup = task.candidate.cleanupLocalUris;
     if (!cleanup) return;
+    // Failed uploads retain the picker thumbnail, but recycle resolved originals.
+    task.resolvedSource = undefined;
     const originalUri = task.candidate.uri;
     const uris = [...task.localUris].filter((uri) => !keepOriginal || uri !== originalUri);
     task.localUris = keepOriginal ? new Set([originalUri]) : new Set();
@@ -355,17 +366,24 @@ export function createMobileLocalAttachmentUploadController(
     // 先跑 candidate 自带的就位钩子(相册换址 / HEIC 转码),结果覆盖进管线输入。
     let source = task.candidate;
     if (source.resolve) {
-      source = { ...source, ...(await step(source.resolve())) };
+      source = { ...source, ...(await step(source.resolve(task.abort.signal))) };
     }
     task.resolvedSource = source;
     task.localUris.add(source.uri);
+    if (!disposed && !task.discarded && source.uri !== task.candidate.uri) notifyPending();
+    // 图片入队或 resolve(剪贴板粘贴、最近照片条、HEIC 转 JPEG)后 size 常为 0:
+    // preprocess 依赖真实字节数做 30 MB 防 OOM 熔断、400 KB 压缩阈值与「产物反增回退原图」
+    // 守卫,必须在 preprocess 之前补齐 size。
+    const sourceSize = source.size > 0
+      ? source.size
+      : await step(deps.statSize(source.uri));
     // 只有图片需要降采样;文件(pdf / office / 文本)与已优化产物原样直传。
     const prepared = source.kind === 'image' && !source.skipPreprocess
       ? await step(deps.preprocess({
         uri: source.uri,
         name: source.name,
         mimeType: source.mimeType,
-        size: source.size,
+        size: sourceSize,
         width: source.width,
         height: source.height,
       }))
@@ -373,10 +391,14 @@ export function createMobileLocalAttachmentUploadController(
         uri: source.uri,
         name: source.name,
         mimeType: source.mimeType,
-        size: source.size,
+        size: sourceSize,
       };
     task.localUris.add(prepared.uri);
-    const size = prepared.size > 0 ? prepared.size : await step(deps.statSize(prepared.uri));
+    const size = prepared.size > 0
+      ? prepared.size
+      : prepared.uri === source.uri
+        ? sourceSize
+        : await step(deps.statSize(prepared.uri));
     deps.assertSize(size, task.candidate);
     return { ...source, ...prepared, size, resolve: undefined, skipPreprocess: true };
     } finally { clearTimeout(timer); }
@@ -473,6 +495,7 @@ export function createMobileLocalAttachmentUploadController(
           outcome = 'discarded';
         } else {
           outcome = 'uploaded';
+          try { task.candidate.onConsumed?.(); } catch { /* 回收不改变交付结果 */ }
         }
       }
     } catch (err) {
@@ -526,26 +549,32 @@ export function createMobileLocalAttachmentUploadController(
         task.handoff = { promise, resolve };
       }
       let released = false;
-      return {
-        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
-        release(commit) {
-          if (released) return;
-          released = true;
-          for (const task of captured) {
-            const handoff = task.handoff;
-            if (commit) {
-              task.discarded = true;
-              task.abort.abort();
-              if (task.state !== 'running') {
-                tasks.delete(task.localId);
-                task.resolveOutcome('discarded');
-              }
+      const release = (commit: boolean) => {
+        if (released) return;
+        released = true;
+        for (const task of captured) {
+          const handoff = task.handoff;
+          if (commit) {
+            task.discarded = true;
+            task.abort.abort();
+            if (task.state !== 'running') {
+              tasks.delete(task.localId);
+              task.resolveOutcome('discarded');
             }
-            task.handoff = undefined;
-            handoff?.resolve();
-            if (commit) cleanupTaskLocalUris(task, false);
           }
-          notifyPending();
+          task.handoff = undefined;
+          handoff?.resolve();
+          if (commit) cleanupTaskLocalUris(task, false);
+        }
+        notifyPending();
+      };
+      return {
+        release,
+        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
+        async finishPickerUploads(onSettled) {
+          // Keep the original onUploaded and its editable local preview on an online-only host.
+          release(false);
+          await Promise.all(captured.map(async (task) => onSettled(task.localId, await task.outcome)));
         },
       };
     },
@@ -703,6 +732,7 @@ export function createMobileLocalAttachmentUploadController(
         kind: MobileLocalAttachmentKind;
         previewUri: string;
         name: string;
+        incomingShareOrder?: MobileLocalAttachmentUploadCandidate['incomingShareOrder'];
       }> = [];
       for (const task of tasks.values()) {
         if (task.discarded || task.claimed) continue;
@@ -712,6 +742,7 @@ export function createMobileLocalAttachmentUploadController(
           kind: task.candidate.kind,
           previewUri: task.candidate.uri,
           name: task.candidate.name,
+          ...(task.candidate.incomingShareOrder ? { incomingShareOrder: task.candidate.incomingShareOrder } : {}),
         });
       }
       return out;
@@ -732,4 +763,20 @@ export function createMobileLocalAttachmentUploadController(
       }
     },
   };
+}
+
+/** Reorder only members of the same share, preserving all unrelated slot positions. */
+export function incomingShareSlotOrder(orders: readonly (MobileLocalAttachmentUploadCandidate['incomingShareOrder'] | undefined)[]): number[] {
+  const result = orders.map((_, index) => index);
+  const groups = new Map<string, number[]>();
+  orders.forEach((order, index) => {
+    if (!order) return;
+    const group = groups.get(order.batchId) ?? [];
+    group.push(index); groups.set(order.batchId, group);
+  });
+  for (const positions of groups.values()) {
+    const sorted = [...positions].sort((a, b) => orders[a]!.index - orders[b]!.index);
+    positions.forEach((position, i) => { result[position] = sorted[i]; });
+  }
+  return result;
 }

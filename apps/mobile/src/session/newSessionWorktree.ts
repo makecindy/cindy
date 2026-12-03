@@ -186,6 +186,13 @@ export async function isExactRemoteSessionClaimed(
  * proves absence. Incidental text containing NOT_FOUND remains unknown.
  */
 export function isExplicitRemoteNotFoundError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : '';
+  // Missing invoke handlers reuse the transport's NOT_FOUND code while the
+  // host is starting or an older host lacks the channel; that is not proof
+  // that the remote session row was deleted.
+  if (/(?:no local IPC handler|handler not registered|no handler registered)/i.test(message)) {
+    return false;
+  }
   if (error && typeof error === 'object' && !Array.isArray(error)) {
     const code = (error as { code?: unknown }).code;
     if (typeof code === 'string' && code.trim().toUpperCase() === 'NOT_FOUND') {
@@ -193,8 +200,7 @@ export function isExplicitRemoteNotFoundError(error: unknown): boolean {
     }
   }
   if (!(error instanceof Error)) return false;
-  return /^(?:\[NOT_FOUND\]|Error invoking remote method(?: '[^']+')?: Error: \[NOT_FOUND\])(?:\s|$)/
-    .test(error.message);
+  return /^(?:\[NOT_FOUND\]|Error invoking remote method(?: '[^']+')?: Error: \[NOT_FOUND\])(?:\s|$)/.test(message);
 }
 
 /**
@@ -357,6 +363,12 @@ export interface NewSessionWorktreeSettledSnapshot {
   eligibility: NewSessionWorktreeSettledEligibility;
 }
 
+/** 某个设备 + 目录最近一次有定论的展示分支；不含连接代次，重探/重拉期间沿用避免分支胶囊来回跳动。 */
+export interface NewSessionWorktreeSettledBranchSnapshot {
+  target: NewSessionWorktreeBranchTarget;
+  sourceBranch: string;
+}
+
 function isSettledWorktreeEligibility(
   eligibility: NewSessionWorktreeEligibility,
 ): eligibility is NewSessionWorktreeSettledEligibility {
@@ -384,6 +396,65 @@ export function settleWorktreeEligibilityForDisplay(
     return previous;
   }
   return null;
+}
+
+/**
+ * 分支胶囊展示用的定论分支：
+ * - 当前目标已具备资格且分支权威已就绪（或用户正在保存/显式选择，或已有该仓库的合法缓存快照）时更新定论；
+ * - 同设备 + 同目录处于重探（probing / recovering / detect-failed）或分支偏好重拉在途（clear 后 GET 未回）时，
+ *   沿用上次定论分支，避免胶囊从偏好分支跳到 HEAD 或主仓检出分支再跳回偏好分支；
+ * - 切设备、切目录或确认不合格/不支持时清掉旧定论，绝不跨仓库泄漏。
+ * 只决定显示，不参与创建门禁——创建仍读取实时 authoritative 分支并按实时资格与 ready 标志 fail closed。
+ */
+export function settleWorktreeSourceBranchForDisplay(input: {
+  target: NewSessionWorktreeBranchTarget;
+  eligibility: NewSessionWorktreeEligibility;
+  sourceBranch: string;
+  preferenceReady: boolean;
+  preferenceSaving: boolean;
+  hasExplicitSelection: boolean;
+  hasValidPreferenceSnapshot: boolean;
+  previous: NewSessionWorktreeSettledBranchSnapshot | null;
+}): NewSessionWorktreeSettledBranchSnapshot | null {
+  const normalizedWorkingDir = input.target.workingDir.trim();
+  if (!input.target.deviceId || !normalizedWorkingDir) return null;
+  const sameTargetPrevious =
+    input.previous
+    && input.previous.target.deviceId === input.target.deviceId
+    && input.previous.target.workingDir.trim() === normalizedWorkingDir
+      ? input.previous
+      : null;
+
+  if (
+    input.eligibility.status === 'ineligible'
+    || input.eligibility.status === 'unsupported'
+  ) {
+    return null;
+  }
+
+  if (input.eligibility.status === 'eligible') {
+    const normalizedBranch = input.sourceBranch.trim();
+    if (
+      normalizedBranch
+      && (
+        input.preferenceReady
+        || input.preferenceSaving
+        || input.hasExplicitSelection
+        || input.hasValidPreferenceSnapshot
+      )
+    ) {
+      return {
+        target: {
+          deviceId: input.target.deviceId,
+          workingDir: normalizedWorkingDir,
+        },
+        sourceBranch: normalizedBranch,
+      };
+    }
+    return sameTargetPrevious;
+  }
+
+  return sameTargetPrevious;
 }
 
 /**

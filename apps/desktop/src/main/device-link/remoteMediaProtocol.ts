@@ -1,3 +1,4 @@
+import type { PeerStreamFileResult } from './peerMediaStream';
 import { readRemoteDeviceFile } from './fileAccess';
 /**
  * remoteMediaProtocol.ts — 控制端 `cindy-remote-media://` 自定义 scheme(入方向媒体)。
@@ -26,18 +27,22 @@ import { createLogger } from '../logger';
 import { collectStreamWithLimit, REMOTE_IMAGE_MAX_BYTES } from '../lightboxMediaActions';
 import { parseRemoteMediaUrl, REMOTE_MEDIA_SCHEME } from '../../shared/remoteMediaUrl';
 import { parseRangeHeader } from '../videoProtocol';
-import * as blobStore from '../cindy-media/blobStore';
+import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
-import { buildRangedMediaResponse } from '../cindy-media/rangeResponse';
+import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-media/rangeResponse';
 import { remoteInvoke } from './index';
 import { DL_MEDIA_FETCH_CHANNEL } from '@cindy/device-link';
-import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer';
+import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
 import * as cache from './remoteMediaCacheStore';
 import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
+import { activeOwnerScopeKey } from '../appSessionState';
+import { remoteFileVersionCache } from './remoteFileVersionCache';
+import { captureRemoteMediaCacheValidity, captureRemoteMediaOwner, isImmutableRemoteMedia, remoteMediaPersistentCache } from './remoteMediaPersistentCache';
 
 const log = createLogger('device-link:remoteMediaProtocol');
 
 interface MediaFetchResult {
+  version?: string;
   ossKey: string;
   mimeType: string;
   size: number;
@@ -68,7 +73,9 @@ const LOCAL_BUFFER_MAX = 64 * 1024 * 1024;
 async function serveLocalCindyMediaBlob(
   origUrl: string,
   rangeHeader: string | null,
+  saveSignal?: AbortSignal,
 ): Promise<Response | null> {
+  const assertCurrent = captureRemoteMediaOwner();
   let resolved: { absPath: string; mimeType: string; hash: string };
   try {
     resolved = blobStore.resolveSafe(origUrl);
@@ -77,7 +84,25 @@ async function serveLocalCindyMediaBlob(
   }
   let buffer: Buffer;
   try {
+    // Only current-account attachments may bypass the device-scoped cache index.
+    if (!await ledger.hasNonCacheBlob(resolved.hash)) return null;
+    assertCurrent();
+    if (saveSignal) {
+      const opened = await blobStore.openBlobFile(origUrl);
+      try {
+        assertCurrent();
+      } catch (error) {
+        await opened.file.close();
+        throw error;
+      }
+      void ledger.touchBlob(resolved.hash);
+      return await buildRangedFileResponse({
+        ...opened, rangeHeader, cacheControl: 'public, max-age=31536000, immutable',
+        signal: saveSignal,
+      });
+    }
     buffer = await fs.readFile(resolved.absPath);
+    assertCurrent();
   } catch {
     return null; // 本机无此 blob:走远程取件
   }
@@ -91,20 +116,41 @@ async function serveLocalCindyMediaBlob(
 }
 
 /** 同 key 取件去重:首次取件期间的并发请求复用同一 Promise。 */
-const inflight = new Map<string, Promise<RemoteMediaEntry>>();
+const inflight = new Map<string, Promise<RemoteMediaEntry | PeerStreamFileResult>>();
 
 function inflightKeyOf(deviceId: string, origUrl: string): string {
-  return `${deviceId} ${origUrl}`;
+  return `${activeOwnerScopeKey()} ${deviceId} ${origUrl}`;
 }
 
 /** 取得缓存条目:命中直接返回,未命中向被控端取件并落缓存(并发去重)。 */
-async function ensureEntry(deviceId: string, origUrl: string): Promise<RemoteMediaEntry> {
+async function ensureEntry(deviceId: string, origUrl: string): Promise<RemoteMediaEntry | PeerStreamFileResult> {
   const hit = cache.lookup(deviceId, origUrl);
-  if (hit) return hit;
+  // A path can change in place. Let the existing host stat/version cache validate it.
+  if (hit && (hit.kind === 'stream' || isImmutableRemoteMedia(origUrl))) return hit;
   const k = inflightKeyOf(deviceId, origUrl);
   const pending = inflight.get(k);
   if (pending) return pending;
-  const p = fetchAndCache(deviceId, origUrl).finally(() => inflight.delete(k));
+  const assertCurrent = captureRemoteMediaOwner();
+  const assertCacheCurrent = captureRemoteMediaCacheValidity();
+  const p = (async () => {
+    let disk: ReturnType<typeof remoteMediaPersistentCache> = null;
+    try { disk = remoteMediaPersistentCache(deviceId, origUrl); } catch { /* Cache is optional. */ }
+    const saved = await disk?.get(LOCAL_BUFFER_MAX).catch(() => null);
+    assertCurrent();
+    if (saved) {
+      assertCacheCurrent();
+      return cache.recordLocal(deviceId, origUrl, saved.bytes, saved.mimeType);
+    }
+    const entry = await fetchAndCache(deviceId, origUrl, assertCacheCurrent);
+    assertCurrent();
+    if (entry.kind === 'local') {
+      assertCacheCurrent();
+      await disk?.put(entry.bytes, entry.mimeType).catch(() => undefined);
+      assertCacheCurrent();
+    }
+    assertCurrent();
+    return entry;
+  })().finally(() => inflight.delete(k));
   inflight.set(k, p);
   return p;
 }
@@ -128,9 +174,15 @@ async function downloadLocalEntry(
   deviceId: string,
   origUrl: string,
   fetched: MediaFetchResult,
-): Promise<RemoteMediaEntry> {
+  assertCurrent: () => void,
+): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+  let versioned: ReturnType<typeof remoteFileVersionCache> = null;
+  try { versioned = remoteFileVersionCache(deviceId, origUrl, { ...fetched, assertCacheCurrent: assertCurrent }); } catch { /* Optional cache. */ }
   try {
     const { bytes } = await downloadToBuffer(fetched.ossKey);
+    assertCurrent();
+    await versioned?.put(bytes).catch(() => undefined);
+    assertCurrent();
     return cache.recordLocal(deviceId, origUrl, bytes, fetched.mimeType);
   } finally {
     void removeRemote(fetched.ossKey);
@@ -141,8 +193,10 @@ function toEntry(
   deviceId: string,
   origUrl: string,
   fetched: MediaFetchResult,
-): Promise<RemoteMediaEntry> {
+  assertCurrent: () => void,
+): Promise<RemoteMediaEntry | PeerStreamFileResult> {
   if (fetched.inlineBase64 !== undefined) {
+    assertCurrent();
     return Promise.resolve(
       cache.recordLocal(
         deviceId,
@@ -158,34 +212,43 @@ function toEntry(
       cache.recordStream(deviceId, origUrl, fetched.ossKey, fetched.mimeType, fetched.size),
     );
   }
-  return downloadLocalEntry(deviceId, origUrl, fetched);
+  return downloadLocalEntry(deviceId, origUrl, fetched, assertCurrent);
 }
 
-async function fetchAndCache(deviceId: string, origUrl: string): Promise<RemoteMediaEntry> {
+async function fetchAndCache(deviceId: string, origUrl: string, assertCacheCurrent: () => void): Promise<RemoteMediaEntry | PeerStreamFileResult> {
+  const assertCurrent = captureRemoteMediaOwner();
   const fetched = await readRemoteDeviceFile(deviceId, origUrl, remoteInvoke, {
     maxPeerBytes: LOCAL_BUFFER_MAX,
     stream: true,
+    playback: true,
+    assertCacheCurrent,
   });
+  if ('kind' in fetched && fetched.kind === 'peer-stream') return fetched;
   if ('path' in fetched) {
     try {
+      const bytes = await fs.readFile(fetched.path);
+      assertCacheCurrent();
       return cache.recordLocal(
         deviceId,
         origUrl,
-        await fs.readFile(fetched.path),
+        bytes,
         fetched.mimeType,
       );
     } finally {
       await fetched.dispose();
     }
   }
+  assertCurrent();
   try {
-    return await toEntry(deviceId, origUrl, fetched);
+    return await toEntry(deviceId, origUrl, fetched, assertCacheCurrent);
   } catch (err) {
+    assertCacheCurrent();
     // 下载失败的常见根因:被控端图片上传去重缓存返回了悬空 key(对象已被消费方用后删)。
     // 带 skipCache 重取一次强制重传;仍失败按原语义抛给上层(renderer 占位 + 可重试)。
     log.warn(`remote media download failed, retrying with skipCache: ${String(err)}`);
     const refetched = await invokeMediaFetch(deviceId, origUrl, true);
-    return toEntry(deviceId, origUrl, refetched);
+    assertCurrent();
+    return toEntry(deviceId, origUrl, refetched, assertCacheCurrent);
   }
 }
 
@@ -278,29 +341,49 @@ async function serveStream(
   // 删掉,打断正在开流的这一路(开成功也会 seek 404)。开流失败成对 release,
   // 自愈路径(本请求自己失败后 evict)不受影响。
   cache.retainStream(entry);
-  let upstream: Awaited<ReturnType<typeof openMediaStream>>;
-  try {
-    upstream = await openMediaStream(entry.ossKey, rangeHeader ?? undefined, signal);
-  } catch (err) {
+  const upstreamController = new AbortController();
+  let ended = false;
+  const finish = (reason?: unknown): void => {
+    if (ended) return;
+    ended = true;
+    signal?.removeEventListener('abort', abort);
+    // Electron net.fetch may retain its native connection after reader.cancel().
+    // Own the request signal so every terminal path tears down the HTTP request,
+    // including protocol cancellation that never aborts request.signal.
+    upstreamController.abort(reason);
     cache.releaseStream(entry);
+  };
+  const abort = (): void => finish(signal?.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  try {
+    upstreamController.signal.throwIfAborted();
+    const upstream = await openMediaStream(entry.ossKey, rangeHeader ?? undefined, upstreamController.signal);
+    if (upstreamController.signal.aborted) {
+      // A transport can finish opening after cancellation. Do not publish that
+      // late body, and release it even if the transport ignored the signal.
+      void upstream.body?.cancel().catch(() => {});
+      upstreamController.signal.throwIfAborted();
+    }
+    const headers: Record<string, string> = {
+      'Content-Type': entry.mimeType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-cache',
+    };
+    const cr = upstream.headers.get('content-range');
+    if (cr) headers['Content-Range'] = cr;
+    const cl = upstream.headers.get('content-length');
+    if (cl) headers['Content-Length'] = cl;
+    // Hold the cache lease until this response ends; each range request owns
+    // its own controller, so cancelling it leaves other consumers untouched.
+    const body = upstream.body
+      ? trackStreamEnd(upstream.body, () => finish())
+      : (finish(), null);
+    return new Response(body, { status: upstream.status, headers });
+  } catch (err) {
+    finish();
     throw err;
   }
-  const headers: Record<string, string> = {
-    'Content-Type': entry.mimeType,
-    'Accept-Ranges': 'bytes',
-    'Cache-Control': 'no-cache',
-  };
-  const cr = upstream.headers.get('content-range');
-  if (cr) headers['Content-Range'] = cr;
-  const cl = upstream.headers.get('content-length');
-  if (cl) headers['Content-Length'] = cl;
-  // 服务期间保持 in-flight,sweep/逐出不得删它;流结束/出错/取消后 release + 刷新
-  // lastAccess(空闲 TTL 从「最后一次服务结束」起算),避免长视频播放超 30min TTL
-  // 被删掉正在播放的 OSS 对象。
-  const body = upstream.body
-    ? trackStreamEnd(upstream.body, () => cache.releaseStream(entry))
-    : (cache.releaseStream(entry), null);
-  return new Response(body, { status: upstream.status, headers });
 }
 
 /**
@@ -312,6 +395,7 @@ async function handleRemoteMedia(
   url: string,
   rangeHeader: string | null,
   signal?: AbortSignal,
+  forSave = false,
 ): Promise<Response> {
   const parsed = parseRemoteMediaUrl(url);
   if (!parsed) return new Response(null, { status: 400 });
@@ -322,12 +406,16 @@ async function handleRemoteMedia(
     return serveSshRemoteMedia(parsed.origin, parsed.origUrl, rangeHeader);
   }
   const deviceId = parsed.origin.deviceId;
+  const assertCurrent = captureRemoteMediaOwner();
   try {
     if (parsed.origUrl.startsWith('cindy-media://')) {
-      const local = await serveLocalCindyMediaBlob(parsed.origUrl, rangeHeader);
+      const local = await serveLocalCindyMediaBlob(parsed.origUrl, rangeHeader, forSave ? signal : undefined);
+      assertCurrent();
       if (local) return local;
     }
     const entry = await ensureEntry(deviceId, parsed.origUrl);
+    assertCurrent();
+    if (entry.kind === 'peer-stream') return entry.serve(rangeHeader, signal);
     if (entry.kind === 'local') return serveLocal(entry, rangeHeader);
     try {
       return await serveStream(entry, rangeHeader, signal);
@@ -356,7 +444,7 @@ async function handleRemoteMedia(
       const joined = inflight.get(k);
       if (joined) {
         const fresh = await joined;
-        return fresh.kind === 'local'
+        return fresh.kind === 'peer-stream' ? await fresh.serve(rangeHeader, signal) : fresh.kind === 'local'
           ? serveLocal(fresh, rangeHeader)
           : await serveStream(fresh, rangeHeader, signal);
       }
@@ -379,12 +467,14 @@ async function handleRemoteMedia(
       // cache miss 窗口):否则窗口期的并发请求会发起**不带 skipCache** 的普通取件,
       // 被控端去重缓存可能把同一把 stale key 再记回缓存、覆盖掉新对象。
       const p = (async () => {
+        const assertCacheCurrent = captureRemoteMediaCacheValidity();
         const refetched = await invokeMediaFetch(deviceId, parsed.origUrl, true);
-        return toEntry(deviceId, parsed.origUrl, refetched);
+        assertCurrent();
+        return toEntry(deviceId, parsed.origUrl, refetched, assertCacheCurrent);
       })().finally(() => inflight.delete(k));
       inflight.set(k, p);
       const fresh = await p;
-      return fresh.kind === 'local'
+      return fresh.kind === 'peer-stream' ? await fresh.serve(rangeHeader, signal) : fresh.kind === 'local'
         ? serveLocal(fresh, rangeHeader)
         : await serveStream(fresh, rangeHeader, signal);
     }
@@ -393,6 +483,11 @@ async function handleRemoteMedia(
     // 502:上游(被控端 / OSS)取件失败 → renderer 媒体占位 + 可重试,不致命。
     return new Response(null, { status: 502 });
   }
+}
+
+/** Save keeps the authorized protocol body as a stream, including local blob hits. */
+export function openRemoteMediaForSave(url: string, signal: AbortSignal): Promise<Response> {
+  return handleRemoteMedia(url, null, signal, true);
 }
 
 /** Privilege entry for the one-shot registerSchemesAsPrivileged in bootstrap. */

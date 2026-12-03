@@ -1,0 +1,273 @@
+import { describe, expect, it } from 'vitest';
+import {
+  bypassInvokeScheduling,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
+  isInteractiveInvoke,
+  parseRemoteVoiceCallPushPayload,
+  parseRemoteVoiceCallRequest,
+  REMOTE_INVOKE_ALLOWLIST,
+  REMOTE_VOICE_CALL_AUDIO_MAX_BASE64_CHARS,
+  REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_VOICE_CALL_START_TIMEOUT_MS,
+  resolveRemoteInvokeTimeoutMs,
+} from '../index.js';
+
+describe('remote voice call device-link contract', () => {
+  it('registers DL_VOICE_CALL_CHANNEL in REMOTE_INVOKE_ALLOWLIST and marks live ops interactive', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(DL_VOICE_CALL_CHANNEL)).toBe(true);
+    expect(DL_VOICE_CALL_EVENT_CHANNEL).toBe('device-link:voice:call:event');
+    expect(isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'start' }])).toBe(true);
+    expect(isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'audio' }])).toBe(true);
+    expect(isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'interrupt' }])).toBe(true);
+    expect(isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'end' }])).toBe(true);
+    expect(isInteractiveInvoke(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }])).toBe(false);
+    expect(bypassInvokeScheduling({ channel: DL_VOICE_CALL_CHANNEL, args: [{ op: 'ping' }] })).toBe(true);
+    expect(bypassInvokeScheduling({ channel: DL_VOICE_CALL_CHANNEL, args: [{ op: 'interrupt' }] })).toBe(true);
+    expect(bypassInvokeScheduling({ channel: DL_VOICE_CALL_CHANNEL, args: [{ op: 'end' }] })).toBe(true);
+    expect(bypassInvokeScheduling({ channel: DL_VOICE_CALL_CHANNEL, args: [{ op: 'audio' }] })).toBe(false);
+  });
+
+  it('resolves mobile timeout budgets for voice call operations', () => {
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'start' }], 'mobile')).toBe(
+      REMOTE_VOICE_CALL_START_TIMEOUT_MS,
+    );
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'audio' }], 'mobile')).toBe(
+      REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+    );
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'ping' }], 'mobile')).toBe(
+      REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+    );
+    expect(resolveRemoteInvokeTimeoutMs(DL_VOICE_CALL_CHANNEL, [{ op: 'probe' }], 'mobile')).toBeUndefined();
+  });
+
+  it('validates and rejects malformed voice call requests', () => {
+    expect(parseRemoteVoiceCallRequest({ op: 'probe', botId: 'bot-1', sessionId: 'sess-1' })).toEqual({
+      op: 'probe',
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+    });
+    expect(
+      parseRemoteVoiceCallRequest({ op: 'start', callId: 'c1', botId: 'bot-1', sessionId: 'sess-1', locale: 'zh-CN' }),
+    ).toEqual({
+      op: 'start',
+      callId: 'c1',
+      botId: 'bot-1',
+      sessionId: 'sess-1',
+      locale: 'zh-CN',
+    });
+    expect(
+      parseRemoteVoiceCallRequest({ op: 'audio', callId: 'c1', inputGeneration: 2, pcmBase64: 'AAAA' }),
+    ).toEqual({
+      op: 'audio',
+      callId: 'c1',
+      inputGeneration: 2,
+      pcmBase64: 'AAAA',
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'audio',
+        callId: 'c1',
+        inputGeneration: 0,
+        pcmBase64: 'A'.repeat(REMOTE_VOICE_CALL_AUDIO_MAX_BASE64_CHARS + 1),
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'interrupt',
+        callId: 'c1',
+        position: { itemId: 'item-1', playedMs: 640 },
+        throughResponse: 3,
+      }),
+    ).toEqual({
+      op: 'interrupt',
+      callId: 'c1',
+      position: { itemId: 'item-1', playedMs: 640 },
+      throughResponse: 3,
+    });
+    expect(parseRemoteVoiceCallRequest({ op: 'interrupt', callId: 'c1', position: { itemId: 'item-1', playedMs: -1 } })).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ op: 'get-settings', botId: 'bot-1' })).toEqual({
+      op: 'get-settings',
+      botId: 'bot-1',
+    });
+    expect(parseRemoteVoiceCallRequest({ op: 'get-settings', botId: '' })).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: 'cindy/realtime-pro',
+          voice: 'cedar',
+          protocol: 'openai-realtime',
+        },
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      selection: {
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime-pro',
+        voice: 'cedar',
+        protocol: 'openai-realtime',
+      },
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'openai-byok',
+          agent: 'codex',
+          modelId: 'gpt-realtime-2',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+        },
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      selection: {
+        mode: 'realtime',
+        providerId: 'openai-byok',
+        agent: 'codex',
+        modelId: 'gpt-realtime-2',
+        voice: 'marin',
+        protocol: 'openai-realtime',
+      },
+    });
+    expect(parseRemoteVoiceCallRequest({ op: 'set-settings', botId: 'bot-1', selection: null })).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      selection: null,
+    });
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: 'cindy/realtime-pro',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          speed: 1.25,
+        },
+      }),
+    ).toEqual({
+      op: 'set-settings',
+      botId: 'bot-1',
+      selection: {
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime-pro',
+        voice: 'marin',
+        protocol: 'openai-realtime',
+        speed: 1.25,
+      },
+    });
+    // Out-of-range or non-OpenAI speed is rejected cleanly.
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+          speed: 2.0,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'qwen-byok',
+          agent: 'codex',
+          modelId: 'qwen-audio-3.0-realtime-plus',
+          voice: 'longanqian',
+          protocol: 'qwen-audio-realtime',
+          speed: 1.1,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'xd',
+          agent: 'codex',
+          modelId: 'cindy/realtime',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+        },
+      }),
+    ).toBeNull();
+    expect(
+      parseRemoteVoiceCallRequest({
+        op: 'set-settings',
+        botId: 'bot-1',
+        selection: {
+          mode: 'realtime',
+          providerId: 'openai-byok',
+          modelId: 'gpt-realtime-2',
+          voice: 'marin',
+          protocol: 'openai-realtime',
+        },
+      }),
+    ).toBeNull();
+    expect(parseRemoteVoiceCallRequest({ op: 'unknown', callId: 'c1' })).toBeNull();
+  });
+
+  it('validates push payloads including downlink audio chunks and reconnect notices', () => {
+    expect(
+      parseRemoteVoiceCallPushPayload({
+        callId: 'c1',
+        event: {
+          type: 'realtime-audio-chunk',
+          itemId: 'a1',
+          seq: 0,
+          pcmBase64: 'AAAA',
+          sampleRate: 24000,
+          done: false,
+        },
+      }),
+    ).toEqual({
+      callId: 'c1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'a1',
+        seq: 0,
+        pcmBase64: 'AAAA',
+        sampleRate: 24000,
+        done: false,
+      },
+    });
+    expect(
+      parseRemoteVoiceCallPushPayload({
+        callId: 'c1',
+        event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
+      }),
+    ).toEqual({
+      callId: 'c1',
+      event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
+    });
+    expect(parseRemoteVoiceCallPushPayload({ callId: '', event: { type: 'ended' } })).toBeNull();
+    expect(
+      parseRemoteVoiceCallPushPayload({
+        callId: 'c1',
+        event: { type: 'realtime-audio-chunk', itemId: 'a1', seq: -1, pcmBase64: '', sampleRate: 24000, done: true },
+      }),
+    ).toBeNull();
+  });
+});

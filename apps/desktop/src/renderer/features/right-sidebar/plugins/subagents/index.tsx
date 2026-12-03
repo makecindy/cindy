@@ -17,7 +17,7 @@ export interface SubagentsState {
   selectedProvider?: SubagentProvider | null;
 }
 
-const SUBAGENT_PROVIDERS = new Set<SubagentProvider>(['claude-code', 'codex', 'pi']);
+const SUBAGENT_PROVIDERS = new Set<SubagentProvider>(['claude-code', 'codex', 'pi', 'acp']);
 
 function SubagentsTabPillTitle({ t }: { state: SubagentsState; t: TFunction }) {
   return <>{t('rightSidebar.tabs.kinds.subagents')}</>;
@@ -32,6 +32,7 @@ const plugin: TabKindPlugin<SubagentsState> = {
   menu: {
     kind: 'subagents',
     labelKey: 'rightSidebar.tabs.kinds.subagents',
+    descriptionKey: 'rightSidebar.tabs.descriptions.subagents',
     icon: Bot,
     order: 16,
     enabled: true,

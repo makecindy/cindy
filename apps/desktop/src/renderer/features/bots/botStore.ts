@@ -5,8 +5,8 @@ import { isModelEnabled, getModelVisibilityVersion } from '@/state/modelVisibili
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation';
 import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '../../utils/ipcError';
 import { getModel } from '@cindy/model-providers';
-import { getDraft, getDraftForPreferenceSync, getPersistedVendorModel } from '@/state/newMakerDraft';
 import { getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { pickConnectedModelForAgent } from '@/lib/draftModelCalibration';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
@@ -16,7 +16,10 @@ import { getCachedProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import {
   NEW_BOT_DEFAULT_HARNESS,
 } from '../../../shared/botDefaults';
-import { getBotLastReadAtMap, pruneBotReadState, seedMissingBotReadState } from './botReadState';
+import { getBotLastReadAtMap, seedMissingBotReadState } from './botReadState';
+import { registerLoadedBotProfilesReader } from './botSessionOwners';
+import { canonicalBotSession } from './botSessionOwners';
+export { canonicalBotSession } from './botSessionOwners';
 import type { BotGender } from '../../../shared/botGender';
 import { BOT_FAILURE_REASONS, type BotFailureReason } from '../../../shared/botFailureReason';
 import type { BotCapabilityBaseline } from '../../../shared/botCapabilitySelection';
@@ -34,15 +37,15 @@ export interface BotCapabilities {
   /** Only present when the user explicitly chose a model for this Bot. */
   modelOverride?: BotModelOverride | null;
   providerId?: string | null;
+  /** Mirror of the primary route; null/absence means the teammate's computer. */
+  agentDeviceId?: string | null;
   effort: string;
-  fastMode: boolean;
-  harness: 'claude' | 'codex' | 'pi';
+  fastMode: boolean | 'ultrafast';
+  harness: BotHarness;
   /** Ordered, complete runtime routes. The first route is the normal choice. */
   modelChain: BotModelRoute[];
   /** null follows the global Bot default; an array is this Bot's explicit chain. */
   modelChainOverride?: BotModelRoute[] | null;
-  /** Independent background-task route; absent/null inherits the live primary model. */
-  taskModelOverride?: BotModelRoute | null;
   skillMode: 'inherit' | 'allowlist';
   /**
    * @deprecated 旧版“跟随全局”配置的兼容字段。Bot 已不继承全局 Skill，
@@ -53,26 +56,38 @@ export interface BotCapabilities {
   toolsets: string[];
   mcpMode: 'inherit' | 'allowlist';
   mcpServers: string[];
+  /** Display names of MCP servers this computer may not have (ids alone mean nothing to a person). */
+  mcpServerNames?: Record<string, string>;
   memory: boolean;
   permissions: 'ask' | 'auto' | 'trusted';
+  /** 代输入: may this companion ask the owner to finish an on-screen step. Missing = allowed. */
+  inputHandoff?: boolean;
+  /**
+   * 它开的任务是否也交给「自动跟进所有任务」的伙伴跟（它暂停或不在时接手）。
+   * 缺省 = false：别的伙伴开的任务，负责所有任务的伙伴默认只看不跟（shared/botAutonomy.ts）。
+   */
+  allowSchedulerFollow?: boolean;
+  /** Experimental: the teammate's workspace is a project (shared/botProjectMode.ts). Missing = off. */
+  projectMode?: boolean;
 }
 
 export interface BotModelOverride {
   model: string;
   providerId: string | null;
   effort: string;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
 }
 
 export type { BotHarness, BotModelRoute };
 export { BOT_MODEL_CHAIN_MAX };
 
 function vendorForHarness(harness: BotCapabilities['harness']): 'cc' | 'codex' | 'pi' {
-  return harness === 'claude' ? 'cc' : harness;
+  return harness === 'claude' ? 'cc' : harness === 'acp' ? 'pi' : harness;
 }
 
 function normalizeBotModel(model: unknown, harness: BotCapabilities['harness']): string {
   if (typeof model === 'string' && model.trim()) return model.trim();
+  if (harness === 'acp') return 'default';
   // 旧记录缺 model 时走与新建同一条口径,不另读 lastByVendor 的种子快照。
   return defaultBotModel(vendorForHarness(harness));
 }
@@ -90,7 +105,7 @@ function normalizeBotModelOverride(
         model: record.model.trim(),
         providerId: typeof record.providerId === 'string' ? record.providerId : null,
         effort: typeof record.effort === 'string' ? record.effort : '',
-        fastMode: record.fastMode === true,
+        fastMode: (record.fastMode === 'ultrafast' ? 'ultrafast' : record.fastMode === true),
       };
     }
   }
@@ -101,7 +116,7 @@ function normalizeBotModelOverride(
       model: capabilities.model.trim(),
       providerId: typeof capabilities.providerId === 'string' ? capabilities.providerId : null,
       effort: typeof capabilities.effort === 'string' ? capabilities.effort : '',
-      fastMode: capabilities.fastMode === true,
+      fastMode: (capabilities.fastMode === 'ultrafast' ? 'ultrafast' : capabilities.fastMode === true),
     };
   }
   return getEffectiveBotModelSettings(vendorForHarness(harness), null);
@@ -139,11 +154,19 @@ function normalizeStringList(value: unknown): string[] {
 export interface BotSessionProjection {
   id: string;
   title: string;
-  /** `group` is a hidden group-chat lane; see botGroupLane.ts before counting sessions. */
-  kind: 'chat' | 'worker' | 'history' | 'group';
+  /**
+   * `group` is a hidden group-chat lane, `channel` a hidden personal-IM lane (a
+   * Telegram / Feishu group handed to the Bot); see botGroupLane.ts before
+   * counting sessions.
+   */
+  kind: 'chat' | 'worker' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
   updatedAt: number;
   status?: 'active' | 'archived' | 'deleted';
-  role?: 'canonical' | 'delegation' | 'history' | 'group';
+  role?: 'canonical' | 'delegation' | 'history' | 'group' | 'channel' | 'thread' | 'routine';
+  /** Group-lane only: the group whose chat owns this hidden Session. */
+  groupId?: string;
+  /** Private-chat topic only: the main-chat message the topic was opened on. */
+  threadRoot?: { rootSessionId: string; rootClientId: string };
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;
@@ -206,11 +229,6 @@ export interface BotProfile {
  * Resolve canonical ownership from the projected bot_session_links registry.
  * The top-level canonicalSessionId remains a migration/output mirror only.
  */
-export function canonicalBotSession(bot: BotProfile): BotSessionProjection | undefined {
-  const matches = bot.sessions.filter((session) => session.role === 'canonical');
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 export function canonicalBotSessionId(bot: BotProfile): string | undefined {
   return canonicalBotSession(bot)?.id;
 }
@@ -227,8 +245,7 @@ function defaultBotModelSettings(vendor: ReturnType<typeof vendorForHarness>): B
 }
 
 export function defaultBotModel(vendor: ReturnType<typeof vendorForHarness>): string {
-  // `||` 不是 `??`:「没选过」在 getPersistedVendorModel 里是空串,不是 null。
-  return getPersistedVendorModel(vendor) || defaultBotModelSettings(vendor).model;
+  return defaultBotModelSettings(vendor).model;
 }
 
 const BOT_GLOBAL_MODEL_KEY = 'cindy.bots.global-model-overrides.v1';
@@ -236,10 +253,8 @@ const BOT_GLOBAL_MODEL_CHAIN_KEY = 'cindy.bots.global-model-chain.v2';
 type BotModelVendor = ReturnType<typeof vendorForHarness>;
 const botModelListeners = new Set<() => void>();
 function getDefaultModelInputs() {
-  const draft = getDraftForPreferenceSync();
   return {
     visibilityVersion: getModelVisibilityVersion(),
-    preference: JSON.stringify([draft.vendor, draft.lastByVendor[draft.vendor], draft.fastModeByModel]),
     providers: getCachedProvidersSnapshot(),
     availableAgents: getCachedAvailableVendors(),
   };
@@ -288,7 +303,7 @@ function readGlobalModelOverrides(): Partial<Record<BotModelVendor, BotModelOver
         model: record.model.trim(),
         providerId: typeof record.providerId === 'string' ? record.providerId : null,
         effort: typeof record.effort === 'string' ? record.effort : '',
-        fastMode: record.fastMode === true,
+        fastMode: (record.fastMode === 'ultrafast' ? 'ultrafast' : record.fastMode === true),
       };
     }
     return result;
@@ -334,7 +349,7 @@ export function getBotGlobalModelChain(): BotModelRoute[] | null {
   if (inputs) {
     const current = getDefaultModelInputs();
     if (inputs.providers !== current.providers || inputs.availableAgents !== current.availableAgents
-      || inputs.visibilityVersion !== current.visibilityVersion || inputs.preference !== current.preference)
+      || inputs.visibilityVersion !== current.visibilityVersion)
       return null;
   }
   return globalModelChainCache.modelChain;
@@ -359,15 +374,8 @@ export function getEffectiveBotModelChain(
   if (stored) return stored;
   const providers = getCachedProvidersSnapshot();
   const availableAgents = getCachedAvailableVendors();
-  const draft = getDraftForPreferenceSync();
-  const selected = draft.lastByVendor[draft.vendor];
   return defaultBotModelChain({ providers: providers?.providers ?? [],
     isModelEnabled,
-    preferredRoute: {
-      harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
-      providerId: selected.providerId ?? null, model: selected.model,
-      effort: selected.effort ?? '', fastMode: draft.fastModeByModel[selected.model] === true,
-    },
     providersLoading: !providers, availableAgents: availableAgents ?? new Set(),
     availableAgentsLoaded: availableAgents !== null });
 }
@@ -385,24 +393,44 @@ function applyGlobalModelChain(
   emit();
 }
 
+/**
+ * Re-reads and re-projections build fresh rows even when nothing changed. Keep
+ * each unchanged row, and the whole array when every row is kept, by identity:
+ * `useBotProfiles()` subscribers then skip re-rendering for a no-op refresh.
+ */
+function keepUnchangedProfiles(previous: BotProfile[], next: BotProfile[]): BotProfile[] {
+  const previousById = new Map(previous.map((bot) => [bot.id, bot]));
+  let changed = next.length !== previous.length;
+  const merged = next.map((bot, index) => {
+    const old = previousById.get(bot.id);
+    const kept = old && JSON.stringify(old) === JSON.stringify(bot) ? old : bot;
+    if (kept !== previous[index]) changed = true;
+    return kept;
+  });
+  return changed ? merged : previous;
+}
+
 function projectGlobalModelChain(): void {
   if (!globalModelChainCache) return;
   const chain = getEffectiveBotModelChain();
-  const primary = chain[0] ?? { model: '', providerId: null, effort: '', fastMode: false };
-  profiles = profiles.map((bot) =>
+  const primary = chain[0];
+  const scalar = primary
+    ? (({ modelGroup: _group, ...rest }) => rest)(primary)
+    : { model: '', providerId: null, effort: '', fastMode: false };
+  profiles = keepUnchangedProfiles(profiles, profiles.map((bot) =>
     bot.capabilities.modelChainOverride === null
       ? {
           ...bot,
           capabilities: {
             ...bot.capabilities,
-            ...primary,
+            ...scalar,
             modelOverride: null,
             modelChain: chain,
             modelChainOverride: null,
           },
         }
       : bot,
-  );
+  ));
 }
 
 export async function setBotGlobalModelChain(chain: BotModelRoute[]): Promise<void> {
@@ -443,18 +471,14 @@ export function resetBotGlobalModelChain(): Promise<void> {
 function defaultCapabilities(
   harness: BotCapabilities['harness'] = NEW_BOT_DEFAULT_HARNESS,
 ): BotCapabilities {
-  const vendor = vendorForHarness(harness);
-  const prefs = getDraft().lastByVendor[vendor];
   const globalChain = getEffectiveBotModelChain(harness);
   const primary = globalChain[0] ?? { harness, model: '', providerId: null, effort: '', fastMode: false };
   const model = primary.model;
   return {
     model,
     modelOverride: null,
-    // 模型没沿用 lastByVendor 时,来源也不能沿用 —— providerId 与 model 必须同源,
-    // 否则会拿一个来源去解析另一个来源的模型 id。
-    providerId: primary.providerId ?? (model === prefs.model ? (prefs.providerId ?? null) : null),
-    effort: model ? primary.effort || prefs.effort : '',
+    providerId: primary.providerId,
+    effort: primary.effort,
     fastMode: model ? primary.fastMode : false,
     harness: primary.harness,
     modelChain: globalChain,
@@ -467,6 +491,7 @@ function defaultCapabilities(
     mcpMode: 'inherit',
     mcpServers: [],
     memory: true,
+    inputHandoff: true,
     // 新建伙伴默认放手做(产品裁决 2026-08-18)。**只作用于「新建」**:读取既有
     // profile 的两条路径都显式跑 normalizeBotPermissions,缺字段的历史数据仍落
     // 'ask',与 main 侧投影一致,不会因为默认值变了就把老伙伴悄悄升成信任。
@@ -506,9 +531,12 @@ let profiles: BotProfile[] = [];
 const listeners = new Set<() => void>();
 let hydrated = false;
 let profileListLoaded = false;
+/** Read outcome is separate from the last successful (possibly empty) snapshot. */
+let profileLoadState: 'pending' | 'ready' | 'error' = 'pending';
 let profileOwner = getDataOwnerGeneration();
 let hydrationGeneration = 0;
 const hydrationPromises = new Set<Promise<void>>();
+let activeHydration: { owner: ReturnType<typeof getDataOwnerGeneration>; refreshPending: boolean } | null = null;
 /** 每个伙伴各自的写入代际 —— 见 updateBotProfile 里的 isLatestWrite。 */
 const profileWriteGenerations = new Map<string, number>();
 
@@ -518,12 +546,14 @@ function ensureProfileOwner(): void {
   profileOwner = getDataOwnerGeneration();
   profiles = [];
   profileListLoaded = false;
+  profileLoadState = 'pending';
   unreadCounts = {};
   globalModelChainCache = null;
   globalModelChainCustomized = null;
   modelSettingsQueue = Promise.resolve();
   profileWriteGenerations.clear();
   hydrationPromises.clear();
+  activeHydration = null;
   hydrationGeneration += 1;
   hydrated = false;
 }
@@ -533,7 +563,22 @@ function assertCurrentOwner(owner: ReturnType<typeof getDataOwnerGeneration>): v
 }
 
 function trackHydration(): void {
-  const promise = hydrateFromDatabase();
+  if (activeHydration) return;
+  const flight = { owner: getDataOwnerGeneration(), refreshPending: false };
+  activeHydration = flight;
+  const promise = (async () => {
+    try {
+      do {
+        flight.refreshPending = false;
+        await hydrateFromDatabase();
+        // Notifications during a read only retain one successor. A failed read
+        // does not retry itself, and an old owner can neither restart nor clear
+        // the new owner's flight.
+      } while (flight.refreshPending && isDataOwnerGenerationCurrent(flight.owner));
+    } finally {
+      if (activeHydration === flight) activeHydration = null;
+    }
+  })();
   hydrationPromises.add(promise);
   void promise.then(
     () => hydrationPromises.delete(promise),
@@ -556,7 +601,7 @@ function botsApi(): NonNullable<typeof window.electronAPI.localDb>['bots'] | nul
   return window.electronAPI?.localDb?.bots ?? null;
 }
 
-function normalizeDbProfile(value: unknown): BotProfile | null {
+export function normalizeDbProfile(value: unknown): BotProfile | null {
   if (!value || typeof value !== 'object') return null;
   const item = value as Partial<BotProfile>;
   if (typeof item.id !== 'string' || typeof item.name !== 'string') return null;
@@ -571,13 +616,20 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
   const followsDefault = rawCapabilities?.modelChainOverride === null || rawCapabilities?.modelOverride === null;
   const resolvedModel = modelOverride ?? (followsDefault
     ? { model: '', providerId: null, effort: '', fastMode: false }
-    : getEffectiveBotModelSettings(vendorForHarness(harness), null));
+    : harness === 'acp'
+      ? {
+          model: typeof rawCapabilities?.model === 'string' && rawCapabilities.model.trim() ? rawCapabilities.model.trim() : 'default',
+          providerId: typeof rawCapabilities?.providerId === 'string' ? rawCapabilities.providerId : null,
+          effort: typeof rawCapabilities?.effort === 'string' ? rawCapabilities.effort : '',
+          fastMode: false,
+        }
+      : getEffectiveBotModelSettings(vendorForHarness(harness), null));
   const modelChain = normalizeBotModelChain(rawCapabilities?.modelChain, followsDefault ? null : {
     harness,
     model: resolvedModel.model || rawCapabilities?.model,
     providerId: resolvedModel.providerId ?? rawCapabilities?.providerId,
     effort: resolvedModel.effort || rawCapabilities?.effort,
-    fastMode: resolvedModel.fastMode || rawCapabilities?.fastMode === true,
+    fastMode: resolvedModel.fastMode || (rawCapabilities?.fastMode === 'ultrafast' ? 'ultrafast' : rawCapabilities?.fastMode === true),
   });
   const primaryRoute = modelChain[0];
   const legacyTools = normalizeStringList(rawCapabilities?.tools);
@@ -656,7 +708,7 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
         primaryRoute?.fastMode ??
         (rawCapabilities?.modelOverride === null
           ? resolvedModel.fastMode
-          : modelOverride?.fastMode === true),
+          : modelOverride?.fastMode ?? false),
       permissions: normalizeBotPermissions(rawCapabilities?.permissions),
       skillMode: normalizeSkillMode(item.capabilities?.skillMode, item.skills),
       skillsExcluded: normalizeStringList(rawCapabilities?.skillsExcluded),
@@ -669,6 +721,9 @@ function normalizeDbProfile(value: unknown): BotProfile | null {
       toolsets,
       mcpMode: normalizeCapabilityMode(rawCapabilities?.mcpMode),
       mcpServers: normalizeStringList(rawCapabilities?.mcpServers),
+      ...(rawCapabilities?.mcpServerNames && typeof rawCapabilities.mcpServerNames === 'object' && !Array.isArray(rawCapabilities.mcpServerNames)
+        ? { mcpServerNames: Object.fromEntries(Object.entries(rawCapabilities.mcpServerNames as Record<string, unknown>)
+            .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     },
     canonicalSessionId:
       typeof item.canonicalSessionId === 'string' ? item.canonicalSessionId : undefined,
@@ -739,6 +794,11 @@ async function hydrateFromDatabase(): Promise<void> {
   const owner = getDataOwnerGeneration();
   const generation = ++hydrationGeneration;
   const isCurrent = () => isDataOwnerGenerationCurrent(owner) && generation === hydrationGeneration;
+  // Stays a per-refresh 'pending': RemoteBotSessionView's local-recovery hand-off
+  // waits for it as "the roster caught up". keepUnchangedProfiles keeps this
+  // emit from re-rendering useBotProfiles() subscribers.
+  profileLoadState = 'pending';
+  emit();
   try {
     if (typeof api.getModelChainSettings === 'function') {
       try {
@@ -763,38 +823,48 @@ async function hydrateFromDatabase(): Promise<void> {
     const rows = await api.list({ lastReadAtByBotId: getBotLastReadAtMap(), welcomeContext: readCachedBotWelcomeContext(), locale: getEffectiveLocale() });
     if (!isCurrent()) return;
     const dbProfiles = rows.map(normalizeDbProfile).filter((item): item is BotProfile => !!item);
+    const previous = profiles;
     profiles = dbProfiles;
     profileListLoaded = true;
+    profileLoadState = 'ready';
     projectGlobalModelChain();
+    profiles = keepUnchangedProfiles(previous, profiles);
     applyUnreadCounts(rows);
-    // A Bot we have never tracked starts read: shipping unread badges must not
-    // retroactively mark every existing conversation as unread. Pruning keeps
-    // the stored map from growing with deleted Bots.
-    const visibleIds = profiles.map((bot) => bot.id);
-    seedMissingBotReadState(visibleIds);
-    pruneBotReadState(visibleIds);
+    // Discovery is not an acknowledgement; absent/hidden rows never delete shared reads.
+    seedMissingBotReadState(profiles.map((bot) => bot.id));
     emit();
   } catch {
     // DB readiness can race the first renderer render during account/bootstrap.
     // The Bots layout explicitly calls refreshBotProfiles when entered, so do
     // not keep polling a signed-out renderer in the background.
-    if (isCurrent()) { hydrated = false; profileListLoaded = true; emit(); }
+    if (isCurrent()) {
+      hydrated = false;
+      profileLoadState = 'error';
+      // Keep the last successful snapshot; a failed first read proves no emptiness.
+      emit();
+    }
   }
 }
 
-trackHydration();
-
+// Do not read at module import: auth can precede LocalDbGate. AppWindowSync
+// mounts useBotUnreadSync after readiness; other consumers explicitly ensure.
 export function refreshBotProfiles(): void {
   ensureProfileOwner();
   emit();
   hydrated = false;
+  if (activeHydration) {
+    activeHydration.refreshPending = true;
+    // A pre-notification snapshot must not overwrite a just-accepted edit.
+    hydrationGeneration += 1;
+    return;
+  }
   trackHydration();
 }
 
 /**
- * Wait for the current owner's profiles outside the Bots views. The module-level
- * hydration can run before sign-in, and an owner change clears the projection
- * without reloading it; `refresh` also re-reads a projection that is already loaded.
+ * Wait for the current owner's profiles outside the Bots views. An owner change
+ * clears the projection without reloading it; `refresh` also re-reads a projection
+ * that is already loaded.
  */
 export async function ensureBotProfilesLoaded(refresh = false): Promise<BotProfile[]> {
   ensureProfileOwner();
@@ -845,6 +915,15 @@ export async function runBotLifecycleAction(
   return result;
 }
 
+/** Subscribe independently: a failed read need not replace the profile array. */
+export function useBotProfilesLoadState(): typeof profileLoadState {
+  const snapshot = () => {
+    ensureProfileOwner();
+    return profileLoadState;
+  };
+  return useSyncExternalStore(subscribeBotProfiles, snapshot, snapshot);
+}
+
 export function hasLoadedBotProfiles(): boolean {
   ensureProfileOwner();
   return profileListLoaded;
@@ -854,6 +933,8 @@ export function getBotProfiles(): BotProfile[] {
   ensureProfileOwner();
   return profiles;
 }
+// Route helpers in lib/ read the loaded projection through this registry (no store import).
+registerLoadedBotProfilesReader(() => (hasLoadedBotProfiles() ? getBotProfiles() : null));
 
 export function subscribeBotProfiles(listener: () => void): () => void {
   listeners.add(listener);
@@ -896,7 +977,7 @@ export function addBotProfile(input: CreateBotProfileInput): BotProfile {
         }),
   };
   const bot: BotProfile = {
-    id: `bot_${now}_${Math.random().toString(36).slice(2, 8)}`,
+    id: `bot_${now}_${crypto.randomUUID()}`,
     templateId: input.templateId,
     name: input.name.trim() || 'New Bot',
     description: input.description.trim(),
@@ -1007,6 +1088,8 @@ export type BotProfileUpdatePatch = Partial<
   >
 > & {
   avatarUploadToken?: string;
+  /** Explicit picker action, including accepting an unchanged configured route. Never persisted. */
+  acceptModelSelection?: boolean;
   capabilities?: Partial<BotCapabilities>;
   capabilityBaseline?: BotCapabilityBaseline;
 };
@@ -1015,7 +1098,8 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
   ensureProfileOwner();
   const before = profiles.find((bot) => bot.id === id);
   if (!before) return Promise.reject(new Error('Bot not found'));
-  const { avatarUploadToken, capabilityBaseline, ...profilePatch } = patch;
+  const { avatarUploadToken, capabilityBaseline, acceptModelSelection, ...profilePatch } = patch;
+  if (acceptModelSelection && !before.currentVersion) return Promise.reject(new Error('Bot profile version is unavailable'));
   // 这一行的写入代际。回填与回滚都要求「我仍然是这一行最新的那次写」——
   // 落后的响应一律丢弃,不许覆盖更新的状态(见下面两处 isLatestWrite)。
   const generation = (profileWriteGenerations.get(id) ?? 0) + 1;
@@ -1036,6 +1120,7 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
     .update({
       id,
       ...profilePatch,
+      ...(acceptModelSelection ? { acceptSavedModelSelectionVersion: before.currentVersion } : {}),
       ...(capabilityBaseline ? { capabilityBaseline } : {}),
       ...(avatarUploadToken ? { avatarUploadToken } : {}),
       ...(profilePatch.avatar !== undefined || avatarUploadToken
@@ -1054,7 +1139,7 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
       emit();
       return next;
     })
-    .catch((error) => {
+    .catch(async (error) => {
       /*
         只回滚**这一行**,而且只在自己仍是最新那次写的时候回滚。
 
@@ -1068,8 +1153,16 @@ export function updateBotProfile(id: string, patch: BotProfileUpdatePatch): Prom
         有 hydrated 闸),所以数据库里是对的,界面上却一直显示被还原的旧值。
       */
       if (isLatestWrite()) {
-        profiles = profiles.map((bot) => (bot.id === id ? before : bot));
-        emit();
+        let rollback = before;
+        if (acceptModelSelection && extractIpcError(error)?.code === 'PRECONDITION_FAILED') {
+          const latest = normalizeDbProfile(await api.get(id).catch(() => null));
+          if (latest) rollback = latest;
+        }
+        // Reading can cross another write or an account switch.
+        if (isLatestWrite()) {
+          profiles = profiles.map((bot) => (bot.id === id ? rollback : bot));
+          emit();
+        }
       }
       throw error;
     });
@@ -1125,7 +1218,7 @@ export async function duplicateBotProfile(id: string): Promise<BotProfile> {
     ? await window.electronAPI.readCachedImageAsBase64({ url: source.avatar })
     : undefined;
   assertCurrentOwner(owner);
-  if (avatarImage && !avatarImage.base64) throw new Error('Could not read teammate avatar');
+  if (avatarImage && !avatarImage.base64) throw new Error('Could not read buddy avatar');
   return addBotProfileAndWait({
     name: duplicateBotName(source.name),
     description: source.description,

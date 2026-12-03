@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
 // Execute the production initial-position effect with a deterministic native list boundary.
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
@@ -26,12 +27,17 @@ function visit(node: ts.Node) {
 }
 visit(source);
 
-function restore(focused: string | null = null, key = 'message') {
+function restore(
+  focused: string | null = null,
+  key = 'message',
+  options?: { listData?: Array<{ key: string }>; tailKey?: string },
+) {
   const scrollToIndex = vi.fn();
   const scrollToEndProgrammatically = vi.fn();
   const bindings = {
+    historyPositioning: true,
     initialAnchorDoneRef: { current: false },
-    listData: [{ key: 'message' }],
+    listData: options?.listData ?? [{ key: 'message' }],
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),
     initialRevealGenerationRef: { current: 0 },
@@ -40,7 +46,13 @@ function restore(focused: string | null = null, key = 'message') {
     MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     Easing: { step1: vi.fn() },
     focusedItemKeyRef: { current: focused },
-    reopeningPosition: { atEnd: false, anchor: { key, viewportOffset: -37 } },
+    reopeningPosition: {
+      atEnd: false,
+      anchor: { key, viewportOffset: -37 },
+      ...(options?.tailKey ? { readingTail: { clientId: options.tailKey } } : {}),
+    },
+    shouldRestoreMobileReadingPosition, canUseReadingTail: () => true,
+    readingTailRef: { current: { clientId: options?.listData?.at(-1)?.key ?? 'message' } },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     nearBottomRef: { current: true },
     setIsAwayFromBottom: vi.fn(),
@@ -50,7 +62,7 @@ function restore(focused: string | null = null, key = 'message') {
     listRef: { current: { scrollToIndex } },
     scrollToEndProgrammatically,
   };
-  expect(effect).not.toBe('');
+  if (!effect) throw new Error('Missing production initial-position effect');
   const compiled = ts.transpileModule(`const run = ${effect};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText;
@@ -75,6 +87,17 @@ describe('initial reading position', () => {
     expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
     expect(result.nearBottomRef.current).toBe(true);
   });
+  it('opens at latest when newer messages arrived after the bookmark was saved', () => {
+    const result = restore(null, 'older', {
+      listData: [{ key: 'older' }, { key: 'new-reply' }],
+      tailKey: 'older',
+    });
+    expect(result.scrollToIndex).not.toHaveBeenCalled();
+    expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
+    expect(result.nearBottomRef.current).toBe(true);
+  });
+
+
 });
 
 describe('reading position after real row measurements', () => {
@@ -121,9 +144,9 @@ describe('reading position after real row measurements', () => {
 
 
 describe('top padding during bookmark restoration', () => {
-  function run(restoring: boolean, sequence = 1, nearBottom = false) {
+  function run(restoring: boolean, sequence = 1, nearBottom = false, historyPositioning = true) {
     const bindings = {
-      prevTopPaddingRef: { current: 0 }, topPadding: 90,
+      historyPositioning, prevTopPaddingRef: { current: 0 }, topPadding: 90,
       nearBottomRef: { current: nearBottom }, readingOlderRef: { current: false },
       reopeningAnchorRef: { current: restoring ? { anchor: {} } : null },
       reconcileReopeningAnchor: vi.fn(), initialAnchorDoneRef: { current: true },
@@ -131,14 +154,19 @@ describe('top padding during bookmark restoration', () => {
       scrollMetricsRef: { current: { offsetY: sequence ? 600 : 0 } },
       scrollToOffsetProgrammatically: vi.fn(),
     };
-    expect(paddingEffect).not.toBe('');
+    if (!paddingEffect) throw new Error('Missing production top-padding effect');
     const compiled = ts.transpileModule(`const run = ${paddingEffect};`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText;
     new Function(...Object.keys(bindings), `${compiled}\nrun();`)(...Object.values(bindings));
-    expect(bindings.prevTopPaddingRef.current).toBe(90);
+    expect(bindings.prevTopPaddingRef.current).toBe(historyPositioning ? 90 : 0);
     return bindings;
   }
+  it('defers hidden chrome compensation without consuming the padding delta', () => {
+    const r = run(false, 1, false, false);
+    expect(r.scrollToOffsetProgrammatically).not.toHaveBeenCalled();
+    expect(r.prevTopPaddingRef.current).toBe(0);
+  });
   it('lets the bookmark resolver own positioning instead of cancelling its index seek', () => {
     const r = run(true, 0);
     expect(r.reconcileReopeningAnchor).toHaveBeenCalledOnce();

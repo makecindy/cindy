@@ -1,7 +1,10 @@
+import os from 'node:os';
 import path from 'node:path';
 import type { App } from 'electron';
 
 import type { LoginItemState } from '../shared/loginItem.js';
+import { createLinuxLoginItemSettings } from './linux-login-item.js';
+import { createMacLoginItemSettings } from './macos-login-item.js';
 import { requireBoolean, throwIpcError } from './utils/ipcValidate.js';
 
 /** Injectable OS adapter: tests never register real login items. */
@@ -9,6 +12,10 @@ interface LoginItemDependencies {
   app: Pick<App, 'isPackaged' | 'getLoginItemSettings' | 'setLoginItemSettings'>;
   platform: NodeJS.Platform;
   execPath: string;
+  darwinRelease?: string;
+  performMacOperation?: Parameters<typeof createMacLoginItemSettings>[0];
+  /** Linux autostart is skipped on managed cloud instances. */
+  managedCloudInstance?: () => boolean;
 }
 
 /**
@@ -16,8 +23,22 @@ interface LoginItemDependencies {
  * No registration on startup, no mirrored defaults and no automatic re-enabling.
  * Absence of our login item is the default (off); disabling removes that override.
  * Windows NSIS installs use a stable executable path, not Squirrel's Update.exe.
+ * Linux writes an XDG autostart entry for the installed package's stable launcher.
  */
-export function createLoginItemSettings({ app, platform, execPath }: LoginItemDependencies) {
+export function createLoginItemSettings(deps: LoginItemDependencies) {
+  const { app, platform, execPath } = deps;
+  // macOS 13 (Darwin 22) introduced SMAppService. Monterey uses Electron's
+  // older login-item implementation and has no SMAppService to call.
+  if (platform === 'darwin' && app.isPackaged && parseInt(deps.darwinRelease ?? os.release(), 10) >= 22) {
+    return createMacLoginItemSettings(deps.performMacOperation);
+  }
+  if (platform === 'linux') {
+    return createLinuxLoginItemSettings({
+      execPath,
+      isPackaged: app.isPackaged,
+      managedCloudInstance: deps.managedCloudInstance,
+    });
+  }
   const windows = platform === 'win32';
   const name = path.win32.basename(execPath, '.exe');
   const target = windows ? { path: execPath, args: [] as string[] } : {};

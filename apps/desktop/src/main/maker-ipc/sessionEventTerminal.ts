@@ -1,8 +1,7 @@
-import { reviewTeammateLearning } from './botLearningReview.js';
+import { claimContextRecoveryTerminal, deferContextRecoveryTerminal, settleContextRecoveryTerminal, type ContextRecoveryTerminalPorts } from './contextRecoveryTerminal.js';
 import { botLearningTracker } from './botLearningTracker.js';
 import { learningTurnIdentity } from './botLearningFeedback.js';
-import type { BotDelegationService } from './botDelegationService.js';
-import type { BotGroupChatService } from './botGroupChatService.js';
+import { settleBotGroupLaneTerminal, type BotGroupChatService, type BotGroupLaneTerminal } from './botGroupChatService.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 
 // sidebar-card-mode: turn-done 后刷新列表预览,并按需生成置顶卡片摘要
@@ -30,17 +29,18 @@ import {
   reserveTurnErrorPersistId,
   resetTurnPersistState,
   saveTurnStartedAtForDeferred,
-} from '../messagePersistBroadcaster.js';
-import { AgentInputCoordinator } from './agent-input-coordinator.js';
+} from '../messagePersistBroadcaster.desktop.js';
+import { AgentInputCoordinator } from './agent-input-coordinator.desktop.js';
 import { MAKER_PUSH } from './channels.js';
 import { type OrcaTeamService } from './orcaTeamService.js';
 import {
   createContextOverflowRollover,
   isContextOverflowErrorData,
   isOversizedHistoryErrorData,
+  isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
-import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
-import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
+import { isTerminalTurnErrorEvent, type SessionListActivityTracker } from './sessionTurnActivityTracker.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import {
@@ -54,12 +54,16 @@ import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
+import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   captureProductTurnFailureOwner,
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
 export interface FinishSessionTerminalEventDeps {
-  readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string) => void;
+  readonly silentStopAutoResumeGuard: { noteProgress(sessionId: string): void };
+  readonly saveRemoteNativeHistory?: (sessionId: string, data: unknown, anchor: string, persisted: Promise<unknown>) => void;
+  readonly sessionListActivityTracker: SessionListActivityTracker;
+  readonly onPluginTaskTerminal?: (sessionId: string, execution: { instanceId: string; generation: number }, outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted', outputMessageId?: string, inputClientIds?: string[]) => void;
   readonly onSuccessfulProductTurn?: (
     sessionId: string,
     owner?: ProductTurnFailureOwner,
@@ -70,7 +74,6 @@ export interface FinishSessionTerminalEventDeps {
   ) => Promise<void>;
   /** Hold a recovery-owned terminal until its final failure surface settles. */
   readonly deferUnsuccessfulProductTurn?: (owner: ProductTurnFailureOwner) => void;
-  readonly botDelegationServiceHolder: Pick<BotDelegationService, 'settleSession'> | null;
   /** Resolves a Bot group member turn when its hidden group lane finishes. */
   readonly botGroupChatServiceHolder?: Pick<BotGroupChatService, 'settleLaneTurn'> | null;
   readonly pendingFailedTurnAssistantPersistId: Map<string, string>;
@@ -79,6 +82,7 @@ export interface FinishSessionTerminalEventDeps {
     | 'noteFailedTurnCompletionTail'
     | 'stashSuppressedError'
     | 'stashOrcaSuppressedTerminal'
+    | 'stashBotGroupSuppressedTerminal'
     | 'discardReplacementProvenByProviderEvent'
     | 'consumeFailedTurnCompletionTail'
     | 'hasSuppressedError'
@@ -95,13 +99,14 @@ export interface FinishSessionTerminalEventDeps {
     agentMeta: unknown,
   ) => boolean;
   /**
-   * 同一次换电脑期间，协同 Worker 的这次终态先不回报给 Lead(provider-group/heldWorkerTerminals.ts)：换成了由续跑
+   * 同一次换电脑期间，Worker 与群专线终态一起暂存(provider-group/heldWorkerTerminals.ts)：换成了由续跑
    * 那一轮回报结果，没换成才回报这次异常终止。对不是 Worker 的任务回报时本就什么都不做。
    */
   readonly stashProviderGroupHeldWorkerTerminal?: (
     sessionId: string,
     holdId: number,
     terminal: OrcaSuppressedTerminal,
+    groupTerminal?: BotGroupLaneTerminal | null,
   ) => void;
   readonly productTurnUsageTargetTracker: Pick<
     ProductTurnUsageTargetTracker,
@@ -137,13 +142,13 @@ export interface FinishSessionTerminalEventDeps {
     event: AgentEvent,
   ) => void;
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
-  readonly markTurnEndedAfterPersistDrain: (sessionId: string) => void;
+  readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly workerTurnStartSequencer: Pick<
     ReturnType<typeof createWorkerTurnStartSequencer>,
     'waitForStart'
   >;
-  readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn'> | null;
+  readonly orcaTeamServiceForEvents: Pick<OrcaTeamService, 'handleWorkerTerminalTurn' | 'noteWorkerProductTerminal'> | null;
 }
 
 export function finishSessionTerminalEvent(
@@ -155,16 +160,18 @@ export function finishSessionTerminalEvent(
   const {
     event,
     attributedEvent,
+    broadcastEvent,
     eventAgentMeta,
     isContinuationBoundary,
     isPlannedUpgradeClose,
     isRemoteAuthRetry,
     isGatewayProxyTokenRecovery,
+    groupLaneInputClientId,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
   const terminalOwner =
     event.type === 'done' || isTerminalTurnErrorEvent(event)
-      ? captureProductTurnFailureOwner(session, event, eventAgentMeta)
+      ? captureProductTurnFailureOwner(session, event, eventAgentMeta, prepared.pluginTargetInputIds)
       : undefined;
   // done / 终止型 error 持久化边界:把在飞 assistant 落库(与 text isFinal 互斥幂等)。
   // tool_use 边界的 flush 已在上面 broadcast 前做(需先于 tool_use 落库);
@@ -224,8 +231,10 @@ export function finishSessionTerminalEvent(
       // terminal error 已写的 false seal 覆盖成 true、让施工播报重新进入标题素材。
       // Codex 的 interrupted / failed 同样以 done 收尾；即使没有配套 error，也必须
       // 写 false，避免历史计划兼容逻辑把用户主动停止的半截计划推成全部完成。
+      // 宿主退出也会直接以 cancelled done 收口 Claude/Pi；半截回复不能盖成功章。
       const isSuccessfulDone =
         event.type === 'done' &&
+        isSuccessfulAssistantReplyDoneData(event.data) &&
         (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data));
       if (!isSuccessfulDone) {
         void markAssistantTurnFailed(session.id, turnBoundaryAssistantPersistId);
@@ -273,6 +282,17 @@ export function finishSessionTerminalEvent(
           workerTerminalDoneData?.error?.message,
         ].find((value): value is string => typeof value === 'string' && value.trim().length > 0)
       : undefined;
+    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
+      sessionId: session.id,
+      activeInputClientId: groupLaneInputClientId,
+      outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+      resultText: workerTerminalFinalText,
+      resultMessageClientId: turnAssistantPersistId,
+      ...(isTerminalTurnErrorEvent(event) ? {
+        failureCode: botGroupRuntimeFailureCode(event.data),
+        failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+      } : {}),
+    } : null;
     const autoResumeSuppressesPersist = isSessionErrorSuppressed(
       deps.agentInputCoordinatorHolder,
       session.id,
@@ -282,25 +302,34 @@ export function finishSessionTerminalEvent(
     // hanging on the suppressed-error owner. stashOrca 失败必须立刻收口，
     // 否则 worker 会永远停在 running。
     let deferredOrcaWorkerTerminal = false;
-    // 供应商组正在为这次失败换电脑：Worker 这一轮还没有结局，先不把它回报给 Lead(只压这一步，插件任务、
-    // 委派等其他收口照旧)，按那次登记暂存。error 事件随 error 行一起暂存；只以 done 收尾的失败在下面暂存。
+    // 供应商组正在为这次失败换电脑：Worker 这一轮还没有结局，先不把它回报给 Lead，按那次登记暂存。
+    // error 事件随 error 行一起暂存；只以 done 收尾的失败在下面暂存。
     let providerGroupHeldWorkerTerminal = false;
     const providerGroupDoneHoldId =
       event.type === 'done'
         ? (deps.agentInputCoordinatorHolder?.getProviderGroupSwitchHoldId?.(session.id) ?? null)
         : null;
-    const overflowClaim =
-      event.type === 'error' &&
-      !session.remoteHostId &&
-      isTerminalTurnErrorEvent(event) &&
-      !isPlannedUpgradeClose &&
-      !isRemoteAuthRetry &&
-      !isGatewayProxyTokenRecovery &&
-      !autoResumeSuppressesPersist &&
-      (isContextOverflowErrorData(attributedEvent.data) ||
-        isOversizedHistoryErrorData(attributedEvent.data))
-        ? (deps.contextOverflowRolloverHolder?.claim(session.id) ?? 'idle')
-        : 'idle';
+    const contextRecoveryPorts: ContextRecoveryTerminalPorts = {
+      getRollover: () => deps.contextOverflowRolloverHolder,
+      getSuppressedBroadcasts: () => deps.overflowSuppressedBroadcasts,
+      isTerminalTurnErrorEvent: event => isTerminalTurnErrorEvent(event),
+      isContextOverflowErrorData: data => isContextOverflowErrorData(data),
+      isOversizedHistoryErrorData: data => isOversizedHistoryErrorData(data),
+      isUnsupportedRequestOptionErrorData: data => isUnsupportedRequestOptionErrorData(data),
+      reserveTurnErrorPersistId: (...args) => reserveTurnErrorPersistId(...args),
+      releaseReservedTurnErrorPersistId: (...args) => releaseReservedTurnErrorPersistId(...args),
+      onTurnErrorEvent: (...args) => onTurnErrorEvent(...args),
+      broadcastToAllWindows: (...args) => deps.broadcastToAllWindows(...args),
+      handleAgentIslandEventAfterBroadcast: (...args) => deps.handleAgentIslandEventAfterBroadcast(...args),
+      eventChannel: () => MAKER_PUSH.EVENT,
+      log: { warn: (...args) => deps.log.warn(...args) },
+    };
+    const contextRecoveryInput = {
+      session, event, attributedEvent, broadcastEvent, eventAgentMeta,
+      isPlannedUpgradeClose, isRemoteAuthRetry, isGatewayProxyTokenRecovery,
+      autoResumeSuppressesPersist, persistId, inputClientId: prepared.activeInputId ?? undefined,
+    };
+    const overflowClaim = claimContextRecoveryTerminal(contextRecoveryPorts, contextRecoveryInput);
     const deferUnsuccessfulProductTurn = (): void => {
       if (terminalOwner) deps.deferUnsuccessfulProductTurn?.(terminalOwner);
     };
@@ -315,63 +344,13 @@ export function finishSessionTerminalEvent(
     // renderer's deferred persist IPC is the final auth/gateway failure exit;
     // overflow uses the async surface below. Planned upgrade closes are kept
     // under the same owner so a paired success can clear them.
-    const recoveryOwnsUnsuccessfulBoundary =
-      isTerminalTurnErrorEvent(event) &&
-      (isRemoteAuthRetry ||
-        isGatewayProxyTokenRecovery ||
-        isPlannedUpgradeClose ||
-        overflowClaim === 'claimed' ||
-        overflowClaim === 'in-flight');
-    if (recoveryOwnsUnsuccessfulBoundary || autoResumeSuppressesPersist) {
-      deferUnsuccessfulProductTurn();
-    }
-    if (overflowClaim === 'claimed') {
-      const overflowErrorData = attributedEvent.data;
-      let overflowFailureSurfaced = false;
-      const surfaceOverflowFailure = (): void => {
-        if (overflowFailureSurfaced) return;
-        overflowFailureSurfaced = true;
-        const overflowErrorPayload = overflowErrorData as {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-        } | null;
-        const overflowPersistId = reserveTurnErrorPersistId(
-          session.id,
-          overflowErrorPayload,
-          eventAgentMeta,
-        );
-        const stashed = deps.overflowSuppressedBroadcasts.get(session.id);
-        deps.overflowSuppressedBroadcasts.delete(session.id);
-        if (stashed) {
-          deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
-            ...stashed,
-            persistId: overflowPersistId ?? stashed.persistId,
-          });
-          deps.handleAgentIslandEventAfterBroadcast(session, stashed.event);
-        }
-        onTurnErrorEvent(session.id, overflowErrorPayload, eventAgentMeta, overflowPersistId);
-        notifyUnsuccessfulProductTurn();
-      };
-      void deps.contextOverflowRolloverHolder
-        ?.tryRecover(session.id, overflowErrorData)
-        .then((recovered) => {
-          if (recovered) {
-            deps.overflowSuppressedBroadcasts.delete(session.id);
-            return;
-          }
-          surfaceOverflowFailure();
-        })
-        .catch((error) => {
-          deps.log.warn('context overflow rollover rejected', {
-            sessionId: session.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          surfaceOverflowFailure();
-        });
-    } else if (overflowClaim === 'in-flight') {
-      // 同一 turn 的重复终态 error：继续压住，避免污染历史。
-      if (persistId) releaseReservedTurnErrorPersistId(session.id, persistId);
+    let recoveryOwnsUnsuccessfulBoundary = deferContextRecoveryTerminal(
+      contextRecoveryPorts, contextRecoveryInput, overflowClaim, deferUnsuccessfulProductTurn,
+    );
+    if (settleContextRecoveryTerminal(
+      contextRecoveryPorts, contextRecoveryInput, overflowClaim, notifyUnsuccessfulProductTurn,
+    )) {
+      // This terminal belongs to the recovery settlement above.
     } else if (
       event.type === 'error' &&
       !isPlannedUpgradeClose &&
@@ -379,6 +358,20 @@ export function finishSessionTerminalEvent(
       !isGatewayProxyTokenRecovery &&
       !autoResumeSuppressesPersist
     ) {
+      // 投递层为 overflow/oversized/compat 终态错误压住了广播；走到这里说明没有 claim
+      // owner（rollover holder 未装配）会去 surface/丢弃它。补出广播，否则错误行写了
+      // 但用户看不到横幅，且 map 里的条目永不清理。
+      const stashed = deps.overflowSuppressedBroadcasts.get(session.id);
+      if (stashed) {
+        deps.overflowSuppressedBroadcasts.delete(session.id);
+        // 只补当前事件的广播：stash 按 session 索引，可能残留更早 turn 的条目（例如
+        // autoResume 压住、owner 路径不碰这个 map 的情形）。把过期事件盖着当前 persistId
+        // 播出去会让横幅文案与错误行对不上；过期条目直接丢弃（它自己的 owner 已负责过它）。
+        if (stashed.event === broadcastEvent) {
+          deps.broadcastToAllWindows(MAKER_PUSH.EVENT, stashed);
+          deps.handleAgentIslandEventAfterBroadcast(session, stashed.event);
+        }
+      }
       // 供应商组正在为这次失败换电脑：先不落库，换成了就丢掉，没换成再补落。登记期间到达的另一条不同错误
       // 不归这次暂存，照常落库。
       if (
@@ -386,6 +379,12 @@ export function finishSessionTerminalEvent(
         deps.stashProviderGroupHeldError?.(session.id, providerGroupHoldId, attributedEvent.data, eventAgentMeta) === true
       ) {
         if (persistId) releaseReservedTurnErrorPersistId(session.id, persistId);
+        // The same persisted failure now belongs to group recovery rather than
+        // generic auto-resume. Keep plugin/upstream callers pending until that
+        // owner succeeds, hands back recovery, or releases the final error.
+        // Only an accepted stash owns it; a different, unheld error settles normally.
+        recoveryOwnsUnsuccessfulBoundary = true;
+        deferUnsuccessfulProductTurn();
         // 同一次失败：协同 Worker 的回报与 error 行按同一次登记结算。
         if (deps.stashProviderGroupHeldWorkerTerminal && isTerminalTurnErrorEvent(event)) {
           deps.stashProviderGroupHeldWorkerTerminal(session.id, providerGroupHoldId, {
@@ -393,7 +392,7 @@ export function finishSessionTerminalEvent(
             finalText: workerTerminalFinalText,
             diagnostic: workerTerminalDiagnostic,
             capture: workerTerminalCapture,
-          });
+          }, groupTerminal);
           providerGroupHeldWorkerTerminal = true;
         }
       } else {
@@ -432,6 +431,13 @@ export function finishSessionTerminalEvent(
             capture: workerTerminalCapture,
           },
         );
+        if (groupLaneInputClientId) {
+          deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
+            sessionId: session.id, activeInputClientId: groupLaneInputClientId,
+            outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+          });
+        }
       }
     } else if (event.type === 'error' && isTerminalTurnErrorEvent(event)) {
       // replacement 可在 sendToAgent 返回前同步失败并让 coordinator 的 activeTurn
@@ -487,7 +493,31 @@ export function finishSessionTerminalEvent(
       );
     }
     if (!isContinuationBoundary) {
-      deps.markTurnEndedAfterPersistDrain(session.id);
+      deps.markTurnEndedAfterPersistDrain(session.id, event);
+      if (event.type === 'done' && event.source === 'pi' && turnBoundaryAssistantPersistId) {
+        deps.saveRemoteNativeHistory?.(session.id, event.data, turnBoundaryAssistantPersistId, drainPersistQueue());
+      }
+      if (
+        event.turnScope !== 'background' && event.turnOrigin?.kind !== 'goal'
+      ) {
+        if (
+          event.type === 'done' &&
+          !isTerminalTurnErrorEvent(event) &&
+          isSilencedSchedulerTurn(event.turnOrigin)
+        ) {
+          // 静默调度轮正常结束不推进列表活动时间；清掉可能已由 status(false) 排队的 statusOnly 兜底。
+          deps.sessionListActivityTracker.deleteSession(session.id);
+        } else {
+          deps.sessionListActivityTracker.end(session.id, {
+            identity: event.sessionTurnGeneration === undefined ? undefined
+              : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`,
+            hold: autoResumeSuppressesPersist || recoveryOwnsUnsuccessfulBoundary ||
+              deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) ||
+              deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) ||
+              (event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true),
+          });
+        }
+      }
       // 逻辑 turn 结束:跨段存活的计划行引用到此回收(continuation boundary
       // 上必须保留,否则最终 done 找不到计划行 → 无章无失败印记 → 胶囊永久
       // 钉住,review P1-1)。
@@ -549,22 +579,54 @@ export function finishSessionTerminalEvent(
         session.id,
         event.sessionTurnGeneration,
       );
+    const skipWorkerTerminal = shouldSkipOrcaWorkerTerminal({
+      isContinuationBoundary,
+      stashedThisErrorEvent: deferredOrcaWorkerTerminal,
+      eventType: event.type,
+      isPairedFailedTurnDone,
+      isFailedTurnCompletionTail,
+      hasSuppressedError: deps.autoResumeBookkeeping.hasSuppressedError(session.id),
+      isAutoResumePending:
+        deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true,
+      isAutoResumeDeferred:
+        deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true,
+    });
+    if (!skipWorkerTerminal && providerGroupDoneHoldId !== null && deps.stashProviderGroupHeldWorkerTerminal) {
+      // A missed error callback can be reconstructed by the coordinator from
+      // Session's terminal snapshot while this outer event is still done. Keep
+      // its failure detail on the same hold, so abandonment and generic handback
+      // retain the product receipt even when no error event reached this pipeline.
+      const observed = session.getObservedCurrentTurnTerminal();
+      const detail = observed.kind === 'error' && observed.generation === terminalOwner?.generation
+        ? observed : {};
+      if (deps.stashProviderGroupHeldError?.(session.id, providerGroupDoneHoldId, detail, eventAgentMeta) !== false) {
+        deps.stashProviderGroupHeldWorkerTerminal(session.id, providerGroupDoneHoldId, {
+          status: 'done', finalText: workerTerminalFinalText,
+          diagnostic: workerTerminalDiagnostic, capture: workerTerminalCapture,
+        }, groupTerminal);
+        providerGroupHeldWorkerTerminal = true;
+        recoveryOwnsUnsuccessfulBoundary = true;
+        deferUnsuccessfulProductTurn();
+      }
+    }
     if (
       event.type === 'done' &&
       !isContinuationBoundary &&
       !isPairedFailedTurnDone &&
       !isFailedTurnCompletionTail &&
       !deferredOrcaWorkerTerminal &&
+      !recoveryOwnsUnsuccessfulBoundary &&
       !isTerminalTurnErrorEvent(event) &&
       isSuccessfulAssistantReplyDoneData(event.data) &&
       !deps.autoResumeBookkeeping.hasSuppressedError(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id)
     ) {
-      if (turnBoundaryAssistantPersistId && !session.remoteHostId) {
-        const replyId = turnBoundaryAssistantPersistId;
-        void reviewTeammateLearning(session.id, replyId).catch(() =>
-          deps.log.warn('Teammate learning review did not complete'));
+      const result = (event.data as { result?: unknown; silentStop?: boolean } | null)?.result;
+      if (event.turnScope !== 'background' && typeof result === 'string' && result.trim() &&
+          (event.data as { silentStop?: boolean }).silentStop !== true &&
+          (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data))) {
+        deps.silentStopAutoResumeGuard.noteProgress(session.id);
       }
       const callback = deps.onSuccessfulProductTurn;
       if (callback && terminalOwner) {
@@ -573,20 +635,7 @@ export function finishSessionTerminalEvent(
         );
       }
     }
-    if (
-      !shouldSkipOrcaWorkerTerminal({
-        isContinuationBoundary,
-        stashedThisErrorEvent: deferredOrcaWorkerTerminal,
-        eventType: event.type,
-        isPairedFailedTurnDone,
-        isFailedTurnCompletionTail,
-        hasSuppressedError: deps.autoResumeBookkeeping.hasSuppressedError(session.id),
-        isAutoResumePending:
-          deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) === true,
-        isAutoResumeDeferred:
-          deps.agentInputCoordinatorHolder?.isAutoResumeDeferred(session.id) === true,
-      })
-    ) {
+    if (!skipWorkerTerminal) {
       // Capture before queue-drain microtasks can promote the follow-up turn.
       // Recovery-owned terminals are settled by their owner (deferred auth /
       // gateway persistence, overflow surface, or auto-resume abandonment).
@@ -602,7 +651,7 @@ export function finishSessionTerminalEvent(
         deps.onPluginTaskTerminal?.(session.id, {
           instanceId: event.sessionInstanceId ?? session.instanceId,
           generation: event.sessionTurnGeneration,
-        }, outcome, turnAssistantPersistId ?? undefined);
+        }, outcome, turnAssistantPersistId ?? undefined, prepared.pluginTargetInputIds.length ? prepared.pluginTargetInputIds : undefined);
       }
       if (
         unsuccessfulBoundary &&
@@ -611,78 +660,22 @@ export function finishSessionTerminalEvent(
       ) {
         notifyUnsuccessfulProductTurn();
       }
-      // Group lane turns are attributed by the accepted input, captured before the queue drains.
-      const groupLaneInputClientId =
-        deps.agentInputCoordinatorHolder?.getActiveInputClientId?.(session.id, event.sessionTurnGeneration) ?? null;
-      const botDelegationPendingInputClientIds =
-        deps.agentInputCoordinatorHolder
-          ?.getQueueControlSnapshot(session.id)
-          .pendingQueue.flatMap((item) => [
-            item.clientId,
-            ...(item.supersedesUserClientId ? [item.supersedesUserClientId] : []),
-            ...(item.retrySourceClientId ? [item.retrySourceClientId] : []),
-          ]) ?? [];
-      void (async () => {
-        try {
-          const doneData = event.data as {
-            result?: unknown;
-            message?: unknown;
-            reason?: unknown;
-          } | null;
-          await deps.botDelegationServiceHolder?.settleSession({
-            childSessionId: session.id,
-            execution:
-              typeof event.sessionTurnGeneration === 'number'
-                ? {
-                    instanceId: event.sessionInstanceId ?? session.instanceId,
-                    generation: event.sessionTurnGeneration,
-                  }
-                : null,
-            outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
-            resultText: typeof doneData?.result === 'string' ? doneData.result : '',
-            error: [doneData?.message, doneData?.reason].find(
-              (value): value is string => typeof value === 'string' && value.length > 0,
-            ),
-            hadPendingInputAtTerminal: botDelegationPendingInputClientIds.length > 0,
-            pendingInputClientIds: botDelegationPendingInputClientIds,
-            resultMessageClientId: turnAssistantPersistId,
-          });
-        } catch (error) {
-          deps.log.warn('Bot delegation terminal settlement failed', {
+      if (
+        groupTerminal && deps.botGroupChatServiceHolder &&
+        !providerGroupHeldWorkerTerminal
+      ) {
+        const groupService = deps.botGroupChatServiceHolder;
+        void settleBotGroupLaneTerminal(groupService, groupTerminal, drainPersistQueue).catch((error) => {
+          deps.log.warn('Bot group lane terminal settlement failed', {
             sessionId: session.id,
             error: error instanceof Error ? error.message : String(error),
           });
-        }
-      })();
-      if (deps.botGroupChatServiceHolder) {
-        const groupDoneData = event.data as { result?: unknown } | null;
-        void deps.botGroupChatServiceHolder
-          .settleLaneTurn({
-            sessionId: session.id,
-            activeInputClientId: groupLaneInputClientId,
-            outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
-            resultText: typeof groupDoneData?.result === 'string' ? groupDoneData.result : '',
-            resultMessageClientId: turnAssistantPersistId,
-            ...(isTerminalTurnErrorEvent(event) ? { failureCode: botGroupRuntimeFailureCode(event.data) } : {}),
-          })
-          .catch((error) => {
-            deps.log.warn('Bot group lane terminal settlement failed', {
-              sessionId: session.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
+        });
       }
       if (providerGroupHeldWorkerTerminal) {
-        // 已与 error 行一起暂存，由那次登记结算。
-      } else if (providerGroupDoneHoldId !== null && deps.stashProviderGroupHeldWorkerTerminal) {
-        // 换电脑期间到达的 done(只以 done 收尾的失败)：同样暂存，没换成时才回报；同一次登记只回报一次。
-        deps.stashProviderGroupHeldWorkerTerminal(session.id, providerGroupDoneHoldId, {
-          status: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
-          finalText: workerTerminalFinalText,
-          diagnostic: workerTerminalDiagnostic,
-          capture: workerTerminalCapture,
-        });
+        // 已与产品终态一起暂存，由同一次恢复登记结算。
       } else {
+        deps.orcaTeamServiceForEvents?.noteWorkerProductTerminal(workerTerminalCapture);
         void (async () => {
           try {
             await deps.workerTurnStartSequencer.waitForStart(session.id);

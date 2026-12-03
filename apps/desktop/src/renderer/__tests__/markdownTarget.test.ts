@@ -43,6 +43,34 @@ describe('splitLocalLineSuffix', () => {
       href: 'https://example.com/a.ts:42',
     });
   });
+
+  // 行号锚点回归(桌面端对齐移动端 #13617 / #13623 / #14560):模型与编辑器会写出
+  // `#L25-L36`、`#L25-36`、`#L25C5`、`#L25:5`、`#L25C5-L36C10`,旧逻辑把列号或省略第二个 L
+  // 的锚点留在路径里,导致 stat ENOENT 无法预览。
+  // 生产入口：splitLocalLineSuffix / classifyMarkdownLinkTarget 返回的 href、line 与 column
+  // 决定点击时查找哪个文件、跳到哪一行。最小失败输入：'file:///C:/repo/server.ts#L2699C5'。tier：unit(纯函数)。
+  it.each([
+    ['apps/desktop/src/App.tsx#L42', { href: 'apps/desktop/src/App.tsx', line: 42 }],
+    ['/repo/.claude/skills/x/SKILL.md#L25-L36', { href: '/repo/.claude/skills/x/SKILL.md', line: 25 }],
+    ['file:///C:/repo/server.ts#L90-150', { href: 'file:///C:/repo/server.ts', line: 90 }],
+    ['file:///C:/repo/server.ts#L2699C5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L2699:5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-L150C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-90C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///repo/a.ts#L3', { href: 'file:///repo/a.ts', line: 3 }],
+    ['/repo/a.ts#L36-L25', { href: '/repo/a.ts#L36-L25' }],
+    ['/repo/a.ts#L36-25', { href: '/repo/a.ts#L36-25' }],
+    ['/repo/a.ts#L12C10-L12C5', { href: '/repo/a.ts#L12C10-L12C5' }],
+    ['/repo/a.ts#L12:5-L10:1', { href: '/repo/a.ts#L12:5-L10:1' }],
+    ['/repo/a.md#section', { href: '/repo/a.md#section' }],
+  ])('parses GitHub-style line anchor %s', (input, expected) => {
+    expect(splitLocalLineSuffix(input)).toEqual(expected);
+  });
+
+  it('keeps # literal when fragments are disallowed', () => {
+    expect(splitLocalLineSuffix('/repo/a.md#L3', false)).toEqual({ href: '/repo/a.md#L3' });
+    expect(splitLocalLineSuffix('/repo/a.md#L3C5', false)).toEqual({ href: '/repo/a.md#L3C5' });
+  });
 });
 
 describe('looksLikeBareFileReference', () => {
@@ -55,6 +83,18 @@ describe('looksLikeBareFileReference', () => {
 });
 
 describe('classifyMarkdownLinkTarget', () => {
+  it('opens explicit links with #L anchors at the start line, but not decoded xdt-file names', () => {
+    expect(classifyMarkdownLinkTarget('/repo/SKILL.md#L25-L36')).toMatchObject({
+      kind: 'local-candidate',
+      href: '/repo/SKILL.md',
+      line: 25,
+    });
+    // xdt-file 解码后的 `#` 是文件名里编码过的字面字符(#7618),不得被当成锚点拆掉。
+    const managed = classifyMarkdownLinkTarget('xdt-file:///repo/a.md%23L3');
+    expect(managed).toMatchObject({ href: '/repo/a.md#L3' });
+    expect(managed).not.toHaveProperty('line');
+  });
+
   it('keeps supported external links clickable', () => {
     expect(classifyMarkdownLinkTarget('https://example.com/docs')).toEqual({
       kind: 'external',
@@ -199,6 +239,43 @@ describe('classifyMarkdownLinkTarget', () => {
       absPath: 'C:\\Users\\me\\Downloads\\Report.DOCX',
       localKind: 'text',
     });
+  });
+
+  // F3: compare decoded hrefs with literal attachment names.
+  it.each(['report#final.pdf', 'a%20b.pdf', '报告 1.pdf'])(
+    'resolves the encoded link to literal attachment %s outside the workspace', (name) => {
+      const path = `/uploads/${name}`;
+      expect(classifyMarkdownLinkTarget(encodeURIComponent(name), [{ name, path }]))
+        .toMatchObject({ kind: 'resolved-local', absPath: path });
+    },
+  );
+
+  it('does not choose between duplicate literal attachment names', () => {
+    expect(classifyMarkdownLinkTarget('report%23final.pdf', [
+      { name: 'report#final.pdf', path: '/one/report#final.pdf' },
+      { name: 'report#final.pdf', path: '/two/report#final.pdf' },
+    ])).toMatchObject({ kind: 'local-candidate' });
+  });
+
+  // F2: a same-name attachment must not replace an explicit destination.
+  it.each([
+    'C:\\project\\report.pdf', 'C:/project/report.pdf', '/project/report.pdf',
+    'file:///C:/project/report.pdf', 'file:///project/report.pdf',
+    '\\\\server\\share\\report.pdf', '~/project/report.pdf',
+    '%2Fproject%2Freport.pdf',
+  ])('keeps explicit destination %s instead of a same-name attachment', (href) => {
+    expect(classifyMarkdownLinkTarget(href, [
+      { name: 'report.pdf', path: 'C:\\uploads\\report.pdf' },
+    ])).toMatchObject({ kind: 'local-candidate', href });
+  });
+
+  // F2 + F3: URL-decoding an explicit path must not make its literal
+  // percent-encoded basename eligible for attachment substitution.
+  it('keeps an encoded explicit path beside a same-name literal attachment', () => {
+    const href = 'file:///C:/project/a%2520b.pdf';
+    expect(classifyMarkdownLinkTarget(href, [
+      { name: 'a%20b.pdf', path: 'C:\\uploads\\a%20b.pdf' },
+    ])).toMatchObject({ kind: 'local-candidate', href });
   });
 
   it('does not render unsupported schemes or directories as clickable links', () => {

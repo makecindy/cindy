@@ -32,6 +32,11 @@ export interface AgentRuntimeConfig {
    */
   endpoint?: string;
 
+  /** Resolve the local managed request endpoint before materializing launch config.
+   * May wait for startup and reject; never used for native CLI auth or remote sessions.
+   * Read-only catalog/utility consumers keep using endpoint. */
+  resolveLocalEndpoint?: () => Promise<string>;
+
   /**
    * 远端（cc-mgr daemon）会话专用接入端点。
    *
@@ -58,6 +63,23 @@ export interface AgentRuntimeConfig {
    * 开启(issue #2929)。静态对象形态语义不变。
    */
   behaviorFlags?: Record<string, string> | ((ctx: BehaviorFlagsContext) => Record<string, string>);
+
+  /** Local Claude spawn policy for native Messages routes that reject system turns. */
+  needsClaudeMidConversationSystemFallback?: (opts: {
+    sessionId?: string;
+    providerId?: string | null;
+    wireModel: string;
+  }) => boolean | Promise<boolean>;
+
+  /**
+   * Variables for the commands the agent runs in one task (Cindy input handoff
+   * askpass). Harnesses call it only for local tasks of this account: never for
+   * SSH, Review or device-hosted guest tasks. Claude Code and Pi add it to the
+   * agent process env; Codex, whose app-server is shared, sets it per thread via
+   * `shell_environment_policy.set`. Must be deterministic per sessionId so a
+   * respawned process gets byte-identical env.
+   */
+  taskShellEnv?: (ctx: { sessionId: string }) => Record<string, string>;
 
   /**
    * Host-managed default model for native subagents.
@@ -121,6 +143,8 @@ export interface AgentRuntimeConfig {
 
   /**
    * Host-managed executable directories to prepend to agent subprocess PATH.
+   * On macOS/Linux, Codex restores the login shell environment, moving these after
+   * the user's PATH; only the Codex package's own codex-path stays at the front.
    *
    * Only agents whose executable lookup is safe for PATH-based discovery should consume this.
    * PI intentionally does not: Windows may resolve an executable from cwd before PATH.
@@ -147,6 +171,9 @@ export interface AgentRuntimeConfig {
    * Codex: SDK 不支持，传了也忽略。
    */
   systemPrompt?: string;
+  /** Host-owned answer presentation protocol. Shared by normal and Bot sessions;
+   * appended to native instructions, never replaces the CLI's own prompt. */
+  answerDeliveryPrompt?: string;
 
   /**
    * 是否启用 agent 的自动记忆 (Claude auto-memory / Codex experimental memories)。

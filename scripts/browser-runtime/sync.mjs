@@ -248,6 +248,58 @@ function header(srcLabel) {
  * that can live at the adapter boundary.
  */
 const LOCAL_PATCHES = {
+  "packages/net-policy/ip.ts": [
+    {
+      desc: "support explicit RFC 5180 benchmark fake-IP policy without allowing private networks",
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            'type BlockedIpv6Range = Ipv6Range | "discard";',
+            'type BlockedIpv6Range = Ipv6Range | "discard" | "benchmarking" | "orchid2";',
+          ],
+          [
+            "  allowUniqueLocalRange?: boolean;\n};",
+            "  allowUniqueLocalRange?: boolean;\n  /** Permit only RFC 5180 benchmark addresses (2001:2::/48) used by fake-IP DNS. */\n  allowBenchmarkingRange?: boolean;\n};",
+          ],
+          [
+            "const RFC2544_BENCHMARK_PREFIX:",
+            'const IPV6_BENCHMARK_PREFIX: [ipaddr.IPv6, number] = [ipaddr.IPv6.parse("2001:2::"), 48];\nconst RFC2544_BENCHMARK_PREFIX:',
+          ],
+          [
+            " * `allowUniqueLocalRange` is exposed (#74351); other reserved IPv6 ranges stay\n * unconditionally blocked because they have no documented fake-ip / proxy\n * use case.",
+            " * ULA and RFC 5180 benchmarking exemptions are exposed; other reserved IPv6\n * ranges stay blocked. Callers must explicitly opt in to each range.",
+          ],
+          [
+            "  if (BLOCKED_IPV6_SPECIAL_USE_RANGES.has(range)) {",
+            "  const inBenchmarkingRange = address.match(IPV6_BENCHMARK_PREFIX);\n  if (inBenchmarkingRange && options.allowBenchmarkingRange === true) {\n    return false;\n  }\n  if (inBenchmarkingRange || BLOCKED_IPV6_SPECIAL_USE_RANGES.has(range)) {",
+          ],
+        ]),
+    },
+  ],
+  "leaf/src/infra/net/ssrf.ts": [
+    {
+      desc: "support explicit RFC 5180 benchmark fake-IP policy without allowing private networks",
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            "  allowIpv6UniqueLocalRange?: boolean;\n",
+            "  allowIpv6UniqueLocalRange?: boolean;\n  /** Opt in to RFC 5180 benchmark fake-IP DNS answers; does not allow ULA. */\n  allowIpv6BenchmarkingRange?: boolean;\n",
+          ],
+          [
+            "    allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange === true,",
+            "    allowIpv6UniqueLocalRange: policy.allowIpv6UniqueLocalRange === true,\n    allowIpv6BenchmarkingRange: policy.allowIpv6BenchmarkingRange === true,",
+          ],
+          [
+            "    if (policy.allowedHostnames?.length) {",
+            "    if (policy.allowIpv6BenchmarkingRange) {\n      merged.allowIpv6BenchmarkingRange = true;\n    }\n    if (policy.allowedHostnames?.length) {",
+          ],
+          [
+            "    allowUniqueLocalRange: policy?.allowIpv6UniqueLocalRange === true,",
+            "    allowUniqueLocalRange: policy?.allowIpv6UniqueLocalRange === true,\n    allowBenchmarkingRange: policy?.allowIpv6BenchmarkingRange === true,",
+          ],
+        ]),
+    },
+  ],
   'extension/src/browser/navigation-guard.ts': [
     {
       desc: 'allow explicit browser proxies only for public hostnames named in the strict hostname allowlist',
@@ -291,6 +343,86 @@ const LOCAL_PATCHES = {
     },
   ],
   'extension/src/browser/routes/agent.act.ts': [
+    {
+      desc: 'execute fixed structured DOM reads in an isolated world without the interaction grace delay',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";`,
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";
+import { readBrowserDom } from "../../../../../shim/browser-dom-read.js";`,
+        ],
+        [
+          `          const profileName = profileCtx.profile.name;
+          if (isExistingSession) {`,
+          `          // Only structured host reads enter this path. Arbitrary fn is
+          // ignored here, never trusted as a promise of read-only behavior.
+          if (action.kind === "evaluate" && body.domRead !== undefined && !isExistingSession) {
+            if (!evaluateEnabled) {
+              return jsonActError(res, 403, ACT_ERROR_CODES.evaluateDisabled,
+                browserEvaluateDisabledMessage("evaluate"));
+            }
+            const observed = await readBrowserDom({
+              cdpUrl, targetId: tab.targetId, spec: body.domRead,
+              timeoutMs: action.timeoutMs, ssrfPolicy,
+              browserProxyMode: navigationPolicy.browserProxyMode, signal: req.signal,
+            });
+            if ("blockedByDialog" in observed) {
+              return res.json({ ok: true, targetId: tab.targetId, ...observed });
+            }
+            return res.json({ ok: true, targetId: tab.targetId, url: observed.url, result: observed.value });
+          }
+          const profileName = profileCtx.profile.name;
+          if (isExistingSession) {`,
+        ],
+      ]),
+    },
+    {
+      desc: 'resolve the selected tab alias before comparing or executing action targets',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";`,
+          `import { normalizeActRequest, validateBatchTargetIds } from "./agent.act.normalize.js";
+import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targets";`,
+        ],
+        [
+          `      await withRouteTabContext({
+        req,
+        res,
+        ctx,
+        targetId,
+        enforceCurrentUrlAllowed: shouldEnforceCurrentUrlForAct(action),
+        run: async ({ profileCtx, cdpUrl, tab, resolveTabUrl }) => {`,
+          `      const requestedAction = action;
+      await withRouteTabContext({
+        req,
+        res,
+        ctx,
+        targetId,
+        enforceCurrentUrlAllowed: shouldEnforceCurrentUrlForAct(action),
+        run: async ({ profileCtx, cdpUrl, tab, resolveTabUrl }) => {
+          let resolvedAction: BrowserActRequest;
+          try {
+            resolvedAction = resolveActionTargetIds(requestedAction, targetId, tab.targetId);
+          } catch {
+            return jsonActError(res, 403, ACT_ERROR_CODES.targetIdMismatch,
+              "action targetId must match request targetId");
+          }
+          const action = resolvedAction;`,
+        ],
+        [
+          `          if (action.targetId && action.targetId !== tab.targetId) {
+            return jsonActError(
+              res,
+              403,
+              ACT_ERROR_CODES.targetIdMismatch,
+              "action targetId must match request targetId",
+            );
+          }
+`,
+          ``,
+        ],
+      ]),
+    },
     {
       desc: 'carry the effective browser proxy mode through interaction navigation guards',
       transform: (source) => applyExactReplacements(source, [
@@ -826,7 +958,16 @@ const LOCAL_PATCHES = {
     cleanup();
   }
 }`,
-          `        await waitForStep(page.waitForFunction(fn, { timeout }));
+          `        // Pass a real function so Playwright caches its compilation between
+        // polls (string expressions re-eval and can fail under Trusted Types).
+        // Compile only on the host; execution stays in the page context.
+        const predicate = new Function(
+          "const value = (" + normalizeBrowserEvaluateFunctionSource(fn) + ")(); " +
+            "if (value && typeof value.then === 'function') { " +
+            "Promise.resolve(value).catch(() => {}); throw new Error('wait.fn requires a synchronous predicate'); } " +
+            "return value;",
+        ) as () => unknown;
+        await waitForStep(page.waitForFunction(predicate, undefined, { timeout }));
       }
     }
       },
@@ -1457,6 +1598,30 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
   ],
   'extension/src/browser/pw-session.ts': [
     {
+      desc: 'use Playwright local-path uploads only for a live browser managed by this runtime',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import path from "node:path";`,
+          `import path from "node:path";
+import { getBrowserControlState } from "../browser-control-state.js";
+import { isManagedLocalCdpConnection } from "openclaw/plugin-sdk/cdp-locality";`,
+        ],
+        [
+          `          const headers = getHeadersWithAuth(target);
+          // Bypass proxy for loopback CDP connections (#31219)`,
+          `          const headers = getHeadersWithAuth(target);
+          const isLocal = isManagedLocalCdpConnection(
+            normalized, target, getBrowserControlState()?.profiles.values() ?? [],
+          );
+          // Bypass proxy for loopback CDP connections (#31219)`,
+        ],
+        [
+          `chromium.connectOverCDP(target, { timeout, headers })`,
+          `chromium.connectOverCDP(target, { timeout, headers, isLocal })`,
+        ],
+      ]),
+    },
+    {
       desc: 'export a non-blocking quarantine so the popup-overflow path can mark a target unusable without awaiting close() (a hung page must not keep the interaction pending)',
       find: `// Quarantine and close a tab that OpenClaw itself navigated to a blocked URL.`,
       replace: `/**
@@ -1476,6 +1641,65 @@ export async function quarantineTargetWithoutClosing(opts: {
 }
 
 // Quarantine and close a tab that OpenClaw itself navigated to a blocked URL.`,
+    },
+    {
+      desc: 'bound the per-tab target-id probe: Target.attachToTarget can go unanswered for a tab mid-redirect, and every page lookup probes every tab, so one silent tab stalled read, snapshot and act on all tabs',
+      find: `async function pageTargetId(page: Page): Promise<string | null> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    const info = (await session.send("Target.getTargetInfo")) as TargetInfoResponse;
+    const targetId = normalizeOptionalString(info?.targetInfo?.targetId) ?? "";
+    return targetId || null;
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}`,
+      replace: `/**
+ * Chrome can leave \`Target.attachToTarget\` unanswered for a tab in the middle of
+ * a redirect (seen: a 308 to the address another open tab already shows), and
+ * Playwright sets no deadline on it. Every page lookup probes every tab, so one
+ * silent tab used to stall read, snapshot and act on all tabs indefinitely.
+ * Every caller already treats a failed probe as "unknown"; a session that
+ * attaches after the deadline is detached instead of leaking.
+ */
+const PAGE_TARGET_ID_TIMEOUT_MS = 3_000;
+
+async function pageTargetId(page: Page): Promise<string | null> {
+  let expired = false;
+  let session: { detach(): Promise<void> } | undefined;
+  const probe = (async () => {
+    const attached = await page.context().newCDPSession(page);
+    if (expired) {
+      await attached.detach().catch(() => {});
+      return null;
+    }
+    session = attached;
+    try {
+      const info = (await attached.send("Target.getTargetInfo")) as TargetInfoResponse;
+      const targetId = normalizeOptionalString(info?.targetInfo?.targetId) ?? "";
+      return targetId || null;
+    } finally {
+      await attached.detach().catch(() => {});
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("page target lookup timed out")),
+      PAGE_TARGET_ID_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([probe, deadline]);
+  } catch (err) {
+    expired = true;
+    probe.catch(() => {});
+    void session?.detach().catch(() => {});
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}`,
     },
   ],
   'extension/src/browser/ssrf-policy-helpers.ts': [
@@ -1510,7 +1734,183 @@ export async function quarantineTargetWithoutClosing(opts: {
 }`,
     },
   ],
+  'extension/src/browser/cdp.ts': [
+    {
+      desc: 'let callers create automation-only tabs without activating the headed browser window',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `  cdpUrl: string;\n  url: string;\n  ssrfPolicy?: SsrFPolicy;`,
+            `  cdpUrl: string;\n  url: string;\n  background?: boolean;\n  navigationPolicy?: ReturnType<typeof withBrowserNavigationPolicy>;\n  ssrfPolicy?: SsrFPolicy;`,
+          ],
+          [
+            `    url: opts.url,\n    ...withBrowserNavigationPolicy(opts.ssrfPolicy),`,
+            `    url: opts.url,\n    ...(opts.navigationPolicy ?? withBrowserNavigationPolicy(opts.ssrfPolicy)),`,
+          ],
+          [
+            `          const created = (await send("Target.createTarget", { url: opts.url })) as {`,
+            `          const created = (await send("Target.createTarget", {\n            url: opts.url,\n            background: opts.background === true,\n          })) as {`,
+          ],
+        ]),
+    },
+  ],
+  'extension/src/browser/routes/tabs.ts': [
+    {
+      desc: 'carry the background-open intent from the neutral runtime into tab creation',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `      const url = toStringOrEmpty((req.body as { url?: unknown })?.url);\n      const label = readOptionalTabLabel(req.body);`,
+            `      const url = toStringOrEmpty((req.body as { url?: unknown })?.url);\n      const label = readOptionalTabLabel(req.body);\n      const background = (req.body as { background?: unknown })?.background === true;`,
+          ],
+          [
+            `          const tab = await profileCtx.openTab(url, { label });`,
+            `          const tab = await profileCtx.openTab(url, { label, background });`,
+          ],
+        ]),
+    },
+  ],
+  'extension/src/browser/server-context.selection.ts': [
+    {
+      desc: 'keep the implicit first tab used by agent navigation in the background',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `  openTab: (url: string) => Promise<BrowserTab>;`,
+            `  openTab: (url: string, opts?: { background?: boolean }) => Promise<BrowserTab>;`,
+          ],
+          [
+            `        openedTab = await openTab("about:blank");`,
+            `        openedTab = await openTab("about:blank", { background: true });`,
+          ],
+        ]),
+    },
+  ],
+  'extension/src/browser/server-context.tab-ops.ts': [
+    {
+      desc: 'propagate background tab creation to the managed Chrome CDP target',
+      transform: (source) =>
+        applyExactReplacements(source, [
+          [
+            `  openTab: (url: string, opts?: { label?: string }) => Promise<BrowserTab>;`,
+            `  openTab: (url: string, opts?: { label?: string; background?: boolean }) => Promise<BrowserTab>;`,
+          ],
+          [
+            `  const openTab = async (url: string, opts?: { label?: string }): Promise<BrowserTab> => {`,
+            `  const openTab = async (\n    url: string,\n    opts?: { label?: string; background?: boolean },\n  ): Promise<BrowserTab> => {`,
+          ],
+          [
+            `      cdpUrl: profile.cdpUrl,\n      url,\n      ssrfPolicy: getCdpControlPolicy(),`,
+            `      cdpUrl: profile.cdpUrl,\n      url,\n      background: opts?.background,\n      navigationPolicy: ssrfPolicyOpts,\n      ssrfPolicy: getCdpControlPolicy(),`,
+          ],
+          [
+            `    const createdViaCdp = await createTargetViaCdp(createTargetOpts)\n      .then((r) => r.targetId)\n      .catch(() => null);`,
+            `    const createdViaCdp = await createTargetViaCdp(createTargetOpts)\n      .then((r) => r.targetId)\n      .catch((err: unknown) => {\n        if (opts?.background === true) {\n          throw err;\n        }\n        return null;\n      });`,
+          ],
+        ]),
+    },
+  ],
+  'extension/src/browser/server-context.types.ts': [
+    {
+      desc: 'type the host-only background option on profile tab operations',
+      find: `  openTab: (url: string, opts?: { label?: string }) => Promise<BrowserTab>;`,
+      replace: `  openTab: (url: string, opts?: { label?: string; background?: boolean }) => Promise<BrowserTab>;`,
+    },
+  ],
   'extension/src/browser/chrome.ts': [
+    {
+      desc: 'read the selected managed Chrome profile for silent macOS startup',
+      find: `import path from "node:path";`,
+      replace: `import path from "node:path";\nimport { loadJsonFile } from "../../../../shim/json-store.js";`,
+    },
+    {
+      desc: 'reuse the bounded CDP command helper for graceful Windows Chrome shutdown',
+      find: `  openCdpWebSocket,\n} from "./cdp.helpers.js";`,
+      replace: `  openCdpWebSocket,\n  withCdpSocket,\n} from "./cdp.helpers.js";`,
+    },
+    {
+      desc: 'close Windows Chrome via CDP and wait for actual process exit before force-stop',
+      find: `    if (proc.killed) {
+      return;
+    }
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (!proc.exitCode && proc.killed) {
+        break;
+      }
+      if (
+        !(await isChromeReachable(cdpUrlForPort(running.cdpPort), CHROME_STOP_PROBE_TIMEOUT_MS))
+      ) {
+        return;
+      }
+      const remainingMs = timeoutMs - (Date.now() - start);`,
+      replace: `    if (proc.exitCode != null || proc.signalCode != null) {
+      return;
+    }
+    // LOCAL PATCH (Cindy, via sync.mjs): Windows SIGTERM force-kills too.
+    // Ask Chrome to flush and close via CDP, within the existing grace period.
+    const start = Date.now();
+    if (!proc.killed && process.platform === "win32" && timeoutMs > 0) {
+      try {
+        // Discovery, WebSocket handshake and command each share the budget.
+        const cdpTimeoutMs = Math.max(1, Math.floor(timeoutMs / 3));
+        const wsUrl = await getChromeWebSocketUrl(
+          cdpUrlForPort(running.cdpPort), cdpTimeoutMs,
+        );
+        if (wsUrl && proc.exitCode == null && proc.signalCode == null && Date.now() - start < timeoutMs) {
+          await withCdpSocket(wsUrl, (send) => send("Browser.close"), {
+            handshakeTimeoutMs: cdpTimeoutMs,
+            commandTimeoutMs: cdpTimeoutMs,
+            handshakeRetries: 0,
+          });
+        }
+      } catch {
+        // Closing Chrome can drop CDP before replying. Still wait for exit.
+      }
+    } else if (!proc.killed && process.platform !== "win32") {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+
+    while (true) {
+      // CDP can disappear while Chrome is still flushing its profile.
+      if (proc.exitCode != null || proc.signalCode != null) {
+        return;
+      }
+      const remainingMs = timeoutMs - (Date.now() - start);
+      if (remainingMs <= 0) break;`,
+    },
+    {
+      desc: 'start headed automation Chrome without a foreground window while preserving macOS Quit',
+      find: `  if (headlessMode.headless) {\n    args.push("--headless=new");\n    args.push("--disable-gpu");\n  }`,
+      replace: `  if (headlessMode.headless) {
+    args.push("--headless=new");
+    args.push("--disable-gpu");
+  } else if ((params.platform ?? process.platform) === "darwin") {
+    // macOS already keeps a windowless app alive. --no-startup-window with CDP
+    // adds a REMOTE_DEBUGGING keep-alive that survives normal application Quit.
+    // Explicitly select the existing profile too: otherwise Chrome defers its
+    // startup profile activation until the first background tab is created.
+    const localState = loadJsonFile<{ profile?: { last_used?: unknown } }>(
+      path.join(userDataDir, "Local State"),
+    );
+    const lastUsed = localState?.profile?.last_used;
+    const profileDirectory =
+      typeof lastUsed === "string" && lastUsed.trim() ? lastUsed.trim() : "Default";
+    args.push("--silent-launch", "--profile-directory=" + profileDirectory);
+  } else {
+    args.push("--no-startup-window");
+  }`,
+    },
     {
       desc: 'expose managed-profile PID lookup so the host can confirm process exit from the OS, not from CDP endpoint silence (a stalled Chrome stops answering while still alive)',
       find: `function clearChromeSingletonArtifacts(userDataDir: string) {`,
@@ -1628,6 +2028,319 @@ function clearChromeSingletonArtifacts(userDataDir: string) {`,
         color: profile.color,
         downloadDir: DEFAULT_DOWNLOAD_DIR,
       });`,
+    },
+    {
+      desc: 'contain Chrome spawn errors in bootstrap and launch, revalidate automatic executables and rediscover once after ENOENT',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `import path from "node:path";`,
+          `import path from "node:path";
+import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
+        ],
+        [
+          `  if (proc.exitCode != null || proc.signalCode != null || proc.killed) {`,
+          `  if (proc.pid == null || proc.exitCode != null || proc.signalCode != null) {`,
+        ],
+        [
+          `    const timer = setTimeout(() => {
+      proc.off("exit", onExit);
+      proc.off("close", onExit);
+      resolve();
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve();
+    };`,
+          `    const onExit = () => {
+      clearTimeout(timer);
+      proc.off("exit", onExit);
+      proc.off("close", onExit);
+      resolve();
+    };
+    const timer = setTimeout(onExit, timeoutMs);`,
+        ],
+        [
+          `  const exe = resolveBrowserExecutable(resolved, profile);
+  if (!exe) {
+    throw new Error(
+      "No supported browser found (Chrome/Brave/Edge/Chromium on macOS, Linux, or Windows).",
+    );
+  }`,
+          `  const detectedExecutable = resolveBrowserExecutable(resolved, profile);
+  if (!detectedExecutable) {
+    throw new Error(
+      "No supported browser found (Chrome/Brave/Edge/Chromium on macOS, Linux, or Windows).",
+    );
+  }
+  let exe = detectedExecutable;`,
+        ],
+        [
+          `  const spawnOnce = () => {`,
+          `  // LOCAL PATCH: every spawn owns its errors, including profile bootstrap.
+  // Discovery is not cached, but an updater can remove Chrome after discovery.
+  let rediscoveredAfterEnoent = false;
+  const startupError = (err: unknown, stderrOutput: string, phase: "bootstrap" | "launch") => {
+    const redacted = redactToolPayloadText(stderrOutput);
+    const stderrHint = redacted
+      ? \`\\nChrome stderr:\\n\${redacted.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}\`
+      : "";
+    const hints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+    const metadata = err as NodeJS.ErrnoException & {
+      path?: string; spawnargs?: string[]; exitCode?: number; signal?: NodeJS.Signals;
+    };
+    return Object.assign(new Error(
+      \`Failed to start Chrome \${phase === "bootstrap" ? "profile bootstrap" : "CDP"} on port \${profile.cdpPort} for profile "\${profile.name}". \${safeChromeCdpErrorMessage(err)}\${hints}\${stderrHint}\`,
+      { cause: err },
+    ), {
+      code: metadata?.code, errno: metadata?.errno, syscall: metadata?.syscall,
+      path: metadata?.path, spawnargs: metadata?.spawnargs,
+      exitCode: metadata?.exitCode, signal: metadata?.signal,
+    });
+  };
+  const rediscoverMissingExecutable = (err: unknown, proc?: ChildProcess, wrapped = false) => {
+    if ((profile.executablePath ?? resolved.executablePath) || rediscoveredAfterEnoent) return false;
+    let missing = !wrapped && (err as NodeJS.ErrnoException)?.code === "ENOENT";
+    if (wrapped && proc?.exitCode === 127) {
+      // The shell's successful spawn hides Chrome's ENOENT. Require a fresh
+      // filesystem ENOENT for the exact executable, not just shell status 127
+      // (which also covers missing loaders/libraries and application failures).
+      try {
+        fs.statSync(exe.path);
+      } catch (statError) {
+        missing = (statError as NodeJS.ErrnoException)?.code === "ENOENT";
+      }
+    }
+    if (!missing) return false;
+    rediscoveredAfterEnoent = true;
+    const replacement = resolveBrowserExecutable(resolved, profile);
+    if (!replacement || replacement.path === exe.path) return false;
+    exe = replacement;
+    return true;
+  };
+  const spawnOnce = async (phase: "bootstrap" | "launch" = "launch") => {
+    if (!exists(exe.path)) {
+      const replacement = resolveBrowserExecutable(resolved, profile);
+      if (!replacement) {
+        throw new Error(\`Browser executable no longer exists: \${exe.path}\`);
+      }
+      exe = replacement;
+    }`,
+        ],
+        [
+          `    const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {
+      env,
+    });
+    return spawn(preparedSpawn.command, preparedSpawn.args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: preparedSpawn.env,
+    }) as unknown as ChildProcessWithoutNullStreams;`,
+          `    while (true) {
+      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, { env });
+      let proc: ChildProcess | undefined;
+      let stderrOutput = "";
+      try {
+        proc = spawn(preparedSpawn.command, preparedSpawn.args, {
+          stdio: ["ignore", "ignore", "pipe"],
+          env: preparedSpawn.env,
+        }) as unknown as ChildProcessWithoutNullStreams;
+        const startup = monitorChromeStartup(proc, preparedSpawn.wrapped);
+        try {
+          // ENOENT is asynchronous; do not start polling before spawn succeeds.
+          await startup.spawned();
+          return startup;
+        } catch (err) {
+          await startup.drainStderr();
+          stderrOutput = startup.readStderr();
+          startup.dispose();
+          startup.proc.stderr?.destroy();
+          throw err;
+        }
+      } catch (err) {
+        if (!rediscoverMissingExecutable(err, proc, preparedSpawn.wrapped)) {
+          throw startupError(err, stderrOutput, phase);
+        }
+      }
+    }`,
+        ],
+        [
+          `    const bootstrap = spawnOnce();
+    const deadline = Date.now() + CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (exists(localStatePath) && exists(preferencesPath)) {
+        break;
+      }
+      await new Promise((r) => {
+        setTimeout(r, CHROME_BOOTSTRAP_PREFS_POLL_MS);
+      });
+    }
+    try {
+      bootstrap.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+    const exitDeadline = Date.now() + CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS;
+    while (Date.now() < exitDeadline) {
+      if (bootstrap.exitCode != null) {
+        break;
+      }
+      await new Promise((r) => {
+        setTimeout(r, CHROME_BOOTSTRAP_EXIT_POLL_MS);
+      });
+    }`,
+          `    const runBootstrap = async (): Promise<void> => {
+      const startup = await spawnOnce("bootstrap");
+      const bootstrap = startup.proc;
+      try {
+        const deadline = Date.now() + CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS;
+        while (Date.now() < deadline) {
+          if (exists(localStatePath) && exists(preferencesPath)) {
+            break;
+          }
+          await startup.delay(CHROME_BOOTSTRAP_PREFS_POLL_MS);
+        }
+      } catch (err) {
+        await startup.drainStderr();
+        const stderrOutput = startup.readStderr();
+        if (rediscoverMissingExecutable(err, bootstrap, startup.wrapped)) {
+          startup.dispose();
+          bootstrap.stderr?.destroy();
+          return await runBootstrap();
+        }
+        throw startupError(err, stderrOutput, "bootstrap");
+      } finally {
+        startup.dispose();
+        if (bootstrap.pid != null && bootstrap.exitCode == null && bootstrap.signalCode == null) {
+          try {
+            bootstrap.kill("SIGTERM");
+            await waitForChromeProcessExit(bootstrap, CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS);
+            if (bootstrap.exitCode == null && bootstrap.signalCode == null) {
+              bootstrap.kill("SIGKILL");
+            }
+          } finally {
+            bootstrap.stderr?.destroy();
+          }
+        } else {
+          bootstrap.stderr?.destroy();
+        }
+      }
+    };
+    await runBootstrap();`,
+        ],
+        [
+          `    const proc = spawnOnce();`,
+          `    const startup = await spawnOnce();
+    const proc = startup.proc;`,
+        ],
+        [
+          `    // Collect stderr for diagnostics in case Chrome fails to start.
+    // The listener is removed on success to avoid unbounded memory growth
+    // from a long-lived Chrome process that emits periodic warnings.
+    const stderrChunks: Buffer[] = [];
+    const onStderr = (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    };
+    proc.stderr?.on("data", onStderr);
+
+`,
+          ``,
+        ],
+        [
+          `        if (await isChromeReachable(profile.cdpUrl)) {`,
+          `        if (await startup.wait(isChromeReachable(profile.cdpUrl))) {`,
+        ],
+        [
+          `        await new Promise((r) => {
+          setTimeout(r, CHROME_LAUNCH_READY_POLL_MS);
+        });`,
+          `        await startup.delay(CHROME_LAUNCH_READY_POLL_MS);`,
+        ],
+        [
+          `          finalDiagnostic = await diagnoseChromeCdp(
+            profile.cdpUrl,
+            CHROME_REACHABILITY_TIMEOUT_MS,
+            CHROME_WS_READY_TIMEOUT_MS,
+          );`,
+          `          finalDiagnostic = await startup.wait(diagnoseChromeCdp(
+            profile.cdpUrl,
+            CHROME_REACHABILITY_TIMEOUT_MS,
+            CHROME_WS_READY_TIMEOUT_MS,
+          ));`,
+        ],
+        [
+          `          if (
+            allowSingletonRecovery &&
+            CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&
+            clearStaleChromeSingletonLocks(userDataDir)
+          ) {
+            log.warn(
+              \`Removed stale Chromium Singleton* locks for profile "\${profile.name}" and retrying launch.\`,
+            );
+            await terminateChromeForRetry(proc, userDataDir);
+            return await launchOnceAndWait(false);
+          }
+`,
+          ``,
+        ],
+        [
+          `          const stderrOutput =
+            normalizeOptionalString(Buffer.concat(stderrChunks).toString("utf8")) ?? "";
+          const redactedStderrOutput = redactToolPayloadText(stderrOutput);
+          const stderrHint = redactedStderrOutput
+            ? \`\\nChrome stderr:\\n\${redactedStderrOutput.slice(0, CHROME_STDERR_HINT_MAX_CHARS)}\`
+            : "";
+          const launchHints = chromeLaunchHints({ stderrOutput, resolved, profile, launchOptions });
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          throw new Error(
+            \`Failed to start Chrome CDP on port \${profile.cdpPort} for profile "\${profile.name}". \${diagnosticText}\${launchHints}\${stderrHint}\`,
+          );`,
+          `          throw new Error(diagnosticText);`,
+        ],
+        [
+          `    } finally {
+      // Chrome started successfully or launch failed — detach the stderr listener
+      // and release the buffer.
+      proc.stderr?.off("data", onStderr);
+      stderrChunks.length = 0;
+    }`,
+          `    } catch (err) {
+      await startup.drainStderr();
+      const stderrOutput = startup.readStderr();
+      if (rediscoverMissingExecutable(err, proc, startup.wrapped)) {
+        startup.dispose();
+        proc.stderr?.destroy();
+        return await launchOnceAndWait(allowSingletonRecovery);
+      }
+      if (
+        allowSingletonRecovery &&
+        CHROME_SINGLETON_IN_USE_PATTERN.test(stderrOutput) &&
+        clearStaleChromeSingletonLocks(userDataDir)
+      ) {
+        log.warn(
+          \`Removed stale Chromium Singleton* locks for profile "\${profile.name}" and retrying launch.\`,
+        );
+        startup.dispose();
+        await terminateChromeForRetry(proc, userDataDir);
+        proc.stderr?.destroy();
+        return await launchOnceAndWait(false);
+      }
+      if (proc.pid != null && proc.exitCode == null && proc.signalCode == null) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Preserve the startup error, including failed termination.
+        }
+      }
+      proc.stderr?.destroy();
+      throw startupError(err, stderrOutput, "launch");
+    } finally {
+      startup.dispose();
+    }`,
+        ],
+      ]),
     },
   ],
   'extension/src/browser/chrome.executables.ts': [

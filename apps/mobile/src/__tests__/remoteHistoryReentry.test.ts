@@ -5,6 +5,7 @@ import { projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/me
 import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
   mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { remoteSessionStore } from '../session/remoteSessionStore';
+import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '../session/companionReplyQuote';
 import { buildMobileHistoryRenderItems } from '../session/mobileHistoryRender';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 
@@ -25,6 +26,27 @@ function mount(entry: ReturnType<typeof getRemoteHistoryView>, source = reader()
 afterEach(() => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); });
 
 describe('history reentry', () => {
+  it('clears a pending companion quote only when its message is explicitly deleted', () => {
+    const scope = companionReplyQuoteScope('quote-device', 'quote-session');
+    const quote = { clientId: 'target', role: 'assistant' as const, excerpt: 'Quoted answer' };
+    setPendingCompanionReplyQuote(scope, quote);
+    try {
+      remoteSessionStore.applyRemotePush('another-device', 'local-db:messages:deleted', {
+        sessionId: 'quote-session', clientIds: ['target'],
+      });
+      remoteSessionStore.applyRemotePush('quote-device', 'local-db:messages:deleted', {
+        sessionId: 'quote-session', clientIds: ['other-message'],
+      });
+      expect(getPendingCompanionReplyQuote(scope)).toBe(quote);
+      remoteSessionStore.applyRemotePush('quote-device', 'local-db:messages:deleted', {
+        sessionId: 'quote-session', clientIds: ['target'],
+      });
+      expect(getPendingCompanionReplyQuote(scope)).toBeNull();
+    } finally {
+      setPendingCompanionReplyQuote(scope, null);
+    }
+  });
+
   it.each(['invoke', 'push', 'initial-invoke', 'initial-push'])('retires deleted history through %s without another notification', async (operation) => {
     const source = reader();
     let settle!: (value: HistoryViewPage<RemoteMessage>) => void;
@@ -85,10 +107,14 @@ describe('history reentry', () => {
     const reopened = getRemoteHistoryView('d', 's', next);
     expect(reopened.view).toBe(entry.view);
     mount(reopened, next);
-    expect(reopened.view.getSnapshot()).toMatchObject({ ready: true, loading: true });
+    expect(reopened.view.getSnapshot()).toMatchObject({ ready: true, loading: false });
+    expect(next.readHistoryView).not.toHaveBeenCalled();
     expect(reopened.view.getSnapshot().items).toBe(items);
+    // Resume belongs to the session sync coordinator, which starts one read
+    // after its subscription grace period instead of activation starting another.
+    const sync = reopened.view.refresh(false, true);
     resolve(page());
-    await reopened.view.refresh();
+    await sync;
     expect(reopened.view.getSnapshot().items).toBe(items);
     expect(first.readHistoryView).toHaveBeenCalledTimes(1);
     expect(next.readHistoryView).toHaveBeenCalledTimes(1);
@@ -209,7 +235,7 @@ describe('history reentry', () => {
     expect(reopened.view.getSnapshot().items).toEqual([]);
   });
 
-  it('uses existing schedule reclamation while keeping a mounted background view addressable', async () => {
+  it('keeps an opened scheduled task readable after the app goes to the background', async () => {
     remoteSessionStore.upsertDeviceSession('d', 'desktop', {
       id: 's', source: 'scheduler', status: 'active', createdAt: '2026-09-08T00:00:00Z',
       updatedAt: '2026-09-08T00:00:00Z', title: 's',
@@ -218,10 +244,11 @@ describe('history reentry', () => {
     mount(entry);
     const authority = remoteSessionStore.enterSessionMessageDetail('s');
     await entry.view.refresh();
+    const items = entry.view.getSnapshot().items;
     entry.view.setActive(false);
     remoteSessionStore.leaveSessionMessageDetail('s', 'app-background', authority);
     expect(remoteSessionStore.releaseSessionRuntimeState('s', { reason: 'app-background' })).toBe(true);
-    expect(entry.view.getSnapshot()).toMatchObject({ items: [], ready: false });
+    expect(entry.view.getSnapshot()).toMatchObject({ items, ready: true });
     expect(findRemoteHistoryView('d', 's')).toBe(entry.view);
   });
 
@@ -255,7 +282,7 @@ describe('history reentry', () => {
 
   it('ordinary screen focus uses activation rather than destructive reset', () => {
     const source = readFileSync(new URL('../../app/sessions/[sessionId].tsx', import.meta.url), 'utf8');
-    const focus = source.slice(source.indexOf('const historyView = useRemoteHistoryView'), source.indexOf('const rawMessages = useSessionMessages'));
+    const focus = source.slice(source.indexOf('const unfilteredHistoryView = useRemoteHistoryView'), source.indexOf('const historyHandoff ='));
     expect(focus).toContain('historyView.view.setActive(true)');
     expect(focus).not.toContain('.reset()');
     expect(source).toContain('options.replaceMessages && historyView.view.getSnapshot().ready');

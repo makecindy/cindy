@@ -112,16 +112,21 @@ describe('desktop 会话标题投影出口', () => {
     expect(previewBeforeCreate).toBeGreaterThan(-1);
     expect(sendCreate).toBeGreaterThan(previewBeforeCreate);
     // 纯附件远程预览必须登记成系统合成标题,否则后续第一句文字无法即时覆盖。
-    expect(draftRoute).toContain('Boolean(normalizeAutoTitle(message))');
+    expect(read('features/cc-agent/remoteSessionHandoff.ts')).toContain('Boolean(normalizeAutoTitle(message.content))');
   });
 
   it('系统通知 / 飞书 / 手机推送的标题过投影,且语言走 ref 不被钉在首次渲染', () => {
     expect(sidebarUpper).toContain(
       'const title = projectDraftSessionTitle(session.title, unnamedLabelRef.current);',
     );
-    expect(sidebarUpper).toContain('void botOwnedSessionNotificationTitle(sessionId).then((botTitle) => {');
+    // /review Reviewer tasks are checked first: they never notify on their own.
+    expect(sidebarUpper).toContain('if (await isReviewSessionNotificationTarget(sessionId)) return;');
+    expect(sidebarUpper).toContain('const botTitle = await botOwnedSessionNotificationTitle(sessionId);');
+    // The task sidebar is the only notification owner, also on /bots routes: group
+    // lanes never notify (docs/product-rules/bot-group-chat.md §3).
+    expect(sidebarUpper).toContain('if (botTitle === BOT_GROUP_LANE_SESSION) return;');
     expect(sidebarUpper).toContain(
-      'sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind);',
+      'sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind, options);',
     );
     expect(sidebarUpper).toContain("unnamedLabelRef.current = t('ccAgent.common.unnamedSession');");
   });

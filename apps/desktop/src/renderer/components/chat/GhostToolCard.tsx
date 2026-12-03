@@ -1,5 +1,13 @@
+import { qualifiedCardPrKey } from '@cindy/maker-shared';
+import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
+import { GhostCardSessionLink } from './GhostCardSessionLink';
+import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import { createRoot } from 'react-dom/client';
 import { MediaScrubber } from '@/components/ui/media-scrubber';
+import { GhostMailHistory } from './GhostMailHistory';
+import { GhostCardForm } from './GhostCardForm';
+import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, ghostCardLinkOpensDirectly, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
+import { openMailCard } from '@/features/right-sidebar/lib/mailPreview';
 import sliderCss from '@/components/ui/slider.css?inline';
 /**
  * GhostToolCard — 消息流「意识卡片」(卡槽③海报模式)。
@@ -32,13 +40,15 @@ import sliderCss from '@/components/ui/slider.css?inline';
  * 历史卡片纯静态(净化器已剥 CSS 动画之外的一切动源,iframe 无脚本)。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-react';
 
 import { ImageLightbox } from './ImageLightbox';
+import { mailCardFooterHtml, updateGhostCardDocument } from './mailCardFooter';
 import { ModelLightbox } from './ModelLightbox';
 import { GhostCardLinkConfirm, GhostCardPromptPanel } from './GhostCardHostPrompts';
+import { GhostCardModelSelect } from './GhostCardModelSelect';
 import { toast } from '@/lib/toast';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
@@ -48,23 +58,53 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import {
+  getGhostCardEntry,
   getGhostCardSnapshot,
   listSpawnCards,
   noteCardMeasuredHeight,
+  retainRemoteCardSession,
   subscribeGhostCards,
+  type GhostRemoteCardSource,
 } from '@/cindy-brain/ghostCardStore';
+import {
+  dispatchGhostCardAction,
+  prepareRemoteModelRoutes,
+  routeForPicker,
+} from '@/cindy-brain/ghostCardActions';
+import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
+import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
+import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
 import { useGhostCardThemeVars } from '@/cindy-brain/useGhostCardThemeVars';
 import { alignFrameWithGate } from '@/lib/hiddenAnimationGate';
+import { startGhostCardLiveIndicators } from '@/cindy-brain/ghostCardLive';
+import { fillGhostCardPrStatus, fillGhostCardTaskAutoArchiveHint, readPrStatusSlotKey } from '@/cindy-brain/ghostCardPrStatus';
+import {
+  cancelGhostCardTaskAutoArchive,
+  getGhostCardTaskAutoArchiveState,
+  type GhostCardTaskAutoArchiveState,
+  markGhostCardTaskSeen,
+  onGhostCardTaskAutoArchiveChange,
+  requestGhostCardTaskArchive,
+  setGhostCardTaskAutoArchiveArmed,
+} from '@/cindy-brain/ghostCardTaskArchive';
+import { fillGhostCardIcons } from '@/cindy-brain/ghostCardIcons';
+import { usePrStatuses, useTaskPrArchiveEligibility } from '@/contexts/PrRefsContext';
 import {
   extractGhostCardGallerySrcs,
+  getGhostCardGalleryImages,
   ghostCardGalleryId,
 } from '@/cindy-brain/ghostCardGallery';
 import {
   GHOST_CARD_ACTION_INFLIGHT_MS,
   GHOST_CARD_HEIGHT_MAX,
   GHOST_CARD_HEIGHT_MIN,
+  isFullWidthGhostCardHtml,
+  isGhostCardCopyLinkAllowed,
   isGhostCardLinkAllowed,
+  isGhostCardModelSelection,
+  type GhostCardModelSelection,
 } from '@/../shared/ghost';
 
 /** 卡片画布宽度上限(与 tool-output 图卡同规格,设计稿按 460 出的)。 */
@@ -129,6 +169,16 @@ function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
     // var(--xxx) 供其按需取用;themeVars 为空(极端:store 未就绪)时不注空标签
     // ——正常路径下它恒含 color-scheme 声明,不会为空。
     themeVars ? `<style>${themeVars}</style>` : '',
+    readGhostCardForm(sanitizedHtml) ? '<style>[data-ghost-form]{display:none}</style>' : '',
+    // The host owns mail layout, including cards saved before this renderer version.
+    readMailCard(sanitizedHtml) ? `<style>
+      body > div:last-child{display:grid!important;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:8px 12px!important;align-items:center}
+      body > div:last-child > div:first-child{grid-column:1;grid-row:1;overflow-wrap:anywhere}
+      body > div:last-child > div:last-child{display:contents!important}
+      body > div:last-child > div:last-child > span{grid-column:1;grid-row:2;overflow-wrap:anywhere}
+      body > div:last-child > div:last-child > div{grid-column:2;grid-row:1 / span 2}
+      body > div:last-child > div:not(:first-child):not(:last-child){grid-column:1 / -1;grid-row:3;margin-top:0!important;overflow-wrap:anywhere}
+    </style>` : '',
     // reduced-motion 门控是宿主强制(规则 7),不靠意识作者自觉:系统开了
     // 减弱动效时,动画版卡片的意识自绘动画一律停播(srcdoc 内 media query
     // 正常继承系统偏好)。背景仍由意识正文自己决定:透明画布是现行卡片
@@ -140,7 +190,7 @@ function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
     '<style>html,body{margin:0;padding:0;overflow:hidden;font-family:system-ui,-apple-system,sans-serif}img{max-width:100%;-webkit-user-drag:none;-webkit-user-select:none;user-select:none}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>',
     `<style>${sliderCss}</style>`,
     '</head><body>',
-    sanitizedHtml,
+    mailCardFooterHtml(sanitizedHtml),
     '</body></html>',
   ].join('');
 }
@@ -148,6 +198,47 @@ function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
 /** 卡片内用户主动展开/收起时向消息流冒泡的事件名:消息流据此在短窗口内
  *  跳过贴底自动跟随,让展开区向下铺开,而不是被 pin-to-bottom 把头部顶上去。 */
 export const CARD_EXPAND_TOGGLE_EVENT = 'xdt-card-expand-toggle';
+
+/** Same native editor and action bridge, with the sidebar owning the scroll area. */
+export function MailCardEditor({ callId, html, height, sessionId }: { callId: string; html: string; height: number; sessionId: string }) {
+  const themeVars = useGhostCardThemeVars();
+  const { t } = useTranslation();
+  if (readMailCard(html)?.state === 'deleted') return <div className="p-3 text-13 text-muted-foreground">{mailCardStatus(readMailCard(html)!)}</div>;
+  return <GhostCardCanvas callId={callId} html={html} height={height} sessionId={sessionId}
+    themeVars={themeVars} ariaTitle={t('mailReader.title')} running={false} mailPanel />;
+}
+
+/**
+ * Who drew a card. A local card names the plugin installed here; a remote card names the plugin
+ * installed on the task's computer, whose permission to open links also applies.
+ */
+function useGhostCardOwner(callId: string, ghostId: string, locale: string) {
+  const ghost = findInstalledGhostByInstanceId(useInstalledGhosts(), ghostId);
+  const remote = useRemoteCardSource(callId);
+  const identity = useRemoteCardIdentity(remote, ghostId, locale);
+  if (remote) return { name: identity?.name ?? ghost?.manifest.name ?? ghostId, icon: identity?.icon ?? null, externalLinks: remote.externalLinks };
+  return { name: ghost?.manifest.name ?? ghostId, icon: ghost?.iconDataUrl ?? null, externalLinks: ghost?.manifest.card?.externalLinks };
+}
+
+function useRemoteCardSource(callId: string): GhostRemoteCardSource | undefined {
+  return useSyncExternalStore(subscribeGhostCards, () => {
+    const entry = getGhostCardEntry(callId);
+    return entry?.status === 'ready' ? entry.remote : undefined;
+  });
+}
+
+/** A second view of the same card; actions keep the original call identity. */
+export function GhostCardPreview({ callId, ghostId, html, sessionId, onEscape, settingsButtonRef }: {
+  callId: string; ghostId: string; html: string; sessionId: string; onEscape?: () => void; settingsButtonRef?: RefObject<HTMLButtonElement | null>;
+}) {
+  const themeVars = useGhostCardThemeVars();
+  const { t, i18n } = useTranslation();
+  const { name, externalLinks } = useGhostCardOwner(callId, ghostId, i18n.language);
+  return <GhostCardCanvas callId={callId} html={html} height={GHOST_CARD_HEIGHT_MIN}
+    sessionId={sessionId} themeVars={themeVars} running={false} persistHeight={false} onEscape={onEscape} settingsButtonRef={settingsButtonRef}
+    ariaTitle={t('chat.ghostCall.cardAria', { name, tool: '' })}
+    allowExternalLinks={externalLinks} />;
+}
 
 /**
  * 单块意识画布(母卡与衍生卡共用):沙箱 iframe + 点击桥(lightbox /
@@ -164,6 +255,10 @@ function GhostCardCanvas({
   ariaTitle,
   sessionId,
   allowExternalLinks,
+  mailPanel = false,
+  persistHeight = true,
+  onEscape,
+  settingsButtonRef,
 }: {
   /** 本画布的卡片键(母卡 = 调用 callId;衍生卡 = spawnCallId)。 */
   callId: string;
@@ -176,11 +271,105 @@ function GhostCardCanvas({
   sessionId?: string;
   /** 插件是否声明了 card.externalLinks;未声明则卡内 data-ghost-link 不激活。 */
   allowExternalLinks?: boolean;
+  mailPanel?: boolean;
+  persistHeight?: boolean;
+  onEscape?: () => void;
+  settingsButtonRef?: RefObject<HTMLButtonElement | null>;
 }): ReactNode {
   const { t } = useTranslation();
+  const editorId = useId();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  // A card of a task on another computer: its clicks and stored height belong to that computer.
+  const remote = useRemoteCardSource(callId);
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
+  useEffect(() => {
+    if (!remote) return;
+    prepareRemoteModelRoutes();
+    return retainRemoteCardSession(remote.deviceId, remote.sessionId);
+  }, [remote?.deviceId, remote?.sessionId]);
+  const remotePrompt = useRemoteCardPromptFor(callId);
+  // The iframe is not rebuilt when a plugin update adds card.externalLinks, so already-bound action handlers read this live.
+  const allowExternalLinksRef = useRef(allowExternalLinks);
+  allowExternalLinksRef.current = allowExternalLinks;
+  const callIdRef = useRef(callId);
+  callIdRef.current = callId;
+  const htmlRef = useRef(html);
+  htmlRef.current = html;
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const [lightbox, setLightbox] = useState<{ src: string; galleryId: string } | null>(null);
+  const liveDisposeRef = useRef<(() => void) | null>(null);
+  const liveTargetsRef = useRef<HTMLElement[]>([]);
+  const actionLockTimersRef = useRef<Map<HTMLElement, number>>(new Map());
+  useEffect(() => () => {
+    liveDisposeRef.current?.();
+    liveTargetsRef.current = [];
+    actionLockTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    actionLockTimersRef.current.clear();
+  }, []);
+  const formFields = useMemo(() => readGhostCardForm(html), [html]);
+  const mail = useMemo(() => readMailCard(html), [html]);
+  // A remote mail card's images stay on its computer; they are read through the remote media path.
+  const remoteMailImageUrls = useMemo(() => !mail ? [] : [
+    ...(mail.images ?? []).map(image => image.url),
+    ...mail.fields.filter(field => field.kind === 'mail-attachments').flatMap(field =>
+      visibleMailAttachments({ [field.name]: field.value }, field.name).flatMap(file => file.previewUrl ? [file.previewUrl] : [])),
+  ], [mail]);
+  const remoteMailImage = useRemoteMailImages(mail ? remote?.deviceId : undefined, remoteMailImageUrls);
+  useEffect(() => {
+    if (!mail?.pendingSend) return;
+    let animatedFill: HTMLElement | null = null;
+    let animation: Animation | undefined;
+    const update = () => {
+      const doc = iframeRef.current?.contentDocument;
+      const status = doc?.querySelector('body > div:last-child > div:last-child > span');
+      if (status) status.textContent = mailCardStatus(mail);
+      const track = doc?.querySelector('[data-mail-progress]');
+      const fill = track?.firstElementChild as HTMLElement | null;
+      if (!track || !fill) return;
+      const progress = 1 - mailSendRemainingFraction(mail);
+      track.closest('button')?.setAttribute('aria-label', `${mail.pendingSend!.sendNowLabel}, ${mailCardStatus(mail)}`);
+      fill.style.transform = `scaleX(${progress})`;
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        animation?.cancel();
+        animatedFill = null;
+      } else if (animatedFill !== fill) {
+        animation?.cancel();
+        animatedFill = fill;
+        animation = fill.animate([{ transform: `scaleX(${progress})` }, { transform: 'scaleX(1)' }],
+          { duration: Math.max(0, mail.pendingSend!.deadline - Date.now()), fill: 'forwards' });
+      }
+    };
+    update();
+    const timer = window.setInterval(update, 250);
+    return () => { window.clearInterval(timer); animation?.cancel(); };
+  }, [mail]);
+  const changeAction = readGhostCardFormChange(html);
+  const formKey = mail ? `mail:change:${mail.key}` : changeAction ?? JSON.stringify(formFields);
+  const formRetired = !!mail?.supersededBy || ['sent', 'deleted'].includes(mail?.state ?? '');
+  useEffect(() => () => {
+    if (sessionId) releaseGhostCardFormDelivery(sessionId, `${callId}:${editorId}`);
+  }, [sessionId, callId, editorId, formKey, formRetired]);
+  const incoming = Object.fromEntries((formFields ?? []).map(field => [field.name, field.value]));
+  const formState = useRef({ key: formKey, values: incoming, base: incoming, busy: false });
+  const [formBusy, setFormBusy] = useState(false);
+  const formDelivery = useRef(Promise.resolve(true));
+  if (formState.current.key !== formKey) {
+    formState.current = { key: formKey, values: incoming, base: incoming, busy: false };
+  }
+  formState.current.values = mergeGhostCardFormValues(formState.current.values, formState.current.base, incoming);
+  formState.current.base = incoming;
+  useEffect(() => {
+    // Mail's local lock covers delivery only. After acknowledgement the mail
+    // runtime owns cancellation, countdown and send deduplication; a draft echo
+    // cannot tell this view whether another editor cancelled preparation.
+    if (!mail) {
+      formState.current.busy = false;
+      setFormBusy(false);
+    }
+  }, [html, mail]);
+  const [lightbox, setLightbox] = useState<{ src: string; galleryId?: string } | null>(null);
   // data-ghost-model 声明的 3D 预览:点击开应用内 3D 查看器(GLB 已在媒体
   // 总仓,blob 来源直读,预览图作 poster)。
   const [modelView, setModelView] = useState<{ url: string; poster: string } | null>(null);
@@ -194,6 +383,14 @@ function GhostCardCanvas({
     left: number;
   } | null>(null);
   const [promptText, setPromptText] = useState('');
+  // data-ghost-model-select 类动作的模型下拉框(锚在被点按钮下方,选中后随 card-action 回传)。
+  const [modelAsk, setModelAsk] = useState<{
+    actionId: string;
+    initial: GhostCardModelSelection | null;
+    clearAction?: string;
+    clearLabel?: string;
+    rect: { top: number; left: number; width: number; height: number };
+  } | null>(null);
   // 弹面板那颗按钮的引用:发送时对它上锁(防连点),与普通按钮同一套锁。
   const promptSourceElRef = useRef<HTMLElement | null>(null);
   // data-ghost-link 外链确认框(卡片交互 v3):卡内声明式外链点击后先弹宿主
@@ -201,6 +398,12 @@ function GhostCardCanvas({
   // openExternal。链接文案归意识,跳转链路由宿主独占——与 action/prompt 同一
   // 信任模型。值 = 待确认的 URL。
   const [linkAsk, setLinkAsk] = useState<string | null>(null);
+  const [sessionLinks, setSessionLinks] = useState<HTMLElement[]>([]);
+  const openCardLink = (url: string): void => {
+    void window.electronAPI.openExternal(url).then((res) => {
+      if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
+    });
+  };
   // 卡内图片右键菜单(复制图片 / 打开所在目录):与 ChatImageView 同款交互。
   // 图片在沙箱 iframe 里,宿主的 React onContextMenu 收不到,由点击桥代挂
   // contextmenu 监听后把 iframe 坐标换算成宿主视口坐标弹这里的菜单。
@@ -226,6 +429,84 @@ function GhostCardCanvas({
   const settledOnceRef = useRef(false);
   const pendingSettleRef = useRef(false);
   const renderedCardHtml = running && animatedHtml ? animatedHtml : html;
+  // PR 状态位:用标题栏同一份状态(随它定时刷新)替换插件的兜底快照。
+  const prSlotKey = useMemo(() => readPrStatusSlotKey(renderedCardHtml), [renderedCardHtml]);
+  // 卡片可以声明多个 PR 的状态位:订阅会话的整张状态表,每个位各取各的。
+  const { statuses: prStatuses } = usePrStatuses(prSlotKey ? (sessionId ?? '') : '');
+  const { eligible: taskArchiveEligible } = useTaskPrArchiveEligibility(prSlotKey ? (sessionId ?? '') : '');
+  const prStatusesRef = useRef(prStatuses);
+  prStatusesRef.current = prStatuses;
+  // 卡上有已合并、可在看过后自动归档的 PR(宿主自己查到的状态,见 applyTaskArchive)。
+  const [taskAutoArchive, setTaskAutoArchive] = useState(false);
+  // 待生效与已取消分别展示；只有待生效时记为「看过」。
+  const [autoArchiveState, setAutoArchiveState] = useState<GhostCardTaskAutoArchiveState>('inactive');
+  const autoArchivePending = autoArchiveState === 'pending';
+  const autoArchiveStateRef = useRef(autoArchiveState);
+  autoArchiveStateRef.current = autoArchiveState;
+  const fillPrStatus = useCallback((doc: Document) => {
+    doc.querySelectorAll<HTMLElement>('[data-ghost-pr-open-only], [data-ghost-pr-merge-ready], [data-ghost-task-archive], button[data-ghost-copy-link]').forEach((el) => {
+      if (el.dataset.xdtSourceStyle === undefined) {
+        el.dataset.xdtSourceStyle = el.getAttribute('style') ?? '';
+      }
+    });
+    // Establish the host-supported display before open-only captures its fallback.
+    // Later refreshes leave display exclusively under the PR visibility rules.
+    doc.querySelectorAll<HTMLElement>('button[data-ghost-copy-link]').forEach((el) => {
+      if (el.dataset.xdtCopyRevealed === '1' || !isGhostCardCopyLinkAllowed(el.dataset.ghostCopyLink ?? '')) return;
+      el.dataset.xdtCopyRevealed = '1';
+      el.style.setProperty('display', 'inline-flex', 'important');
+    });
+    if (!prSlotKey) return;
+    setTaskAutoArchive(fillGhostCardPrStatus(doc, (key) => prStatusesRef.current.get(qualifiedCardPrKey(key)!) ?? prStatusesRef.current.get(key), t, taskArchiveEligible));
+    fillGhostCardTaskAutoArchiveHint(doc, taskArchiveEligible ? autoArchiveStateRef.current : 'inactive', {
+      pending: t('chat.ghostCall.taskAutoArchivePending'),
+      cancel: t('chat.ghostCall.taskAutoArchiveCancel'),
+      cancelled: t('chat.ghostCall.taskAutoArchiveCancelled'),
+    }, () => { if (sessionId) cancelGhostCardTaskAutoArchive(sessionId); });
+  }, [prSlotKey, sessionId, t, taskArchiveEligible]);
+  // 卡片被原地换成不含任何 PR 标记的内容(card-update):这张卡自己不再有自动归档声明,资格随之撤销。
+  useEffect(() => {
+    if (!prSlotKey) setTaskAutoArchive(false);
+  }, [prSlotKey]);
+  // 同一任务里可能有好几张卡:只在这张卡变成(或不再是)可自动归档时改登记,卸载不撤销
+  // (离开任务会卸载卡片,那正是要归档的时候)。
+  const taskAutoArchiveRef = useRef(false);
+  useEffect(() => {
+    const was = taskAutoArchiveRef.current;
+    taskAutoArchiveRef.current = taskAutoArchive;
+    if (sessionId && taskAutoArchive !== was) setGhostCardTaskAutoArchiveArmed(sessionId, callId, taskAutoArchive);
+  }, [sessionId, callId, taskAutoArchive]);
+  useEffect(() => {
+    if (!sessionId) return;
+    const sync = (id: string) => {
+      if (id === sessionId) setAutoArchiveState(getGhostCardTaskAutoArchiveState(sessionId));
+    };
+    sync(sessionId);
+    return onGhostCardTaskAutoArchiveChange(sync);
+  }, [sessionId]);
+  // 「看过」= 这张符合条件、待生效的卡片在可见、聚焦的窗口里进入视野(别的卡片进入视野不算:
+  // 用户没看到已合并那张卡及其取消提示);用户离开任务时任务页据此决定是否归档。
+  useEffect(() => {
+    if (!sessionId || !autoArchivePending || !taskAutoArchive || !taskArchiveEligible) return;
+    const el = anchorRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    let inView = false;
+    const check = () => {
+      if (inView && document.visibilityState === 'visible' && document.hasFocus()) markGhostCardTaskSeen(sessionId);
+    };
+    const observer = new IntersectionObserver((entries) => {
+      inView = entries.some((entry) => entry.isIntersecting);
+      check();
+    });
+    observer.observe(el);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [sessionId, autoArchivePending, taskAutoArchive, taskArchiveEligible]);
   const gallerySrcs = useMemo(
     () => extractGhostCardGallerySrcs(renderedCardHtml),
     [renderedCardHtml],
@@ -235,7 +516,9 @@ function GhostCardCanvas({
     const doc = iframeRef.current?.contentDocument;
     const body = doc?.body;
     if (!doc || !body) return;
-    const h = Math.ceil(body.scrollHeight);
+    // scrollHeight is at least the iframe viewport height, so it cannot shrink after collapsing in-place.
+    const rectHeight = body.getBoundingClientRect().height;
+    const h = Math.ceil(rectHeight > 0 ? rectHeight : body.scrollHeight);
     if (h <= 0) return;
     const clamped = Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, h));
     const imagesPending = Array.from(doc.images).some((img) => !img.complete);
@@ -250,11 +533,12 @@ function GhostCardCanvas({
     // 权威实测双写回(fire-and-forget):内存卡片库(本次运行内重挂载即
     // 准确首帧)+ 磁盘(重启后的历史回放)。下次渲染不再经历
     // "声明值 → 实测值"的可见收敛。
-    if (Math.abs(clamped - height) > 2) {
+    if (persistHeight && !formFields && Math.abs(clamped - height) > 2) {
       noteCardMeasuredHeight(callId, clamped);
-      window.electronAPI?.ghosts?.reportCardHeight?.(callId, clamped)?.catch(() => {});
+      // A remote card is stored on its own computer; this one only keeps it in memory.
+      if (!remoteRef.current) window.electronAPI?.ghosts?.reportCardHeight?.(callId, clamped)?.catch(() => {});
     }
-  }, [callId, height]);
+  }, [callId, height, formFields, persistHeight]);
 
   /** data-ghost-audio 插槽装配:注入标准播放器行 + 双向接线(UI → audio 控制,
    *  audio 事件 → UI 刷新)。同 url 复用同一 <audio>(跨文档重载接续播放)。 */
@@ -353,35 +637,67 @@ function GhostCardCanvas({
     [],
   );
 
-  // 动作元素上锁(防连点):锁到意识 card-update 换新卡(新文档),或 INFLIGHT
+  // 动作元素上锁(防连点):锁到意识 card-update 原地更新(立即解锁),或 INFLIGHT
   // 窗口自动解禁(意识没换卡也不卡死)。普通按钮点击与输入面板发送共用。
-  const lockActionEl = useCallback((el: HTMLElement) => {
+  const clearActionLocks = useCallback(() => {
+    actionLockTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+    actionLockTimersRef.current.clear();
+  }, []);
+  const lockActionEl = useCallback((el: HTMLElement, untilDelivered = false) => {
+    const prevTimer = actionLockTimersRef.current.get(el);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      actionLockTimersRef.current.delete(el);
+    }
     el.setAttribute('aria-disabled', 'true');
     el.style.opacity = '0.5';
     el.style.pointerEvents = 'none';
-    window.setTimeout(() => {
+    if (untilDelivered) return;
+    const timer = window.setTimeout(() => {
+      actionLockTimersRef.current.delete(el);
       el.removeAttribute('aria-disabled');
       el.style.opacity = '';
       el.style.pointerEvents = '';
     }, GHOST_CARD_ACTION_INFLIGHT_MS);
+    actionLockTimersRef.current.set(el, timer);
   }, []);
 
-  // 点击桥 + 量高:同源 iframe 加载完成后给卡内 cindy-media 图片挂 click,
-  // 并在文档就绪/每张图加载后实测内容高。srcDoc 每次变更都触发新 load,
-  // 监听器随文档重建,无需清理。
+  // 点击桥 + 量高:同源 iframe 加载完成或原地更新后给卡内图片/按钮/外链补挂桥,
+  // 并在文档就绪/每张图加载后实测内容高。
   const attachClickBridge = useCallback(() => {
     const doc = iframeRef.current?.contentDocument;
-    if (!doc) return;
+    // Effects can run while srcDoc is replacing the document, before its root
+    // or body exists. The existing iframe onLoad retries the bridge once ready.
+    if (!doc?.documentElement || !doc.body) return;
     // 与宿主的装饰动画闸门对齐一次:窗口可能在本卡挂载之前就已隐藏,那时闸门的遍历
     // 还看不到这个 iframe。走闸门自己的入口,由它登记进共享的恢复集合 —— 自行 pause
     // 而不登记的话,窗口切回来时统一恢复路径不会 play 它们,这张卡的动画会永久停住。
     alignFrameWithGate(doc);
+    // 在线指示随 [data-ghost-live] 集合变化增删;原地更新时同一批节点保持呼吸相位不断。
+    if (iframeRef.current) {
+      const liveTargets = Array.from(doc.querySelectorAll<HTMLElement>('[data-ghost-live]'));
+      const prevTargets = liveTargetsRef.current;
+      const changed =
+        liveTargets.length !== prevTargets.length ||
+        liveTargets.some((el, i) => el !== prevTargets[i]);
+      if (changed) {
+        liveDisposeRef.current?.();
+        liveTargetsRef.current = liveTargets;
+        liveDisposeRef.current = liveTargets.length
+          ? startGhostCardLiveIndicators(doc, iframeRef.current)
+          : null;
+      }
+    }
+    fillPrStatus(doc);
+    fillGhostCardIcons(doc);
     const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"]');
-    let galleryImageIndex = 0;
     imgs.forEach((img) => {
+      if (!img.closest('[data-ghost-action], [data-ghost-link]')) {
+        img.style.cursor = 'pointer';
+      }
       // 量高写回会让 height prop 变化 → effect 重跑,对同一份未重载的文档
-      // 再走到这里;dataset 标记去重,避免重复挂监听(srcDoc 换新文档时
-      // 标记随旧文档消亡,自然重挂)。
+      // 再走到这里;dataset 标记去重,避免重复挂监听(原地替换或换新文档时
+      // 标记随旧节点消亡,自然重挂)。
       if (img.dataset.xdtBridged === '1') return;
       img.dataset.xdtBridged = '1';
       // 生成图整图淡入:未加载完的图先隐藏,等整张解码完成后 250ms 淡入——
@@ -401,22 +717,24 @@ function GhostCardCanvas({
       // 图片点击的四级路由:data-ghost-action(动作按钮)> data-ghost-link
       // (外链,均由下面的循环挂)> data-ghost-model(3D 预览 → 应用内 3D
       // 查看器)> 普通看大图 lightbox。
-      if (!img.closest('[data-ghost-action], [data-ghost-link]')) {
-        img.style.cursor = 'pointer';
+      img.addEventListener('click', (e) => {
+        if (img.closest('[data-ghost-action], [data-ghost-link]')) return;
+        e.stopPropagation();
+        // 焦点从 iframe 回到宿主，Esc／方向键／缩放键才能进入查看器。
+        iframeRef.current?.blur();
         const modelUrl = img.dataset.ghostModel;
-        const galleryId = modelUrl
-          ? null
-          : ghostCardGalleryId(callId, galleryImageIndex++);
-        img.addEventListener('click', (e) => {
-          e.stopPropagation();
-          // 点击发生在 iframe 里,焦点会留在 guest 文档——keydown 不跨文档冒泡,
-          // 不挪回宿主的话 Esc/方向键/缩放键都进不了 lightbox(与
-          // GhostMediaLightboxHost 同坑同解:blur 掉 iframe,键盘立即归位)。
-          iframeRef.current?.blur();
-          if (modelUrl) setModelView({ url: modelUrl, poster: img.src });
-          else if (galleryId) setLightbox({ src: img.src, galleryId });
+        if (modelUrl) {
+          setModelView({ url: modelUrl, poster: img.src });
+          return;
+        }
+        // 原地更新可以保留、插入或移除图片。点击时按当前 DOM 顺序定位，
+        // 和任务图库共用筛选条件，避免把相同 URL 的不同位置混为一张。
+        const index = getGhostCardGalleryImages(img.ownerDocument).indexOf(img);
+        setLightbox({
+          src: img.src,
+          galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
         });
-      }
+      });
       // 右键 → 宿主图片菜单(复制图片 / 打开所在目录,与基座 ChatImageView 同
       // 交互;动作图也给——右键不该触发动作)。事件坐标是 iframe 文档视口系,
       // 加 iframe 自身视口偏移换算成宿主视口坐标(菜单 fixed 定位)。
@@ -443,24 +761,99 @@ function GhostCardCanvas({
       slot.dataset.xdtAudioBridged = '1';
       bindAudioSlot(slot, url);
     });
-    // 换稿孤儿收口:意识 card-update 换新文档后,不再有插槽的音频若正在播放,
-    // 界面上已无任何控制件——立即暂停(保留实体与进度,url 回归可接续)。
+    // 换稿孤儿收口:意识 card-update 后不再有插槽的音频立即暂停并卸载旧播放器根。
     audioMapRef.current.forEach((a, url) => {
-      if (!presentAudioUrls.has(url) && !a.paused) a.pause();
+      if (!presentAudioUrls.has(url)) {
+        if (!a.paused) a.pause();
+        const unbind = audioBindsRef.current.get(url);
+        if (unbind) {
+          unbind();
+          audioBindsRef.current.delete(url);
+        }
+      }
     });
     // 交互卡(v2):data-ghost-action 元素点击 → 宿主受信桥回传 card-action。
     // 卡内零脚本、点击委托全在这里(父层可信上下文,同源 iframe 无 allow-scripts)。
     const actionEls = doc.querySelectorAll<HTMLElement>('[data-ghost-action]');
     actionEls.forEach((el) => {
-      if (el.dataset.xdtActionBridged === '1') return;
-      el.dataset.xdtActionBridged = '1';
+      if (allowExternalLinks && ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')) return;
       const actionId = el.dataset.ghostAction ?? '';
       if (!actionId) return;
-      el.style.cursor = 'pointer';
+      if (!(el as HTMLButtonElement).disabled) el.style.cursor = 'pointer';
+      if (el.dataset.xdtActionBridged === '1') return;
+      el.dataset.xdtActionBridged = '1';
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         // 已锁(点过、等新卡)则忽略连点。
         if (el.getAttribute('aria-disabled') === 'true' || (el as HTMLButtonElement).disabled) return;
+        // 插件更新后才声明 externalLinks:任务链接改由宿主直接跳转,不再走降级动作。
+        if (allowExternalLinksRef.current && ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')) return;
+        const activeCallId = callIdRef.current;
+        const activeHtml = htmlRef.current;
+        if (el.dataset.ghostSubmit === 'true') {
+          if (!readGhostCardForm(activeHtml) || formState.current.busy) return;
+          formState.current.busy = true;
+          setFormBusy(true);
+          const mailSubmit = !!readMailCard(activeHtml);
+          lockActionEl(el, mailSubmit);
+          const unlock = () => {
+            formState.current.busy = false;
+            setFormBusy(false);
+            el.removeAttribute('aria-disabled');
+            el.style.opacity = '';
+            el.style.pointerEvents = '';
+          };
+          const deliveryKey = `${activeCallId}:${editorId}`;
+          const delivery = formDelivery.current;
+          void delivery.then(async ok => {
+            if (!mailSubmit && !ok) return { ok: false };
+            if (sessionId && await pendingGhostCardFormDelivery(sessionId, mailSubmit ? deliveryKey : undefined) === false) return { ok: false };
+            // A second view may have delivered edits since this iframe bound its listener.
+            const entry = getGhostCardSnapshot().byCallId.get(activeCallId);
+            const latest = entry?.status === 'ready' ? readGhostCardForm(entry.html) : null;
+            const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
+              ? mergeGhostCardFormValues(formState.current.values, formState.current.base, Object.fromEntries(latest.map(f => [f.name, f.value])))
+              : formState.current.values;
+            const result = await dispatchGhostCardAction(activeCallId, actionId, { formValues: values });
+            if (mailSubmit && result.ok && !ok && formDelivery.current === delivery) {
+              formDelivery.current = Promise.resolve(true);
+              if (sessionId) releaseGhostCardFormDelivery(sessionId, deliveryKey);
+            }
+            return result;
+          }).then(result => {
+            if (mailSubmit && !result.ok) toast.error(t('chat.ghostCall.formSyncFailed'));
+            if (mailSubmit || !result.ok) unlock();
+          }).catch(() => {
+            if (mailSubmit) toast.error(t('chat.ghostCall.formSyncFailed'));
+            unlock();
+          });
+          return;
+        }
+        // data-ghost-model-select 类动作:在按钮下方弹模型下拉框,选中后才派发。
+        if (el.dataset.ghostModelSelect !== undefined) {
+          const anchor = anchorRef.current;
+          const iframeEl = iframeRef.current;
+          if (!anchor || !iframeEl) return;
+          iframeEl.blur();
+          const o = anchor.getBoundingClientRect();
+          const f = iframeEl.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          let initial: GhostCardModelSelection | null = null;
+          try {
+            const value: unknown = JSON.parse(el.dataset.ghostModelSelect || 'null');
+            if (isGhostCardModelSelection(value)) initial = value;
+          } catch { /* 没有当前值:从空白选择开始 */ }
+          const clearAction = el.dataset.ghostModelClearAction || undefined;
+          const clearLabel = el.dataset.ghostModelClearLabel || undefined;
+          setModelAsk({
+            actionId,
+            // The card states its model relative to the computer it runs on.
+            initial: routeForPicker(initial, remoteRef.current),
+            ...(clearAction && clearLabel ? { clearAction, clearLabel } : {}),
+            rect: { top: f.top - o.top + r.top, left: f.left - o.left + r.left, width: r.width, height: r.height },
+          });
+          return;
+        }
         // data-ghost-prompt 类动作:先弹宿主输入框收集文字,发送时才派发
         // (与老基座 imgPrompt popover 同体验;零输入直发会被上游拒)。
         if (el.dataset.ghostPrompt !== undefined) {
@@ -484,25 +877,66 @@ function GhostCardCanvas({
           return;
         }
         lockActionEl(el);
-        void window.electronAPI?.ghosts?.dispatchCardAction?.(callId, actionId)?.catch(() => {});
+        void dispatchGhostCardAction(activeCallId, actionId);
+      });
+    });
+    // 归档任务按钮:点击不回传插件,交给打开这个任务的任务页走标准归档流程。
+    // 净化器保证它没有 data-ghost-action / data-ghost-link;藏着的时候(PR 还开着)不响应。
+    doc.querySelectorAll<HTMLElement>('button[data-ghost-task-archive]').forEach((el) => {
+      el.style.cursor = 'pointer';
+      if (el.dataset.xdtArchiveBridged === '1') return;
+      el.dataset.xdtArchiveBridged = '1';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!sessionId || el.style.display === 'none') return;
+        iframeRef.current?.blur();
+        requestGhostCardTaskArchive(sessionId);
+      });
+    });
+    // 复制链接按钮:插件写成 display:none,宿主认得才露出;点击不回传插件,由宿主写剪贴板,
+    // 提示与任务顶栏 PR 浮窗的复制按钮一致。净化器保证它没有动作 / 外链 / 归档标记。
+    doc.querySelectorAll<HTMLElement>('button[data-ghost-copy-link]').forEach((el) => {
+      const url = el.dataset.ghostCopyLink ?? '';
+      if (!isGhostCardCopyLinkAllowed(url)) return;
+      el.setAttribute('aria-label', t('sharing.copyLink'));
+      el.title = t('sharing.copyLink');
+      el.style.cursor = 'pointer';
+      if (el.dataset.xdtCopyBridged === '1') return;
+      el.dataset.xdtCopyBridged = '1';
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void navigator.clipboard.writeText(url).then(
+          () => toast.success(t('ccAgent.sidebar.deepLink.copied')),
+          () => toast.error(t('ccAgent.sidebar.deepLink.copyFailed')),
+        );
       });
     });
     // 卡内外链(v3):data-ghost-link 元素点击 → 宿主确认框 → openExternal。
-    // 净化器已白名单校验(整串 http/https);此处再验协议一次作纵深,并让
+    // 净化器已白名单校验(整串 http/https 或导航专用任务链接);此处再验协议一次作纵深,并让
     // 动作声明优先(净化器已互斥,同为纵深)。
     // 须声明 card.externalLinks 才激活(未声明的插件属性保留但不挂桥)。
-    if (allowExternalLinks) doc.querySelectorAll<HTMLElement>('[data-ghost-link]').forEach((el) => {
-      if (el.dataset.xdtLinkBridged === '1') return;
-      el.dataset.xdtLinkBridged = '1';
+    const taskLinks: HTMLElement[] = [];
+    if (allowExternalLinks) doc.querySelectorAll<HTMLElement>('[data-ghost-link], [data-ghost-session-link]').forEach((el) => {
+      if (ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '') ||
+          (ghostCardSessionLinkId(el.dataset.ghostLink ?? '') && !el.dataset.ghostAction)) {
+        el.style.cursor = 'pointer';
+        el.setAttribute('tabindex', '0');
+        el.setAttribute('role', 'link');
+        taskLinks.push(el);
+        return;
+      }
       if (el.dataset.ghostAction) return;
       const url = el.dataset.ghostLink ?? '';
       if (!isGhostCardLinkAllowed(url)) return;
       el.style.cursor = 'pointer';
       if (!el.getAttribute('tabindex')) el.setAttribute('tabindex', '0');
       el.setAttribute('role', 'link');
+      if (el.dataset.xdtLinkBridged === '1') return;
+      el.dataset.xdtLinkBridged = '1';
       const activateLink = (): void => {
         iframeRef.current?.blur();
-        setLinkAsk(url);
+        if (ghostCardLinkOpensDirectly(url)) openCardLink(url);
+        else setLinkAsk(url);
       };
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -516,15 +950,63 @@ function GhostCardCanvas({
         }
       });
     });
+    setSessionLinks(previous => previous.length === taskLinks.length && previous.every((el, i) => el === taskLinks[i]) ? previous : taskLinks);
     measureHeight();
-  }, [measureHeight, callId, lockActionEl, bindAudioSlot, allowExternalLinks]);
+  }, [measureHeight, callId, lockActionEl, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t]);
+
+  const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
+  const initialDocumentRef = useRef(cardSrcDoc);
+  const appliedSrcDocRef = useRef<string | null>(null);
+  const syncSettingsButton = useCallback((doc: Document) => {
+    if (!settingsButtonRef) return;
+    const button = doc.querySelector<HTMLButtonElement>('button[data-ghost-action="prui:settings"]') ?? null;
+    settingsButtonRef.current = button;
+    if (button && !doc.head.querySelector('style[data-xdt-host-style="hide-settings"]')) {
+      // Live PR status updates may restore the plugin's inline display.
+      // Hide only this preview's relocated control, never the chat card.
+      const style = doc.createElement('style');
+      style.dataset.xdtHostStyle = 'hide-settings';
+      style.textContent = 'button[data-ghost-action="prui:settings"]{display:none!important}';
+      doc.head.appendChild(style);
+    }
+  }, [settingsButtonRef]);
+  const syncCardDocument = useCallback((fromLoad: boolean) => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.documentElement || !doc.body || !doc.head) return;
+    const isBuiltDoc = Boolean(doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]'));
+    const alreadyLoaded = doc.documentElement.dataset.xdtDocLoaded === '1';
+    if (fromLoad) {
+      doc.documentElement.dataset.xdtDocLoaded = '1';
+      if (isBuiltDoc && (mail || (!alreadyLoaded && cardSrcDoc !== initialDocumentRef.current))) {
+        if (!mail) clearActionLocks();
+        updateGhostCardDocument(doc, cardSrcDoc, { preserveSubmitLock: Boolean(mail) });
+      }
+      appliedSrcDocRef.current = cardSrcDoc;
+    } else if (isBuiltDoc && (alreadyLoaded || mail) && appliedSrcDocRef.current !== cardSrcDoc) {
+      if (!mail) clearActionLocks();
+      updateGhostCardDocument(doc, cardSrcDoc, { preserveSubmitLock: Boolean(mail) });
+      appliedSrcDocRef.current = cardSrcDoc;
+    }
+    syncSettingsButton(doc);
+    attachClickBridge();
+  }, [mail, cardSrcDoc, clearActionLocks, syncSettingsButton, attachClickBridge]);
+  useLayoutEffect(() => {
+    syncCardDocument(false);
+  }, [syncCardDocument]);
 
   useEffect(() => {
     // srcDoc 更新后 load 事件可能在 effect 前已触发(同进程同步解析),补挂一次。
-    // 依赖含 running/animatedHtml:settle 时动画版 → 静态版的换装同样要补挂;
-    // 含 themeVars:主题切换重建 srcDoc 后同样要重挂点击桥并重测。
+    // 依赖含 running/animatedHtml/themeVars:主题切换与动静换装都走原地同步并重测。
     attachClickBridge();
   }, [html, animatedHtml, running, themeVars, attachClickBridge]);
+
+  // 标题栏的 PR 状态刷新时重填当前文档(换行可能改变高度,随后重测)。
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body || !prSlotKey) return;
+    fillPrStatus(doc);
+    measureHeight();
+  }, [prStatuses, prSlotKey, fillPrStatus, measureHeight, autoArchiveState]);
 
   // 权威实测的高度提交落地后才放开缓动开关:依赖 measuredHeight = 只在
   // 新高度**已渲染提交**的那次 commit 之后翻闸——若挂在"每次渲染后跑",
@@ -543,6 +1025,7 @@ function GhostCardCanvas({
     setImgMenu(null);
     setAudioMenu(null);
     setLinkAsk(null);
+    setModelAsk(null);
   }, [html]);
 
   /** 图片右键菜单动作(与 ChatImageView 同一对 IPC;cindy-media 地址直用)。 */
@@ -577,18 +1060,16 @@ function GhostCardCanvas({
     const url = linkAsk;
     setLinkAsk(null);
     if (!url) return;
-    void window.electronAPI.openExternal(url).then((res) => {
-      if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
-    });
+    openCardLink(url);
   };
 
   /** 输入面板发送:非空文字 → 锁源按钮 + 派发带 prompt 的 card-action。 */
-  const submitPrompt = (): void => {
-    const text = promptText.trim();
+  const submitPrompt = (overrideText?: string): void => {
+    const text = (overrideText ?? promptText).trim();
     if (!text || !promptAsk) return;
     const el = promptSourceElRef.current;
     if (el) lockActionEl(el);
-    void window.electronAPI?.ghosts?.dispatchCardAction?.(callId, promptAsk.actionId, text)?.catch(() => {});
+    void dispatchGhostCardAction(callId, promptAsk.actionId, { prompt: text });
     setPromptAsk(null);
     setPromptText('');
   };
@@ -596,15 +1077,61 @@ function GhostCardCanvas({
   return (
     // 非裁切 relative 锚容器:输入面板 absolute 于此(画布壳 overflow-hidden
     // 会裁面板,面板必须挂在裁切层之外)。
-    <div ref={anchorRef} className="relative">
-      {/* 画布外壳:只留圆角裁切(全出血海报靠它裁边),无边框/底色/内边距——
-          归属由 chip 表达,画布全量归意识,主机不再叠任何主观描边。 */}
-      <div className="relative overflow-hidden rounded-[10px]">
+    <div ref={anchorRef} className={formFields && !mailPanel ? 'relative rounded-xl border border-border bg-[var(--surface-elevated)]' : 'relative'}>
+      {formFields ? <GhostCardForm key={formKey} fields={formFields} disabled={formBusy || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(readMailCard(html)?.state ?? '')}
+        expanded={mailPanel}
+        onEnlarge={mail && sessionId && !mailPanel ? () => { void openMailCard(sessionId, callId).catch(() => toast.error(t('chat.ghostCall.formSyncFailed'))); } : undefined}
+        readOnly={['sent', 'deleted'].includes(readMailCard(html)?.state ?? '')}
+        images={readMailCard(html)?.images}
+        mediaUrl={remoteMailImage ?? undefined}
+        // A remote task's computer takes files uploaded from here only when it says so (mailUpload).
+        onAttach={readMailCard(html) && (!remote || remote.mailUpload) ? inline => {
+          const mail = readMailCard(html)!;
+          const remoteSource = remoteRef.current;
+          if (remoteSource && inline) return;
+          setFormBusy(true);
+          const delivery = formDelivery.current.then(async () => {
+            if (!remoteSource) return dispatchGhostCardAction(callId,
+              `mail:${inline ? 'image' : 'attach'}:${mail.key}`, { formValues: formState.current.values }).then(r => r.ok);
+            // The file is chosen and uploaded on this computer; only its transfer reference goes over.
+            const picked = await window.electronAPI.ghosts.uploadRemoteMailAttachment(remoteSource.deviceId);
+            if (!picked.ok) return false;
+            if (!picked.attachment) return true;
+            return dispatchGhostCardAction(callId, `mail:attach:${mail.key}`,
+              { formValues: formState.current.values, mailAttachment: picked.attachment }).then(r => r.ok);
+          });
+          formDelivery.current = delivery;
+          if (sessionId) trackGhostCardFormDelivery(sessionId, `${callId}:${editorId}`, delivery);
+          void delivery.then(ok => { if (!ok) toast.error(t('chat.ghostCall.attachmentNotAdded')); }).finally(() => setFormBusy(false));
+        } : undefined}
+        onChange={values => {
+          formState.current.values = values;
+          if (changeAction) {
+            const delivery = formDelivery.current.then(() => dispatchGhostCardAction(callId, changeAction, { formValues: values, formChange: true })
+              .then(result => result.ok));
+            formDelivery.current = delivery;
+            if (sessionId) trackGhostCardFormDelivery(sessionId, `${callId}:${editorId}`, delivery);
+            void delivery.then(ok => { if (!ok) toast.error(t('chat.ghostCall.formSyncFailed')); });
+          }
+        }} /> : null}
+      {/* Editable forms share a frame with their plugin-provided footer.
+          Ordinary plugin posters keep their original transparent canvas. */}
+      <div className={formFields ? 'relative overflow-hidden rounded-b-xl border-t border-border' : 'relative overflow-hidden rounded-xl'}>
         <iframe
           ref={iframeRef}
           sandbox="allow-same-origin"
-          srcDoc={buildCardSrcDoc(renderedCardHtml, themeVars)}
-          onLoad={attachClickBridge}
+          srcDoc={initialDocumentRef.current}
+          onLoad={() => {
+            syncCardDocument(true);
+            // Keyboard events in the sandbox document do not bubble to the popover.
+            const doc = iframeRef.current?.contentDocument;
+            if (onEscapeRef.current && doc?.documentElement && doc.documentElement.dataset.xdtEscapeBridged !== '1') {
+              doc.documentElement.dataset.xdtEscapeBridged = '1';
+              doc.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') { event.preventDefault(); onEscapeRef.current?.(); }
+              });
+            }
+          }}
           title={ariaTitle}
           className="block w-full border-0"
           style={{
@@ -633,6 +1160,7 @@ function GhostCardCanvas({
           </div>
         ) : null}
       </div>
+      {sessionLinks.map((element, index) => <GhostCardSessionLink key={index} element={element} />)}
       {/* iframe 子文档不在宿主 querySelector 范围内。镜像零尺寸标记让既有
           DOM 位置映射仍看到完整顺序，避免相同 URL 的普通附件被错定位到
           插件图片；真正的图片和点击处理仍留在沙箱 iframe 内。 */}
@@ -656,6 +1184,28 @@ function GhostCardCanvas({
           onTextChange={setPromptText}
           onSubmit={submitPrompt}
           onCancel={() => setPromptAsk(null)}
+        />
+      ) : null}
+      {remotePrompt?.kind === 'model' ? (
+        <RemoteCardModelRequest key={remotePrompt.request.requestId} prompt={remotePrompt} />
+      ) : null}
+      {modelAsk ? (
+        <GhostCardModelSelect
+          rect={modelAsk.rect}
+          initial={modelAsk.initial}
+          clearOption={modelAsk.clearAction && modelAsk.clearLabel ? {
+            label: modelAsk.clearLabel,
+            selected: modelAsk.initial === null,
+            onSelect: () => {
+              void dispatchGhostCardAction(callId, modelAsk.clearAction!)
+                .then((r) => { if (!r.ok) toast.error(t('chat.ghostCall.modelSelectFailed')); });
+            },
+          } : undefined}
+          onSelect={(route) => {
+            void dispatchGhostCardAction(callId, modelAsk.actionId, { modelSelection: route })
+              .then((r) => { if (!r.ok) toast.error(t('chat.ghostCall.modelSelectFailed')); });
+          }}
+          onClose={() => setModelAsk(null)}
         />
       ) : null}
       {linkAsk ? (
@@ -685,6 +1235,7 @@ function GhostCardCanvas({
             />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" sideOffset={2}>
+            <DownloadImageMenuItem src={imgMenu.src} />
             <DropdownMenuItem onClick={() => void copyMenuImage()}>
               <Copy className="mr-2 h-4 w-4" />
               {t('chat.media.copyImage')}
@@ -777,11 +1328,8 @@ export function GhostToolCard({
   running: boolean;
   sessionId?: string;
 }): ReactNode {
-  const { t } = useTranslation();
-  const installedGhosts = useInstalledGhosts();
-  const ghost = installedGhosts.find((g) => g.manifest.id === ghostId);
-  const name = ghost?.manifest.name ?? ghostId;
-  const icon = ghost?.iconDataUrl ?? null;
+  const { t, i18n } = useTranslation();
+  const { name, icon, externalLinks } = useGhostCardOwner(callId, ghostId, i18n.language);
   // 主机主题变量块(白名单 token → :root):注进 srcDoc 头部,意识可选用
   // var(--xxx) 跟主题。主题切换时该串变化 → srcDoc 变化 → iframe 重载。
   const themeVars = useGhostCardThemeVars();
@@ -810,13 +1358,24 @@ export function GhostToolCard({
   const ownWorking = ownEntry?.status === 'ready' && ownEntry.state === 'working';
   const effectiveRunning = running || ownWorking;
 
+  const mail = readMailCard(html);
+  const legacyMail = isLegacyMailCard(html);
+  const history = legacyMail;
+  const historyFields = mail?.fields ?? readGhostCardForm(html);
   const ariaTitle = t('chat.ghostCall.cardAria', { name, tool: toolName });
+
+  if (readGhostCardSupersededBy(html)) return null;
 
   return (
     <div
-      className="flex flex-col"
-      style={{ maxWidth: CARD_MAX_WIDTH }}
+      className="flex min-w-0 flex-col"
+      style={{
+        maxWidth: mail || legacyMail
+          ? 'min(100%, max(480px, 75%))'
+          : isFullWidthGhostCardHtml(html) ? '100%' : CARD_MAX_WIDTH,
+      }}
       aria-label={ariaTitle}
+      data-mail-call-id={mail ? callId : undefined}
     >
       {/* ── 归属小 chip(主机唯一主观渲染;意识不可触)──────────────────
           收敛自旧整宽身份 bar:只留"这块内容由某意识渲染"的信任签名——幽灵
@@ -876,7 +1435,8 @@ export function GhostToolCard({
         >
           {toolName ? (
             <div
-              className="mb-1 inline-block rounded px-1.5 py-px font-mono text-10"
+              // design: intrinsic-geometry — 行内代码，与 Markdown 行内代码同为 6px（DESIGN.md §5 内容排版）
+              className="mb-1 inline-block rounded-[6px] px-1.5 py-px font-mono text-10"
               style={{ backgroundColor: 'var(--surface-chip)', color: 'var(--text-secondary)' }}
             >
               {toolName}
@@ -898,7 +1458,16 @@ export function GhostToolCard({
       ) : null}
 
       {/* ── 母卡画布 ─────────────────────────────────────────────────── */}
-      <GhostCardCanvas
+      {mail?.state === 'deleted' ? (
+        <div role="status" className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-[var(--surface-elevated)] px-3 py-2 text-sm text-muted-foreground">
+          <span className="shrink-0">{mailCardStatus(mail)}</span>
+          {mail.fields.find(f => f.name === 'subject')?.value && <span className="truncate" title={mail.fields.find(f => f.name === 'subject')?.value}>
+            · {mail.fields.find(f => f.name === 'subject')?.value}
+          </span>}
+        </div>
+      ) : history ? (
+        <GhostMailHistory fields={historyFields ?? []} legacy={legacyMail} />
+      ) : <GhostCardCanvas
         callId={callId}
         html={html}
         animatedHtml={animatedHtml}
@@ -907,8 +1476,8 @@ export function GhostToolCard({
         themeVars={themeVars}
         ariaTitle={ariaTitle}
         sessionId={sessionId}
-        allowExternalLinks={ghost?.manifest.card?.externalLinks}
-      />
+        allowExternalLinks={externalLinks}
+      />}
 
       {/* ── 衍生卡(card-action 触发的新结果;母卡保留,可反复抽卡)────────
           每张是视觉独立的新卡片:间距拉开 + 精简归属 chip(无参数展开),
@@ -954,7 +1523,7 @@ export function GhostToolCard({
               themeVars={themeVars}
               ariaTitle={ariaTitle}
               sessionId={sessionId}
-              allowExternalLinks={ghost?.manifest.card?.externalLinks}
+              allowExternalLinks={externalLinks}
             />
           </div>
         );

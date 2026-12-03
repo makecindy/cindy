@@ -15,7 +15,9 @@ import { ChevronDown, ChevronRight, ExternalLink, RefreshCw, SquarePen } from 'l
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
 import { normalizeWorkingDir } from '@/features/cc-agent/lib/projectGrouping';
+import { useProjectLabel } from '../hooks/useProjectLabel';
 import type { Schedule, SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from './TaskListCell';
@@ -60,6 +62,14 @@ interface Props {
   onResizeStart: (e: React.PointerEvent) => void;
   /** Double click on resize handle，重置默认宽度。 */
   onResizeReset: () => void;
+  /** Number of paused PR follow-up automations in the current scope (even if hidden by statusFilter). */
+  pausedPrCount?: number;
+  /** True while batch resume or merged-PR cleanup is running. */
+  pausedPrBusy?: boolean;
+  /** Resume all paused PR follow-up automations in the current scope. */
+  onResumeAllPausedPrs?: () => void | Promise<void>;
+  /** Check live GitHub/GitLab status for paused PR automations and clean up merged/closed ones. */
+  onCleanMergedPausedPrs?: () => void | Promise<void>;
 }
 
 export function TaskListPane({
@@ -85,9 +95,14 @@ export function TaskListPane({
   width,
   onResizeStart,
   onResizeReset,
+  pausedPrCount = 0,
+  pausedPrBusy = false,
+  onResumeAllPausedPrs,
+  onCleanMergedPausedPrs,
 }: Props) {
   const { t } = useTranslation();
   const [collapsed, toggleCollapsed] = useCollapsedProjects();
+  const projectLabel = useProjectLabel();
   const waitingScheduleIds = useMemo(
     () => new Set(runtimeSnapshot?.waitingSchedules.map((waiting) => waiting.scheduleId) ?? []),
     [runtimeSnapshot],
@@ -101,6 +116,12 @@ export function TaskListPane({
           .filter((run) => run.phase === 'queued')
           .map((run) => run.scheduleId),
       ),
+    [runtimeSnapshot],
+  );
+  // 连续被顺延的任务（原因见 lastReason）：不占执行槽，也没有运行记录，
+  // 单独投影到副标题，避免长时间顺延时界面看起来像正常静默等待下次触发。
+  const deferredByScheduleId = useMemo(
+    () => new Map((runtimeSnapshot?.deferredSchedules ?? []).map((item) => [item.scheduleId, item])),
     [runtimeSnapshot],
   );
   const groups = useMemo(() => {
@@ -123,7 +144,7 @@ export function TaskListPane({
             ? t('newChat.folderPicker.dialogue')
             : key === OTHER_GROUP_KEY
               ? t('scheduler.list.section.otherGroup')
-              : lastPathSegment(items[0].workingDir ?? key),
+              : projectLabel(items[0].workingDir ?? key),
         schedules: sortWithinGroup(items),
         hasProjectSchedules: items.some((s) => s.source === 'project'),
       }))
@@ -134,7 +155,7 @@ export function TaskListPane({
         if (b.workingDir === DIALOGUE_GROUP_KEY) return -1;
         return 0;
       });
-  }, [schedules, t]);
+  }, [schedules, t, projectLabel]);
 
   return (
     <aside
@@ -144,10 +165,55 @@ export function TaskListPane({
         'border-r border-[var(--cmd-palette-border)]',
       )}
     >
-      <div className="flex shrink-0 items-center justify-between px-[10px] pb-2 pt-[14px]">
+      <div className="flex shrink-0 items-center justify-between px-2.5 pb-2 pt-3.5">
         <TaskListFilterPopover value={statusFilter} onChange={onStatusFilterChange} />
         <span className="text-11 text-[var(--settings-section-desc)]">{schedules.length}</span>
       </div>
+      {pausedPrCount > 0 && (onResumeAllPausedPrs || onCleanMergedPausedPrs) && (
+        <div className="mx-3 mb-2 flex shrink-0 flex-col gap-1.5 rounded-lg border border-[var(--cmd-palette-border)] bg-[var(--chat-input-chip-bg)] px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-11 font-medium text-[var(--msg-assistant-text)]">
+              {t('scheduler.pause.prBarTitle', { count: pausedPrCount })}
+            </span>
+            {statusFilter === 'active' && (
+              <button
+                type="button"
+                onClick={() => onStatusFilterChange('paused')}
+                className="shrink-0 rounded text-11 text-[var(--cmd-palette-item-meta)] underline-offset-2 hover:text-[var(--msg-assistant-text)] hover:underline"
+              >
+                {t('scheduler.pause.viewPaused')}
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {onResumeAllPausedPrs && (
+              <Button
+                variant="secondary"
+                size="xs"
+                compact
+                disabled={pausedPrBusy}
+                onClick={() => void onResumeAllPausedPrs()}
+                className="text-11"
+              >
+                {t('scheduler.pause.resumeAll')}
+              </Button>
+            )}
+            {onCleanMergedPausedPrs && (
+              <Button
+                variant="secondary"
+                size="xs"
+                tone="quiet"
+                compact
+                loading={pausedPrBusy}
+                onClick={() => void onCleanMergedPausedPrs()}
+                className="text-11"
+              >
+                {pausedPrBusy ? t('scheduler.pause.checking') : t('scheduler.pause.cleanMerged')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-4">
         {groups.map((group) => {
           const isCollapsed = collapsed.has(group.workingDir);
@@ -155,7 +221,7 @@ export function TaskListPane({
             <div key={group.workingDir} className="flex flex-col">
               <div
                 className={cn(
-                  'flex h-8 items-center gap-1.5 rounded-md px-1.5',
+                  'flex h-8 items-center gap-1.5 rounded-lg px-1.5',
                   'cursor-pointer text-xs font-medium text-[var(--msg-assistant-text)] transition-colors',
                   'hover:bg-[var(--surface-hover)]',
                 )}
@@ -186,7 +252,7 @@ export function TaskListPane({
                         e.stopPropagation();
                         onCreateProjectSchedule(group.workingDir);
                       }}
-                      className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                      className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
                     >
                       <SquarePen size={14} strokeWidth={2} />
                     </button>
@@ -204,7 +270,7 @@ export function TaskListPane({
                           e.stopPropagation();
                           void onOpenProjectConfig(group.workingDir);
                         }}
-                        className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
                       >
                         <ExternalLink size={12} strokeWidth={2} />
                       </button>
@@ -216,7 +282,7 @@ export function TaskListPane({
                           e.stopPropagation();
                           void onReloadProject(group.workingDir);
                         }}
-                        className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[var(--cmd-palette-item-meta)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
                       >
                         <RefreshCw size={12} strokeWidth={2} />
                       </button>
@@ -224,7 +290,7 @@ export function TaskListPane({
                   )}
               </div>
               {!isCollapsed && (
-                <ul className="flex flex-col gap-1 pt-1 pl-[18px]">
+                <ul className="flex flex-col gap-1 pt-1 pl-4">
                   {group.schedules.map((s) => (
                     <li key={s.id}>
                       <TaskListCell
@@ -256,6 +322,7 @@ export function TaskListPane({
                             : undefined
                         }
                         queuedForSession={queuedScheduleIds.has(s.id)}
+                        deferredForSession={deferredByScheduleId.get(s.id)}
                       />
                     </li>
                   ))}
@@ -273,7 +340,7 @@ export function TaskListPane({
         role="separator"
         aria-orientation="vertical"
         aria-label={t('scheduler.list.resizeAria')}
-        className="group/handle absolute right-0 top-0 z-10 h-full w-[4px] cursor-col-resize"
+        className="group/handle absolute right-0 top-0 z-raised h-full w-[4px] cursor-col-resize"
         onPointerDown={onResizeStart}
         onDoubleClick={onResizeReset}
       >
@@ -327,6 +394,3 @@ function sortWithinGroup(items: Schedule[]): Schedule[] {
   });
 }
 
-function lastPathSegment(input: string): string {
-  return input.split(/[\\/]/).filter(Boolean).pop() ?? input;
-}
