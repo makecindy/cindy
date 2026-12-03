@@ -1032,12 +1032,18 @@ it('waits for auto-unlock to finish before reapplying a remembered resolution', 
     biometricAvailable: boolean;
     biometricVerification: boolean;
   }>();
-  const credential = vi.fn(() => unlock.promise);
+  const settings = {
+    available: true, autoUnlock: true, biometricAvailable: false, biometricVerification: false,
+  };
+  const credential = vi.fn(async (_generation: number, action: string) =>
+    action === 'settings' ? settings : unlock.promise);
   const f = await fixture(undefined, true, {
     caps: { platform: 'darwin', autoControl: true },
     remembered: { kind: 'mode', modeId: '4k', width: 3840, height: 2160 },
     api: { credential },
   });
+  expect(snapshot.credential).toEqual(settings);
+  expect(credential).toHaveBeenCalledExactlyOnceWith(1, 'settings', undefined);
   present();
   await vi.advanceTimersByTimeAsync(0);
   expect(credential).toHaveBeenCalledWith(1, 'unlock', undefined);
@@ -1050,6 +1056,15 @@ it('waits for auto-unlock to finish before reapplying a remembered resolution', 
   });
   await vi.advanceTimersByTimeAsync(0);
   expect(f.resolution).toHaveBeenCalledExactlyOnceWith('4k');
+});
+
+it('keeps the enabled local setting when remote authentication fails after the first frame', async () => {
+  const settings = { available: true, autoUnlock: true, biometricAvailable: true, biometricVerification: true };
+  const credential = vi.fn().mockResolvedValueOnce(settings).mockRejectedValueOnce(new Error('CREDENTIAL_UNLOCK_UNAVAILABLE'));
+  await fixture(undefined, false, { caps: { platform: 'darwin' }, api: { credential } });
+  present();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(snapshot).toMatchObject({ credential: settings, credentialBusy: false, credentialNotice: 'credentialUnlockUnavailable' });
 });
 
 // GX102/X11: an unsupported backend must not ask users to re-enable permissions.

@@ -1782,6 +1782,7 @@ export function RemoteDesktopSession({
         if (
           pipEnabledRef.current &&
           NativeRemoteDesktopView &&
+          !securityRef.current.isAuthenticating() &&
           !presentation.current &&
           !settingInFlight.current
         )
@@ -2835,6 +2836,7 @@ export function RemoteDesktopSession({
       !caps?.backgroundViewing ||
       (NativeRemoteDesktopView ? !frameReady : !canPip) ||
       !remotePresentation ||
+      securityRef.current.isAuthenticating() ||
       (controlInFlight.current && !restoration) ||
       settingInFlight.current
     ) {
