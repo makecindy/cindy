@@ -38,8 +38,6 @@ const REMOTE_STOP_CHANNELS: ReadonlySet<string> = new Set([
   'maker:abort-session',
   'maker:input:stop',
   'maker:close-session',
-  'maker:goal:pause',
-  'maker:goal:clear',
 ]);
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -64,22 +62,18 @@ const SESSION_CONTROL_EXECUTE_SUBACTIONS: ReadonlySet<string> = new Set([
   'compact',
 ]);
 
-function classifySessionHandoffCommand(args: readonly unknown[]): 'execute' | 'stop' | 'ignore' {
+function isSessionHandoffExecutionCommand(args: readonly unknown[]): boolean {
   const req = recordOf(args[0]);
-  if (!req) return 'ignore';
+  if (!req) return false;
   const action = req.action;
-  if (action === undefined) return 'execute';
-  if (typeof action !== 'string') return 'ignore';
-  if (SESSION_HANDOFF_EXECUTE_ACTIONS.has(action)) return 'execute';
-  if (action === 'stop-turn') return 'stop';
+  if (action === undefined) return true;
+  if (typeof action !== 'string') return false;
+  if (SESSION_HANDOFF_EXECUTE_ACTIONS.has(action)) return true;
   if (action === 'control-session') {
     const subAction = recordOf(req.control)?.action;
-    if (typeof subAction === 'string' && SESSION_CONTROL_EXECUTE_SUBACTIONS.has(subAction)) {
-      return 'execute';
-    }
-    if (subAction === 'pause') return 'stop';
+    return typeof subAction === 'string' && SESSION_CONTROL_EXECUTE_SUBACTIONS.has(subAction);
   }
-  return 'ignore';
+  return false;
 }
 
 export function isRemoteExecutionChannel(channel: string): boolean {
@@ -89,7 +83,7 @@ export function isRemoteExecutionChannel(channel: string): boolean {
 export function isRemoteExecutionCommand(channel: string, args: readonly unknown[]): boolean {
   if (!REMOTE_EXECUTION_CHANNELS.has(channel)) return false;
   if (channel === DL_SESSION_HANDOFF_CHANNEL) {
-    return classifySessionHandoffCommand(args) === 'execute';
+    return isSessionHandoffExecutionCommand(args);
   }
   return true;
 }
@@ -113,7 +107,7 @@ export function extractRemoteCommandSessionId(
       ?? nonEmptyString(res?.sessionId);
   }
   if (channel === DL_SESSION_HANDOFF_CHANNEL) {
-    if (classifySessionHandoffCommand(args) !== 'execute') return undefined;
+    if (!isSessionHandoffExecutionCommand(args)) return undefined;
     const res = recordOf(result);
     const req = recordOf(args[0]);
     return nonEmptyString(res?.targetSessionId)
@@ -135,11 +129,7 @@ export function extractRemoteStopSessionId(
   channel: string,
   args: readonly unknown[],
 ): string | undefined {
-  if (channel === DL_SESSION_HANDOFF_CHANNEL) {
-    if (classifySessionHandoffCommand(args) !== 'stop') return undefined;
-    return nonEmptyString(recordOf(args[0])?.sessionId);
-  }
-  if (!REMOTE_STOP_CHANNELS.has(channel)) return undefined;
+  if (!isRemoteStopChannel(channel)) return undefined;
   return nonEmptyString(args[0]);
 }
 

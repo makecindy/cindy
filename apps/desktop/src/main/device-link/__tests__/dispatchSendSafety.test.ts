@@ -1942,6 +1942,42 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     expect(getUpdateRelaunchControllers()).toEqual([]);
   });
 
+  it.each([
+    { name: 'goal clear', channel: 'maker:goal:clear', args: ['s-control'], result: undefined },
+    { name: 'goal pause', channel: 'maker:goal:pause', args: ['s-control'], result: undefined },
+    {
+      name: 'handoff execution pause',
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'control-session', sessionId: 's-control', control: { action: 'pause' } }],
+      result: { ok: true, result: { executionPaused: true, queuePaused: true } },
+    },
+    {
+      name: 'handoff graceful stop',
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'stop-turn', sessionId: 's-control' }],
+      result: { ok: true, status: 'waiting-for-safe-point', turnGeneration: 1 },
+    },
+  ])('keeps a running remote turn after $name until its terminal event', async ({ channel, args, result }) => {
+    __testing.setActiveClient(mkClient() as never);
+    registry.register('maker:send', () => ({ ok: true }));
+    registry.register(channel, () => result);
+    const deviceId = 'mac-3';
+    const sessionId = 's-control';
+    const executing = [{ deviceId, name: deviceId, activity: 'executing' }];
+
+    await expect(runInvoke(deviceId, { channel: 'maker:send', args: [sessionId, 'hi'] }))
+      .resolves.toMatchObject({ ok: true });
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running' });
+
+    await expect(runInvoke(deviceId, { channel, args })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual(executing);
+    expect(getUpdateRelaunchControllers()).toEqual(executing);
+
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'completed' });
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
   it('tracks maker:review:start via reviewerSessionId and ignores read-only session handoff probes', async () => {
     const client = mkClient();
     __testing.setActiveClient(client as never);
@@ -1964,19 +2000,6 @@ describe('modern link-open and viewing vs executing controller activity', () => 
       { deviceId: 'mac-3', name: 'mac-3', activity: 'executing' },
     ]);
     __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 'rev-s1', phase: 'completed' });
-    expect(getActiveControllers()).toEqual([]);
-
-    // handoff stop-turn clears an active executing session instead of starting one.
-    registry.register('maker:send', () => ({ ok: true }));
-    await expect(runInvoke('mac-3', { channel: 'maker:send', args: ['s-2', 'hi'] }))
-      .resolves.toMatchObject({ ok: true });
-    expect(getActiveControllers()).toEqual([
-      { deviceId: 'mac-3', name: 'mac-3', activity: 'executing' },
-    ]);
-    await expect(runInvoke('mac-3', {
-      channel: DL_SESSION_HANDOFF_CHANNEL,
-      args: [{ action: 'stop-turn', sessionId: 's-2' }],
-    })).resolves.toMatchObject({ ok: true });
     expect(getActiveControllers()).toEqual([]);
   });
 });
