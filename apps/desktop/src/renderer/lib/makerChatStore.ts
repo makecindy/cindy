@@ -4,6 +4,8 @@ import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-for
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
+import { markInboxDisposition, settleInboxDisposition, type InboxClearOrigin } from '@/features/cc-agent/sidebar/inboxClearCelebration';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
@@ -1250,6 +1252,7 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
+  settleInboxReply?: SendMessageOpts['settleInboxReply'];
   /** Media needed by either dispatch or composer recovery while this item is pending. */
   attachmentUrls: string[];
   /** 点击时副作用中必须等附件烧录成功的部分（当前为自动起名）。 */
@@ -1826,6 +1829,7 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
+    settleInboxReply: opts?.settleInboxReply,
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -2009,6 +2013,9 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  const settleInboxReply = record.settleInboxReply;
+  record.settleInboxReply = undefined;
+  settleInboxReply?.(true);
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -2256,7 +2263,9 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 
 function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   const records = remoteOptimisticSends.get(sessionId);
+  const record = records?.get(clientId);
   const deleted = records?.delete(clientId) === true;
+  record?.settleInboxReply?.(false);
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
   cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
   const removed = remoteOptimisticLocallyRemoved.get(sessionId);
@@ -2267,7 +2276,9 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
 }
 
 function clearRemoteOptimisticSendsForSession(sessionId: string): void {
+  const records = remoteOptimisticSends.get(sessionId);
   const deleted = remoteOptimisticSends.delete(sessionId);
+  for (const record of records?.values() ?? []) record.settleInboxReply?.(false);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
   clearRemoteOptimisticRetryTimer(sessionId);
@@ -17200,6 +17211,8 @@ function maybeAutoNameUnnamedSession(
  * 不能丢)。
  */
 type SendMessageOpts = {
+  sendOrigin?: InboxClearOrigin;
+  settleInboxReply?: (accepted: boolean) => void;
   /** Reuse the bubble already displayed during remote creation. */
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
@@ -17336,6 +17349,16 @@ function sendMessage(
   }
   const clearGenerationAtStart =
     remoteScopeAtStart?.clearGeneration ?? rendererClearGenerationBySession.get(sessionId) ?? 0;
+  const sendOwner = getDataOwnerGeneration();
+  const replyRowKey = opts?.sendOrigin
+    ? sessionRowKey({ id: sessionId, deviceLinkDeviceId: remoteScopeAtStart?.deviceId })
+    : null;
+  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey, { origin: opts?.sendOrigin }) : null;
+  const settleInboxReply = (accepted: boolean) => {
+    if (!replyRowKey || !replyAttempt) return;
+    settleInboxDisposition(replyRowKey, replyAttempt, accepted && isDataOwnerGenerationCurrent(sendOwner));
+  };
+  if (replyAttempt && remoteScopeAtStart) opts = { ...opts, settleInboxReply };
 
   // 共享发送边界兜住 composer 之外的入口（编辑重发、恢复等）。ChatInput 会从引用
   // 水合阶段先持有一层 token；这里允许嵌套登记，确保未来新增调用方也不会绕过
@@ -17456,10 +17479,12 @@ function sendMessage(
     },
   ).then(
     (ok) => {
+      if (!remoteScopeAtStart || !ok) settleInboxReply(ok);
       if (!ok) clearSessionStarting(sessionId);
       return ok;
     },
     (err) => {
+      settleInboxReply(false);
       clearSessionStarting(sessionId);
       throw err;
     },
@@ -19243,6 +19268,42 @@ function updateSystemCardData(
 // or lost receipt rechecks Host state, keeping a still-pending card and draft.
 const questionDecisionsInFlight = new Set<string>();
 
+function inboxReplyRowKey(sessionId: string, deviceId?: string): string {
+  return sessionRowKey({
+    id: sessionId,
+    deviceLinkDeviceId:
+      deviceId ?? getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId),
+  });
+}
+
+function resolveConfirmWithInboxDisposition(
+  sessionId: string,
+  requestId: string,
+  decision: Record<string, unknown>,
+  clearPending: () => void,
+  errorMessage: string,
+  deviceId?: string,
+): void {
+  const owner = getDataOwnerGeneration();
+  const replyRowKey = inboxReplyRowKey(sessionId, deviceId);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  clearPending();
+
+  makerApiFor(sessionId)
+    .resolveInteraction(requestId, decision)
+    .then((receipt) => {
+      settleInboxDisposition(
+        replyRowKey,
+        replyAttempt,
+        receipt?.accepted === true && isDataOwnerGenerationCurrent(owner),
+      );
+    })
+    .catch((err) => {
+      settleInboxDisposition(replyRowKey, replyAttempt, false);
+      log.error(errorMessage, err);
+    });
+}
+
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -19258,6 +19319,9 @@ function submitQuestionDecision(
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
   const origin = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const replyRowKey = decision.dismissed === true ? null : inboxReplyRowKey(sessionId, targetDevice);
+  const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey) : null;
+  let replyAccepted = false;
   const isSameSession = () => isDataOwnerGenerationCurrent(owner) &&
     (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
     (targetDevice
@@ -19276,6 +19340,7 @@ function submitQuestionDecision(
       ]);
       if (!isCurrent()) return;
       if (receipt?.accepted !== true) throw new Error('Interaction decision was not accepted');
+      replyAccepted = true;
       bumpInteractionReconcileEpoch(sessionId);
       onAccepted();
     } catch (error) {
@@ -19310,6 +19375,7 @@ function submitQuestionDecision(
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     } finally {
       if (timer) clearTimeout(timer);
+      if (replyRowKey && replyAttempt) settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
       questionDecisionsInFlight.delete(key);
       // A relay reset invalidates old receipts, but the same pending card must become retryable.
       if (isSameSession()) onSettled?.();
@@ -19608,6 +19674,9 @@ async function sendProtectedQuestionSupplement(
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const origin = getStickySessionDeviceId(sessionId);
+  const replyRowKey = inboxReplyRowKey(sessionId, origin);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  let replyAccepted = false;
   // A protected reply outlives the original turn. Terminal events invalidate
   // queue snapshots, not this draft; operation responses keep their own guard.
   const current = () => isDataOwnerGenerationCurrent(owner) &&
@@ -19640,6 +19709,7 @@ async function sendProtectedQuestionSupplement(
     );
     if (!current()) return;
     if (!needsSupplement) {
+      replyAccepted = true;
       setState(sessionId, (s) => ({ ...s, ...removePendingQuestion(s, requestId, true) }));
       syncAskUserDraftAttachmentUrls();
       return;
@@ -19674,6 +19744,7 @@ async function sendProtectedQuestionSupplement(
         touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
       });
       if (steered === true) {
+        replyAccepted = true;
         if (current()) clear();
         return;
       }
@@ -19688,6 +19759,7 @@ async function sendProtectedQuestionSupplement(
       projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
     }
     if (!current()) return;
+    replyAccepted = true;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     clear();
   } catch (error) {
@@ -19696,6 +19768,7 @@ async function sendProtectedQuestionSupplement(
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     }
   } finally {
+    settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
     questionDecisionsInFlight.delete(key);
   }
 }
@@ -19859,6 +19932,10 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
     !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
   bumpInteractionReconcileEpoch(sessionId);
 
+  const replyRowKey = inboxReplyRowKey(sessionId, stickyDevice ?? origin);
+  const replyAttempt = markInboxDisposition(replyRowKey);
+  let replyAccepted = false;
+
   update({ submitting: true, submissionFailed: false });
 
   // Bound both local IPC and remote delivery; a lost reply must not disable the
@@ -19887,6 +19964,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
           ? result.updatedPermissions
           : undefined,
       }));
+      replyAccepted = receipt?.accepted === true && isCurrent();
       if (!hasCurrentCard()) return;
       if (receipt?.accepted === true) {
         bumpInteractionReconcileEpoch(sessionId);
@@ -19911,6 +19989,8 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult,
       }
       if (!hasCurrentCard()) return;
       update({ submitting: false, submissionFailed: true });
+    } finally {
+      settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
     }
   })();
 }
@@ -19953,11 +20033,14 @@ function respondToIssueConfirm(
   bumpInteractionReconcileEpoch(sessionId);
 
   // 先清 UI,再回包(同 respondToPermission 的时序)。
-  setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null }));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
-    .catch((err) => log.error('Failed to respond to issue confirm:', err));
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    result,
+    () => setState(sessionId, (s) => ({ ...s, pendingIssueConfirm: null })),
+    'Failed to respond to issue confirm:',
+    device,
+  );
 }
 
 function parseRenameSessionsConfirmItem(
@@ -19997,11 +20080,13 @@ function respondToRenameSessionsConfirm(
   const { requestId } = state.pendingRenameSessionsConfirm;
   bumpInteractionReconcileEpoch(sessionId);
 
-  setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null }));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
-    .catch((err) => log.error('Failed to respond to rename sessions confirm:', err));
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    result,
+    () => setState(sessionId, (s) => ({ ...s, pendingRenameSessionsConfirm: null })),
+    'Failed to respond to rename sessions confirm:',
+  );
 }
 
 /** ghost_grant_confirm 请求 payload 校验(shape 非法整条丢弃,不渲染半残卡)。 */
@@ -20126,11 +20211,14 @@ function respondToGhostGrantConfirm(
   }
 
   bumpInteractionReconcileEpoch(sessionId);
-  setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId));
-
-  makerApiFor(sessionId)
-    .resolveInteraction(requestId, { kind: 'ghost_grant_confirm', ...result })
-    .catch((err) => log.error('Failed to respond to ghost grant confirm:', err));
+  resolveConfirmWithInboxDisposition(
+    sessionId,
+    requestId,
+    { kind: 'ghost_grant_confirm', ...result },
+    () => setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId)),
+    'Failed to respond to ghost grant confirm:',
+    device,
+  );
 }
 
 /**
