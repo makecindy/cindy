@@ -417,6 +417,8 @@ export function ChatThreadListPanel({
   const headInFlightRef = useRef(false);
   const pendingLiveRefreshRef = useRef(false);
   const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateLimitUntilRef = useRef(0);
+  const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
   const liveInvalidationKey = useMemo(
     () => `${liveThreadsSignatureOf(threads)}\n${threadReadSignature ?? ''}`,
@@ -428,10 +430,48 @@ export function ChatThreadListPanel({
   const mountedRef = useRef(true);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  const clearScheduledLiveTimers = useCallback(() => {
+    if (liveRefreshTimerRef.current) {
+      clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = null;
+    }
+    if (rateLimitTimerRef.current) {
+      clearTimeout(rateLimitTimerRef.current);
+      rateLimitTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAfterRateLimit = useCallback(() => {
+    if (!mountedRef.current || !windowShownRef.current || !pendingLiveRefreshRef.current) return;
+    const remaining = rateLimitUntilRef.current - Date.now();
+    if (remaining <= 0) {
+      if (!headInFlightRef.current) {
+        pendingLiveRefreshRef.current = false;
+        runHeadFetchRef.current('live');
+      }
+      return;
+    }
+    if (rateLimitTimerRef.current) return;
+    rateLimitTimerRef.current = setTimeout(() => {
+      rateLimitTimerRef.current = null;
+      if (!mountedRef.current || !windowShownRef.current || !pendingLiveRefreshRef.current) return;
+      if (headInFlightRef.current) return;
+      if (Date.now() < rateLimitUntilRef.current) {
+        scheduleAfterRateLimit();
+        return;
+      }
+      pendingLiveRefreshRef.current = false;
+      runHeadFetchRef.current('live');
+    }, remaining);
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      clearScheduledLiveTimers();
+    };
+  }, [clearScheduledLiveTimers]);
 
   runHeadFetchRef.current = (mode: 'query' | 'live') => {
     if (!serverIndexEnabled) return;
@@ -440,6 +480,11 @@ export function ChatThreadListPanel({
     if (mode === 'live') {
       if (!windowShownRef.current || headInFlightRef.current) {
         pendingLiveRefreshRef.current = true;
+        return;
+      }
+      if (Date.now() < rateLimitUntilRef.current) {
+        pendingLiveRefreshRef.current = true;
+        scheduleAfterRateLimit();
         return;
       }
     }
@@ -473,6 +518,13 @@ export function ChatThreadListPanel({
         if (!mountedRef.current || seq !== requestSeqRef.current) return;
         headInFlightRef.current = false;
         if (!result.ok) {
+          const retryDeadline = result.retryAt !== undefined && Number.isFinite(result.retryAt)
+            ? result.retryAt
+            : result.errorCode === 'RATE_LIMITED' ? Date.now() + 5_000 : undefined;
+          if (retryDeadline !== undefined) {
+            rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, retryDeadline);
+            if (mode === 'live') pendingLiveRefreshRef.current = true;
+          }
           setServerState(previous => (mode === 'live' && previous.items.length > 0
             ? previous
             : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
@@ -487,13 +539,19 @@ export function ChatThreadListPanel({
             }
           }
           if (mode === 'live') {
-            setServerState(previous => ({
-              ...previous,
-              status: 'ready',
-              refreshing: false,
-              loadingMore: result.hasMore ? previous.loadingMore : false,
-              ...mergeBotGroupServerThreadHeadPage(previous, result),
-            }));
+            setServerState(previous => {
+              const merged = mergeBotGroupServerThreadHeadPage(previous, result);
+              return {
+                ...previous,
+                status: 'ready',
+                refreshing: false,
+                loadingMore: merged.paginationReset ? false : previous.loadingMore,
+                items: merged.items,
+                olderItems: merged.olderItems,
+                hasMore: merged.hasMore,
+                nextBefore: merged.nextBefore,
+              };
+            });
           } else {
             setServerState({
               status: 'ready',
@@ -508,8 +566,7 @@ export function ChatThreadListPanel({
           }
         }
         if (pendingLiveRefreshRef.current && windowShownRef.current) {
-          pendingLiveRefreshRef.current = false;
-          runHeadFetchRef.current('live');
+          scheduleAfterRateLimit();
         }
       } catch {
         if (!mountedRef.current || seq !== requestSeqRef.current) return;
@@ -518,8 +575,7 @@ export function ChatThreadListPanel({
           ? previous
           : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
         if (pendingLiveRefreshRef.current && windowShownRef.current) {
-          pendingLiveRefreshRef.current = false;
-          runHeadFetchRef.current('live');
+          scheduleAfterRateLimit();
         }
       }
     })();
@@ -533,38 +589,37 @@ export function ChatThreadListPanel({
         liveRefreshTimerRef.current = null;
         pendingLiveRefreshRef.current = true;
       }
+      if (rateLimitTimerRef.current) {
+        clearTimeout(rateLimitTimerRef.current);
+        rateLimitTimerRef.current = null;
+      }
       return;
     }
     if (pendingLiveRefreshRef.current && !headInFlightRef.current) {
-      pendingLiveRefreshRef.current = false;
-      runHeadFetchRef.current('live');
+      scheduleAfterRateLimit();
     }
-  }, [serverIndexEnabled, windowShown]);
+  }, [scheduleAfterRateLimit, serverIndexEnabled, windowShown]);
 
   useEffect(() => {
     if (!serverIndexEnabled) return;
     if (lastLiveSignatureRef.current === liveInvalidationKey) return;
     lastLiveSignatureRef.current = liveInvalidationKey;
-    if (!windowShownRef.current) {
-      if (liveRefreshTimerRef.current) {
-        clearTimeout(liveRefreshTimerRef.current);
-        liveRefreshTimerRef.current = null;
-      }
+    if (!windowShownRef.current || headInFlightRef.current) {
       pendingLiveRefreshRef.current = true;
       return;
     }
-    if (liveRefreshTimerRef.current) clearTimeout(liveRefreshTimerRef.current);
+    if (Date.now() < rateLimitUntilRef.current) {
+      pendingLiveRefreshRef.current = true;
+      scheduleAfterRateLimit();
+      return;
+    }
+    // Fixed coalescing deadline: keep an already-armed timer so continuous bursts cannot starve refreshes.
+    if (liveRefreshTimerRef.current) return;
     liveRefreshTimerRef.current = setTimeout(() => {
       liveRefreshTimerRef.current = null;
       runHeadFetchRef.current('live');
     }, 150);
-    return () => {
-      if (liveRefreshTimerRef.current) {
-        clearTimeout(liveRefreshTimerRef.current);
-        liveRefreshTimerRef.current = null;
-      }
-    };
-  }, [liveInvalidationKey, serverIndexEnabled]);
+  }, [liveInvalidationKey, scheduleAfterRateLimit, serverIndexEnabled]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -578,21 +633,15 @@ export function ChatThreadListPanel({
 
   useEffect(() => {
     if (!serverIndexEnabled) return;
-    if (liveRefreshTimerRef.current) {
-      clearTimeout(liveRefreshTimerRef.current);
-      liveRefreshTimerRef.current = null;
-    }
+    clearScheduledLiveTimers();
     runHeadFetchRef.current('query');
     return () => {
-      if (liveRefreshTimerRef.current) {
-        clearTimeout(liveRefreshTimerRef.current);
-        liveRefreshTimerRef.current = null;
-      }
+      clearScheduledLiveTimers();
       requestSeqRef.current += 1;
       headInFlightRef.current = false;
       pendingLiveRefreshRef.current = false;
     };
-  }, [debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
+  }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
 
   const handleLoadMore = useCallback(async () => {
     if (!serverIndexEnabled || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
@@ -611,6 +660,12 @@ export function ChatThreadListPanel({
       });
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       if (!result.ok) {
+        const retryDeadline = result.retryAt !== undefined && Number.isFinite(result.retryAt)
+          ? result.retryAt
+          : result.errorCode === 'RATE_LIMITED' ? Date.now() + 5_000 : undefined;
+        if (retryDeadline !== undefined) {
+          rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, retryDeadline);
+        }
         setServerState(previous => (previous.loadingMore
           ? { ...previous, loadingMore: false, loadMoreError: true }
           : previous));

@@ -1331,6 +1331,10 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   }, [valid, enabled, api, groupId]);
   const listThreads = useCallback(async (options: Omit<ChatThreadListOptions, 'members'> = {}, signal?: AbortSignal): Promise<ChatThreadListPage> => {
     if (!valid() || !enabled) throw new Error('OWNER_CHANGED');
+    const waitMs = api.rateLimitRemainingMs();
+    if (waitMs > 0) {
+      throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + waitMs });
+    }
     const members = page.current?.identity === identity ? page.current.page.snapshot.members : undefined;
     return api.client.listThreads(groupId, { ...options, ...(members ? { members } : {}) }, signal);
   }, [valid, enabled, identity, api, groupId]);

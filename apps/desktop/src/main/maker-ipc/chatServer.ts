@@ -279,6 +279,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   // An account/endpoint can ask the same snapshot through several independent callers.
   const pendingSnapshots = new Map<string, Promise<unknown>>();
   let snapshotRetryAt = 0;
+  let threadListRetryAt = 0;
   const incompleteDetails = new Map<string, DetailMetadata>();
   /**
    * Newest main-chat page per room, read only when the snapshot (newest 100 messages, topic replies
@@ -2638,7 +2639,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   const result = async <T>(fn: () => Promise<T>) => {
     try { return { ok: true as const, ...await fn() }; }
-    catch (error) { return { ok: false as const, errorCode: error instanceof z.ZodError ? 'INVALID_INPUT' : error instanceof Error ? missingGroupCode(error.message) : 'REQUEST_FAILED' }; }
+    catch (error) {
+      const retryAt = error instanceof WorkRequestDeferred ? error.retryAt
+        : rateLimitDeadline(error, SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
+      return {
+        ok: false as const,
+        errorCode: error instanceof z.ZodError ? 'INVALID_INPUT'
+          : retryAt !== undefined ? 'RATE_LIMITED'
+            : error instanceof Error ? missingGroupCode(error.message) : 'REQUEST_FAILED',
+        ...(retryAt !== undefined ? { retryAt } : {}),
+      };
+    }
   };
   // Share references resolve only through this edition's configured Share Server.
   const inviteToken = async (link: string) => {
@@ -2814,6 +2825,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }).strict().parse(input);
       const room = await groupRoom(i.groupId);
       if (!supportsGroupThreadIndex) throw new Error('UNSUPPORTED_OPERATION');
+      if (Date.now() < threadListRetryAt) throw new SnapshotReadDeferred(threadListRetryAt);
       const params = new URLSearchParams({
         limit: String(i.limit ?? 20),
         scope: i.scope ?? 'all',
@@ -2835,10 +2847,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         codeRefUrls?: string[];
       };
       const knownMembers = history()?.committedSnapshot<Snapshot>(room)?.members;
-      const [page, members] = await Promise.all([
-        api<{ threads: ServerThreadRow[]; hasMore: boolean; nextBefore: string | null }>(`/conversations/${room}/threads?${params}`),
-        knownMembers ? Promise.resolve(knownMembers) : api<Member[]>(`/conversations/${room}/members`),
-      ]);
+      let page: { threads: ServerThreadRow[]; hasMore: boolean; nextBefore: string | null };
+      let members: Member[];
+      try {
+        [page, members] = await Promise.all([
+          api<{ threads: ServerThreadRow[]; hasMore: boolean; nextBefore: string | null }>(`/conversations/${room}/threads?${params}`),
+          knownMembers ? Promise.resolve(knownMembers) : api<Member[]>(`/conversations/${room}/members`),
+        ]);
+      } catch (error) {
+        const deadline = rateLimitDeadline(error, SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
+        if (deadline !== undefined) {
+          threadListRetryAt = Math.max(threadListRetryAt, deadline);
+          throw new SnapshotReadDeferred(threadListRetryAt);
+        }
+        throw error;
+      }
       const projected: BotGroupThreadSummary[] = [];
       for (const row of page.threads ?? []) {
         const root = row.root;

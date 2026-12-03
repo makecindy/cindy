@@ -7951,6 +7951,122 @@ describe('sidebar topic reply navigation', () => {
     }
   });
 
+  // Unit, PR #15099 Codex Wave-4 (head-page gap reset + 429 retryAt cooldown + fixed coalescing deadline):
+  // Minimal input: page 1 (100) + page 2 (61) -> 429 (60s retryAt) during burst -> cooldown expiry -> gap head (130..111).
+  it('honors 429 retryAt deadlines, bounds burst wait, and resets pagination when a head-page gap occurs', async () => {
+    const id100 = '80000000-0000-4000-8000-000000000081';
+    const id61 = '80000000-0000-4000-8000-000000000082';
+    const id130 = '80000000-0000-4000-8000-000000000083';
+    const id111 = '80000000-0000-4000-8000-000000000084';
+    const id110 = '80000000-0000-4000-8000-000000000085';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: now - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt: now - 1_000 },
+    });
+
+    const calls: Array<Record<string, unknown>> = [];
+    let headCall = 0;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      calls.push(input);
+      if (input.before === '100') {
+        return Promise.resolve({ ok: true, threads: [makeRow(id61, 'Old 61', '61')], hasMore: true, nextBefore: '61' });
+      }
+      if (input.before === '111') {
+        return Promise.resolve({ ok: true, threads: [makeRow(id110, 'Gap 110', '110')], hasMore: true, nextBefore: '110' });
+      }
+      headCall += 1;
+      if (headCall === 1) {
+        return Promise.resolve({ ok: true, threads: [makeRow(id100, 'Head 100', '100')], hasMore: true, nextBefore: '100' });
+      }
+      if (headCall === 2) {
+        return Promise.resolve({ ok: false, errorCode: 'RATE_LIMITED', retryAt: Date.now() + 60_000 });
+      }
+      // Fresh head jumps strictly above prevMaxSeq (111 > 100): gap detected -> reset cursor to '111'.
+      return Promise.resolve({
+        ok: true,
+        threads: [makeRow(id130, 'Fresh 130', '130'), makeRow(id111, 'Fresh 111', '111')],
+        hasMore: true,
+        nextBefore: '111',
+      });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeRow(id100, 'Head 100', '100')],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Head 100');
+
+    // Load page 2 (seq 61, cursor '61').
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Old 61');
+
+    vi.useFakeTimers();
+    try {
+      // Rapid burst (<150ms apart): fixed coalescing deadline must still fire at 150ms (returns 429 with 60s retryAt).
+      for (let i = 1; i <= 4; i++) {
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          threadReadSignature: `r:${i}`,
+          threads: [makeRow(id100, `Head 100 burst ${i}`, '100')],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      }
+      expect(headCall).toBe(2);
+
+      // More updates during 60s cooldown must NOT trigger extra /threads requests.
+      for (let i = 5; i <= 7; i++) {
+        currentGroup = detail({
+          serverBacked: true,
+          supportsGroupThreadIndex: true,
+          threadReadSignature: `r:${i}`,
+          threads: [makeRow(id100, `Head 100 burst ${i}`, '100')],
+        });
+        await act(async () => {
+          for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+          await vi.advanceTimersByTimeAsync(500);
+        });
+      }
+      expect(headCall).toBe(2);
+
+      // Advance past 60s cooldown -> exactly one coalesced refresh runs, detects gap (111 > 100), resets pagination.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(headCall).toBe(3);
+      expect(within(panel).getByText('Fresh 130')).toBeTruthy();
+      expect(within(panel).queryByText('Old 61')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Next Load more starts from reset cursor '111' so intervening 'Gap 110' is reachable (never skipped).
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Gap 110');
+    expect(calls.some(call => call.before === '111')).toBe(true);
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

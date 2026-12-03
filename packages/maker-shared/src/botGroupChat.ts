@@ -471,7 +471,9 @@ export function botGroupThreadReadSignature(
 /**
  * Merge a freshly fetched head page of server-indexed threads with already-loaded older pages
  * (or an in-flight first "Load more" boundary) so live updates never discard paginated history,
- * drop pushed-down boundary items, or rewind `nextBefore`.
+ * drop pushed-down boundary items, or rewind `nextBefore`. If more than one full page became active
+ * between refreshes (a gap between `fresh.nextBefore` and previously loaded items), resets pagination
+ * to `fresh` instead of keeping an unreachable gap behind the old cursor.
  */
 export function mergeBotGroupServerThreadHeadPage(
   previous: {
@@ -491,6 +493,7 @@ export function mergeBotGroupServerThreadHeadPage(
   olderItems: BotGroupThreadSummary[];
   hasMore: boolean;
   nextBefore: string | null;
+  paginationReset: boolean;
 } {
   if (!fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
     return {
@@ -498,11 +501,33 @@ export function mergeBotGroupServerThreadHeadPage(
       olderItems: [],
       hasMore: fresh.hasMore,
       nextBefore: fresh.nextBefore,
+      paginationReset: !fresh.hasMore,
     };
   }
   const freshIds = new Set(fresh.threads.map(item => item.rootId));
   const olderIds = new Set(previous.olderItems.map(item => item.rootId));
   const freshBoundary = fresh.nextBefore && DECIMAL_SEQ.test(fresh.nextBefore) ? BigInt(fresh.nextBefore) : null;
+  let prevMaxSeq: bigint | null = null;
+  for (const item of previous.items) {
+    if (item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)) {
+      const seq = BigInt(item.lastReplySeq);
+      if (prevMaxSeq === null || seq > prevMaxSeq) prevMaxSeq = seq;
+    }
+  }
+  // If fresh head ends strictly above every previously loaded item (or has no seq/rootId overlap),
+  // intervening threads may have become active between refreshes; reset pagination to avoid skipping them.
+  const hasGap = freshBoundary !== null && prevMaxSeq !== null
+    ? freshBoundary > prevMaxSeq
+    : previous.items.length > 0 && !previous.items.some(item => freshIds.has(item.rootId));
+  if (hasGap) {
+    return {
+      items: [...fresh.threads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+      paginationReset: true,
+    };
+  }
   const preservedTail: BotGroupThreadSummary[] = [];
   const seenTail = new Set<string>();
   for (const item of previous.items) {
@@ -524,6 +549,7 @@ export function mergeBotGroupServerThreadHeadPage(
     olderItems: preservedTail,
     hasMore: preserveCursor ? previous.hasMore : fresh.hasMore,
     nextBefore: preserveCursor ? previous.nextBefore : fresh.nextBefore,
+    paginationReset: false,
   };
 }
 
@@ -1403,7 +1429,7 @@ export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): 
 
 
 /** Named, credential-free Desktop chat capabilities. Older/local-only hosts omit them. */
-export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string };
+export type ChatServerResult<T> = ({ ok: true } & T) | { ok: false; errorCode: string; retryAt?: number };
 export interface ChatMaskIdentity { id: string; name: string; avatarUrl: string | null }
 export interface ChatMaskSettings {
   access?: 'chat' | 'tools';
