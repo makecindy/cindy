@@ -282,7 +282,10 @@ import {
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
-import { noteExecutorBackgroundCommandWork } from './claude-session-background-activity.js';
+import {
+  clearPluginEngineBackgroundActivity,
+  noteExecutorBackgroundCommandWork,
+} from './claude-session-background-activity.js';
 import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
@@ -2651,6 +2654,8 @@ export function getMaker(): Maker {
         backgroundContinuation: () => _remoteExecBackgroundContinuation,
         // 回合先结束、cindy_exec 后台命令还在本机跑：任务列表与状态栏显示仍在后台工作。
         backgroundCommandWork: noteExecutorBackgroundCommandWork,
+        // 远程插件引擎连接释放旧远端进程(重启/闲置收回/让出名额)时清空旧运行实例遗留的后台活动态。
+        onRemotePluginEngineReset: clearPluginEngineBackgroundActivity,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
