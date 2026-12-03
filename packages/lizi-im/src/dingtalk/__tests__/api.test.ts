@@ -227,6 +227,67 @@ describe("DingTalkApiClient", () => {
     expect(setupSignal?.aborted).toBe(true);
   });
 
+  // 连接级信号是入站下载作用域的中止入口：换代或断开时整条链一起停，
+  // 同代重连时信号保留，链继续跑完（见 DingTalkIM.connect）。
+  it("aborts an in-flight download when the connection signal aborts", async () => {
+    let setupSignal: AbortSignal | undefined;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === "https://api.dingtalk.com/v1.0/oauth2/accessToken") {
+        return jsonResponse({ accessToken: "token", expireIn: 7200 });
+      }
+      if (url === "https://api.dingtalk.com/v1.0/robot/messageFiles/download") {
+        setupSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true },
+          );
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+    const connection = new AbortController();
+    const api = new DingTalkApiClient(
+      "app-key",
+      "app-secret",
+      fetcher,
+      connection.signal,
+    );
+    // 立刻挂上处理: 否则拒绝发生在断言挂载之前, Node 会报未处理拒绝。
+    const downloading = api.downloadFile("download-code").then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await vi.waitFor(() => expect(setupSignal).toBeDefined());
+
+    connection.abort();
+
+    expect(await downloading).toBeInstanceOf(Error);
+    expect(setupSignal?.aborted).toBe(true);
+  });
+
+  it("refuses a new inbound download once the connection signal aborted", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      throw new Error("unexpected request");
+    });
+    const connection = new AbortController();
+    const api = new DingTalkApiClient(
+      "app-key",
+      "app-secret",
+      fetcher,
+      connection.signal,
+    );
+
+    connection.abort();
+
+    await expect(api.downloadFile("download-code")).rejects.toThrow(
+      /media scope is closed/,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("aborts the token refresh that an inbound download needs", async () => {
     let tokenSignal: AbortSignal | undefined;
     const fetcher = vi.fn<typeof fetch>(async (input, init) => {

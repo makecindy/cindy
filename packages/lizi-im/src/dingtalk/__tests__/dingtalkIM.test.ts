@@ -153,6 +153,115 @@ describe("DingTalk connection recovery", () => {
     }
   });
 
+  // Issue #15314: a same-generation reconnect swaps the API client but keeps
+  // the connection generation, so an in-flight inbound download must survive
+  // it: the parked request is neither cancelled nor lost.
+  it("keeps an in-flight download alive across a same-generation reconnect", async () => {
+    vi.useFakeTimers();
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const fileBytes = Uint8Array.from([0x50, 0x4b, 0x03, 0x04]);
+    const fetchRemoteImage = vi.fn(async () => ({
+      buffer: fileBytes,
+      mimeType: "application/octet-stream",
+    }));
+    host.media = {
+      getCachedImage: vi.fn(async () => null),
+      cacheImage: vi.fn(async () => {
+        throw new Error("unexpected image cache");
+      }),
+      resolveMediaUrl: vi.fn(() => null),
+      fetchRemoteImage,
+    };
+    const stage = vi.fn(async () => ({
+      absPath: "/staging/quote.xlsx",
+      discard: async () => {},
+    }));
+    host.files = { stage };
+
+    let calls = 0;
+    let signedUrlSignal: AbortSignal | null | undefined;
+    let releaseSignedUrl!: (response: Response) => void;
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      calls += 1;
+      if (calls === 1)
+        return new Response(
+          JSON.stringify({ accessToken: "token", expireIn: 7200 }),
+        );
+      if (calls === 2) {
+        // 取签名链接这一步挂起，直到同代重连之后再放行。
+        signedUrlSignal = init?.signal;
+        return await new Promise<Response>((resolve, reject) => {
+          releaseSignedUrl = resolve;
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("signed url request aborted")),
+            { once: true },
+          );
+        });
+      }
+      // 同代重连后的令牌刷新。
+      return new Response(
+        JSON.stringify({ accessToken: "token-2", expireIn: 7200 }),
+      );
+    });
+
+    const clients: FakeClient[] = [];
+    const im = new DingTalkIM(host, {
+      clientFactory: () => {
+        const client = new FakeClient();
+        clients.push(client);
+        return client;
+      },
+      fetcher,
+    });
+    const received: IMMessageEvent[] = [];
+    im.onMessage((event) => received.push(event));
+    try {
+      await im.init();
+      clients[0].emit(
+        directMessage({
+          msgId: "file-reconnect",
+          msgtype: "file",
+          content: { downloadCode: "download-file", fileName: "quote.xlsx" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // 流断了：同代自动重连（连接代次不变）。
+      clients[0].connected = false;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(clients).toHaveLength(2);
+      expect(im.getStatus().kind).toBe("connected");
+
+      // 同代重连不得取消在途下载。
+      expect(signedUrlSignal?.aborted).toBe(false);
+
+      releaseSignedUrl(
+        new Response(
+          JSON.stringify({
+            downloadUrl: "https://temporary-media.example-cdn.net/signed/file",
+          }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(received).toHaveLength(1);
+      expect(received[0]?.attachments).toEqual([
+        expect.objectContaining({
+          kind: "file",
+          absPath: "/staging/quote.xlsx",
+          originalName: "quote.xlsx",
+        }),
+      ]);
+      expect(received[0]?.unsupported).toEqual([]);
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not open a socket when disposed during credential validation", async () => {
     const { host } = makeHost();
     let resolve!: (response: Response) => void;

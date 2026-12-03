@@ -532,7 +532,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     await this.stopConnection(!retrying);
     if (version !== this.connectionVersion)
       throw new Error("DINGTALK_CONNECTION_REPLACED");
-    // 重连沿用同一条连接代次，在途下载继续有效；只有换连接才另起一个取消信号。
+    // 重连沿用同一条连接代次：入站下载的作用域由这条连接级信号控制，
+    // 同代重连不中止它，在途下载继续跑完；只有换连接才另起一个取消信号。
     if (!retrying) this.connectionAbort = new AbortController();
     try {
       await this.openConnection(credentials, version);
@@ -571,6 +572,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       credentials.appKey,
       credentials.appSecret,
       this.options.fetcher,
+      // 入站下载的作用域由连接级信号收口：换代或断开时中止，同代重连时保留。
+      this.connectionAbort?.signal,
     );
     try {
       await api.validateCredentials();
@@ -640,8 +643,15 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.stopStatusMonitor();
     const client = this.client;
     this.client = null;
-    this.api?.close();
+    const api = this.api;
     this.api = null;
+    if (resetRetry) {
+      // 换代：旧客户端连同在途下载一起收掉（连接级信号已经中止过作用域）。
+      api?.close();
+    }
+    // 同代重连：旧客户端留给在途下载跑完。入站作用域由连接级信号控制，
+    // 同代重连不中止这个信号，所以在途链仍然有效；旧客户端此后没有调用方，
+    // 随在途链结束被回收。
     client?.disconnect();
     if (resetRetry) {
       this.targetByUserId.clear();

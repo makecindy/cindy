@@ -43,6 +43,8 @@ export interface DingTalkOutboundTarget {
 interface InboundMediaScope {
   readonly controller: AbortController;
   aborted: boolean;
+  /** 连接级信号上的中止回调：作用域结束时一并摘掉。 */
+  onInboundAbort?: () => void;
 }
 
 export class DingTalkApiClient {
@@ -58,6 +60,13 @@ export class DingTalkApiClient {
     private readonly appKey: string,
     private readonly appSecret: string,
     private readonly fetcher: DingTalkFetch = fetch,
+    /**
+     * 连接级中止信号：连接换代或断开时，在途入站下载整条链一起停。
+     *
+     * 作用域由这个信号驱动，而不是由 `close()` 驱动：同代重连会换掉 API
+     * 客户端但不换连接代次，此时在途下载应当继续跑完（见 DingTalkIM.connect）。
+     */
+    private readonly inboundAbort?: AbortSignal,
   ) {}
 
   clearAccessToken(): void {
@@ -555,20 +564,36 @@ export class DingTalkApiClient {
     }
   }
 
-  /** 开一条入站下载链的作用域：账号边界中止时整条链一起停。 */
+  /**
+   * 开一条入站下载链的作用域：账号边界中止时整条链一起停。
+   *
+   * 作用域由连接级信号收口：连接换代（信号中止）时在途链一起停，同代重连
+   * （信号保留）时在途链继续跑完。信号已经中止就不再开新链。
+   */
   private beginMediaScope(): InboundMediaScope {
     if (this.mediaScopeClosed)
       throw new Error("dingtalk inbound media scope is closed");
+    if (this.inboundAbort?.aborted)
+      throw new Error("dingtalk inbound media scope is closed");
+    const controller = new AbortController();
     const scope: InboundMediaScope = {
-      controller: new AbortController(),
+      controller,
       aborted: false,
     };
+    const onInboundAbort = (): void => {
+      scope.aborted = true;
+      controller.abort();
+    };
+    scope.onInboundAbort = onInboundAbort;
+    this.inboundAbort?.addEventListener("abort", onInboundAbort, { once: true });
     this.activeMediaScopes.add(scope);
     return scope;
   }
 
   private endMediaScope(scope: InboundMediaScope): void {
     this.activeMediaScopes.delete(scope);
+    if (scope.onInboundAbort)
+      this.inboundAbort?.removeEventListener("abort", scope.onInboundAbort);
   }
 }
 
