@@ -248,7 +248,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     descriptionKey: 'settings.shortcuts.items.toggle-inbox.description',
     rebindable: true,
     yieldsToUserBindings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyT', platform, { shift: true })],
+    getDefaultCombos: (platform) => [modCombo('KeyI', platform)],
   },
   {
     id: 'session-prev',
@@ -278,7 +278,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     descriptionKey: 'settings.shortcuts.items.session-next-attention.description',
     rebindable: true,
     yieldsToUserBindings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyJ', platform, { shift: true })],
+    getDefaultCombos: (platform) => [modCombo('KeyU', platform)],
   },
   // 任务浏览栈的前进/后退: 与浏览器同一惯例 (⌘[ / ⌘]), 在 ChromeActions
   // 的左上按钮簇里消费。raw 按键在 macOS 上不会被系统菜单吃掉
@@ -373,7 +373,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     descriptionKey: 'settings.shortcuts.items.edit-task-tags.description',
     rebindable: true,
     yieldsToUserBindings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyL', platform, { shift: true })],
+    getDefaultCombos: (platform) => [modCombo('KeyT', platform)],
   },
   {
     id: 'delete-task',
@@ -477,7 +477,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     descriptionKey: 'settings.shortcuts.items.open-model-picker.description',
     rebindable: true,
     yieldsToUserBindings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyM', platform, { shift: true })],
+    getDefaultCombos: (platform) => [modCombo('Period', platform)],
   },
   {
     id: 'toggle-plan-mode',
@@ -554,7 +554,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     descriptionKey: 'settings.shortcuts.items.toggle-review-tab.description',
     rebindable: true,
     yieldsToUserBindings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyD', platform, { shift: true })],
+    getDefaultCombos: (platform) => [modCombo('KeyD', platform)],
   },
   {
     id: 'open-file-browser',

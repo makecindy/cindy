@@ -1,3 +1,4 @@
+import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { previousModelGenerations } from './modelGeneration.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 import { providerEndpointBindings } from './providerEndpointTemplate.js';
@@ -84,6 +85,13 @@ const generationRows = Object.values(PROVIDER_MODEL_CATALOG.providers).flat();
 const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'deepseek', 'qwen']
   .flatMap(provider => PROVIDER_MODEL_CATALOG.providers[provider] ?? []);
 
+// Account roots share model records, while each account keeps its own destination.
+function copilotCatalogEndpoint(endpoint: string): string {
+  const url = parseCopilotAccountUrl(endpoint);
+  return url && !url.search && !url.hash && /^\/(?:v1)?$/.test(url.pathname)
+    ? 'https://api.individual.githubcopilot.com' : endpoint;
+}
+
 /** Exact route identity, shared by every harness. */
 export function providerModelRecord(
   modelId: string,
@@ -94,11 +102,14 @@ export function providerModelRecord(
   const api = protocol === "openai-chat" ? "openai-completions" : protocol;
   // A mixed catalog declares per-model APIs. A single-protocol endpoint does not
   // override a caller's explicitly selected transport.
-  const mixed = allowMixedProtocol && (apisByEndpoint.get(normalize(upstream))?.size ?? 0) > 1;
+  const endpoint = normalize(upstream);
+  const catalogEndpoint = copilotCatalogEndpoint(endpoint);
+  const mixed = allowMixedProtocol && (apisByEndpoint.get(catalogEndpoint)?.size ?? 0) > 1;
   const matches = byEndpointAndId
-    .get(`${normalize(upstream)}\n${modelId}`)
+    .get(`${catalogEndpoint}\n${modelId}`)
     ?.filter((row) => mixed || api === undefined || row.execution.pi.api === api);
-  return matches?.length === 1 ? matches[0] : undefined;
+  if (matches?.length !== 1) return undefined;
+  return endpoint === catalogEndpoint ? matches[0] : { ...matches[0], upstream };
 }
 
 /** A new generation reuses parameters, but keeps its own connection and identity. */
@@ -187,9 +198,10 @@ export function providerPresetModelRecord(presetId: string | undefined, modelId:
 /** Preserve the upstream adapter identity, independently of a user's connection UUID. */
 export function providerModelAdapterId(row: ProviderModelRecord, presetId?: string): string | undefined {
   const presetProvider = presetId ? sourceProviderForPreset(presetId) : undefined;
+  const catalogEndpoint = copilotCatalogEndpoint(normalize(row.upstream));
   const matches = Object.entries(PROVIDER_MODEL_CATALOG.providers).filter(([provider, rows]) => {
     const connectionRows = rows.filter(candidate => candidate.execution.pi.api === row.execution.pi.api &&
-      (normalize(candidate.upstream) === normalize(row.upstream) ||
+      (normalize(candidate.upstream) === catalogEndpoint ||
         (candidate.upstream.includes('{') && providerEndpointBindings(candidate.upstream, row.upstream) !== null) ||
         (row.inheritedFrom !== undefined && provider === presetProvider)));
     return connectionRows.some(candidate => candidate.id === row.id) ||
@@ -249,15 +261,14 @@ export function providerModelsForRoute(
   upstream: string,
   protocol?: ProviderWireProtocol | PiModelApi,
 ): ProviderModelRecord[] {
-  const api = protocol === "openai-chat" ? "openai-completions" : protocol;
-  const models = Object.values(PROVIDER_MODEL_CATALOG.providers)
-    .flat()
-    .filter(
-      (row) =>
-        normalize(row.upstream) === normalize(upstream) &&
-        (api === undefined || row.execution.pi.api === api),
-    );
-  return models.filter(
-    (row) => providerModelRecord(row.id, upstream, protocol) === row,
-  );
+  const catalogEndpoint = copilotCatalogEndpoint(normalize(upstream));
+  const ids = new Set(generationRows
+    .filter(row => normalize(row.upstream) === catalogEndpoint)
+    .map(row => row.id));
+  const models: ProviderModelRecord[] = [];
+  for (const id of ids) {
+    const record = providerModelRecord(id, upstream, protocol);
+    if (record) models.push(record);
+  }
+  return models;
 }

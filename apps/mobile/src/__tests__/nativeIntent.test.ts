@@ -43,7 +43,7 @@ afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkInten
 describe('mobile native deep-link redirects', () => {
   it.each(['cindy', 'cindycn', 'cindydev'])('opens a ready device in the %s app', scheme => {
     for (const initial of [true, false]) {
-      expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/guest-42');
+      expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/manage/guest-42');
     }
   });
 

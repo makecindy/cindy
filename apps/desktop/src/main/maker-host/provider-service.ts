@@ -27,6 +27,7 @@ import {
   type ProviderView,
   type Provider,
   isCustomRoutedProvider,
+  isOpenAiSubscriptionProvider,
   isProviderDisabled,
   isCindyDistributedProvider,
   isCindyAutoModelId,
@@ -56,6 +57,8 @@ export interface ConnectionReadOptions extends SubscriptionConnectionOptions {
    * Wait for post-claim model discovery before materializing this snapshot.
    * This is an internal readiness hint for routing callers; ordinary provider reads
    * intentionally keep the low-latency/LKG behavior even when side effects are allowed.
+   * listProviders ignores it when allowSideEffects is false; host recovery uses
+   * discoverProviders to wait without granting credential-claim permission.
    */
   waitForDiscovery?: boolean;
   /** This picker already refreshed its own subscription pools. */
@@ -115,7 +118,7 @@ export interface ProviderServiceDeps {
   getCatalog: () => Catalog;
   /** Live membership precedes access overrides. Explicit/lazy routing reads retain history-only models. */
   projectCatalog?: (catalog: Catalog, routingCatalog: boolean, include?: (provider: Provider) => boolean, includeLastConfirmed?: boolean) => Catalog;
-  refreshPickerPools?: (providers: readonly Provider[]) => Promise<void>;
+  refreshPickerPools?: (providers: readonly Provider[], options: ConnectionReadOptions) => Promise<void>;
   /** 连接状态判定器。 */
   connection: ProviderConnectionReaders;
   /**
@@ -162,6 +165,8 @@ export interface ProviderServiceDeps {
 }
 
 export interface ProviderService {
+  /** Host-only readiness operation; may wait for discovery without claiming credentials. */
+  discoverProviders?: (opts?: Partial<ProviderListOptions>) => Promise<ProviderView[]>;
   /**
    * 当前供应商视图（含实时连接状态）。
    *
@@ -200,7 +205,7 @@ export async function readProvidersForSessionModelRecovery(
   const catalogProvider = provider?.auth
     ? provider
     : getCatalog()?.providers?.find(candidate => candidate.id === providerId);
-  return service.listProviders({
+  return (service.discoverProviders ?? service.listProviders).call(service, {
     allowSideEffects: false,
     includeAccountPresentation: false,
     includeMediaReadiness: false,
@@ -223,13 +228,14 @@ export async function readProvidersForSessionModelRecovery(
  * 连接状态每次实时读（凭证变化要立即反映）。
  */
 export function createProviderService(deps: ProviderServiceDeps): ProviderService {
-  async function listProviders(opts?: Partial<ProviderListOptions>): Promise<ProviderView[]> {
+  async function readProviders(opts?: Partial<ProviderListOptions>, discovery = false): Promise<ProviderView[]> {
     const routingCatalog = Boolean(opts?.getCatalog || opts?.catalog);
     const subscriptionOptions = routingCatalog ? { includeBoundAccounts: true } : undefined;
     const readOpts: ConnectionReadOptions = {
       allowSideEffects: opts?.allowSideEffects === true && opts?.snapshotOnly !== true,
       snapshotOnly: opts?.snapshotOnly === true,
-      waitForDiscovery: opts?.waitForDiscovery === true,
+      waitForDiscovery: opts?.snapshotOnly !== true && (discovery ||
+        (opts?.allowSideEffects === true && opts?.waitForDiscovery === true)),
       ...subscriptionOptions,
     };
     const picker = opts?.picker;
@@ -265,7 +271,12 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       const implicitAgent = scope !== 'available' && scope.providerId === null ? scope.agent : undefined;
       const pools = base.providers.filter(p => include(p) && (!implicitAgent || p.agents.includes(implicitAgent))
         && (p.id === 'openai' || p.id === 'anthropic' || p.subscriptionPool !== undefined || p.auth.native === 'codex'));
-      await deps.refreshPickerPools?.(pools);
+      if (!readOpts.snapshotOnly) {
+        // Invoke now so the adapter captures this owner's scope before yielding.
+        const refresh = deps.refreshPickerPools?.(pools, readOpts);
+        if (readOpts.allowSideEffects || readOpts.waitForDiscovery) await refresh;
+        else void refresh?.catch(() => log.warn('Background picker pool refresh unavailable'));
+      }
       readOpts.pickerPoolsReady = true;
       const projected = deps.projectCatalog?.(base, false, include) ?? base;
       let providers = projected.providers.filter(include);
@@ -323,17 +334,20 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
         connected[p.id] = deps.builtinApiKeyConnected?.(p.id) ?? false;
       }
     }
-    const unavailableSubscriptions = new Map<string, number | undefined>();
+    const unavailableSubscriptions = new Set<string>();
+    const confirmedTimes = new Map<string, number>();
+    const includeDisplay = !routingCatalog && !picker && opts?.includeSubscriptionDisplayModels;
     for (const provider of catalog.providers) {
-      if (deps.subscriptionReadUnavailable?.(provider.id)) {
-        unavailableSubscriptions.set(provider.id, deps.subscriptionModelsConfirmedAt?.(provider.id));
+      const unavailable = deps.subscriptionReadUnavailable?.(provider.id);
+      if (unavailable) unavailableSubscriptions.add(provider.id);
+      if (unavailable || (includeDisplay && isOpenAiSubscriptionProvider(provider))) {
+        const confirmedAt = deps.subscriptionModelsConfirmedAt?.(provider.id);
+        if (confirmedAt !== undefined) confirmedTimes.set(provider.id, confirmedAt);
       }
     }
-    // Both projections read the same cached account state, without starting another refresh.
-    const displayCatalog = !routingCatalog && !picker && opts?.includeSubscriptionDisplayModels &&
-      [...unavailableSubscriptions.values()].some(confirmedAt => confirmedAt !== undefined)
-      ? deps.projectCatalog?.(sourceCatalog, false,
-          provider => unavailableSubscriptions.get(provider.id) !== undefined, true)
+    // Successful reads can retain historical display entries without requesting recovery polling.
+    const displayCatalog = includeDisplay && confirmedTimes.size
+      ? deps.projectCatalog?.(sourceCatalog, false, provider => confirmedTimes.has(provider.id), true)
       : undefined;
     const discoveryFailures: ModelDiscoveryFailureState = {};
     if (deps.modelDiscoveryFailure) {
@@ -395,23 +409,31 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       ? buildRegistry({
           ...displayCatalog,
           providers: displayCatalog.providers.filter(provider =>
-            unavailableSubscriptions.get(provider.id) !== undefined),
+            confirmedTimes.has(provider.id)),
         }, connected, {}, modelAccess).map(provider => [provider.id, formatModels(provider).models] as const)
       : []);
     const icons = deps.getProviderConnectionIcons?.() ?? {};
-    return buildRegistry(catalog, connected, discoveryFailures, modelAccess).map(formatModels).map((provider) => ({
+    return buildRegistry(catalog, connected, discoveryFailures, modelAccess).map(formatModels).map((provider) => {
+      const presentation = deps.getProviderPresentation?.(provider.id);
+      const builtinPresentation = provider.source === 'builtin' ? presentation : undefined;
+      const hasCustomName = provider.source === 'builtin'
+        ? Boolean(builtinPresentation?.name && provider.id !== 'xd')
+        : provider.source === 'user' && Boolean(presentation?.name && presentation.name === provider.name);
+      return {
       ...(subscriptionInfo.get(provider.id) ? { subscriptionAccount: subscriptionInfo.get(provider.id) } : {}),
-      ...provider, ...(provider.source === 'builtin' ? deps.getProviderPresentation?.(provider.id) ?? {} : {}), ...(accountInfo.get(provider.id) ? { openAiAccount: accountInfo.get(provider.id) } : {}),
+      ...provider, ...(builtinPresentation ?? {}), ...(hasCustomName ? { customName: true as const } : {}), ...(accountInfo.get(provider.id) ? { openAiAccount: accountInfo.get(provider.id) } : {}),
       ...(provider.source === 'user' && Object.hasOwn(icons, provider.id) ? connectionArtworkFields(icons[provider.id]) : {}),
       ...(provider.source === 'organization' ? { logoKind: deps.getOrganizationProviderLogoKind?.(provider) } : {}),
       // Deletion disconnects first. A live binding wins over a stale removed flag if
       // restoring display preferences failed after authentication was committed.
       ...(provider.connected ? { removed: false } : {}),
+      ...(confirmedTimes.has(provider.id) ? { subscriptionModelsConfirmedAt: confirmedTimes.get(provider.id) } : {}),
       ...(unavailableSubscriptions.has(provider.id)
-        ? { subscriptionReadUnavailable: true as const, subscriptionModelsConfirmedAt: unavailableSubscriptions.get(provider.id),
+        ? { subscriptionReadUnavailable: true as const,
           ...(deps.subscriptionReadUnreachable?.(provider.id) ? { subscriptionReadUnreachable: true as const } : {}) } : {}),
       ...(displayModels.has(provider.id) ? { subscriptionDisplayModels: displayModels.get(provider.id) } : {}),
-    })).map(
+    };
+    }).map(
       (provider) =>
         media === undefined
           ? provider
@@ -430,5 +452,8 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
     ).map(provider => deps.projectProvider?.(provider) ?? provider).concat(autoSourceIdentities);
   }
 
-  return { listProviders };
+  return {
+    listProviders: opts => readProviders(opts),
+    discoverProviders: opts => readProviders(opts, true),
+  };
 }

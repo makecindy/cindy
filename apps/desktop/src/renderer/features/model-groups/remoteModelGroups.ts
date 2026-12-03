@@ -18,6 +18,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
 import { createLogger } from '@/lib/logger';
+import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
 import {
@@ -33,7 +34,9 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSwitchOffer,
 } from '../../../shared/modelGroups';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../shared/subscriptionAccounts';
 
 const log = createLogger('model-groups:remote');
 
@@ -48,7 +51,9 @@ export interface DeviceModelGroupsSnapshot {
 const UNREAD: DeviceModelGroupsSnapshot = Object.freeze({ config: null, unsupported: false });
 
 interface DeviceGroups {
-  read(force?: boolean): Promise<void>;
+  read(): Promise<void>;
+  invalidateByRemoteChange(): void;
+  watchActive(): () => void;
   subscribe(listener: () => void): () => void;
   snapshot(): DeviceModelGroupsSnapshot;
   evict(): void;
@@ -155,6 +160,19 @@ function watchReconnects(): void {
       knownPeers.clear();
       evictAllCurrentOwnerDeviceModelGroups();
     }),
+    link.onRemotePush?.((push, stamp) => {
+      const payload = push.payload as { providerId?: unknown; change?: unknown } | null | undefined;
+      if (
+        push.channel !== SUBSCRIPTION_ACCOUNTS_CHANGED ||
+        Boolean(payload?.change) ||
+        typeof payload?.providerId !== 'string' ||
+        !pluginEngineKeyFromProviderId(payload.providerId) ||
+        !isDeviceLinkRemotePushCurrent(push, stamp)
+      ) {
+        return;
+      }
+      devicesByOwner.get(getDataOwnerGeneration())?.get(push.deviceId)?.invalidateByRemoteChange();
+    }),
   ];
 
   detachReconnectWatch = () => {
@@ -173,6 +191,8 @@ function deviceGroups(owner: DataOwnerGeneration, deviceId: string): DeviceGroup
   if (known) return known;
   let current: DeviceModelGroupsSnapshot = UNREAD;
   let pending: Promise<void> | undefined;
+  let invalidatedWhileInFlight = false;
+  let activeWatchers = 0;
   let generation = 0;
   let readAt = 0;
   const listeners = new Set<() => void>();
@@ -181,7 +201,7 @@ function deviceGroups(owner: DataOwnerGeneration, deviceId: string): DeviceGroup
     for (const listener of listeners) listener();
   };
   const entry: DeviceGroups = {
-    read(force = false) {
+    read() {
       watchReconnects();
       if (
         !owner.dataOwnerId ||
@@ -195,32 +215,66 @@ function deviceGroups(owner: DataOwnerGeneration, deviceId: string): DeviceGroup
       // 成功快照在 15s 新鲜窗口内直接复用；负能力判断交给 preload `remoteReadBridge`，
       // 以便同 appVersion 下仅 `allowlistHash` / `capabilities` 经 `openLink` 变化且无额外 reset/presence 时，
       // 下一次 `read()` 能立即穿透重探，而仍为旧端时由 bridge 本机短路且下方不重复 publish。
-      if (!force && !current.unsupported && readAt > 0 && Date.now() - readAt < DEVICE_MODEL_GROUPS_REREAD_MS) {
+      if (!current.unsupported && readAt > 0 && Date.now() - readAt < DEVICE_MODEL_GROUPS_REREAD_MS) {
         return Promise.resolve();
       }
       const readGeneration = generation;
-      const run = invoke<unknown>(deviceId, MODEL_GROUPS_IPC.GET, [{ includeSourceRoutes: true }])
-        .then((reply) => {
-          if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== generation) return;
-          readAt = Date.now();
-          const config = modelGroupsConfigFromRemote(reply);
-          if (!current.unsupported && current.config && JSON.stringify(current.config) === JSON.stringify(config)) return;
-          publish({ config, unsupported: false });
-        })
-        // 连不上、本机策略拦截或普通权限拒绝时保留上一次答案且不占用 15s 新鲜窗口；仅远端明确缺接口记为不支持。
-        .catch((error: unknown) => {
-          if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== generation) return;
-          if (isModelGroupsUnsupportedError(error)) {
-            if (!current.unsupported || current.config !== null) {
-              publish({ config: null, unsupported: true });
+      let run: Promise<void> | undefined;
+      run = (async () => {
+        try {
+          while (true) {
+            invalidatedWhileInFlight = false;
+            try {
+              const reply = await invoke<unknown>(deviceId, MODEL_GROUPS_IPC.GET, [{ includeSourceRoutes: true }]);
+              if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== generation) return;
+              readAt = invalidatedWhileInFlight ? 0 : Date.now();
+              const config = modelGroupsConfigFromRemote(reply);
+              if (current.unsupported || !current.config || JSON.stringify(current.config) !== JSON.stringify(config)) {
+                publish({ config, unsupported: false });
+              }
+            } catch (error: unknown) {
+              // 连不上、本机策略拦截或普通权限拒绝时保留上一次答案且不占用 15s 新鲜窗口；仅远端明确缺接口记为不支持。
+              if (!isDataOwnerGenerationCurrent(owner) || readGeneration !== generation) return;
+              if (isModelGroupsUnsupportedError(error)) {
+                if (!current.unsupported || current.config !== null) {
+                  publish({ config: null, unsupported: true });
+                }
+                return;
+              }
+              log.warn('device model groups unavailable', error);
             }
-          } else {
-            log.warn('device model groups unavailable', error);
+            const shouldRepeat =
+              invalidatedWhileInFlight &&
+              activeWatchers > 0 &&
+              !current.unsupported &&
+              isDataOwnerGenerationCurrent(owner) &&
+              readGeneration === generation;
+            if (!shouldRepeat) break;
           }
-        })
-        .finally(() => { if (pending === run) pending = undefined; });
+        } finally {
+          if (pending === run) pending = undefined;
+        }
+      })();
       pending = run;
       return run;
+    },
+    invalidateByRemoteChange() {
+      if (current.unsupported || !isDataOwnerGenerationCurrent(owner)) return;
+      readAt = 0;
+      if (pending) {
+        invalidatedWhileInFlight = true;
+      } else if (activeWatchers > 0) {
+        void entry.read();
+      }
+    },
+    watchActive() {
+      activeWatchers += 1;
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        activeWatchers = Math.max(0, activeWatchers - 1);
+      };
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -232,6 +286,7 @@ function deviceGroups(owner: DataOwnerGeneration, deviceId: string): DeviceGroup
     evict() {
       generation += 1;
       pending = undefined;
+      invalidatedWhileInFlight = false;
       readAt = 0;
       if (current !== UNREAD) publish(UNREAD);
     },
@@ -273,20 +328,26 @@ export function useDeviceModelGroups(deviceId: string | null | undefined, readOn
   const entry = useMemo(() => (deviceId ? deviceGroups(owner, deviceId) : null), [owner, deviceId]);
   const read = useCallback(() => { void entry?.read(); }, [entry]);
   useEffect(() => {
-    if (!readOnEntry || !owner.dataOwnerId || !deviceId || !readDeviceLink() || isScopedPeer(deviceId) || isProviderShareAgentDeviceId(deviceId)) return;
+    if (!readOnEntry || !entry || !owner.dataOwnerId || !deviceId || !readDeviceLink() || isScopedPeer(deviceId) || isProviderShareAgentDeviceId(deviceId)) return;
+    const stopActive = entry.watchActive();
     read();
-    return subscribeDeviceProviders(deviceId, (event) => {
+    const offProviders = subscribeDeviceProviders(deviceId, (event) => {
       if (event.status === 'ready') read();
     });
-  }, [readOnEntry, deviceId, read]);
+    return () => {
+      stopActive();
+      offProviders();
+    };
+  }, [readOnEntry, entry, owner.dataOwnerId, deviceId, read]);
   const snapshot = useSyncExternalStore(entry?.subscribe ?? subscribeNone, entry?.snapshot ?? unread, unread);
   return { ...snapshot, read };
 }
 
-/** 几台电脑的模式(本机选择器「其他电脑」那几段)；选择器打开时调用 read()。 */
+/** 几台电脑的模式(本机选择器「其他电脑」那几段)；选择器打开时调用 read() 并在打开期间保持活跃订阅，关闭时释放。 */
 export function useDevicesModelGroups(deviceIds: readonly string[]): {
   groups: ReadonlyMap<string, DeviceModelGroupsSnapshot>;
-  read: () => void;
+  read: () => () => void;
+  readDeviceOnce: (deviceId: string) => void;
 } {
   const owner = useSyncExternalStore(
     subscribeDataOwnerGeneration,
@@ -298,7 +359,22 @@ export function useDevicesModelGroups(deviceIds: readonly string[]): {
     () => (key ? key.split('\n') : []).map((deviceId) => ({ deviceId, entry: deviceGroups(owner, deviceId) })),
     [owner, key],
   );
-  const read = useCallback(() => { for (const { entry } of entries) void entry.read(); }, [entries]);
+  const read = useCallback(() => {
+    const offs = entries.map(({ entry }) => entry.watchActive());
+    for (const { entry } of entries) void entry.read();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const off of offs) off();
+    };
+  }, [entries]);
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const readDeviceOnce = useCallback((targetDeviceId: string) => {
+    const target = entriesRef.current.find((item) => item.deviceId === targetDeviceId);
+    if (target) void target.entry.read();
+  }, [owner]);
   const subscribe = useCallback((listener: () => void) => {
     const offs = entries.map(({ entry }) => entry.subscribe(listener));
     return () => { for (const off of offs) off(); };
@@ -311,7 +387,7 @@ export function useDevicesModelGroups(deviceIds: readonly string[]): {
     return cache.current.value;
   }, [entries]);
   const groups = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return { groups, read };
+  return { groups, read, readDeviceOnce };
 }
 
 /** 请那台电脑按自己的模式选；失败(连不上、旧版本)返回 null，调用方沿用原来的模型。 */
@@ -350,7 +426,7 @@ export async function bindDeviceModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
-  options: { taskEffort?: boolean } = {},
+  options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
 ): Promise<void> {
   const route = !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
   if (!route) return;
@@ -362,7 +438,8 @@ export async function bindDeviceModelGroupSession(
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
-    ...(options.taskEffort ? { taskEffort: true } : {}),
+    ...(options.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+    ...(options.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
   }]).catch((err: unknown) => log.warn('device model group binding failed', err));
   if (!binding?.deferred && result && 'outcome' in result) commitDeviceModelGroupDecision(deviceId, result);
 }

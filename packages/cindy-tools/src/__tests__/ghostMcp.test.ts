@@ -1551,6 +1551,60 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     expect(result.content[0].text).toContain("net-body");
   });
 
+  // Unit: a numbered subsection in a ## chapter used to be missing from the
+  // tool's index. The substring match could return an unrelated chapter for 7.1.
+  it("forge_guide 可查有正式章号的小节，保留父章全文和本地步骤", async () => {
+    const guide = [
+      "## 4.7.1 流式 HTTP",
+      "network-body",
+      "## 4.7.9 网络示例",
+      "network-example",
+      "## 7. 打包与测试",
+      "### 7.1 图标来源",
+      "icon-body",
+      "#### 格式",
+      "format-body",
+      "### 7.2 打包流程",
+      "pack-body",
+      "### 1. 本章的本地步骤",
+      "local-step",
+      "## 7.3 公开市场",
+      "market-body",
+    ].join("\n");
+    const deps = fakeDeps({ forgeGuide: async () => guide });
+    const read = async (section?: string) => handleForgeGuide(deps, { section });
+
+    expect((await read()).content[0].text).toContain("- 7.1 图标来源");
+    expect((await read()).content[0].text).not.toContain("本章的本地步骤");
+    expect((await read("7.1")).content[0].text).toBe(
+      "### 7.1 图标来源\nicon-body\n#### 格式\nformat-body",
+    );
+    expect((await read("图标来源")).content[0].text).toContain("icon-body");
+    expect((await read("7.2")).content[0].text).not.toContain("local-step");
+    const chapter = (await read("7")).content[0].text;
+    expect(chapter).toContain("local-step");
+    expect((await read("打包")).content[0].text).toBe(chapter);
+    expect((await read("4.7.1")).content[0].text).toContain("network-body");
+    expect((await read("7.9")).isError).toBe(true);
+  });
+
+  it("forge_guide 按完整编号精确匹配带字母的章节", async () => {
+    const guide = [
+      "## 0a 版本核验",
+      "version-body",
+      "## 4. 运行时",
+      "### 4.0.3 语义检索",
+      "embedding-body",
+      "## 4.0.3a 模型目录",
+      "model-body",
+    ].join("\n");
+    const deps = fakeDeps({ forgeGuide: async () => guide });
+
+    expect((await handleForgeGuide(deps, { section: "0a" })).content[0].text).toContain("version-body");
+    expect((await handleForgeGuide(deps, { section: "4.0.3" })).content[0].text).toContain("embedding-body");
+    expect((await handleForgeGuide(deps, { section: "4.0.3A" })).content[0].text).toContain("model-body");
+  });
+
   it("forge_guide 关键词命中多章标 isError 并列出歧义候选", async () => {
     const result = await handleForgeGuide(sectionedDeps(), { section: "4.6" });
     expect(result.isError).toBeUndefined(); // 章号精确匹配优先,不歧义
@@ -2366,6 +2420,51 @@ describe("portable legacy plugin media", () => {
       expect(payload.hint).not.toContain("已自动送达");
       expect(payload.hint).not.toContain("媒体已由聊天气泡自动渲染");
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleGhostCall；验证顶层提升的 xdt_card_id / xdt_card_turn_end 排在大体积
+  //   result 之前（head-first），且仅当结果携带宿主呈现令牌时同步回调 deps.onGhostToolResult 并透传 toolUseId。
+  // - Bug／规则依据：旧序列化顺序把 xdt_card_id 放在 28KB result 之后，且进程内 Claude Code 缺少回执观察口。
+  // - 现有覆盖缺口：此前仅断言 JSON 解析后的键值，未锁住字段序列化顺序与 onGhostToolResult 回调契约。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id + 大 result 的 ghost_call 与无令牌普通 ghost_call。
+  it("places hoisted presentation tokens before result and notifies onGhostToolResult only when tokens exist", async () => {
+    const onGhostToolResult = vi.fn();
+    const res = await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({
+          ok: true,
+          result: { bodyHtml: "x".repeat(5000), xdt_card_id: "card-head", xdt_card_turn_end: true },
+        }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_run", args: { command: ["drafts", "reply"] } },
+      "toolu_cc_1",
+    );
+    const rawText = (res.content[0] as { type: "text"; text: string }).text;
+    expect(rawText.indexOf('"xdt_card_id"')).toBeGreaterThan(-1);
+    expect(rawText.indexOf('"xdt_card_id"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(rawText.indexOf('"xdt_card_turn_end"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(onGhostToolResult).toHaveBeenCalledTimes(1);
+    expect(onGhostToolResult).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: "google-gmail",
+      tool: "gmail_run",
+      toolUseId: "toolu_cc_1",
+      fullText: rawText,
+      isError: false,
+    }));
+
+    // Plain result with no presentation tokens does not trigger onGhostToolResult.
+    onGhostToolResult.mockClear();
+    await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({ ok: true, result: { ok: 1 } }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_schema", args: {} },
+      "toolu_cc_2",
+    );
+    expect(onGhostToolResult).not.toHaveBeenCalled();
   });
 });
 

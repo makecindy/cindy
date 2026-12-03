@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 
 import { isLinuxX11Session } from '../linuxX11Session.js';
+import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import {
@@ -79,6 +80,12 @@ export function getAppShortcutStore(): AppShortcutStore {
   }
   return storeSingleton;
 }
+
+/** New-computer setup: custom keyboard shortcuts (same platform only). */
+export const appShortcutsPortableSettings: PortableOverrideSettings = {
+  readCustomized: () => getAppShortcutStore().portableSettings().readCustomized(),
+  applyPatch: (select) => getAppShortcutStore().portableSettings().applyPatch(select),
+};
 
 export function registerAppShortcutIpc(): void {
   if (ipcRegistered) return;

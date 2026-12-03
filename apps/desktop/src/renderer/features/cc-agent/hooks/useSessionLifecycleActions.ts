@@ -33,6 +33,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { clearSessionScroll, invalidateSessionScrollBookmark, sessionScrollKey } from '@/lib/sessionScrollStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import { sessionsStore, type SessionStatusTransitionToken } from '@/lib/sessionsStore';
@@ -323,6 +324,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // An explicitly scoped remote action can share its ID with another open chat.
       // The host patch owns remote cleanup. The controller's ID-only cache is unsafe here.
       if (!rowTarget || !isDeviceLinkSession) makerChatStore.purgeSession(sessionId);
+      if (action === 'archive') {
+        invalidateSessionScrollBookmark(sessionId, deviceId);
+      } else {
+        clearSessionScroll(sessionScrollKey(sessionId, deviceId));
+      }
       if (action === 'delete') {
         if (!rowTarget || !isDeviceLinkSession) {
           // 未发送草稿和图片缓存随删除清理。归档可恢复，保留草稿和历史图片。

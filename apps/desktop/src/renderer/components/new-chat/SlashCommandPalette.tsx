@@ -30,9 +30,11 @@ import {
 
 import { cn } from '@/lib/utils';
 import {
+  buddySkillLabel,
   filterSlashCommands,
   isCindyOfficialSlashCommand,
   isSlashCommandUnavailable,
+  type SlashCommandBuddy,
   type UnifiedCommand,
 } from '@/lib/slashCommands';
 import { builtInSkillDescriptionKey } from '@/features/skillhub/lib/builtInSkillPresentation';
@@ -55,6 +57,7 @@ interface SlashCommandPaletteProps {
   commands: UnifiedCommand[];
   additionalCommands?: UnifiedCommand[];
   showBuddyNewHint?: boolean;
+  buddy?: SlashCommandBuddy;
   /** Currently focused row index within the filtered list. */
   focusedIndex: number;
   onFocusedIndexChange: (i: number) => void;
@@ -80,13 +83,13 @@ function metaLabel(cmd: UnifiedCommand): string | null {
   return cmd.meta ?? null; // 'desktop' 默认不显示标签,插件同名时显示来源
 }
 
-function displayName(cmd: UnifiedCommand): string {
-  return cmd.kind === 'desktop' && cmd.label ? cmd.label : cmd.name;
+function displayName(cmd: UnifiedCommand, buddy?: SlashCommandBuddy): string {
+  return buddySkillLabel(cmd, buddy) ?? (cmd.kind === 'desktop' && cmd.label ? cmd.label : cmd.name);
 }
 
 /** 同名插件的两行显示名相同,读屏要连同「团队共享」标签一起报出才能区分。 */
-function accessibleName(cmd: UnifiedCommand): string {
-  return cmd.kind === 'desktop' && cmd.meta ? `${displayName(cmd)} ${cmd.meta}` : displayName(cmd);
+function accessibleName(cmd: UnifiedCommand, label: string): string {
+  return cmd.kind === 'desktop' && cmd.meta ? `${label} ${cmd.meta}` : label;
 }
 
 export function SlashCommandPalette({
@@ -94,6 +97,7 @@ export function SlashCommandPalette({
   commands,
   additionalCommands,
   showBuddyNewHint,
+  buddy,
   focusedIndex,
   onFocusedIndexChange,
   onSelect,
@@ -105,9 +109,9 @@ export function SlashCommandPalette({
 }: SlashCommandPaletteProps) {
   const { t } = useTranslation();
   const filtered = useMemo(() => {
-    const original = filterSlashCommands(commands, query);
+    const original = filterSlashCommands(commands, query, undefined, buddy);
     return additionalCommands?.length ? [...original, ...additionalCommands] : original;
-  }, [commands, query, additionalCommands]);
+  }, [commands, query, additionalCommands, buddy]);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Glide highlight on the focused index; arrow keys are pressed in the editor.
@@ -294,13 +298,15 @@ export function SlashCommandPalette({
             const focused = idx === focusedIndex;
             const unavailable = isSlashCommandUnavailable(cmd);
             const official = isCindyOfficialSlashCommand(cmd);
+            const label = displayName(cmd, buddy);
+            const rowAccessibleName = accessibleName(cmd, label);
             return (
               <button
                 key={cmd.name}
                 ref={focused ? focusedRef : undefined}
                 type="button"
                 aria-disabled={unavailable}
-                aria-label={unavailable ? `${accessibleName(cmd)}: ${t('commandPalette.projectSkillNotLoaded')}` : accessibleName(cmd)}
+                aria-label={unavailable ? `${rowAccessibleName}: ${t('commandPalette.projectSkillNotLoaded')}` : rowAccessibleName}
                 title={unavailable ? t('commandPalette.projectSkillNotLoaded') : undefined}
                 // `onMouseDown` instead of `onClick` so the textarea
                 // keeps focus — click would fire after blur.
@@ -320,7 +326,7 @@ export function SlashCommandPalette({
                   unavailable && 'cursor-not-allowed opacity-50',
                 )}
               >
-                {withMenuLabels(<span className="truncate">{displayName(cmd)}</span>)}
+                {withMenuLabels(<span className="truncate">{label}</span>)}
                 {official ? (
                   <OfficialSkillBadge />
                 ) : metaLabel(cmd) && (
@@ -356,7 +362,7 @@ export function SlashCommandPalette({
           }}
         >
           <div className="flex items-center gap-1 text-14 font-medium text-[var(--cmd-palette-item-text)]">
-            <span className="min-w-0 truncate">{displayName(focusedCmd)}</span>
+            <span className="min-w-0 truncate">{displayName(focusedCmd, buddy)}</span>
             {onOpenSkillDetails && focusedCmd.kind === 'agent-skill'
               && focusedCmd.source === 'skill' && focusedCmd.path && focusedCmd.origin !== 'package'
               && (allowProjectSkillDetails || focusedCmd.scope === 'global' || focusedCmd.scope === 'user') && (

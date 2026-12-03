@@ -197,6 +197,27 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
   }
 
+  // Regression: disabling through Host used to await a fresh snapshot worker before
+  // publishing the receipt, outlasting the remote operation poll. Unit: the receipt
+  // store is the production write entry; existing cleanup cases did not cover disable.
+  // Minimal input: one declared Skill and an unavailable worker. Disabled writes must
+  // commit without it; re-enabling must still verify/rebuild the approved snapshot.
+  it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {
+    const base = createSetupReceipt();
+    const receipt = createGhostInstallReceipt({ ...base,
+      manifest: { ...base.manifest, skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] } },
+      skillContentSha256: { 'skills/demo': 'a'.repeat(64) },
+    });
+    const mutate = vi.fn(async () => { throw new Error('snapshot worker unavailable'); });
+    const receipts = new GhostInstallReceiptStore(() => stateRoot, mutate);
+    await receipts.write({ ...receipt, enabled: false }, { requireSkillSnapshot: false });
+    expect(receipts.read('hello')).toMatchObject({ state: 'approved', receipt: { enabled: false } });
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(receipts.write(receipt)).rejects.toThrow('snapshot worker unavailable');
+    expect(receipts.read('hello')).toMatchObject({ state: 'approved', receipt: { enabled: false } });
+    expect(mutate).toHaveBeenCalledOnce();
+  });
+
   // Unit, #9801 scope reduction: every Host approval lookup reopens the receipt,
   // including two lookups in one synchronous segment and queued revocation.
   it('reads fresh receipt bytes throughout a host call without an authorization cache', async () => {
@@ -326,6 +347,110 @@ describe('GhostInstallReceiptStore cleanup', () => {
     fs.writeFileSync(receiptPath, JSON.stringify({ ...receipt, iconDataUrl: firstIcon }));
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { iconDataUrl: firstIcon } });
     expect(regexTest.mock.calls.filter(([input]) => input === firstIcon)).toHaveLength(2);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostInstallReceiptStore.read / readForRecovery / readAsync / remove；
+  //   重复读取未改动 receipt 不再重复 JSON.parse 与校验，返回冻结对象；同 inode/同长度/同 mtime
+  //   外部改写、换装新 revision 与删除均立即检出。
+  // - Bug/规则依据：性能报告 GLOBAL-96ZM-N6GP & CN-7DQH-VAEY（热路径反复解析大体积 icon receipt
+  //   导致事件循环阻塞与 GC 风暴），以及 plugin-security-and-authoring.md 每次查询新鲜验盘红线。
+  // - 现有覆盖缺口：既有用例只断言 RegExp.prototype.test 次数，未保护 JSON.parse 跳过、同步/异步
+  //   共用内容校验复用、返回对象不可变性与删除驱逐。
+  // - 最小失败输入：1 份带 base64 图标的 receipt 连续读 3 次（sync + async），随后同 mtime 同长度篡改。
+  // - tier：unit（临时目录真实文件 IO）；实测耗时：全文件 ~0.6–0.8s。
+  it('reuses content-verified parsed receipts across sync/async reads while detecting same-stat tamper and swaps', async () => {
+    const receipt = createSetupReceipt();
+    const icon = 'data:image/png;base64,' + Buffer.alloc(64 * 1024, 0x41).toString('base64');
+    const receiptPath = path.join(stateRoot, 'hello.json');
+    await store.write({ ...receipt, iconDataUrl: icon });
+
+    const originalOpen = fs.openSync;
+    let opens = 0;
+    vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (path.resolve(String(args[0])) === path.resolve(receiptPath)) opens++;
+      return originalOpen(...args);
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+
+    const first = store.read('hello');
+    expect(first.state).toBe('approved');
+    if (first.state !== 'approved') throw new Error('expected approved');
+    expect(Object.isFrozen(first.receipt)).toBe(true);
+    expect(Object.isFrozen(first.receipt.manifest)).toBe(true);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    const second = store.readForRecovery('hello');
+    const third = await store.readAsync('hello');
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    // Still opens fresh bytes on every sync lookup, but avoids re-parsing unchanged bytes.
+    expect(opens).toBe(2);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    // External in-place tamper with identical byte length & preserved mtime must fail closed immediately.
+    const origStat = fs.statSync(receiptPath);
+    const rawBytes = fs.readFileSync(receiptPath, 'utf8');
+    const tampered = rawBytes.replace(icon, icon.slice(0, -1) + '!');
+    expect(Buffer.byteLength(tampered, 'utf8')).toBe(Buffer.byteLength(rawBytes, 'utf8'));
+    fs.writeFileSync(receiptPath, tampered);
+    fs.utimesSync(receiptPath, origStat.atime, origStat.mtime);
+    expect(store.read('hello')).toMatchObject({ state: 'invalid' });
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+
+    // Replacing with a new revision (update/swap) must be observed immediately.
+    const nextRevision = '00000000-0000-4000-8000-000000000099';
+    await store.write({ ...receipt, revision: nextRevision, iconDataUrl: icon });
+    const swapped = store.read('hello');
+    expect(swapped).toMatchObject({ state: 'approved', receipt: { revision: nextRevision } });
+
+    // Removing the receipt must evict the cached entry directly (rewriting the
+    // exact same bytes immediately after remove must trigger a fresh JSON.parse).
+    const swappedRaw = fs.readFileSync(receiptPath);
+    const parsesBeforeRemove = parseSpy.mock.calls.length;
+    await store.remove('hello');
+    fs.writeFileSync(receiptPath, swappedRaw);
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: nextRevision } });
+    expect(parseSpy.mock.calls.length).toBe(parsesBeforeRemove + 1);
+    await store.remove('hello');
+    expect(store.readForRecovery('hello')).toEqual({ state: 'missing' });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：GhostInstallReceiptStore.read 扫描 8 个各带 600 KiB 图标的独立插件
+  //   （总量 4.8 MiB > 旧 4 MiB icon 缓存上限）时，第二轮扫描 0 次 JSON.parse / 0 次正则重验。
+  // - Bug/规则依据：GLOBAL-96ZM-N6GP 中多插件大图标导致 4 MiB icon LRU 抖动与持续重复解析。
+  // - 现有覆盖缺口：既有预算用例把 7 个图标反复写到同一个 hello.json，未覆盖多插件并存超过 4 MiB 的稳态扫描。
+  // - 最小失败输入：8 个不同插件 id 各 600 KiB base64 图标，连续两轮 read()。
+  // - tier：unit（临时目录真实文件 IO）；实测耗时：全文件 ~0.6–0.8s。
+  it('avoids re-parsing across multi-plugin sweeps exceeding the 4 MiB icon validation cache', async () => {
+    const base = createSetupReceipt();
+    const ids = Array.from({ length: 8 }, (_, index) => `big-plugin-${index}`);
+    for (let index = 0; index < ids.length; index++) {
+      const id = ids[index]!;
+      const raw = Buffer.alloc(450 * 1024, 0x30 + index);
+      raw.writeUInt32BE(index + 1, 0);
+      const iconDataUrl = 'data:image/png;base64,' + raw.toString('base64');
+      await store.write({
+        ...base,
+        id,
+        manifest: { ...base.manifest, id, name: `Big ${index}` },
+        iconDataUrl,
+      });
+    }
+    // First sweep populates content-verified parsed entries.
+    for (const id of ids) expect(store.read(id).state).toBe('approved');
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const regexSpy = vi.spyOn(RegExp.prototype, 'test');
+    for (const id of ids) {
+      const res = store.read(id);
+      expect(res.state).toBe('approved');
+    }
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(
+      regexSpy.mock.calls.filter(([input]) => typeof input === 'string' && input.startsWith('data:image/')),
+    ).toHaveLength(0);
   });
 
   it('removes a regular receipt and managed snapshot tree', async () => {
@@ -537,6 +662,21 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(old.receipt.approvedHarnesses).toBeUndefined();
     await store.write({ ...old.receipt, approvedHarnesses: ['dsh', 'later', 'undeclared'] });
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedHarnesses: ['dsh'], revision: old.receipt.revision } });
+  });
+
+  // 测试价值：真实 receipt 写读只保留用户同意过的默认生效标记；没有该字段的旧 receipt 照常是已批准安装，
+  // 只是不默认生效（plugin-security-and-authoring.md §5，最小输入为缺字段的旧 receipt；unit）。
+  it('round trips the runtime default-on consent and keeps older receipts approved without it', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hello', name: 'Hello', version: '1.0.0',
+      entry: 'main.js', subscribe: { hooks: ['will-model-request'], defaultOn: true } });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    await store.write(createGhostInstallReceipt({ ...base, manifest: parsed.manifest, localeResources: {}, skillContentSha256: {} }));
+    const old = store.read('hello');
+    if (old.state !== 'approved') throw new Error('fixture not approved');
+    expect(old.receipt.approvedRuntimeDefaultOn).toBeUndefined();
+    await store.write({ ...old.receipt, approvedRuntimeDefaultOn: true });
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedRuntimeDefaultOn: true, revision: old.receipt.revision } });
   });
 
   it('round trips independent observe approval without inferring it from tasks or targets grants', async () => {
