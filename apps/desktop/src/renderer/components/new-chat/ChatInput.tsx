@@ -1244,10 +1244,11 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
-// A 2M-character pasted-text attribute can expand up to sixfold when serialized
-// (for example, quotes become `&quot;`). Keep enough room for that HTML plus the
-// bounded set of reconstructed reference atoms.
-const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 16_000_000;
+// A pasted-text chip that contains CR or NUL emits both its legacy text
+// attribute and a JSON-preserving attribute. Quotes can expand to 13 HTML
+// characters across those two attributes, so keep a finite budget above the
+// worst-case serialized size of the supported 2M-character payload.
+const MAX_OVERSIZED_CLIPBOARD_HTML_CHARS = 32_000_000;
 const MAX_OVERSIZED_CLIPBOARD_TAGS = 50_000;
 const MAX_OVERSIZED_CLIPBOARD_ATOMS = 256;
 // The supported session-message reference payload is 12K characters. Its
@@ -1310,7 +1311,10 @@ function escapeClipboardHTMLAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
-function readClipboardTagAttributes(tag: ClipboardHTMLTag): Map<string, string> {
+function readClipboardTagAttributes(
+  tag: ClipboardHTMLTag,
+  names?: Set<string>,
+): Map<string, string> {
   const nameMatch = /^<\s*[A-Za-z0-9:-]+/.exec(tag.raw);
   const attributes = new Map<string, string>();
   if (!nameMatch) return attributes;
@@ -1341,7 +1345,9 @@ function readClipboardTagAttributes(tag: ClipboardHTMLTag): Map<string, string> 
         value = source.slice(valueStart, index);
       }
     }
-    if (!attributes.has(name)) attributes.set(name, decodeClipboardHTMLAttribute(value));
+    if (!attributes.has(name) && (!names || names.has(name))) {
+      attributes.set(name, decodeClipboardHTMLAttribute(value));
+    }
   }
   return attributes;
 }
@@ -1396,6 +1402,7 @@ function parseOversizedStructuredClipboard(
 
   const atomTags: string[] = [];
   const atomHtmlTextRanges: Array<{ start: number; end: number }> = [];
+  const pastedTextHtmlRanges: Array<{ start: number; end: number; text: string }> = [];
   const clipboardTextParts: string[] = [];
   const pendingClipboardText: string[] = [];
   let clipboardTextLength = 0;
@@ -1418,6 +1425,12 @@ function parseOversizedStructuredClipboard(
   let atomBytes = 0;
   let tagCount = 0;
   let activeAtom: { name: string; depth: number; index: number; textStart: number } | null = null;
+  let activePastedText: {
+    name: string;
+    depth: number;
+    textStart: number;
+    text: string;
+  } | null = null;
   let index = 0;
   while (index < html.length) {
     const start = html.indexOf('<', index);
@@ -1437,6 +1450,23 @@ function parseOversizedStructuredClipboard(
     index = tag.end;
     tagCount += 1;
     if (tagCount > MAX_OVERSIZED_CLIPBOARD_TAGS) return null;
+    if (activePastedText) {
+      if (!tag.closing && tag.name === activePastedText.name) {
+        activePastedText.depth += 1;
+      } else if (tag.closing && tag.name === activePastedText.name) {
+        activePastedText.depth -= 1;
+        if (activePastedText.depth === 0) {
+          if (!flushClipboardText()) return null;
+          pastedTextHtmlRanges.push({
+            start: activePastedText.textStart,
+            end: clipboardTextLength,
+            text: activePastedText.text,
+          });
+          activePastedText = null;
+        }
+      }
+      continue;
+    }
     if (activeAtom) {
       if (!tag.closing && tag.name === activeAtom.name) {
         activeAtom.depth += 1;
@@ -1463,7 +1493,36 @@ function parseOversizedStructuredClipboard(
 
     const isMention = /\bdata-mention-chip(?:\s|=|\/|>)/i.test(tag.raw);
     const isQuote = /\bdata-composer-quote(?:\s|=|\/|>)/i.test(tag.raw);
-    if (!isMention && !isQuote) continue;
+    const isPastedTextChip = /\bdata-pasted-text-chip(?:\s|=|\/|>)/i.test(tag.raw);
+    if (!isMention && !isQuote && !isPastedTextChip) continue;
+    if (isPastedTextChip) {
+      if (tag.name !== 'span' || tag.raw.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS) return null;
+      const attributes = readClipboardTagAttributes(tag, new Set(['data-pasted-text-json']));
+      let pastedText: string | undefined;
+      const jsonText = attributes.get('data-pasted-text-json');
+      if (jsonText !== undefined) {
+        try {
+          const parsed: unknown = JSON.parse(jsonText);
+          if (typeof parsed === 'string') pastedText = parsed;
+        } catch {
+          return null;
+        }
+      } else {
+        pastedText = readClipboardTagAttributes(
+          tag,
+          new Set(['data-pasted-text']),
+        ).get('data-pasted-text');
+      }
+      if (pastedText === undefined || pastedText.length > MAX_OVERSIZED_CLIPBOARD_HTML_CHARS) return null;
+      if (!flushClipboardText()) return null;
+      const textStart = clipboardTextLength;
+      if (!tag.raw.endsWith('/>')) {
+        activePastedText = { name: tag.name, depth: 1, textStart, text: pastedText };
+      } else {
+        pastedTextHtmlRanges.push({ start: textStart, end: textStart, text: pastedText });
+      }
+      continue;
+    }
     if (isMention && tag.name !== 'span') return null;
     if (tag.raw.length > MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH) return null;
 
@@ -1495,6 +1554,7 @@ function parseOversizedStructuredClipboard(
 
   if (atomTags.length === 0) return null;
   if (activeAtom) return null;
+  if (activePastedText) return null;
   if (!flushClipboardText()) return null;
   const htmlClipboardText = clipboardTextParts.join('');
   let atomSlice: Slice;
@@ -1529,19 +1589,32 @@ function parseOversizedStructuredClipboard(
   // plain-text wire projection. Subsequent offsets then remain aligned even
   // when an atom's display label differs in length from its serialized value.
   const alignedClipboardParts: string[] = [];
-  const alignedAtomOffsets: number[] = [];
+  const alignedAtomOffsets: number[] = Array(atoms.length);
+  const alignmentEvents = [
+    ...atomHtmlTextRanges.map((range, atomIndex) => ({
+      ...range,
+      kind: 'atom' as const,
+      atomIndex,
+    })),
+    ...pastedTextHtmlRanges.map((range) => ({ ...range, kind: 'pasted-text' as const })),
+  ].sort((left, right) => left.start - right.start || left.end - right.end);
   let htmlTextCursor = 0;
   let alignedTextLength = 0;
-  for (let atomIndex = 0; atomIndex < atoms.length; atomIndex += 1) {
-    const range = atomHtmlTextRanges[atomIndex];
+  for (const event of alignmentEvents) {
+    const range = event;
     if (!range || range.start < htmlTextCursor || range.end < range.start) return null;
     const precedingText = htmlClipboardText.slice(htmlTextCursor, range.start);
     alignedClipboardParts.push(precedingText);
     alignedTextLength += precedingText.length;
-    alignedAtomOffsets.push(alignedTextLength);
-    const projection = atomProjections[atomIndex];
-    alignedClipboardParts.push(projection);
-    alignedTextLength += projection.length;
+    if (event.kind === 'atom') {
+      alignedAtomOffsets[event.atomIndex] = alignedTextLength;
+      const projection = atomProjections[event.atomIndex];
+      alignedClipboardParts.push(projection);
+      alignedTextLength += projection.length;
+    } else {
+      alignedClipboardParts.push(event.text);
+      alignedTextLength += event.text.length;
+    }
     htmlTextCursor = range.end;
   }
   alignedClipboardParts.push(htmlClipboardText.slice(htmlTextCursor));

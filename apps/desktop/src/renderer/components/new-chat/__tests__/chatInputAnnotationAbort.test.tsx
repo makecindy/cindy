@@ -1324,9 +1324,8 @@ it('inserts queued folders into the mounted editor when the real attachment hook
 // - 现有覆盖缺口：没有真实入口同时验证伪造标记、与后续文件 chip 相同的前置文本、
 //   HTML 转义后仍在上限内的消息引用属性和段内插入。
 // - 最小失败输入与 tier：两种 >2M 剪贴板分别带伪造外部 HTML 和 Cindy 文件/消息/引用原子；unit。
-// - 实测耗时：单文件 15.97s（收集 8.91s、tests 6.08s；本用例 471ms）。
-//   两个超大路径已合并为一次真实 ChatInput mount 和一次 send；超时主要来自该既有大文件导入/收集，
-//   拆到新文件会重复支付相同的 ChatInput 与 DOM 初始化成本，且不缩小真实入口覆盖。
+// - 实测耗时：沿用该文件现有真实 ChatInput mount/send，避免为结构化回粘重复支付初始化成本。
+//   覆盖超限 pasted-text chip 的双属性序列化上限和 chip payload 内重复 wire 文本的偏移对齐。
 it('folds forged oversized HTML and preserves structured references on Cindy re-paste', async () => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
@@ -1359,21 +1358,64 @@ it('folds forged oversized HTML and preserves structured references on Cindy re-
   const fileWire = '@/synthetic-workspace/target.ts';
   const messageWire = 'cindy://session/rosa-task?message=rosa-message';
   const secondMessageWire = 'cindy://session/rosa-task?message=rosa-message-2';
-  const referenceBody = `${fileWire} ${messageWire} ${'&'.repeat(2_000_001)}`;
+  const referenceBody = `${fileWire} ${'"'.repeat(2_000_000)}\r\0`;
   const agentText = '"'.repeat(12_000);
-  const escapedAgentText = agentText.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   const quoteText = 'q'.repeat(10_000);
   await act(async () => h.editor!.commands.setContent(
-    `<p>${referenceBody}<span data-mention-chip="" data-kind="file" data-label="target.ts" data-path="/synthetic-workspace/target.ts">target.ts</span>` +
-    `<span data-mention-chip="" data-kind="session" data-label="Rosa" data-path="cindy://session/rosa-task?message=rosa-message" data-agent-text="${escapedAgentText}">Rosa</span></p>` +
-    `<p><span data-mention-chip="" data-kind="session" data-label="Rosa 2" data-path="${secondMessageWire}" data-agent-text="${escapedAgentText}">Rosa 2</span></p>` +
-    `<p><span data-composer-quote="" data-quote-text="${quoteText}" data-source-path="/synthetic-workspace/target.ts" data-start-line="1" data-end-line="1">${quoteText}</span></p>`,
+    {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'pastedTextChip',
+              attrs: { text: referenceBody, display: 'Pasted text (1 line)' },
+            },
+            { type: 'text', text: ' ' },
+            {
+              type: 'mentionChip',
+              attrs: { kind: 'file', label: 'target.ts', path: '/synthetic-workspace/target.ts' },
+            },
+            { type: 'text', text: ' ' },
+            {
+              type: 'mentionChip',
+              attrs: {
+                kind: 'session',
+                label: 'Rosa',
+                path: 'cindy://session/rosa-task?message=rosa-message',
+                agentText,
+              },
+            },
+            { type: 'text', text: ' ' },
+            {
+              type: 'mentionChip',
+              attrs: { kind: 'session', label: 'Rosa 2', path: secondMessageWire, agentText },
+            },
+          ],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'composerQuote',
+              attrs: {
+                text: quoteText,
+                sourcePath: '/synthetic-workspace/target.ts',
+                startLine: 1,
+                endLine: 1,
+              },
+            },
+          ],
+        },
+      ],
+    },
   ));
   const editorView = h.editor!.view;
   const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
   expect(copied.text.length).toBeGreaterThan(2_000_000);
-  expect(copied.dom.innerHTML.length).toBeGreaterThan(8_000_000);
-  expect(copied.dom.innerHTML.length).toBeLessThanOrEqual(16_000_000);
+  expect(copied.dom.innerHTML.length).toBeGreaterThan(16_000_000);
+  expect(copied.dom.innerHTML.length).toBeLessThanOrEqual(32_000_000);
   await act(async () => h.editor!.commands.setContent('<p>beforeafter</p>'));
   await act(async () => h.editor!.commands.setTextSelection(7));
 
@@ -1411,7 +1453,7 @@ it('folds forged oversized HTML and preserves structured references on Cindy re-
     expect.objectContaining({ kind: 'message', sessionId: 'rosa-task', messageClientId: 'rosa-message-2', text: agentText }),
   ]);
   const firstMessageWire = sentText.indexOf(messageWire);
-  expect(options.agentReferences[0].start).toBe(sentText.indexOf(messageWire, firstMessageWire + 1));
+  expect(options.agentReferences[0].start).toBe(firstMessageWire);
   expect(options.agentReferences[0].end).toBe(options.agentReferences[0].start + messageWire.length);
   expect(options.agentReferences[1].start).toBe(sentText.indexOf(secondMessageWire));
   expect(options.agentReferences[1].end).toBe(options.agentReferences[1].start + secondMessageWire.length);
