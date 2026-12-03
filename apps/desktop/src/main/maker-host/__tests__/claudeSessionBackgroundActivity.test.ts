@@ -476,6 +476,50 @@ describe('claude-session-background-activity', () => {
       expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
       expect(workBroadcasts.at(-1)).toEqual({ sessionId: sid, active: false });
     });
+
+    // 2026-12-02 回归（get_task_digest / Agent Island 误报 idle）：
+    // - 依据：远程 ACP 后台跑 cindy_exec work 命令时，desktop 列表已由 commandWorkBroadcaster 点亮，
+    //   但 Agent Island / get_task_digest 未同步导致仍显示 phase: idle。
+    // - 覆盖缺口：原用例未挂载 pluginEngineListener 验证执行器后台工作同步，也未验证本地 CC 快照不触发。
+    // - 最小失败输入：挂载 pluginEngineListener → noteExecutorBackgroundCommandWork(true) → 回合结束。
+    // - tier：unit（vi.useFakeTimers，无外部依赖）。
+    it('本机执行器后台工作同步通知 Agent Island，唤醒新回合平滑交接；内置快照不经过此通道', () => {
+      const island: Array<[string, boolean, boolean]> = [];
+      setPluginEngineBackgroundWorkListener((id, active, options) => island.push([id, active, options.turnStarting]));
+
+      // 内置本地快照不走 Agent Island 插件通道。
+      noteClaudeSessionTurnState('local-cc', true);
+      noteClaudeSessionBackgroundCommandWork('local-cc', true);
+      noteClaudeSessionTurnState('local-cc', false);
+      expect(island).toEqual([]);
+
+      // 远程执行器后台命令：回合结束即点亮，续跑空窗内不闪断，新回合开始以 turnStarting: true 让位。
+      const sid = 'remote-exec-island';
+      noteClaudeSessionTurnState(sid, true);
+      noteExecutorBackgroundCommandWork(sid, 'exec-1', true);
+      expect(island).toEqual([]);
+      noteClaudeSessionTurnState(sid, false);
+      expect(island).toEqual([[sid, true, false]]);
+
+      noteExecutorBackgroundCommandWork(sid, 'exec-1', false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS - 1);
+      expect(island).toEqual([[sid, true, false]]);
+      noteClaudeSessionTurnState(sid, true);
+      expect(island).toEqual([
+        [sid, true, false],
+        [sid, false, true],
+      ]);
+
+      // 无新回合到来时，续跑空窗到期后以 turnStarting: false 静默熄灭。
+      noteExecutorBackgroundCommandWork(sid, 'exec-1', true);
+      noteClaudeSessionTurnState(sid, false);
+      noteExecutorBackgroundCommandWork(sid, 'exec-1', false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS);
+      expect(island.slice(-2)).toEqual([
+        [sid, true, false],
+        [sid, false, false],
+      ]);
+    });
   });
 
   it('响应观察器:带会话标头才建 sink,onData 节流刷新活动', () => {
