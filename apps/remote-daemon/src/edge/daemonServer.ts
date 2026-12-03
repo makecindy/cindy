@@ -159,7 +159,7 @@ export class RemoteDaemonServer {
   private selfDeviceId: string | null = null;
   private activeMediaTransfers = 0;
   private inFlightCriticalOps = 0;
-  private readonly pendingUpstreamInvokes = new Map<string, PendingUpstreamInvoke>();
+  private readonly inFlightUpstreamInvokes = new Map<string, PendingUpstreamInvoke | null>();
 
   constructor(options: RemoteDaemonServerOptions) {
     this.version = options.version ?? REMOTE_DAEMON_VERSION;
@@ -208,7 +208,8 @@ export class RemoteDaemonServer {
         hasActiveMediaOrFileTransfers: () => this.activeMediaTransfers > 0,
         isAwayPrivacyCoverActive: () => this.remoteDesktop.isAwayPrivacyCoverActive(),
         hasInFlightCriticalRemoteOps: () =>
-          this.inFlightCriticalOps > 0 || this.remoteDesktop.hasActiveCredentialSession(),
+          this.inFlightCriticalOps > 0 || this.inFlightUpstreamInvokes.size > 0 ||
+          this.remoteDesktop.hasActiveCredentialSession(),
       },
       requestRestart: async (targetVersion, activeDir) => {
         await options.onRequestRestart?.(targetVersion, activeDir);
@@ -319,6 +320,7 @@ export class RemoteDaemonServer {
     if (!REMOTE_INVOKE_ALLOWLIST.has(channel)) {
       throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
     }
+    if (this.upgradeController.isApplying) throw new Error('CINDY_DAEMON_UPGRADING');
 
     const upstream = this.upstream;
     if (!upstream || upstream.ws.readyState !== upstream.ws.OPEN) {
@@ -334,22 +336,29 @@ export class RemoteDaemonServer {
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.takePendingUpstreamInvoke(id)?.reject(new Error('UPSTREAM_INVOKE_TIMEOUT'));
+        const waiter = this.inFlightUpstreamInvokes.get(id);
+        if (!waiter) return;
+        this.inFlightUpstreamInvokes.set(id, null);
+        waiter.reject(new Error('UPSTREAM_INVOKE_TIMEOUT'));
       }, timeoutMs);
       timer.unref?.();
 
-      this.pendingUpstreamInvokes.set(id, { resolve, reject, timer });
+      this.inFlightUpstreamInvokes.set(id, { resolve, reject, timer });
       try {
-        this.sendToUpstream({
+        const message: DaemonToUpstreamMessage = {
           type: 'invoke',
           id,
           srcDeviceId,
           channel,
           args,
+        };
+        upstream.ws.send(JSON.stringify(message), (error) => {
+          if (error) this.finishUpstreamInvoke(id)?.reject(error);
         });
       } catch (err) {
-        this.takePendingUpstreamInvoke(id)?.reject(err instanceof Error ? err : new Error(String(err)));
+        this.finishUpstreamInvoke(id)?.reject(err instanceof Error ? err : new Error(String(err)));
       }
+      if (this.inFlightUpstreamInvokes.size === 1) this.upgradeController.notifyActivityChanged();
     });
   }
 
@@ -564,17 +573,17 @@ export class RemoteDaemonServer {
     }
   }
 
-  private takePendingUpstreamInvoke(id: string): PendingUpstreamInvoke | undefined {
-    const waiter = this.pendingUpstreamInvokes.get(id);
-    if (!waiter) return undefined;
-    this.pendingUpstreamInvokes.delete(id);
-    clearTimeout(waiter.timer);
-    return waiter;
+  private finishUpstreamInvoke(id: string): PendingUpstreamInvoke | undefined {
+    const waiter = this.inFlightUpstreamInvokes.get(id);
+    if (!this.inFlightUpstreamInvokes.delete(id)) return undefined;
+    if (waiter) clearTimeout(waiter.timer);
+    if (this.inFlightUpstreamInvokes.size === 0) this.upgradeController.notifyActivityChanged();
+    return waiter ?? undefined;
   }
 
   private rejectPendingUpstreamInvokes(reason: string): void {
-    for (const id of this.pendingUpstreamInvokes.keys()) {
-      this.takePendingUpstreamInvoke(id)?.reject(new Error(reason));
+    for (const id of this.inFlightUpstreamInvokes.keys()) {
+      this.finishUpstreamInvoke(id)?.reject(new Error(reason));
     }
   }
 
@@ -658,7 +667,7 @@ export class RemoteDaemonServer {
       }
 
       if (msg.type === 'invoke-result') {
-        const waiter = this.takePendingUpstreamInvoke(msg.id);
+        const waiter = this.finishUpstreamInvoke(msg.id);
         if (!waiter) return;
         if (msg.ok) waiter.resolve(msg.result);
         else waiter.reject(new Error(msg.error || 'UPSTREAM_INVOKE_FAILED'));

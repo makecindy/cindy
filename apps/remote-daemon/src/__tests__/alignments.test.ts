@@ -81,9 +81,9 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
 
     const credentialProvider: RemoteCredentialProvider = {
       authenticationSession: (peer) => authSessions.get(peer) ?? null,
-      readLockState: async () => (lastUnlockedAt ? 'unlocked' : 'locked'),
-      prepare: async () => 'signed-host-descriptor-v1',
-      handleCredentialRequest: async (peer, raw, execute) => {
+      readLockState: vi.fn<RemoteCredentialProvider['readLockState']>(async () => (lastUnlockedAt ? 'unlocked' : 'locked')),
+      prepare: vi.fn(async () => 'signed-host-descriptor-v1'),
+      handleCredentialRequest: vi.fn<RemoteCredentialProvider['handleCredentialRequest']>(async (peer, raw, execute) => {
         const req = raw as { kind?: string; inner?: unknown };
         if (req.kind === 'open') {
           authSessions.set(peer, 'auth-sess-1');
@@ -92,7 +92,7 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
         lastUnlockedAt = clock;
         const innerResult = await execute(req.inner);
         return { ciphertext: JSON.stringify(innerResult) };
-      },
+      }),
       closePeer: async (peer) => {
         authSessions.delete(peer);
       },
@@ -136,6 +136,24 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
       now: () => clock,
     });
     await daemon.start();
+
+    const allowed = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
+    for (const denied of [
+      { remoteControlEnabled: false },
+      { remoteDesktopEnabled: false },
+      { revokedControllers: ['viewer-ios'] },
+    ]) {
+      daemon.updateSettings({ ...allowed, ...denied });
+      for (const kind of ['status', 'prepare', 'open']) {
+        await expect(daemon.routeInboundInvoke('viewer-ios', REMOTE_DESKTOP_CHANNEL, [
+          { op: 'credential', version: 1, kind },
+        ])).rejects.toThrow('DESKTOP_DISABLED');
+      }
+    }
+    expect(credentialProvider.readLockState).not.toHaveBeenCalled();
+    expect(credentialProvider.prepare).not.toHaveBeenCalled();
+    expect(credentialProvider.handleCredentialRequest).not.toHaveBeenCalled();
+    daemon.updateSettings(allowed);
 
     // 1. Unauthenticated peer cannot start remote desktop directly!
     await expect(

@@ -159,6 +159,67 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     expect(okRes.status).toBe(200);
   });
 
+  it('waits for upstream work to finish and a full quiet period even after the caller times out', async () => {
+    const rootDir = path.join(tmpRoot, 'business-upgrade');
+    const upstream = new EventEmitter();
+    let clock = 100_000;
+    const resumed = vi.fn(async () => {
+      await expect(server.routeInboundInvoke('controller', 'maker:list-active', [])).rejects.toThrow('CINDY_DAEMON_UPGRADING');
+    });
+    const server = new RemoteDaemonServer({
+      rootDir,
+      version: '0.1.0',
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => false },
+      disconnectGraceMs: 60_000,
+      now: () => clock,
+      onRequestRestart: resumed,
+    });
+    daemon = server;
+    await server.start();
+    const onInvoke = vi.fn((_src, _channel, args: unknown[]) => {
+      if (args[0] === 'held') return new Promise((resolve) => upstream.emit('held', resolve));
+      return Promise.resolve('not held');
+    });
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke,
+      onUpgradeStateChanged: (upgrade) => {
+        if (upgrade.blockReasons.includes('disconnect-grace-period')) upstream.emit('drained');
+      },
+    });
+    await desktopV1.connect();
+    const payload = path.join(tmpRoot, 'business-release');
+    await fs.mkdir(payload);
+    await fs.writeFile(path.join(payload, 'daemon.mjs'), '// upgrade payload');
+    const sha256 = await computeDirectorySha256(payload);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const received = once(upstream, 'held');
+      const result = server.routeInboundInvoke('controller', 'maker:list-active', ['held']).catch((error: Error) => error.message);
+      const [reply] = await received as [(value: unknown) => void];
+      const staged = await server.upgradeController.stageUpgrade({ version: '0.2.0', sourceDir: payload, sha256 });
+      expect(staged.blockReasons).toContain('critical-remote-op-in-flight');
+      clock += 30_000;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(result).resolves.toBe('UPSTREAM_INVOKE_TIMEOUT');
+      expect(server.upgradeController.evaluateBlockReasons()).toContain('critical-remote-op-in-flight');
+
+      const drained = once(upstream, 'drained');
+      reply('late result');
+      await drained;
+      clock += 59_999;
+      await server.upgradeController.tryApplyIfIdle();
+      expect(server.upgradeController.evaluateBlockReasons()).toEqual(['disconnect-grace-period']);
+      expect(resumed).not.toHaveBeenCalled();
+      clock += 1;
+      await server.upgradeController.tryApplyIfIdle();
+      expect(resumed).toHaveBeenCalledOnce();
+      expect(onInvoke).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('holds the upgrade while a viewer starts and refuses a new lease once restart is committed', async () => {
     let finishDisplayProbe!: () => void;
     const displayProbe = new Promise<void>((resolve) => { finishDisplayProbe = resolve; });

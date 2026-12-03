@@ -133,14 +133,7 @@ export class RemoteDesktopService {
       });
 
     this.controller = new RemoteDesktopController({
-      authorized: (peer) => {
-        const settings = this.getSettings();
-        return (
-          settings.remoteControlEnabled &&
-          settings.remoteDesktopEnabled &&
-          !settings.revokedControllers.includes(peer)
-        );
-      },
+      authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
         ? {
             authenticationSession: (peer: string) =>
@@ -341,12 +334,20 @@ export class RemoteDesktopService {
     return result;
   }
 
+  private isAuthorized(peer: string): boolean {
+    const settings = this.getSettings();
+    return settings.remoteControlEnabled &&
+      settings.remoteDesktopEnabled &&
+      !settings.revokedControllers.includes(peer);
+  }
+
   async handleRequest(
     peer: string,
     raw: unknown,
     source: 'relay' | 'media' = 'relay',
   ): Promise<unknown> {
     if (isCredentialRequest(raw)) {
+      if (!this.isAuthorized(peer)) throw new Error('DESKTOP_DISABLED');
       if (raw.version === 1 && raw.kind === 'status') {
         const state = this.credentialProvider
           ? await this.credentialProvider.readLockState()
