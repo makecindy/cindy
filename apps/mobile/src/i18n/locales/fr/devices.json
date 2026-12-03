@@ -54,6 +54,36 @@
       "lastSeen": "Dernière connexion",
       "deviceId": "ID de l'appareil"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Ordinateur cloud",
+      "unknown": "Ordinateur"
+    },
+    "connection": {
+      "direct": "E2EE direct",
+      "relay": "E2EE relais",
+      "deviceLink": "Device Link",
+      "offline": "Hors ligne",
+      "pending": "Trajet inconnu"
+    },
+    "signal": {
+      "excellent": "Excellente",
+      "good": "Bonne",
+      "fair": "Moyenne",
+      "slow": "Lente",
+      "unavailable": "Latence indisponible",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Pair · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Actions rapides",
     "infoSection": "Infos de l’appareil",
     "manageSection": "Gérer",

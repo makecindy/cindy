@@ -1,4 +1,5 @@
 import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { isWorktreeChannelNotAllowedError } from './newSessionWorktree';
 import { workspacePathsEqual } from './workspaceSelection';
 import type { RecentWorkspaceOption } from './newSession';
@@ -21,7 +22,7 @@ export interface MergedWorkspaceOption extends RecentWorkspaceOption {
 
 type DeviceInvoke = <T = unknown>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
 
-function isRemoteRecentWorkdirRow(value: unknown): value is RemoteRecentWorkdirRow {
+export function isRemoteRecentWorkdirRow(value: unknown): value is RemoteRecentWorkdirRow {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
   return (
@@ -143,6 +144,9 @@ export function mergeRecentWorkspaceOptions(input: {
   }
 
   for (const row of input.hostRecentWorkdirs) {
+    if (isTeammateProjectPath(row.path)) {
+      continue;
+    }
     if (merged.some((item) => workspacePathsEqual(item.workingDir, row.path))) {
       continue;
     }

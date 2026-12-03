@@ -117,6 +117,8 @@ it('does not add demo plugins to an imported real-data preview', async () => {
   const mock = await import('@/debug/visualMock');
   const link = await mock.prepareVisualMockDeviceLinkContext();
   const host = { deviceId: 'real-device', deviceName: 'Snapshot' };
+  expect(link.getDeviceConnections([host.deviceId, mock.VISUAL_MOCK_DEVICE_ID]).size).toBe(0);
+  expect(mock.visualMockDevices(true)).toEqual(mock.visualMockDevices());
   expect(normalizeRemoteCollectionItems(await listRemoteCollection(link.invoke, host, PLUGIN_COLLECTION), PLUGIN_COLLECTION)).toEqual([]);
 });
 
@@ -276,6 +278,22 @@ it('deletes an offline fixture without resurrecting it in later directory reads'
   await expect(
     mock.visualMockApiFetch(path, { baseUrl: '', method: 'DELETE' }),
   ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+// P1-1 / unit: plain --mock must include the management-only Windows fixture and its actual
+// displayed route, keep its new name on refresh, and leave the normal home directory intact.
+it('scopes connection samples and rename actions to the management directory', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const list = () => mock.visualMockApiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', undefined, true);
+  const target = (await list()).devices.find(d => d.deviceId === 'visual-manage-windows')!;
+  expect(target.platform).toBe('win32');
+  expect(link.getDeviceConnections([target.deviceId]).get(target.deviceId)).toEqual({ path: 'direct', transport: 'webrtc', rttMs: 156 });
+  await mock.visualMockApiFetch('/api/device-link/devices/' + target.deviceId, {
+    method: 'PATCH', baseUrl: '', body: { name: 'New studio' },
+  }, true);
+  expect((await list()).devices.find(d => d.deviceId === target.deviceId)?.name).toBe('New studio');
+  expect((await link.readDeviceList()).devices.some(d => d.deviceId === target.deviceId)).toBe(false);
 });
 
 it('rejects online deletion and partial ID matches without losing devices', async () => {

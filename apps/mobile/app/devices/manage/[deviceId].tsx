@@ -126,7 +126,7 @@ export default function DeviceInformationScreen() {
 function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
-  const manager = useDeviceManagement(apiFetch, focused);
+  const manager = useDeviceManagement(apiFetch, focused, 'management');
   const { status: linkStatus } = useDeviceLink();
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();

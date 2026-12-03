@@ -67,7 +67,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
@@ -127,6 +127,20 @@ import {
 } from './guestIsolation';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
+import {
+  createHostMemorySampler,
+  evaluateMemoryPressure,
+  resolveIdleResidentReclaimPolicy,
+  type HostMemoryReader,
+  type IdleResidentReclaimPolicy,
+} from './idleReclaimPolicy.js';
+export {
+  DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+  type HostMemoryPressureLevel,
+  type HostMemoryReader,
+  type HostMemorySnapshot,
+  type IdleResidentReclaimPolicy,
+} from './idleReclaimPolicy.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 export { hostSessionIdFor } from './sessionIdentity.js';
 
@@ -376,6 +390,10 @@ export interface RemoteAgentHostDeps {
   isOwnerCurrent(owner: unknown): boolean;
   /** 本机存放影子目录与附件的根目录。 */
   runsRoot: string;
+  /** 可选覆盖跨平台宿主机可用内存读取（缺省自动按平台采样，主要用于单测确定性注入）。 */
+  readMemory?: HostMemoryReader;
+  /** 可选覆盖温和空闲驻留 LRU / 内存危险水位提前回收策略；false 表示停用提前回收（仍保留固定 idleMinutes）。 */
+  idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
@@ -542,6 +560,8 @@ interface Run {
   activeAt: number;
   /** 控制端最近一次在 poll 里报 hold 的时间(中转时接着报给组内电脑)。 */
   heldAt?: number;
+  /** 本轮发出了未答异步用户提问卡的剩余待答计数：温和提前回收绝不打断任意未答提问卡。 */
+  asyncQuestionsPending?: number;
   /** 回到某条消息后、下一轮跑完前：Claude Code 要到下一次发送才截断对话，结束进程会丢掉这次回退。 */
   rewindPending?: boolean;
   /** 按闲置收回结束(收尾的 `closed` 行带 idleReclaimed)。 */
@@ -879,6 +899,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const shadowLocks = new Map<string, Promise<unknown>>();
   /** 受邀者目录按 guestDir 名串行：任务启动与按天淘汰不并发读写或删除同一受邀者目录。 */
   const guestHomeLocks = new Map<string, Promise<unknown>>();
+  const idleReclaimPolicy = resolveIdleResidentReclaimPolicy(deps.idleResidentReclaim);
+  const memorySampler = createHostMemorySampler(deps.readMemory, {
+    now,
+    sampleIntervalMs: idleReclaimPolicy.memorySampleIntervalMs,
+    maxAgeMs: idleReclaimPolicy.memorySampleMaxAgeMs,
+  });
+  /** 正在做异步后台工作探测（hasLiveBackgroundWork）的冷进程，避免跨巡检重复触发或超量驱逐。 */
+  const probingReclaimRuns = new WeakSet<Run>();
+  /** 内存危险水位当前在途批次（含异步探测与异步关闭）；批次全部落定前不启动下一批，关闭完成后才起算冷却。 */
+  const memoryReclaimInFlight = new Set<Run>();
+  let lruPressureActive = false;
+  let memoryPressureActive = false;
+  let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
@@ -1371,6 +1404,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function stopSweepIfIdle(): void {
+    if (runs.size === 0) {
+      lruPressureActive = false;
+      memoryPressureActive = false;
+      memoryReclaimInFlight.clear();
+    }
     if (sweepTimer && runs.size === 0 && uploads.size === 0 && pendingStandbyCompletions.size === 0) {
       clearInterval(sweepTimer);
       sweepTimer = null;
@@ -1384,14 +1422,94 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   /**
    * 不能按闲置收回：有在等控制端回包的反向请求(权限确认、执行器 / MCP 请求)、在执行的方法调用、待生效的回退，
-   * 还没启动好，或 Agent 那边还有放不下的事(中转任务按组内电脑报来的状态)。
+   * 宿主独占操作、活跃后台工作、自动压缩中的回复、还没启动好，或 Agent 那边还有放不下的事(中转任务按组内电脑报来的状态)。
    */
   function busyForReclaim(run: Run): boolean {
     if (run.heldAt !== undefined && now() - run.heldAt < REMOTE_HOLD_FRESH_MS) return true;
     if (run.pending.size > 0 || run.rewindPending) return true;
     for (const status of run.calls.values()) if (status === 'running') return true;
     if (run.relay) return !run.relay.started || activityBusy(run.relay.activity);
-    return !run.handle || activityBusy(handleActivity(run.handle));
+    if (!run.handle) return true;
+    if (activityBusy(handleActivity(run.handle))) return true;
+    if (safeCall(run.handle.hasPendingHostOperation?.bind(run.handle)) === true) return true;
+    if (safeCall(run.handle.hasActiveBackgroundWork?.bind(run.handle)) === true) return true;
+    if (safeCall(run.handle.isCompactingDeliveredReply?.bind(run.handle)) === true) return true;
+    return false;
+  }
+
+  /** 结束进程后下次发消息能否按原原生会话无缝接回（插件引擎未声明 resume/load 时绝不闲置收回）。 */
+  function canResumeRunAfterReclaim(run: Run): boolean {
+    if (run.relay) return true;
+    return safeCall(run.handle?.canResumeAfterClose?.bind(run.handle)) !== false;
+  }
+
+  /**
+   * 经既有的无感闲置收回通道（idleReclaimed + ended/navigation）温和结束冷进程；
+   * 若底层引擎提供异步后台工作探测（如 Codex 原生子代理 / 后台终端），先确认空闲并复核状态后再关。
+   */
+  function reclaimColdRun(
+    run: Run,
+    trigger: 'lru' | 'memory-pressure',
+    minIdleMs: number,
+    t: number,
+    meta: Record<string, unknown>,
+    onSettled?: (reclaimed: boolean) => void,
+  ): boolean {
+    if (probingReclaimRuns.has(run)) return false;
+    const finishGentle = (checkAt: number) => {
+      deps.log?.info('remote agent: gently reclaiming cold idle run', {
+        runId: run.id,
+        trigger,
+        idleSeconds: Math.floor((checkAt - run.activeAt) / 1000),
+        ...meta,
+      });
+      // 复用既有的无感收回通道：控制端保留本机任务状态，下次发消息按原 nativeId 无缝重连。
+      run.idleReclaimed = true;
+      void finishRun(run, 'ended', 'navigation').finally(() => onSettled?.(true));
+    };
+    if (typeof run.handle?.hasLiveBackgroundWork === 'function') {
+      const handle = run.handle;
+      probingReclaimRuns.add(run);
+      void Promise.resolve()
+        .then(() => handle.hasLiveBackgroundWork!())
+        .catch(() => true)
+        .then((liveWork) => {
+          probingReclaimRuns.delete(run);
+          if (disposed || run.closedAt !== undefined || run.closing || run.handle !== handle) {
+            onSettled?.(false);
+            return;
+          }
+          const checkAt = now();
+          if (liveWork) {
+            run.activeAt = checkAt;
+            onSettled?.(false);
+            return;
+          }
+          let currentReclaimMs = 0;
+          try {
+            currentReclaimMs = idleReclaimMinutes() * 60_000;
+          } catch {
+            onSettled?.(false);
+            return;
+          }
+          if (currentReclaimMs <= 0) {
+            onSettled?.(false);
+            return;
+          }
+          if (busyForReclaim(run) || (run.asyncQuestionsPending ?? 0) > 0 || !canResumeRunAfterReclaim(run)) {
+            onSettled?.(false);
+            return;
+          }
+          if (checkAt - run.activeAt < minIdleMs) {
+            onSettled?.(false);
+            return;
+          }
+          finishGentle(checkAt);
+        });
+      return true;
+    }
+    finishGentle(t);
+    return true;
   }
 
   function sweep(): void {
@@ -1415,6 +1533,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       // 换账号途中读不到设置：这一轮不收回。
       deps.log?.warn('remote agent: idle reclaim setting unavailable', { error: String(error) });
     }
+    let idleLocalCount = 0;
+    const earlyCandidates: Run[] = [];
     for (const run of runs.values()) {
       if (run.closedAt !== undefined) {
         // 闲置收回的通知必须覆盖控制端 2 分钟的断链重试；否则恢复后只读到 missing，会误关本机部分。
@@ -1433,11 +1553,99 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       } else if (busyForReclaim(run)) {
         // 忙到哪一刻，闲置就从哪一刻算起(后台任务跑得再久，结束后也要再闲置满设置的时长)。
         run.activeAt = t;
-      } else if (reclaimMs > 0 && t - run.activeAt >= reclaimMs) {
+      } else if (reclaimMs > 0 && canResumeRunAfterReclaim(run) && t - run.activeAt >= reclaimMs) {
         deps.log?.info('remote agent: reclaiming an idle run', { runId: run.id, idleMinutes: reclaimMs / 60_000 });
         // 原因写旧控制端也认识的 `ended`(静默收起，下次发消息重建并接回)；新控制端按 idleReclaimed 保留本机部分。
         run.idleReclaimed = true;
         void finishRun(run, 'ended', 'navigation');
+      } else if (!run.relay && !startingRuns.has(run) && !probingReclaimRuns.has(run)) {
+        // 仅统计本机实际驻留进程（中转 run 不在本机起 Agent 子进程）。
+        idleLocalCount += 1;
+        if ((run.asyncQuestionsPending ?? 0) === 0 && canResumeRunAfterReclaim(run)) {
+          earlyCandidates.push(run);
+        }
+      }
+    }
+    if (reclaimMs <= 0) {
+      lruPressureActive = false;
+      memoryPressureActive = false;
+    } else if (idleLocalCount > 0 || memoryPressureActive) {
+      earlyCandidates.sort((a, b) => (a.activeAt - b.activeAt) || a.id.localeCompare(b.id));
+      const evicted = new Set<Run>();
+
+      // 1) 本机空闲驻留进程 LRU 宽松上限（带迟滞回落水位与最小空闲保底时间）。
+      const lruHigh = idleReclaimPolicy.maxIdleResident;
+      if (lruHigh > 0) {
+        const lruLow = idleReclaimPolicy.targetIdleResident;
+        const lruEligible = earlyCandidates.filter(run => t - run.activeAt >= idleReclaimPolicy.lruMinIdleMs);
+        if (idleLocalCount > lruHigh && lruEligible.length > 0) lruPressureActive = true;
+        else if (idleLocalCount <= lruLow || (idleLocalCount <= lruHigh && lruEligible.length === 0)) lruPressureActive = false;
+        if (lruPressureActive && lruEligible.length > 0) {
+          const budget = Math.min(Math.max(0, idleLocalCount - lruLow), idleReclaimPolicy.lruMaxEvictPerSweep);
+          let taken = 0;
+          for (const run of lruEligible) {
+            if (taken >= budget) break;
+            if (!reclaimColdRun(run, 'lru', idleReclaimPolicy.lruMinIdleMs, t, {
+              idleLocalCount,
+              maxIdleResident: lruHigh,
+              targetIdleResident: lruLow,
+            })) continue;
+            evicted.add(run);
+            idleLocalCount -= 1;
+            taken += 1;
+          }
+          if (idleLocalCount <= lruLow) lruPressureActive = false;
+        }
+      } else {
+        lruPressureActive = false;
+      }
+
+      // 2) 低可用内存危险水位温和提前回收（带进入/退出双阈值迟滞 + 关闭后冷却窗口）。
+      if (idleReclaimPolicy.memoryPressureEnabled) {
+        const pressureEligible = earlyCandidates.filter(
+          run => !evicted.has(run) && t - run.activeAt >= idleReclaimPolicy.memoryPressureMinIdleMs,
+        );
+        const cooldownElapsed = memoryReclaimInFlight.size === 0
+          && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs;
+        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
+          const snapshot = memorySampler.sample(t);
+          if (snapshot) {
+            const evaluation = evaluateMemoryPressure(snapshot, memoryPressureActive, idleReclaimPolicy);
+            memoryPressureActive = evaluation.active;
+            if (memoryPressureActive && pressureEligible.length > 0) {
+              let taken = 0;
+              for (const run of pressureEligible) {
+                if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
+                memoryReclaimInFlight.add(run);
+                if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
+                  availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
+                  totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
+                  enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
+                  exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
+                  ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
+                  ...(snapshot.compressedBytes !== undefined
+                    ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
+                    : {}),
+                }, (reclaimed) => {
+                  memoryReclaimInFlight.delete(run);
+                  // 冷却从进程实际关闭完成起算，并作废回收前的低内存缓存，确保下一批依据回收后新鲜样本重估。
+                  if (reclaimed) {
+                    lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                    memorySampler.invalidate();
+                  }
+                })) {
+                  memoryReclaimInFlight.delete(run);
+                  continue;
+                }
+                evicted.add(run);
+                idleLocalCount -= 1;
+                taken += 1;
+              }
+            }
+          }
+        }
+      } else {
+        memoryPressureActive = false;
       }
     }
     stopSweepIfIdle();
@@ -2135,7 +2343,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       handle.setInteractionResolver(async (request: InteractionRequest) => {
         const reply = await reverse(run, { type: 'interaction', request });
-        if (reply.type === 'interaction') return reply.result as Awaited<ReturnType<Parameters<AgentSessionHandle['setInteractionResolver']>[0]>>;
+        if (reply.type === 'interaction') {
+          if (request.kind === 'ask_user_question' && request.delivery === 'async') {
+            run.asyncQuestionsPending = (run.asyncQuestionsPending ?? 0) + Math.max(1, request.questions.length);
+          }
+          return reply.result as Awaited<ReturnType<Parameters<AgentSessionHandle['setInteractionResolver']>[0]>>;
+        }
         throw new Error(reply.type === 'error' ? reply.error.message : 'interaction failed');
       });
       append(run, { t: 'started', handle: {
@@ -3413,6 +3626,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
         }
       }
+      let isAsyncQuestionAnswer = false;
       if (method === 'send' || method === 'steer') {
         const message = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
         const opts = await decodeSendOptions(args[1], {
@@ -3424,6 +3638,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           },
           writeAttachment: (data, ext) => writeAttachment(run, data, ext),
         });
+        isAsyncQuestionAnswer = opts[ASYNC_QUESTION_ANSWER] === true;
         callArgs = [message, opts];
       }
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
@@ -3487,6 +3702,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         }
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
+        // 仅在带 ASYNC_QUESTION_ANSWER 标记的回答调用被底层句柄接受后才递减未答卡计数；
+        // 普通用户/定时/协同/自动续跑输入以及被拒绝后回退 send 的 steer 绝不误减。
+        if (isAsyncQuestionAnswer && run.asyncQuestionsPending) {
+          run.asyncQuestionsPending = Math.max(0, run.asyncQuestionsPending - 1);
+        }
       } catch (error) {
         rollbackProvider?.();
         throw error;
@@ -3500,7 +3720,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         run.authorizedModel = effectiveModel;
       }
-      if (method === 'commitRewindFiles' && run.kind === 'claude-code') run.rewindPending = true;
+      if (method === 'commitRewindFiles') {
+        if (run.kind === 'claude-code') run.rewindPending = true;
+        run.asyncQuestionsPending = 0;
+      }
       append(run, { t: 'result', callId, ok: true, ...(value !== undefined ? { value: JSON.parse(JSON.stringify(value)) } : {}) });
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
@@ -4861,6 +5084,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (sweepTimer) clearInterval(sweepTimer);
       sweepTimer = null;
       disposed = true;
+      memoryReclaimInFlight.clear();
+      memorySampler.dispose();
       sharedImageJobs.dispose();
       pendingStandbyCompletions.clear();
       if (forgetRetryTimer) clearTimeout(forgetRetryTimer);

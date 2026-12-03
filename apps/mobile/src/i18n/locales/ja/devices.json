@@ -54,6 +54,36 @@
       "lastSeen": "最終オンライン",
       "deviceId": "デバイス ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "クラウドコンピュータ",
+      "unknown": "コンピュータ"
+    },
+    "connection": {
+      "direct": "E2EE 直接接続",
+      "relay": "E2EE リレー",
+      "deviceLink": "Device Link",
+      "offline": "オフライン",
+      "pending": "経路未確認"
+    },
+    "signal": {
+      "excellent": "非常に良好",
+      "good": "良好",
+      "fair": "普通",
+      "slow": "遅い",
+      "unavailable": "遅延は未計測",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "相手側 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "クイック操作",
     "infoSection": "デバイス情報",
     "manageSection": "管理",

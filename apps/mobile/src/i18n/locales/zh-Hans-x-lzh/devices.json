@@ -54,6 +54,36 @@
       "lastSeen": "近上线",
       "deviceId": "器 ID"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "云机",
+      "unknown": "电脑"
+    },
+    "connection": {
+      "direct": "E2EE 直连",
+      "relay": "E2EE 中继",
+      "deviceLink": "Device Link",
+      "offline": "离线",
+      "pending": "径未明"
+    },
+    "signal": {
+      "excellent": "甚佳",
+      "good": "良",
+      "fair": "平",
+      "slow": "缓",
+      "unavailable": "时延未测",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "彼端 {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "捷径",
     "infoSection": "器物详录",
     "manageSection": "治理",
