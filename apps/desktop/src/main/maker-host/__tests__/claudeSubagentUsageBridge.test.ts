@@ -552,7 +552,7 @@ it.each([
   },
 );
 
-it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', 'previous-parent-sdk-id', 'previous-parent-assistant', 'unregistered-id', 'same-turn-overlap'])(
+it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', 'previous-parent-sdk-id', 'previous-parent-assistant', 'anonymous-previous-parent', 'unregistered-id', 'same-turn-overlap'])(
   'charges a resumed background task only for requests belonging to its current invocation (%s)',
   async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
@@ -604,9 +604,9 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
       if (mode === 'unregistered-id') reserve(2, 'old', 200)();
       if (mode === 'previous-parent' || overlappingSdkId) reserve(2, 'still-running')();
     });
-    if (mode === 'previous-parent-assistant') {
+    if (mode === 'previous-parent-assistant' || mode === 'anonymous-previous-parent') {
       reserve(2, 'still-running')();
-      emit({ type: 'assistant', parent_tool_use_id: 'first-parent', message: { id: 'still-running', model, usage, content: [] } });
+      emit({ type: 'assistant', parent_tool_use_id: 'first-parent', message: { ...(mode === 'previous-parent-assistant' ? { id: 'still-running' } : {}), model, usage, content: [] } });
     }
     if (mode === 'late-finish') finishOld();
     if (mode === 'fresh' || mode === 'reused-id') reserve(2, mode === 'reused-id' ? 'old' : 'fresh', mode === 'reused-id' ? 200 : 100)();
@@ -650,7 +650,7 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
       expect(charges[2]?.ids).toEqual([expect.stringMatching(/^claude:\d+:new-parent$/)]);
       return;
     }
-    if (mode === 'previous-parent-assistant') {
+    if (mode === 'previous-parent-assistant' || mode === 'anonymous-previous-parent') {
       expect(charges[2]?.amount).toBe(0.002);
       expect(charges[2]?.ids).toEqual([expect.stringMatching(/^claude:\d+:first-parent$/)]);
       return;
@@ -663,10 +663,11 @@ it.each(['fresh', 'stale-only', 'late-finish', 'previous-parent', 'reused-id', '
 
 // #12615 unit regression: existing reused-ID coverage forwards both requests through
 // the SDK. Price two observed HTTP receipts with one or zero SDK boundaries instead.
-it.each(['sdk-sees-later', 'truncated-later', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
+it.each(['sdk-sees-later', 'truncated-later', 'larger-old-receipt', 'ambiguous-tariff', 'conflicting-proxy-only', 'two-owners', 'one-owner-streamed', 'duplicate'])(
   'settles same-ID receipts using their owner and unambiguous usage (%s)', async mode => {
     const { bridge, queue, sdkSessionId, ctx } = billingFixture();
-    const sdkSeesLater = mode === 'sdk-sees-later' || mode === 'truncated-later' || mode === 'ambiguous-tariff';
+    const largerOldReceipt = mode === 'larger-old-receipt';
+    const sdkSeesLater = largerOldReceipt || mode === 'sdk-sees-later' || mode === 'truncated-later' || mode === 'ambiguous-tariff';
     const separate = mode === 'two-owners' || mode === 'one-owner-streamed';
     const models = separate ? ['model-a', 'model-b'] : ['model-a'];
     const emit = (msg: Parameters<typeof translateSdkMessage>[0]) => translateSdkMessage(msg, queue, ctx);
@@ -680,7 +681,8 @@ it.each(['sdk-sees-later', 'truncated-later', 'ambiguous-tariff', 'conflicting-p
 
     for (const reqId of [1, 2]) {
       const model = models[reqId - 1] ?? models[0]!;
-      const input = reqId === 2 && !separate && mode !== 'duplicate' ? 200 : 100;
+      const largerRequest = reqId === (largerOldReceipt ? 1 : 2);
+      const input = largerRequest && !separate && mode !== 'duplicate' ? 200 : 100;
       const usage = { input_tokens: input, output_tokens: input / 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
       const message = { id: 'reused', model, usage };
       createClaudeSubagentUsageRequestTransform(bridge)({ ...requestPayload(model, model), speed: mode === 'ambiguous-tariff' ? 'fast' : 'standard' }, {
@@ -691,7 +693,7 @@ it.each(['sdk-sees-later', 'truncated-later', 'ambiguous-tariff', 'conflicting-p
       const frames = [
         { type: 'message_start', message },
         { type: 'message_delta', usage: { output_tokens: usage.output_tokens } },
-        ...(mode === 'truncated-later' && reqId === 2 ? [] : [{ type: 'message_stop' }]),
+        ...((largerOldReceipt || mode === 'truncated-later') && reqId === 2 ? [] : [{ type: 'message_stop' }]),
       ];
       sink?.onData?.(Buffer.from(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
       sink?.onEnd?.();
@@ -699,7 +701,7 @@ it.each(['sdk-sees-later', 'truncated-later', 'ambiguous-tariff', 'conflicting-p
         for (const event of frames) emit({ type: 'stream_event', parent_tool_use_id: model, event });
       }
     }
-    const perModelInput = mode === 'conflicting-proxy-only' ? 300 : sdkSeesLater ? 200 : 100;
+    const perModelInput = mode === 'conflicting-proxy-only' ? 300 : sdkSeesLater && !largerOldReceipt ? 200 : 100;
     emit({ type: 'result', result: 'done', usage: {
       input_tokens: perModelInput * models.length, output_tokens: perModelInput * models.length / 10,
       cache_read_input_tokens: 0, cache_creation_input_tokens: 0,

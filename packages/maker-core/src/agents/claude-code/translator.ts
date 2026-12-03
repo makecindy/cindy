@@ -404,6 +404,11 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
   // SDK segment IDs are claude:<sequence>:<parent>. Parent IDs may themselves contain colons.
   const sdkParent = (id: string) => id.slice(id.indexOf(':', 'claude:'.length) + 1);
   const anonymousParents = new Set(sdk.flatMap(s => s.id && !ctx.turn.messageIdBySegment?.has(s.id) ? [sdkParent(s.id)] : []));
+  // Anonymous SDK segments cannot be matched by provider ID. An earlier
+  // invocation may no longer be in the current turn's task registry.
+  const anonymousOwners = new Set([...anonymousParents]
+    .filter(parent => parent !== CLAUDE_MAIN_USAGE_PARENT)
+    .map(parent => ctx.turn.subagentTasks?.get(parent)?.taskId));
   for (const [taskId, onlyParent] of soleParentByTask) {
     // Reading transfers the whole owner batch, including receipts for resumed calls.
     const billing = ctx.getSubagentTaskUsage?.(taskId, ctx.getSdkSessionId())?.billing;
@@ -433,7 +438,7 @@ function mergeProxyUsage(ctx: TranslateContext, sdk: UsageSegment[]): UsageSegme
         const latest = ctx.turn.subagentTasks.get(parentToolUseId);
         if (!sdkId || latest?.taskId !== taskId || latest.startedAt <= invocation.startedAt) continue;
       }
-      if (!sdkId && anonymousParents.has(parent)) continue;
+      if (!sdkId && (anonymousOwners.has(taskId) || anonymousOwners.has(undefined))) continue;
       const id = sdkId ?? `claude:proxy/${request.id}:${parent}`;
       const group = candidates.get(id);
       if (group) group.push(request);
@@ -2474,27 +2479,27 @@ function handleResult(
   // turn 桶快照 — endTurn 会清掉 turn 桶, 必须在调用之前先取出来给后面日志用
   const preTurnEndCacheStats = ctx.tracker.getCacheStats();
   const sdkSegments = ctx.tracker.getTurnUsageSegments();
-  const turnUsageSegments = mergeProxyUsage(ctx, sdkSegments);
-  const segmentTotals = turnUsageSegments.reduce<{
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens: number;
-    cacheCreateTokens: number;
-  }>(
-    (sum, segment) => ({
-      inputTokens: sum.inputTokens + segment.inputTokens,
-      outputTokens: sum.outputTokens + segment.outputTokens,
-      cacheReadTokens: sum.cacheReadTokens + (segment.cacheReadTokens ?? 0),
-      cacheCreateTokens: sum.cacheCreateTokens + (segment.cacheCreateTokens ?? 0),
-    }),
-    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
-  );
-  const segmentsMatchResult = resultUsage
-    ? segmentTotals.inputTokens === resultUsage.inputTokens &&
-      segmentTotals.outputTokens === resultUsage.outputTokens &&
-      segmentTotals.cacheReadTokens === (resultUsage.cacheReadTokens ?? 0) &&
-      segmentTotals.cacheCreateTokens === (resultUsage.cacheCreateTokens ?? 0)
-    : false;
+  const proposedSegments = mergeProxyUsage(ctx, sdkSegments);
+  const counters = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens'] as const;
+  const sumCounter = (segments: UsageSegment[], key: typeof counters[number]) =>
+    segments.reduce((sum, segment) => sum + (segment[key] ?? 0), 0);
+  const matchesResult = (segments: UsageSegment[]) => !!resultUsage && counters.every(key =>
+    sumCounter(segments, key) === (resultUsage[key] ?? 0));
+  // A provider message ID is not an HTTP request identity. Replacing observed
+  // SDK counts needs independent corroboration, even for a finished receipt.
+  // mergeProxyUsage preserves SDK order and appends any proxy-only requests.
+  const proposalMatches = matchesResult(proposedSegments);
+  const overBudget = counters.filter(key => resultUsage?.[key] !== undefined &&
+    sumCounter(proposedSegments, key) > resultUsage[key]!);
+  const turnUsageSegments = proposalMatches ? proposedSegments : proposedSegments.map((proposal, index) => {
+    const observed = sdkSegments[index];
+    if (!observed || observed === proposal || !counters.some(key =>
+      (proposal[key] ?? 0) !== (observed[key] ?? 0) && ((observed[key] ?? 0) > 0 || overBudget.includes(key)))) {
+      return proposal;
+    }
+    return proposal.priceVariant === observed.priceVariant ? observed : { ...observed, ambiguousPriceVariant: true };
+  });
+  const segmentsMatchResult = proposalMatches || matchesResult(turnUsageSegments);
   // Only declare request segments complete when an independent turn delta
   // proves that they cover every token bucket. A matching request count is not
   // enough: some providers report cache usage only in the terminal aggregate.
