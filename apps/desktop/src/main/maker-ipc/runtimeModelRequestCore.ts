@@ -56,6 +56,7 @@ export interface ModelRequestPayloadRunInput {
   failure?: 'request-too-large';
   companionPayloadTargets?: readonly CompanionPayloadTarget[];
   onCompanionDispatch?(): void;
+  onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
   signal?: AbortSignal;
   requestBudget?: ReturnType<ReturnType<typeof createRuntimePluginControl>['requestBudget']>;
 }
@@ -280,7 +281,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       input.signal,
       inputError,
       budget,
-      { companionPayloadTargets },
+      { companionPayloadTargets, onCompanionRewrite: input.onCompanionRewrite },
     );
 
     if (!pending) return { kind: 'unchanged' };
@@ -381,6 +382,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     identity: RuntimeModelRequestProxyIdentity,
     signal?: AbortSignal,
     companionPayloadTargets?: readonly CompanionPayloadTarget[],
+    onCompanionRewrite?: ModelRequestPayloadRunInput['onCompanionRewrite'],
   ): Promise<Record<string, unknown> | null> {
     if (!identity.sessionId || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
@@ -395,6 +397,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       request: bodyObj,
       signal,
       companionPayloadTargets,
+      onCompanionRewrite,
     });
     if (outcome.kind === 'transformed') return outcome.request;
     if (outcome.kind === 'skip' || outcome.kind === 'block') {
@@ -491,20 +494,19 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
             return upstream;
           }
         }
-        const transformed = await transformParsedBody(parsed, identity, undefined, companionPayloadTargets);
+        const reencode = decoded && !ordinarySelection && encoding ? compressors[encoding] : undefined;
+        let companionRewriteCurrent: (() => Promise<boolean>) | undefined;
+        const transformed = await transformParsedBody(parsed, identity, undefined, companionPayloadTargets,
+          reencode ? isCurrent => { companionRewriteCurrent = isCurrent; } : undefined);
         if (!transformed) return upstream;
         const bytes = Buffer.from(JSON.stringify(transformed));
         // Scoped-only routes retain their original headers even if authorization
         // disappears before delivery. Keep the encoding if the bytes used it.
-        if (decoded && !ordinarySelection && encoding) {
+        if (reencode) {
           try {
-            const encoded = await compressors[encoding]!(bytes);
-            const scopes = companionPayloadTargets!.map(target => target.payloadScope);
-            const conversations = new Set(scopes.map(scope => scope.isConversationCurrent));
-            const current = await Promise.all([...conversations].map(check => check()));
-            if (current.every(Boolean) && scopes.every(scope => scope.isGrantCurrent())) {
-              return { ...upstream, body: encoded };
-            }
+            const encoded = await reencode(bytes);
+            if (companionRewriteCurrent && !await companionRewriteCurrent()) return upstream;
+            return { ...upstream, body: encoded };
           } catch { /* Preserve the original encoding and bytes on failure. */ }
           return upstream;
         }

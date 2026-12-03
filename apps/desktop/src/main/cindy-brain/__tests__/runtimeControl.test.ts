@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRuntimePluginControl, RuntimePluginControlError } from '../runtimeControl.js';
+import { createRuntimePluginControl, RUNTIME_PLUGIN_RESULT_CURRENT, RuntimePluginControlError } from '../runtimeControl.js';
 import type { GhostControlPointData, GhostRuntimeControlPointResult, GhostRuntimePointData } from '../../../shared/ghost.js';
 import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } from '../../../shared/pluginRuntime.js';
 import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
@@ -741,6 +741,53 @@ describe('task runtime plugin control', () => {
       });
       expect(await send('main')).toBe(wireBody);
       expect(f.screen).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  // #15117 (unit): run a gzip body through the proxy, past the controller's
+  // final check and into the post-encoding check. The previous regression only
+  // exercised one grant and invalidated it before the rewrite was applied.
+  it.each(['unused grant', 'contributor grant', 'contributor installation'] as const)(
+    'keeps only authorized contributors in a compressed request after losing the %s',
+    async revoked => {
+      const original = gzipSync(JSON.stringify({ model: 'm1', input: 'original' }));
+      const rewrite = { model: 'm1', input: 'rewritten' };
+      const ctx = { reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'content-encoding': 'gzip' } };
+      let checks = 0;
+      let otherGranted = true;
+      const isConversationCurrent = async () => { checks++; return true; };
+      const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(
+        async (_point, _data, target) => {
+          if (target.pluginId !== 'folder') return { action: 'allow' };
+          if (revoked === 'unused grant') otherGranted = false;
+          return {
+            action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: rewrite,
+            [RUNTIME_PLUGIN_RESULT_CURRENT]: () => revoked !== 'contributor installation' || checks < 2,
+          };
+        },
+      );
+      const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen });
+      const policy = createRuntimeModelRequestProxyPolicy({
+        control: () => control, readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
+        readCompanionPayloadTargets: async () => [
+          { pluginId: 'folder', onFailure: 'allow', payloadScope: {
+            grant: 'folder', isConversationCurrent, isGrantCurrent: () => revoked !== 'contributor grant' || checks < 2,
+          } },
+          { pluginId: 'other', onFailure: 'allow', payloadScope: {
+            grant: 'other', isConversationCurrent, isGrantCurrent: () => otherGranted,
+          } },
+        ],
+      });
+      const decision = await policy.withScopedRuntimeModelRequestPolicy(null, {
+        sessionId: 'main', agentKind: 'codex', companionEligible: () => true,
+      }, ctx);
+      const result = await decision!.transformRequestBody!(original, ctx);
+      expect(checks).toBe(2);
+      if (revoked === 'unused grant') {
+        expect(JSON.parse(gunzipSync(result.body).toString())).toEqual(rewrite);
+      } else {
+        expect(result.body).toBe(original);
+      }
     },
   );
 

@@ -87,7 +87,12 @@ export function createRuntimePluginControl(deps: {
       signal?: AbortSignal,
       inputError?: Error,
       requestBudget?: WaitBudget,
-      scope?: { taskSelectionOnly?: boolean; companionPayloadTargets?: readonly CompanionPayloadTarget[] },
+      scope?: {
+        taskSelectionOnly?: boolean;
+        companionPayloadTargets?: readonly CompanionPayloadTarget[];
+        /** Carry the contributing grants and approval guards across later host work. */
+        onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
+      },
     ): Promise<Data> | undefined {
       // 选模阶段只问任务显式选定的插件：默认生效的插件只做优化，不应答选模。
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
@@ -194,24 +199,26 @@ export function createRuntimePluginControl(deps: {
         // A later plugin sees earlier rewrites and can derive its own rewrite from them.
         // Revalidate every contributor at the last async boundary of the cumulative request.
         if (scopedTransforms.length) {
-          const remaining = Math.min(turnBudget.remaining(), requestBudget?.remaining() ?? Infinity);
           const conversations = new Set(scopedTransforms.map(({ scope }) => scope.isConversationCurrent));
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), remaining); });
-          try {
-            const current = await Promise.race([
-              Promise.all([...conversations].map(check => check().catch(() => false)))
-                .then(results => results.every(Boolean)),
-              timeout,
-            ]);
-            assertCurrent();
-            if (!current || scopedTransforms.some(({ scope, installationCurrent }) =>
-              !scope.isGrantCurrent() || installationCurrent?.() === false)) {
-              return beforeScoped ?? data;
+          const isCurrent = async () => {
+            const remaining = Math.min(turnBudget.remaining(), requestBudget?.remaining() ?? Infinity);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), remaining); });
+            try {
+              const current = await Promise.race([
+                Promise.all([...conversations].map(check => check().catch(() => false)))
+                  .then(results => results.every(Boolean)),
+                timeout,
+              ]);
+              assertCurrent();
+              return current && scopedTransforms.every(({ scope, installationCurrent }) =>
+                scope.isGrantCurrent() && installationCurrent?.() !== false);
+            } finally {
+              clearTimeout(timer);
             }
-          } finally {
-            clearTimeout(timer);
-          }
+          };
+          if (!await isCurrent()) return beforeScoped ?? data;
+          scope?.onCompanionRewrite?.(isCurrent);
         }
         return data;
       })();
