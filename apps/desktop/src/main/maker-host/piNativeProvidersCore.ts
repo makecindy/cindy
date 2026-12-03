@@ -1034,6 +1034,12 @@ export interface PiNativeProviderPorts {
   /** Offline Pi binary catalog probe bound by each launcher (pi-host.ts / apps/host). */
   readPiBundledModels: typeof readPiBundledModels;
   getUserDataDir(): string;
+  /** 受预算约束的会话：把供应商 baseUrl 换成宿主预算网关。返回 undefined 表示保持原地址。 */
+  budgetedProviderBaseUrl?(input: {
+    sessionId: string;
+    providerId: string | null | undefined;
+    baseUrl: string;
+  }): Promise<string | undefined>;
 }
 
 export function createPiNativeProviderResolver(ports: PiNativeProviderPorts) {
@@ -1305,6 +1311,19 @@ async function resolvePiNativeProviders(ctx: {
     if (!hasSelectedNativeProvider(result.providers)) {
       throw new PiNativeProviderProxyNotReadyError('Pi model route requires the local compatibility proxy, but it is not ready');
     }
+  }
+  // 受预算会话必须经由宿主网关发出，否则上限只存在于别处。预览不改变任何路由。
+  if (ports.budgetedProviderBaseUrl && ctx.sessionId && !isRemote && ctx.purpose !== 'preview') {
+    const sessionId = ctx.sessionId;
+    const rewritten = await Promise.all(result.providers.map(async (provider) => {
+      const next = await ports.budgetedProviderBaseUrl!({
+        sessionId,
+        providerId: provider.sourceProviderId ?? provider.id,
+        baseUrl: provider.baseUrl,
+      }).catch(() => undefined);
+      return next && next !== provider.baseUrl ? { ...provider, baseUrl: next } : provider;
+    }));
+    return { ...result, providers: rewritten };
   }
   return result;
 }

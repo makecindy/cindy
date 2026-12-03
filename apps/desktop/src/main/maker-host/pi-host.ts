@@ -102,6 +102,7 @@ import {
   getActiveCatalog,
 } from './active-catalog.js';
 import { resolveModelContextProviderId } from './catalog-to-descriptors.js';
+import { budgetedProviderBaseUrl } from './router-pilot-budget.js';
 import { readPiNativeCompatOverride } from './pi-native-compat-overrides-store.js';
 import {
   resolveManagedPiNativePackagePaths,
@@ -184,6 +185,7 @@ const piNativeProviderResolver = createPiNativeProviderResolver({
   ensureManagedOllamaReadyForSession: (input) => ensureManagedOllamaReadyForSession(input),
   readPiBundledModels: (...args) => readPiBundledModels(...args),
   getUserDataDir: () => app.getPath('userData'),
+  budgetedProviderBaseUrl: (input) => budgetedProviderBaseUrl(input),
 });
 
 export async function buildXaiPiNativeProvider(

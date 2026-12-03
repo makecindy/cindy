@@ -131,6 +131,10 @@ import {
 } from './pi-proxy-session-auth.js';
 import { createXdToolResultImageNoticeTransform } from './xd-tool-result-image-notice.js';
 import { createPiResponsesVerbosityTransform } from './pi-responses-verbosity.js';
+import { createPiBudgetProxyPolicy } from './piBudgetProxyPolicy.js';
+import { createOpenCodeGoSpendObserver } from './opencodeGoSpendObserver.js';
+import type { OpenCodeGoSpendReceipt } from './opencodeGoSpendReceipt.js';
+import type { LocalRequestHandler } from '@cindy/anthropic-compat-proxy';
 
 /** The Desktop-only reads, resolved by each launcher. */
 export interface AnthropicCompatProxyHostPorts {
@@ -155,10 +159,16 @@ export interface AnthropicCompatProxyHostPorts {
   /** Optional inbound admission, checked before all routing (the Node Host requires inbound
    * credentials on its loopback proxy). Not set: no check, as before. */
   authorizeInbound?: import('@cindy/anthropic-compat-proxy').ProxyOptions['authorizeInbound'];
+  /** Opt-in for an authenticated local Worker runtime. Keep the scope bound
+   * for the whole runtime; an unavailable bounded sender must stay blocked. */
+  resolvePiWorkerBudget?: (sessionId: string) => { handle?: LocalRequestHandler; inner?: number } | undefined;
+  restorePiWorkerBudget?: () => Promise<void>;
+  observeOpenCodeGoSpend?: (sessionId: string, receipt: OpenCodeGoSpendReceipt) => void;
 }
 
 /** One loopback proxy with its routing, transforms, recovery rules and observers. */
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
+const piBudget = createPiBudgetProxyPolicy(ports.resolvePiWorkerBudget);
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
 
@@ -677,6 +687,8 @@ function createModelRoutingTransform(): RoutingTransform {
       };
     }
     const piSessionId = claimedPiSessionId;
+    const budgetRoute = piBudget.httpRoute(piSessionId);
+    if (budgetRoute) return budgetRoute;
     const piProviderId = piSessionId
       ? headerValue(ctx.headers, 'x-cindy-pi-provider-id')
       : null;
@@ -1290,12 +1302,20 @@ async function ensureAnthropicCompatProxyReady(): Promise<void> {
 
 async function startAnthropicCompatProxy(generation: number): Promise<void> {
   try {
+    if (ports.restorePiWorkerBudget) await ports.restorePiWorkerBudget();
+    const observeSpend = ports.observeOpenCodeGoSpend && createOpenCodeGoSpendObserver((headers) => {
+      const id = headerValue(headers, 'x-cindy-pi-session-id');
+      const token = headerValue(headers, 'x-cindy-pi-session-token');
+      return id && getPiProxySessionProvider(id, token) === 'opencode-go' ? id : null;
+    }, ports.observeOpenCodeGoSpend);
     const handle = await createAnthropicCompatProxy({
       // 函数形态:model-access 凭据同步可能在 proxy 启动(splash)后才把 endpoint
       // 换成下发值;每请求现取才能保证与当前 key 同租户(proxy 内部按值 memoize)。
       upstream: () => claudeUpstreamEndpoint(),
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
-      resolveWebSocketUpstream: resolvePiWebSocketUpstream,
+      resolveWebSocketUpstream: (ctx) => piBudget.requiresHttp(headerValue(ctx.headers, 'x-cindy-pi-session-id'))
+        ? null
+        : resolvePiWebSocketUpstream(ctx),
       prepareWebSocketRequest: createPiWebSocketRequestPreparer(),
       webSocketTransforms: piWebSocketTransforms,
       oversizedRequestRecovery: createAttachmentRecovery(headers => {
@@ -1337,6 +1357,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       //   - 自定义供应商上游错误分类广播(status≥400 且会话路由到 user 供应商时才 tee,
       //     成功路径零开销;30s 节流,见 provider-upstream-error-observer)。
       responseObserver: composeResponseObservers(
+        (ctx) => observeSpend ? observeSpend(ctx) : null,
         createClaudeSubagentUsageResponseObserver(),
         createClaudeFastModeResponseObserver(log),
         createClaudeRateLimitHeadersObserver(),
