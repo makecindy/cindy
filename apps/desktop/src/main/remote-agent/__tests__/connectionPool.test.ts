@@ -2444,7 +2444,10 @@ describe('remote connection pool with a real host', () => {
     host = createHost({
       pluginEngines: {
         isOffered: (providerId) => providerId === 'acp-plugin:p:h',
-        start: async (input) => ({ ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const }),
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
       },
     });
     let loseRun = false;
@@ -2521,7 +2524,10 @@ describe('remote connection pool with a real host', () => {
     host = createHost({
       pluginEngines: {
         isOffered: (providerId) => providerId === 'acp-plugin:p:h',
-        start: async (input) => ({ ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const }),
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
       },
     });
     let injectBatch = false;
