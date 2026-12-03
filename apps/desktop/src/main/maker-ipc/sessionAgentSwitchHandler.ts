@@ -623,6 +623,8 @@ export interface PendingAgentSwitchRegistry {
   set(sessionId: string, intent: PendingAgentSwitchIntent): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
   clear(sessionId: string): void | Promise<void>;
+  /** Clears a persisted deferred smart-route choice (`kind: 'route'`) when the user picks a concrete model directly. */
+  clearDeferredRoute?(sessionId: string): Promise<boolean>;
   forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
   canRememberRemoteSelection?(): boolean;
@@ -662,6 +664,7 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
 export function createPendingAgentSwitchRegistry(
   persistence?: ReturnType<typeof createSessionModelChoiceStore> & {
     scopeKey(): string | null;
+    onDeferredRouteCleared?(sessionId: string): void;
   },
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
@@ -722,7 +725,11 @@ export function createPendingAgentSwitchRegistry(
       assertCurrent();
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
+      let clearedDeferredRoute = false;
       if (intent?.rememberRemoteSelection) {
+        const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
+        assertCurrent();
+        clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
           sessionId, { kind: 'manual', intent }, intent.persistedModelChoice,
         );
@@ -732,10 +739,15 @@ export function createPendingAgentSwitchRegistry(
       } else if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved) await persistence.clear(sessionId, saved.raw);
+        if (saved) {
+          clearedDeferredRoute = saved.choice.kind === 'route';
+          await persistence.clear(sessionId, saved.raw);
+        }
       }
       assertCurrent();
-      return apply();
+      const nextRevision = apply();
+      if (clearedDeferredRoute) persistence.onDeferredRouteCleared?.(sessionId);
+      return nextRevision;
     });
     const settled = write.then(() => {}, () => {});
     snapshot.writes.set(sessionId, settled);
@@ -744,6 +756,23 @@ export function createPendingAgentSwitchRegistry(
     });
     return write;
   }
+  const clearDeferredRoute = (sessionId: string): Promise<boolean> => {
+    const snapshot = state();
+    if (!persistence || !snapshot.scope) return Promise.resolve(false);
+    const write = (snapshot.writes.get(sessionId) ?? Promise.resolve()).then(async () => {
+      if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing the route');
+      const saved = await persistence.read(sessionId);
+      if (state() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while clearing the route');
+      if (saved?.choice.kind !== 'route') return false;
+      return persistence.clear(sessionId, saved.raw);
+    });
+    const settled = write.then(() => {}, () => {});
+    snapshot.writes.set(sessionId, settled);
+    void settled.then(() => {
+      if (snapshot.writes.get(sessionId) === settled) snapshot.writes.delete(sessionId);
+    });
+    return write;
+  };
   return {
     restore: persistence ? restore : undefined,
     canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
@@ -755,6 +784,7 @@ export function createPendingAgentSwitchRegistry(
       if (intent) intent.modelGroupPickedKey = pickedKey;
     },
     clear: (sessionId) => { const result = change(sessionId); if (result instanceof Promise) return result.then(() => undefined); },
+    clearDeferredRoute: persistence ? clearDeferredRoute : undefined,
     revision: (sessionId) => state().revisions.get(sessionId) ?? 0,
     clearIfRevision: (sessionId, expectedRevision) => change(sessionId, undefined, expectedRevision),
   };

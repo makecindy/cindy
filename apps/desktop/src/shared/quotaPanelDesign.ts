@@ -18,10 +18,13 @@ export const QUOTA_PANEL_DESIGN = {
     ink5: ['#26221c0d', '#f2efe90d'],
     line: ['#26221c14', '#f2efe912'],
     tile: ['#ffffff73', '#f2efe90d'],
+    segmentThumb: ['#ffffffe6', '#f2efe929'],
     edge: ['#ffffffcc', '#f2efe917'],
     cta: ['#1f1e1c', '#f2efe9'],
     liquid: ['#26221c75', '#f2efe9b8'],
     fill: ['#26221c6b', '#f2efe9cc'],
+    fill2: ['#26221c3d', '#f2efe95c'],
+    fill3: ['#26221c24', '#f2efe936'],
     onInk: ['#ffffff', '#0e0e0d'],
     /** Windows only: the opaque tone under the tint, standing in for the macOS blur material. */
     panelBase: ['#d6d4d1', '#262523'],
@@ -38,6 +41,7 @@ export const QUOTA_PANEL_DESIGN = {
     claude2: ['#e8a184', '#e8a184'],
     claude3: ['#f2c9b6', '#f2c9b6'],
     codex: ['#7a9dff', '#7a9dff'],
+    codex2: ['#7a9dff73', '#7a9dff66'],
     pi: ['#14b8a6', '#2dd4bf'],
   },
 };

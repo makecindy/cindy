@@ -200,10 +200,15 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
           deviceId,
           'worktree:removal-preview',
           [sessionId],
-        )) as { hasWorktree?: unknown; dirty?: unknown } | null | undefined;
+        )) as { hasWorktree?: unknown; dirty?: unknown; state?: unknown } | null | undefined;
         if (!preview || typeof preview !== 'object') return 'unknown';
-        if (preview.hasWorktree !== true || preview.dirty !== true) return 'clean';
-        return 'dirty';
+        if (preview.hasWorktree === false) return 'clean';
+        if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return 'unknown';
+        if (preview.state === 'timed-out' || preview.state === 'check-failed') return 'unknown';
+        if (preview.state === 'clean') return preview.dirty === false ? 'clean' : 'unknown';
+        if (preview.state === 'dirty' || preview.state === 'git-operation') return 'dirty';
+        if (preview.state !== undefined) return 'unknown';
+        return preview.dirty ? 'dirty' : 'clean';
       } catch (err) {
         if (isUnsupportedChannelError(err)) return 'unknown';
         return isTransientReplayError(err, isDeviceConnectedDefault(deviceId))

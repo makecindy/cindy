@@ -10,6 +10,7 @@ interface SessionSubscriptionAccountBinding {
   poolAccountId: string;
   mixedOpenAiPool: boolean;
   deviceHosted: boolean;
+  abort: AbortController;
 }
 const sessions = new Map<string, SessionSubscriptionAccountBinding>();
 
@@ -21,11 +22,20 @@ export function registerSessionSubscriptionAccount(
 ): () => void {
   if (!sessionId) return () => {};
   account.assertCurrent();
-  const binding = { account, poolAccountId, mixedOpenAiPool, deviceHosted };
+  const previous = sessions.get(sessionId);
+  const binding = { account, poolAccountId, mixedOpenAiPool, deviceHosted, abort: new AbortController() };
   sessions.set(sessionId, binding);
+  previous?.abort.abort();
   return () => {
+    binding.abort.abort();
     if (sessions.get(sessionId) === binding) sessions.delete(sessionId);
   };
+}
+
+export function getSessionSubscriptionAccountSignal(
+  sessionId: string | null | undefined,
+): AbortSignal | undefined {
+  return sessionId ? sessions.get(sessionId)?.abort.signal : undefined;
 }
 
 export function readSessionSubscriptionAccountBinding(
