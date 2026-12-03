@@ -39,6 +39,7 @@ import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList
 import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
+import { clearInboxWorkingRowKeys, publishInboxWorkingRowKeys } from './inboxWorkingRegistry';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
 import { EnvironmentHealthStrip } from './EnvironmentHealthStrip';
 import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environmentHealth';
@@ -211,6 +212,15 @@ export function TaskInbox({
   // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
   // cancelled at the archive confirmation or blocked remotely must not celebrate.
   const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
+  const workingKeys = useMemo(() => new Set(groups.get('working')!.map(sessionRowKey)), [groups]);
+  const workingRegistryOwnerRef = useRef<object>({});
+  useEffect(() => {
+    publishInboxWorkingRowKeys(workingRegistryOwnerRef.current, workingKeys);
+  }, [workingKeys]);
+  useEffect(() => {
+    const owner = workingRegistryOwnerRef.current;
+    return () => clearInboxWorkingRowKeys(owner);
+  }, []);
   const celebrationEligible = !contentFiltered && !searchActive;
   const effectiveCelebrationScope = JSON.stringify([celebrationScope ?? '', celebrationEligible]);
   const lastCelebrationScope = useRef(effectiveCelebrationScope);
@@ -364,6 +374,7 @@ export function TaskInbox({
                 <div key={sessionRowKey(session)} className="w-full">
                   <div className="min-w-0 flex-1">
                     <InboxSessionRow {...rows} session={session}
+                      hideInboxActions={rows.hideInboxActions || section === 'working'}
                       remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
                       onSessionAction={handleAction} />
                     {section === 'snoozed' && (

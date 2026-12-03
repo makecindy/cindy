@@ -26,10 +26,11 @@ import { TaskMigrationStatus } from './TaskMigrationStatus';
  * 输入的控件挖 no-drag 洞，避免标题和 git 信息整块变成不可拖区域。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowLeft, Ellipsis, MessagesSquare, Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { Button } from '@/components/ui/button';
 
 import { cn } from '@/lib/utils';
@@ -78,7 +79,7 @@ import { OrcaRemoteLeadBadge } from './OrcaRemoteLeadBadge';
 import { SessionOriginChip } from './SessionOriginChip';
 import { BotTaskOwnerChip } from '@/features/bots/BotTaskOwnerChip';
 import { SessionRenameInput } from './SessionRenameInput';
-import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useActiveFollowUpSessions, useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { ScheduleBindingBadge } from './sidebar/ScheduleBindingBadge';
 import { RemoteProjectIcon } from './sidebar/RemoteProjectIcon';
@@ -93,6 +94,16 @@ import {
   removeOfflineInboxIntent,
   useOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
+import {
+  getRemoteSessionActivity,
+  useRemoteSessionActivityRevision,
+} from '@/features/device-link/remoteSessionActivityStore';
+import { makerChatStore } from '@/lib/makerChatStore';
+import {
+  getInflightSilencedSessionIdsSnapshot,
+  subscribeInflightSilencedSessionIds,
+} from '@/lib/silencedSessionDoneStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 import { Tip } from '@/components/ui/tooltip';
 import { Spinner } from '@/components/ui/spinner';
@@ -106,6 +117,7 @@ import {
 } from './sidebar/SessionSnoozeAction';
 import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
 import { markInboxDisposition, settleInboxDisposition } from './sidebar/inboxClearCelebration';
+import { useInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
 
 const log = createLogger('SessionContentHeader');
@@ -213,6 +225,53 @@ export function SessionContentHeader({
   const projectOptions = useProjectPickerOptions();
   // heartbeat schedule 绑定标识,与 SessionItem 同源数据;删除/过期后自动消失。
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
+  const workingFromInbox = useInboxWorkingRow(sessionRowKey(session));
+  const remoteActivityRevision = useRemoteSessionActivityRevision();
+  void remoteActivityRevision;
+  const remoteActivity = session.deviceLinkDeviceId
+    ? getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)
+    : undefined;
+  const islandActivity = useAgentIslandActivity(session.id);
+  const localWaiting = useSyncExternalStore(makerChatStore.subscribeAll, () => {
+    const info = makerChatStore.getRunningSnapshot().get(session.id);
+    return Boolean(
+      info?.hasPendingPermission ||
+      info?.hasPendingPlanReview ||
+      info?.hasPendingAskUser ||
+      info?.hasPendingPluginSetup ||
+      info?.hasPendingInputHandoff,
+    );
+  });
+  const headerSessions = useMemo(() => [session], [session]);
+  const followingSessions = useActiveFollowUpSessions(headerSessions);
+  const inflightSilencedSessions = useSyncExternalStore(
+    subscribeInflightSilencedSessionIds,
+    getInflightSilencedSessionIdsSnapshot,
+  );
+  // Secondary windows have no TaskInbox sidebar; fall back to live signals so
+  // working tasks in Inbox mode never expose Done / Snooze there either.
+  const fallbackWorking =
+    workingFromInbox === null &&
+    taskListMode === 'inbox' &&
+    taskInboxSection(
+      session,
+      {
+        running: session.deviceLinkDeviceId
+          ? remoteActivity?.phase === 'running'
+          : runningSessionIds.has(session.id),
+        waiting: session.deviceLinkDeviceId
+          ? remoteActivity?.phase === 'needs-interaction' || remoteActivity?.phase === 'error'
+          : localWaiting || islandActivity?.phase === 'needs-interaction' || islandActivity?.phase === 'error',
+        unread: session.deviceLinkDeviceId
+          ? remoteActivity?.phase === 'completed'
+          : islandActivity?.phase === 'completed',
+        following:
+          followingSessions.has(session) ||
+          (!session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id)),
+      },
+      Date.now(),
+    ) === 'working';
+  const isInboxWorking = taskListMode === 'inbox' && (workingFromInbox ?? fallbackWorking);
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');
@@ -231,6 +290,12 @@ export function SessionContentHeader({
     setSnoozePickerOpen(false);
     setCustomSnoozeOpen(false);
   }, [session.id, session.deviceLinkDeviceId]);
+  useEffect(() => {
+    if (isInboxWorking) {
+      setSnoozePickerOpen(false);
+      setCustomSnoozeOpen(false);
+    }
+  }, [isInboxWorking]);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
       session={session}
@@ -652,7 +717,7 @@ export function SessionContentHeader({
           }
           return true;
         case 'snooze-task':
-          if (sharedGuest || isArchived) return false;
+          if (sharedGuest || isArchived || isInboxWorking) return false;
           if (remoteWritesBlocked && !canOfflineInboxQueue) {
             showRemoteWriteBlockedToast();
           } else {
@@ -682,7 +747,7 @@ export function SessionContentHeader({
     const unsubFallback = subscribeDesktopShortcutCommand(
       (command) => {
         if (command.type !== 'archive-or-complete-task') return false;
-        if (sharedGuest || isArchived || isEmpty) return false;
+        if (sharedGuest || isArchived || isEmpty || isInboxWorking) return false;
         void handleArchive(taskListMode === 'inbox' ? 'complete' : 'archive');
         return true;
       },
@@ -702,6 +767,7 @@ export function SessionContentHeader({
     handleToggleMute,
     isArchived,
     isEmpty,
+    isInboxWorking,
     remoteWritesBlocked,
     session.deviceLinkDeviceId,
     sharedGuest,
@@ -861,8 +927,8 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
-            snoozeAction={!isArchived && !sharedGuest ? snoozeAction : undefined}
-            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue}
+            snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
+            allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
