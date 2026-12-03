@@ -10,7 +10,16 @@ int main(void) {
   uint32_t pixels[6] = {0xff, 0xffff, 0, 0, 0, 0};
   struct spa_chunk chunk = {.size = sizeof(pixels), .stride = 12};
   struct spa_data data = {.data = pixels, .maxsize = sizeof(pixels), .chunk = &chunk};
-  struct spa_meta_cursor cursor = {.id = 1};
+  struct cursor_fixture {
+    struct spa_meta_cursor meta;
+    struct spa_meta_bitmap bitmap;
+    uint8_t rgba[4];
+  } cursor = {
+      .meta = {.id = 1, .bitmap_offset = offsetof(struct cursor_fixture, bitmap)},
+      .bitmap = {.format = SPA_VIDEO_FORMAT_RGBA, .size = {1, 1}, .stride = 4,
+                 .offset = offsetof(struct cursor_fixture, rgba) -
+                           offsetof(struct cursor_fixture, bitmap)},
+      .rgba = {255, 255, 255, 255}};
   struct spa_meta_header header = {0};
   struct spa_meta metas[] = {
       {.type = SPA_META_Cursor, .data = &cursor, .size = sizeof(cursor)},
@@ -30,7 +39,8 @@ int main(void) {
 
   chunk.size = 0;
   chunk.flags = SPA_CHUNK_FLAG_CORRUPTED;
-  cursor.position.x = 1;
+  cursor.meta.bitmap_offset = 0;
+  cursor.meta.position.x = 1;
   read_frame(&buffer);
   assert(g.cursor_x == 1 && g.frame && g.frame_serial == serial);
   buffer.n_datas = 0;
@@ -45,12 +55,23 @@ int main(void) {
   chunk.flags = 0;
   chunk.size = sizeof(pixels);
   pixels[0] ^= 255;
+  buffer.n_metas = 1;
+  buffer.metas = &metas[1];
   read_frame(&buffer);
   assert(g.frame && g.frame_serial != serial && !send_frame());
+  buffer.n_metas = 2;
+  buffer.metas = metas;
+  chunk.size = 0;
+  cursor.meta.position.x = 0;
+  cursor.meta.position.y = 1;
+  read_frame(&buffer);
+  assert(g.frame && !send_frame());
   chunk.size = 9; /* incomplete second row */
   read_frame(&buffer);
   assert(!g.frame && !g.line);
   discard_frame();
+  free(g.cursor_png);
+  free(g.cursor_pixels);
   jpeg_close();
   return 0;
 }

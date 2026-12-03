@@ -212,9 +212,12 @@ int main(void) {
         '-o',
         binary,
       ]);
-      const [initial, padded, repaired] = run(binary, []).split('\n').map(JSON.parse);
+      const [initial, padded, repaired, moved] = run(binary, []).split('\n').map(JSON.parse);
       assert.equal(initial.jpeg, padded.jpeg);
       assert.notEqual(initial.jpeg, repaired.jpeg);
+      assert.equal(moved.jpeg, repaired.jpeg);
+      assert.equal(repaired.cursor?.visible ?? false, false);
+      assert.deepEqual(moved.cursor, { ...initial.cursor, visible: true, x: 0, y: 1 });
     }
   } finally {
     fs.rmSync(output, { recursive: true, force: true });

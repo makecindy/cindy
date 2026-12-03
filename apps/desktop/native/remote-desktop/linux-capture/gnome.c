@@ -473,8 +473,7 @@ static void read_frame(struct spa_buffer *buffer) {
       spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(*header));
   if (header && (header->flags & SPA_META_HEADER_FLAG_CORRUPTED)) {
     discard_frame();
-    free(g.cursor_png);
-    g.cursor_png = NULL;
+    g.cursor_visible = 0;
     return;
   }
   if (g.overlay)
