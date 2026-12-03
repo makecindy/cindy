@@ -45,11 +45,30 @@ export default {
       viewport: { width: 320, height: 760 },
       data: { error: 'connect ETIMEDOUT' },
     },
+    unbound: {
+      about: 'Unbound personal bot offers QR authorization instead of the credential form',
+      data: { status: 'idle', hasSecret: false, appId: '', ownerOpenId: null },
+    },
   },
   async ready(page) {
-    await page.locator('[data-feishu-connection-card]').waitFor();
+    // 已绑定时是连接卡, 未绑定时是同一张个人机器人卡里的扫码入口。
+    await page.locator('#personal-im-feishu').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'unbound') {
+      // 未绑定的本机个人机器人: 扫码授权入口, 不再手填 App ID / App Secret。
+      const card = page.locator('#personal-im-feishu');
+      assert.ok(
+        await card.getByRole('button', { name: await ui.t('settings.feishuBot.qr.begin') }).isVisible(),
+      );
+      assert.ok(await card.getByText(await ui.t('settings.feishuBot.qr.description')).isVisible());
+      assert.equal(await card.getByRole('textbox').count(), 0);
+      assert.equal(
+        await card.getByRole('button', { name: await ui.t('settings.feishuBot.bind'), exact: true }).count(),
+        0,
+      );
+      return;
+    }
     // 设置 → IM 机器人 → 飞书 子页的连接卡: 一行身份 + 状态, 出错时下面是原因与详情, 末行解绑。
     const card = page.locator('[data-feishu-connection-card]');
     const reconnect = card.getByRole('button', {
