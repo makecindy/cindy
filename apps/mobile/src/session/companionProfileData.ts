@@ -59,8 +59,13 @@ export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[]
       ? { harness, model: first.model, providerId: first.providerId,
           ...(string(first.agentDeviceId, 256) && first.agentDeviceId ? { agentDeviceId: first.agentDeviceId } : {}) }
       : undefined;
+    const routeEffort = string(route?.effort, 32) ? route.effort.trim() : '';
+    const candidateEffort = !routeEffort
+      ? (enabled.map(item => (string(item.effort, 32) ? item.effort.trim() : '')).find(Boolean) ?? '')
+      : '';
+    const effort = routeEffort || candidateEffort || undefined;
     return [{ id, name: name.trim(), ...(strategy ? { strategy } : {}), sources: enabled.length,
-      ...(string(route?.effort, 32) && route.effort ? { effort: route.effort } : {}),
+      ...(effort ? { effort } : {}),
       ...(fallback ? { fallback } : {}) }];
   });
 }

@@ -349,7 +349,7 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-providers';
+import { clampEffortToSupported, compactModelDisplayName, nearestSupportedEffort, resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -8463,11 +8463,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             : null;
           const customManagedEffortLabel = customManagedRoute
             ? (customManagedRoute.pendingSwitch
-                ? (customManagedRoute.deferredEffort
-                    ? t(`models.options.effortLevels.${customManagedRoute.deferredEffort}`, {
-                        defaultValue: customManagedRoute.deferredEffort,
-                      })
-                    : '')
+                ? (() => {
+                    const pendingEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+                    const matched = sessionHostModelGroups?.find((item) => item.id === customManagedRoute.selection.id);
+                    const pendingDefault = matched?.effort && (pendingEfforts as readonly string[]).includes(matched.effort)
+                      ? matched.effort
+                      : 'medium';
+                    const pendingEffort = customManagedRoute.deferredEffort
+                      && (pendingEfforts as readonly string[]).includes(customManagedRoute.deferredEffort)
+                      ? customManagedRoute.deferredEffort
+                      : pendingDefault;
+                    return t(`models.options.effortLevels.${pendingEffort}`, { defaultValue: pendingEffort });
+                  })()
                 : composerPluginEngine
                   ? (() => {
                       const pluginEffort = resolvePluginEngineEffort(
@@ -10507,7 +10514,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding));
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -10606,17 +10613,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return null;
     }
     const matchedGroup = sessionHostModelGroups?.find((item) => item.id === activeSessionModelGroupBinding.selection.id);
-    const routeDefaultEffort = matchedGroup?.effort;
+    const customEfforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const routeDefaultEffort = matchedGroup?.effort && (customEfforts as readonly string[]).includes(matchedGroup.effort)
+      ? matchedGroup.effort
+      : 'medium';
+    const clampRouteDefault = (supported: readonly string[]): string | undefined => {
+      if (supported.length === 0) return undefined;
+      if (supported.includes(routeDefaultEffort)) return routeDefaultEffort;
+      return nearestSupportedEffort(routeDefaultEffort, supported)
+        ?? clampEffortToSupported(routeDefaultEffort, supported)
+        ?? undefined;
+    };
     if (activeSessionModelGroupBinding.pendingSwitch) {
-      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-      const effort = activeSessionModelGroupBinding.deferredEffort ?? routeDefaultEffort ?? 'medium';
+      const deferredEffort = activeSessionModelGroupBinding.deferredEffort;
+      const effort = deferredEffort && (customEfforts as readonly string[]).includes(deferredEffort)
+        ? deferredEffort
+        : routeDefaultEffort;
       return {
-        efforts,
+        efforts: customEfforts,
         effort,
         effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
-          : {}),
+        recommendedEffort: routeDefaultEffort,
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
@@ -10628,13 +10645,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const efforts = pluginModel?.efforts ?? [];
       if (efforts.length < 2) return null;
       const effort = resolvePluginEngineEffort(currentPluginEngine, currentSession.model, currentSession.effort) ?? efforts[0] ?? '';
+      const clampedDefault = clampRouteDefault(efforts);
       return {
         efforts,
         effort,
         effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
-          ? { recommendedEffort: routeDefaultEffort }
-          : {}),
+        ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
         hint: t('models.modelGroups.picker.taskEffortHint'),
         onChange: (next: string) => {
           const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
@@ -10651,13 +10667,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
     if (efforts.length < 2) return null;
     const effort = composerDisplaySession.effort || efforts[0] || '';
+    const clampedDefault = clampRouteDefault(efforts);
     return {
       efforts,
       effort,
       effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
-      ...(routeDefaultEffort && efforts.includes(routeDefaultEffort)
-        ? { recommendedEffort: routeDefaultEffort }
-        : {}),
+      ...(clampedDefault ? { recommendedEffort: clampedDefault } : {}),
       hint: t('models.modelGroups.picker.taskEffortHint'),
       onChange: (next: string) => {
         void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });

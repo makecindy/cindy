@@ -14,7 +14,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
-import { MODEL_GROUP_EFFORTS } from '@/components/new-chat/ModelGroupsPickerSection';
 import { MixedBalanceSummary } from '@/components/new-chat/MixedBalance';
 import { routeBalanceKey, useRouteBalances } from '@/features/model-groups/relationGraph';
 import {
@@ -41,12 +40,14 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import {
+  DEFAULT_MODEL_GROUP_EFFORT,
   isMergedRouteSource,
+  MODEL_GROUP_EFFORTS,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
-  modelGroupUniformEffort,
+  modelGroupRouteEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
   type ModelGroupException,
@@ -77,7 +78,6 @@ import { useSettingsSubpageScroll } from './useSettingsSubpageScroll';
 
 const log = createLogger('ModelGroupsSection');
 const EFFORTS = MODEL_GROUP_EFFORTS;
-const UNSET_EFFORT = '__unset__';
 
 type View = { kind: 'list' } | { kind: 'route' | 'source'; id: string; focusType?: boolean }
   /** 另一台电脑上的伙伴用哪个模型(id 是那台电脑)。 */
@@ -148,19 +148,22 @@ export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   /** 从某个供应商页的「在智能路由里查看」过来：落到它那一行；它在某条合并路由里时先打开那条路由。 */
   focusProvider?: { providerId: string; at: number } | null;
+  /** 从输入框推理强度浮层等入口直达某条具体智能路由的详情页。 */
+  focusRoute?: { routeId: string; at: number } | null;
   /** 这一页里出现的供应商怎么点进它在「模型供应商」里的详情(ProviderLink.tsx)；不给时名字不可点。 */
   providerOpener?: ProviderOpener | null;
 }) {
   return (
     <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} />
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
+  focusRoute?: { routeId: string; at: number } | null;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -263,6 +266,27 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
     handledFocus.current = focusProvider.at;
     focusAllocation(focusProvider.providerId);
   }, [focusAt]);
+  // 从推理强度浮层「智能路由设置」直达对应路由详情（自定义路由 / 合并供应商路由）。
+  const focusRouteAt = focusRoute?.at;
+  const handledRouteFocus = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusRoute || !loaded || handledRouteFocus.current === focusRoute.at) return;
+    handledRouteFocus.current = focusRoute.at;
+    if (userRoutes.some((item) => item.id === focusRoute.routeId)) {
+      setView({ kind: 'route', id: focusRoute.routeId });
+      return;
+    }
+    if (sourceRoutes.some((item) => item.id === focusRoute.routeId)) {
+      setView({ kind: 'source', id: focusRoute.routeId });
+      return;
+    }
+    const expanded = config.routes.find((item) => item.id === focusRoute.routeId && item.parent);
+    if (expanded?.parent && sourceRoutes.some((item) => item.id === expanded.parent!.id)) {
+      setView({ kind: 'source', id: expanded.parent.id });
+      return;
+    }
+    setView({ kind: 'list' });
+  }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
   const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
@@ -280,26 +304,14 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
 
   const strategyGroups = useMemo(() => routeStrategySelectGroups(MODEL_GROUP_STRATEGIES, t), [t]);
   const effortOptions = useMemo(
-    () => [
-      { value: UNSET_EFFORT, label: t('modelGroups.settings.effortUnset') },
-      ...EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
-    ],
-    [t],
-  );
-  // 每个来源自己的推理强度(2026-11-29)：默认跟随路由；模型不支持这一档时按路由的，再不行按模型默认档。
-  const sourceEffortOptions = useMemo(
-    () => [
-      { value: UNSET_EFFORT, label: t('modelGroups.settings.sourceEffortFollow') },
-      ...EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
-    ],
+    () => EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
     [t],
   );
   const routeSummary = (route: ModelGroupRoute) => [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
-    // 来源各自配了推理强度、彼此不同时不写一档。
     (() => {
-      const effort = modelGroupUniformEffort(route);
+      const effort = modelGroupRouteEffort(route);
       return effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : '';
     })(),
   ].filter(Boolean).join(' · ');
@@ -309,7 +321,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
     setView({ kind: 'route', id });
   };
   const addRoute = async () => {
-    const route: ModelGroupRoute = { id: crypto.randomUUID(), name: t('modelGroups.settings.newRouteName'), strategy: 'expiring', candidates: [] };
+    const route: ModelGroupRoute = {
+      id: crypto.randomUUID(),
+      name: t('modelGroups.settings.newRouteName'),
+      strategy: 'expiring',
+      effort: DEFAULT_MODEL_GROUP_EFFORT,
+      candidates: [],
+    };
     if (await save((latest) => ({ ...latest, routes: [...latest.routes, route] }))) openRoute(route.id);
   };
   const switchingKindRef = useRef(false);
@@ -377,7 +395,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
             routes: [...latest.routes, {
               ...common,
               candidates: [],
-              ...(provider?.effort ? { effort: provider.effort } : {}),
+              effort: provider?.effort ?? DEFAULT_MODEL_GROUP_EFFORT,
             }],
             sourceRoutes: (latest.sourceRoutes ?? []).filter((item) => item.id !== id),
           };
@@ -536,8 +554,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   ...selected,
                   ...(item.off ? { off: item.off } : {}),
                   ...(item.weight !== undefined ? { weight: item.weight } : {}),
-                  // 换模型时保留这个来源的推理强度；新模型不支持时选路照常按路由 / 模型默认档。
-                  ...(item.effort ? { effort: item.effort } : {}),
                 }
               : item)
             : [...current.candidates, selected];
@@ -601,14 +617,10 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                     <Select
                       data-setting-id={modelGroupsSettings.routes.id}
                       label={t('modelGroups.settings.effort')}
-                      value={route.effort ?? UNSET_EFFORT}
+                      value={modelGroupRouteEffort(route) ?? DEFAULT_MODEL_GROUP_EFFORT}
                       options={effortOptions}
                       width="sm"
-                      onValueChange={(value) => void updateRoute(route.id, (current) => {
-                        const { effort: _previous, ...rest } = current;
-                        void _previous;
-                        return value === UNSET_EFFORT ? rest : { ...rest, effort: value };
-                      })}
+                      onValueChange={(value) => void updateRoute(route.id, (current) => ({ ...current, effort: value }))}
                     />
                   }
                 />
@@ -706,20 +718,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                           {mergedBalance && mergedBalance.left != null && (
                             <span className="mr-3 flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
                           )}
-                          <span className="mr-2 flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
-                            <Select
-                              data-setting-id={modelGroupsSettings.routes.id}
-                              label={`${t('modelGroups.settings.sourceEffort')} · ${label}`}
-                              value={candidate.effort ?? UNSET_EFFORT}
-                              options={sourceEffortOptions}
-                              width="sm"
-                              onValueChange={(value) => void patchCandidate(key, (item) => {
-                                const { effort: _previous, ...rest } = item;
-                                void _previous;
-                                return value === UNSET_EFFORT ? rest : { ...rest, effort: value };
-                              })}
-                            />
-                          </span>
                           {route.strategy === 'weighted' && (
                             <span className="mr-2 flex items-center">
                               <WeightInput

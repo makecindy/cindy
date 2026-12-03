@@ -24871,8 +24871,9 @@
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "自動",
       "routeDefault": "ルート既定",
-      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
-      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
+      "taskEffortHint": "このタスクのみ",
+      "draftEffortHint": "このタスクのみ",
+      "routeSettings": "ルーティング設定"
     },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
@@ -24933,8 +24934,7 @@
       "moreStrategies": "その他",
       "retiredStrategies": "提供終了",
       "effort": "推論強度",
-      "effortUnset": "指定しない",
-      "effortHint": "選ばれたモデルがこのレベルに対応していない場合は、そのモデルの既定で実行します。",
+      "effortHint": "選ばれたモデルがこのレベルに対応していない場合は、最も近い対応レベルを使用します。",
       "weight": "重み",
       "weightAria": "「{{name}}」の重み",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
@@ -24991,9 +24991,7 @@
         "sameHour": "開始と終了を同じ時刻にはできません。",
         "full": "例外は最大 {{count}} 件です。",
         "needOtherRoute": "時間帯で切り替えるには、ルートをもうひとつ作成してください。"
-      },
-      "sourceEffortFollow": "ルートに従う",
-      "sourceEffort": "このソースの推論の強さ"
+      }
     },
     "overview": {
       "mapTitle": "新しいタスクのモデルの決まり方",

@@ -271,6 +271,7 @@ function SettingsViewContent() {
       next.delete('connect');
       next.delete('wizard');
       next.delete('intent');
+      next.delete('route');
       if (tab === 'general') {
         next.delete('tab');
       } else {
@@ -279,6 +280,11 @@ function SettingsViewContent() {
       startTransition(() => setSearchParams(next, { replace: true }));
     },
     [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
+  );
+
+  const handleProviderRoutingChange = useCallback(
+    (next: boolean) => handleSelectTab(next ? 'model-groups' : 'providers'),
+    [handleSelectTab],
   );
 
   const selectPluginPage = useCallback((page: PluginSettingsPage, sectionId?: string) => {
@@ -295,7 +301,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -712,7 +718,7 @@ function SettingsViewContent() {
                 >
                   <ProvidersSection
                     routing={activeTab === 'model-groups'}
-                    onRoutingChange={(next) => handleSelectTab(next ? 'model-groups' : 'providers')}
+                    onRoutingChange={handleProviderRoutingChange}
                   />
                 </section>
               </div>

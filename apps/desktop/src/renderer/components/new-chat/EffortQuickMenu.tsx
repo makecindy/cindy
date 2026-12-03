@@ -1,4 +1,5 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
@@ -41,6 +42,7 @@ export function EffortQuickMenu({
   onEffortChange,
   speed,
   hint = null,
+  action = null,
   disabled = false,
   className,
 }: {
@@ -54,8 +56,10 @@ export function EffortQuickMenu({
   onEffortChange: (effort: Effort) => WriteResult;
   /** null = 不支持调速,整行不画。 */
   speed: EffortQuickMenuSpeed | null;
-  /** 可选底部轻量说明（例如自定义智能路由提示「只对当前任务生效，路由默认不变」）。 */
+  /** 可选底部极简作用域提示（例如「仅当前任务」）。 */
   hint?: string | null;
+  /** 可选底部右侧跳转入口（例如直达「智能路由设置」）。 */
+  action?: { label: string; onClick: () => void } | null;
   disabled?: boolean;
   /** 外层尺寸类;缺省是小浮层自己的固定宽度。 */
   className?: string;
@@ -167,16 +171,34 @@ export function EffortQuickMenu({
           />
         </div>
       )}
-      {hint && (
-        <p
-          data-effort-quick-hint
+      {(hint || action) && (
+        <div
           className={cn(
-            'text-11 leading-[1.4] text-[var(--text-tertiary)]',
+            'flex items-center justify-between gap-2 text-11 leading-[1.4]',
             (showSlider || speed) && 'mt-2 border-t border-[var(--model-dropdown-border)] pt-2',
           )}
         >
-          {hint}
-        </p>
+          {hint && (
+            <span data-effort-quick-hint className="min-w-0 truncate text-[var(--text-tertiary)]">
+              {hint}
+            </span>
+          )}
+          {action && (
+            <button
+              type="button"
+              data-effort-quick-action
+              onClick={action.onClick}
+              className={cn(
+                'inline-flex shrink-0 items-center gap-0.5 rounded font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                !hint && 'ml-auto',
+              )}
+            >
+              <span>{action.label}</span>
+              <ChevronRight size={12} aria-hidden className="shrink-0 opacity-70" />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

@@ -24870,8 +24870,9 @@
       "detached": "已解除智慧路由託管，保留目前模型",
       "autoTab": "自動",
       "routeDefault": "路由預設",
-      "taskEffortHint": "僅對目前任務生效，路由「{{name}}」預設不變",
-      "draftEffortHint": "僅對這個新任務生效，路由「{{name}}」預設不變"
+      "taskEffortHint": "僅目前任務",
+      "draftEffortHint": "僅此次任務",
+      "routeSettings": "智慧路由設定"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",
@@ -24932,8 +24933,7 @@
       "moreStrategies": "更多選法",
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
-      "effortUnset": "不指定",
-      "effortHint": "選中的模型不支援這一檔時，按它的預設檔執行。",
+      "effortHint": "選中的模型不支援這一檔時，自動匹配最接近的檔位。",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
       "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
@@ -24990,9 +24990,7 @@
         "sameHour": "開始和結束不能是同一個時刻。",
         "full": "最多 {{count}} 條例外。",
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
-      },
-      "sourceEffortFollow": "跟隨路由",
-      "sourceEffort": "這個來源的推理強度"
+      }
     },
     "overview": {
       "mapTitle": "現在怎麼走",

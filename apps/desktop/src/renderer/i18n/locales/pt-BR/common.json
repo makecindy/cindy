@@ -25218,8 +25218,9 @@
       "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
-      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
+      "taskEffortHint": "Só esta tarefa",
+      "draftEffortHint": "Só esta tarefa",
+      "routeSettings": "Configurar rota"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
@@ -25280,8 +25281,7 @@
       "moreStrategies": "Mais opções",
       "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
-      "effortUnset": "Não definido",
-      "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
+      "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele usa o nível compatível mais próximo.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
       "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
@@ -25338,9 +25338,7 @@
         "sameHour": "O início e o fim não podem ser o mesmo horário.",
         "full": "Até {{count}} exceções.",
         "needOtherRoute": "Crie outra rota para poder trocar para ela por horário."
-      },
-      "sourceEffortFollow": "Seguir a rota",
-      "sourceEffort": "Esforço de raciocínio desta fonte"
+      }
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",

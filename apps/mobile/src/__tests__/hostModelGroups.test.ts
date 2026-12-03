@@ -310,11 +310,18 @@ describe('the host computer\'s model groups over device-link', () => {
 describe('host model group strategies', () => {
   it('reads the real strategy and keeps modes whose strategy this app does not know', () => {
     const groups = parseCompanionModelGroups({ routes: [
-      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', candidates: [] },
-      { id: 'n', name: 'Newer', strategy: 'someday', candidates: [] },
+      { id: 'w', name: 'Weighted', strategy: 'rotate', pick: 'weighted', effort: 'high', candidates: [] },
+      { id: 'n', name: 'Newer', strategy: 'someday', effort: '   ', candidates: [
+        { agentKind: 'codex', providerId: 'a', model: 'gpt', effort: 'max', off: true },
+        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: ' low ' },
+      ] },
       { id: 'o', name: 'Old host', strategy: 'order', candidates: [] },
     ] });
-    expect(groups?.map((group) => [group.id, group.strategy])).toEqual([['w', 'weighted'], ['n', undefined], ['o', 'order']]);
+    expect(groups?.map((group) => [group.id, group.strategy, group.effort])).toEqual([
+      ['w', 'weighted', 'high'],
+      ['n', undefined, 'low'],
+      ['o', 'order', undefined],
+    ]);
   });
 
   it('explains the new strategies in the route note', () => {

@@ -240,9 +240,9 @@ describe('ModelGroupsSection route type selector', () => {
     }]);
   });
 
-  // 2026-11-29 用户裁决：智能路由每个来源可单独配推理强度，默认跟随路由。真实设置页入口：来源行的下拉选一档
-  // 存到这个来源上，再选「跟随路由」去掉。旧版来源行没有这项。tier: unit(jsdom 真组件，内存保存)。
-  it('saves a per-source effort and returns it to following the route', async () => {
+  // 2026-12-03 用户裁决：自定义路由收敛为路由级单一具体目标推理强度（默认 medium，无「不指定」和按来源独立下拉）。
+  // 真实设置页入口：不渲染来源级强度下拉，路由级下拉只提供 5 个具体档位，切换后写回 route.effort。tier: unit(jsdom 真组件，内存保存)。
+  it('shows only concrete route-level effort options without per-source effort selectors', async () => {
     Element.prototype.scrollIntoView ??= () => undefined;
     h.config = {
       routes: [{
@@ -250,18 +250,22 @@ describe('ModelGroupsSection route type selector', () => {
         candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5' }],
       }],
     };
-    render(<ModelGroupsSection />);
-    openUserRoute('r-src');
+    render(<ModelGroupsSection focusRoute={{ routeId: 'r-src', at: 1 }} />);
     const detail = await screen.findByTestId('model-group-route-detail');
-    const pick = async (label: string) => {
-      fireEvent.click(within(detail).getByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort · / }));
-      fireEvent.click((await screen.findAllByRole('option')).find((option) => option.textContent === label)!);
-    };
-    await pick('effortLevels.low');
-    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).toMatchObject({ effort: 'low' }));
-    expect(h.config.routes[0]!.effort).toBe('high');
-    await pick('modelGroups.settings.sourceEffortFollow');
-    await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.effort).toBeUndefined());
+    expect(within(detail).queryByRole('combobox', { name: /^modelGroups\.settings\.sourceEffort/ })).toBeNull();
+    const effortSelect = within(detail).getByRole('combobox', { name: 'modelGroups.settings.effort' });
+    fireEvent.click(effortSelect);
+    const options = await screen.findAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual([
+      'effortLevels.low',
+      'effortLevels.medium',
+      'effortLevels.high',
+      'effortLevels.xhigh',
+      'effortLevels.max',
+    ]);
+    fireEvent.click(options.find((option) => option.textContent === 'effortLevels.low')!);
+    await waitFor(() => expect(h.config.routes[0]!.effort).toBe('low'));
+    expect(h.config.routes[0]!.candidates[0]!.effort).toBeUndefined();
   });
 
   it('switches a user provider route back to a model route via keyboard arrow and confirmation', async () => {
@@ -291,6 +295,7 @@ describe('ModelGroupsSection route type selector', () => {
       id: 'sr-1',
       name: 'Providers',
       strategy: 'rotate',
+      effort: 'medium',
       candidates: [],
     }]);
   });

@@ -25217,8 +25217,9 @@
       "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
       "autoTab": "Auto",
       "routeDefault": "Predet. de ruta",
-      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
-      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
+      "taskEffortHint": "Solo esta tarea",
+      "draftEffortHint": "Solo esta tarea",
+      "routeSettings": "Ajustes de ruta"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
@@ -25279,8 +25280,7 @@
       "moreStrategies": "Más opciones",
       "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
-      "effortUnset": "Sin especificar",
-      "effortHint": "Si el modelo elegido no admite este nivel, se ejecuta con su valor predeterminado.",
+      "effortHint": "Si el modelo elegido no admite este nivel, usa el nivel compatible más cercano.",
       "weight": "Peso",
       "weightAria": "Peso de «{{name}}»",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
@@ -25337,9 +25337,7 @@
         "sameHour": "El inicio y el fin no pueden ser la misma hora.",
         "full": "Hasta {{count}} excepciones.",
         "needOtherRoute": "Crea otra ruta para poder cambiar a ella por horario."
-      },
-      "sourceEffortFollow": "Seguir la ruta",
-      "sourceEffort": "Esfuerzo de razonamiento de esta fuente"
+      }
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",

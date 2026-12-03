@@ -20,11 +20,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  DEFAULT_MODEL_GROUP_EFFORT,
   modelGroupAutoSwitchFor,
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
   modelGroupResolveResultForRemote,
   modelGroupResolveResultFromRemote,
+  modelGroupRouteEffort,
   modelGroupsConfigForRemote,
   modelGroupUniformEffort,
   normalizeModelGroupsConfig,
@@ -404,12 +406,12 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.exceptions : null).toEqual(providerId === 'b' ? [{ type: 'hours', viaRouteName: '省着用' }] : undefined);
   });
 
-  /** 模型只支持 low / high。 */
+  /** 模型只支持 low / high。2026-12-03 起自定义路由必有唯一目标强度（默认 medium），落到候选模型按跨厂商就近钳位。 */
   it.each([
     ['the route\'s own effort', 20, 'high', undefined, 'high'],
-    ['nothing when the picked model does not support it', 20, 'xhigh', undefined, undefined],
+    ['clamped nearest tier when the route effort exceeds target model max', 20, 'xhigh', undefined, 'high'],
     ['the effort of the route an hours exception switched to', 14, 'high', 'low', 'low'],
-    ['no effort when the switched-to route has none', 14, 'high', undefined, undefined],
+    ['default medium clamped to target model when switched-to route omits effort', 14, 'high', undefined, 'low'],
   ] as const)('applies %s', async (_name, hour, ownEffort, otherEffort, expected) => {
     const groups = hoursConfig(toR2(9, 18));
     groups.routes[0] = { ...groups.routes[0], effort: ownEffort };
@@ -419,17 +421,16 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
-  // 2026-11-29 / 2026-12-02 用户裁决：每个来源可单独配推理强度，任务内/新建也能只给这个任务调。
-  // 生效顺序 任务 → 来源 → 路由；用户手动选过的任务档位（taskEffort: true）遇到不支持该精确档位的模型时，
-  // 按就近钳位规则落到该模型支持的最接近档位，不再退回来源 / 路由默认值。
+  // 2026-12-02 / 2026-12-03 用户裁决：自定义路由收拢为「路由单一目标推理强度 + 任务级覆盖（taskEffort: true）」，
+  // 不再支持按来源单独覆写；任务档位与路由档位在遇到不支持该精确档位的模型时，统一按就近钳位规则落到最接近档位。
   /** 20 点不走时段例外，选中 a 的 claude(只支持 low / high)。 */
   it.each([
-    ['the source effort over the route', 'high', 'low', undefined, 'low'],
-    ['the route when the source effort is unsupported', 'high', 'xhigh', undefined, 'high'],
-    ['the task effort over source and route', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
+    ['the route effort over legacy candidate effort', 'high', 'low', undefined, 'high'],
+    ['legacy candidate effort only when unnormalized route omits effort', undefined, 'high', undefined, 'high'],
+    ['the task effort over route effort', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
     ['nearest supported tier when the task effort exceeds target model max', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'high'],
     ['nearest supported tier when the task effort is below target model min', 'high', 'high', { effort: 'minimal', taskEffort: true }, 'low'],
-    ['no task effort without the task flag', undefined, undefined, { effort: 'high' }, undefined],
+    ['route default instead of unflagged context effort', undefined, undefined, { effort: 'high' }, 'low'],
   ] as const)('prefers %s', async (_name, routeEffort, sourceEffort, context, expected) => {
     const groups = hoursConfig(toR2(9, 18));
     const own = groups.routes[0]!;
@@ -446,45 +447,82 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
-  // 2026-12-02 回归：任务手动选了跨厂商高档（如 xhigh / max / medium），切到支持不同档位集合的目标模型时：
+  // 2026-12-02 / 2026-12-03 回归：自定义路由的目标档位与任务手动档位（taskEffort: true）切到支持不同档位集合的目标模型时：
   // 1) xhigh 在仅支持 [low, medium, high, max] 的模型上就近等价为 max；
   // 2) max 在仅支持 [low, medium, high, xhigh] 的模型上就近等价为 xhigh；
-  // 3) 目标模型不支持任何思考强度（efforts: []）时返回 undefined，不胡乱带档位。
-  it('clamps task effort across vendor equivalents and drops when target model supports no efforts', () => {
+  // 3) 目标模型不支持任何思考强度（efforts: []）时返回 undefined；
+  // 4) 合并供应商展开路由（带 parent）不强制默认 medium，仍沿用用户在模型行上所选的 context.effort。
+  it('clamps route and task effort across vendor equivalents, drops on non-reasoning models, and keeps merged routes unforced', () => {
     const baseRoute = { effort: 'low' };
     const baseCandidate = { effort: 'low' };
     expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'max'], { effort: 'xhigh', taskEffort: true })).toBe('max');
     expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'xhigh'], { effort: 'max', taskEffort: true })).toBe('xhigh');
     expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'high'], { effort: 'medium', taskEffort: true })).toBe('low');
     expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, [], { effort: 'xhigh', taskEffort: true })).toBeUndefined();
+    expect(resolveModelGroupCandidateEffort({ effort: 'xhigh' }, {}, ['low', 'medium', 'high', 'max'])).toBe('max');
+    expect(resolveModelGroupCandidateEffort({ effort: 'max' }, {}, ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort({ effort: 'xhigh' }, {}, [])).toBeUndefined();
+    // 未知档位不静默升到最高档，回落路由默认 medium；极端已知档（minimal/ultra）按 5 档边界收拢。
+    expect(resolveModelGroupCandidateEffort({ effort: 'bogus' }, {}, ['low', 'medium', 'high', 'max'])).toBe('medium');
+    expect(resolveModelGroupCandidateEffort({ effort: 'high' }, {}, ['low', 'medium', 'high', 'max'], { effort: 'bogus', taskEffort: true })).toBe('high');
+    expect(resolveModelGroupCandidateEffort({ effort: 'ultra' }, {}, ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort({ effort: 'minimal' }, {}, ['low', 'medium', 'high'])).toBe('low');
+    const expanded = { parent: { id: 'auto:openai', name: 'OpenAI' } };
+    expect(resolveModelGroupCandidateEffort(expanded, {}, ['low', 'medium', 'high'], { effort: 'high' })).toBe('high');
+    expect(resolveModelGroupCandidateEffort(expanded, {}, ['low', 'medium', 'high'])).toBeUndefined();
   });
 
-  // 按钮与说明只在所有开着的来源想用同一档时写一档；来源之间不同时不写，免得写「高」却按「低」跑。
+  // 自定义路由始终解析出唯一确定目标强度（路由级优先 → 未归一化旧配置首个启用来源 → 默认 medium）；
+  // 合并供应商展开路由（带 parent）未设 effort 时返回 null。
   it.each([
-    ['route only', 'high', [undefined, undefined], 'high'],
-    ['a source differs', 'high', ['low', undefined], null],
-    ['every source agrees', undefined, ['low', 'low'], 'low'],
-    ['the differing source is off', 'high', ['low!', undefined], 'high'],
-  ] as const)('writes one effort for a route when %s', (_name, routeEffort, sources, expected) => {
-    expect(modelGroupUniformEffort({
+    ['route only', 'high', [undefined, undefined], undefined, 'high'],
+    ['route overrides legacy differing candidate', 'high', ['low', undefined], undefined, 'high'],
+    ['legacy candidate fallback when route omits effort', undefined, ['low', 'high'], undefined, 'low'],
+    ['skips disabled legacy candidate and falls back to default medium', undefined, ['low!', undefined], undefined, DEFAULT_MODEL_GROUP_EFFORT],
+    ['expanded merged provider route without effort returns null', undefined, [undefined], { id: 'auto:openai', name: 'OpenAI' }, null],
+  ] as const)('resolves one route effort when %s', (_name, routeEffort, sources, parent, expected) => {
+    const candidateRoute = {
       ...(routeEffort ? { effort: routeEffort } : {}),
+      ...(parent ? { parent } : {}),
       candidates: sources.map((effort, i) => ({
         agentKind: 'codex' as const, providerId: `p${i}`, model: 'gpt',
         ...(effort ? { effort: effort.replace('!', '') } : {}),
         ...(effort?.endsWith('!') ? { off: true } : {}),
       })),
-    })).toBe(expected);
+    };
+    expect(modelGroupRouteEffort(candidateRoute)).toBe(expected);
+    expect(modelGroupUniformEffort(candidateRoute)).toBe(expected);
   });
 
-  // 保存、读盘、远程读取都过 normalizeModelGroupsConfig：旧白名单会把来源的推理强度悄悄丢掉。
-  it('keeps a source effort through normalisation', () => {
+  // 2026-12-03 迁移：保存、读盘、远程读取经过 normalizeModelGroupsConfig 时，
+  // 1) 未设路由强度的旧自定义路由按首个启用来源的 effort 迁移到 route.effort，并清理 candidate.effort；
+  // 2) 无任何 effort 的自定义路由默认落 medium；
+  // 3) 合并供应商展开路由（带 parent）不强制写入 default effort。
+  it('migrates legacy candidate effort to route effort, strips candidate effort, and defaults missing custom route effort', () => {
     const saved = normalizeModelGroupsConfig({
-      routes: [{ ...route('order'), candidates: [
-        { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'low' },
-        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: '' },
-      ] }],
+      routes: [
+        {
+          ...route('order'),
+          candidates: [
+            { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'high', off: true },
+            { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: 'low' },
+            { agentKind: 'codex', providerId: 'api', model: 'gpt', effort: '' },
+          ],
+        },
+        { id: 'r-default', name: '默认中档', strategy: 'order', candidates: [] },
+        {
+          id: 'src:auto:openai|gpt',
+          name: 'GPT',
+          strategy: 'order',
+          parent: { id: 'auto:openai', name: 'OpenAI' },
+          candidates: [{ agentKind: 'codex', providerId: 'a', model: 'gpt' }],
+        },
+      ],
     });
-    expect(saved.routes[0]!.candidates.map((candidate) => candidate.effort)).toEqual(['low', undefined]);
+    expect(saved.routes[0]!.effort).toBe('low');
+    expect(saved.routes[0]!.candidates.map((candidate) => candidate.effort)).toEqual([undefined, undefined, undefined]);
+    expect(saved.routes[1]!.effort).toBe(DEFAULT_MODEL_GROUP_EFFORT);
+    expect(saved.routes[2]!.effort).toBeUndefined();
   });
 
   it('reads a config and a selection saved before modes were merged into routes', async () => {
@@ -535,7 +573,7 @@ describe('createModelGroupResolver', () => {
       { when: { type: 'image' }, use: 'vision' },
       { when: { type: 'hours', from: 22, to: 6 }, use: { type: 'route', routeId: 'r2' } },
     ]);
-    expect(saved.routes[1]).toEqual({ id: 'r2', name: '省着用', strategy: 'cheapest', candidates: [] });
+    expect(saved.routes[1]).toEqual({ id: 'r2', name: '省着用', strategy: 'cheapest', effort: 'medium', candidates: [] });
   });
 });
 

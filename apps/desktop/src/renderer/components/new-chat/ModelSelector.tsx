@@ -83,7 +83,14 @@ import {
 } from './UnifiedModelPanel';
 import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginModelsPickerProps } from './PluginModelsSection';
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
-import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
+import {
+  DEFAULT_MODEL_GROUP_EFFORT,
+  MODEL_GROUPS_DEFAULTS,
+  modelGroupRouteEffort,
+  modelGroupUniformEffort,
+  resolveModelGroupCandidateEffort,
+  sanitizeModelGroupRouteEffort,
+} from '../../../shared/modelGroups';
 import { attachedSourceRouteForPluginEngine, isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { MixedBalanceProvider } from './MixedBalance';
 import {
@@ -4883,6 +4890,7 @@ export function ModelSelector({
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
+  const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const sshCodexRefresh = sshCodex?.refresh;
   // 只列该插件引擎模型的面板(任务不能换引擎时)；能换引擎时与内置任务同一个面板。
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
@@ -5746,6 +5754,14 @@ export function ModelSelector({
     if (!shownModelGroupRow || configurationEnabled !== true || activePluginModel || triggerEngine) return null;
     const routeDefaultLabel = t('modelGroups.picker.routeDefault');
     const routeLabelOf = (value: Effort) => t(`effortLevels.${value}`, { defaultValue: value });
+    const routeSettingsAction = (routeId?: string, routeDeviceId?: string) => (
+      modelGroups?.onManage && !routeDeviceId
+        ? {
+            label: t('modelGroups.picker.routeSettings'),
+            onClick: () => modelGroups.onManage?.(routeId),
+          }
+        : null
+    );
     if (!isManagedCustomRoute) {
       // 进行中任务已登记待用的合并供应商路由（如 Antigravity · 路由、Anthropic · 路由）：开放收起态右侧强度按钮，
       // 调档直写待用路由的 deferredEffort，不碰旧运行模型。
@@ -5789,11 +5805,12 @@ export function ModelSelector({
         }
         const chosenEffort = (deferredRouteEffort ?? uniform ?? resolvedDefault ?? null) as Effort | null;
         if (resolvedEfforts.length < 2 || !chosenEffort || !resolvedEfforts.includes(chosenEffort)) return null;
-        const routeTaskHint = t('modelGroups.picker.taskEffortHint', { name: modelGroups.managedMeta.routeName });
+        const routeTaskHint = t('modelGroups.picker.taskEffortHint');
+        const pendingSelection = modelGroups.managedMeta.selection;
         return {
           label: deferredRouteEffortLabel
             ?? modelCompactEffortLabel(resolvedTranslationLanguage(i18n), t, resolvedCatalogModel, chosenEffort),
-          title: routeTaskHint,
+          title: t('newChat.modelSelector.unified.routeTaskEffort', { name: modelGroups.managedMeta.routeName }),
           efforts: resolvedEfforts,
           effort: chosenEffort,
           recommended: (uniform && resolvedEfforts.includes(uniform as Effort) ? uniform : resolvedDefault) as Effort | null,
@@ -5801,10 +5818,11 @@ export function ModelSelector({
           labelOf: resolvedLabelOf,
           onEffortChange: (value: Effort) => onEffortChange(value),
           hint: routeTaskHint,
+          action: routeSettingsAction(pendingMergedRoute?.parent?.id ?? pendingSelection.id, pendingSelection.deviceId),
           disabled: switching || disabled,
         };
       }
-      // 新任务草稿选中自定义智能路由：只改这个任务的推理强度，路由默认不变。
+      // 新任务草稿选中自定义智能路由：每条路由始终有唯一默认推理强度，拖回默认档即清除本次任务覆盖。
       const control = modelGroups?.taskEffort;
       const active = modelGroups?.active;
       if (!control || !active || activeSourceRouteName) return null;
@@ -5813,65 +5831,65 @@ export function ModelSelector({
         : modelGroups?.config
       )?.routes.find((item) => item.id === active.id);
       if (!route) return null;
-      const uniform = modelGroupUniformEffort(route);
+      const routeEffort = (modelGroupRouteEffort(route) ?? DEFAULT_MODEL_GROUP_EFFORT) as Effort;
+      const activeEffortValue = (sanitizeModelGroupRouteEffort(control.value) ?? routeEffort) as Effort;
       return {
-        label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
+        label: shownModelGroupEffortLabel ?? routeLabelOf(activeEffortValue),
         title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
         efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
-        effort: (control.value ?? uniform ?? 'medium') as Effort,
-        recommended: (uniform ?? null) as Effort | null,
+        effort: activeEffortValue,
+        recommended: routeEffort,
         recommendedLabel: routeDefaultLabel,
         labelOf: routeLabelOf,
-        onEffortChange: (value: Effort) => control.onChange(value),
-        hint: t('modelGroups.picker.draftEffortHint', { name: route.name }),
+        onEffortChange: (value: Effort) => control.onChange(value === routeEffort ? null : value),
+        hint: t('modelGroups.picker.draftEffortHint'),
+        action: routeSettingsAction(route.id, active.deviceId),
         disabled: switching || disabled,
       };
     }
-    const managedRoute = modelGroups?.config?.routes.find((item) => item.id === modelGroups.managedMeta?.selection.id);
-    const taskHint = t('modelGroups.picker.taskEffortHint', { name: shownModelGroupRow.name });
+    const managedSelection = modelGroups?.managedMeta?.selection;
+    const managedRoute = (managedSelection?.deviceId
+      ? modelGroups?.devices?.find((device) => device.deviceId === managedSelection.deviceId)?.config
+      : modelGroups?.config
+    )?.routes.find((item) => item.id === managedSelection?.id);
+    const taskHint = t('modelGroups.picker.taskEffortHint');
+    const managedRouteAction = routeSettingsAction(managedSelection?.id, managedSelection?.deviceId);
     if (managedCustomPendingSwitch) {
       if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
-      const uniform = managedRoute ? modelGroupUniformEffort(managedRoute) : null;
+      const routeEffort = ((managedRoute ? modelGroupRouteEffort(managedRoute) : null) ?? DEFAULT_MODEL_GROUP_EFFORT) as Effort;
+      const activeEffortValue = (sanitizeModelGroupRouteEffort(deferredRouteEffort) ?? routeEffort) as Effort;
       return {
-        label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
-        title: taskHint,
+        label: shownModelGroupEffortLabel ?? routeLabelOf(activeEffortValue),
+        title: t('newChat.modelSelector.unified.routeTaskEffort', { name: shownModelGroupRow.name }),
         efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
-        effort: (deferredRouteEffort ?? uniform ?? 'medium') as Effort,
-        recommended: (uniform ?? null) as Effort | null,
+        effort: activeEffortValue,
+        recommended: routeEffort,
         recommendedLabel: routeDefaultLabel,
         labelOf: routeLabelOf,
         onEffortChange: (value: Effort) => onEffortChange(value),
         hint: taskHint,
+        action: managedRouteAction,
         disabled: switching || disabled,
       };
     }
-    // 进行中已落地到具体模型：拉杆按当前实际运行模型的真实档位表提供，路由默认档在受支持时标为「路由默认」。
-    const matchedCandidate = managedRoute?.candidates.find((candidate) => {
-      if (managedCustomPluginEngine) {
-        return candidate.agentKind === 'acp'
-          && candidate.providerId === managedCustomPluginEngine.providerId
-          && candidate.model === managedCustomPluginEngine.modelId;
-      }
-      const dbAgent = currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind;
-      return !!dbAgent && candidate.agentKind === dbAgent
-        && candidate.providerId === (currentProviderId ?? activeSourceId)
-        && candidate.model === modelId;
-    });
-    const routeDefaultEffort = matchedCandidate?.effort ?? managedRoute?.effort ?? null;
+    // 进行中已落地到具体模型：拉杆按当前实际运行模型的真实档位表提供，路由默认档经跨厂商就近钳位后标为「路由默认」。
+    const rawRouteDefaultEffort = managedRoute ? modelGroupRouteEffort(managedRoute) : null;
     if (managedCustomPluginEngine) {
       const engine = managedCustomPluginEngine.engine;
       if (!engine || !managedCustomPluginEffort || !managedCustomPluginCompactEffort) return null;
       const engineRow = pluginEngineModelRows(engine, managedCustomPluginEngine.modelId, 'session')
         .find((item) => item.id === managedCustomPluginEngine.modelId);
       if (!engineRow || engineRow.efforts.length < 2) return null;
-      const routeDefaultSupported = !!routeDefaultEffort && engineRow.efforts.some((level) => level === routeDefaultEffort);
+      const clampedRouteDefault = rawRouteDefaultEffort
+        ? resolveModelGroupCandidateEffort({ effort: rawRouteDefaultEffort }, {}, engineRow.efforts)
+        : undefined;
       return {
         label: managedCustomPluginCompactEffort,
         title: managedCustomPluginFullEffort ?? managedCustomPluginCompactEffort,
         efforts: engineRow.efforts,
         effort: managedCustomPluginEffort,
-        recommended: (routeDefaultSupported ? routeDefaultEffort : engineRow.defaultEffort ?? null) as Effort | null,
-        ...(routeDefaultSupported ? { recommendedLabel: routeDefaultLabel } : {}),
+        recommended: (clampedRouteDefault ?? engineRow.defaultEffort ?? null) as Effort | null,
+        ...(clampedRouteDefault ? { recommendedLabel: routeDefaultLabel } : {}),
         labelOf: (value: Effort) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
         onEffortChange: (value: Effort) => {
           if (!isPluginEngineEffort(value)) return false;
@@ -5880,23 +5898,27 @@ export function ModelSelector({
             : managedCustomPluginEngine.onSelectModel(managedCustomPluginEngine.modelId, value);
         },
         hint: taskHint,
+        action: managedRouteAction,
         disabled: switching || disabled,
       };
     }
     if (noSource || showSourceIssue || remoteModelLoading || remoteModelLoadFailed) return null;
     if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
       !triggerProvider?.connected) return null;
-    const routeDefaultSupported = !!routeDefaultEffort && shortcutEfforts.some((level) => level === routeDefaultEffort);
+    const clampedRouteDefault = rawRouteDefaultEffort
+      ? resolveModelGroupCandidateEffort({ effort: rawRouteDefaultEffort }, {}, shortcutEfforts)
+      : undefined;
     return {
       label: effortLabel,
       title: fullEffortLabel ?? effortLabel,
       efforts: shortcutEfforts,
       effort,
-      recommended: (routeDefaultSupported ? routeDefaultEffort : triggerProviderModel?.defaultEffort ?? null) as Effort | null,
-      ...(routeDefaultSupported ? { recommendedLabel: routeDefaultLabel } : {}),
+      recommended: (clampedRouteDefault ?? triggerProviderModel?.defaultEffort ?? null) as Effort | null,
+      ...(clampedRouteDefault ? { recommendedLabel: routeDefaultLabel } : {}),
       labelOf,
       onEffortChange: (level: Effort) => onEffortChange(level),
       hint: taskHint,
+      action: managedRouteAction,
       disabled: switching || disabled,
     };
   })();
@@ -5913,6 +5935,7 @@ export function ModelSelector({
     onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
     speed: EffortQuickMenuSpeed | null;
     hint?: string | null;
+    action?: { label: string; onClick: () => void } | null;
   } | null = (() => {
     if (!shortcutAllowed) return null;
     if (triggerEngine) {
@@ -5973,6 +5996,7 @@ export function ModelSelector({
         onEffortChange: activeRouteEffort.onEffortChange,
         speed: null,
         ...(activeRouteEffort.hint ? { hint: activeRouteEffort.hint } : {}),
+        ...(activeRouteEffort.action ? { action: activeRouteEffort.action } : {}),
       };
     }
     // 合并供应商路由（isSourceRoute）在草稿和进行中已落地态都与普通模型一致，开放右侧强度与速度快捷按钮；
@@ -6000,6 +6024,9 @@ export function ModelSelector({
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
+  useEffect(() => {
+    if (!splitEffortTrigger) setEffortMenuOpen(false);
+  }, [splitEffortTrigger]);
   const effortMenuLabel = t('newChat.modelSelector.effortLabel');
   const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
@@ -6723,7 +6750,9 @@ export function ModelSelector({
             {trigger}
             <Popover
               modal={false}
+              open={effortMenuOpen && splitEffortTrigger}
               onOpenChange={(next) => {
+                setEffortMenuOpen(next);
                 if (next && openRef.current) setOpenWithoutAutoRefresh(false);
               }}
             >
@@ -6771,6 +6800,13 @@ export function ModelSelector({
                   onEffortChange={effortShortcut.onEffortChange}
                   speed={effortShortcut.speed}
                   hint={effortShortcut.hint ?? null}
+                  action={effortShortcut.action ? {
+                    label: effortShortcut.action.label,
+                    onClick: () => {
+                      setEffortMenuOpen(false);
+                      effortShortcut.action?.onClick();
+                    },
+                  } : null}
                   disabled={switching || disabled}
                 />
               </PopoverContent>

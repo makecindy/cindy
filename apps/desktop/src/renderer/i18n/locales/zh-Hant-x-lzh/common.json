@@ -24871,8 +24871,9 @@
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "自動",
       "routeDefault": "路定",
-      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
-      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
+      "taskEffortHint": "僅此務",
+      "draftEffortHint": "僅此務",
+      "routeSettings": "路由之設"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -24933,8 +24934,7 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
-      "effortUnset": "不指定",
-      "effortHint": "所擇模型不支此檔時，依其常例而行。",
+      "effortHint": "所擇模型不支此檔時，自動就近配檔而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
@@ -24991,9 +24991,7 @@
         "sameHour": "起訖不可同時。",
         "full": "至多 {{count}} 條例外。",
         "needOtherRoute": "再立一路，方可依時段改行之。"
-      },
-      "sourceEffortFollow": "從路",
-      "sourceEffort": "此源之思深"
+      }
     },
     "overview": {
       "mapTitle": "今如何行",

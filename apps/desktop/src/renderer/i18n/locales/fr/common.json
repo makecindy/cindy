@@ -25217,8 +25217,9 @@
       "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
       "autoTab": "Auto",
       "routeDefault": "Défaut de route",
-      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
-      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
+      "taskEffortHint": "Cette tâche uniquement",
+      "draftEffortHint": "Cette tâche uniquement",
+      "routeSettings": "Paramètres de routage"
     },
     "why": {
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",
@@ -25279,8 +25280,7 @@
       "moreStrategies": "Autres options",
       "retiredStrategies": "N’est plus proposé",
       "effort": "Effort de raisonnement",
-      "effortUnset": "Non défini",
-      "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il s'exécute avec sa valeur par défaut.",
+      "effortHint": "Si le modèle choisi ne prend pas en charge ce niveau, il utilise le niveau compatible le plus proche.",
       "weight": "Poids",
       "weightAria": "Poids de « {{name}} »",
       "weightHint": "Avec « Répartir par ratio », une valeur plus élevée reçoit plus de nouvelles tâches. 1–1000.",
@@ -25337,9 +25337,7 @@
         "sameHour": "Le début et la fin ne peuvent pas être identiques.",
         "full": "Jusqu'à {{count}} exceptions.",
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
-      },
-      "sourceEffortFollow": "Suivre la route",
-      "sourceEffort": "Effort de raisonnement de cette source"
+      }
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",

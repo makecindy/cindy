@@ -24972,8 +24972,9 @@
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Auto",
       "routeDefault": "Route default",
-      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
-      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
+      "taskEffortHint": "This task only",
+      "draftEffortHint": "This task only",
+      "routeSettings": "Routing settings"
     },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",
@@ -25034,8 +25035,7 @@
       "moreStrategies": "More options",
       "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
-      "effortUnset": "Not set",
-      "effortHint": "If the chosen model does not support this level, it runs at its own default.",
+      "effortHint": "If the chosen model does not support this level, it uses the closest supported level.",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
       "weightHint": "With “Split by ratio”, a higher value gets more new tasks. 1–1000.",
@@ -25092,9 +25092,7 @@
         "sameHour": "Start and end cannot be the same time.",
         "full": "Up to {{count}} exceptions.",
         "needOtherRoute": "Create another route to switch to it by time of day."
-      },
-      "sourceEffortFollow": "Follow route",
-      "sourceEffort": "Reasoning effort for this source"
+      }
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",

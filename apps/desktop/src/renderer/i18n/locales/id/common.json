@@ -24972,8 +24972,9 @@
       "detached": "Dilepas dari perutean pintar. Model saat ini dipertahankan.",
       "autoTab": "Otomatis",
       "routeDefault": "Bawaan rute",
-      "taskEffortHint": "Hanya berlaku untuk Tugas ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah",
-      "draftEffortHint": "Hanya berlaku untuk Tugas baru ini; pengaturan bawaan rute \"{{name}}\" tetap tidak berubah"
+      "taskEffortHint": "Hanya Tugas ini",
+      "draftEffortHint": "Hanya Tugas ini",
+      "routeSettings": "Pengaturan rute"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",
@@ -25034,8 +25035,7 @@
       "moreStrategies": "Opsi lainnya",
       "retiredStrategies": "Tidak lagi ditawarkan",
       "effort": "Tingkat penalaran",
-      "effortUnset": "Tidak ditentukan",
-      "effortHint": "Jika model terpilih tidak mendukung tingkat ini, model berjalan pada default-nya sendiri.",
+      "effortHint": "Jika model terpilih tidak mendukung tingkat ini, model menggunakan tingkat terdekat yang didukung.",
       "weight": "Bobot",
       "weightAria": "Bobot untuk “{{name}}”",
       "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
@@ -25092,9 +25092,7 @@
         "sameHour": "Waktu mulai dan selesai tidak boleh sama.",
         "full": "Maksimal {{count}} pengecualian.",
         "needOtherRoute": "Buat mode lain agar bisa beralih ke mode itu sesuai waktu."
-      },
-      "sourceEffortFollow": "Ikuti rute",
-      "sourceEffort": "Tingkat penalaran untuk sumber ini"
+      }
     },
     "overview": {
       "mapTitle": "Cara tugas baru memilih model",

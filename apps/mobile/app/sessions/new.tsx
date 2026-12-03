@@ -1625,8 +1625,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       : draft.model.trim()
         ? runtimeSummary.modelSummary
         : t('session.new.noModelSelected'));
-  // 选着模式时写模式名（若已设思考强度则附带档位）：用哪个来源由被控电脑在发送时决定，草稿阶段不带模型短名括号。
-  const activeDraftRouteEffort = activeHostModelGroup ? (modelGroupDraftEffort ?? activeHostModelGroup.effort ?? null) : null;
+  // 选着自定义路由时始终带具体目标思考强度（与下拉菜单同口径，旧主机未下发 effort 时默认 medium）：用哪个来源由被控电脑在发送时决定，草稿阶段不带模型短名括号。
+  const CUSTOM_ROUTE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  const activeDraftRouteDefaultEffort = activeHostModelGroup?.effort && (CUSTOM_ROUTE_EFFORTS as readonly string[]).includes(activeHostModelGroup.effort)
+    ? activeHostModelGroup.effort
+    : 'medium';
+  const activeDraftRouteEffort = activeHostModelGroup
+    ? (modelGroupDraftEffort && (CUSTOM_ROUTE_EFFORTS as readonly string[]).includes(modelGroupDraftEffort)
+        ? modelGroupDraftEffort
+        : activeDraftRouteDefaultEffort)
+    : null;
   const pillModelSummary = activeHostModelGroup
     ? [
         activeHostModelGroup.name,
@@ -2892,16 +2900,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const draftModelGroupQuickEffort = useMemo(() => {
     if (!activeHostModelGroup) return null;
     const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-    const effort = modelGroupDraftEffort ?? activeHostModelGroup.effort ?? 'medium';
+    const routeDefaultEffort = activeHostModelGroup.effort && (efforts as readonly string[]).includes(activeHostModelGroup.effort)
+      ? activeHostModelGroup.effort
+      : 'medium';
+    const effort = modelGroupDraftEffort ?? routeDefaultEffort;
     return {
       efforts,
       effort,
       effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
-      ...(activeHostModelGroup.effort && (efforts as readonly string[]).includes(activeHostModelGroup.effort)
-        ? { recommendedEffort: activeHostModelGroup.effort }
-        : {}),
+      recommendedEffort: routeDefaultEffort,
       hint: t('models.modelGroups.picker.draftEffortHint'),
-      onChange: (next: string) => setModelGroupChoice((current) => (current ? { ...current, effort: next } : current)),
+      onChange: (next: string) => setModelGroupChoice((current) => (
+        current
+          ? { ...current, ...(next === routeDefaultEffort ? { effort: undefined } : { effort: next }) }
+          : current
+      )),
     };
   }, [activeHostModelGroup, modelGroupDraftEffort, t]);
   const draftModelGroupExtra = useMemo(() => ({
