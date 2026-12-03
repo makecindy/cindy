@@ -727,12 +727,12 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>}
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                       trailing={
-                        <span className="flex max-w-full flex-wrap items-center justify-end gap-1 gap-y-2">
+                        <span className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
                           {mergedBalance && mergedBalance.left != null && (
-                            <span className="mr-3 flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
+                            <span className="flex items-center" data-model-group-candidate-balance><MixedBalanceSummary balance={mergedBalance} /></span>
                           )}
                           {route.strategy === 'expiring' && (
-                            <span className="mr-2 flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier ?? 'follow'}>
+                            <span className="flex items-center" data-model-group-candidate-tier={candidate.tier ?? defaultTier ?? 'follow'}>
                               <TierSelect
                                 value={candidate.tier}
                                 defaultTier={defaultTier}
@@ -745,13 +745,13 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                               />
                             </span>
                           )}
-                          <span className="mr-2 flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
+                          <span className="flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
                             <Select
                               data-setting-id={modelGroupsSettings.routes.id}
                               label={`${t('modelGroups.settings.sourceEffort')} · ${label}`}
                               value={candidate.effort ?? UNSET_EFFORT}
                               options={sourceEffortOptions}
-                              width="sm"
+                              width="xs"
                               onValueChange={(value) => void patchCandidate(key, (item) => {
                                 const { effort: _previous, ...rest } = item;
                                 void _previous;
@@ -760,7 +760,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                             />
                           </span>
                           {route.strategy === 'weighted' && (
-                            <span className="mr-2 flex items-center">
+                            <span className="flex items-center">
                               <WeightInput
                                 key={`${key}:${modelGroupWeight(candidate.weight)}`}
                                 value={modelGroupWeight(candidate.weight)}
@@ -773,19 +773,20 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                               />
                             </span>
                           )}
-                          <RowIconButton label={t('modelGroups.settings.remove')}
-                            onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
-                          <Switch
-                            data-setting-id={modelGroupsSettings.routes.id}
-                            className="ml-2"
-                            checked={!candidate.off}
-                            aria-label={t('modelGroups.settings.useSource', { name: label })}
-                            onCheckedChange={(on) => void patchCandidate(key, (item) => {
-                              const { off: _off, ...rest } = item;
-                              void _off;
-                              return on ? rest : { ...rest, off: true };
-                            })}
-                          />
+                          <span className="flex shrink-0 items-center gap-1">
+                            <RowIconButton label={t('modelGroups.settings.remove')}
+                              onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
+                            <Switch
+                              data-setting-id={modelGroupsSettings.routes.id}
+                              checked={!candidate.off}
+                              aria-label={t('modelGroups.settings.useSource', { name: label })}
+                              onCheckedChange={(on) => void patchCandidate(key, (item) => {
+                                const { off: _off, ...rest } = item;
+                                void _off;
+                                return on ? rest : { ...rest, off: true };
+                              })}
+                            />
+                          </span>
                         </span>
                       }
                     />
