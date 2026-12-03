@@ -47,7 +47,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     };
   },
 }));
-import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
+import { useRemoteProjectAliases, useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 let view: ReadonlyMap<string, string>;
@@ -162,4 +162,31 @@ it('rejects late old-account/device replies and clears old-account names immedia
   await render(['b']);
   await act(async () => resolve(rows('Private old name')));
   expect(view.size).toBe(0);
+});
+
+// #14657, unit: the search empty state must wait for the alias catalog too — a query
+// that matches only a saved alias is indistinguishable from "no results" until the
+// read lands (Codex P2).
+let settledView: boolean;
+function SettledProbe({ ids = ['a'] }: { ids?: string[] }) {
+  settledView = useRemoteProjectAliasesState(ids).settled;
+  return null;
+}
+it('reports unsettled until every reachable device has been read once', async () => {
+  let resolve!: (rows: unknown) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(false);
+  await act(async () => resolve(rows('Portal')));
+  expect(settledView).toBe(true);
+});
+it('treats an unreachable device as settled instead of blocking the search', async () => {
+  h.offline.add('a');
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(true);
 });

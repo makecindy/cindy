@@ -20,9 +20,17 @@ import {
 
 const EMPTY: RemoteProjectAliasIndex = new Map();
 
-export function useRemoteProjectAliases(
+export interface RemoteProjectAliasesState {
+  aliases: RemoteProjectAliasIndex;
+   * 每个可达设备的别名清单都至少读完过一次（成功，或确认老被控端没有这个
+   * channel）。可达设备在首次读落定前仍在排队 / 重试时是 false —— 此时清单可能
+   * 还缺别名，搜索「只按别名命中」的查询不能据此断言没有结果。
+  settled: boolean;
+}
+
+export function useRemoteProjectAliasesState(
   deviceIds: readonly string[],
-): RemoteProjectAliasIndex {
+): RemoteProjectAliasesState {
   const { accountGeneration } = useAuth();
   const {
     invoke,
@@ -152,12 +160,26 @@ export function useRemoteProjectAliases(
   }, [binding, invoke, subscribe, unsubscribe]);
 
   return useMemo(() => {
-    if (state.owner !== accountGeneration) return EMPTY;
+    const ids = JSON.parse(idsKey) as string[];
     const aliases = new Map<string, string>();
-    for (const id of JSON.parse(idsKey) as string[]) {
-      for (const [key, alias] of state.devices.get(id) ?? [])
-        aliases.set(key, alias);
+    if (state.owner === accountGeneration) {
+      for (const id of ids) {
+        for (const [key, alias] of state.devices.get(id) ?? [])
+          aliases.set(key, alias);
+      }
     }
-    return aliases;
-  }, [state, accountGeneration, idsKey]);
+    // 与 effect 实际读取的设备集合一致:不可达 / 正在恢复的设备不参与判定。
+    const reachable = JSON.parse(reachableKey) as string[];
+    const settled =
+      state.owner === accountGeneration &&
+      reachable.every((id) => state.devices.has(id));
+    return { aliases, settled };
+  }, [state, accountGeneration, idsKey, reachableKey]);
+}
+
+/** Display-only snapshots; no writes, shared-connection resets or persistent storage. */
+export function useRemoteProjectAliases(
+  deviceIds: readonly string[],
+): RemoteProjectAliasIndex {
+  return useRemoteProjectAliasesState(deviceIds).aliases;
 }
