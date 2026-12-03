@@ -2195,6 +2195,18 @@
         "trust": "새 키 신뢰 및 다시 연결",
         "updateFailed": "호스트 신뢰 기록을 업데이트할 수 없습니다. 연결 정보나 저장된 키가 변경되었거나 기록 파일에 쓸 수 없을 수 있습니다. 다시 연결하여 지문을 새로 확인하고 파일 권한을 확인하세요."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "{{target}} 인증에 실패했습니다. 설정된 키{{identitySet}}가 하나도 ssh-agent 에 로드되어 있지 않아 제시된 키가 없습니다. `ssh-add` 로 로드하거나, 로드된 키로 이 호스트를 다시 추가하세요.",
+        "agentSignFailed": "{{target}} 인증에 실패했습니다. ssh-agent 가 설정된 키{{identitySet}}로 서명하지 못했습니다(ssh-agent 잠김, 하드웨어 키 확인 거부 또는 서명 오류). ssh-agent 잠금을 해제하거나 키 확인을 다시 한 뒤 재시도하세요.",
+        "agentSignedNotAccepted": "{{target}} 인증에 실패했습니다. 원격 서버가 설정된 키{{identitySet}} 중 하나를 받아들일 수 있다고 응답했고 ssh-agent 도 그 키로 서명했지만, 인증이 완료되지 않았습니다. 서버가 추가 인증 방식을 요구하거나 서명을 거부했을 수 있습니다. 서버의 sshd 로그를 확인하세요.",
+        "agentPinned": "설정된 키{{identitySet}}로 {{target}} 인증에 실패했습니다. 해당 키의 공개 키가 원격 서버에 설치되어 있는지 확인하거나 올바른 키로 이 호스트를 다시 추가하세요. 해당 키가 ssh-agent 에 없으면 `ssh-add` 로 로드하세요.",
+        "agentUnpinned": "ssh-agent 에 원격 서버가 허용하는 키가 없습니다. 터미널에서 `{{command}}` 를 실행해 공개 키를 설치하거나, “개인 키 파일” 인증으로 이 호스트를 다시 추가하세요.",
+        "keyRejected": "설정된 개인 키 파일{{identitySet}}이 원격 서버에서 거부되었습니다. {{target}} 에 맞는 키인지 확인하거나, 짝이 되는 공개 키로 `{{command}}` 를 실행하세요.",
+        "generic": "{{target}}(으)로 연결하는 중 인증에 실패했습니다."
+      },
       "fromMyDevice": "내 기기에서",
       "fromMyDeviceKeyPinned": "내 기기에서 · 호스트 지문 확인됨",
       "deviceUnavailable": "사용 불가"
@@ -3255,7 +3267,7 @@
       "shortcut": {
         "label": "단축키",
         "hint": "조합 키, F1-F24 단일 키, 또는 왼쪽/오른쪽 Command, Option, Control, Fn 길게 누르기를 사용할 수 있습니다.",
-        "linuxUnsupported": "Linux 첫 버전에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 대신 앱 내부의 음성 입력 버튼을 사용하세요.",
+        "linuxUnsupported": "Wayland 세션에서는 전역 음성 입력 단축키를 아직 지원하지 않습니다. 로그인할 때 X11(Xorg) 세션을 선택하거나 앱 내부의 음성 입력 버튼을 사용하세요.",
         "ariaLabel": "단축키 설정",
         "recording": "새 단축키를 누르세요",
         "none": "설정 안 됨",
@@ -22013,6 +22025,7 @@
       "dingtalkBotDisconnectFailed": "DingTalk 봇 연동 해제 실패"
     },
     "errors": {
+      "malformedToolMarkup": "모델이 잘못된 형식의 도구 호출을 반환하여 이번 턴에서는 도구가 실행되지 않았습니다. 메시지를 다시 보내 재시도하세요.",
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",

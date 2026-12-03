@@ -2263,6 +2263,18 @@
         "trust": "Confiar na nova chave e voltar a ligar",
         "updateFailed": "Não foi possível atualizar a confiança no anfitrião. Os dados de ligação ou a chave guardada podem ter mudado, ou não foi possível escrever no ficheiro de confiança. Volte a ligar para atualizar as impressões digitais e verifique as permissões do ficheiro."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Falha na autenticação em {{target}}: nenhuma das identidades configuradas{{identitySet}} está carregada no ssh-agent, pelo que nenhuma chave foi oferecida. Carregue-a com `ssh-add` ou volte a adicionar este anfitrião com a identidade que está carregada.",
+        "agentSignFailed": "Falha na autenticação em {{target}}: o ssh-agent não conseguiu assinar com a identidade configurada{{identitySet}} (agente bloqueado, confirmação da chave de hardware recusada ou erro no assinante). Desbloqueie o agente ou volte a confirmar a chave e tente novamente.",
+        "agentSignedNotAccepted": "Falha na autenticação em {{target}}: o servidor remoto estava disposto a aceitar uma chave do conjunto de identidades configurado{{identitySet}} e o ssh-agent assinou com ela, mas a autenticação não foi concluída. O servidor pode exigir um método de autenticação adicional ou ter rejeitado a assinatura; consulte o registo do sshd no servidor.",
+        "agentPinned": "Falha na autenticação em {{target}} com o conjunto de identidades configurado{{identitySet}}. Verifique se a chave pública dessa identidade está instalada no servidor remoto, volte a adicionar este anfitrião com a identidade correta ou carregue a chave correspondente com `ssh-add` se não estiver no agente.",
+        "agentUnpinned": "O ssh-agent não tem nenhuma chave aceite pelo servidor remoto. Execute `{{command}}` no terminal para instalar a sua chave pública ou volte a adicionar este anfitrião com a autenticação “Ficheiro de identidade”.",
+        "keyRejected": "O ficheiro de identidade configurado{{identitySet}} foi rejeitado pelo servidor remoto. Verifique se é a chave correta para {{target}} ou execute `{{command}}` com a chave pública correspondente.",
+        "generic": "Falha na autenticação ao ligar como {{target}}."
+      },
       "fromMyDevice": "Dos meus dispositivos",
       "fromMyDeviceKeyPinned": "Dos meus dispositivos · Impressão digital do anfitrião verificada",
       "deviceUnavailable": "Indisponível"
@@ -3323,7 +3335,7 @@
       "shortcut": {
         "label": "Atalho",
         "hint": "Use uma combinação de teclas, uma tecla F1-F24 isolada ou mantenha premida a tecla Command, Option ou Control esquerda/direita, ou Fn.",
-        "linuxUnsupported": "A primeira versão para Linux ainda não suporta o atalho global de entrada de voz. Use o botão de entrada de voz na aplicação.",
+        "linuxUnsupported": "As sessões Wayland ainda não suportam o atalho global de entrada de voz. Escolha uma sessão X11 (Xorg) ao iniciar sessão ou use o botão de entrada de voz na aplicação.",
         "ariaLabel": "Definir atalho",
         "recording": "Prima um novo atalho",
         "none": "Não definido",
@@ -22343,6 +22355,7 @@
       "registrationFailed": "Falha na criação, tente novamente mais tarde",
       "silentStopExhausted": "Foi detetada uma resposta vazia. A continuação automática está em pausa.",
       "executionResultUnavailable": "Não foi possível obter o resultado da execução. A continuação automática foi interrompida. Peça ao assistente para verificar o resultado da execução existente.",
+      "malformedToolMarkup": "O modelo devolveu uma chamada de ferramenta malformada, pelo que nenhuma ferramenta foi executada nesta vez. Reenvie a sua mensagem para tentar novamente.",
       "unexecutedToolMarkup": "O modelo escreveu uma chamada de ferramenta como texto. Não foi possível confirmar a execução, pelo que este turno não foi concluído.",
       "outputLimit": "O modelo atingiu o limite de saída, pelo que esta resposta pode estar incompleta. Envie uma nova mensagem para continuar. Se isto se repetir, reduza o esforço de raciocínio ou compacte primeiro o histórico da conversa.",
       "outputLimitReasoning": "O raciocínio consumiu a maior parte do orçamento de saída deste pedido, pelo que a resposta pode estar incompleta. Reduza o esforço de raciocínio ou compacte o histórico da conversa antes de continuar.",

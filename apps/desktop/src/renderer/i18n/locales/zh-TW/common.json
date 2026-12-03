@@ -2195,6 +2195,18 @@
         "trust": "信任新金鑰並重新連線",
         "updateFailed": "無法更新主機信任記錄。連線資訊或已存金鑰可能已變更，也可能無法寫入記錄檔。請重新連線以更新指紋，並檢查檔案權限"
       },
+      "authFailure": {
+        "identitySeparator": "、",
+        "identitySet": "（IdentityFile：{{identities}}）",
+        "cause": "ssh：{{cause}}",
+        "agentNotLoaded": "{{target}} 認證失敗：設定的身分{{identitySet}}都沒有載入到 ssh-agent，因此沒有提供任何金鑰。請用 `ssh-add` 載入，或用已載入的身分重新新增這台主機。",
+        "agentSignFailed": "{{target}} 認證失敗：ssh-agent 無法用設定的身分{{identitySet}}簽章（ssh-agent 已鎖定、硬體金鑰確認被拒絕，或簽章程式出錯）。請解鎖 ssh-agent 或重新確認金鑰後再試。",
+        "agentSignedNotAccepted": "{{target}} 認證失敗：遠端表示可以接受設定的身分集合{{identitySet}}中的一把金鑰，ssh-agent 也已用它簽章，但認證仍未完成。伺服器可能要求額外的認證方式，或拒絕了該簽章；請查看伺服器的 sshd 日誌。",
+        "agentPinned": "使用設定的身分集合{{identitySet}}連線 {{target}} 時認證失敗。請確認該身分的公鑰已安裝到遠端，或用正確的身分重新新增這台主機；如果對應私鑰不在 ssh-agent 中，請用 `ssh-add` 載入。",
+        "agentUnpinned": "ssh-agent 中沒有遠端接受的金鑰。請在終端機執行 `{{command}}` 安裝你的公鑰，或改用「私鑰檔案」認證重新新增這台主機。",
+        "keyRejected": "設定的私鑰檔案{{identitySet}}被遠端拒絕。請確認它是 {{target}} 對應的金鑰，或用與它相符的公鑰執行 `{{command}}`。",
+        "generic": "以 {{target}} 連線時認證失敗。"
+      },
       "fromMyDevice": "來自我的裝置",
       "fromMyDeviceKeyPinned": "來自我的裝置 · 主機指紋已核對",
       "deviceUnavailable": "暫不可用"
@@ -3255,7 +3267,7 @@
       "shortcut": {
         "label": "快捷鍵",
         "hint": "支援組合鍵、F1-F24 單鍵，也支援按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Linux 首版暫不支援全域語音輸入快捷鍵。請改用應用程式內的語音輸入按鈕。",
+        "linuxUnsupported": "Wayland 會話暫不支援全域語音輸入快捷鍵。可在登入時選擇 X11（Xorg）會話，或改用應用程式內的語音輸入按鈕。",
         "ariaLabel": "設定快捷鍵",
         "recording": "按下新的快捷鍵",
         "none": "未設定",
@@ -22013,6 +22025,7 @@
       "dingtalkBotDisconnectFailed": "釘釘機器人解綁失敗"
     },
     "errors": {
+      "malformedToolMarkup": "模型傳回了格式錯誤的工具呼叫，本輪工具未執行。請重新傳送訊息重試",
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "遠端電腦沒有可用的引擎。請在那台電腦上安裝引擎並重新啟動 Cindy 後再試一次。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」沒有可用的引擎。請在那台電腦上安裝引擎，重新啟動 {{appName}} 後再試。",
