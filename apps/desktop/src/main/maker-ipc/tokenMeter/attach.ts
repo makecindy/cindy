@@ -2,88 +2,96 @@
  * 把 Token 计量接到 `will-model-request` 接缝上。
  *
  * 计量对「插件处理前」与「处理后」两个请求体各跑一次特征，相减即折叠节省量。
- * 两类调用方看到的体不同，这里统一还原成真实发送文本：
+ * 两类调用方看到的体不同，这里统一还原成真实发送文本的特征计数：
  * - Claude Code / Codex：宿主自己外置，原文在主进程内存里，`outRequest` 已还原。
  * - Pi：bridge 已把超长字符串换成 `__cindy_retained__` 占位符，原文由宿主
  *   retention 托管。若不还原，一次折叠几万字符的载荷只会被算成约 35 个字符。
+ *
+ * 占位符按「特征计数」缓存而不是按原文缓存：原文只读一次、算完就丢，
+ * 重复请求不再碰盘，堆上也不会长期持有几 MB 的历史文本。
  */
 import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
-import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
 import { tokenMeter, type TokenMeterRouteKey } from './index.js';
+import {
+  countFeatureChars,
+  emptyFeatureCounts,
+  featureCountsOfRequestBody,
+  type FeatureCounts,
+} from './features.js';
 
 const RETAINED_PREFIX = '__cindy_retained__:';
-const CACHE_ENTRIES = 64;
-const CACHE_CHARS = 4_000_000;
+const RETAINED_TOKEN_PATTERN = /^[0-9a-f]{16}$/;
+// 计数每条约 10 个数字，不需要按字符封顶；只防异常堆积。
+const CACHE_ENTRIES = 1024;
 
 /**
- * 占位符原文缓存。
+ * 占位符特征计数缓存。
  *
- * 同一回合里每个请求都带着完整历史，同一批 token 会被反复还原；按字符数封顶，
- * 避免把多轮大载荷长期留在堆上。
+ * 同一回合里每个请求都带着完整历史，同一批 token 会被反复计数；按条数封顶，
+ * 逐出最旧的一条。计数只与内容有关，token 是逐点随机的，跨会话碰撞可忽略。
  */
-class RetainedTextCache {
-  private readonly entries = new Map<string, string>();
-  private chars = 0;
+const retainedCountsCache = new Map<string, FeatureCounts>();
 
-  get(token: string): string | undefined {
-    const hit = this.entries.get(token);
-    if (hit === undefined) return undefined;
-    // 续到末尾，保持最近使用。
-    this.entries.delete(token);
-    this.entries.set(token, hit);
-    return hit;
-  }
-
-  set(token: string, text: string): void {
-    const previous = this.entries.get(token);
-    if (previous !== undefined) this.chars -= previous.length;
-    this.entries.set(token, text);
-    this.chars += text.length;
-    while (this.entries.size > CACHE_ENTRIES || this.chars > CACHE_CHARS) {
-      const oldest = this.entries.keys().next();
-      if (oldest.done) break;
-      const evicted = this.entries.get(oldest.value);
-      this.entries.delete(oldest.value);
-      if (evicted !== undefined) this.chars -= evicted.length;
-    }
-  }
-
-  clear(): void {
-    this.entries.clear();
-    this.chars = 0;
-  }
+/** 测试用：清空占位符计数缓存。 */
+export function resetRetainedCountsCache(): void {
+  retainedCountsCache.clear();
 }
 
-const retainedTextCache = new RetainedTextCache();
-
-/** 测试用：清空占位符原文缓存。 */
-export function resetRetainedTextCache(): void {
-  retainedTextCache.clear();
+function retainedCountsOf(
+  token: string,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): { counts?: FeatureCounts; unfilled: boolean } {
+  const cached = retainedCountsCache.get(token);
+  if (cached) return { counts: cached, unfilled: false };
+  const meta = retention.meta(token);
+  if (!meta) return { unfilled: true };
+  const text = retention.readFull(token, ownerId ?? meta.ownerId);
+  if (text === undefined) return { unfilled: true };
+  const counts = emptyFeatureCounts();
+  countFeatureChars(counts, text);
+  // 文本到此就用完了：只留计数，不留原文。
+  retainedCountsCache.set(token, counts);
+  while (retainedCountsCache.size > CACHE_ENTRIES) {
+    const oldest = retainedCountsCache.keys().next();
+    if (oldest.done) break;
+    retainedCountsCache.delete(oldest.value);
+  }
+  return { counts, unfilled: false };
 }
 
-function restoreRetained(
+// 占位符是整串值，不是嵌在更长文本里的片段；识别规则与
+// maker-core 的 tool-lifecycle（rehydrateModelRequestPayload）一致。
+function retainedCountsOfValue(
+  value: string,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): FeatureCounts | undefined {
+  if (
+    value.length === RETAINED_PREFIX.length + 16 &&
+    value.startsWith(RETAINED_PREFIX) &&
+    RETAINED_TOKEN_PATTERN.test(value.slice(RETAINED_PREFIX.length))
+  ) {
+    const resolved = retainedCountsOf(value.slice(RETAINED_PREFIX.length), retention, ownerId);
+    // 还原不全时返回 undefined：该样本稍后按 unfilled 丢弃，35 字符的错计不会外流。
+    return resolved.counts;
+  }
+  return undefined;
+}
+
+function measureRetained(
   body: Record<string, unknown>,
   retention: ToolResultRetention,
   ownerId: string | undefined,
-): { body: Record<string, unknown>; unfilled: number } {
+): { counts: FeatureCounts; unfilled: number } {
   let unfilled = 0;
-  const restored = rehydrateModelRequestPayload(body, (token) => {
-    const cached = retainedTextCache.get(token);
-    if (cached !== undefined) return cached;
-    const meta = retention.meta(token);
-    if (!meta) {
-      unfilled += 1;
-      return undefined;
-    }
-    const text = retention.readFull(token, ownerId ?? meta.ownerId);
-    if (text === undefined) {
-      unfilled += 1;
-      return undefined;
-    }
-    retainedTextCache.set(token, text);
-    return text;
-  }) as Record<string, unknown>;
-  return { body: restored, unfilled };
+  const counts = featureCountsOfRequestBody(body, (value) => {
+    const resolved = retainedCountsOfValue(value, retention, ownerId);
+    if (resolved) return resolved;
+    unfilled += 1;
+    return undefined;
+  });
+  return { counts, unfilled };
 }
 
 export interface TokenMeterRecordInput {
@@ -96,7 +104,8 @@ export interface TokenMeterRecordInput {
   /** Pi 的 `preRetained` 是否非空：决定是否需要用宿主 retention 还原占位符。 */
   restorePlaceholders: boolean;
   retention: ToolResultRetention;
-  ownerId: string | undefined;
+  /** 惰性取 ownerId：旁路回调里才读环境，请求关键路径不做可能抛错的调用。 */
+  readOwnerId: () => string | undefined;
   /** 请求体带有 `previous_response_id`：上游只发送增量，Token 合计不是全量。 */
   bodyOnly: boolean;
 }
@@ -110,16 +119,25 @@ export interface TokenMeterRecordInput {
 export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
   setImmediate(() => {
     try {
-      const restore = input.restorePlaceholders
-        ? (body: Record<string, unknown>) => restoreRetained(body, input.retention, input.ownerId)
-        : (body: Record<string, unknown>) => ({ body, unfilled: 0 });
-      const orig = input.origBody ? restore(input.origBody) : { body: {}, unfilled: 0 };
-      const sent = input.sentBody ? restore(input.sentBody) : orig;
+      const ownerId = input.readOwnerId();
+      const measure = (
+        body: Record<string, unknown> | undefined,
+      ): {
+        counts: FeatureCounts;
+        unfilled: number;
+      } => {
+        if (!body) return { counts: emptyFeatureCounts(), unfilled: 0 };
+        if (!input.restorePlaceholders)
+          return { counts: featureCountsOfRequestBody(body), unfilled: 0 };
+        return measureRetained(body, input.retention, ownerId);
+      };
+      const orig = measure(input.origBody);
+      const sent = input.sentBody === undefined ? orig : measure(input.sentBody);
       // 占位符还原不全说明我们看不到真实发送文本；这样的样本会系统性低估，宁可不记。
       if (orig.unfilled > 0 || sent.unfilled > 0) return;
       tokenMeter().recordRequest(input.sessionId, input.route, {
-        origBody: orig.body,
-        sentBody: sent.body,
+        origCounts: orig.counts,
+        sentCounts: input.sentBody === undefined ? undefined : sent.counts,
         unchanged: input.sentBody === undefined,
         bodyOnly: input.bodyOnly,
       });

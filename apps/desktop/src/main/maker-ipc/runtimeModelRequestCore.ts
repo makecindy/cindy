@@ -103,7 +103,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         sentBody: sentRequest,
         restorePlaceholders: Boolean(input.preRetained?.length),
         retention,
-        ownerId: readOwnerId(),
+        readOwnerId,
         bodyOnly: isIncrementalBody(input.request),
       });
     };

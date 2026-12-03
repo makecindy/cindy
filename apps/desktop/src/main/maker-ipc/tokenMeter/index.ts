@@ -20,6 +20,7 @@ import {
   type TokenMeterTurnUsage,
 } from './ledger.js';
 import { estimateWithFit, type TokenEstimatorFit } from './estimator.js';
+import type { FeatureCounts } from './features.js';
 
 export type { FeatureCounts } from './features.js';
 export type { RequestSettlement, TokenMeterRouteKey, TokenMeterTurnUsage } from './ledger.js';
@@ -66,11 +67,17 @@ export class TokenMeter {
   recordRequest(
     sessionId: string,
     route: TokenMeterRouteKey,
-    input: { origBody: unknown; sentBody: unknown; unchanged: boolean; bodyOnly: boolean },
+    input: {
+      origCounts: FeatureCounts;
+      /** 未改写时可以省略，按先验回退到 origCounts。 */
+      sentCounts?: FeatureCounts;
+      unchanged: boolean;
+      bodyOnly: boolean;
+    },
   ): void {
     this.ledger.record(sessionId, route, {
-      orig: featureCountsOfRequestBody(input.origBody),
-      sent: featureCountsOfRequestBody(input.sentBody),
+      orig: input.origCounts,
+      sent: input.sentCounts ?? input.origCounts,
       unchanged: input.unchanged,
       bodyOnly: input.bodyOnly,
     });

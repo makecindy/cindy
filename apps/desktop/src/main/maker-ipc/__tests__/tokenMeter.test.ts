@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { tokenMeterTurnUsageOf } from '../tokenMeter/collect.js';
+import { rehydrateModelRequestPayload } from '@cindy/maker-core/tool-lifecycle';
 import {
   addEstimationSample,
   createEstimatorState,
@@ -52,6 +53,33 @@ describe('token meter features', () => {
     expect(counts.digits).toBe(2);
     expect(counts.ws).toBe(3);
     expect(counts.punct).toBe(3);
+  });
+
+  it('resolves retained placeholders to the same counts as the rehydrated body', () => {
+    // 占位符按计数还原（attach.ts）必须与按文本还原（rehydrate）逐类一致；
+    // 否则折叠前后两边的口径不同，saved 会被占位符的 35 字符污染。
+    const body = {
+      messages: [
+        { role: 'user', content: '__cindy_retained__:0123456789abcdef' },
+        { role: 'assistant', content: '总结：中文八个字符' },
+      ],
+    };
+    const retention = new Map([
+      ['0123456789abcdef', ' detained tool output, ascii words plus 12345 digits! '],
+    ]);
+    const rehydrated = rehydrateModelRequestPayload(body, (token) => retention.get(token));
+    const expected = featureCountsOfRequestBody(rehydrated as Record<string, unknown>);
+    const actual = featureCountsOfRequestBody(body, (value) => {
+      if (!value.startsWith('__cindy_retained__:')) return undefined;
+      const text = retention.get(value.slice('__cindy_retained__:'.length));
+      if (text === undefined) return undefined;
+      const counts = emptyFeatureCounts();
+      countFeatureChars(counts, text);
+      return counts;
+    });
+    expect(actual).toEqual(expected);
+    expect(actual.han).toBe(8);
+    expect(actual.latin).toBeGreaterThan(20);
   });
 
   it('puts DEL and astral pairs in "other" instead of punctuation or latin', () => {

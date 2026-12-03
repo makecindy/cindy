@@ -126,14 +126,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 const SKIP_KEYS = new Set(['signature', 'thinking_signature', 'cache_control']);
 
-function countUnknown(counts: FeatureCounts, value: unknown): void {
+/** 整串占位符（`__cindy_retained__:<token>`）的特征由调用方解析，避免持有原文。 */
+export type FeatureCountsResolver = (value: string) => FeatureCounts | undefined;
+
+function countText(
+  counts: FeatureCounts,
+  text: string,
+  resolve: FeatureCountsResolver | undefined,
+): void {
+  if (resolve) {
+    const resolved = resolve(text);
+    if (resolved) {
+      addFeatureCounts(counts, resolved);
+      return;
+    }
+  }
+  countFeatureChars(counts, text);
+}
+
+function countUnknown(
+  counts: FeatureCounts,
+  value: unknown,
+  resolve: FeatureCountsResolver | undefined,
+): void {
   try {
     const serialized = JSON.stringify(value, (key, item) => {
       if (SKIP_KEYS.has(key)) return undefined;
       if (typeof item === 'string' && item.startsWith('data:')) return undefined;
       return item;
     });
-    countFeatureChars(counts, serialized ?? '');
+    countText(counts, serialized ?? '', resolve);
   } catch {
     // 循环引用等不可序列化内容：跳过（宁可漏计不可崩溃）。
   }
@@ -161,14 +183,18 @@ const MEDIA_BLOCK_TYPES = new Set([
  * chat completions、Gemini contents）的字段名不同，但都归纳为「文本块 /
  * 调用块 / 结果块 / 媒体块」；未知形状整体序列化，宁可多计不可漏计。
  */
-function walkContent(counts: FeatureCounts, content: unknown): void {
+function walkContent(
+  counts: FeatureCounts,
+  content: unknown,
+  resolve: FeatureCountsResolver | undefined,
+): void {
   if (content === null || content === undefined) return;
   if (typeof content === 'string') {
-    countFeatureChars(counts, content);
+    countText(counts, content, resolve);
     return;
   }
   if (Array.isArray(content)) {
-    for (const item of content) walkContent(counts, item);
+    for (const item of content) walkContent(counts, item, resolve);
     return;
   }
   if (isRecord(content)) {
@@ -185,67 +211,71 @@ function walkContent(counts: FeatureCounts, content: unknown): void {
     }
     // Gemini 的文本 part 没有 type，只有一个 text 字段。
     if (kind === undefined && typeof content.text === 'string') {
-      countFeatureChars(counts, content.text);
+      countText(counts, content.text, resolve);
       return;
     }
     if (kind && TEXT_BLOCK_TYPES.has(kind)) {
       const text = typeof content.text === 'string' ? content.text : content[kind];
-      if (typeof text === 'string') countFeatureChars(counts, text);
-      else countUnknown(counts, content);
+      if (typeof text === 'string') countText(counts, text, resolve);
+      else countUnknown(counts, content, resolve);
       return;
     }
     if (kind && CALL_BLOCK_TYPES.has(kind)) {
-      if (typeof content.name === 'string') countFeatureChars(counts, content.name);
-      walkContent(counts, content.arguments ?? content.input);
+      if (typeof content.name === 'string') countText(counts, content.name, resolve);
+      walkContent(counts, content.arguments ?? content.input, resolve);
       return;
     }
     if (kind && RESULT_BLOCK_TYPES.has(kind)) {
-      walkContent(counts, content.content ?? content.output);
+      walkContent(counts, content.content ?? content.output, resolve);
       return;
     }
     if (kind === 'reasoning') {
-      walkContent(counts, content.summary);
-      walkContent(counts, content.content);
+      walkContent(counts, content.summary, resolve);
+      walkContent(counts, content.content, resolve);
       return;
     }
     // Gemini：{role, parts:[{text}|{functionCall}|{functionResponse}]}
     if (Array.isArray(content.parts)) {
-      for (const part of content.parts) walkContent(counts, part);
+      for (const part of content.parts) walkContent(counts, part, resolve);
       return;
     }
     if (isRecord(content.functionCall)) {
-      countUnknown(counts, content.functionCall);
+      countUnknown(counts, content.functionCall, resolve);
       return;
     }
     if (isRecord(content.functionResponse)) {
-      countUnknown(counts, content.functionResponse);
+      countUnknown(counts, content.functionResponse, resolve);
       return;
     }
     // OpenAI 风格 tool_calls：{function:{name, arguments}}
     const fn = content.function;
     if (isRecord(fn)) {
-      if (typeof fn.name === 'string') countFeatureChars(counts, fn.name);
-      if (typeof fn.arguments === 'string') countFeatureChars(counts, fn.arguments);
+      if (typeof fn.name === 'string') countText(counts, fn.name, resolve);
+      if (typeof fn.arguments === 'string') countText(counts, fn.arguments, resolve);
       return;
     }
-    countUnknown(counts, content);
+    countUnknown(counts, content, resolve);
     return;
   }
-  countUnknown(counts, content);
+  countUnknown(counts, content, resolve);
 }
 
-function walkMessage(counts: FeatureCounts, message: unknown): void {
+function walkMessage(
+  counts: FeatureCounts,
+  message: unknown,
+  resolve: FeatureCountsResolver | undefined,
+): void {
   if (!isRecord(message)) {
-    countUnknown(counts, message);
+    countUnknown(counts, message, resolve);
     return;
   }
-  if (typeof message.role === 'string') countFeatureChars(counts, message.role);
-  if (message.content !== undefined) walkContent(counts, message.content);
+  if (typeof message.role === 'string') countText(counts, message.role, resolve);
+  if (message.content !== undefined) walkContent(counts, message.content, resolve);
   if (Array.isArray(message.parts)) {
-    for (const part of message.parts) walkContent(counts, part);
+    for (const part of message.parts) walkContent(counts, part, resolve);
   }
   if (Array.isArray(message.tool_calls)) {
-    for (const call of message.tool_calls) walkContent(counts, call);
+    for (const call of message.tool_calls) walkContent(counts, call, resolve);
   }
   // Responses 的 input 项（function_call / function_call_output / reasoning）没有
   // role，也没有 content/parts：整项按内容块处理。
@@ -254,7 +284,7 @@ function walkMessage(counts: FeatureCounts, message: unknown): void {
     message.content === undefined &&
     !Array.isArray(message.parts)
   ) {
-    walkContent(counts, message);
+    walkContent(counts, message, resolve);
   }
 }
 
@@ -270,24 +300,27 @@ const MESSAGE_KEYS = ['messages', 'input', 'contents'];
  * Gemini 的系统指令。四种线上格式共用同一套归纳，所以同一处折叠在哪个 harness
  * 上都能被两侧的相同口径看到。消息框架与角色标记也计入，两侧相减时逐条抵消。
  */
-export function featureCountsOfRequestBody(body: unknown): FeatureCounts {
+export function featureCountsOfRequestBody(
+  body: unknown,
+  resolve?: FeatureCountsResolver,
+): FeatureCounts {
   const counts = emptyFeatureCounts();
   if (!isRecord(body)) return counts;
   for (const key of SYSTEM_KEYS) {
-    if (body[key] !== undefined) walkContent(counts, body[key]);
+    if (body[key] !== undefined) walkContent(counts, body[key], resolve);
   }
   if (Array.isArray(body.tools)) {
-    for (const tool of body.tools) countUnknown(counts, tool);
+    for (const tool of body.tools) countUnknown(counts, tool, resolve);
   }
   for (const key of MESSAGE_KEYS) {
     const list = body[key];
     // Responses 允许 input 直接是字符串或字符串数组，不是消息对象。
     if (typeof list === 'string') {
-      countFeatureChars(counts, list);
+      countText(counts, list, resolve);
       continue;
     }
     if (!Array.isArray(list)) continue;
-    for (const item of list) walkMessage(counts, item);
+    for (const item of list) walkMessage(counts, item, resolve);
   }
   return counts;
 }
