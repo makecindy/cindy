@@ -44,7 +44,7 @@ import {
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
 import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
-import { botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupDeletedThreadRootIds, botGroupThreadMutationSignature, botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
 // the eligible IDs and keep unnamed choices distinguishable even when the snapshot reorders.
@@ -1157,4 +1157,40 @@ it('resets pagination when a head-window thread disappears from fresh head so de
   expect(merged.nextBefore).toBe('80');
   expect(merged.items.map(item => item.rootId)).toEqual(['root-99', 'root-80']);
   expect(merged.olderItems).toEqual([]);
+});
+
+// Unit, PR #15099 Codex P2 (evict deleted historical roots from preserved tail and live overlay):
+// Existing pagination tests retained olderItems strictly by lastReplySeq without evicting deleted roots.
+// Minimal failing input: previous items seq 100..61 (hasMore=false), root-70 deleted -> fresh head 100..81 + deletedRootIds={'root-70'}.
+it('evicts deleted historical thread roots from preserved older pages and live overlay', () => {
+  const row = (seq: number): BotGroupThreadSummary => ({
+    rootId: `root-${seq}`,
+    rootAuthorName: 'Alice',
+    rootAuthorBotId: 'alice',
+    rootText: `Topic ${seq}`,
+    rootCreatedAt: seq * 1_000,
+    replyCount: 2,
+    following: false,
+    participated: false,
+    unread: { count: 0, mentioned: false },
+    lastReplySeq: String(seq),
+    lastReply: { authorName: 'Alice', text: `Reply ${seq}`, createdAt: seq * 1_000 },
+  });
+  const head = [row(100), row(81)];
+  const tail = [row(70), row(61)];
+  const mutSig = botGroupThreadMutationSignature('120', ['root-70']);
+  const deleted = botGroupDeletedThreadRootIds(mutSig);
+
+  const merged = mergeBotGroupServerThreadHeadPage(
+    { items: [...head, ...tail], olderItems: tail, hasMore: false, nextBefore: null },
+    { threads: head, hasMore: true, nextBefore: '81' },
+    { deletedRootIds: deleted },
+  );
+  expect(merged.paginationReset).toBe(false);
+  expect(merged.items.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+  expect(merged.olderItems.map(item => item.rootId)).toEqual(['root-61']);
+
+  // Even before a head refresh settles, overlay immediately hides the deleted tail root.
+  const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
+  expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
 });

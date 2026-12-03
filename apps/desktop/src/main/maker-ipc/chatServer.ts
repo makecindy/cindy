@@ -7,7 +7,7 @@ import {
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
-import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
@@ -2485,7 +2485,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...(singleSpeaker ? { autoContinue: workspace?.autoContinue === true } : {}), speakingBotIds: speakers.map(s => s.botId), planningBotId: planning.get(roomId)?.botId ?? null, openPlan: open ? { id: open.id, status: open.status, currentStep: open.currentStep, stepCount: open.steps.length, currentBotName: open.steps[open.currentStep ?? 0]?.botName ?? null, currentStepStatus: open.steps[open.currentStep ?? 0]?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
       ...(metadataRetryAt ? { metadataRetryAt } : {}),
       messages, ...(!summaryOnly ? hiddenNoticePageBoundary(fullPage, page.length) : {}), ...(projection ? { historyRevision: projection.generation, messageUpdates } : {}), executionFailures, ...(threadShareUpdates && Object.keys(threadShareUpdates).length ? { threadShareUpdates } : {}),
-      ...(shares ? { threadShareVersion: shares.version } : {}), ...(threadList ? { threads: threadList } : {}), ...(threadsSyncing ? { threadsSyncing: true } : {}), ...(threadsReady ? { threadsReady: true } : {}), ...(!direct && s.reads ? { threadReadSignature: botGroupThreadReadSignature(s.reads, s.mentionReadIds) } : {}), ...(!summaryOnly ? groupProjection.readPosition(s) : {}), ...(o.afterSequence !== undefined ? { forwardCursor: fullPage.length === (o.limit ?? 100) ? fullPage.at(-1)!.seq : null } : {}),
+      ...(shares ? { threadShareVersion: shares.version } : {}), ...(threadList ? { threads: threadList } : {}), ...(threadsSyncing ? { threadsSyncing: true } : {}), ...(threadsReady ? { threadsReady: true } : {}), ...(!direct && s.reads ? { threadReadSignature: botGroupThreadReadSignature(s.reads, s.mentionReadIds) } : {}), ...(!direct ? (() => { const sig = botGroupThreadMutationSignature(s.historicalMutationCursor, s.deletedRootIds); return sig ? { threadMutationSignature: sig } : {}; })() : {}), ...(!summaryOnly ? groupProjection.readPosition(s) : {}), ...(o.afterSequence !== undefined ? { forwardCursor: fullPage.length === (o.limit ?? 100) ? fullPage.at(-1)!.seq : null } : {}),
       hasMoreBefore: fullPage.length === (o.limit ?? 100), plans,
       ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}),
       round: { canStop: !!deciding || serverPlans.some(p => canStopBotGroupPlan(p, selfId, (bot, requester) => mayStopWork(s.members, bot, requester)) && ['proposed', 'running', 'waiting'].includes(p.status)) || groupWork.some(e => ['queued', 'running', 'needs_input'].includes(e.status)

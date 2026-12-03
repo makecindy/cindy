@@ -16,7 +16,7 @@ import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from '@/i18n/locale';
 import { mobileMarkdownPreviewText } from '@/session/messageMarkdown';
-import { buildBotGroupThreadShareCard, botGroupThreadReadSignature, botGroupThreadShareOperationId, readBotGroupThreadShareCard, type BotGroupThreadShareView, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
+import { buildBotGroupThreadShareCard, botGroupThreadMutationSignature, botGroupThreadReadSignature, botGroupThreadShareOperationId, readBotGroupThreadShareCard, type BotGroupThreadShareView, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { BotGroupPlanView } from '@cindy/maker-shared/botGroupChat';
 import { noteChatServerMediaAuthorized } from './chatServerMediaCache';
@@ -95,7 +95,7 @@ export interface ChatMessage {
   content: Array<{ type: string; text?: string; fallback?: string; mediaId?: string; caption?: string;
     namespace?: string; schemaRevision?: number; data?: Record<string, unknown> }>;
 }
-export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; mentionReadIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
+export interface ChatSnapshot { assistantComputers?: Array<{ id: string; name: string }>; cacheGeneration?: string; room: ChatRoom; members: ChatMember[]; messages: ChatMessage[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; muted?: boolean; following?: boolean; notification_scope?: 'all' | 'mentions' | null }> }
 export interface ChatExecutionFailure {
   id: string; conversation_id?: string; source_message_id: string; bot_id: string; epoch: number; status?: string;
   failure_code?: unknown; updated_at?: string; plan_id?: string | null;
@@ -759,6 +759,12 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     ...(groupThreads ? { threads: groupThreads } : {}),
     ...(room.kind !== 'direct' && page.snapshot.reads
       ? { threadReadSignature: botGroupThreadReadSignature(page.snapshot.reads, page.snapshot.mentionReadIds) }
+      : {}),
+    ...(room.kind !== 'direct'
+      ? (() => {
+          const sig = botGroupThreadMutationSignature(page.snapshot.historicalMutationCursor, page.snapshot.deletedRootIds);
+          return sig ? { threadMutationSignature: sig } : {};
+        })()
       : {}),
     ...(page.before !== null && /^\d+$/.test(page.before) && Number.isSafeInteger(Number(page.before))
       ? { pageOldestSequence: Number(page.before) } : {}),

@@ -1589,6 +1589,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         groupId={group?.id}
         historyRevision={group?.historyRevision}
         threadReadSignature={group?.threadReadSignature}
+        threadMutationSignature={group?.threadMutationSignature}
         threads={group?.threads ?? []}
         filter={threadListFilter}
         onFilterChange={setThreadListFilter}

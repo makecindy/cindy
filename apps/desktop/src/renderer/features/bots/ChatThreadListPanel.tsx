@@ -28,6 +28,7 @@ import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
+  botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupMentionReadSignature,
@@ -323,6 +324,7 @@ export function ChatThreadListPanel({
   serverIndexed = false,
   historyRevision,
   threadReadSignature,
+  threadMutationSignature,
   pageCache,
   onOpenThread,
   onLocateRoot,
@@ -339,6 +341,7 @@ export function ChatThreadListPanel({
   serverIndexed?: boolean;
   historyRevision?: string;
   threadReadSignature?: string;
+  threadMutationSignature?: string;
   pageCache?: Map<string, ServerThreadListPageCache>;
   onOpenThread: (rootId: string, focusMessageId?: string) => void;
   onLocateRoot?: (rootId: string) => void;
@@ -365,6 +368,8 @@ export function ChatThreadListPanel({
   historyRevisionRef.current = historyRevision;
   const threadReadSignatureRef = useRef(threadReadSignature);
   threadReadSignatureRef.current = threadReadSignature;
+  const threadMutationSignatureRef = useRef(threadMutationSignature);
+  threadMutationSignatureRef.current = threadMutationSignature;
   const cacheKey = serverThreadPageCacheKey(groupId, historyRevision, filter);
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
@@ -395,8 +400,8 @@ export function ChatThreadListPanel({
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
   const liveInvalidationKey = useMemo(
-    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}`,
-    [threadReadSignature, threads],
+    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}\n${threadMutationSignature ?? ''}`,
+    [threadMutationSignature, threadReadSignature, threads],
   );
   const lastLiveSignatureRef = useRef(liveInvalidationKey);
   const prevFollowedIdsRef = useRef<Set<string> | null>(
@@ -543,12 +548,14 @@ export function ChatThreadListPanel({
             if (newlyFollowedSnapshot) {
               for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
             }
+            const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignatureRef.current);
             const mergeOptions = debouncedQuery
-              ? { resetPagination: true }
-              : (newlyFollowedSnapshot || mentionReadChanged)
+              ? { resetPagination: true, ...(deletedRootIds.size ? { deletedRootIds } : {}) }
+              : (newlyFollowedSnapshot || mentionReadChanged || deletedRootIds.size)
                 ? {
                     ...(newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : {}),
                     ...(mentionReadChanged ? { mentionReadChanged: true } : {}),
+                    ...(deletedRootIds.size ? { deletedRootIds } : {}),
                   }
                 : undefined;
             setServerState(previous => {
@@ -759,13 +766,13 @@ export function ChatThreadListPanel({
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
     if (serverState.items.length > 0) {
-      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, activeFollowOverrides);
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, activeFollowOverrides, threadMutationSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
       return threads;
     }
     return [];
-  }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadReadSignature, threads]);
+  }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {

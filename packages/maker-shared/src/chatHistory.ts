@@ -9,6 +9,10 @@ export interface ChatHistoryRead {
 export interface ChatHistorySnapshot {
   room: { id: string; kind?: string }; cursor: string; messages: ChatHistoryMessage[]; reads?: ChatHistoryRead[];
   members?: Array<{ id: string; state: string }>;
+  /** Cursor of the latest out-of-window message edit or any message deletion (for server-indexed thread invalidation). */
+  historicalMutationCursor?: string;
+  /** Recently deleted top-level message IDs (bounded) so paginated server thread lists immediately evict deleted roots. */
+  deletedRootIds?: string[];
 }
 export interface ChatHistoryState {
   generation: string;
@@ -24,6 +28,10 @@ export interface ChatHistoryState {
   /** Individually fetched roots outside covered pages; bodies live in messages, as usual. */
   lookups?: string[];
   staleLookups?: string[];
+  /** Cursor of the latest out-of-window message edit or any message deletion. */
+  historicalMutationCursor?: string;
+  /** Recently deleted top-level message IDs (bounded). */
+  deletedRootIds?: string[];
   metadataDirty: boolean;
 }
 export interface ChatHistoryStore {
@@ -216,8 +224,17 @@ export function createChatHistory(input: {
           staleLookup(state, message.id);
         }
         if (message) {
+          const inSnapshotWindow = state.snapshot.messages.some(m => m.id === message.id);
           merge(state, message);
-          if (change.type === 'message.created' && !state.snapshot.messages.some(m => m.id === message.id)) {
+          if (change.type === 'message.deleted' || message.deleted) {
+            state.historicalMutationCursor = batch.cursor;
+            if (!message.threadRootId) {
+              state.deletedRootIds = [...(state.deletedRootIds ?? []).filter(id => id !== message.id), message.id].slice(-100);
+            }
+          } else if (change.type === 'message.updated' && !inSnapshotWindow) {
+            state.historicalMutationCursor = batch.cursor;
+          }
+          if (change.type === 'message.created' && !inSnapshotWindow) {
             state.snapshot.messages.push(message);
             state.snapshot.messages.sort((a, b) => BigInt(a.seq) > BigInt(b.seq) ? -1 : BigInt(a.seq) < BigInt(b.seq) ? 1 : 0);
             state.snapshot.messages = state.snapshot.messages.slice(0, 100);
@@ -417,7 +434,15 @@ export function createChatHistory(input: {
     committedSnapshot: <S extends ChatHistorySnapshot>(room: string): (S & { cacheGeneration: string }) | undefined => {
       assertCurrent();
       const state = states.get(room);
-      return state ? { ...state.snapshot, cursor: state.cursor, cacheGeneration: state.generation } as S & { cacheGeneration: string } : undefined;
+      return state
+        ? {
+            ...state.snapshot,
+            cursor: state.cursor,
+            cacheGeneration: state.generation,
+            ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+            ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
+          } as S & { cacheGeneration: string }
+        : undefined;
     },
     message: <M extends ChatHistoryMessage>(room: string, id: string): Promise<M> => serial(room, async () => {
       let state = await ensure(room);
@@ -464,7 +489,13 @@ export function createChatHistory(input: {
     }),
     snapshot: <S extends ChatHistorySnapshot>(room: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
       const state = await ensure(room);
-      return { ...state.snapshot, cursor: state.cursor, cacheGeneration: state.generation } as S & { cacheGeneration: string };
+      return {
+        ...state.snapshot,
+        cursor: state.cursor,
+        cacheGeneration: state.generation,
+        ...(state.historicalMutationCursor ? { historicalMutationCursor: state.historicalMutationCursor } : {}),
+        ...(state.deletedRootIds?.length ? { deletedRootIds: state.deletedRootIds } : {}),
+      } as S & { cacheGeneration: string };
     }),
     page: <M extends ChatHistoryMessage>(room: string, query: URLSearchParams): Promise<M[]> => serial(room, async () => {
       let state = await ensure(room);

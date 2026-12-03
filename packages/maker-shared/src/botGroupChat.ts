@@ -469,6 +469,33 @@ export function botGroupThreadReadSignature(
 }
 
 /**
+ * Compact fingerprint of out-of-window historical message mutations and deleted thread root IDs.
+ * Lets server-indexed thread search invalidate on historical edits and evict deleted paginated roots
+ * without firing refreshes on live main-chat streaming edits inside the 100-message window.
+ */
+export function botGroupThreadMutationSignature(
+  historicalMutationCursor?: string,
+  deletedRootIds?: readonly string[],
+): string | undefined {
+  const cursor = historicalMutationCursor ?? '';
+  const deleted = deletedRootIds?.length ? [...new Set(deletedRootIds)].sort().join(',') : '';
+  if (!cursor && !deleted) return undefined;
+  return deleted ? `${cursor}#${deleted}` : cursor;
+}
+
+/** Lowercased deleted thread root IDs encoded in `threadMutationSignature`. */
+export function botGroupDeletedThreadRootIds(signature: string | undefined): Set<string> {
+  const ids = new Set<string>();
+  if (!signature) return ids;
+  const hashIdx = signature.indexOf('#');
+  if (hashIdx < 0) return ids;
+  for (const id of signature.slice(hashIdx + 1).split(',')) {
+    if (id) ids.add(id.toLowerCase());
+  }
+  return ids;
+}
+
+/**
  * Merge a freshly fetched head page of server-indexed threads with already-loaded older pages
  * (or an in-flight first "Load more" boundary) so live updates never discard paginated history,
  * drop pushed-down boundary items, or rewind `nextBefore`. If more than one full page became active
@@ -495,6 +522,8 @@ export function mergeBotGroupServerThreadHeadPage(
     resetPagination?: boolean;
     /** Mention-read state changed since the previous page was loaded; reset pagination when older pages hold unread mentions. */
     mentionReadChanged?: boolean;
+    /** Deleted thread root IDs to evict from preserved older pages (and any racing head page). */
+    deletedRootIds?: ReadonlySet<string>;
   },
 ): {
   items: BotGroupThreadSummary[];
@@ -503,19 +532,25 @@ export function mergeBotGroupServerThreadHeadPage(
   nextBefore: string | null;
   paginationReset: boolean;
 } {
+  const deletedLower = options?.deletedRootIds?.size
+    ? new Set([...options.deletedRootIds].map(id => id.toLowerCase()))
+    : null;
+  const freshThreads = deletedLower
+    ? fresh.threads.filter(item => !deletedLower.has(item.rootId.toLowerCase()))
+    : fresh.threads;
   if (options?.resetPagination || !fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
     return {
-      items: [...fresh.threads],
+      items: [...freshThreads],
       olderItems: [],
       hasMore: fresh.hasMore,
       nextBefore: fresh.nextBefore,
       paginationReset: options?.resetPagination === true || !fresh.hasMore,
     };
   }
-  const freshIds = new Set(fresh.threads.map(item => item.rootId));
+  const freshIds = new Set(freshThreads.map(item => item.rootId));
   if (options?.mentionReadChanged && (previous.loadingMore || previous.olderItems.some(item => item.unread.mentioned))) {
     return {
-      items: [...fresh.threads],
+      items: [...freshThreads],
       olderItems: [],
       hasMore: fresh.hasMore,
       nextBefore: fresh.nextBefore,
@@ -523,13 +558,13 @@ export function mergeBotGroupServerThreadHeadPage(
     };
   }
   if (options?.newlyFollowedRootIds?.size) {
-    const freshIdsLower = new Set(fresh.threads.map(item => item.rootId.toLowerCase()));
+    const freshIdsLower = new Set(freshThreads.map(item => item.rootId.toLowerCase()));
     const prevIdsLower = new Set(previous.items.map(item => item.rootId.toLowerCase()));
     for (const id of options.newlyFollowedRootIds) {
       const normalized = id.toLowerCase();
       if (!freshIdsLower.has(normalized) && !prevIdsLower.has(normalized)) {
         return {
-          items: [...fresh.threads],
+          items: [...freshThreads],
           olderItems: [],
           hasMore: fresh.hasMore,
           nextBefore: fresh.nextBefore,
@@ -542,6 +577,7 @@ export function mergeBotGroupServerThreadHeadPage(
   const freshBoundary = fresh.nextBefore && DECIMAL_SEQ.test(fresh.nextBefore) ? BigInt(fresh.nextBefore) : null;
   let prevMaxSeq: bigint | null = null;
   for (const item of previous.items) {
+    if (deletedLower?.has(item.rootId.toLowerCase())) continue;
     if (item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)) {
       const seq = BigInt(item.lastReplySeq);
       if (prevMaxSeq === null || seq > prevMaxSeq) prevMaxSeq = seq;
@@ -554,7 +590,7 @@ export function mergeBotGroupServerThreadHeadPage(
     : previous.items.length > 0 && !previous.items.some(item => freshIds.has(item.rootId));
   if (hasGap) {
     return {
-      items: [...fresh.threads],
+      items: [...freshThreads],
       olderItems: [],
       hasMore: fresh.hasMore,
       nextBefore: fresh.nextBefore,
@@ -564,7 +600,7 @@ export function mergeBotGroupServerThreadHeadPage(
   const preservedTail: BotGroupThreadSummary[] = [];
   const seenTail = new Set<string>();
   for (const item of previous.items) {
-    if (freshIds.has(item.rootId) || seenTail.has(item.rootId)) continue;
+    if (freshIds.has(item.rootId) || seenTail.has(item.rootId) || deletedLower?.has(item.rootId.toLowerCase())) continue;
     const isBelowFreshHead = freshBoundary !== null && item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
       ? BigInt(item.lastReplySeq) < freshBoundary
       : olderIds.has(item.rootId);
@@ -573,7 +609,7 @@ export function mergeBotGroupServerThreadHeadPage(
       // deleted so its activity seq fell below `freshBoundary`). Reset pagination rather than keeping
       // a stale tail/cursor that could hide the demoted thread behind `hasMore: false`.
       return {
-        items: [...fresh.threads],
+        items: [...freshThreads],
         olderItems: [],
         hasMore: fresh.hasMore,
         nextBefore: fresh.nextBefore,
@@ -585,7 +621,7 @@ export function mergeBotGroupServerThreadHeadPage(
   }
   const preserveCursor = preservedTail.length > 0 || previous.loadingMore === true;
   return {
-    items: [...fresh.threads, ...preservedTail],
+    items: [...freshThreads, ...preservedTail],
     olderItems: preservedTail,
     hasMore: preserveCursor ? previous.hasMore : fresh.hasMore,
     nextBefore: preserveCursor ? previous.nextBefore : fresh.nextBefore,
@@ -717,11 +753,15 @@ export function mergeBotGroupLiveThreadOverlay(
   includeLiveOnly: boolean,
   threadReadSignature?: string,
   followOverrides?: ReadonlyMap<string, boolean>,
+  threadMutationSignature?: string,
 ): BotGroupThreadSummary[] {
   const parsedReads = parseThreadReadSignature(threadReadSignature);
+  const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignature);
   const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
   const seen = new Set<string>();
-  const merged = serverItems.map(item => {
+  const merged: BotGroupThreadSummary[] = [];
+  for (const item of serverItems) {
+    if (deletedRootIds.has(item.rootId.toLowerCase())) continue;
     seen.add(item.rootId);
     const read = parsedReads?.get(item.rootId.toLowerCase());
     const reconciledUnread = reconcileUnreadWithReads(item, read);
@@ -733,12 +773,16 @@ export function mergeBotGroupLiveThreadOverlay(
         : item.following;
     const live = liveById.get(item.rootId);
     if (!live) {
-      if (reconciledUnread === item.unread && reconciledFollowing === item.following) return item;
-      return {
+      if (reconciledUnread === item.unread && reconciledFollowing === item.following) {
+        merged.push(item);
+        continue;
+      }
+      merged.push({
         ...item,
         unread: reconciledUnread,
         ...(reconciledFollowing !== undefined ? { following: reconciledFollowing } : {}),
-      };
+      });
+      continue;
     }
     const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
     // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
@@ -756,7 +800,7 @@ export function mergeBotGroupLiveThreadOverlay(
       : live.following !== undefined
         ? live.following
         : reconciledFollowing;
-    return {
+    merged.push({
       ...item,
       ...(live.rootText ? { rootText: live.rootText } : {}),
       ...(live.rootKind ? { rootKind: live.rootKind } : {}),
@@ -768,11 +812,11 @@ export function mergeBotGroupLiveThreadOverlay(
       ...(mergedRefs ? { refs: mergedRefs } : {}),
       ...(live.participated ? { participated: true } : {}),
       ...(live.mentionedMe ? { mentionedMe: true } : {}),
-    };
-  });
+    });
+  }
   if (includeLiveOnly) {
     for (const live of liveThreads) {
-      if (seen.has(live.rootId)) continue;
+      if (seen.has(live.rootId) || deletedRootIds.has(live.rootId.toLowerCase())) continue;
       if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
       merged.unshift(live);
     }
@@ -1250,6 +1294,8 @@ export interface BotGroupDetail extends BotGroupSummary {
   threadsReady?: boolean;
   /** Compact fingerprint of this reader's thread read/follow state across all threads (not bounded to snapshot window). */
   threadReadSignature?: string;
+  /** Compact fingerprint of out-of-window historical edits and deleted thread roots for server-indexed thread invalidation. */
+  threadMutationSignature?: string;
 }
 
 export type BotGroupErrorCode =

@@ -535,4 +535,30 @@ describe('durable chat history', () => {
     await expect(cache.snapshot('room')).rejects.toThrow('OWNER_CHANGED');
     expect(f.disk.has('room')).toBe(false);
   });
+
+  // Unit, PR #15099 Codex P2 (track out-of-window historical edits and deleted roots without firing on in-window edits):
+  // Existing ChatHistory tests did not verify historicalMutationCursor / deletedRootIds after save() drops out-of-window bodies.
+  // Minimal input: in-window edit (no cursor bump) -> out-of-window edit (cursor advances) -> out-of-window root delete (deletedRootIds + cursor).
+  it('tracks out-of-window edits and deleted roots while ignoring in-window streaming edits', async () => {
+    const f = fixture(); const cache = f.open();
+    const initial = await cache.snapshot('room');
+    expect(initial.historicalMutationCursor).toBeUndefined();
+    expect(initial.deletedRootIds).toBeUndefined();
+
+    // In-window message.updated (e.g. bot streaming process card in snapshot) must NOT bump historicalMutationCursor.
+    const inWindowId = initial.messages[0]!.id;
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.updated', data: { message: f.message(inWindowId, 2) } }] }, '10');
+    expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBeUndefined();
+
+    // Out-of-window message.updated advances historicalMutationCursor even though save() drops its body.
+    await cache.receive('room', { cursor: '12', changes: [{ type: 'message.updated', data: { message: { id: 'hist-root', seq: '1', revision: 2, threadRootId: null } } }] }, '11');
+    expect(cache.committedSnapshot('room')?.historicalMutationCursor).toBe('12');
+
+    // Out-of-window root deletion records deletedRootIds and advances historicalMutationCursor.
+    await cache.receive('room', { cursor: '13', changes: [{ type: 'message.deleted', data: { message: { id: 'hist-root', seq: '1', revision: 3, deleted: true, threadRootId: null } } }] }, '12');
+    expect(cache.committedSnapshot('room')).toMatchObject({
+      historicalMutationCursor: '13',
+      deletedRootIds: ['hist-root'],
+    });
+  });
 });

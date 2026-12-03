@@ -3,6 +3,7 @@ import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } fro
 import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import {
+  botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
   botGroupLiveThreadsSignature,
   botGroupMentionReadSignature,
@@ -159,6 +160,7 @@ export function BotGroupThreadListSheet({
   groupId,
   historyRevision,
   threadReadSignature,
+  threadMutationSignature,
   threads,
   filter,
   onFilterChange,
@@ -173,6 +175,7 @@ export function BotGroupThreadListSheet({
   groupId?: string;
   historyRevision?: string;
   threadReadSignature?: string;
+  threadMutationSignature?: string;
   threads: readonly BotGroupThreadSummary[];
   filter: BotGroupThreadFilter;
   onFilterChange(next: BotGroupThreadFilter): void;
@@ -207,6 +210,8 @@ export function BotGroupThreadListSheet({
   const activeVisible = visible && appActive;
   const activeVisibleRef = useRef(activeVisible);
   activeVisibleRef.current = activeVisible;
+  const threadMutationSignatureRef = useRef(threadMutationSignature);
+  threadMutationSignatureRef.current = threadMutationSignature;
   const pendingQueryRef = useRef(false);
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
 
@@ -228,8 +233,8 @@ export function BotGroupThreadListSheet({
     loadMoreError: boolean;
   }>({ status: 'idle', refreshing: false, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
   const liveInvalidationKey = useMemo(
-    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}`,
-    [threadReadSignature, threads],
+    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}\n${threadMutationSignature ?? ''}`,
+    [threadMutationSignature, threadReadSignature, threads],
   );
   const lastLiveSignatureRef = useRef(liveInvalidationKey);
   const prevFollowedIdsRef = useRef<Set<string> | null>(
@@ -359,12 +364,14 @@ export function BotGroupThreadListSheet({
             loadMoreControllerRef.current?.abort();
             loadMoreControllerRef.current = null;
           }
+          const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignatureRef.current);
           const mergeOptions = debouncedQuery
-            ? { resetPagination: true }
-            : (newlyFollowedSnapshot || mentionReadChanged)
+            ? { resetPagination: true, ...(deletedRootIds.size ? { deletedRootIds } : {}) }
+            : (newlyFollowedSnapshot || mentionReadChanged || deletedRootIds.size)
               ? {
                   ...(newlyFollowedSnapshot ? { newlyFollowedRootIds: newlyFollowedSnapshot } : {}),
                   ...(mentionReadChanged ? { mentionReadChanged: true } : {}),
+                  ...(deletedRootIds.size ? { deletedRootIds } : {}),
                 }
               : undefined;
           setServerState(previous => {
@@ -587,13 +594,13 @@ export function BotGroupThreadListSheet({
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
     if (serverState.items.length > 0) {
-      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature);
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, undefined, threadMutationSignature);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
       return threads;
     }
     return [];
-  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadReadSignature, threads]);
+  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
 
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {

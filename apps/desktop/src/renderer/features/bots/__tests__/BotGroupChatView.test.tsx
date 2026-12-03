@@ -8762,6 +8762,108 @@ describe('sidebar topic reply navigation', () => {
     expect(updatedBtn.getAttribute('aria-pressed')).toBe('false');
   });
 
+  // Unit, PR #15099 Codex P2 (invalidate active server search on out-of-window historical edits + evict deleted page-2 roots):
+  // Existing search refresh tests mutated live group.threads; out-of-window edits only advance threadMutationSignature.
+  // Minimal failing input: open search query='release' + threadMutationSignature bump (live threads unchanged) + deleted page-2 root.
+  it('refreshes active search on out-of-window threadMutationSignature changes and evicts deleted paginated roots', async () => {
+    const idHead = '80000000-0000-4000-8000-0000000000g1';
+    const idTailDelete = '80000000-0000-4000-8000-0000000000g2';
+    const idOutOfWindowMatch = '80000000-0000-4000-8000-0000000000g3';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: 'alice',
+      rootText: title,
+      rootCreatedAt: now - 10_000,
+      replyCount: 1,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: 'Reply', createdAt: now - 1_000 },
+    });
+    const headRow = makeRow(idHead, 'Head topic', '100');
+    const tailDeleteRow = makeRow(idTailDelete, 'Historical deleted tail topic', '50');
+    const histMatchRow = makeRow(idOutOfWindowMatch, 'Release out-of-window match', '40');
+
+    let histMatchReady = false;
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      if (input.query === 'release') {
+        return Promise.resolve({
+          ok: true,
+          threads: histMatchReady ? [histMatchRow] : [],
+          hasMore: false,
+          nextBefore: null,
+        });
+      }
+      if (input.before === '100') {
+        return Promise.resolve({ ok: true, threads: [tailDeleteRow], hasMore: false, nextBefore: null });
+      }
+      return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [headRow],
+    });
+    mocks.getBotGroup.mockImplementation(() => Promise.resolve({ ok: true, group: currentGroup }));
+
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-threads-button'));
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Head topic');
+
+    // 1) Load page 2, then delete tailDeleteRow on another device via threadMutationSignature -> evicted immediately.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Historical deleted tail topic');
+    currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threadMutationSignature: `101#${idTailDelete}`,
+      threads: [headRow],
+    });
+    await act(async () => {
+      for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+    });
+    await waitFor(() => expect(within(panel).queryByText('Historical deleted tail topic')).toBeNull());
+
+    // 2) Active search sees no match yet; out-of-window edit bumps threadMutationSignature (live threads unchanged) -> refreshes and shows match.
+    vi.useFakeTimers();
+    try {
+      const searchInput = within(panel).getByTestId('bot-group-thread-search');
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: 'release' } });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).queryByText('Release out-of-window match')).toBeNull();
+
+      histMatchReady = true;
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threadMutationSignature: `102#${idTailDelete}`,
+        threads: [headRow],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(within(panel).getByText('Release out-of-window match')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {
