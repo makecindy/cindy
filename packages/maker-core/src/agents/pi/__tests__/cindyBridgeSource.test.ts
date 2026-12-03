@@ -2201,7 +2201,7 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('excludes a persisted native tool rejection from the first request after restart (pi#12150)', async () => {
-    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_result / session_start /
+    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end / session_start /
     // before_provider_request 原生 hook；可观察结果是发给 provider 的 payload 不再含
     // 被 Pi 拒收的调用及其结果，正常工具调用保留。Bug 依据：拒收集合只存在扩展内存，
     // 且长 ID 先被 Chat 线的哈希缩短后无法再按原 ID 过滤。现有覆盖只测纯过滤函数，
@@ -2238,8 +2238,8 @@ describe('cindy-bridge extension source', () => {
       live.fire('before_provider_request', { payload: payload() }, ctx);
 
     const live = await loadRejectedRequestHooks();
-    await live.fire('tool_result', { isError: true, toolCallId: longId, toolName: 'codemode', input: {},
-      content: [{ type: 'text', text: rejectionText }] }, ctx);
+    await live.fire('tool_execution_end', { isError: true, toolCallId: longId, toolName: 'codemode',
+      result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
     expect((await request(live)).messages).toEqual(expectedMessages);
 
     // 新进程加载新扩展：只有原生历史里的拒收结果，没有上一轮的 tool_result 事件。
@@ -2258,7 +2258,7 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('evicts the oldest rejected id at the cap instead of refusing new rejections (codex P1)', async () => {
-    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_result / before_provider_request
+    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end / before_provider_request
     // 原生 hook；可观察结果是记账满 64 后新拒收仍然生效（其调用对从 wire payload 剔除），
     // 最早的证据被淘汰。Bug 依据：原实现在上限后静默 return，长会话从第 65 个畸形
     // 调用起拒收过滤失效，pi#12150 锁死复发。最小失败输入：先记满 64 条，第 65 条
@@ -2268,8 +2268,8 @@ describe('cindy-bridge extension source', () => {
     const ctx = { model, ui: { notify: vi.fn() } };
     const live = await loadRejectedRequestHooks();
     for (let i = 1; i <= 65; i++) {
-      await live.fire('tool_result', { isError: true, toolCallId: `call_${i}`, toolName: 'codemode',
-        input: {}, content: [{ type: 'text', text: rejectionText }] }, ctx);
+      await live.fire('tool_execution_end', { isError: true, toolCallId: `call_${i}`, toolName: 'codemode',
+        result: { content: [{ type: 'text', text: rejectionText }] } }, ctx);
     }
     // call_1 已被淘汰（记账保留 call_2..call_65）；call_65 是刚记住的新拒收。
     const pair = (id: string): any[] => [
@@ -2295,7 +2295,7 @@ describe('cindy-bridge extension source', () => {
   });
 
   it('does not record a tool-originated error that merely quotes the validation prefix (codex P2)', async () => {
-    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_result 原生 hook；可观察结果是
+    // 测试价值：生产入口为生成的 cindy-bridge 的 tool_execution_end 原生 hook；可观察结果是
     // 引用校验前缀的自定义/MCP 工具错误不会被记入拒收集合，其调用对在下一请求原样
     // 保留（模型能看到工具的真实失败）。Bug 依据：原实现只按前缀记账，工具错误文案
     // 恰好引用 `Validation failed for tool "` 就会被误记并整对删除。最小失败输入：
@@ -2304,14 +2304,14 @@ describe('cindy-bridge extension source', () => {
     const ctx = { model, ui: { notify: vi.fn() } };
     const live = await loadRejectedRequestHooks();
     // 同前缀但名字锚不匹配（嵌入的是别的工具名）：
-    await live.fire('tool_result', { isError: true, toolCallId: 'call_echo_a', toolName: 'log_reader', input: {},
-      content: [{ type: 'text', text: 'Validation failed for tool "codemode": bad' }] }, ctx);
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_echo_a', toolName: 'log_reader',
+      result: { content: [{ type: 'text', text: 'Validation failed for tool "codemode": bad' }] } }, ctx);
     // 名字锚匹配但缺 Received arguments 尾锚：
-    await live.fire('tool_result', { isError: true, toolCallId: 'call_echo_b', toolName: 'log_reader', input: {},
-      content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad' }] }, ctx);
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_echo_b', toolName: 'log_reader',
+      result: { content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad' }] } }, ctx);
     // 尾锚在但尾随内容不可解析为 JSON：
-    await live.fire('tool_result', { isError: true, toolCallId: 'call_echo_c', toolName: 'log_reader', input: {},
-      content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad\n\nReceived arguments:\nnot-json' }] }, ctx);
+    await live.fire('tool_execution_end', { isError: true, toolCallId: 'call_echo_c', toolName: 'log_reader',
+      result: { content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad\n\nReceived arguments:\nnot-json' }] } }, ctx);
     const payload = {
       messages: [
         { role: 'user', content: 'go' },
