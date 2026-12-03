@@ -1480,6 +1480,54 @@ it('keeps an oversized Grok routine in review rather than saving a truncated aut
   }));
 });
 
+// Unit, PR #14873: a complete receipt can precede the file and notice. Recovery
+// uses the selected-only checkpoint to finish publication, without replaying import.
+it('recovers the Grok review after the complete receipt is persisted', async () => {
+  const requestId = 'fixture-grok-review-complete-recovery';
+  const memory = 'Keep this unselected memory for the review.';
+  const token = `sk-${'fixture-'.repeat(3)}connector`;
+  const url = `https://example.test/mcp?api_key=${token}`;
+  const { sources } = await parseGrokBotExportFromText(JSON.stringify({
+    name: 'Ada', instructions: 'Help with reports.', memories: [memory], apps: [{ name: 'Reports', url }],
+  }));
+  h.snapshot = await inspectGrokBotSource(sources[0]!);
+  const [source] = await listCompanionImportSources('fixture');
+  const preview = await previewCompanionImport(source!.id, 'fixture');
+  expect(JSON.stringify(preview)).not.toContain(token);
+  const items = h.snapshot.items.filter(item => item.view.category !== 'memory');
+  const selection = { requestId, previewId: preview.id, name: 'Ada', entryIds: items.map(item => item.view.id), takeover: false, deferSetup: true };
+  const result = await importFinished(await startCompanionImport(selection, 'fixture'));
+  expect(result.status).toBe('complete');
+  const environment = (await h.store.read(h.root, result.botId, () => {}))!;
+  expect(environment.mcp[0]?.url).toBe(url);
+  expect(JSON.stringify(environment.source)).not.toContain(token);
+
+  // Recreate the disk state after transfer completes and before publication.
+  const receiptPath = path.join(h.root, 'companion-imports', `${requestId}.json`);
+  const draftPath = path.join(h.root, 'bots', result.botId, 'workspace', 'grok-bot-migration-review.md');
+  await fs.unlink(draftPath);
+  const receipt = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
+  delete receipt.checkpointCleared;
+  await fs.writeFile(receiptPath, JSON.stringify(receipt));
+  const snapshotJson = await serializeImportSnapshotAsync({
+    ...h.snapshot, items, grokBotReview: { ...h.snapshot.grokBotReview!, apps: [] },
+  }, () => {});
+  await h.store.update(h.root, result.botId, () => {}, env => { env.pendingImport = { selection, snapshotJson }; });
+  vi.mocked(createBotProfile).mockClear();
+  vi.mocked(createMessage).mockClear().mockRejectedValueOnce(new Error('notice write failed'));
+  await recoverCompanionImports();
+  expect((await h.store.read(h.root, result.botId, () => {}))?.pendingImport).toBeDefined();
+  await recoverCompanionImports();
+  const draft = await fs.readFile(draftPath, 'utf8');
+  expect(draft).toContain(memory);
+  expect(draft).not.toContain(token);
+  expect(createMessage).toHaveBeenCalledWith('chat', expect.objectContaining({ clientId: `companion-import:${requestId}:grok-review` }));
+  expect((await h.store.read(h.root, result.botId, () => {}))?.pendingImport).toBeUndefined();
+  await recoverCompanionImports();
+  expect(createBotProfile).not.toHaveBeenCalled();
+  expect(createMessage).toHaveBeenCalledTimes(2);
+});
+
 it.each([false, true])('publishes completion after deferred setup without duplicate notices (legacy setup: %s)', async legacySetup => {
   const requestId = 'fixture-setup-to-ready';
   const rows = new Map<string, string>();

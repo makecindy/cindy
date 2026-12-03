@@ -214,9 +214,18 @@ function parseGrokConnectorUrl(value: string): URL | undefined {
   try { return new URL(value); } catch { return undefined; }
 }
 
-function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<Record<string, unknown>>): void {
-  const connectors = new Set([...(manifestBots ?? [])].flatMap(bot => GROK_APP_FIELDS.flatMap(field =>
+function manifestConnectors(bots: Iterable<Record<string, unknown>>): Set<Record<string, unknown>> {
+  return new Set([...bots].flatMap(bot => GROK_APP_FIELDS.flatMap(field =>
     Array.isArray(bot[field]) ? bot[field].map(object) : [])));
+}
+
+function isPrivateConnectorUrl(connectors: ReadonlySet<Record<string, unknown>>, record: Record<string, unknown>, key: string, value: unknown): boolean {
+  return typeof value === 'string' && connectors.has(record)
+    && GROK_APP_URL_FIELDS.some(field => field === key) && !!parseGrokConnectorUrl(value.trim());
+}
+
+function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<Record<string, unknown>>): void {
+  const connectors = manifestConnectors(manifestBots ?? []);
   // YAML aliases may visit the same object first as ordinary metadata and
   // later as a credential. Verify each object once under each classification.
   const seenPublic = new WeakSet<object>();
@@ -238,8 +247,7 @@ function assertNoSecretKeys(value: unknown, manifestBots?: ReadonlySet<Record<st
       // OpenBot's manifest key names a Bot. A key in any other object is
       // classified by the same policy as a skill resource or connection.
       const botIdentity = key === 'key' && typeof child === 'string' && manifestBots?.has(record);
-      const privateUrl = typeof child === 'string' && connectors.has(record)
-        && GROK_APP_URL_FIELDS.some(field => field === key) && !!parseGrokConnectorUrl(child.trim());
+      const privateUrl = isPrivateConnectorUrl(connectors, record, key, child);
       visit(child, credential || !botIdentity && grokCredentialField(key, child), depth + 1, privateUrl);
     }
   };
@@ -564,7 +572,7 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
     } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
       const rec = entry as Record<string, unknown>;
       name = sanitizeGrokBotText(string(rec.name) || string(rec.id) || string(rec.app)).trim();
-      const rawUrl = sanitizeGrokBotText(GROK_APP_URL_FIELDS.map(field => string(rec[field])).find(Boolean) ?? '').trim();
+      const rawUrl = (GROK_APP_URL_FIELDS.map(field => string(rec[field])).find(Boolean) ?? '').trim();
       const parsed = parseGrokConnectorUrl(rawUrl);
       if (parsed) {
         url = rawUrl;
@@ -577,7 +585,7 @@ function normalizeApps(raw: Record<string, unknown>): NormalizedGrokApp[] {
             if (privateValues.has(segment)) break;
             route.push(segment);
           }
-          reviewAddress = parsed.origin + (route.length ? '/' + route.join('/') : '');
+          reviewAddress = sanitizeGrokBotText(parsed.origin + (route.length ? '/' + route.join('/') : ''));
         }
       }
       const declared = string(rec.transport).trim().toLowerCase().replace(/[-_]/g, '');
@@ -669,10 +677,8 @@ function convertScheduleToTrigger(routine: NormalizedGrokRoutine, defaultTimezon
   return { summary: JSON.stringify(sched).slice(0, 80), unsupported: true };
 }
 
-function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudget, zipFiles?: GrokZipFiles): NormalizedGrokBot[] {
+function manifestBotRecords(doc: Record<string, unknown>): Record<string, unknown>[] {
   const format = string(doc.format).trim().toLowerCase();
-  const exportedAt = sanitizeGrokBotText(string(doc.exported_at) || string(object(doc.source).exportedAt)).trim() || undefined;
-
   let rawBots: Record<string, unknown>[] = [];
   if (Array.isArray(doc.bots)) {
     rawBots = doc.bots.map(object);
@@ -691,6 +697,12 @@ function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudge
 
   if (!rawBots.length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   if (rawBots.length > MAX_BOTS_PER_EXPORT) throw new CompanionImportError('SOURCE_TOO_MANY_ITEMS');
+  return rawBots;
+}
+
+function parseDocumentBots(doc: Record<string, unknown>, budget: ImportReadBudget, zipFiles?: GrokZipFiles): NormalizedGrokBot[] {
+  const exportedAt = sanitizeGrokBotText(string(doc.exported_at) || string(object(doc.source).exportedAt)).trim() || undefined;
+  const rawBots = manifestBotRecords(doc);
   assertNoSecretKeys(doc, new Set(rawBots));
 
   const usedKeys = new Set<string>();
@@ -933,11 +945,18 @@ export async function parseGrokBotExportFromText(rawText: string, budget = creat
   const length = Buffer.byteLength(rawText);
   if (!length) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   if (length > MAX_TEXT_EXPORT_BYTES) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
-  const bots = await captureImportReads(budget, async scoped => {
+  const { bots, sanitizedInline } = await captureImportReads(budget, async scoped => {
     scoped!.reserve(length);
-    return parseDocumentBots(extractJsonDocument(rawText), scoped!);
+    const doc = extractJsonDocument(rawText);
+    const bots = parseDocumentBots(doc, scoped!);
+    const connectors = manifestConnectors(manifestBotRecords(doc));
+    // The paste source is host-memory only. Its private connector URLs are
+    // projected into connection items, never retained in the snapshot source.
+    const sanitizedInline = JSON.stringify(doc, function (this: Record<string, unknown>, key, value: unknown) {
+      return typeof value === 'string' && !isPrivateConnectorUrl(connectors, this, key, value) ? sanitizeGrokBotText(value) : value;
+    });
+    return { bots, sanitizedInline };
   });
-  const sanitizedInline = sanitizeGrokBotText(rawText);
   const textHash = fingerprint(sanitizedInline).slice(0, 12);
   const sources: ImportSource[] = bots.map((bot, botIndex) => ({
     kind: 'grok-bot',

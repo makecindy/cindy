@@ -516,14 +516,49 @@ export async function cancelCompanionImportsForDeletion(botId: string): Promise<
   }
 }
 
+/** The same idempotent file publication serves initial setup and completed recovery. */
+async function publishGrokReview(
+  root: string, result: CompanionImportResult, draft: ImportSnapshot['grokBotReview'], items: ImportItem[], assertOwner: () => void,
+): Promise<string | undefined> {
+  if (!draft) return undefined;
+  const savedIds = new Set(result.savedEntryIds);
+  const count = (category: ImportItem['view']['category']) =>
+    items.filter(item => item.view.category === category && savedIds.has(item.view.id)).length;
+  const review = renderGrokBotReviewMarkdown(draft, savedIds, {
+    personality: count('personality'), skills: count('skills'), memories: count('memory'), automations: count('automations'),
+  });
+  if (!review) return undefined;
+  const directory = await ensureBotWorkspaceDir(root, result.botId, app.getPath('userData')); assertOwner();
+  await createGrokReviewFile(directory, review.markdown, assertOwner); assertOwner();
+  return t('bots.import.chatGrokBotReview')
+    .replaceAll('{{memories}}', String(review.pendingMemories))
+    .replaceAll('{{automations}}', String(review.pendingAutomations))
+    .replaceAll('{{file}}', GROK_REVIEW_FILENAME);
+}
+
 /** Caller holds the profile lock; acknowledge only after cleanup has committed. */
 async function clearCompletedCheckpoint(root: string, receipt: ImportReceipt, assertOwner: () => void) {
   if (receipt.cancelled || receipt.result.status !== 'complete' || receipt.checkpointCleared) return;
   const { botId, requestId } = receipt.result;
   const environment = await companionEnvironmentStore.read(root, botId, assertOwner);
-  if (environment?.pendingImport?.selection.requestId === requestId) await companionEnvironmentStore.update(root, botId, assertOwner, env => {
-    if (env.pendingImport?.selection.requestId === requestId) delete env.pendingImport;
-  });
+  const pending = environment?.pendingImport;
+  if (pending?.selection.requestId === requestId) {
+    // A process can exit after persisting complete and before publishing the
+    // draft. The checkpoint is the durable, already-redacted input.
+    if (environment?.source?.kind === 'grok-bot' && receipt.result.canonicalSessionId) {
+      const snapshot = await deserializeImportSnapshotAsync(pending.snapshotJson, assertOwner); assertOwner();
+      const message = await publishGrokReview(root, receipt.result, snapshot.grokBotReview, snapshot.items, assertOwner);
+      await createMessage(receipt.result.canonicalSessionId, {
+        clientId: `companion-import:${requestId}:${message ? 'grok-review' : 'ready'}`,
+        role: 'assistant',
+        content: message ?? t('bots.import.chatReady'),
+      });
+      assertOwner();
+    }
+    await companionEnvironmentStore.update(root, botId, assertOwner, env => {
+      if (env.pendingImport?.selection.requestId === requestId) delete env.pendingImport;
+    });
+  }
   assertOwner();
   receipt.checkpointCleared = true;
   await saveReceipt(root, receipt); assertOwner();
@@ -1096,39 +1131,24 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
           if (receipt) { receipt.result.status = 'needs-attention'; await saveReceipt(scope.root, receipt); }
           result.status = 'needs-attention';
         }
-        if (!snapshot.nativePackage && (selection.deferSetup || snapshot.source.kind === 'grok-bot') && result.saved && result.canonicalSessionId) {
+        const grok = snapshot.source.kind === 'grok-bot';
+        // Completed Grok notices always publish from the durable checkpoint in
+        // clearCompletedCheckpoint. Partial imports retain their live notice.
+        if (!snapshot.nativePackage && (selection.deferSetup || grok) && result.saved && result.canonicalSessionId
+          && !(grok && result.status === 'complete')) {
           const pending = result.checks.some(check => check.status === 'needs-attention');
           // Keep the legacy setup ID across upgrades, but do not let its
           // idempotency key swallow the later successful completion message.
           const savedIds = new Set(result.savedEntryIds);
-          let grokReview: ReturnType<typeof renderGrokBotReviewMarkdown> | undefined;
-          const draft = snapshot.source.kind === 'grok-bot' ? reviewDraft() : undefined;
-          if (draft) {
-            const directSummary = {
-              personality: selected.filter(item => item.view.category === 'personality' && savedIds.has(item.view.id)).length,
-              skills: selected.filter(item => item.view.category === 'skills' && savedIds.has(item.view.id)).length,
-              memories: selected.filter(item => item.view.category === 'memory' && savedIds.has(item.view.id)).length,
-              automations: selected.filter(item => item.view.category === 'automations' && savedIds.has(item.view.id)).length,
-            };
-            grokReview = renderGrokBotReviewMarkdown(draft, savedIds, directSummary);
-            if (grokReview) {
-              const workingDir = await ensureBotWorkspaceDir(scope.root, botId, app.getPath('userData')); scope.assert();
-              await createGrokReviewFile(workingDir, grokReview.markdown, scope.assert);
-              scope.assert();
-            }
-          }
+          const reviewMessage = grok ? await publishGrokReview(scope.root, result, reviewDraft(), selected, scope.assert) : undefined;
           const unsaved = new Map(selected.filter(item => !savedIds.has(item.view.id)).map(item => [item.view.id, item]));
           const failures = result.checks.filter(check => unsaved.has(check.entryId));
           const details = failures.slice(0, 20).map(check => `${redactText(unsaved.get(check.entryId)?.view.name ?? check.entryId).slice(0, 160)} · ${t(`bots.import.${check.progress?.saved ? 'partlySaved' : 'notSaved'}`)} · ${t(`bots.import.${companionImportReasonKey(check.message)}`)}`).join('\n');
           const partialKey = unsaved.size ? `:partial:${fingerprint(failures).slice(0, 16)}` : '';
-          const reviewMessage = grokReview && t('bots.import.chatGrokBotReview')
-            .replaceAll('{{memories}}', String(grokReview.pendingMemories))
-            .replaceAll('{{automations}}', String(grokReview.pendingAutomations))
-            .replaceAll('{{file}}', GROK_REVIEW_FILENAME);
           const messageContent = unsaved.size
             ? `${t('bots.import.chatPartial')}\n\n${details}${failures.length > 20 ? `\n… (${failures.length})` : ''}${reviewMessage ? `\n\n${reviewMessage}` : ''}`
             : reviewMessage ?? t(`bots.import.${pending ? 'chatSetup' : 'chatReady'}`);
-          await createMessage(result.canonicalSessionId, { clientId: `companion-import:${selection.requestId}${partialKey || (grokReview ? ':grok-review' : pending ? '' : ':ready')}`, role: 'assistant',
+          await createMessage(result.canonicalSessionId, { clientId: `companion-import:${selection.requestId}${partialKey || (reviewMessage ? ':grok-review' : pending ? '' : ':ready')}`, role: 'assistant',
             content: messageContent });
           scope.assert();
         }
