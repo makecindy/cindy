@@ -14,7 +14,7 @@ export type InboxDisposition = {
   at: number;
   status: 'pending' | 'success';
   origin: InboxClearOrigin | null;
-  hapticPlayed?: boolean;
+  skipCelebrationHaptic?: true;
 };
 
 const dispositions = new Map<string, InboxDisposition>();
@@ -36,7 +36,7 @@ export function recordInboxOrigin(origin: InboxClearOrigin | null): void {
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
 export function markInboxDisposition(
   rowKey: string,
-  origin?: InboxClearOrigin | null,
+  { origin, skipCelebrationHaptic }: { origin?: InboxClearOrigin | null; skipCelebrationHaptic?: true } = {},
   now = Date.now(),
 ): InboxDisposition {
   for (const [key, entry] of dispositions) {
@@ -44,19 +44,9 @@ export function markInboxDisposition(
   }
   const resolvedOrigin = origin !== undefined ? origin : nextTouchOrigin;
   nextTouchOrigin = null;
-  const disposition: InboxDisposition = { at: now, status: 'pending', origin: resolvedOrigin };
+  const disposition: InboxDisposition = { at: now, status: 'pending', origin: resolvedOrigin, skipCelebrationHaptic };
   dispositions.set(rowKey, disposition);
   return disposition;
-}
-
-/** Records that the user's swipe completion already played its success haptic on dispatch. */
-export function markInboxDispositionHapticPlayed(
-  rowKey: string,
-  attempt: InboxDisposition,
-): void {
-  const disposition = dispositions.get(rowKey);
-  if (disposition !== attempt) return;
-  disposition.hapticPlayed = true;
 }
 
 /** Called for both success and every cancel, block and failure path. */
@@ -98,7 +88,7 @@ function currentDisposition(rowKey: string, now: number): InboxDisposition | nul
 export function takeInboxClear(
   departedKeys: readonly string[],
   now = Date.now(),
-): { status: 'waiting' | 'invalid' } | { status: 'success'; origin: InboxClearOrigin | null; hapticPlayed?: true } {
+): { status: 'waiting' | 'invalid' } | { status: 'success'; origin: InboxClearOrigin | null; skipCelebrationHaptic?: true } {
   if (departedKeys.length === 0) return { status: 'invalid' };
   const entries = departedKeys.map((key) => currentDisposition(key, now));
   if (entries.some((entry) => !entry)) {
@@ -109,8 +99,8 @@ export function takeInboxClear(
   }
   const last = entries.reduce((latest, entry) => (entry!.at >= latest!.at ? entry : latest))!;
   for (const key of departedKeys) dispositions.delete(key);
-  return last.hapticPlayed
-    ? { status: 'success', origin: last.origin, hapticPlayed: true }
+  return last.skipCelebrationHaptic
+    ? { status: 'success', origin: last.origin, skipCelebrationHaptic: true }
     : { status: 'success', origin: last.origin };
 }
 

@@ -49,7 +49,6 @@ import { playHaptic, type HapticKind } from '@/platform/haptics';
 import {
   inboxCelebrationRowKey,
   markInboxDisposition,
-  markInboxDispositionHapticPlayed,
   settleInboxDisposition,
   type InboxDisposition,
 } from '@/session/inboxClearCelebration';
@@ -123,10 +122,7 @@ export function useSessionListActions(options?: {
     };
   }, []);
 
-  const createSwipeHapticReceipt = useCallback((
-    kind: HapticKind | undefined,
-    onPlayed?: () => void,
-  ) => {
+  const createSwipeHapticReceipt = useCallback((kind: HapticKind | undefined) => {
     let fired = false;
     let startedAt = Date.now();
     return {
@@ -137,7 +133,6 @@ export function useSessionListActions(options?: {
         if (fired || !kind || !mountedRef.current) return;
         if (Date.now() - startedAt > SWIPE_HAPTIC_FRESH_MS) return;
         fired = true;
-        onPlayed?.();
         playHaptic(kind);
       },
     };
@@ -414,13 +409,13 @@ export function useSessionListActions(options?: {
       : action === 'archive' && isInboxModeRef.current()
         ? (() => {
             const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
+            return {
+              rowKey,
+              attempt: markInboxDisposition(rowKey, { origin: null, skipCelebrationHaptic: options.hapticOnSuccess ? true : undefined }),
+            };
           })()
         : null;
-    const haptic = createSwipeHapticReceipt(
-      options.hapticOnSuccess,
-      disposition ? () => markInboxDispositionHapticPlayed(disposition.rowKey, disposition.attempt) : undefined,
-    );
+    const haptic = createSwipeHapticReceipt(options.hapticOnSuccess);
     if (action === 'restore') {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
       if (
@@ -658,7 +653,7 @@ export function useSessionListActions(options?: {
       const disposition = isInboxModeRef.current()
         ? (() => {
             const rowKey = inboxCelebrationRowKey(session);
-            return { rowKey, attempt: markInboxDisposition(rowKey, null) };
+            return { rowKey, attempt: markInboxDisposition(rowKey, { origin: null }) };
           })()
         : null;
       const settleDisposition = (succeeded: boolean) => {
@@ -774,10 +769,8 @@ export function useSessionListActions(options?: {
   const completeSession = useCallback((session: RemoteSession) => {
     const advance = prepareSessionRemovalAdvanceRef.current?.(session, { preferInboxPending: true }) ?? null;
     const rowKey = inboxCelebrationRowKey(session);
-    const disposition = { rowKey, attempt: markInboxDisposition(rowKey) };
-    const haptic = createSwipeHapticReceipt('success', () => {
-      markInboxDispositionHapticPlayed(disposition.rowKey, disposition.attempt);
-    });
+    const disposition = { rowKey, attempt: markInboxDisposition(rowKey, { skipCelebrationHaptic: true }) };
+    const haptic = createSwipeHapticReceipt('success');
     const finishComplete = (succeeded: boolean) => {
       if (succeeded) haptic.fireOnce();
       settleInboxDisposition(disposition.rowKey, disposition.attempt, succeeded);

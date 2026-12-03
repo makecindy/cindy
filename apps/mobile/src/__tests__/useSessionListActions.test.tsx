@@ -574,7 +574,7 @@ describe('inbox clear celebration disposition settling', () => {
     await act(async () => {
       resolvePatch({ ...original, status: 'archived' });
     });
-    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 }, hapticPlayed: true });
+    expect(takeInboxClear([key])).toEqual({ status: 'success', origin: { x: 310, y: 260 }, skipCelebrationHaptic: true });
   });
 
   it('invalidates disposition when Done RPC fails and settles null origin after Snooze sheet closes', async () => {
@@ -976,7 +976,7 @@ describe('swipe action dispatch haptics', () => {
     expect(takeInboxClear([inboxCelebrationRowKey(onlineTask)])).toEqual({
       status: 'success',
       origin: null,
-      hapticPlayed: true,
+      skipCelebrationHaptic: true,
     });
 
     // Pinned inbox Done plays 'success' once immediately when attention-clear writes out (never 'read').
@@ -1003,6 +1003,43 @@ describe('swipe action dispatch haptics', () => {
       actions.sessionSwipeControls.onArchive({ ...offlineTask, status: 'archived' });
     });
     expect(mocks.playHaptic.mock.calls).toEqual([['archive']]);
+  });
+
+  it.each(['archive', 'pinned'] as const)('keeps inbox clear silent after a late %s Done receipt', async (mode) => {
+    vi.useFakeTimers();
+    try {
+      const activeTask = {
+        ...task, id: 'inbox-late', status: 'active' as const,
+        ...(mode === 'pinned' ? { pinnedAt: '2026-12-01T00:00:00Z' } : {}),
+      };
+      remoteSessionStore.upsertDeviceSession('old-shard', 'Host', activeTask);
+      vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+      const archiveChannel = 'local-db:sessions:patch-meta';
+      const writeChannel = mode === 'archive' ? archiveChannel : 'notification:clear-session-attention';
+      let write!: () => void;
+      let finish!: () => void;
+      mocks.invoke.mockImplementation((_host, channel, _args, options?: { preSend?: () => void; onRequestWritten?: () => void }) => {
+        if (channel === 'maker:schedule:list-sidebar-index-runs') return Promise.resolve({ runs: [] });
+        if (channel !== writeChannel) return Promise.resolve([]);
+        return new Promise((resolve) => {
+          write = () => { options?.preSend?.(); options?.onRequestWritten?.(); };
+          finish = () => resolve(mode === 'archive' ? { ...activeTask, status: 'archived' } : undefined);
+        });
+      });
+      mount();
+      await act(async () => { actions.sessionSwipeControls.onComplete?.(activeTask); });
+      const rowKey = inboxCelebrationRowKey(activeTask);
+      expect(takeInboxClear([rowKey])).toEqual({ status: 'waiting' });
+
+      vi.advanceTimersByTime(5_000);
+      act(() => write());
+      vi.advanceTimersByTime(1_000);
+      await act(async () => { finish(); });
+      expect(mocks.playHaptic).not.toHaveBeenCalled();
+      expect(takeInboxClear([rowKey])).toEqual({ status: 'success', origin: null, skipCelebrationHaptic: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('suppresses phantom swipe haptics when dispatch occurs after unmount or past the freshness window', async () => {

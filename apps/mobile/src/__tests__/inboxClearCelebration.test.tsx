@@ -7,7 +7,6 @@ import {
   forgetInboxDisposition,
   inboxCelebrationRowKey,
   markInboxDisposition,
-  markInboxDispositionHapticPlayed,
   observeInboxClear,
   recordInboxOrigin,
   resetInboxClearCelebrationForTest,
@@ -118,7 +117,7 @@ describe('inboxClearCelebration state machine', () => {
       const departures = new Map();
       const first = 'inbox:d:first';
       const last = 'inbox:d:last';
-      const attempt = outcome === 'background' ? null : markInboxDisposition(first, null, 1_000);
+      const attempt = outcome === 'background' ? null : markInboxDisposition(first, { origin: null }, 1_000);
       observeInboxClear(departures, [first, last], [last], 1_000);
       if (attempt) settleInboxDisposition(first, attempt, outcome === 'confirmed');
       observeInboxClear(departures, [last], [last], 1_010);
@@ -126,10 +125,10 @@ describe('inboxClearCelebration state machine', () => {
       const lastAt = 1_000 + INBOX_DISPOSITION_TTL_MS + 1;
       if (outcome === 'returned') {
         observeInboxClear(departures, [last], [first, last], lastAt);
-        settleInboxDisposition(first, markInboxDisposition(first, null, lastAt), true);
+        settleInboxDisposition(first, markInboxDisposition(first, { origin: null }, lastAt), true);
       }
       const origin = { x: 32, y: 64 };
-      const lastAttempt = markInboxDisposition(last, origin, lastAt);
+      const lastAttempt = markInboxDisposition(last, { origin }, lastAt);
       settleInboxDisposition(last, lastAttempt, true);
       const beforeClear = outcome === 'returned' ? [first, last] : [last];
       expect(observeInboxClear(departures, beforeClear, [], lastAt)).toEqual(
@@ -154,14 +153,12 @@ describe('inboxClearCelebration state machine', () => {
     // A second take cannot replay the same consumed disposition.
     expect(takeInboxClear([key], 1_300)).toEqual({ status: 'invalid' });
 
-    // Marking the swipe haptic as already played deduplicates the confetti haptic on takeInboxClear.
-    const dedupAttempt = markInboxDisposition(key, { x: 10, y: 20 }, 1_400);
-    markInboxDispositionHapticPlayed(key, dedupAttempt);
+    const dedupAttempt = markInboxDisposition(key, { origin: { x: 10, y: 20 }, skipCelebrationHaptic: true }, 1_400);
     settleInboxDisposition(key, dedupAttempt, true);
     expect(takeInboxClear([key], 1_500)).toEqual({
       status: 'success',
       origin: { x: 10, y: 20 },
-      hapticPlayed: true,
+      skipCelebrationHaptic: true,
     });
     unsub();
   });
@@ -187,7 +184,7 @@ describe('inboxClearCelebration state machine', () => {
   });
 
   it('forgets prior success when a task returns to Pending', () => {
-    const attempt = markInboxDisposition('inbox:d:1', { x: 10, y: 20 }, 1_000);
+    const attempt = markInboxDisposition('inbox:d:1', { origin: { x: 10, y: 20 } }, 1_000);
     settleInboxDisposition('inbox:d:1', attempt, true);
     forgetInboxDisposition('inbox:d:1');
     expect(takeInboxClear(['inbox:d:1'], 1_100)).toEqual({ status: 'invalid' });
