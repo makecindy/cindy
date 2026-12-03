@@ -194,6 +194,38 @@ struct StartVoiceCallIntent: AppIntent {
   }
 }
 
+@available(iOS 16.4, *)
+private func openSentSession<Intent: ForegroundContinuableIntent>(
+  using intent: Intent,
+  sessionId: String,
+  deviceId: String,
+  deviceName: String
+) async {
+  guard !sessionId.isEmpty, !deviceId.isEmpty else { return }
+  let action = [
+    "kind": "open_session",
+    "sessionId": sessionId,
+    "deviceId": deviceId,
+    "deviceName": deviceName,
+  ]
+  if #available(iOS 26.0, *) {
+    let mode = intent.systemContext.currentMode
+    if mode == .background {
+      guard mode.canContinueInForeground else { return }
+      do {
+        try await intent.continueInForeground(alwaysConfirm: false)
+      } catch {
+        return
+      }
+    }
+    CindyShortcutsBridge.shared.enqueueForegroundAction(action)
+  } else {
+    try? await intent.requestToContinueInForeground {
+      CindyShortcutsBridge.shared.enqueueForegroundAction(action)
+    }
+  }
+}
+
 // MARK: - 3. Send Task / Quick Capture (Background Composable — Accepts Text & Files)
 
 @available(iOS 16.0, *)
@@ -283,16 +315,8 @@ struct SendTaskIntent: AppIntent {
     let summary = (result["summary"] as? String)
       ?? String(format: localizedString("Task sent to %@."), deviceName)
 
-    if openTask, !sessionId.isEmpty, !deviceId.isEmpty {
-      CindyShortcutsBridge.shared.enqueueForegroundAction([
-        "kind": "open_session",
-        "sessionId": sessionId,
-        "deviceId": deviceId,
-        "deviceName": deviceName,
-      ])
-      if #available(iOS 26.0, *) {
-        try? await continueInForeground(alwaysConfirm: false)
-      }
+    if openTask, #available(iOS 16.4, *) {
+      await openSentSession(using: self, sessionId: sessionId, deviceId: deviceId, deviceName: deviceName)
     }
 
     let entity = CindySentTaskEntity(
@@ -398,16 +422,10 @@ struct MessageCompanionIntent: AppIntent {
     let summary = (result["summary"] as? String)
       ?? String(format: localizedString("Message sent to %@."), companionName)
 
-    if openConversation, !sessionId.isEmpty, !deviceId.isEmpty {
-      CindyShortcutsBridge.shared.enqueueForegroundAction([
-        "kind": "open_session",
-        "sessionId": sessionId,
-        "deviceId": deviceId,
-        "deviceName": (result["deviceName"] as? String) ?? "",
-      ])
-      if #available(iOS 26.0, *) {
-        try? await continueInForeground(alwaysConfirm: false)
-      }
+    if openConversation, #available(iOS 16.4, *) {
+      await openSentSession(
+        using: self, sessionId: sessionId, deviceId: deviceId, deviceName: (result["deviceName"] as? String) ?? ""
+      )
     }
 
     let entity = CindySentTaskEntity(
@@ -420,6 +438,12 @@ struct MessageCompanionIntent: AppIntent {
     return .result(value: entity, dialog: IntentDialog(stringLiteral: summary))
   }
 }
+
+@available(iOS 16.4, *)
+extension SendTaskIntent: ForegroundContinuableIntent {}
+
+@available(iOS 16.4, *)
+extension MessageCompanionIntent: ForegroundContinuableIntent {}
 
 // MARK: - 5. Get Task Status (Background Query — Siri & Automations)
 
