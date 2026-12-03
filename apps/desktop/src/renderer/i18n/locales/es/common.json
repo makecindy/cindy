@@ -25256,7 +25256,11 @@
       "lessBusy": "Otras fuentes están ejecutando tareas, así que esta libre va primero",
       "paygFallback": "Suscripciones y fuentes compartidas no disponibles; se usa pago por uso",
       "paygReserve": "Reserva de pago por uso; solo se usa si las demás fuentes no están disponibles",
-      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez"
+      "standbyQuotaNeutral": "Le queda un {{left}}% de cuota y se restablece el {{reset}}; no elegida esta vez",
+      "secondaryFallback": "Las fuentes principales no están disponibles o van justas; se usa una fuente de respaldo",
+      "secondaryReserve": "Nivel de respaldo; se reserva mientras haya fuentes principales disponibles",
+      "tierFallback": "Las fuentes principales y de respaldo no están disponibles; se usa una fuente de reserva",
+      "tierReserve": "Nivel de reserva; solo se usa cuando los niveles superiores no están disponibles"
     },
     "settings": {
       "autoSwitch": {
@@ -25341,7 +25345,17 @@
         "needOtherRoute": "Crea otra ruta para poder cambiar a ella por horario."
       },
       "sourceEffortFollow": "Seguir la ruta",
-      "sourceEffort": "Esfuerzo de razonamiento de esta fuente"
+      "sourceEffort": "Esfuerzo de razonamiento de esta fuente",
+      "tier": "Prioridad",
+      "tierAria": "Prioridad de «{{name}}»",
+      "tierHint": "Usa Principal, luego Respaldo y por último Reserva. Dentro de cada nivel, elige según cuota y carga.",
+      "tierDefault": "Predeterminado",
+      "tierFollowSource": "Según origen",
+      "tierOptions": {
+        "primary": "Principal",
+        "secondary": "Respaldo",
+        "fallback": "Reserva"
+      }
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",

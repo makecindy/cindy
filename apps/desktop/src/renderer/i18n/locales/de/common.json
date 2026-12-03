@@ -25013,7 +25013,11 @@
       "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
       "paygFallback": "Abos und geteilte Quellen nicht verfügbar – Ausweichen auf nutzungsbasierte Quelle",
       "paygReserve": "Nutzungsbasierte Reserve; wird nur genutzt, wenn andere Quellen ausfallen",
-      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt"
+      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt",
+      "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
+      "secondaryReserve": "Reservestufe; bleibt ungenutzt, solange primäre Quellen verfügbar sind",
+      "tierFallback": "Primäre und Reservequellen nicht verfügbar – Ausweichen auf Notfallquelle",
+      "tierReserve": "Notfallstufe; wird nur genutzt, wenn höhere Stufen ausfallen"
     },
     "settings": {
       "autoSwitch": {
@@ -25098,7 +25102,17 @@
         "needOtherRoute": "Erstelle eine weitere Route, um nach Tageszeit zu ihr zu wechseln."
       },
       "sourceEffortFollow": "Route folgen",
-      "sourceEffort": "Denkaufwand dieser Quelle"
+      "sourceEffort": "Denkaufwand dieser Quelle",
+      "tier": "Prioritätsstufe",
+      "tierAria": "Prioritätsstufe für „{{name}}“",
+      "tierHint": "Nutzt zuerst Primär, dann Reserve, dann Notfall. Innerhalb einer Stufe wird nach Kontingent und Auslastung gewählt.",
+      "tierDefault": "Standard",
+      "tierFollowSource": "Quelle folgen",
+      "tierOptions": {
+        "primary": "Primär",
+        "secondary": "Reserve",
+        "fallback": "Notfall"
+      }
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",
