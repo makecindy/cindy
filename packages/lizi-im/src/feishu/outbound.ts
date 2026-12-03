@@ -2316,7 +2316,14 @@ export async function resolveHistoryMessageAttachments(
   messageId: string,
   expectedChatId: string,
   expectedThreadId: string,
+  opts?: {
+    filter?: (ref: AttachmentRef) => boolean;
+    maxCount?: number;
+  },
 ): Promise<AttachmentRef[]> {
+  const match = opts?.filter ?? (() => true);
+  const maxCount = opts?.maxCount ?? Infinity;
+  if (maxCount <= 0) return [];
   const epoch = S().accountEpoch;
   const res = await callApi({ method: 'GET', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
   if (S().accountEpoch !== epoch) return [];
@@ -2337,23 +2344,26 @@ export async function resolveHistoryMessageAttachments(
   if (root.msg_type !== 'merge_forward') {
     const content = root.body?.content;
     if (typeof root.msg_type !== 'string' || typeof content !== 'string') return [];
-    return parseIncoming(root.msg_type, content).attachments.map((ref) => ({
-      ...ref,
-      messageId: rootMessageId,
-    }));
+    const matched: AttachmentRef[] = [];
+    for (const ref of parseIncoming(root.msg_type, content).attachments) {
+      if (matched.length >= maxCount) break;
+      if (!match(ref)) continue;
+      matched.push({ ...ref, messageId: rootMessageId });
+    }
+    return matched;
   }
   const readBudget = { remaining: 20 };
   const attachments: AttachmentRef[] = [];
   const visited = new Set<string>();
   const collect = async (item: FeishuMessageItem): Promise<void> => {
     const itemId = item.message_id ?? (item === root ? rootMessageId : undefined);
-    if (!itemId || item.deleted || visited.has(itemId) || S().accountEpoch !== epoch) return;
+    if (attachments.length >= maxCount || !itemId || item.deleted || visited.has(itemId) || S().accountEpoch !== epoch) return;
     visited.add(itemId);
     if (item.msg_type === 'merge_forward') {
       let children = items.filter((child) => child.upper_message_id === itemId);
-      if (!children.length && item !== root && S().accountEpoch === epoch) {
+      if (!children.length && item !== root && attachments.length < maxCount && S().accountEpoch === epoch) {
         children = await fetchNestedMergeForwardChildren(items, itemId, readBudget, async (id) => {
-          if (S().accountEpoch !== epoch) return [];
+          if (attachments.length >= maxCount || S().accountEpoch !== epoch) return [];
           const nested = await callApi({
             method: 'GET',
             path: `/open-apis/im/v1/messages/${encodeURIComponent(id)}`,
@@ -2365,6 +2375,7 @@ export async function resolveHistoryMessageAttachments(
         });
       }
       for (const child of children) {
+        if (attachments.length >= maxCount) break;
         await collect(child);
       }
       return;
@@ -2372,7 +2383,11 @@ export async function resolveHistoryMessageAttachments(
     const content = item.body?.content;
     if (typeof item.msg_type !== 'string' || typeof content !== 'string') return;
     const parsed = parseIncoming(item.msg_type, content);
-    attachments.push(...parsed.attachments.map((ref) => ({ ...ref, messageId: rootMessageId })));
+    for (const ref of parsed.attachments) {
+      if (attachments.length >= maxCount) break;
+      if (!match(ref)) continue;
+      attachments.push({ ...ref, messageId: rootMessageId });
+    }
   };
   await collect(root);
   return S().accountEpoch === epoch ? attachments : [];
