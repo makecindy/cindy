@@ -4,7 +4,7 @@
  * codex 故意不认 PATH（daemon 链要求隔离 CODEX_HOME 托管布局），断言 NOT_INSTALLED。
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -101,5 +101,66 @@ describe('#14881 探针脚本 PATH 识别（外部进程层）', () => {
     writeFileSync(path.join(home, '.profile'), `export PATH="${spaced}:$PATH"\n`);
     const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, spaced);
     expect(out).toContain(`PATH_READY ${realpathSync(stub)}\tclaude 9.9.9`);
+  });
+});
+describe('#14881 mise shim 语义（外部进程层）', () => {
+  function miseShimEnv(tool: string): { home: string; shims: string; real: string } {
+    const home = mkdtempSync(path.join(tmpdir(), 'probe-home-'));
+    const shims = path.join(home, '.local', 'share', 'mise', 'shims');
+    const realDir = path.join(home, '.local', 'share', 'mise', 'installs', 'node', '24', 'bin');
+    mkdirSync(shims, { recursive: true });
+    mkdirSync(realDir, { recursive: true });
+    mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
+    created.push(home);
+    const real = path.join(realDir, tool);
+    writeFileSync(real, `#!/usr/bin/env bash\necho "${tool} 9.9.9"\n`);
+    chmodSync(real, 0o755);
+    // mise 本体:shim 符号链接指向它;`mise which <tool>` 返回真实入口。
+    const mise = path.join(home, '.local', 'bin', 'mise');
+    writeFileSync(mise, `#!/usr/bin/env bash\nif [ "$1" = "which" ]; then echo "${real}"; else echo "mise 2025.1.0"; fi\n`);
+    chmodSync(mise, 0o755);
+    symlinkSync(mise, path.join(shims, tool));
+    writeFileSync(path.join(home, '.profile'), `export PATH="${shims}:$PATH"\n`);
+    return { home, shims, real };
+  }
+
+  itPosix('shim 指向 mise 本体且 mise 不在 PATH：经 ~/.local/bin/mise 解引用真实入口', () => {
+    const { home, real } = miseShimEnv('pi');
+    const out = runProbe(extractScript('const PI_PROBE_SH = String.raw`'), ['v1', '9.9.9'], home, path.join(home, '.local', 'share', 'mise', 'shims'));
+    expect(out).toContain(`PATH_READY ${real}\tpi 9.9.9`);
+    expect(out).not.toContain('/mise\t');
+  });
+
+  itPosix('shim 且 mise 解引用失败：不认（交托管安装），不得把 mise/shim 版本当引擎版本', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'probe-home-'));
+    const shims = path.join(home, 'shims');
+    mkdirSync(shims, { recursive: true });
+    mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
+    created.push(home);
+    const fakeMise = path.join(home, '.local', 'bin', 'mise');
+    // mise 在但 which 解引用不出真实入口(例如该工具未由 mise 管理)。
+    writeFileSync(fakeMise, '#!/usr/bin/env bash\nif [ "$1" = "which" ]; then exit 1; else echo "mise 2025.1.0"; fi\n');
+    chmodSync(fakeMise, 0o755);
+    symlinkSync(fakeMise, path.join(shims, 'pi'));
+    writeFileSync(path.join(home, '.profile'), `export PATH="${shims}:$PATH"\n`);
+    const out = runProbe(extractScript('const PI_PROBE_SH = String.raw`'), ['v1', '9.9.9'], home, shims);
+    expect(out).toContain('NOT_INSTALLED');
+    expect(out).not.toContain('PATH_READY');
+  });
+
+  itPosix('非 shim 的 PATH 命中不被 mise which 覆盖（保留用户 PATH 选择）', () => {
+    const { home, binDir } = stubEnv('claude');
+    // mise 在 PATH 上但 which 返回另一份旧入口;命中入口是普通文件,不应被覆盖。
+    const miseDir = mkdtempSync(path.join(tmpdir(), 'probe-mise-'));
+    created.push(miseDir);
+    const other = path.join(miseDir, 'claude-old');
+    writeFileSync(other, '#!/usr/bin/env bash\necho "claude 0.0.1"\n');
+    chmodSync(other, 0o755);
+    writeFileSync(path.join(miseDir, 'mise'), `#!/usr/bin/env bash\nif [ "$1" = "which" ]; then echo "${other}"; else echo "mise 2025.1.0"; fi\n`);
+    chmodSync(path.join(miseDir, 'mise'), 0o755);
+    writeFileSync(path.join(home, '.profile'), `export PATH="${binDir}:${miseDir}:$PATH"\n`);
+    const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, binDir);
+    expect(out).toContain(`PATH_READY ${realpathSync(path.join(binDir, 'claude'))}\tclaude 9.9.9`);
+    expect(out).not.toContain('claude-old');
   });
 });
