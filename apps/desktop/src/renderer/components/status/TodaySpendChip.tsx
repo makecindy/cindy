@@ -1647,6 +1647,12 @@ export function TodaySpendChip({
       </span>
     );
   });
+  // 收起态摘要用哪一段额度: 有告警(crit 优先于 warn)就取告警的那一段, 没有就留
+  // 最近的一个窗口。索引与 windowSegments 一一对应(都按 chipWindows 的顺序渲染)。
+  const alertingWindowIndex = (() => {
+    const crit = chipWindows.findIndex((window) => window.level === 'crit');
+    return crit >= 0 ? crit : chipWindows.findIndex((window) => window.level === 'warn');
+  })();
 
   const chipRef = React.useRef<HTMLDivElement | null>(null);
   const celebrationProvider = JSON.stringify([
@@ -1816,25 +1822,32 @@ export function TodaySpendChip({
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
       : null;
+    const claudeRejectedSegment =
+      isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId) ? (
+        <span key="claude-rejected" className="text-[var(--error-fg)]">
+          {t('todaySpend.claude.temporarilyLimited')}
+        </span>
+      ) : null;
     const chipSegments = [
       ...(apiKeyLabel ? [apiKeyLabel] : []),
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
       ...windowSegments,
     ];
-    if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
-      chipSegments.push(
-        <span key="claude-rejected" className="text-[var(--error-fg)]">
-          {t('todaySpend.claude.temporarilyLimited')}
-        </span>,
-      );
-    }
+    if (claudeRejectedSegment) chipSegments.push(claudeRejectedSegment);
     if (usesCopilotUsageForm && !windowSegments.length) {
       chipSegments.push(copilotWindow?.state === 'shared'
         ? t(copilotWindow.hasQuota === false ? 'providerAccountUsage.copilot.sharedExhausted' : 'providerAccountUsage.copilot.shared')
         : 'GitHub Copilot');
     }
     if (sessionSegment) chipSegments.push(sessionSegment);
-    summaryNode ??= windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
+    const alertingWindowSegment = alertingWindowIndex >= 0 ? windowSegments[alertingWindowIndex] : null;
+    const collapsedAlertSegments = [
+      ...(claudeRejectedSegment ? [claudeRejectedSegment] : []),
+      ...(alertingWindowSegment ? [alertingWindowSegment] : []),
+    ];
+    summaryNode ??= collapsedAlertSegments.length > 0
+      ? renderSegmentedLabel(collapsedAlertSegments)
+      : windowSegments[0] ?? deepSeekBalanceSegment ?? apiKeyLabel ?? sessionSegment ?? null;
     const codexQuotaTokenFallback =
       codexFamilyQuotaForm && chipSegments.length === 0 && hasPositiveSessionTokens(sessionTokens);
     if (codexQuotaTokenFallback) {

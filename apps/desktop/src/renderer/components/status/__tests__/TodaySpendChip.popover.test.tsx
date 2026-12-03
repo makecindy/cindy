@@ -420,6 +420,63 @@ it('restores keyboard focus to the trigger when collapsing', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+// Unit regression #15000: the compact summary must keep the quota warning visible.
+// Collapsing compresses the label, it must not hide the total-week alarm behind a
+// healthy short-window number that only the hover card reveals.
+it('收起时优先显示额度告警窗口，而不是健康的短周期数字', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 76, severity: 'warning' },
+    scoped: [{ modelDisplayName: 'Fable', utilization: 10, severity: 'normal' }],
+  };
+  render(
+    <TodaySpendChip
+      vendorKey="cc"
+      providerId="anthropic"
+      modelId="claude-fable-5-2"
+      sessionId="session-1"
+    />,
+  );
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('总周 剩余 24%');
+  expect(trigger.textContent).not.toContain('75%');
+});
+
+// Unit regression #15000: a rejected request keeps its own status in the compact
+// summary, next to the quota window that still needs attention.
+it('收起时请求被拒仍显示暂时受限与告警窗口', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'unified-headers',
+    rateLimitStatus: 'rejected',
+    representativeClaim: 'five_hour',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 76 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('暂时受限');
+  expect(trigger.textContent).toContain('周限 剩余 24%');
+  expect(trigger.querySelector('[class*="error-fg"]')?.textContent).toBe('暂时受限');
+});
+
+// Unit regression #15000: without an alarm the compact summary stays the short
+// nearest window, so the normal state does not crowd the composer.
+it('收起且没有告警时只留最近的一段短摘要', () => {
+  localStorage.setItem('usageChip.collapsed', 'true');
+  mocks.claudeSnapshot = {
+    source: 'oauth-endpoint',
+    fiveHour: { utilization: 25 },
+    sevenDay: { utilization: 20 },
+  };
+  renderClaudeSubscriptionChip();
+  const trigger = screen.getByTestId('task-usage-trigger');
+  expect(trigger.textContent).toContain('5h 剩余 75%');
+  expect(trigger.textContent).not.toContain('周限');
+});
+
 // Unit regression #14774: the collapsed summary keeps the quota/balance-first choice
 // even when the same provider also shows an API Key segment.
 it('summarizes the account balance instead of the API Key segment when collapsed', async () => {
