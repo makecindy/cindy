@@ -3634,7 +3634,13 @@
         "end": "ここまでは {{source}} からインポートした記録です",
         "endHandoff": "ここまでは {{source}} からインポートした記録です。ここから {{harness}} が続けます。"
       },
-      "projectMenu": "タスクをインポート…"
+      "projectMenu": "タスクをインポート…",
+      "timeRangeAria": "期間",
+      "timeRangeAll": "すべての日時",
+      "timeRange7d": "過去 7 日間",
+      "timeRange30d": "過去 30 日間",
+      "quickSelect7d": "過去 7 日間を選択（{{count}}）",
+      "quickSelectExistingDir": "フォルダーが残っているもののみ"
     },
     "connections": {
       "codex": {
@@ -13870,7 +13876,8 @@
       "bots": "メッセージボット",
       "botsNote": "インポート後、{{source}} のこれらのボットは停止し、仲間が引き継ぎます。",
       "sourceDisabled": "元から停止中",
-      "botOwner": "オーナー ID {{id}}"
+      "botOwner": "オーナー ID {{id}}",
+      "loading": "インストール済みの Agent を確認中…"
     },
     "learning": {
       "memory": "記憶しました：{{title}}",
@@ -16687,6 +16694,15 @@
       },
       "detectedLabel": "検出済み",
       "oauthSub": "ブラウザで認証ページが開き、ログイン後に自動接続されます"
+    },
+    "homeEmptyImport": {
+      "title": "他ツールの最近のセッションを続ける",
+      "desc": "このコンピューターで最近の作業が見つかりました。元のファイルは変更されません。",
+      "dismiss": "閉じる",
+      "pick": "設定で選ぶ",
+      "importRecent_other": "最近の {{count}} 件をインポート",
+      "started_other": "{{count}} 件のセッションをバックグラウンドでインポートしています。",
+      "startFailed": "インポートを開始できませんでした。設定 → セッションのインポートから再試行できます。"
     }
   },
   "voiceInputOverlay": {
@@ -24487,13 +24503,20 @@
       "body": "このパソコンのほかの AI ツールで見つかった内容です。元の記録は読み取るだけで、変更しません。",
       "empty": "このパソコンには取り込める内容が見つかりませんでした。",
       "tasksHeading": "セッション",
-      "tasksHint": "ツールを選ぶと、そのセッションを Cindy に取り込んで続けられます。",
+      "tasksHint": "最近のセッションまたはツールを選んで、Cindy に取り込んで続けられます。",
       "pick": "1 件ずつ選ぶ",
       "started": "バックグラウンドでインポートを開始しました。進行状況は「設定 → セッションインポート」で確認できます。",
       "startFailed": "インポートを開始できませんでした。「設定 → セッションインポート」からもう一度インポートできます。",
       "teammatesHeading": "仲間",
       "teammatesHint": "ほかのツールの Agent を、記憶、スキル、自動化と一緒に仲間として取り込みます。",
-      "importTeammate": "仲間として取り込む"
+      "importTeammate": "仲間として取り込む",
+      "viewModeAria": "セッション表示モード",
+      "recentTab": "最近のアクティブ（{{count}}）",
+      "byToolTab": "ツール別すべて（{{count}}）",
+      "clearSelection": "選択を解除",
+      "runningProgress": "バックグラウンドでインポート中…",
+      "readySummary_other": "{{count}} 件のセッションを続ける準備ができました",
+      "buddyImported_other": "{{count}} 人の仲間をインポートしました"
     },
     "finish": {
       "title": "準備ができました",
@@ -24501,8 +24524,13 @@
       "modelReady": "モデルを接続しました",
       "modelMissing": "モデルはまだ接続されていません。セッションを始めるときにいつでも接続できます。",
       "importStarted": "ほかのツールのセッションをバックグラウンドでインポートしています",
-      "native": "Claude Code と Codex のスキルと MCP はそのまま使えます。インポートは不要です。",
-      "start": "最初のセッションを始める"
+      "native": "Claude Code、Codex、Pi のスキルと MCP はそのまま使えます。インポートは不要です。",
+      "start": "最初のセッションを始める",
+      "importReady_other": "{{count}} 件のインポート済みセッションをすぐに続けられます",
+      "importRunning": "バックグラウンドでセッションをインポート中（{{done}} / {{total}}）",
+      "buddyImported_other": "他ツールから {{count}} 人の仲間をインポートしました",
+      "openImported": "最新のインポート済みセッションを開く",
+      "newBlank": "新しい空のセッションを開始"
     },
     "resume": {
       "label": "ガイドを進行中 · {{step}}",
