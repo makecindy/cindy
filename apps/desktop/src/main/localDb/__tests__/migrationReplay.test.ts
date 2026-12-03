@@ -338,6 +338,7 @@ describeMigrationReplay('existing side-chat teams', () => {
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
       expect(columnNames(db, 'schedules')).toContain('claimed_revision');
       expect(columnNames(db, 'schedules')).toContain('claimed_at');
+      expect(columnNames(db, 'schedule_runs')).toContain('claimed_revision');
       expect(columnNames(db, 'schedules')).toContain('primary_host_key');
       const reopened = createBetterSqliteDatabase(db.name);
       try {
@@ -1261,6 +1262,8 @@ describeMigrationReplay('migration replay', () => {
         VALUES ('a', 'active', 1${alreadyPresent ? ', NULL' : ''}), ('b', 'archived', 2${alreadyPresent ? ', 500' : ''});
         CREATE TABLE schedules (id TEXT PRIMARY KEY${alreadyPresent ? ', schedule_revision INTEGER NOT NULL DEFAULT 0, claimed_revision INTEGER, claimed_at INTEGER' : ''});
         INSERT INTO schedules VALUES ('scheduled'${alreadyPresent ? ', 5, 5, 1700000000000' : ''});
+        CREATE TABLE schedule_runs (id TEXT PRIMARY KEY${alreadyPresent ? ', claimed_revision INTEGER' : ''});
+        INSERT INTO schedule_runs VALUES ('run-1'${alreadyPresent ? ', 5' : ''});
         CREATE TABLE daily_model_usage (input_tokens INTEGER, cost_amount REAL${alreadyPresent ? ', acp_missing_price INTEGER' : ''});
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
@@ -1270,6 +1273,9 @@ describeMigrationReplay('migration replay', () => {
         schedule_revision: alreadyPresent ? 5 : 0,
         claimed_revision: alreadyPresent ? 5 : null,
         claimed_at: alreadyPresent ? 1700000000000 : null,
+      });
+      expect(db.prepare('SELECT claimed_revision FROM schedule_runs').get()).toEqual({
+        claimed_revision: alreadyPresent ? 5 : null,
       });
       expect(db.prepare('SELECT input_tokens, cost_amount, acp_missing_price FROM daily_model_usage').get()).toEqual({
         input_tokens: 12, cost_amount: 0.75, acp_missing_price: alreadyPresent ? 1 : null,

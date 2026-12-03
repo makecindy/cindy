@@ -13,7 +13,7 @@ import type {
   CreateScheduleInput,
   ListFilter,
 } from '../types.js';
-import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import { ScheduleClaimLostError, type ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
@@ -10073,13 +10073,16 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         id: string,
         patch: Partial<Schedule>,
         expected?: Schedule,
-        mode?: 'replan' | 'preserve-claim',
+        mode?: 'replan' | 'preserve-claim' | 'reclaim-stale-claim',
       ): Promise<Schedule | null> {
         const ex = this.schedules.get(id);
         if (!ex) return null;
         if (expected) {
           if ((ex.scheduleRevision ?? 0) !== (expected.scheduleRevision ?? 0)) return null;
           if ((ex.claimedRevision ?? undefined) !== (expected.claimedRevision ?? undefined)) return null;
+          if (mode === 'reclaim-stale-claim' && (ex.claimedAt ?? undefined) !== (expected.claimedAt ?? undefined)) {
+            return null;
+          }
           if (schedulingKeys.some((k) => ex[k] !== expected[k])) return null;
         }
         const changesScheduling = schedulingKeys.some((k) => Object.hasOwn(patch, k));
@@ -10142,6 +10145,28 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
             ex.claimedAt = heartbeatAt;
           }
         }
+      }
+      override async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
+        if (run.claimedRevision !== undefined) {
+          const ex = this.schedules.get(run.scheduleId);
+          if (
+            !ex ||
+            ex.status !== 'active' ||
+            ex.manual ||
+            ex.nextFireAt !== undefined ||
+            ex.claimedRevision !== run.claimedRevision ||
+            ex.scheduleRevision !== run.claimedRevision
+          ) {
+            throw new ScheduleClaimLostError(run.scheduleId, run.claimedRevision);
+          }
+        }
+        return super.insertRun(run);
+      }
+      async findRunByClaimRevision(scheduleId: string, claimedRevision: number): Promise<ScheduleRun | null> {
+        const matches = [...this.runs.values()]
+          .filter((r) => r.scheduleId === scheduleId && r.claimedRevision === claimedRevision)
+          .sort((a, b) => b.firedAt - a.firedAt);
+        return matches[0] ? { ...matches[0] } : null;
       }
     }
 

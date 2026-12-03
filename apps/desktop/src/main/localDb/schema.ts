@@ -1803,6 +1803,7 @@ export const scheduleRuns = sqliteTable(
      * 兜底，兼容老版本写入的行）。见 @cindy/maker-scheduler ScheduleRun.heartbeatAt。
      */
     heartbeatAt: integer('heartbeat_at'),
+    claimedRevision: integer('claimed_revision'),
   },
   (t) => ({
     idxBySchedule: index('idx_schedule_runs_schedule').on(t.scheduleId, t.firedAt),

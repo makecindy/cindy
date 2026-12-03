@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "1bf97a74-ec1d-4b4a-a5f0-c35f7f92262a",
+  "id": "ce88be00-cee2-4e86-a87c-b4fbde56d5f4",
   "prevId": "cbc50c67-10bb-4bd2-947e-26c7064bda64",
   "tables": {
     "account_usage_snapshots": {
@@ -4967,6 +4967,13 @@
         },
         "heartbeat_at": {
           "name": "heartbeat_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "claimed_revision": {
+          "name": "claimed_revision",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

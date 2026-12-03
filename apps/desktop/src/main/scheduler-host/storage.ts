@@ -20,12 +20,14 @@ import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
 
-import type {
-  Schedule,
-  ScheduleRun,
-  ScheduleStorage,
-  ListFilter,
-  TransientPrecheckOutageState,
+import {
+  ScheduleClaimLostError,
+  type Schedule,
+  type ScheduleRun,
+  type ScheduleStorage,
+  type ListFilter,
+  type MrRunObservation,
+  type TransientPrecheckOutageState,
 } from '@cindy/maker-scheduler';
 import {
   isTransientPrecheckHookFailure,
@@ -561,7 +563,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'preserve-claim' | 'pr-follow-expiry'): Promise<Schedule | null> {
+  async update(
+    id: string,
+    patch: Partial<Schedule>,
+    expected?: Schedule,
+    mode?: 'replan' | 'preserve-claim' | 'reclaim-stale-claim' | 'pr-follow-expiry',
+  ): Promise<Schedule | null> {
     const db = this.getDb();
     // All ordinary scheduling writes advance scheduleRevision and clear claimedRevision so
     // stale claims and prior replan receipts lose ownership, including pause/resume or same-cron
@@ -605,6 +612,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       expected ? and(
         eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
         sql`${schedules.claimedRevision} IS ${expected.claimedRevision ?? null}`,
+        mode === 'reclaim-stale-claim'
+          ? sql`${schedules.claimedAt} IS ${expected.claimedAt ?? null}`
+          : undefined,
         sql`${schedules.lastFiredAt} IS ${expected.lastFiredAt ?? null}`,
         sql`${schedules.nextFireAt} IS ${expected.nextFireAt ?? null}`,
         eq(schedules.status, expected.status),
@@ -701,13 +711,78 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
     const db = this.getDb();
-    await db.insert(scheduleRuns).values(scheduleRunCreateToRow(run));
+    const values = scheduleRunCreateToRow(run);
+    if (run.claimedRevision !== undefined) {
+      const [inserted] = await db
+        .insert(scheduleRuns)
+        .select(
+          db
+            .select({
+              id: sql<string>`${values.id}`.as('id'),
+              scheduleId: schedules.id,
+              sessionId: sql<string | null>`${values.sessionId ?? null}`.as('session_id'),
+              firedAt: sql<number>`${values.firedAt}`.as('fired_at'),
+              finishedAt: sql<number | null>`${values.finishedAt ?? null}`.as('finished_at'),
+              status: sql<ScheduleRun['status']>`${values.status}`.as('status'),
+              errorMsg: sql<string | null>`${values.errorMsg ?? null}`.as('error_msg'),
+              costUsd: sql<number>`${values.costUsd ?? 0}`.as('cost_usd'),
+              estimatedValueUsd: sql<number>`${values.estimatedValueUsd ?? 0}`.as('estimated_value_usd'),
+              costAmount: sql<number>`${values.costAmount ?? 0}`.as('cost_amount'),
+              estimatedValueAmount: sql<number>`${values.estimatedValueAmount ?? 0}`.as('estimated_value_amount'),
+              otherEstimatedValueAmount: sql<number>`${values.otherEstimatedValueAmount ?? 0}`.as('other_estimated_value_amount'),
+              costCurrency: sql<'CNY' | 'USD' | null>`${values.costCurrency ?? null}`.as('cost_currency'),
+              costIsApproximate: sql<boolean>`${values.costIsApproximate ? 1 : 0}`.as('cost_is_approximate'),
+              costAttribution: sql<NonNullable<ScheduleRun['costAttribution']>>`${values.costAttribution ?? 'exact'}`.as('cost_attribution'),
+              resultText: sql<string | null>`${values.resultText ?? null}`.as('result_text'),
+              preRunHookResult: sql<string | null>`${values.preRunHookResult ?? null}`.as('pre_run_hook_result'),
+              triggerSource: sql<string | null>`${values.triggerSource ?? null}`.as('trigger_source'),
+              mrObservation: sql<MrRunObservation | null>`${values.mrObservation ? JSON.stringify(values.mrObservation) : null}`.as('mr_observation'),
+              readAt: sql<number | null>`${values.readAt ?? null}`.as('read_at'),
+              heartbeatAt: sql<number | null>`${values.heartbeatAt ?? null}`.as('heartbeat_at'),
+              claimedRevision: schedules.claimedRevision,
+            })
+            .from(schedules)
+            .where(
+              and(
+                eq(schedules.id, run.scheduleId),
+                eq(schedules.status, 'active'),
+                eq(schedules.manual, false),
+                isNull(schedules.nextFireAt),
+                eq(schedules.claimedRevision, run.claimedRevision),
+                eq(schedules.scheduleRevision, run.claimedRevision),
+              ),
+            ),
+        )
+        .returning();
+      if (!inserted) {
+        throw new ScheduleClaimLostError(run.scheduleId, run.claimedRevision);
+      }
+      this.bumpSidebarIndexCache();
+      return scheduleRunToCamel(inserted);
+    }
+    await db.insert(scheduleRuns).values(values);
     const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, run.id)).limit(1);
     if (!row) {
       throw new Error(`DrizzleScheduleStorage: insertRun verify failed for id=${run.id}`);
     }
     this.bumpSidebarIndexCache();
     return scheduleRunToCamel(row);
+  }
+
+  async findRunByClaimRevision(scheduleId: string, claimedRevision: number): Promise<ScheduleRun | null> {
+    const db = this.getDb();
+    const [row] = await db
+      .select()
+      .from(scheduleRuns)
+      .where(
+        and(
+          eq(scheduleRuns.scheduleId, scheduleId),
+          eq(scheduleRuns.claimedRevision, claimedRevision),
+        ),
+      )
+      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id))
+      .limit(1);
+    return row ? scheduleRunToCamel(row) : null;
   }
 
   async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null> {

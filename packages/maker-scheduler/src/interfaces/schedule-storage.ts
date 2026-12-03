@@ -1,6 +1,20 @@
 import type { Schedule, ScheduleRun, ScheduleClosureFailure, ListFilter } from '../types.js';
 import type { TransientPrecheckOutageState } from '../precheck-transient.js';
 
+/** Thrown by persistent stores when an automatic claim's `insertRun` executes after the
+ * schedule row no longer holds that `claimedRevision` (e.g. reclaimed by another instance). */
+export class ScheduleClaimLostError extends Error {
+  readonly scheduleId: string;
+  readonly claimedRevision: number;
+
+  constructor(scheduleId: string, claimedRevision: number) {
+    super(`Automatic claim lost for schedule ${scheduleId} (claimedRevision=${claimedRevision})`);
+    this.name = 'ScheduleClaimLostError';
+    this.scheduleId = scheduleId;
+    this.claimedRevision = claimedRevision;
+  }
+}
+
 export interface ScheduleStorage {
   /** Keep a stalled claim's DB work within its per-schedule budget, including
    * requests whose caller timed out before the storage worker acknowledged them. */
@@ -14,16 +28,19 @@ export interface ScheduleStorage {
    * fields (lastFiredAt, nextFireAt, status, recurring, manual, cronExpr,
    * timezone, intervalMs, expireAt, plus scheduleRevision / claimedRevision);
    * return null on mismatch without applying the patch.
-   * With mode === 'preserve-claim', persistent stores keep scheduleRevision and
-   * claimedRevision unchanged while an active automatic claim holds the row
-   * (status='active', manual=false, nextFireAt=undefined, claimedRevision=scheduleRevision)
-   * so mid-run metadata/deadline/recurring edits or concurrent manual runNow do not
-   * revoke that claim's completion ownership. */
+   * With mode === 'preserve-claim', persistent stores keep scheduleRevision,
+   * claimedRevision, and claimedAt unchanged while an active automatic claim holds
+   * the row (status='active', manual=false, nextFireAt=undefined,
+   * claimedRevision=scheduleRevision) so mid-run metadata/deadline/recurring edits
+   * or concurrent manual runNow do not revoke that claim's completion ownership.
+   * With mode === 'reclaim-stale-claim', persistent stores additionally require
+   * `claimedAt IS expected.claimedAt` so a recovery write fails atomically if the
+   * owning instance renewed its lease before the reclaim committed. */
   update(
     id: string,
     patch: Partial<Schedule>,
     expected?: Schedule,
-    mode?: 'replan' | 'preserve-claim',
+    mode?: 'replan' | 'preserve-claim' | 'reclaim-stale-claim',
   ): Promise<Schedule | null>;
   delete(id: string): Promise<void>;
   latestClosureFailure?(scheduleId: string, sessionId: string): Promise<ScheduleClosureFailure | undefined>;
@@ -54,9 +71,17 @@ export interface ScheduleStorage {
     heartbeatAt: number,
   ): Promise<void>;
 
+  /** Persist a run row. When `run.claimedRevision !== undefined` (automatic claim),
+   * persistent stores atomically verify that the schedule row still holds that exact
+   * active automatic claim (`status='active'`, `manual=false`, `nextFireAt=undefined`,
+   * `claimedRevision=scheduleRevision=run.claimedRevision`) and throw
+   * `ScheduleClaimLostError` without inserting if ownership was already revoked. */
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;
   listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]>;
+  /** Return the run row created for a specific automatic claim revision, if any.
+   * Manual runNow / webhook / watch runs have no claimedRevision and are excluded. */
+  findRunByClaimRevision?(scheduleId: string, claimedRevision: number): Promise<ScheduleRun | null>;
   /** Atomically claim one interrupted agent run whose last turn still belongs
    * to it. Hosts must exclude paused/deleted schedules, taken-over sessions and
    * sessions owned by another running attempt. Optional for stores without session history. */

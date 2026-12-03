@@ -29,7 +29,7 @@ import {
   shouldEscalateTransientPrecheckFailure,
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
-import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import { ScheduleClaimLostError, type ScheduleStorage } from '../interfaces/schedule-storage.js';
 import { ScheduleQueueInterruptedError } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
@@ -718,6 +718,10 @@ function hasFreshClaimLease(row: Schedule, now: number): boolean {
   );
 }
 
+function isScheduleClaimLostError(err: unknown): boolean {
+  return err instanceof ScheduleClaimLostError || (err instanceof Error && err.name === 'ScheduleClaimLostError');
+}
+
 /**
  * An automatic `claimDueFire` atomically clears `nextFireAt`, advances `scheduleRevision`,
  * and sets `claimedRevision = scheduleRevision` on the persisted row. That claim owns the
@@ -1144,8 +1148,19 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.set(current.id, current);
         continue;
       }
+      const hasExpiredPersistedClaim = !unfinishedOnce && hasPersistedActiveAutomaticClaim(current);
+      let recoveryPatch: Partial<Schedule> | null = null;
       try {
-        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
+        if (hasExpiredPersistedClaim) {
+          const decision = await this.buildExpiredClaimRecoveryPatch(current, now);
+          if (decision.kind === 'skip') {
+            this.activeSchedules.set(current.id, current);
+            continue;
+          }
+          recoveryPatch = decision.patch;
+        } else {
+          next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
+        }
         this.invalidScheduleIds.delete(current.id);
       } catch (err) {
         // 旧版本曾接受 parseInt 可部分解析的畸形 cron（例如 `5abc * * * *`）。
@@ -1169,12 +1184,25 @@ export class Scheduler extends EventEmitter {
         this.activeSchedules.set(current.id, current);
         continue;
       }
-      if (next !== current.nextFireAt || (!unfinishedOnce && hasPersistedActiveAutomaticClaim(current))) {
+      if (recoveryPatch) {
+        const updated = await this.storage.update(
+          current.id,
+          recoveryPatch,
+          current,
+          'reclaim-stale-claim',
+        );
+        if (updated) current = updated;
+        else current = (await this.storage.get(current.id)) ?? current;
+      } else if (next !== current.nextFireAt) {
         const updated = await this.storage.update(current.id, { nextFireAt: next }, current);
         if (updated) current = updated;
         else current = (await this.storage.get(current.id)) ?? { ...current, nextFireAt: next };
       }
-      this.activeSchedules.set(current.id, current);
+      if (current.status === 'active') {
+        this.activeSchedules.set(current.id, current);
+      } else {
+        this.activeSchedules.delete(current.id);
+      }
     }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;
@@ -2195,10 +2223,22 @@ export class Scheduler extends EventEmitter {
       // Script 不产生 agent token，零费用是确定值；agent 费用在 turn done 后异步归因。
       costAttribution: schedule.executionMode === 'script' ? 'zero' : 'unavailable',
       heartbeatAt: firedAt,
+      ...(schedule.claimedRevision !== undefined ? { claimedRevision: schedule.claimedRevision } : {}),
     };
     try {
       await this.storage.insertRun(initialRun);
     } catch (err) {
+      if (isScheduleClaimLostError(err)) {
+        this.activeAutomaticClaimLeases.delete(runId);
+        const fresh = await this.storage.get(schedule.id).catch(() => null);
+        if (fresh && fresh.status === 'active') this.activeSchedules.set(fresh.id, fresh);
+        else if (fresh) this.activeSchedules.delete(schedule.id);
+        this.logger?.info?.('scheduler: automatic claim lost before run persistence; dropping fire', {
+          scheduleId: schedule.id,
+          runId,
+        });
+        return;
+      }
       this.logger?.error?.('insertRun failed', err);
       await this.releaseAutomaticClaim(schedule, 'always');
       return;
@@ -2242,6 +2282,7 @@ export class Scheduler extends EventEmitter {
     let resultText: string | undefined;
     let runError: string | undefined;
     let queueInterrupted = false;
+    let claimLostBeforeDispatch = false;
     let deferred = false;
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
@@ -2257,6 +2298,12 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (schedule.claimedRevision !== undefined) {
+        const current = await this.storage.get(schedule.id);
+        if (!current || !automaticClaimStillOwnsSchedule(schedule, current)) {
+          throw new ScheduleClaimLostError(schedule.id, schedule.claimedRevision);
+        }
+      }
       const result = await this.runner.fire(schedule, {
         timed: true,
         runId,
@@ -2284,7 +2331,15 @@ export class Scheduler extends EventEmitter {
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
       queueInterrupted = err instanceof ScheduleQueueInterruptedError;
-      this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
+      claimLostBeforeDispatch = isScheduleClaimLostError(err);
+      if (claimLostBeforeDispatch) {
+        this.logger?.info?.('scheduler: automatic claim lost before dispatch; aborting run', {
+          scheduleId: schedule.id,
+          runId,
+        });
+      } else {
+        this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
+      }
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, sessionId, schedule.targetSessionId);
       this.unregisterInflight(schedule.id, runId);
@@ -2297,6 +2352,26 @@ export class Scheduler extends EventEmitter {
     if (this.consumeAbandonedRun(runId)) {
       this.silencedRuns.delete(runId);
       this.quietFailedRuns.delete(runId);
+      return;
+    }
+
+    if (claimLostBeforeDispatch) {
+      this.activeAutomaticClaimLeases.delete(runId);
+      this.silencedRuns.delete(runId);
+      this.quietFailedRuns.delete(runId);
+      try {
+        await this.storage.deleteRun(runId);
+      } catch (err) {
+        this.logger?.warn?.('deleteRun on lost claim failed', {
+          scheduleId: schedule.id,
+          runId,
+          error: String(err),
+        });
+      }
+      const fresh = await this.storage.get(schedule.id).catch(() => null);
+      if (fresh && fresh.status === 'active') this.activeSchedules.set(fresh.id, fresh);
+      else if (fresh) this.activeSchedules.delete(schedule.id);
+      this.emitEvent({ type: 'deferred', scheduleId: schedule.id, runId, deferReason: 'claim-lost' });
       return;
     }
 
@@ -3920,19 +3995,117 @@ export class Scheduler extends EventEmitter {
         [...this.inflightControllers.keys()],
         { legacyStaleBefore: now - RUN_LEGACY_STALE_MS },
       );
-      if (affected.length === 0) return;
-      this.logger?.info?.(
-        `scheduler: swept ${affected.length} stale running run(s) as interrupted`,
-      );
-      for (const scheduleId of new Set(affected)) {
-        this.schedulesWithKnownCleanCheck.delete(scheduleId);
+      const staleClaimScheduleIds: string[] = [];
+      for (const sch of this.activeSchedules.values()) {
+        if (
+          this.canManageAutomaticSchedule?.(sch) !== false &&
+          !this.hasInflightAutomaticAttempt(sch.id) &&
+          !this.pendingReplans.has(sch.id) &&
+          !this.inFlightReplans.has(sch.id) &&
+          hasPersistedActiveAutomaticClaim(sch) &&
+          !hasFreshClaimLease(sch, now)
+        ) {
+          staleClaimScheduleIds.push(sch.id);
+        }
+      }
+      if (affected.length === 0 && staleClaimScheduleIds.length === 0) return;
+      if (affected.length > 0) {
+        this.logger?.info?.(
+          `scheduler: swept ${affected.length} stale running run(s) as interrupted`,
+        );
+      }
+      const affectedSet = new Set(affected);
+      for (const scheduleId of new Set([...affected, ...staleClaimScheduleIds])) {
+        if (affectedSet.has(scheduleId)) {
+          this.schedulesWithKnownCleanCheck.delete(scheduleId);
+        }
         // 先恢复排期再广播,让 UI 一次刷新就读到最终状态。
-        await this.rescheduleAfterSweep(scheduleId, now);
-        this.emitEvent({ type: 'changed', scheduleId });
+        const changed = await this.rescheduleAfterSweep(scheduleId, now);
+        if (affectedSet.has(scheduleId) || changed) {
+          this.emitEvent({ type: 'changed', scheduleId });
+        }
       }
     } catch (err) {
       this.logger?.warn?.('scheduler: stale running-run sweep failed', err);
     }
+  }
+
+  /**
+   * Build the recovery/settlement patch for an expired persisted automatic claim.
+   * When a terminal executed run (`success` / `failed` / `skipped`) already exists for this
+   * exact `claimedRevision`, settle the schedule (consuming a one-shot as `expired` and
+   * recording `lastFiredAt` / `lastFinishedAt`) instead of rescheduling a duplicate run.
+   * Manual `runNow` / webhook / watch runs have no `claimedRevision` and never match here.
+   */
+  private async buildExpiredClaimRecoveryPatch(
+    current: Schedule,
+    now: number,
+  ): Promise<{ kind: 'skip' } | { kind: 'update'; patch: Partial<Schedule> }> {
+    if (!hasPersistedActiveAutomaticClaim(current) || current.claimedRevision === undefined) {
+      return { kind: 'update', patch: { nextFireAt: computeNextFireAt(current, now) } };
+    }
+    const claimedRun = await this.storage.findRunByClaimRevision?.(
+      current.id,
+      current.claimedRevision,
+    );
+    if (claimedRun?.status === 'running') {
+      return { kind: 'skip' };
+    }
+    if (
+      claimedRun &&
+      (claimedRun.status === 'success' ||
+        claimedRun.status === 'failed' ||
+        claimedRun.status === 'skipped')
+    ) {
+      const firedAt = claimedRun.firedAt;
+      const finishedAt = claimedRun.finishedAt ?? claimedRun.firedAt;
+      const lastFiredAt = Math.max(current.lastFiredAt ?? firedAt, firedAt);
+      const lastFinishedAt = Math.max(current.lastFinishedAt ?? finishedAt, finishedAt);
+      if (!current.recurring) {
+        return {
+          kind: 'update',
+          patch: {
+            status: 'expired',
+            nextFireAt: undefined,
+            lastFiredAt,
+            lastFinishedAt,
+          },
+        };
+      }
+      if (hasExpired(current, now)) {
+        return {
+          kind: 'update',
+          patch: {
+            status: 'expired',
+            nextFireAt: undefined,
+            lastFiredAt,
+            lastFinishedAt,
+          },
+        };
+      }
+      const next =
+        current.intervalMs !== undefined && finishedAt + current.intervalMs > now
+          ? beforeDeadline(current, finishedAt + current.intervalMs)
+          : computeNextFireAt(current, now);
+      return {
+        kind: 'update',
+        patch: {
+          nextFireAt: next,
+          lastFiredAt,
+          lastFinishedAt,
+        },
+      };
+    }
+    if (
+      claimedRun?.status === 'aborted' &&
+      claimedRun.errorMsg !== 'scheduler stopped before dispatch'
+    ) {
+      return { kind: 'update', patch: { nextFireAt: undefined } };
+    }
+    // This active automatic claim never ran to completion; ignore any prior lastFiredAt
+    // (e.g. from a concurrent manual runNow() or an earlier reactivated run) so an
+    // un-dispatched one-shot recovers its next automatic slot cleanly.
+    return { kind: 'update', patch: { nextFireAt: computeNextFireAt({ ...current, lastFiredAt: undefined }, now) } };
   }
 
   /**
@@ -3942,38 +4115,57 @@ export class Scheduler extends EventEmitter {
    * 跳过它,任务无声停摆直到某个实例重启(start() 归一)。这里按 start() 同款
    * 语义就地补排(codex review P1)。
    */
-  private async rescheduleAfterSweep(scheduleId: string, now: number): Promise<void> {
+  private async rescheduleAfterSweep(scheduleId: string, now: number): Promise<boolean> {
     try {
       const schedule = await this.storage.get(scheduleId);
-      if (!schedule || schedule.status !== 'active' || this.canManageAutomaticSchedule?.(schedule) === false) return;
-      if (await this.expireSchedule(schedule, now)) return;
+      if (!schedule || schedule.status !== 'active' || this.canManageAutomaticSchedule?.(schedule) === false) return false;
+      if (await this.expireSchedule(schedule, now)) return true;
       // nextFireAt 仍在 = 悬置的不是认领(如 runNow 僵尸),排期没坏,不动。
-      if (schedule.nextFireAt !== undefined) return;
+      if (schedule.nextFireAt !== undefined) return false;
       // 另一实例刚认领(或正在收口)且租约仍新鲜:不得因清扫该任务名下的旧僵尸 run 而撤销新认领。
-      if (hasFreshClaimLease(schedule, now)) return;
+      if (hasFreshClaimLease(schedule, now)) return false;
       // 该 schedule 仍有 running 行(如清的是 runNow 僵尸、cron 认领正被另一活
       // 实例执行)→ 不抢排,等执行方 fireOne 收口时按 recurring 语义重排。
       // 必须用无上限的状态查询:listRuns 带展示上限,活跃 claim run 被更新的
       // runNow/终态行挤出窗口会漏判并误补排(codex review P2)。
-      if (await this.storage.hasRunningRuns(scheduleId)) return;
-      if (await this.hasUnfinishedOnceClaim(schedule)) return;
-      // manual / 已消耗的一次性任务 computeNextFireAt 返回 undefined → 与 start()
-      // 归一同款:保持无排期,不强行续命。
-      const next = computeNextFireAt(schedule, now);
-      if (next === undefined && !hasPersistedActiveAutomaticClaim(schedule)) return;
-      const updated = await this.storage.update(scheduleId, { nextFireAt: next }, schedule);
-      if (!updated) return;
+      if (await this.storage.hasRunningRuns(scheduleId)) return false;
+      if (await this.hasUnfinishedOnceClaim(schedule)) return false;
+      const hasClaim = hasPersistedActiveAutomaticClaim(schedule);
+      let patch: Partial<Schedule>;
+      if (hasClaim) {
+        const decision = await this.buildExpiredClaimRecoveryPatch(schedule, now);
+        if (decision.kind === 'skip') return false;
+        patch = decision.patch;
+      } else {
+        // manual / 已消耗的一次性任务 computeNextFireAt 返回 undefined → 与 start()
+        // 归一同款:保持无排期,不强行续命。
+        const next = computeNextFireAt(schedule, now);
+        if (next === undefined) return false;
+        patch = { nextFireAt: next };
+      }
+      const updated = await this.storage.update(
+        scheduleId,
+        patch,
+        schedule,
+        hasClaim ? 'reclaim-stale-claim' : undefined,
+      );
+      if (!updated) return false;
       // 内存副本同步跟上,不等下一轮 30s DB 同步。
       if (updated.status === 'active') {
         this.activeSchedules.set(scheduleId, updated);
+      } else {
+        this.activeSchedules.delete(scheduleId);
       }
       this.logger?.info?.('scheduler: rescheduled orphaned claim after sweep', {
         scheduleId,
-        nextFireAt: next,
+        nextFireAt: updated.nextFireAt,
+        status: updated.status,
       });
+      return true;
     } catch (err) {
       // 补排失败不阻塞其余 schedule 的清扫善后;下一轮清扫/任一实例重启仍会兜底。
       this.logger?.warn?.('scheduler: reschedule after sweep failed', { scheduleId, error: String(err) });
+      return false;
     }
   }
 

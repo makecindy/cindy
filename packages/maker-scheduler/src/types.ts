@@ -522,6 +522,8 @@ export interface ScheduleRun {
    * 仅 'running' 期间有意义；老版本写入的行可能为 NULL（按 firedAt 兜底判停滞）。
    */
   heartbeatAt?: number;
+  /** Automatic claim revision that created this run; undefined for manual runNow / webhook / watch runs. */
+  claimedRevision?: number;
 }
 
 export interface ScheduleRunMoney {
