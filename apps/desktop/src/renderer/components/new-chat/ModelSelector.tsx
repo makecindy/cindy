@@ -87,6 +87,7 @@ import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/
 import { attachedSourceRouteForPluginEngine, isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { MixedBalanceProvider } from './MixedBalance';
 import {
+  applyDraftRouteTaskEffort,
   applyDraftSourceRouteAttach,
   buildPanelModelGroups,
   resolveModelSelectorDeviceGroups,
@@ -5951,14 +5952,11 @@ export function ModelSelector({
               providerId: engine.providerId, modelId, effort: value,
               ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
             });
-            const onTaskEffortChange = verifiedRoute ? modelGroups?.taskEffort?.onChange : undefined;
-            if (!onTaskEffortChange) return applied;
-            const recordTaskEffort = (ok: void | boolean) => {
-              if (ok !== false) onTaskEffortChange(value);
-            };
-            if (applied instanceof Promise) void applied.then(recordTaskEffort);
-            else recordTaskEffort(applied);
-            return applied;
+            return applyDraftRouteTaskEffort(
+              applied,
+              verifiedRoute ? value : undefined,
+              modelGroups?.taskEffort?.onChange,
+            );
           }
           const applied = adjust!({
             providerId: engine.providerId, modelId, effort: value,

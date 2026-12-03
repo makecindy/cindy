@@ -2084,9 +2084,11 @@ describe('saved user routes', () => {
     expect(onSelect).not.toHaveBeenCalled();
     view.unmount();
 
-    // 2. 打开主面板，在合并路由行调强度：把虚拟 sroute: 还原为真实候选后走 onSelectEffort，并继续挂接合并路由。
+    // 2. 打开主面板，在当前已激活的合并路由行调强度：把虚拟 sroute: 还原为真实候选后走 onSelectEffort，
+    // 仅同步本窗口 taskEffort，不再二次调用 onAttach 写回路由。
     onSelectEffort.mockClear();
     onAttach.mockClear();
+    const onTaskEffort = vi.fn();
     render(
       <ModelSelectorContent
         purpose="chat"
@@ -2103,6 +2105,7 @@ describe('saved user routes', () => {
           active: { type: 'route', id: 'src:antigravity|gemini-4-neon' },
           onSelect: vi.fn(),
           onAttach,
+          taskEffort: { value: null, onChange: onTaskEffort },
         }}
         pluginEngines={{
           engines: [agyLocal, agySeoul],
@@ -2135,7 +2138,8 @@ describe('saved user routes', () => {
       modelId: 'gemini-4-neon',
       effort: 'high',
     });
-    expect(onAttach).toHaveBeenCalledWith({ type: 'route', id: 'src:antigravity|gemini-4-neon' }, 'high');
+    expect(onTaskEffort).toHaveBeenCalledExactlyOnceWith('high');
+    expect(onAttach).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
 
     // 3. 在面板的具体成员源 tab 下调强度：显式拉出该成员单用，应走 onSelect 解绑合并路由而非 onSelectEffort。
@@ -2457,6 +2461,168 @@ describe('saved user routes', () => {
       expect(persistedAfterSynced.modelGroup).toEqual({ type: 'route', id: routeId });
       expect(persistedAfterSynced.pluginEngineSourcePinned).toBe(false);
       expect(win2.isDraftSourcePinned(persistedAfterSynced)).toBe(false);
+
+      // 场景 4（Review #14634 6165446202 P2）：智能路由面板的当前合并 ACP 模型行滑杆交错竞态。
+      // 窗口 A 在「智能路由」面板打开当前合并路由 R 的模型行调档，第一次写入成功后、面板收尾前，
+      // 窗口 B 固定同一设备／供应商／模型（modelGroup: null, pluginEngineSourcePinned: true）。
+      // 面板当前合并行调档走 onSelectEffort 单次写入并同步本窗口 taskEffort，不再调用 onAttach，
+      // 重载后仍保留 B 固定的电脑、modelGroup: null 与 pluginEngineSourcePinned: true。
+      win1.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+        modelGroup: { type: 'route', id: routeId },
+        sourcePinned: false,
+      });
+      const onAttachPanelInterleave = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onTaskEffortPanelInterleave = vi.fn();
+      const onSelectEffortPanelInterleave = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        const current = win1.getDraft();
+        const applied = win1.updatePluginEngineEffortIfCurrent(selection, {
+          modelGroupId: current.modelGroup?.id ?? null,
+          modelGroupDeviceId: current.modelGroup?.deviceId ?? null,
+          sourcePinned: win1.isDraftSourcePinned(current),
+        });
+        win2.__reloadForTest();
+        win2.setNewMakerDraftOwner(ownerId);
+        win2.patchDraft({
+          pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'low' },
+          modelGroup: null,
+          sourcePinned: true,
+        });
+        return applied;
+      });
+      const panelInterleaveView = render(
+        <ModelSelectorContent
+          purpose="chat"
+          modelId="claude-opus-4-8"
+          currentProviderId="anthropic"
+          vendorKey="cc"
+          effort="high"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          remoteAgent={undefined}
+          onUnifiedSelect={vi.fn()}
+          modelGroups={{
+            config: mergedPluginConfig,
+            active: { type: 'route', id: routeId },
+            onSelect: vi.fn(),
+            onAttach: onAttachPanelInterleave,
+            taskEffort: { value: null, onChange: onTaskEffortPanelInterleave },
+          }}
+          pluginEngines={{
+            engines: [agyA, agyB],
+            active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+            onSelect: vi.fn(),
+            onSelectEffort: onSelectEffortPanelInterleave,
+          }}
+        />,
+      );
+      const panelMergedRow = await waitFor(() => {
+        const section = document.querySelector<HTMLElement>('[data-plugin-engines-section]');
+        expect(section).toBeTruthy();
+        const found = within(section!).getAllByRole('option').find((el) => el.textContent?.includes('Gemini 4 Neon'));
+        expect(found).toBeTruthy();
+        return found as HTMLElement;
+      });
+      const panelCustomize = panelMergedRow.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(panelCustomize).toBeTruthy();
+      await act(async () => fireEvent.click(panelCustomize!));
+      const panelSlider = await waitFor(() => {
+        const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+        expect(sliders.length).toBeGreaterThan(0);
+        return sliders[sliders.length - 1]!;
+      });
+      await act(async () => fireEvent.keyDown(panelSlider, { key: 'ArrowRight' }));
+      expect(onSelectEffortPanelInterleave).toHaveBeenCalledExactlyOnceWith({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(onSelectEffortPanelInterleave.mock.results[0]?.value).toBe(true);
+      expect(onAttachPanelInterleave).not.toHaveBeenCalled();
+      panelInterleaveView.unmount();
+
+      win2.__reloadForTest();
+      win2.setNewMakerDraftOwner(ownerId);
+      const persistedAfterPanelInterleave = win2.getDraft();
+      expect(persistedAfterPanelInterleave.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedAfterPanelInterleave.modelGroup).toBeNull();
+      expect(persistedAfterPanelInterleave.pluginEngineSourcePinned).toBe(true);
+      expect(win2.isDraftSourcePinned(persistedAfterPanelInterleave)).toBe(true);
+
+      // 场景 5（主动切入合并路由对照）：当前草稿处于单成员固定态（active: null, memberPinned: true）时，
+      // 用户在智能路由面板对未激活合并行调档属于主动选路，仍正常调用 onAttach 挂接合并路由 R。
+      const onAttachSwitchToRoute = vi.fn((selection: { type: 'route'; id: string; deviceId?: string }) => {
+        win1.patchDraft({ modelGroup: selection, sourcePinned: false });
+      });
+      const onSelectEffortSwitchToRoute = vi.fn((selection: { providerId: string; deviceId?: string; modelId: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }) => {
+        win1.patchDraft({
+          pluginEngine: {
+            providerId: selection.providerId,
+            ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+            modelId: selection.modelId,
+            ...(selection.effort ? { effort: selection.effort } : {}),
+          },
+        });
+        return true;
+      });
+      const switchView = render(
+        <ModelSelectorContent
+          purpose="chat"
+          modelId="claude-opus-4-8"
+          currentProviderId="anthropic"
+          vendorKey="cc"
+          effort="high"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          remoteAgent={undefined}
+          onUnifiedSelect={vi.fn()}
+          modelGroups={{
+            config: mergedPluginConfig,
+            active: null,
+            memberPinned: true,
+            onSelect: vi.fn(),
+            onAttach: onAttachSwitchToRoute,
+          }}
+          pluginEngines={{
+            engines: [agyA, agyB],
+            active: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+            onSelect: vi.fn(),
+            onSelectEffort: onSelectEffortSwitchToRoute,
+          }}
+        />,
+      );
+      const switchModelGroupsTab = document.querySelector<HTMLElement>('[data-rail-item="model-groups"]');
+      expect(switchModelGroupsTab).toBeTruthy();
+      await act(async () => fireEvent.click(switchModelGroupsTab!));
+      const switchSubTab = document.querySelector<HTMLElement>('[data-picker-sub-tab="sroute:auto:antigravity"]');
+      expect(switchSubTab).toBeTruthy();
+      await act(async () => fireEvent.click(switchSubTab!));
+      const switchMergedRow = await waitFor(() => {
+        const section = document.querySelector<HTMLElement>('[data-plugin-engines-section]');
+        expect(section).toBeTruthy();
+        const found = within(section!).getAllByRole('option').find((el) => el.textContent?.includes('Gemini 4 Neon'));
+        expect(found).toBeTruthy();
+        return found as HTMLElement;
+      });
+      const switchCustomize = switchMergedRow.querySelector<HTMLElement>('[data-row-quick-config], [data-row-customize]');
+      expect(switchCustomize).toBeTruthy();
+      await act(async () => fireEvent.click(switchCustomize!));
+      const switchSlider = await waitFor(() => {
+        const sliders = Array.from(document.querySelectorAll<HTMLElement>('[role="slider"]'));
+        expect(sliders.length).toBeGreaterThan(0);
+        return sliders[sliders.length - 1]!;
+      });
+      await act(async () => fireEvent.keyDown(switchSlider, { key: 'ArrowRight' }));
+      expect(onAttachSwitchToRoute).toHaveBeenCalledExactlyOnceWith({ type: 'route', id: routeId }, 'high');
+      switchView.unmount();
     } finally {
       win1.__resetForTest();
       win2.__resetForTest();
