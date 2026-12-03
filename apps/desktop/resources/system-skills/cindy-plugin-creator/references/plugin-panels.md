@@ -54,6 +54,27 @@
 - 滚动条统一规范:12px 槽 + 6px 圆角 thumb,滚动时加 `.is-scrolling` 显形
   (颜色用 `var(--msg-scrollbar)` / `var(--msg-scrollbar-hover)`),2 秒无活动移除。
 
+### 可选的卸载前存盘握手(`detachHandshake`)
+
+当页面有本地防抖存盘或独占写入状态、需要在被拖动换位、跨组移动、弹出独立窗、合并回主窗或拆窗卸载前落盘并释放写入权时，可在对应的视图声明（`panel`、`mainView` 或 `taskView`）中显式声明 `"detachHandshake": true`（未声明的视图不收消息、不增加任何等待）：
+
+```js
+window.cindyUI?.onPanelLifecycle?.(async (msg, ack) => {
+  if (msg.phase !== 'will-detach') return;
+  // msg: { type: 'panel-lifecycle', phase: 'will-detach', reason, deadlineMs: 1500, requestId }
+  // reason: 'move' | 'popout' | 'merge-back' | 'teardown' | 'foreground-recover'
+  try {
+    await flushPendingEditsAndReleaseWriter();
+  } finally {
+    ack(); // 等价于 window.cindyUI.notifyDetachReady(msg.requestId)
+  }
+});
+```
+
+- 宿主等待上限为 `deadlineMs`（最大 `1500` ms）；超时、页面未回执或抛错时宿主自动放行原操作，绝不卡死用户手势；
+- 回执必须绑定本次通知的 `requestId`（直接调用 `ack()` 或 `window.cindyUI.notifyDetachReady(msg.requestId)`）；
+- 页面仍须保留 `pagehide` / 防抖保存等兜底逻辑，不可假设每次关闭都走握手（例如进程崩溃或应用强退）。
+
 ### 可选的 Mac 原生双指输入
 
 需要真实双触点的平面画面（例如设备模拟器）可在顶层页面声明

@@ -6,6 +6,11 @@
  */
 
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import {
+  getMountedGhostPanelTabIds,
+  hasGhostPanelsForDetach,
+  prepareGhostPanelsForDetach,
+} from '@/cindy-brain/ghostPanelDetach';
 import { browserWebviewPool } from './browserWebviewPool';
 import { getBucket, getSingleTabSnapshot, getTabSnapshot } from '../store';
 
@@ -27,6 +32,12 @@ export async function mergeSidebarWindowBack(
     }
     await window.electronAPI.sidebarTabWindow?.mergeBack?.({ tabId, snapshot });
     return;
+  }
+  const mountedTabIds = getMountedGhostPanelTabIds();
+  if (hasGhostPanelsForDetach(mountedTabIds, { reason: 'merge-back' })) {
+    await prepareGhostPanelsForDetach(mountedTabIds, { reason: 'merge-back' }).catch(
+      () => undefined,
+    );
   }
   const snapshot = getTabSnapshot(sessionId);
   const handoff = snapshot ? { snapshots: [snapshot] } : undefined;

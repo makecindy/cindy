@@ -62,6 +62,11 @@ import { createLogger } from '@/lib/logger';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { GhostMediaLightboxHost } from '@/cindy-brain/GhostMediaLightboxHost';
 import { ensureGhostPanelsRegistered, useGhostPanelsSync } from '@/cindy-brain/ghostPanels';
+import {
+  clearGhostPanelDetachPrepared,
+  hasGhostPanelsForDetach,
+  prepareGhostPanelsForDetach,
+} from '@/cindy-brain/ghostPanelDetach';
 import type {
   SidebarTabWindowAssignmentPayload,
   SidebarTabWindowTabRef,
@@ -102,6 +107,7 @@ export function SidebarTabWindowLayout() {
   const tearingDown = teardownSeq > 0;
   // 单调不可逆:窗口进入拆卸后永不恢复活跃,避免 React 18 混合优先级 lane 渲染把 ref 覆写回 false。
   const tearingDownRef = useRef(false);
+  const mergingTabIdsRef = useRef(new Set<string>());
 
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
@@ -260,13 +266,31 @@ export function SidebarTabWindowLayout() {
     [assignment],
   );
 
+  const hostedTabIdsRef = useRef<ReadonlySet<string>>(new Set());
+  hostedTabIdsRef.current = hostedTabIds;
+
   const mergeBackTab = useCallback(
     (tabId: string) => {
+      if (tearingDownRef.current || mergingTabIdsRef.current.has(tabId)) return;
       const ref = refFor(tabId);
       if (!ref) return;
-      void mergeSidebarWindowBack(ref.sessionId, tabId).catch((err) => {
-        log.warn('merge tab back failed', { tabId, err });
-      });
+      mergingTabIdsRef.current.add(tabId);
+      void (async () => {
+        try {
+          if (hasGhostPanelsForDetach([tabId], { reason: 'merge-back' })) {
+            await prepareGhostPanelsForDetach([tabId], { reason: 'merge-back' }).catch(
+              () => undefined,
+            );
+          }
+          if (tearingDownRef.current) return;
+          await mergeSidebarWindowBack(ref.sessionId, tabId);
+        } catch (err) {
+          clearGhostPanelDetachPrepared([tabId]);
+          log.warn('merge tab back failed', { tabId, err });
+        } finally {
+          mergingTabIdsRef.current.delete(tabId);
+        }
+      })();
     },
     [refFor],
   );
@@ -307,16 +331,37 @@ export function SidebarTabWindowLayout() {
     return api?.onCloseRequested?.(() => closeAllHostedTabs()) ?? undefined;
   }, [api, closeAllHostedTabs]);
 
-  // 优雅拆卸:收到 main 的 TEARDOWN 后先卸载全部插件面板(触发 webview.remove()、
+  // 优雅拆卸:收到 main 的 TEARDOWN 后先通知尚未完成存盘握手的声明插件(同一次 mergeBack
+  // 进入拆窗的页签自动跳过,不等第二轮),再卸载全部插件面板(触发 webview.remove()、
   // pagehide 与单活许可释放),待 React commit 并执行完子树清理后再回执 teardown-done。
   useEffect(() => {
-    return (
-      api?.onTeardown?.(() => {
-        tearingDownRef.current = true;
+    let disposed = false;
+    const offTeardown = api?.onTeardown?.(() => {
+      if (tearingDownRef.current) return;
+      tearingDownRef.current = true;
+      const tabIds = [...hostedTabIdsRef.current];
+      const finalizeTeardown = () => {
+        if (disposed) return;
         setHostedTabIds([]);
         setTeardownSeq((n) => n + 1);
-      }) ?? undefined
-    );
+      };
+      if (!hasGhostPanelsForDetach(tabIds, { reason: 'teardown' })) {
+        finalizeTeardown();
+        return;
+      }
+      void (async () => {
+        try {
+          await prepareGhostPanelsForDetach(tabIds, { reason: 'teardown' });
+        } catch {
+          // 握手异常不阻塞优雅拆卸与关窗。
+        }
+        finalizeTeardown();
+      })();
+    });
+    return () => {
+      disposed = true;
+      offTeardown?.();
+    };
   }, [api]);
 
   useEffect(() => {

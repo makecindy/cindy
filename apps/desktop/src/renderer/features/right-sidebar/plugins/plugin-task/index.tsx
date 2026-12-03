@@ -72,17 +72,23 @@ function RemotePluginTaskWebview({
   html,
   sessionId,
   deviceId,
+  tabId,
+  supportsDetachHandshake,
 }: {
   ghost: InstalledGhost;
   html: string;
   sessionId: string;
   deviceId: string;
+  tabId: string;
+  supportsDetachHandshake: boolean;
 }) {
   const name = useDeviceLinkDeviceList()?.find((device) => device.deviceId === deviceId)?.name;
   return (
     <GhostWebviewBody
       ghost={ghost}
       html={html}
+      tabId={tabId}
+      supportsDetachHandshake={supportsDetachHandshake}
       query={
         `session=${encodeURIComponent(sessionId)}&device=${encodeURIComponent(deviceId)}` +
         (name ? `&deviceName=${encodeURIComponent(name.slice(0, 80))}` : '')
@@ -108,6 +114,7 @@ function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
   if (runtimeState === 'crashed' || runtimeState === 'fused') {
     return <GhostPanelError ghost={ghost} state={runtimeState} />;
   }
+  const supportsDetachHandshake = ghost.manifest.taskView.detachHandshake === true;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {remoteDevice ? (
@@ -116,11 +123,15 @@ function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
           html={ghost.manifest.taskView.html}
           sessionId={ctx.sessionId}
           deviceId={remoteDevice}
+          tabId={ctx.tabId}
+          supportsDetachHandshake={supportsDetachHandshake}
         />
       ) : (
         <GhostWebviewBody
           ghost={ghost}
           html={ghost.manifest.taskView.html}
+          tabId={ctx.tabId}
+          supportsDetachHandshake={supportsDetachHandshake}
           query={`session=${encodeURIComponent(ctx.sessionId)}`}
         />
       )}

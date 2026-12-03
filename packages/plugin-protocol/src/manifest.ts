@@ -160,6 +160,8 @@ export interface GhostPanelDecl {
   minWidth?: number;
   /** 装入布局时的初始宽度占比(与 layoutTree 的 fraction 同语义)。仅停靠形态有效,'tab' 时禁用。 */
   defaultFraction?: number;
+  /** 显式声明支持卸载前 `will-detach` 存盘握手；缺省不发消息、不等待。只接受字面量 true。 */
+  detachHandshake?: true;
 }
 
 /** 应用级插件主视图可用的 Cindy 系统线性图标。枚举值与图标名保持一致。 */
@@ -202,6 +204,8 @@ export interface GhostMainViewDecl {
   side?: GhostTabSide;
   /** 允许同一视图同时开在多处;缺省单实例。只接受字面量 true。 */
   multiple?: true;
+  /** 显式声明支持卸载前 `will-detach` 存盘握手；缺省不发消息、不等待。只接受字面量 true。 */
+  detachHandshake?: true;
 }
 
 /** 跟对话的任务页:页签存在各任务的右侧栏里,随任务切换;页面经查询参数 `session` 得知所在任务。 */
@@ -216,6 +220,8 @@ export interface GhostTaskViewDecl {
    * `cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。
    */
   remote?: true;
+  /** 显式声明支持卸载前 `will-detach` 存盘握手；缺省不发消息、不等待。只接受字面量 true。 */
+  detachHandshake?: true;
 }
 
 /**
@@ -1835,13 +1841,17 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         };
       }
     }
+    if (p.detachHandshake !== undefined && p.detachHandshake !== true) {
+      return { ok: false, reason: 'panel.detachHandshake 只接受字面量 true(不需要时省略)' };
+    }
     panel = {
-      ...unknownDeclarationFields(p, ['title', 'position', 'html', 'minWidth', 'defaultFraction']),
+      ...unknownDeclarationFields(p, ['title', 'position', 'html', 'minWidth', 'defaultFraction', 'detachHandshake']),
       ...(p.title !== undefined ? { title: p.title as string } : {}),
       ...(p.position !== undefined ? { position: p.position as GhostPanelPosition } : {}),
       html: p.html as string,
       ...(p.minWidth !== undefined ? { minWidth: p.minWidth as number } : {}),
       ...(p.defaultFraction !== undefined ? { defaultFraction: p.defaultFraction as number } : {}),
+      ...(p.detachHandshake === true ? { detachHandshake: true as const } : {}),
     };
   }
 
@@ -1888,6 +1898,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
     if (raw.mainView.multiple !== undefined && raw.mainView.multiple !== true) {
       return { ok: false, reason: 'mainView.multiple 只接受字面量 true(不需要时省略)' };
     }
+    if (raw.mainView.detachHandshake !== undefined && raw.mainView.detachHandshake !== true) {
+      return { ok: false, reason: 'mainView.detachHandshake 只接受字面量 true(不需要时省略)' };
+    }
     if (raw.mainView.side !== undefined) {
       if (raw.mainView.open !== 'sidebar') {
         return { ok: false, reason: "mainView.side 只在 open:'sidebar' 时有效,其它打开方式请移除" };
@@ -1897,7 +1910,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple', 'detachHandshake']),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),
@@ -1906,6 +1919,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         : {}),
       ...(raw.mainView.side !== undefined ? { side: raw.mainView.side as GhostTabSide } : {}),
       ...(raw.mainView.multiple === true ? { multiple: true as const } : {}),
+      ...(raw.mainView.detachHandshake === true ? { detachHandshake: true as const } : {}),
       html: raw.mainView.html,
     };
   }
@@ -1929,11 +1943,15 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
     if (raw.taskView.remote !== undefined && raw.taskView.remote !== true) {
       return { ok: false, reason: 'taskView.remote 只接受 true' };
     }
+    if (raw.taskView.detachHandshake !== undefined && raw.taskView.detachHandshake !== true) {
+      return { ok: false, reason: 'taskView.detachHandshake 只接受字面量 true(不需要时省略)' };
+    }
     taskView = {
-      ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote']),
+      ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote', 'detachHandshake']),
       ...(raw.taskView.title !== undefined ? { title: raw.taskView.title } : {}),
       html: raw.taskView.html,
       ...(raw.taskView.remote === true ? { remote: true as const } : {}),
+      ...(raw.taskView.detachHandshake === true ? { detachHandshake: true as const } : {}),
     };
   }
 

@@ -32,6 +32,11 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { swapRootSplitChildrenByKind, type LayoutNode } from '../../shared/layoutTree';
+import {
+  collectGhostPanelTabIdsInElements,
+  hasGhostPanelsForDetach,
+  prepareGhostPanelsForDetach,
+} from '@/cindy-brain/ghostPanelDetach';
 import { toast } from '@/lib/toast';
 
 /** 长按窗体:按住该时长(ms)且位移小于容差才"浮起"。 */
@@ -180,6 +185,34 @@ interface DragRenderState {
   zone: ZoneRect | null;
 }
 
+function collectPaneKinds(node: LayoutNode): string[] {
+  return node.type === 'pane'
+    ? [node.panelKind]
+    : node.children.flatMap((child) => collectPaneKinds(child.node));
+}
+
+function queryRootChildElement(node: LayoutNode): Element | null {
+  return node.type === 'split'
+    ? document.querySelector(`[data-layout-root-child-id="${node.id}"]`)
+    : document.querySelector(`[data-panel-drag-root="${node.panelKind}"]`);
+}
+
+function collectSwappedRootElements(
+  layoutContent: LayoutNode,
+  sourceKind: string,
+  targetKind: string,
+): Element[] {
+  if (layoutContent.type !== 'split') return [];
+  const elements: Element[] = [];
+  for (const child of layoutContent.children) {
+    const kinds = collectPaneKinds(child.node);
+    if (!kinds.includes(sourceKind) && !kinds.includes(targetKind)) continue;
+    const el = queryRootChildElement(child.node);
+    if (el) elements.push(el);
+  }
+  return elements;
+}
+
 export function PanelDragController({
   rowRef,
   sidebarBlockRef,
@@ -188,6 +221,7 @@ export function PanelDragController({
   const { t } = useTranslation();
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const dragActiveRef = useRef(false);
+  const commitSeqRef = useRef(0);
   const cleanupRef = useRef<(() => void) | null>(null);
   // 热路径通道:指针位置与几何走 ref + 直改 DOM,绕过 React。
   const ghostRef = useRef<HTMLDivElement | null>(null);
@@ -337,14 +371,44 @@ export function PanelDragController({
             const layout = window.electronAPI.layout.getStateSync().layout;
             const op = swapRootSplitChildrenByKind(layout, sourceKind, targetKindNow);
             if (op.applied) {
-              void window.electronAPI.layout
-                .set(op.layout)
-                .then((result) =>
-                  result.persisted
-                    ? toast.success(t('settings.appearance.layout.saved'))
-                    : toast.error(t('settings.appearance.layout.saveFailed')),
-                )
-                .catch(() => toast.error(t('settings.appearance.layout.saveFailed')));
+              const swappedRootElements = collectSwappedRootElements(
+                layout.content,
+                sourceKind,
+                targetKindNow,
+              );
+              const affectedTabIds = collectGhostPanelTabIdsInElements(swappedRootElements);
+              const seq = ++commitSeqRef.current;
+              const commitLayout = () => {
+                if (commitSeqRef.current !== seq) return;
+                void window.electronAPI.layout
+                  .set(op.layout)
+                  .then((result) =>
+                    result.persisted
+                      ? toast.success(t('settings.appearance.layout.saved'))
+                      : toast.error(t('settings.appearance.layout.saveFailed')),
+                  )
+                  .catch(() => toast.error(t('settings.appearance.layout.saveFailed')));
+              };
+              if (
+                hasGhostPanelsForDetach(affectedTabIds, {
+                  reason: 'move',
+                  withinElements: swappedRootElements,
+                })
+              ) {
+                void (async () => {
+                  try {
+                    await prepareGhostPanelsForDetach(affectedTabIds, {
+                      reason: 'move',
+                      withinElements: swappedRootElements,
+                    });
+                  } catch {
+                    // 握手异常不改变原布局换位结果。
+                  }
+                  commitLayout();
+                })();
+              } else {
+                commitLayout();
+              }
             }
           } catch {
             // 同步 IPC 异常 —— 放弃本次布局变换并明确告诉用户没有保存。

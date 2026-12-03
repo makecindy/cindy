@@ -47,5 +47,5 @@
   导航入口，不停用插件，也不关闭 tool、network、panel 或后台能力；
 - 主视图与 panel 共用同一 Ghost WebView 沙箱：零 Node、零通用 preload、每插件专属
   partition、CSP 和导航守门不变。`mainView` 本身不附赠联网、文件、凭证或其它能力；
-- 页面需要电子脑逻辑时仍先 `fetch('/wake')`，通信和媒体协议与 §5 完全相同。插件停用、
+- 页面需要电子脑逻辑时仍先 `fetch('/wake')`，通信和媒体协议与 §5 完全相同。如需在移动、弹出或合并回主窗卸载前刷盘并释放写入权，可声明 `"detachHandshake": true` 并订阅 `window.cindyUI.onPanelLifecycle`（见 §5）。插件停用、
   卸载或失去批准后，Host 会卸载页面并退出该路由。

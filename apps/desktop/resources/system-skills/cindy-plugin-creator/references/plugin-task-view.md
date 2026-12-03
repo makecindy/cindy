@@ -49,8 +49,8 @@
   仅判断 `typeof cindy.taskView === 'function'` 不能保证旧版可安装。确需兼容旧版时,
   必须验证整个包的声明与本地化均可安装,再以 preview(§4.15)作为运行时回退;
 - 任务页与 panel / mainView 共用同一 Ghost WebView 沙箱:零 Node、零通用 preload、每插件
-  专属 partition、CSP 与导航守门不变,本身不附赠联网、文件或凭证能力;通信、唤醒与
-  主题规则同 §5;
+  专属 partition、CSP 与导航守门不变,本身不附赠联网、文件或凭证能力;通信、唤醒、
+  `detachHandshake` 卸载前存盘握手与主题规则同 §5;
 - 远程任务(工作目录在另一台电脑)不显示本机插件的任务页;插件停用、卸载或不再声明
   taskView 时,已有任务页页签自动隐藏。
 

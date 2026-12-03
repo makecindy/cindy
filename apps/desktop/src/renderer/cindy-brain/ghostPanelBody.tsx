@@ -23,6 +23,7 @@ import {
   installedGhostWebviewPartitionClaim,
 } from '../../shared/pluginIdentity';
 import { buildGhostMainViewThemeCss, createGhostThemeInjector, observeHostTheme } from './ghostPanelTheme';
+import { registerGhostPanelForDetach } from './ghostPanelDetach';
 import {
   clearGhostUnread,
   useElementVisible,
@@ -212,6 +213,8 @@ export function GhostWebviewBody({
   query,
   wallpaperCanvas = false,
   allowMultiple = false,
+  tabId,
+  supportsDetachHandshake = false,
   onHostNode,
 }: {
   ghost: Pick<InstalledGhost, 'manifest' | 'dir' | 'namespace'> & Partial<Pick<InstalledGhost, 'approval'>>;
@@ -225,6 +228,10 @@ export function GhostWebviewBody({
   wallpaperCanvas?: boolean;
   /** 插件显式声明 `mainView.multiple: true` 时跳过单活槽位互斥。 */
   allowMultiple?: boolean;
+  /** 右侧栏页签 id（用于移动 / 弹出 / 合并 / 拆卸前定点握手）。 */
+  tabId?: string;
+  /** 当前承载的视图是否在 manifest 显式声明了 `detachHandshake: true`。 */
+  supportsDetachHandshake?: boolean;
   onHostNode?: (node: HTMLDivElement | null) => void;
 }): ReactNode {
   const { manifest } = ghost;
@@ -234,6 +241,8 @@ export function GhostWebviewBody({
   const partitionClaim = installedGhostWebviewPartitionClaim(ghost);
   const [generation, setGeneration] = useState(0);
   const [mediaMenu, setMediaMenu] = useState<GhostPanelMediaMenuState | null>(null);
+  const detachMetaRef = useRef({ tabId, supportsDetachHandshake });
+  detachMetaRef.current = { tabId, supportsDetachHandshake };
 
   // The host is swapping this instance's library on disk. Drop the webview
   // until the swap and the partition clear finish, then load from disk again,
@@ -297,9 +306,14 @@ export function GhostWebviewBody({
           if (!disposed) injector.inject();
         }, 50);
       };
+      let gone = false;
+      let unregisterDetach: (() => void) | null = null;
       const onDomReady = () => injector.onDomReady();
       const onGone = () => {
         if (disposed) return;
+        gone = true;
+        unregisterDetach?.();
+        unregisterDetach = null;
         crashMarkedRef.current = true;
         setCrashed(true);
       };
@@ -307,6 +321,9 @@ export function GhostWebviewBody({
       // -3 = ABORTED（导航中断）；子 frame 失败也不代表主页面已经失效。
       const onFailLoad = (event: Electron.DidFailLoadEvent) => {
         if (disposed || event.errorCode === -3 || !event.isMainFrame) return;
+        gone = true;
+        unregisterDetach?.();
+        unregisterDetach = null;
         crashMarkedRef.current = true;
         setCrashed(true);
       };
@@ -341,10 +358,20 @@ export function GhostWebviewBody({
       webview.addEventListener('context-menu', onContextMenu);
       const unobserveTheme = observeHostTheme(scheduleInjectTheme);
       host.appendChild(webview);
+      unregisterDetach = registerGhostPanelForDetach({
+        webview,
+        instanceId,
+        supportsDetachHandshake: detachMetaRef.current.supportsDetachHandshake,
+        getTabId: () => detachMetaRef.current.tabId,
+        getSupportsDetachHandshake: () => detachMetaRef.current.supportsDetachHandshake,
+        isAlive: () => !disposed && !gone && webview.isConnected,
+      });
       // 每次创建 / 销毁各一条:只记插件实例 id、存活毫秒与原因类别,不带 URL 与页面内容。
       const createdAt = Date.now();
       log.info('webview created', { instanceId });
       return () => {
+        unregisterDetach?.();
+        unregisterDetach = null;
         const reason = toWebviewCloseReason(crashMarkedRef.current, unmountingRef.current);
         crashMarkedRef.current = false;
         log.info('webview destroyed', { instanceId, aliveMs: Date.now() - createdAt, reason });
@@ -456,8 +483,10 @@ export function GhostWebviewBody({
  */
 export function GhostChipPanelBody({
   ghost,
+  tabId,
 }: {
   ghost: Pick<InstalledGhost, 'manifest' | 'dir' | 'namespace'> & Partial<Pick<InstalledGhost, 'approval'>>;
+  tabId?: string;
 }): ReactNode {
   const { manifest } = ghost;
   /**
@@ -491,6 +520,8 @@ export function GhostChipPanelBody({
     <GhostWebviewBody
       ghost={ghost}
       html={manifest.panel?.html}
+      tabId={tabId}
+      supportsDetachHandshake={manifest.panel?.detachHandshake === true}
       onHostNode={observeHost}
     />
   );

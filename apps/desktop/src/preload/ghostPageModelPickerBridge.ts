@@ -4,10 +4,14 @@ import type {
   PluginModelPickerResult,
 } from '../shared/pluginModelPicker';
 
+export interface PluginPageModelPickerApi {
+  supportsClearOption: true;
+  pickModel: (options: PluginPageModelPickerOptions) => Promise<PluginModelPickerResult>;
+}
+
 // Installed only by Main on approved plugin page guests. No general IPC or host data access.
-export function exposePluginPageModelPicker(): void {
-  if (!process.isMainFrame) return;
-  contextBridge.exposeInMainWorld('cindyUI', {
+export function createPluginPageModelPickerApi(): PluginPageModelPickerApi {
+  return {
     supportsClearOption: true,
     pickModel: async (options: PluginPageModelPickerOptions): Promise<PluginModelPickerResult> => {
       const cancel = () => ipcRenderer.send('ghost-page:cancel-model-picker');
@@ -29,5 +33,10 @@ export function exposePluginPageModelPicker(): void {
         document.removeEventListener('visibilitychange', hidden);
       }
     },
-  });
+  };
+}
+
+export function exposePluginPageModelPicker(): void {
+  if (!process.isMainFrame) return;
+  contextBridge.exposeInMainWorld('cindyUI', createPluginPageModelPickerApi());
 }

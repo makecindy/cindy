@@ -22,3 +22,4 @@ export * from './appCsp.js';
 export * from './readme.js';
 export * from './taskSession.js';
 export * from './hostCapabilities.js';
+export * from './panelLifecycle.js';

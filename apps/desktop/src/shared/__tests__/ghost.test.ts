@@ -4587,6 +4587,48 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
     await bridge.api.host.capabilities();
     expect(sent).toEqual([{ type: 'host-request', kind: 'capabilities' }]);
   });
+
+  // 测试价值：核对 panel/mainView/taskView.detachHandshake 在 Desktop 镜像与 @cindy/plugin-protocol
+  // 两份解析器中校验一致，不改变既有插件权限项（不触发存量重批），且旧清单（无该字段）原样通过。tier: unit。
+  it('validates optional detachHandshake consistently across Desktop and plugin-protocol without expanding install permissions', () => {
+    const base = {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.0',
+      id: 'canvas-detach',
+      name: 'Canvas Detach',
+      version: '1.0.0',
+      entry: 'main.js',
+    };
+    const views = [
+      ['panel', { html: 'panel.html' }],
+      ['mainView', { html: 'main.html' }],
+      ['taskView', { html: 'task.html' }],
+    ] as const;
+    for (const [view, decl] of views) {
+      const legacyRaw = { ...base, [view]: decl };
+      const optedInRaw = { ...base, [view]: { ...decl, detachHandshake: true } };
+      for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+        const legacyRes = validate(legacyRaw);
+        const optedInRes = validate(optedInRaw);
+        expect(legacyRes.ok).toBe(true);
+        expect(optedInRes.ok).toBe(true);
+        if (optedInRes.ok) {
+          expect(optedInRes.manifest[view]?.detachHandshake).toBe(true);
+        }
+        for (const invalid of [false, 'true', 1, null]) {
+          expect(validate({ ...base, [view]: { ...decl, detachHandshake: invalid } }).ok).toBe(false);
+        }
+      }
+      const desktopLegacy = validateGhostManifest(legacyRaw);
+      const desktopOptedIn = validateGhostManifest(optedInRaw);
+      expect(desktopLegacy.ok && desktopOptedIn.ok).toBe(true);
+      if (desktopLegacy.ok && desktopOptedIn.ok) {
+        expect(ghostPermissionItems(desktopOptedIn.manifest)).toEqual(
+          ghostPermissionItems(desktopLegacy.manifest),
+        );
+      }
+    }
+  });
 });
 
 describe('ghost · 宿主代启子进程(node.childSpawn,2026-07-23)', () => {

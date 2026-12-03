@@ -1,10 +1,21 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 export {
   GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
+  GHOST_PANEL_DETACH_DEADLINE_MS,
+  GHOST_PANEL_DETACH_READY_CHANNEL,
+  GHOST_PANEL_DETACH_REASONS,
+  GHOST_PANEL_LIFECYCLE_CHANNEL,
+  GHOST_PANEL_LIFECYCLE_PHASES,
   GHOST_SESSION_TASK_KINDS,
   buildGhostHostCapabilities,
   deriveGhostSessionContext,
   deriveGhostSessionTaskKind,
+  ghostViewSupportsDetachHandshake,
+  isGhostPanelDetachReadyMessage,
+  isGhostPanelDetachReason,
+  isGhostPanelLifecycleMessage,
+  parseGhostPanelDetachReadyMessage,
+  parseGhostPanelLifecycleMessage,
   toGhostSessionContextSnapshot,
   type BuildGhostHostCapabilitiesInput,
   type GhostHostCapabilitiesResult,
@@ -13,6 +24,11 @@ export {
   type GhostHostFeatureFlags,
   type GhostHostKind,
   type GhostHostSurfaces,
+  type GhostPanelDetachReadyMessage,
+  type GhostPanelDetachReason,
+  type GhostPanelLifecycleMessage,
+  type GhostPanelLifecyclePhase,
+  type GhostPanelViewKind,
   type GhostSessionContextInjected,
   type GhostSessionContextSnapshotInput,
   type GhostSessionRawSnapshot,
@@ -582,6 +598,8 @@ export interface GhostPanelDecl {
    * 未知键保留为声明数据；当前宿主只读取已实现的按钮。
    */
   systemButtons?: { maximize?: boolean; detach?: boolean; minimize?: boolean };
+  /** 显式声明支持卸载前 `will-detach` 存盘握手；缺省不发消息、不等待。只接受字面量 true。 */
+  detachHandshake?: true;
 }
 
 /** 应用级插件主视图可用的 Cindy 系统线性图标。枚举值与图标名保持一致。 */
@@ -631,6 +649,8 @@ export interface GhostMainViewDecl {
    * 一致性(共享写入方 / 版本号 / BroadcastChannel 同步)的插件才声明 true。
    */
   multiple?: true;
+  /** 显式声明支持卸载前 `will-detach` 存盘握手；缺省不发消息、不等待。只接受字面量 true。 */
+  detachHandshake?: true;
 }
 
 /**
@@ -649,6 +669,8 @@ export interface GhostTaskViewDecl {
    * `cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。
    */
   remote?: true;
+  /** 显式声明支持卸载前 `will-detach` 存盘握手；缺省不发消息、不等待。只接受字面量 true。 */
+  detachHandshake?: true;
 }
 
 /**
@@ -5077,14 +5099,18 @@ function validateGhostManifestInput(
         };
       }
     }
+    if (p.detachHandshake !== undefined && p.detachHandshake !== true) {
+      return { ok: false, reason: 'panel.detachHandshake 只接受字面量 true(不需要时省略)' };
+    }
     panel = {
-      ...unknownDeclarationFields(p, ['title', 'position', 'html', 'minWidth', 'defaultFraction', 'systemButtons']),
+      ...unknownDeclarationFields(p, ['title', 'position', 'html', 'minWidth', 'defaultFraction', 'systemButtons', 'detachHandshake']),
       ...(p.title !== undefined ? { title: p.title as string } : {}),
       ...(position !== undefined ? { position } : {}),
       html: p.html as string,
       ...(p.minWidth !== undefined ? { minWidth: p.minWidth as number } : {}),
       ...(p.defaultFraction !== undefined ? { defaultFraction: p.defaultFraction as number } : {}),
       ...(systemButtons !== undefined ? { systemButtons } : {}),
+      ...(p.detachHandshake === true ? { detachHandshake: true as const } : {}),
     };
   }
 
@@ -5128,6 +5154,9 @@ function validateGhostManifestInput(
     if (raw.mainView.multiple !== undefined && raw.mainView.multiple !== true) {
       return { ok: false, reason: 'mainView.multiple 只接受字面量 true(不需要时省略)' };
     }
+    if (raw.mainView.detachHandshake !== undefined && raw.mainView.detachHandshake !== true) {
+      return { ok: false, reason: 'mainView.detachHandshake 只接受字面量 true(不需要时省略)' };
+    }
     if (raw.mainView.side !== undefined) {
       if (raw.mainView.open !== 'sidebar') {
         return { ok: false, reason: "mainView.side 只在 open:'sidebar' 时有效,其它打开方式请移除" };
@@ -5137,7 +5166,7 @@ function validateGhostManifestInput(
       }
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple', 'detachHandshake']),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),
@@ -5146,6 +5175,7 @@ function validateGhostManifestInput(
         : {}),
       ...(raw.mainView.side !== undefined ? { side: raw.mainView.side as GhostTabSide } : {}),
       ...(raw.mainView.multiple === true ? { multiple: true as const } : {}),
+      ...(raw.mainView.detachHandshake === true ? { detachHandshake: true as const } : {}),
       html: raw.mainView.html,
     };
   }
@@ -5169,11 +5199,15 @@ function validateGhostManifestInput(
     if (raw.taskView.remote !== undefined && raw.taskView.remote !== true) {
       return { ok: false, reason: 'taskView.remote 只接受 true' };
     }
+    if (raw.taskView.detachHandshake !== undefined && raw.taskView.detachHandshake !== true) {
+      return { ok: false, reason: 'taskView.detachHandshake 只接受字面量 true(不需要时省略)' };
+    }
     taskView = {
-      ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote']),
+      ...unknownDeclarationFields(raw.taskView, ['html', 'title', 'remote', 'detachHandshake']),
       ...(raw.taskView.title !== undefined ? { title: raw.taskView.title } : {}),
       html: raw.taskView.html,
       ...(raw.taskView.remote === true ? { remote: true as const } : {}),
+      ...(raw.taskView.detachHandshake === true ? { detachHandshake: true as const } : {}),
     };
   }
 

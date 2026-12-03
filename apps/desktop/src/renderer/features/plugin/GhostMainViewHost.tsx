@@ -60,6 +60,7 @@ export function GhostMainViewHost() {
           html={manifest.mainView?.html}
           wallpaperCanvas
           allowMultiple={manifest.mainView?.multiple === true}
+          supportsDetachHandshake={manifest.mainView?.detachHandshake === true}
         />
       )}
     </section>

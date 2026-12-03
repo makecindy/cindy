@@ -6,6 +6,10 @@
 
 import { createLogger } from '@/lib/logger';
 import {
+  hasGhostPanelsForDetach,
+  prepareGhostPanelsForDetach,
+} from '@/cindy-brain/ghostPanelDetach';
+import {
   findGlobalTab,
   isGlobalTabId,
   rememberPluginWindowPlacement,
@@ -17,8 +21,10 @@ import { setActiveTab } from './store';
 import { getTabGroup, setGroupActiveTabId, setTabGroup, type TabGroupId } from './tabGroups';
 
 const log = createLogger('rightSidebar.moveTab');
+const latestMoveSeqByTab = new Map<string, number>();
+let nextMoveSeq = 0;
 
-export function moveTabToGroup(
+function commitMoveTabToGroup(
   tabId: string,
   target: TabGroupId,
   sessionId: string | null,
@@ -38,5 +44,30 @@ export function moveTabToGroup(
   }
   // 搬回右侧组而右侧栏正收着:展开它,否则页签"消失"了。
   if (target === 'right') requestRightSidebarVisibility('open', { animate: true });
+  return true;
+}
+
+export function moveTabToGroup(
+  tabId: string,
+  target: TabGroupId,
+  sessionId: string | null,
+): boolean {
+  if (getTabGroup(tabId) === target) return false;
+  const seq = ++nextMoveSeq;
+  if (!hasGhostPanelsForDetach([tabId], { reason: 'move' })) {
+    latestMoveSeqByTab.delete(tabId);
+    return commitMoveTabToGroup(tabId, target, sessionId);
+  }
+  latestMoveSeqByTab.set(tabId, seq);
+  void (async () => {
+    try {
+      await prepareGhostPanelsForDetach([tabId], { reason: 'move' });
+    } catch {
+      // 握手异常不改变原跨组移动结果。
+    }
+    if (latestMoveSeqByTab.get(tabId) !== seq) return;
+    latestMoveSeqByTab.delete(tabId);
+    commitMoveTabToGroup(tabId, target, sessionId);
+  })();
   return true;
 }

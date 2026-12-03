@@ -17,6 +17,10 @@ import { useNavigate } from 'react-router-dom';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { createLogger } from '@/lib/logger';
+import {
+  hasGhostPanelsForDetach,
+  prepareGhostPanelsForDetach,
+} from '@/cindy-brain/ghostPanelDetach';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import {
@@ -94,7 +98,8 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
   if (!tab || !api) return;
   // 弹出窗口里的 preload 同样暴露 api.open,但 main 只接受主窗 sender:副窗口退回侧边栏,
   // 且不记「窗口放置」(记了用户看不到窗口,后续点击还会按这份记忆继续尝试开窗)。
-  if (isSidebarTabWindow() || !api.open) {
+  const openApi = api.open;
+  if (isSidebarTabWindow() || !openApi) {
     setActiveGlobalTabId(tab.id);
     return;
   }
@@ -103,19 +108,31 @@ export function openPluginInWindow(ghost: InstalledGhost): void {
     void api.focus(tab.id).catch((err) => log.warn('focus plugin window failed', { err }));
     return;
   }
-  void api
-    .open({
+  const openWindow = () => {
+    void openApi({
       tabId: tab.id,
       sessionId: null,
       context: { workdir: null, remoteHostId: null },
       handoff: null,
-    })
-    .catch((err) => {
-      // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
-      log.warn('pop out plugin view failed', { instanceId, err });
-      rememberPluginWindowPlacement(instanceId, false);
-      setActiveGlobalTabId(tab.id);
-    });
+    }).catch((err) => {
+        // 没开成:撤销窗口放置记忆,页签回到侧边栏,避免留下错误记忆。
+        log.warn('pop out plugin view failed', { instanceId, err });
+        rememberPluginWindowPlacement(instanceId, false);
+        setActiveGlobalTabId(tab.id);
+      });
+  };
+  if (hasGhostPanelsForDetach([tab.id], { reason: 'popout' })) {
+    void (async () => {
+      try {
+        await prepareGhostPanelsForDetach([tab.id], { reason: 'popout' });
+      } catch {
+        // 握手异常不改变原弹出结果。
+      }
+      openWindow();
+    })();
+  } else {
+    openWindow();
+  }
 }
 
 /**
