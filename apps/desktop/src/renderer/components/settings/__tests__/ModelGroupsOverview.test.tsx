@@ -383,27 +383,50 @@ describe('ModelGroupsSection route edits', () => {
     return screen.findByTestId('model-group-route-detail');
   };
 
-  // Tier: unit. Old configs can keep an expanded model after its owning provider route disappears.
-  it('shows only the missing merged provider warning when its expanded model still exists', async () => {
-    const previous = config;
-    const merged = { id: 'auto:openai', model: 'src:sol' };
-    const token = beginProvidersRefresh();
-    const provider = { id: 'openai', name: 'OpenAI', connected: false, models: {} } as ProviderView;
-    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
-    config = { routes: [
-      { ...previous.routes[0]!, candidates: [{ ...SOL, merged }] },
-      { id: merged.model, name: 'Sol', strategy: 'order', candidates: [SOL], parent: { id: merged.id, name: 'OpenAI' } },
-    ] };
-    try {
-      const detail = await openDetail();
-      const row = detail.querySelector('[data-model-group-candidate="0"]')!;
-      expect(row.textContent).toContain('modelGroups.settings.mergedUnavailable');
-      expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
-    } finally {
-      config = previous;
-      act(() => invalidateProvidersSnapshot());
-    }
-  });
+  // Tier: unit, #15304. A saved merged reference can no longer expand. The tag-only
+  // regression missed the solid edge and the enabled-looking row in the real settings page.
+  it.each(['missing owner', 'missing model', 'empty model'] as const)(
+    'dims the merged reference and breaks its graph path when the configuration has a %s, without adding detail text', async (state) => {
+      const previous = config;
+      const merged = { id: 'auto:openai', model: 'src:sol' };
+      const child = {
+        id: merged.model, name: 'Sol', strategy: 'order' as const,
+        candidates: state === 'empty model' ? [] : [SOL], parent: { id: merged.id, name: 'OpenAI' },
+      };
+      const sibling = { ...child, id: 'src:terra', name: 'Terra', candidates: [TERRA] };
+      const token = beginProvidersRefresh();
+      const provider = { id: 'openai', name: 'OpenAI', connected: state !== 'missing owner', models: {} } as ProviderView;
+      commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+      config = {
+        routes: [{ ...previous.routes[0]!, candidates: [{ ...SOL, merged }] }, state === 'missing model' ? sibling : child],
+        sourceRoutes: state === 'missing owner' ? [] : [{ id: merged.id, name: 'OpenAI', strategy: 'order', sources: [SOL] }],
+      };
+      // Identify the one edge leaving the custom route even when the provider also has a route.
+      const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return new DOMRect(this.dataset.modelGroupNode === 'route:r1' ? 10 : 0, 0, 0, 0);
+      });
+      try {
+        Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) } } });
+        render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+        const map = screen.getByTestId('model-groups-map');
+        const source = map.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]')!;
+        expect(source.getAttribute('aria-label')).toContain('modelGroups.settings.mergedUnavailable');
+        expect(map.querySelector('svg path[d^="M10 0 C"]')?.getAttribute('stroke-dasharray')).toBe('3 3');
+        fireEvent.click(document.querySelector('[data-model-group-route="r1"]')!);
+        const detail = await screen.findByTestId('model-group-route-detail');
+        const row = detail.querySelector<HTMLElement>('[data-model-group-candidate="0"]')!;
+        expect(row.className).toContain('opacity-60');
+        expect(within(row).getByRole('switch').getAttribute('aria-checked')).toBe('true');
+        expect(within(row).queryAllByText('modelGroups.settings.mergedUnavailable')).toHaveLength(state === 'empty model' ? 0 : 1);
+        expect(row.textContent).not.toContain('modelGroups.settings.notConnected');
+        if (state === 'empty model') expect(row.textContent).toContain('modelGroups.sourceCount');
+      } finally {
+        bounds.mockRestore();
+        config = previous;
+        act(() => invalidateProvidersSnapshot());
+      }
+    },
+  );
 
   it('moves the clicked source even when the list has not caught up with the last move', async () => {
     let latest = config;
