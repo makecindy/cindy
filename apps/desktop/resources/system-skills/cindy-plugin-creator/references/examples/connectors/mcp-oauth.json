@@ -1,0 +1,27 @@
+{
+  "kind": "mcp",
+  "evidence": { "kind": "metadata", "reference": "fixture-mcp.json#/server" },
+  "endpoint": "https://catalog.example.test/mcp",
+  "tools": [
+    {
+      "name": "lookup_record",
+      "target": "catalog.lookup",
+      "description": "Look up a synthetic catalog record by ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "auth": {
+    "kind": "oauth",
+    "evidence": { "kind": "documentation", "reference": "https://docs.example.test/catalog/oauth#public-client" },
+    "authorizeUrl": "https://login.example.test/oauth/authorize",
+    "tokenUrl": "https://tokens.example.test/oauth/token",
+    "clientId": "synthetic-catalog-desktop",
+    "scopes": ["catalog.read"],
+    "resource": "https://catalog.example.test/mcp"
+  }
+}

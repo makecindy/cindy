@@ -15,6 +15,7 @@ export {
   handleMedia,
   sanitizeGhostSetupAssessment,
 } from './ghost/mcpServer.js';
+export { CINDY_FORGE_SCAFFOLD_TEMPLATES, forgeConnectorInputSchema } from './ghost/forgeConnectorInput.js';
 export type {
   CindyForgePackErrorCode,
   CindyForgePackResult,
@@ -24,6 +25,7 @@ export type {
   CindyForgePublishResult,
   CindyForgePublishStatusResult,
   CindyForgeScaffoldResult,
+  CindyForgeScaffoldRequest,
   CindyForgeScaffoldTemplate,
   CindyGhostCallErrorCode,
   CindyGhostCallResult,
