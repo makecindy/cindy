@@ -19,6 +19,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from 'node:stream';
 
 import {
+  appendProviderRequestPath,
   resolvePiModelRoute,
   storedCustomProviderId,
   type CustomProviderConfig,
@@ -148,20 +149,21 @@ function allowedInferencePath(protocol: GhostHarnessModelProtocol): string {
 }
 
 function resolveUpstreamEndpointUrl(route: PluginHarnessModelProxyRoute, incomingPath: string): string {
-  const base = route.upstreamBaseUrl.replace(/\/+$/, '');
+  const baseUrl = route.upstreamBaseUrl.trim();
   if (route.requestPath) {
     const rel = route.requestPath.startsWith('/') ? route.requestPath : `/${route.requestPath}`;
-    return `${base}${rel}`;
+    return appendProviderRequestPath(baseUrl, rel);
   }
+  const parsedBase = new URL(baseUrl);
+  const normalizedBasePath = parsedBase.pathname.replace(/\/+$/, '');
   const suffix = incomingPath.startsWith('/v1/') ? incomingPath.slice('/v1'.length) : incomingPath;
-  // If baseUrl already ends with /v1, append `/responses` (not `/v1/responses`).
-  if (/\/v\d+$/i.test(base)) {
-    return `${base}${suffix}`;
-  }
-  if (route.protocol === 'anthropic-messages') {
-    return `${base}${incomingPath}`;
-  }
-  return `${base}${suffix}`;
+  // If baseUrl pathname already ends with /v<n>, append `/responses` (not `/v1/responses`).
+  const targetPath = /\/v\d+$/i.test(normalizedBasePath)
+    ? suffix
+    : route.protocol === 'anthropic-messages'
+      ? incomingPath
+      : suffix;
+  return appendProviderRequestPath(baseUrl, targetPath);
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, closeConnection = false): void {

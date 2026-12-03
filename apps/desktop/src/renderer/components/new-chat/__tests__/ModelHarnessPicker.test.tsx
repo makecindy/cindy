@@ -319,5 +319,22 @@ describe('model harness choices', () => {
         { source: 'user', auth: { native: null } },
       ),
     ).toEqual([grokEngine]);
+
+    // Taken-out separate account provider views (`~suffix` / `accountProviderOf`) must never appear
+    // as host-routed harness candidates; only the underlying harness does.
+    const takenOutAccountView = {
+      ...grokEngine,
+      key: '_root__grok-acp:grok~abcd1234',
+      providerId: 'acp-plugin:_root__grok-acp:grok~abcd1234',
+      accountProviderOf: '_root__grok-acp:grok',
+    };
+    expect(
+      matchingHostRoutedPluginHarnesses(
+        [grokEngine, takenOutAccountView],
+        { providerId: 'xai', capabilities: responsesCaps },
+        null,
+        { source: 'builtin', auth: { native: 'xai' } },
+      ),
+    ).toEqual([grokEngine]);
   });
 });

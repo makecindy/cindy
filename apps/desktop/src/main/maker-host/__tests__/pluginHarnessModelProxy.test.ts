@@ -421,4 +421,60 @@ describe('pluginHarnessModelProxy', () => {
       expect(parsePluginEngineProviderId(invalid)).toBeNull();
     }
   });
+
+  it('preserves baseUrl query parameters when appending both custom requestPath and default inference paths', async () => {
+    const requestedUrls: string[] = [];
+    const customPathProxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'my-custom',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://custom.example/api?tenant=alpha',
+        requestPath: '/infer?mode=fast',
+        upstreamModelId: 'grok-4',
+        resolveUpstreamHeaders: async () => ({ authorization: 'Bearer sk-1' }),
+      },
+      {
+        outboundFetch: async (input) => {
+          requestedUrls.push(String(input));
+          return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+        },
+      },
+    );
+    const defaultPathProxy = await openPluginHarnessModelProxy(
+      {
+        providerId: 'my-custom',
+        protocol: 'openai-responses',
+        upstreamBaseUrl: 'https://custom.example/v1?tenant=beta',
+        upstreamModelId: 'grok-4',
+        resolveUpstreamHeaders: async () => ({ authorization: 'Bearer sk-2' }),
+      },
+      {
+        outboundFetch: async (input) => {
+          requestedUrls.push(String(input));
+          return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+        },
+      },
+    );
+
+    try {
+      const r1 = await fetch(`${customPathProxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${customPathProxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4', input: [] }),
+      });
+      const r2 = await fetch(`${defaultPathProxy.url}/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${defaultPathProxy.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'grok-4', input: [] }),
+      });
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(requestedUrls).toEqual([
+        'https://custom.example/api/infer?tenant=alpha&mode=fast',
+        'https://custom.example/v1/responses?tenant=beta',
+      ]);
+    } finally {
+      await Promise.all([customPathProxy.close(), defaultPathProxy.close()]);
+    }
+  });
 });

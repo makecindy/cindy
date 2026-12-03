@@ -218,11 +218,18 @@ function toView(harness: PluginHarness, key = harness.key, declared = harness.na
  */
 function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
-  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => ({
-    ...toView(harness, `${harness.key}~${suffix}`, identity ? `${harness.name} · ${identity}` : `${harness.name} ${index + 2}`),
-    accountProviderOf: harness.key,
-    remoteUse: { supported: false, enabled: false, shareSupported: false },
-  }));
+  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
+    const { hostModelRouting: _omitHostModelRouting, ...view } = toView(
+      harness,
+      `${harness.key}~${suffix}`,
+      identity ? `${harness.name} · ${identity}` : `${harness.name} ${index + 2}`,
+    );
+    return {
+      ...view,
+      accountProviderOf: harness.key,
+      remoteUse: { supported: false, enabled: false, shareSupported: false },
+    };
+  });
 }
 
 export function listPluginEngineViews(): PluginEngineView[] {

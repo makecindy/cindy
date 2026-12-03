@@ -133,6 +133,7 @@ export function matchingHostRoutedPluginHarnesses<T extends PluginEngineChoice>(
   const targetDevice = deviceId ?? null;
   return engines.filter((engine) => {
     if (!engine.hostModelRouting?.protocols.length) return false;
+    if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
     if ((engine.deviceId ?? null) !== targetDevice) return false;
     const allowedProviders = engine.hostModelRouting.providers;
