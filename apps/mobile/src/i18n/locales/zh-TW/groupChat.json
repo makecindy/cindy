@@ -89,6 +89,8 @@
   "timeline": {
     "newMessages_one": "{{count}} 則新訊息",
     "newMessages_other": "{{count}} 則新訊息",
+    "today": "今天",
+    "yesterday": "昨天",
     "emptyTitle": "群聊裡還沒有訊息",
     "emptyDescription": "說一句話開始，夥伴們會接著聊。@ 某位夥伴就只讓它回答。",
     "roundEnded": "夥伴們說完了",

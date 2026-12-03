@@ -89,6 +89,8 @@
   "timeline": {
     "newMessages_one": "{{count}} 条新消息",
     "newMessages_other": "{{count}} 条新消息",
+    "today": "今天",
+    "yesterday": "昨天",
     "emptyTitle": "群里还没有消息",
     "emptyDescription": "说一句话开始，伙伴们会接着聊。@ 某位伙伴就只让它回答。",
     "roundEnded": "伙伴们说完了",

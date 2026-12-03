@@ -1544,7 +1544,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => collapseBotGroupMemberJoined(rows),
     [rows],
   );
-  const layout = useMemo(() => layoutBotGroupTimeline(displayRows), [displayRows]);
+  const layout = useMemo(
+    () => layoutBotGroupTimeline(displayRows, { unreadBoundaryId: firstUnreadId }),
+    [displayRows, firstUnreadId],
+  );
   const stepNumbers = useMemo(() => botGroupHandoffStepNumbers(realMessages, planById), [realMessages, planById]);
   /** Finish time of each done step (1-based) per plan, from the hand-off messages; stable per content. */
   const doneAtCache = useRef(new Map<string, { key: string; value: ReadonlyMap<number, number> }>());
@@ -1815,6 +1818,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   pluginUi={pluginUi}
                   message={message}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}
+                  inlineDate={rowLayout?.inlineDate ?? false}
                   authorName={authorName}
                   avatar={identity ? avatarById.get(identity.botId) : undefined}
                   ownerOf={owned || undefined}
