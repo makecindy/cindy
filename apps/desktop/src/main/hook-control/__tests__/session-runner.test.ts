@@ -733,7 +733,7 @@ describe('hook task model selection on next send', () => {
     { model: 'chatgpt/gpt-5.4', effort: 'high' as const, fastMode: true, stale: false },
     { model: 'xai/grok-4.6', effort: undefined, fastMode: false, stale: true },
   ])('hydrates X companion bridge preferences for $model', async ({ model, effort, fastMode, stale }) => {
-    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' }, cancelSignal: new AbortController().signal });
+    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' } });
     if (stale) {
       setSessionEffort(req.sessionId, 'high');
       setSessionFastMode(req.sessionId, true);
@@ -763,8 +763,9 @@ describe('hook task model selection on next send', () => {
   // a paused profile must never reach the provider (unit, production runner).
   it('preserves X companion model options and blocks unavailable companions', async () => {
     const runner = createMakerHookSessionRunner({ log });
-    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' } });
+    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' }, cancelSignal: new AbortController().signal });
     expect((await runner.run(req)).status).toBe('ok');
+    expect(req.cancelSignal).toBeInstanceOf(AbortSignal);
     expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId, req.cancelSignal);
     expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       model: 'meta-model', effort: 'high', fastMode: true,
