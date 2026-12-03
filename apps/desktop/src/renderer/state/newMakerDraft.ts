@@ -695,7 +695,11 @@ function sanitize(raw: unknown): NewMakerDraft {
     sourcePinned: r.sourcePinned === true,
     remoteTargetSourcePinned: false,
     pluginEngine: syncedPluginEngine,
-    pluginEngineSourcePinned: Boolean(syncedPluginEngine && r.pluginEngineSourcePinned === true),
+    // 旧版主干草稿把插件引擎单选的固定标记存在根级 `sourcePinned`，独立标记缺失时沿用它；
+    // 新版显式写入布尔值（含 false）时一律尊重独立标记。
+    pluginEngineSourcePinned: syncedPluginEngine
+      ? (typeof r.pluginEngineSourcePinned === 'boolean' ? r.pluginEngineSourcePinned : r.sourcePinned === true)
+      : false,
   };
 }
 
@@ -1335,6 +1339,36 @@ export function patchDraft(patch: Partial<NewMakerDraft>): void {
 }
 
 /**
+ * 仅调整当前生效插件引擎模型的思考深度：先合入跨窗口最新持久化状态，再按
+ * (deviceId, providerId, modelId) 核对当前选中的插件引擎是否仍为同一来源。
+ * 仍匹配时只更新 effort，保留既有 modelGroup 与固定标记；若另一窗口已切走来源或模型，
+ * 则保留新选择并同步内存视图，不做覆写。
+ */
+export function updatePluginEngineEffortIfCurrent(
+  selection: Pick<PluginEngineSelection, 'providerId' | 'deviceId' | 'modelId' | 'effort'>,
+): boolean {
+  rebaseStoredDefaultTuplePreference();
+  const previous = currentDraft.pluginEngine;
+  const matchesCurrent =
+    Boolean(previous)
+    && previous!.providerId === selection.providerId
+    && (previous!.deviceId ?? null) === (selection.deviceId ?? null)
+    && previous!.modelId === selection.modelId;
+  if (!matchesCurrent) {
+    emit();
+    return false;
+  }
+  const effort = selection.effort ?? previous!.effort;
+  patchDraft({
+    pluginEngine: {
+      ...previous!,
+      ...(effort ? { effort } : {}),
+    },
+  });
+  return true;
+}
+
+/**
  * 仅在合入跨窗口持久状态后、当前远程内置来源（或非持久远程 Agent 设备）仍属于本次确认失效的设备时才清理并恢复原本机默认。
  * 若另一窗口已切到其他可用设备或本机模型，只收敛内存视图，不覆写新选择。
  */
@@ -1524,7 +1558,7 @@ export function isDraftSourcePinned(
   if (draft.pluginEngine) {
     return typeof draft.pluginEngineSourcePinned === 'boolean'
       ? draft.pluginEngineSourcePinned
-      : false;
+      : draft.sourcePinned === true;
   }
   if (draft.remoteModelChoice) {
     return typeof draft.remoteModelChoice.sourcePinned === 'boolean'

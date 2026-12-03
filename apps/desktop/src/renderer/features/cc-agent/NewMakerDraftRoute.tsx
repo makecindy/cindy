@@ -162,6 +162,7 @@ import {
   resolveBuiltinVendorPermissionMode,
   setDraftPermissionMode,
   patchDraft,
+  updatePluginEngineEffortIfCurrent,
   clearUnavailableRemoteAgentDevice,
   clearUnavailableRemotePluginEngine,
   isDraftSourcePinned,
@@ -1599,13 +1600,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           selectPluginEngine(selection);
           return;
         }
-        const effort = selection.effort ?? previous.effort;
-        patchDraft({
-          pluginEngine: {
-            ...previous,
-            ...(effort ? { effort } : {}),
-          },
-        });
+        updatePluginEngineEffortIfCurrent(selection);
       };
       return {
         engines: pluginEngineChoices,

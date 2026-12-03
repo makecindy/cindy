@@ -2848,6 +2848,19 @@ describe('controlled-computer plugin engine submission', () => {
       forgetRemoteAlternateDraftModel: vi.fn(),
       getDraft: () => localDraft,
       patchDraft: localPatchDraft,
+      updatePluginEngineEffortIfCurrent: (selection: PluginEngineSelection) => {
+        const previous = localDraft.pluginEngine;
+        if (
+          previous?.providerId !== selection.providerId
+          || (previous.deviceId ?? null) !== (selection.deviceId ?? null)
+          || previous.modelId !== selection.modelId
+        ) {
+          return false;
+        }
+        const effort = selection.effort ?? previous.effort;
+        localPatchDraft({ pluginEngine: { ...previous, ...(effort ? { effort } : {}) } });
+        return true;
+      },
       getDraftPermissionPreference: () => 'default',
       isPluginEnginePermissionModeId: () => true,
       setDlSel: vi.fn(),
@@ -2981,5 +2994,251 @@ describe('controlled-computer plugin engine submission', () => {
       })();
     expect(buildModelGroupsProps(remoteSel?.selection ?? null)?.memberPinned).toBe(true);
     expect(buildModelGroupsProps(null)?.memberPinned).toBe(false);
+  });
+
+  // Review #14634 (6162605278) P2 · unit: legacy main@338d79ec34 ACP drafts saved concrete
+  // source pinning on root `sourcePinned: true` without `pluginEngineSourcePinned`. Minimal
+  // failure: reloading that record reset `pluginEngineSourcePinned` to false so first-message
+  // submission re-entered a merged source route prioritizing Computer B. Must preserve legacy
+  // root pin while honoring explicit new-format `pluginEngineSourcePinned: false`.
+  it('preserves legacy ACP sourcePinned on reload so ordinary send stays on Computer A', async () => {
+    const storage = new Map<string, string>();
+    const stubDraftStorage = () => {
+      vi.stubGlobal('window', { localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      } });
+    };
+    stubDraftStorage();
+    const ownerId = 'owner-legacy-acp-pin';
+    const acpProviderId = 'acp-plugin:agy-plugin:agy';
+    const acpModelId = 'gemini-3-pro';
+    try {
+      draftStore.__resetForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      draftStore.patchDraft({
+        modelGroup: null,
+        pluginEngine: {
+          providerId: acpProviderId,
+          deviceId: 'computer-a',
+          modelId: acpModelId,
+          effort: 'medium',
+        },
+        pluginEngineSourcePinned: true,
+      });
+      const storageKey = [...storage.keys()][0]!;
+      // 1. Legacy record from main@338d79ec34: root sourcePinned=true, no pluginEngineSourcePinned.
+      const legacyRecord = JSON.parse(storage.get(storageKey)!) as Record<string, unknown>;
+      legacyRecord.sourcePinned = true;
+      delete legacyRecord.pluginEngineSourcePinned;
+      storage.set(storageKey, JSON.stringify(legacyRecord));
+
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      const reloaded = draftStore.getDraft();
+      expect(reloaded.pluginEngine).toMatchObject({
+        providerId: acpProviderId,
+        deviceId: 'computer-a',
+        modelId: acpModelId,
+        effort: 'medium' as const,
+      });
+      expect(reloaded.pluginEngineSourcePinned).toBe(true);
+      expect(draftStore.isDraftSourcePinned(reloaded)).toBe(true);
+
+      // Ordinary first-message submission must keep Computer A and not invoke the merged route preferring B.
+      const activePluginEngine = {
+        ...syntheticPluginEngine,
+        engine: {
+          ...syntheticPluginEngine.engine,
+          providerId: acpProviderId,
+          deviceId: 'computer-a',
+          name: 'Antigravity',
+          models: [{ id: acpModelId, displayName: 'Gemini 3 Pro', efforts: ['low' as const, 'medium' as const, 'high' as const] }],
+        },
+        modelId: acpModelId,
+        effort: 'medium' as const,
+      };
+      const sourceRoutes: ModelGroupsConfig = { routes: [{
+        id: 'src:antigravity|gemini-3-pro',
+        name: 'Gemini 3 Pro',
+        strategy: 'order',
+        parent: { id: 'merged-acp', name: 'Merged ACP' },
+        candidates: [
+          { agentKind: 'acp', providerId: acpProviderId, model: acpModelId, agentDeviceId: 'computer-b' },
+          { agentKind: 'acp', providerId: acpProviderId, model: acpModelId, agentDeviceId: 'computer-a' },
+        ],
+      }] };
+      const routePrefersB: ModelGroupResolveResult = {
+        outcome: 'routed', groupName: 'Merged ACP', modelName: acpModelId, sourceName: 'Computer B',
+        route: { agentKind: 'acp', providerId: acpProviderId, model: acpModelId, agentDeviceId: 'computer-b' },
+        why: 'order', quota: null, trace: [], decisionId: 'prefer-computer-b',
+      };
+      const result = await submit({
+        activePluginEngine,
+        sourceRoutes,
+        modelGroupRoute: routePrefersB,
+        sourcePinnedDraft: reloaded,
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.environment.resolveDraftModelGroup).not.toHaveBeenCalled();
+      expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({
+        agentKind: 'acp',
+        providerId: acpProviderId,
+        model: acpModelId,
+        agentDeviceId: 'computer-a',
+      });
+
+      // 2. Explicit new-format `pluginEngineSourcePinned: false` must stay unpinned even if root `sourcePinned: true`.
+      stubDraftStorage();
+      storage.set(storageKey, JSON.stringify({
+        ...legacyRecord,
+        sourcePinned: true,
+        pluginEngineSourcePinned: false,
+      }));
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      const explicitUnpinned = draftStore.getDraft();
+      expect(explicitUnpinned.pluginEngineSourcePinned).toBe(false);
+      expect(draftStore.isDraftSourcePinned(explicitUnpinned)).toBe(false);
+    } finally {
+      draftStore.__resetForTest();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // Review #14634 (6162605278) P2 · unit: two independent newMakerDraft store instances sharing
+  // localStorage. Minimal failure: Window 1 shows ACP on Computer A, Window 2 switches the same
+  // engine to Computer B and saves; before the storage event reaches Window 1, clicking the quick
+  // effort control in Window 1 must rebase and keep Computer B instead of overwriting it back to A.
+  it('keeps another window’s newer ACP execution computer when a stale window adjusts effort', async () => {
+    const storage = new Map<string, string>();
+    const stubDraftStorage = () => {
+      vi.stubGlobal('window', { localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+        removeItem: (key: string) => storage.delete(key),
+      } });
+    };
+    stubDraftStorage();
+    const ownerId = 'owner-dual-win-acp-effort';
+    const acpProviderId = 'acp-plugin:agy-plugin:agy';
+    const acpModelId = 'gemini-3-pro';
+    try {
+      // reset-modules: isolate two independent renderer window newMakerDraft stores sharing one localStorage.
+      vi.resetModules();
+      const win1 = await import('../../../state/newMakerDraft');
+      win1.__resetForTest();
+      win1.setNewMakerDraftOwner(ownerId);
+      win1.patchDraft({
+        pluginEngine: {
+          providerId: acpProviderId,
+          deviceId: 'computer-a',
+          modelId: acpModelId,
+          effort: 'medium',
+        },
+        modelGroup: { type: 'route', id: 'src:antigravity|gemini-3-pro' },
+        pluginEngineSourcePinned: false,
+      });
+
+      // reset-modules: second independent window store reading the same shared localStorage.
+      vi.resetModules();
+      const win2 = await import('../../../state/newMakerDraft');
+      win2.setNewMakerDraftOwner(ownerId);
+      expect(win2.getDraft().pluginEngine?.deviceId).toBe('computer-a');
+
+      // Window 2 switches the same ACP engine to Computer B and saves (storage event not yet delivered to Window 1).
+      win2.patchDraft({
+        pluginEngine: {
+          providerId: acpProviderId,
+          deviceId: 'computer-b',
+          modelId: acpModelId,
+          effort: 'low',
+        },
+        modelGroup: { type: 'route', id: 'src:antigravity|gemini-3-pro' },
+        pluginEngineSourcePinned: false,
+      });
+      expect(win1.getDraft().pluginEngine?.deviceId).toBe('computer-a');
+
+      const buildPropsForStore = (store: typeof win1, displayedDeviceId: string) => {
+        const activePluginEngine = {
+          ...syntheticPluginEngine,
+          engine: {
+            ...syntheticPluginEngine.engine,
+            providerId: acpProviderId,
+            deviceId: displayedDeviceId,
+          },
+          modelId: acpModelId,
+          effort: store.getDraft().pluginEngine?.effort ?? 'medium',
+        };
+        return runInNewContext(executable('pluginEnginesProps'), {
+          pluginEnginesAllowed: true,
+          controlledPluginEnginesAllowed: false,
+          effectiveDeviceLinkDeviceId: null,
+          pluginEngineList: [activePluginEngine.engine],
+          pluginEngineDevices: [],
+          pluginEngineChoices: [activePluginEngine.engine],
+          activePluginEngine,
+          dlPluginEngine: null,
+          readPluginEngineCatalogues: vi.fn(),
+          setAlternateModel: vi.fn(),
+          forgetRemoteAlternateDraftModel: vi.fn(),
+          getDraft: store.getDraft,
+          patchDraft: store.patchDraft,
+          updatePluginEngineEffortIfCurrent: store.updatePluginEngineEffortIfCurrent,
+          getDraftPermissionPreference: store.getDraftPermissionPreference,
+          isPluginEnginePermissionModeId: () => true,
+          setDlSel: vi.fn(),
+          dlSeedKeyRef: { current: null },
+          dlSeedCapabilitiesRef: { current: null },
+          dlRuntimeTouchedRef: { current: false },
+          dlExplicitChoiceRef: { current: false },
+          setRemoteDraftPluginEngine: vi.fn(),
+          remoteDraftPermissionForDevice: null,
+          remoteDraftPermissionRef: { current: null },
+        })();
+      };
+
+      // Stale Window 1 adjusts effort on displayed Computer A -> must NOT overwrite Computer B in storage.
+      const win1Props = buildPropsForStore(win1, 'computer-a');
+      win1Props.onSelectEffort({
+        providerId: acpProviderId,
+        deviceId: 'computer-a',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      expect(draftStore.getDraft().pluginEngine).toMatchObject({
+        providerId: acpProviderId,
+        deviceId: 'computer-b',
+        modelId: acpModelId,
+        effort: 'low',
+      });
+      expect(win1.getDraft().pluginEngine?.deviceId).toBe('computer-b');
+
+      // Matching Window 2 adjusts effort on current Computer B -> persists effort while keeping modelGroup/unpinned.
+      const win2Props = buildPropsForStore(win2, 'computer-b');
+      win2Props.onSelectEffort({
+        providerId: acpProviderId,
+        deviceId: 'computer-b',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+      draftStore.__reloadForTest();
+      draftStore.setNewMakerDraftOwner(ownerId);
+      expect(draftStore.getDraft().pluginEngine).toMatchObject({
+        providerId: acpProviderId,
+        deviceId: 'computer-b',
+        modelId: acpModelId,
+        effort: 'high',
+      });
+      expect(draftStore.getDraft().modelGroup).toEqual({ type: 'route', id: 'src:antigravity|gemini-3-pro' });
+      expect(draftStore.getDraft().pluginEngineSourcePinned).toBe(false);
+    } finally {
+      draftStore.__resetForTest();
+      vi.unstubAllGlobals();
+    }
   });
 });
