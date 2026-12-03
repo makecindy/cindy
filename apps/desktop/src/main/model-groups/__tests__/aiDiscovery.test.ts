@@ -10,6 +10,10 @@ import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 import { buildAiModelGroupDiscovery } from '../aiDiscovery';
 
 describe('buildAiModelGroupDiscovery', () => {
+  // Keep all account data synthetic while exercising the same redaction contract.
+  const fixtureEmail = 'route-account@example.test';
+  const fixtureProviderId = `anthropic~fixture-account:${fixtureEmail}`;
+  const fixtureProviderName = `Synthetic Subscription (${fixtureEmail})`;
   const config: ModelGroupsConfig = {
     routes: [
       {
@@ -21,7 +25,7 @@ describe('buildAiModelGroupDiscovery', () => {
         candidates: [
           {
             agentKind: 'cc',
-            providerId: 'anthropic~acct_secret_email@corp.com',
+            providerId: fixtureProviderId,
             model: 'claude-opus-4-6',
           },
           {
@@ -58,7 +62,7 @@ describe('buildAiModelGroupDiscovery', () => {
         parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6' },
         strategy: 'expiring',
         candidates: [
-          { agentKind: 'cc', providerId: 'anthropic~acct_secret_email@corp.com', model: 'claude-opus-4-6' },
+          { agentKind: 'cc', providerId: fixtureProviderId, model: 'claude-opus-4-6' },
         ],
       },
     ],
@@ -67,15 +71,15 @@ describe('buildAiModelGroupDiscovery', () => {
         id: 'auto:anthropic',
         name: 'Anthropic',
         strategy: 'expiring',
-        sources: [{ providerId: 'anthropic~acct_secret_email@corp.com' }],
+        sources: [{ providerId: fixtureProviderId }],
       },
     ],
   };
 
   const providers = [
     {
-      id: 'anthropic~acct_secret_email@corp.com',
-      name: 'Dash Work Subscription (dash@corp.com)',
+      id: fixtureProviderId,
+      name: fixtureProviderName,
       connected: true,
       models: {
         'claude-code': [{ id: 'claude-opus-4-6', name: 'Claude Opus 4.6', disabled: false }],
@@ -134,9 +138,9 @@ describe('buildAiModelGroupDiscovery', () => {
     ]);
 
     const serialized = JSON.stringify(result);
-    expect(serialized).not.toContain('dash@corp.com');
-    expect(serialized).not.toContain('Dash Work Subscription');
-    expect(serialized).not.toContain('acct_secret_email');
+    expect(serialized).not.toContain(fixtureEmail);
+    expect(serialized).not.toContain(fixtureProviderName);
+    expect(serialized).not.toContain(fixtureProviderId);
     expect(serialized).not.toContain('mac-studio-secret');
     expect(serialized).not.toContain('hidden-route');
     expect(serialized).not.toContain('claude-sonnet-4-6');
