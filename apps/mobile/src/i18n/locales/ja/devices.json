@@ -1091,7 +1091,8 @@
     "bots": "メッセージボット",
     "botsNote": "インポート後、{{source}} のこれらのボットは停止し、仲間が引き継ぎます。",
     "sourceDisabled": "元から停止中",
-    "botOwner": "オーナー ID {{id}}"
+    "botOwner": "オーナー ID {{id}}",
+    "loading": "インストール済みの Agent を確認中…"
   },
   "glance": {
     "open": "{{name}}の近況",

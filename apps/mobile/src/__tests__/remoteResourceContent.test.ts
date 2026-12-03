@@ -25,6 +25,15 @@ describe('resource content through the actual mobile API boundary', () => {
   it('does not advertise module-specific editors from the generic shell', () => {
     expect(MOBILE_REMOTE_RESOURCE_PRIMITIVES).toEqual(['status', 'session-link', 'session-controls']);
   });
+  it('advertises extended session sources on the import action itself', async () => {
+    const invoke = vi.fn(async () => ({ result: {} })) as RemoteInvoke;
+    await invokeRemoteResourceAction(invoke, { deviceId: 'host', deviceName: 'Mac' }, {
+      collectionId: 'session-import', actionId: 'import', input: { keys: ['antigravity:thread'] },
+    }, 'en');
+    expect(vi.mocked(invoke).mock.calls[0]![2]).toMatchObject([{
+      client: { primitives: [...MOBILE_REMOTE_RESOURCE_PRIMITIVES, 'session-import', 'session-import-sources-v2'] },
+    }]);
+  });
   it('advertises group reading and execution only at group discovery and group action boundaries', async () => {
     const invoke = vi.fn(async () => ({ collections: [] })) as RemoteInvoke;
     const target = { deviceId: 'host', deviceName: 'Mac' };

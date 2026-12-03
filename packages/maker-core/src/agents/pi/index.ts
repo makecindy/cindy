@@ -6141,6 +6141,9 @@ export class PiAgent extends BaseAgent {
         if (proxy) {
           spawnEnv.HTTPS_PROXY = proxy;
           spawnEnv.https_proxy = proxy;
+          // 与 @cindy/anthropic-compat-proxy 的 CINDY_CLI_PROXY_BRIDGE_ENV_KEY 同名；
+          // maker-core 不反向依赖该包，保持常量口径一致，避免临时桥泄漏给新 Cindy 实例。
+          spawnEnv.CINDY_CLI_PROXY_BRIDGE_URL = proxy;
         }
       }
       mergeLoopbackNoProxy(spawnEnv, remote ? nativeProviders : []);

@@ -1091,7 +1091,8 @@
     "bots": "消息机器人",
     "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
     "sourceDisabled": "原来已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "主人 ID {{id}}",
+    "loading": "正在查找已安装的 Agent…"
   },
   "glance": {
     "open": "{{name}}的近况",

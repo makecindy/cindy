@@ -23,6 +23,8 @@ export interface FirstRunGuideState extends FirstRunGuideContext {
   parked: boolean;
   /** Bumps on every open so the guide restarts from a clean state. */
   session: number;
+  /** Buddy names imported while this guide session was active. */
+  importedCompanions: readonly string[];
 }
 
 let state: FirstRunGuideState = {
@@ -32,6 +34,7 @@ let state: FirstRunGuideState = {
   manual: false,
   migration: false,
   legacyMigrated: false,
+  importedCompanions: [],
 };
 // One handoff belongs to one guide opening. Dialogs claim it before authorizing;
 // their actual completion, not a credential push, decides when to return.
@@ -46,12 +49,19 @@ function emit(next: FirstRunGuideState): void {
 
 export function openFirstRunGuide(context: FirstRunGuideContext): void {
   connectionWait = null;
-  emit({ ...context, open: true, parked: false, session: state.session + 1 });
+  emit({ ...context, open: true, parked: false, session: state.session + 1, importedCompanions: [] });
 }
 
 export function closeFirstRunGuide(): void {
   connectionWait = null;
-  if (state.open) emit({ ...state, open: false, parked: false });
+  if (state.open) emit({ ...state, open: false, parked: false, importedCompanions: [] });
+}
+
+export function notifyFirstRunGuideCompanionImported(name: string): void {
+  if (!state.open) return;
+  const trimmed = name.trim();
+  if (!trimmed || state.importedCompanions.includes(trimmed)) return;
+  emit({ ...state, importedCompanions: [...state.importedCompanions, trimmed] });
 }
 
 export function parkFirstRunGuide(): void {
