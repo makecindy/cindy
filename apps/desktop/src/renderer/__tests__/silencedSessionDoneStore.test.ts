@@ -5,6 +5,7 @@ import {
   clearSchedulerOwnedRun,
   clearCompletedSilencedRunForNewActivity,
   clearSilencedRun,
+  getInflightSilencedSessionIdsSnapshot,
   getScheduleRunSessionAttentionBaseline,
   getSilencedRunSessionIdForAttentionFallback,
   isSessionTerminalNotificationOwnedByScheduler,
@@ -19,6 +20,7 @@ import {
   restoreRecentlyReadSilentMarkers,
   scheduleClearSchedulerOwnedRun,
   scheduleClearSilencedRun,
+  subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
 
 describe('silencedSessionDoneStore', () => {
@@ -448,6 +450,46 @@ describe('silencedSessionDoneStore', () => {
         expect(isSessionDoneSilenced('session-a')).toBe(false);
         expect(isSessionDoneSilenced('session-b')).toBe(true);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('in-flight silenced session subscription', () => {
+    it('tracks active silenced runs and drops them as soon as terminal linger starts without notifying for already-completed restorations', () => {
+      vi.useFakeTimers();
+      const listener = vi.fn();
+      const unsubscribe = subscribeInflightSilencedSessionIds(listener);
+      try {
+        expect(getInflightSilencedSessionIdsSnapshot().size).toBe(0);
+
+        markNextSessionDoneSilenced('run-1', 'session-1');
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-1')).toBe(true);
+        expect(listener).toHaveBeenCalledTimes(1);
+
+        // Entering terminal linger drops the session from the in-flight snapshot while keeping done-suppression alive.
+        scheduleClearSilencedRun('run-1', MARKER_TERMINAL_LINGER_MS);
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-1')).toBe(false);
+        expect(isSessionDoneSilenced('session-1')).toBe(true);
+        expect(listener).toHaveBeenCalledTimes(2);
+
+        // Restoring an already-completed recently-read silent run must not transiently fire an in-flight update.
+        listener.mockClear();
+        restoreRecentlyReadSilentMarkers(
+          [{ runId: 'run-done', sessionId: 'session-done', status: 'success', readAt: 9_800 }],
+          10_000,
+          () => false,
+        );
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-done')).toBe(false);
+        expect(listener).not.toHaveBeenCalled();
+
+        // Explicit clear of an active silenced run removes and notifies.
+        markNextSessionDoneSilenced('run-2', 'session-2');
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-2')).toBe(true);
+        clearSilencedRun('run-2');
+        expect(getInflightSilencedSessionIdsSnapshot().has('session-2')).toBe(false);
+      } finally {
+        unsubscribe();
         vi.useRealTimers();
       }
     });

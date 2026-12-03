@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createElement, useState } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cleanup, render, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -71,6 +71,8 @@ vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     ensureInitialMessages: vi.fn(),
     hasPausedQueue: () => false,
+    hasPendingIssueConfirm: () => false,
+    hasQueuedInput: () => false,
     subscribeAll: () => () => {},
     getRunningSnapshot: () => new Map(),
   },

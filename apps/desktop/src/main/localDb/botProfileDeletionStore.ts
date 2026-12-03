@@ -6,6 +6,8 @@ export async function commitBotProfileDeletion(input: {
   botId: string;
   sessionIds: string[];
   keepTaskHistory: boolean;
+  projectSessionIds?: string[];
+  assertCurrent?(): void;
 }): Promise<{ sessionIds: string[]; status: 'archived' | 'deleted' }> {
   const client = getDbClient();
   const owner = activeOwnerScopeKey();
@@ -14,6 +16,7 @@ export async function commitBotProfileDeletion(input: {
   const assertOwner = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getDbClient() !== client)
       throw new Error('Account changed');
+    input.assertCurrent?.();
   };
   return withDefaultBotProvisioningLock(ownerRoot, assertOwner, async () => {
     await markDefaultBotOffered(ownerRoot);
@@ -22,6 +25,7 @@ export async function commitBotProfileDeletion(input: {
       botId: input.botId,
       sessionIds: [...new Set(input.sessionIds)],
       keepTaskHistory: input.keepTaskHistory,
+      ...(input.projectSessionIds?.length ? { projectSessionIds: [...new Set(input.projectSessionIds)] } : {}),
       at: Date.now(),
     });
   });

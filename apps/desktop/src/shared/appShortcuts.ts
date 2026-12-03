@@ -15,6 +15,8 @@
  * 本 registry 随版本演进; getEffectiveAppShortcuts 负责合并。
  */
 
+import type { VoiceInputShortcut } from './voiceInputData';
+
 /** 规范化组合键: code 为 W3C KeyboardEvent.code, key 仅供显示兜底不参与匹配。 */
 export interface AppShortcutCombo {
   code: string;
@@ -28,29 +30,82 @@ export interface AppShortcutCombo {
 /**
  * 冲突检测域: app 与一切重叠; workdir-doc 与 browser / composer 也重叠, 因为
  * 文件预览可同屏挂载右侧浏览器和 chat rail, 且在 window capture 阶段消费快捷键。
+ * global = 系统级全局快捷键 (main 用 globalShortcut 注册, Cindy 不在前台也生效),
+ * Cindy 在前台时同样先于应用内监听截走按键, 因此与一切重叠。
  * 仅用于改绑冲突判定, 不做展示分组。
  */
-export type AppShortcutScope = 'app' | 'workdir-doc' | 'browser' | 'composer';
+export type AppShortcutScope = 'app' | 'workdir-doc' | 'browser' | 'composer' | 'global';
+
+/** 设置页与速查表的展示分组（不影响冲突检测域 scope）。 */
+export type AppShortcutGroup =
+  | 'navigation'
+  | 'task'
+  | 'composer'
+  | 'workspace'
+  | 'document'
+  | 'browser';
+
+export const APP_SHORTCUT_GROUPS: readonly AppShortcutGroup[] = [
+  'navigation',
+  'task',
+  'composer',
+  'workspace',
+  'document',
+  'browser',
+];
 
 export const APP_SHORTCUT_IDS = [
-  'toggle-sidebar',
-  'open-settings',
+  'command-palette',
+  'command-palette-commands',
+  'search-tasks',
   'new-maker',
-  'close-tab-or-window',
+  'toggle-inbox',
+  'session-prev',
+  'session-next',
+  'session-next-attention',
+  'session-history-back',
+  'session-history-forward',
+  'open-settings',
+  'shortcut-cheatsheet',
+  'region-screenshot',
+  'archive-or-complete-task',
+  'snooze-task',
+  'edit-task-tags',
+  'delete-task',
+  'toggle-task-pin',
+  'rename-task',
+  'toggle-task-mute',
+  'copy-session-link',
+  'fork-task',
+  'copy-conversation-markdown',
+  'open-task-new-window',
+  'focus-composer',
+  'cycle-permission-mode',
+  'open-model-picker',
+  'toggle-plan-mode',
+  'toggle-fast-mode',
+  'increase-reasoning-effort',
+  'decrease-reasoning-effort',
+  'toggle-sidebar',
+  'toggle-right-sidebar',
+  'open-terminal',
+  'toggle-review-tab',
+  'open-file-browser',
   'right-tab-prev',
   'right-tab-next',
-  'find-in-page',
-  'search-in-project',
-  'save-file',
-  'open-terminal',
+  'switch-split-pane',
+  'open-browser-tab',
+  'close-tab-or-window',
   'zoom-in',
   'zoom-out',
   'zoom-reset',
+  'find-in-page',
+  'search-in-project',
+  'save-file',
   'browser-focus-url',
   'browser-back',
   'browser-forward',
   'browser-reload',
-  'cycle-permission-mode',
   'switch-session-1',
   'switch-session-2',
   'switch-session-3',
@@ -85,6 +140,8 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
 export interface AppShortcutDefinition {
   id: AppShortcutId;
   scope: AppShortcutScope;
+  /** 设置页与速查表分组。 */
+  group: AppShortcutGroup;
   /** i18n key: settings.shortcuts.items.<id>.label */
   labelKey: string;
   /** i18n key: settings.shortcuts.items.<id>.description (设置页条目说明) */
@@ -137,12 +194,44 @@ function modCombo(code: string, platform: string, extra: ComboModifiers = {}): A
     : combo(code, { ...extra, ctrl: true });
 }
 
-// 数组顺序即设置页展示顺序: 高频动作在前 (新对话 → 侧边栏 → 权限模式 →
-// 命令行 → 查找 → 缩放 → 浏览器)。hiddenInSettings 项不展示但仍正常生效。
+// 数组顺序即各分组内的默认展示顺序。所有新增带默认组合的条目一律设
+// yieldsToUserBindings: true, 确保老用户已有改绑（含框选截图与语音输入）始终胜出。
 export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
+  // ── 全局与导航 (navigation) ─────────────────────────────────────────────
+  {
+    id: 'command-palette',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.command-palette.label',
+    descriptionKey: 'settings.shortcuts.items.command-palette.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyK', platform)],
+  },
+  {
+    id: 'command-palette-commands',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.command-palette-commands.label',
+    descriptionKey: 'settings.shortcuts.items.command-palette-commands.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyP', platform, { shift: true })],
+  },
+  {
+    id: 'search-tasks',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.search-tasks.label',
+    descriptionKey: 'settings.shortcuts.items.search-tasks.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyK', platform, { shift: true })],
+  },
   {
     id: 'new-maker',
     scope: 'app',
+    group: 'navigation',
     labelKey: 'settings.shortcuts.items.new-maker.label',
     descriptionKey: 'settings.shortcuts.items.new-maker.description',
     rebindable: true,
@@ -150,40 +239,332 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     getDefaultCombos: (platform) => [modCombo('KeyN', platform)],
   },
   {
+    id: 'toggle-inbox',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.toggle-inbox.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-inbox.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyI', platform)],
+  },
+  {
+    id: 'session-prev',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.session-prev.label',
+    descriptionKey: 'settings.shortcuts.items.session-prev.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: () => [combo('ArrowUp', { alt: true })],
+  },
+  {
+    id: 'session-next',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.session-next.label',
+    descriptionKey: 'settings.shortcuts.items.session-next.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: () => [combo('ArrowDown', { alt: true })],
+  },
+  {
+    id: 'session-next-attention',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.session-next-attention.label',
+    descriptionKey: 'settings.shortcuts.items.session-next-attention.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyU', platform)],
+  },
+  // 任务浏览栈的前进/后退: 与浏览器同一惯例 (⌘[ / ⌘]), 在 ChromeActions
+  // 的左上按钮簇里消费。raw 按键在 macOS 上不会被系统菜单吃掉
+  // (keyboardReserved 不含 Bracket*), webview 内的 ⌘[ 留给浏览器自己的后退。
+  {
+    id: 'session-history-back',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.session-history-back.label',
+    descriptionKey: 'settings.shortcuts.items.session-history-back.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('BracketLeft', platform)],
+  },
+  {
+    id: 'session-history-forward',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.session-history-forward.label',
+    descriptionKey: 'settings.shortcuts.items.session-history-forward.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('BracketRight', platform)],
+  },
+  // ⌘, 打开设置是 macOS 系统惯例, 保持 hiddenInSettings 兼容旧契约, 新设置页直接可展示改绑。
+  {
+    id: 'open-settings',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.open-settings.label',
+    descriptionKey: 'settings.shortcuts.items.open-settings.description',
+    rebindable: true,
+    hiddenInSettings: true,
+    menuBacked: true,
+    platforms: ['darwin'],
+    getDefaultCombos: () => [combo('Comma', { meta: true })],
+  },
+  {
+    id: 'shortcut-cheatsheet',
+    scope: 'app',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.shortcut-cheatsheet.label',
+    descriptionKey: 'settings.shortcuts.items.shortcut-cheatsheet.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('Slash', platform)],
+  },
+  // 全局框选截图: 保持既有键位与行为不动。
+  {
+    id: 'region-screenshot',
+    scope: 'global',
+    group: 'navigation',
+    labelKey: 'settings.shortcuts.items.region-screenshot.label',
+    descriptionKey: 'settings.shortcuts.items.region-screenshot.description',
+    rebindable: true,
+    platforms: ['darwin', 'win32'],
+    getDefaultCombos: (platform) =>
+      platform === 'darwin'
+        ? [combo('KeyA', { ctrl: true, shift: true })]
+        : [combo('KeyA', { alt: true, shift: true })],
+  },
+
+  // ── 任务管理 (task) ────────────────────────────────────────────────────
+  {
+    id: 'archive-or-complete-task',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.archive-or-complete-task.label',
+    descriptionKey: 'settings.shortcuts.items.archive-or-complete-task.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyE', platform)],
+  },
+  {
+    id: 'snooze-task',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.snooze-task.label',
+    descriptionKey: 'settings.shortcuts.items.snooze-task.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyH', platform, { shift: true })],
+  },
+  {
+    id: 'edit-task-tags',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.edit-task-tags.label',
+    descriptionKey: 'settings.shortcuts.items.edit-task-tags.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyT', platform)],
+  },
+  {
+    id: 'delete-task',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.delete-task.label',
+    descriptionKey: 'settings.shortcuts.items.delete-task.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('Backspace', platform, { shift: true })],
+  },
+  {
+    id: 'toggle-task-pin',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.toggle-task-pin.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-task-pin.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'rename-task',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.rename-task.label',
+    descriptionKey: 'settings.shortcuts.items.rename-task.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'toggle-task-mute',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.toggle-task-mute.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-task-mute.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'copy-session-link',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.copy-session-link.label',
+    descriptionKey: 'settings.shortcuts.items.copy-session-link.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'fork-task',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.fork-task.label',
+    descriptionKey: 'settings.shortcuts.items.fork-task.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'copy-conversation-markdown',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.copy-conversation-markdown.label',
+    descriptionKey: 'settings.shortcuts.items.copy-conversation-markdown.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'open-task-new-window',
+    scope: 'app',
+    group: 'task',
+    labelKey: 'settings.shortcuts.items.open-task-new-window.label',
+    descriptionKey: 'settings.shortcuts.items.open-task-new-window.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+
+  // ── 对话与输入框 (composer) ────────────────────────────────────────────
+  {
+    id: 'focus-composer',
+    scope: 'app',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.focus-composer.label',
+    descriptionKey: 'settings.shortcuts.items.focus-composer.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyJ', platform)],
+  },
+  {
+    id: 'cycle-permission-mode',
+    scope: 'composer',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.cycle-permission-mode.label',
+    descriptionKey: 'settings.shortcuts.items.cycle-permission-mode.description',
+    rebindable: true,
+    getDefaultCombos: () => [combo('Tab', { shift: true })],
+  },
+  {
+    id: 'open-model-picker',
+    scope: 'app',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.open-model-picker.label',
+    descriptionKey: 'settings.shortcuts.items.open-model-picker.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('Period', platform)],
+  },
+  {
+    id: 'toggle-plan-mode',
+    // MainLayout listens at window scope for the following composer commands.
+    scope: 'app',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.toggle-plan-mode.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-plan-mode.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'toggle-fast-mode',
+    scope: 'app',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.toggle-fast-mode.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-fast-mode.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'increase-reasoning-effort',
+    scope: 'app',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.increase-reasoning-effort.label',
+    descriptionKey: 'settings.shortcuts.items.increase-reasoning-effort.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  {
+    id: 'decrease-reasoning-effort',
+    scope: 'app',
+    group: 'composer',
+    labelKey: 'settings.shortcuts.items.decrease-reasoning-effort.label',
+    descriptionKey: 'settings.shortcuts.items.decrease-reasoning-effort.description',
+    rebindable: true,
+    getDefaultCombos: () => [],
+  },
+
+  // ── 工作区与面板 (workspace) ───────────────────────────────────────────
+  {
     id: 'toggle-sidebar',
     scope: 'app',
+    group: 'workspace',
     labelKey: 'settings.shortcuts.items.toggle-sidebar.label',
     descriptionKey: 'settings.shortcuts.items.toggle-sidebar.description',
     rebindable: true,
     getDefaultCombos: (platform) => [modCombo('KeyB', platform)],
   },
   {
-    id: 'cycle-permission-mode',
-    scope: 'composer',
-    labelKey: 'settings.shortcuts.items.cycle-permission-mode.label',
-    descriptionKey: 'settings.shortcuts.items.cycle-permission-mode.description',
-    rebindable: true,
-    getDefaultCombos: () => [combo('Tab', { shift: true })],
-  },
-  // ⌘W / Ctrl+W 是系统级惯例键 (keyboardReserved 保留组合), 不开放改绑与设置页
-  // 展示。行为按焦点分派: 焦点在右侧栏内 → 关激活 tab; 否则 mac 关(隐藏)当前
-  // 窗口 (对齐原生菜单 role close), win/linux 不消费 (关窗惯例是 Alt+F4, 且主窗
-  // 关闭 = 退出 app, 不能挂在 Ctrl+W 上)。菜单 Window > Close 改为
-  // registerAccelerator: false 后按键流到 renderer, 由 MainLayout /
-  // SidebarWindowLayout 消费; webview guest 内按键由 main 端 webview-security
-  // 的 before-input-event 拦截转发。
-  {
-    id: 'close-tab-or-window',
+    id: 'toggle-right-sidebar',
     scope: 'app',
-    labelKey: 'settings.shortcuts.items.close-tab-or-window.label',
-    descriptionKey: 'settings.shortcuts.items.close-tab-or-window.description',
-    rebindable: false,
-    hiddenInSettings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyW', platform)],
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.toggle-right-sidebar.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-right-sidebar.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyB', platform, { shift: true })],
+  },
+  {
+    id: 'open-terminal',
+    scope: 'app',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.open-terminal.label',
+    descriptionKey: 'settings.shortcuts.items.open-terminal.description',
+    rebindable: true,
+    getDefaultCombos: () => [combo('Backquote', { ctrl: true })],
+  },
+  {
+    id: 'toggle-review-tab',
+    scope: 'app',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.toggle-review-tab.label',
+    descriptionKey: 'settings.shortcuts.items.toggle-review-tab.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyD', platform)],
+  },
+  {
+    id: 'open-file-browser',
+    scope: 'app',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.open-file-browser.label',
+    descriptionKey: 'settings.shortcuts.items.open-file-browser.description',
+    rebindable: true,
+    yieldsToUserBindings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyO', platform)],
   },
   {
     id: 'right-tab-prev',
     scope: 'app',
+    group: 'workspace',
     labelKey: 'settings.shortcuts.items.right-tab-prev.label',
     descriptionKey: 'settings.shortcuts.items.right-tab-prev.description',
     rebindable: true,
@@ -195,6 +576,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   {
     id: 'right-tab-next',
     scope: 'app',
+    group: 'workspace',
     labelKey: 'settings.shortcuts.items.right-tab-next.label',
     descriptionKey: 'settings.shortcuts.items.right-tab-next.description',
     rebindable: true,
@@ -204,57 +586,41 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
         : [combo('PageDown', { ctrl: true }), combo('Tab', { ctrl: true })],
   },
   {
-    id: 'open-terminal',
+    id: 'switch-split-pane',
     scope: 'app',
-    labelKey: 'settings.shortcuts.items.open-terminal.label',
-    descriptionKey: 'settings.shortcuts.items.open-terminal.description',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.switch-split-pane.label',
+    descriptionKey: 'settings.shortcuts.items.switch-split-pane.description',
     rebindable: true,
-    getDefaultCombos: () => [combo('Backquote', { ctrl: true })],
+    getDefaultCombos: () => [],
   },
-  // ⌘, 打开设置是 macOS 系统惯例, 不在设置页暴露改绑入口 (仍正常生效)。
   {
-    id: 'open-settings',
+    id: 'open-browser-tab',
     scope: 'app',
-    labelKey: 'settings.shortcuts.items.open-settings.label',
-    descriptionKey: 'settings.shortcuts.items.open-settings.description',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.open-browser-tab.label',
+    descriptionKey: 'settings.shortcuts.items.open-browser-tab.description',
     rebindable: true,
+    getDefaultCombos: () => [],
+  },
+  // ⌘W / Ctrl+W 是系统级惯例键 (keyboardReserved 保留组合), 保持不可改绑,
+  // 新设置页只读透明展示其焦点分层逻辑。
+  {
+    id: 'close-tab-or-window',
+    scope: 'app',
+    group: 'workspace',
+    labelKey: 'settings.shortcuts.items.close-tab-or-window.label',
+    descriptionKey: 'settings.shortcuts.items.close-tab-or-window.description',
+    rebindable: false,
     hiddenInSettings: true,
-    menuBacked: true,
-    platforms: ['darwin'],
-    getDefaultCombos: () => [combo('Comma', { meta: true })],
-  },
-  {
-    id: 'find-in-page',
-    scope: 'app',
-    labelKey: 'settings.shortcuts.items.find-in-page.label',
-    descriptionKey: 'settings.shortcuts.items.find-in-page.description',
-    rebindable: true,
-    getDefaultCombos: (platform) => [modCombo('KeyF', platform)],
-  },
-  {
-    id: 'search-in-project',
-    scope: 'workdir-doc',
-    labelKey: 'settings.shortcuts.items.search-in-project.label',
-    descriptionKey: 'settings.shortcuts.items.search-in-project.description',
-    rebindable: true,
-    getDefaultCombos: (platform) => [modCombo('KeyF', platform, { shift: true })],
-  },
-  // 保存是文档编辑的通用惯例键 (⌘S), 不在设置页暴露改绑入口 (仍正常生效)。
-  {
-    id: 'save-file',
-    scope: 'workdir-doc',
-    labelKey: 'settings.shortcuts.items.save-file.label',
-    descriptionKey: 'settings.shortcuts.items.save-file.description',
-    rebindable: true,
-    hiddenInSettings: true,
-    getDefaultCombos: (platform) => [modCombo('KeyS', platform)],
+    getDefaultCombos: (platform) => [modCombo('KeyW', platform)],
   },
   // 缩放三键: macOS 由系统菜单 role (resetZoom/zoomIn/zoomOut) 承担, 仅
-  // win/linux 走 renderer 监听。多默认覆盖主键区与数字键盘 (与迁移前
-  // MainLayout 按 e.key 匹配的行为对齐)。
+  // win/linux 走 renderer 监听。
   {
     id: 'zoom-in',
     scope: 'app',
+    group: 'workspace',
     labelKey: 'settings.shortcuts.items.zoom-in.label',
     descriptionKey: 'settings.shortcuts.items.zoom-in.description',
     rebindable: true,
@@ -268,6 +634,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   {
     id: 'zoom-out',
     scope: 'app',
+    group: 'workspace',
     labelKey: 'settings.shortcuts.items.zoom-out.label',
     descriptionKey: 'settings.shortcuts.items.zoom-out.description',
     rebindable: true,
@@ -280,6 +647,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   {
     id: 'zoom-reset',
     scope: 'app',
+    group: 'workspace',
     labelKey: 'settings.shortcuts.items.zoom-reset.label',
     descriptionKey: 'settings.shortcuts.items.zoom-reset.description',
     rebindable: true,
@@ -289,9 +657,43 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
       combo('Numpad0', { ctrl: true }),
     ],
   },
+
+  // ── 文档编辑与查找 (document) ──────────────────────────────────────────
+  {
+    id: 'find-in-page',
+    scope: 'app',
+    group: 'document',
+    labelKey: 'settings.shortcuts.items.find-in-page.label',
+    descriptionKey: 'settings.shortcuts.items.find-in-page.description',
+    rebindable: true,
+    getDefaultCombos: (platform) => [modCombo('KeyF', platform)],
+  },
+  {
+    id: 'search-in-project',
+    scope: 'workdir-doc',
+    group: 'document',
+    labelKey: 'settings.shortcuts.items.search-in-project.label',
+    descriptionKey: 'settings.shortcuts.items.search-in-project.description',
+    rebindable: true,
+    getDefaultCombos: (platform) => [modCombo('KeyF', platform, { shift: true })],
+  },
+  // 保存是文档编辑的通用惯例键 (⌘S), 保持 hiddenInSettings 兼容旧契约, 新设置页直接可展示改绑。
+  {
+    id: 'save-file',
+    scope: 'workdir-doc',
+    group: 'document',
+    labelKey: 'settings.shortcuts.items.save-file.label',
+    descriptionKey: 'settings.shortcuts.items.save-file.description',
+    rebindable: true,
+    hiddenInSettings: true,
+    getDefaultCombos: (platform) => [modCombo('KeyS', platform)],
+  },
+
+  // ── 内置浏览器 (browser) ───────────────────────────────────────────────
   {
     id: 'browser-focus-url',
     scope: 'browser',
+    group: 'browser',
     labelKey: 'settings.shortcuts.items.browser-focus-url.label',
     descriptionKey: 'settings.shortcuts.items.browser-focus-url.description',
     rebindable: true,
@@ -300,6 +702,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   {
     id: 'browser-back',
     scope: 'browser',
+    group: 'browser',
     labelKey: 'settings.shortcuts.items.browser-back.label',
     descriptionKey: 'settings.shortcuts.items.browser-back.description',
     rebindable: true,
@@ -308,6 +711,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   {
     id: 'browser-forward',
     scope: 'browser',
+    group: 'browser',
     labelKey: 'settings.shortcuts.items.browser-forward.label',
     descriptionKey: 'settings.shortcuts.items.browser-forward.description',
     rebindable: true,
@@ -316,18 +720,20 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   {
     id: 'browser-reload',
     scope: 'browser',
+    group: 'browser',
     labelKey: 'settings.shortcuts.items.browser-reload.label',
     descriptionKey: 'settings.shortcuts.items.browser-reload.description',
     rebindable: true,
     getDefaultCombos: (platform) => [modCombo('KeyR', platform), combo('F5')],
   },
-  // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。设置页不逐条展示
-  // (9 行同构条目刷屏), 但 label/description i18n 仍需齐全 —— 改绑冲突提示
-  // 会引用占用者 label。
+
+  // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。保持 hiddenInSettings
+  // 避免设置搜索刷屏，在设置页「全局与导航」组内以可展开子组供用户逐槽改绑。
   ...SWITCH_SESSION_SHORTCUT_IDS.map(
     (id, index): AppShortcutDefinition => ({
       id,
       scope: 'app',
+      group: 'navigation',
       labelKey: `settings.shortcuts.items.${id}.label`,
       descriptionKey: `settings.shortcuts.items.${id}.description`,
       rebindable: true,
@@ -652,7 +1058,7 @@ const DISPLAY_KEY_LABELS: Record<string, string> = {
  * Ctrl+Alt+Shift+Meta+Key。与 RolePillDropdown 既有的 '⌘N' / 'Ctrl+N' 呈现一致。
  */
 export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: string): string {
-  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key);
+  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key, platform);
   if (platform === 'darwin') {
     const parts: string[] = [];
     if (comboValue.ctrl) parts.push('⌃');
@@ -671,7 +1077,8 @@ export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: s
   return parts.join('+');
 }
 
-function displayKeyForCode(code: string, key?: string): string {
+function displayKeyForCode(code: string, key?: string, platform?: string): string {
+  if (code === 'Backspace' && platform === 'darwin') return '⌫';
   const explicit = DISPLAY_KEY_LABELS[code];
   if (explicit) return explicit;
   const letter = code.match(/^Key([A-Z])$/)?.[1];
@@ -734,6 +1141,42 @@ export function isAppShortcutComboBindable(comboValue: AppShortcutCombo): boolea
   return /^F([1-9]|1[0-9]|2[0-4])$/.test(comboValue.code);
 }
 
+/** 单修饰 (mac ⌘ / 其它 Ctrl) + 这些键是所有应用的编辑惯例键, 全局占用会让别的应用失灵。 */
+const GLOBAL_EDITING_CODES = new Set(['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ']);
+
+/**
+ * global scope 条目的额外约束: 必须能表达为 Electron accelerator (globalShortcut
+ * 只认 accelerator, 表达不了 = 绑定了也永远不触发), 且不得占用编辑惯例键 ——
+ * 全局快捷键会在所有应用里截走按键。系统保留键另由 keyboardReserved 判定。
+ */
+export function isGlobalAppShortcutComboUsable(
+  comboValue: AppShortcutCombo,
+  platform: string,
+): boolean {
+  if (comboToElectronAccelerator(comboValue, platform) === null) return false;
+  const editingModifier = platform === 'darwin' ? comboValue.meta : comboValue.ctrl;
+  const otherModifiers =
+    platform === 'darwin'
+      ? comboValue.ctrl || comboValue.alt || comboValue.shift
+      : comboValue.meta || comboValue.alt || comboValue.shift;
+  return !(editingModifier && !otherModifiers && GLOBAL_EDITING_CODES.has(comboValue.code));
+}
+
+/** Only keyboard shortcuts without Fn can collide with app shortcut listeners. */
+export function voiceInputShortcutToAppShortcutCombo(
+  shortcut: VoiceInputShortcut,
+): AppShortcutCombo | null {
+  if (shortcut.trigger === 'modifier' || shortcut.modifiers.fn) return null;
+  return {
+    code: shortcut.code,
+    key: shortcut.key,
+    meta: shortcut.modifiers.meta,
+    ctrl: shortcut.modifiers.ctrl,
+    alt: shortcut.modifiers.alt,
+    shift: shortcut.modifiers.shift,
+  };
+}
+
 export function appShortcutCombosEqual(a: AppShortcutCombo, b: AppShortcutCombo): boolean {
   return (
     a.code === b.code &&
@@ -746,9 +1189,9 @@ export function appShortcutCombosEqual(a: AppShortcutCombo, b: AppShortcutCombo)
 
 const OVERLAPPING_SCOPE_PAIRS = new Set(['browser:workdir-doc', 'composer:workdir-doc']);
 
-/** 冲突检测域判定: app 与一切重叠; workdir-doc 与 browser / composer 同屏重叠。 */
+/** 冲突检测域判定: app / global 与一切重叠; workdir-doc 与 browser / composer 同屏重叠。 */
 export function appShortcutScopesOverlap(a: AppShortcutScope, b: AppShortcutScope): boolean {
-  if (a === 'app' || b === 'app' || a === b) return true;
+  if (a === 'app' || b === 'app' || a === 'global' || b === 'global' || a === b) return true;
   const pair = [a, b].sort().join(':');
   return OVERLAPPING_SCOPE_PAIRS.has(pair);
 }
@@ -778,6 +1221,71 @@ export function findAppShortcutConflict(
     if (def.yieldsToUserBindings && overrides[def.id] === undefined) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
+  }
+  return null;
+}
+
+/**
+ * 设置页交互式冲突检测：检查所有当前实际生效的快捷键（包含可见的新增默认项与
+ * 已展开的 switch-session-*），用于给出「已被 XXX 占用，可一键替换」引导，避免
+ * 静默吞掉另一个可见快捷键。
+ */
+export function findInteractiveAppShortcutConflict(
+  id: AppShortcutId,
+  comboValue: AppShortcutCombo,
+  overrides: AppShortcutOverrides,
+  platform: string,
+  yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+): AppShortcutId | null {
+  const selfDef = DEFINITION_MAP.get(id);
+  if (!selfDef) return null;
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos);
+  for (const def of APP_SHORTCUT_DEFINITIONS) {
+    if (def.id === id) continue;
+    if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
+    const combos = effective.get(def.id);
+    if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
+  }
+  return null;
+}
+
+export type YieldedAppShortcutReason =
+  | { kind: 'shortcut'; ownerId: AppShortcutId }
+  | { kind: 'voice' };
+
+/**
+ * 若某新增默认键因 yieldsToUserBindings 对老用户已有改绑或语音快捷键让位导致生效
+ * 组合为空，返回让位对象，便于设置页给出清晰提示而非只显示「未设置」。
+ */
+export function findYieldedAppShortcutReason(
+  id: AppShortcutId,
+  overrides: AppShortcutOverrides,
+  platform: string,
+  yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+): YieldedAppShortcutReason | null {
+  const def = DEFINITION_MAP.get(id);
+  if (!def || !def.yieldsToUserBindings || overrides[id] !== undefined) return null;
+  if (!isAppShortcutAvailableOnPlatform(id, platform)) return null;
+  const defaults = def.getDefaultCombos(platform);
+  if (defaults.length === 0) return null;
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos).get(id) ?? [];
+  if (effective.length > 0) return null;
+  for (const c of defaults) {
+    for (const other of APP_SHORTCUT_DEFINITIONS) {
+      if (other.id === id) continue;
+      if (!isAppShortcutAvailableOnPlatform(other.id, platform)) continue;
+      const otherOverride = overrides[other.id];
+      if (
+        otherOverride &&
+        appShortcutScopesOverlap(def.scope, other.scope) &&
+        appShortcutCombosEqual(otherOverride, c)
+      ) {
+        return { kind: 'shortcut', ownerId: other.id };
+      }
+    }
+    if (yieldToCombos.some((y) => appShortcutCombosEqual(y, c))) {
+      return { kind: 'voice' };
+    }
   }
   return null;
 }

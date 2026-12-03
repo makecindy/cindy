@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   dialogueRoot: '',
+  registered: [] as Array<{ path: string }>,
   owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
   query: vi.fn(),
   botLinks: [] as Array<{ botId: string }>,
@@ -17,7 +18,7 @@ const h = vi.hoisted(() => ({
   enterLock: vi.fn(),
   beforeCommit: vi.fn(),
 }));
-vi.mock('../../localDb/dialogueWorkspace.js', () => ({
+vi.mock('../../dialogue-workspace-settings.js', () => ({
   dialogueWorkspaceRootDir: () => h.dialogueRoot,
   dialogueWorkspaceRoots: () => [h.dialogueRoot],
 }));
@@ -27,11 +28,11 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 vi.mock('../../localDb/client/current.js', async () => {
-  const { botSessionLinks } = await import('../../localDb/schema.js');
+  const { botSessionLinks, recentWorkdirs } = await import('../../localDb/schema.js');
   const client = {
     drizzle: {
       select: () => ({
-        from: (table: unknown) => ({
+        from: (table: unknown) => table === recentWorkdirs ? Promise.resolve(h.registered) : ({
           where: () => ({
             limit:
               table === botSessionLinks
@@ -52,6 +53,7 @@ vi.mock('../../localDb/ipc/recentWorkdirs.js', async (importOriginal) => {
     upsertRecentWorkdir: vi.fn(),
   };
 });
+vi.mock('../../sidebarSettingsStoreCore.js', () => ({ loadSidebarSettingsSnapshot: () => ({ hiddenProjectKeys: [] }) }));
 vi.mock('../../sidebarSettingsStore.js', () => ({ restoreLocalProjectVisibility: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('../../im/binding.js', () => ({
@@ -60,12 +62,14 @@ vi.mock('../../im/binding.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({ updateSessionInDb: h.update }));
 
 import { createMoveSession, moveSessionProjectFromHost } from '../moveSession.js';
+import { admitTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 
 describe('moveSession host', () => {
   let directory: string;
   beforeEach(async () => {
     vi.clearAllMocks();
     directory = await mkdtemp(path.join(os.tmpdir(), 'cindy-move-session-'));
+    h.registered = [{ path: directory.replaceAll('\\', '/') }];
     h.dialogueRoot = path.join(directory, 'dialogues');
     h.owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
     h.running = new Set();
@@ -99,6 +103,22 @@ describe('moveSession host', () => {
       sessionId: 'target',
       workingDir,
     });
+
+  // #6399, unit: host account tests do not cover replacement of the requesting
+  // input. Exercise the real MCP adapter at both existing mutation checkpoints.
+  it.each(['lock', 'commit'])('does not move after input revocation at %s', async (phase) => {
+    let current = true;
+    const decision = await admitTaskAction(
+      { server: 'cindy_helper', tool: 'move_session', sessionId: 'caller', args: {} },
+      { key: 'input', ownerInput: true, delegated: false, assertCurrent: async () => {
+        if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      } },
+    );
+    if (!decision.ok || !decision.run) throw new Error('Expected admission');
+    (phase === 'lock' ? h.enterLock : h.beforeCommit).mockImplementationOnce(() => { current = false; });
+    expect(await decision.run(() => run(directory))).toMatchObject({ ok: false });
+    expect(h.saved).not.toHaveBeenCalled();
+  });
 
   it('keeps agent self-moves forbidden while the trusted UI uses the same guarded update', async () => {
     const agent = createMoveSession((id) => h.running.has(id));
@@ -262,6 +282,8 @@ describe('moveSession host', () => {
   );
   it('rejects missing directories, files, and relative paths without writing', async () => {
     expect(await run(path.join(directory, 'missing'))).toMatchObject({ errorCode: 'NOT_FOUND' });
+    await mkdir(path.join(directory, 'unregistered'));
+    expect(await run(path.join(directory, 'unregistered'))).toMatchObject({ errorCode: 'NOT_FOUND' });
     await writeFile(path.join(directory, 'file'), 'keep');
     expect(await run(path.join(directory, 'file'))).toMatchObject({ ok: false });
     expect(await run('relative')).toMatchObject({ errorCode: 'INVALID_ARGS' });
@@ -275,6 +297,7 @@ describe('moveSession host', () => {
     const ordinary = path.join(directory, 'ordinary');
     const managed = path.join(directory, managedName, 'task');
     const alias = path.join(directory, 'alias');
+    h.registered.push({ path: alias.replaceAll('\\', '/') });
     await mkdir(ordinary);
     await mkdir(managed, { recursive: true });
     try {
@@ -298,3 +321,13 @@ describe('moveSession host', () => {
     expect(await run(null)).toMatchObject({ ok: true, workingDir: '/old' });
   });
 });
+
+// Project creation is not exercised by alias CRUD/task moves; avoid its platform adapters.
+vi.mock('../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects', prepareNewProject: vi.fn() }));
+
+vi.mock('../../projectDirectoryStore.js', () => ({ readProjectDirectories: () => ({}) }));
+vi.mock('../../projectInfoCore.js', () => ({ readProjectIconImage: vi.fn(), updateProjectInfo: vi.fn() }));
+
+vi.mock('../../projectAutomaticIcon.desktop.js', () => ({ resolveAutomaticProjectIcon: vi.fn() }));
+
+vi.mock('../../projectIconStore.js', () => ({ readProjectIcons: () => ({}) }));

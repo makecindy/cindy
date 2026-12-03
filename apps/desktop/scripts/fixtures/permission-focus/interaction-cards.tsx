@@ -8,6 +8,9 @@ import { GhostGrantConfirmCard } from '../../../src/renderer/features/cc-agent/G
 
 export const interactionKinds = ['plan', 'ask', 'permission', 'issue', 'rename', 'ghost'] as const;
 export type InteractionKind = typeof interactionKinds[number];
+// IssueConfirmCard only answers keys whose target is inside the card, so it
+// never owns a BODY-level shortcut; it still takes part as the inactive card.
+export const windowShortcutKinds: readonly InteractionKind[] = interactionKinds.filter((kind) => kind !== 'issue');
 const noop = () => {};
 
 export function SyntheticInteraction({ kind, session, enabled, onRespond }: {
@@ -38,7 +41,7 @@ export function SyntheticInteraction({ kind, session, enabled, onRespond }: {
         input: { command: 'echo synthetic-only' } }} onRespond={respond} />;
       break;
     case 'issue':
-      card = <IssueConfirmCard {...keyboard} sessionId={`synthetic-${session}`} pending={{ requestId,
+      card = <IssueConfirmCard sessionId={`synthetic-${session}`} pending={{ requestId,
         draft: { title: 'Synthetic title', body: 'Synthetic body', type: 'bug' },
         env: { appVersion: '0.0.0', platform: 'darwin', arch: 'arm64', osVersion: 'synthetic' },
         submissionIdentity: { kind: 'platform', login: 'synthetic-bot' },
@@ -51,7 +54,7 @@ export function SyntheticInteraction({ kind, session, enabled, onRespond }: {
       }] }} onRespond={respond} />;
       break;
     case 'ghost':
-      card = <GhostGrantConfirmCard {...keyboard} pending={{ requestId, ghostId: 'synthetic',
+      card = <GhostGrantConfirmCard shortcutsEnabled={enabled} pending={{ requestId, ghostId: 'synthetic',
         ghostName: 'Synthetic plugin', lane: 'dir', items: [{ name: 'demo.txt', absPath: '/synthetic/demo.txt', size: 0 }],
       }} onRespond={respond} />;
       break;

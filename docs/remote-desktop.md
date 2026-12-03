@@ -1,5 +1,231 @@
 # Remote desktop
 
+## Hidden capture/data host diagnostics
+
+`Desktop capture` is the hidden host used by desktop capture, files, direct peers,
+and recording. Its presence does not by itself mean a screen is being captured.
+App activation must target the registered main window, never the first entry from
+`BrowserWindow.getAllWindows()`. Provider-share receipt only queues the approval
+UI/notification; clicking the notification or opening an invitation activates main.
+
+For an unexpectedly visible host, local `main-*.log` entries under
+`desktop-capture:window` identify its mode, window ID/native handle and bounds.
+`js-call` entries include sanitized source positions for visibility/focus calls;
+`native-event` entries report Electron events and do **not** claim an originating
+call stack. A per-window budget caps these records at 32 plus a limit notice.
+Correlate them with `provider-share` approval receipt and notification lifecycle
+records (local sequence, `show` versus `click`) to investigate no-click reports.
+These diagnostics omit notification text, share links, credentials and absolute
+stack paths, and do not expand the log-upload allowlist. They observe visibility
+without hiding or destroying a host that may carry an active connection.
+
+## Privacy screen (2026-11-14)
+
+The away cover, the in-session privacy screen and the cover after a remote exit are one
+**privacy screen**; product rules, settings and wording are in
+[docs/product-rules/privacy-screen.md](product-rules/privacy-screen.md). Where the
+older sections below differ, this section wins.
+
+- **One local switch decides how to protect.** Settings → General → When You're Away
+  (`AwayFromComputerSection`) holds 「保持电脑唤醒」 and 「用隐私屏代替锁屏」 (the stored
+  `awayGuard` setting). `privacyScreenEnabled()` (awayGuardService) gates the away cover
+  and every protected remote end: off means `protectOnExit` really locks. While on,
+  `keepAwakeController.setPrivacyScreen(true)` also keeps the system awake; the user's own
+  keep-awake choice returns when it is turned off.
+- **Always stay awake while enabled (updated 2026-12-01).** Whenever 「用隐私屏代替锁屏」 is
+  on, the away guard holds the display assertion and covers after the away time even with no
+  running task so the OS does not auto-lock; remote exit covers stay awake until a lock too
+  (only lock-failure hold releases the display so the OS can lock). `DisplayDemand`
+  (displayDemand.ts) still tracks whether an Agent task is executing (`AgentIslandService`
+  local running turns, including pending-interaction turns) or an active schedule fires within
+  3 minutes, used by remote desktop idle keep-alive (`keepWhileWorking`).
+- **Idle viewers follow the host.** Hosts with the rule advertise `hostIdle` and
+  `exitProtection` (`'privacy-screen' | 'lock'`, only where a privacy screen exists) and
+  ignore `idleTimeoutMinutes`. Remote input renews the lease's absence clock; at the
+  host's away time the lease ends with a real `lockScreen` (never the cover) and blocks
+  automatic recovery, unless the privacy screen is on and work needs the screen
+  (`keepWhileWorking`), which keeps the lease and restarts absence when work ends.
+  Involuntary ends of `hostIdle` leases are always protected. Viewers hide their idle
+  setting for such hosts and keep sending the old default to older hosts.
+- **Same picture everywhere.** `privacyScreenHtml` is black with the illustration, white
+  wordmark and status; full brightness for 10 s after load, then 30 %, drifting among eight
+  positions every 90 s (fade-and-move under reduced motion). Helpers report physical
+  pointer movement as the fixed word `pointer` (at most every 2 s; macOS and Windows);
+  `PrivacyScreen.wake()` reloads the page to restart the bright period. Every macOS mask is
+  99 % opaque. Hyprland's plugin renders the same layout natively, jumps between positions
+  instead of sliding, and answers `{"op":"idle"}` with milliseconds since physical input.
+- **When the lock is not confirmed** the masks stay and catch clicks (`holdInput`), the
+  display is released, and the helper's `--verify-owner` asks the OS to verify the owner
+  (macOS LocalAuthentication `deviceOwnerAuthentication`; Windows `UserConsentVerifier`
+  anchored to the mask's window handle). Input is released first (`releaseInput`, not a
+  failure) and the masks drop to the pop-up-menu level while the prompt is open (still above
+  the Dock and menu bar; the floating level showed the Dock). Verified
+  uncovers (`masksEnded`); cancelled or unavailable re-arms the input watcher
+  (`rearmInput`) so the next touch retries the lock. Only fixed words leave the helper.
+  The macOS helper links `native/remote-desktop/macos-input-Info.plist` into
+  `__TEXT,__info_plist` (packaging, dev build and personal build) so the prompt reads
+  "Cindy is trying to remove the privacy screen" instead of the executable name; its
+  `CFBundleIdentifier` equals the existing signing identifier so the Accessibility grant is
+  unchanged. Verified on macOS 27.3 with an ad-hoc dev build (2026-11-14).
+- **Platforms.** `supportsAwayGuard()` covers macOS 14+, and Windows 10 build 19041+ only
+  once `WINDOWS_PRIVACY_SCREEN_ENABLED` is turned on (off until verified on Windows
+  hardware; until then Windows also has no lock on exit, as before #9899);
+  `privacyScreenAvailable()` adds Hyprland once `supportsLinuxPrivacy()` resolves, with
+  `startLinuxAwayCover()` driving the compositor cover from its idle time. Windows reads
+  "follow system" from `powercfg` (`parseWindowsDisplayOffMs`); Hyprland uses 10 minutes.
+
+## Cloud instance defaults
+
+A managed cloud instance enables conversation control and remote desktop when it creates a new
+profile; later starts keep whatever the owner chose. Ordinary desktops keep their opt-in defaults.
+
+## Idle protection
+
+> 2026-11-14: hosts advertising `hostIdle` replace the per-viewer minutes below with
+> their own away time; see "Privacy screen" above.
+
+Desktop and Mobile expose **Disconnect and lock when idle** in the remote desktop
+Security panel. Each controller remembers its setting per computer: 1, 5 (default),
+10, 15, 30 minutes, or Never. The host must advertise `idleLock`; older hosts and
+platforms without native screen locking show this setting as unsupported.
+This is separate from the default-on lock-on-exit and privacy-screen preferences.
+
+The host counts elapsed time since actual remote input or manual clipboard actions.
+Heartbeats, video frames, automatic clipboard sync and release-key cleanup do not
+reset it. Viewing a static desktop or video without input still counts as idle.
+When the deadline expires, the host revokes input, protects the local desktop and
+ends the remote desktop. On macOS 14+, Windows 10 build 19041+, and supported Hyprland hosts, protection
+uses the persistent privacy cover described below; unsupported hosts and failed cover setup use native locking. It rejects automatic recovery until a new explicit start.
+Lock failures are logged; the viewer reports disconnection without claiming that
+an unconfirmed native lock succeeded. Single-window input handoffs are excluded.
+
+Desktop controller lock/suspend retires its viewer immediately and requests host
+exit protection. With idle protection enabled, Mobile backgrounding without PiP also ends the
+connection and requests exit protection; temporary inactive states (such as biometric prompts)
+do not. PiP keeps the same host idle deadline. Neither path automatically reopens the
+remote desktop when the controller returns. The lock request is retained for any
+in-flight start reply. Background PiP failure or preparation timeout follows the
+same protected exit. Automatic Mobile recovery
+does not use a saved password; deliberate reconnects may still auto-unlock.
+If the exit request cannot arrive, the host's existing 12-second heartbeat expiry
+protects the desktop and ends the lease. A transient
+media reconnect preserves the live host lease and its idle deadline until resume;
+failed recovery reaches heartbeat expiry instead of renewing the idle budget.
+Only this desktop lease ends: other Device Link tasks and channels remain intact.
+
+## Privacy cover after remote exit (2026-11-11)
+
+> 2026-11-14: the cover is used only when the host's 「用隐私屏代替锁屏」 is on; otherwise
+> a protected exit really locks. The display is held only while work needs it.
+
+On macOS 14+ and Windows 10 build 19041+, a protected remote exit puts up the
+local away privacy cover. On macOS this is the same cover as **Keep working while
+away**, and works even if that setting is off. Windows uses the same lifecycle
+with native Windows input hooks and confirmed session locking. The cover keeps the display
+awake so Agents can continue working. It survives remote lease cleanup and has no
+preview timeout; an existing preview is adopted as persistent protection. Only
+local deliberate input (click, key press or meaningful scroll) triggers the system
+lock, while pointer drift is swallowed. Reconnecting does not remove the cover.
+
+Explicit local exit from the in-session privacy screen and quitting Cindy still
+lock immediately. If that local-exit lock is not confirmed, the host takes the same
+persistent cover with the lock-failed note instead of uncovering an unlocked desktop
+(user decision 2026-11-14), and drops it once the OS locks; the in-session local exit
+keeps its "Disconnect?" confirmation, because the phone may still be in use. Quitting
+cannot outlive the app and relies on the helper's EOF lock. Existing fail-safe locks (mask/helper failure and newly attached
+displays) remain. Failed cover startup or an unsupported platform falls back to the
+existing native lock where available. No path unlocks an already locked computer. The wire fields
+`lockOnExit` and `stop.lockScreen` stay compatible: old hosts still lock immediately.
+
+Linux uses the existing compositor privacy backend (Hyprland 0.56.2 with matching
+ABI). A protected exit adopts the existing mask/token without a stop/start gap,
+turns it into a black persistent cover, and keeps the display awake. Remote toggles
+and lease cleanup cannot remove it. Physical input requests the native session
+locker; capture and Agent injection continue while covered. The compositor stops
+masking and consuming input only when the system session lock owns the desktop.
+On Main heartbeat loss it requests locking and retains the cover until that handoff,
+rather than releasing it into an unlocked desktop. It runs the existing Omarchy
+locker, or logind's lock request on other supported Hyprland setups.
+
+This does not add a privacy backend to GNOME, KDE or X11: those environments keep
+their existing native-lock fallback. No generic Wayland portal can be assumed to
+provide the compositor's physical-input/capture separation. Native Windows and
+Hyprland lock/unlock and crash behavior still need verification on those systems;
+macOS unit tests and cross-compilation do not substitute for it.
+
+## Keep working while away (macOS, 2026-11-06)
+
+> 2026-11-14: now 「用隐私屏代替锁屏」 under Settings → General → When You're Away, also on
+> Windows and Hyprland. It no longer keeps the display on around the clock: only while
+> work needs it. The black cover is now the shared privacy-screen picture.
+
+Settings → App behavior → **Keep working while away** (macOS 14+, default off) reuses
+the privacy masks without a remote viewer. While it is on, Main holds
+`prevent-display-sleep` whether or not anything is running (the way a playing video
+does), so the display never idle-sleeps into the lock screen and a task sent later from
+a phone still finds a usable desktop. Real display sleep is not offered: macOS stops
+compositing windows for screenshots while the display is off, which would blind the
+Agent. When the owner has been away for the chosen time (30 s, 1, 2 or 5 minutes), or
+by default the system's own display-sleep time (`pmset` `displaysleep`, or an earlier
+screen saver; 10 minutes when both are Never), every display
+gets a black mask whose status line fades out after six seconds, so the screen reads as
+off; Agents keep working behind it: masks ignore mouse events and the
+`--away-guard` helper passes injected input. Owner absence is the HID idle time minus
+`cindy_computer`'s own dispatch, so Agent clicks never count as the owner.
+
+The helper consumes all physical input; only a deliberate press (key down, mouse
+button down, a modifier going down, or a real scroll of 30+ points within a second)
+turns into the system lock. Releases, pointer drift, Caps Lock and stray
+scroll ticks are swallowed without locking, because idle mice, wireless receivers and
+some keypads emit them on their own (`AwayInputGate`). The owner unlocks with
+Touch ID or password through macOS itself, and the tap is disabled as soon as the lock
+is up. Covering every Space briefly makes Electron a background app, so Main brings the
+Cindy window that was focused back to the front after unlock. Away masks are
+non-activating panels that skip Electron's Dock-hiding process transform (it left Cindy
+a background-only app), and they are 99% opaque: a fully opaque full-screen window makes
+macOS mark the windows behind as occluded and Electron apps stop painting, so an Agent
+read stale screenshots even though its clicks landed. Settings → "Try it" covers the
+displays three seconds after the click; touching locks as usual, and an untouched
+preview uncovers after two minutes without locking (the owner was just using the Mac). It also locks on
+stdin EOF, a missed heartbeat or a dead parent, so a crashed Cindy leaves a locked
+screen rather than an uncovered desktop. Main locks before removing masks when the
+setting is turned off, a display is added (including while the masks are still going
+up), or a mask window fails, and removes them only once the lock is confirmed. If it
+cannot lock, the masks stay up with a "press
+Control-Command-Q" note, the display assertion is released and the masks go when macOS
+locks. Agent input skips the person-at-the-Mac check only after every mask is up and
+the helper is consuming physical input. Remote desktop sessions do not end the cover:
+the remote viewer captures through it, and a session alone (view-only, plugin screens)
+does not prove anyone protects this screen. An already-locked screen just drops the masks. A Cindy started on a locked screen reads
+the lock from the console session (`ioreg`), because Electron's idle-state probe never
+reports `locked` on macOS and the guard would otherwise keep the display on behind it.
+
+Fail-safe direction: missing Accessibility for the input helper, masks that cannot
+start, or an unreadable idle time release the display assertion, so macOS sleeps and
+locks exactly as it would without Cindy; mask setup is not retried for 60 seconds.
+After the owner unlocks, absence is measured from the unlock, so the screen is never
+covered again immediately after an unlock (Codex Locked use regression). Nothing
+in this path unlocks the screen, edits authorization rules or stores a password; a
+screen that was already locked when the setting was turned on stays locked. Logic lives in
+`apps/desktop/src/main/remote-desktop/awayGuard.ts` (unit-tested state machine) and
+`awayGuardService.ts`; shared-userData passive instances do not run it.
+
+### macOS lock method (2026-11-14)
+
+Every macOS lock in this document (away cover, exit cover, local privacy exit, idle
+and disconnect protection) goes through the input helper's `lockOwnedSession`. It
+first calls loginwindow's immediate lock (`SACLockScreenImmediate` in the private
+`login.framework`, resolved at run time) and waits up to 1.5 s for the console session
+to report the lock; only then does it post Control-Command-Q (needs Accessibility) and
+wait 3 s more. The shortcut alone depended on the frontmost app handling the Apple
+menu's key equivalent: the away cover is non-activating, so a hung app, a full-screen
+game or a VM / remote client that captures keys left the desktop unlocked behind a
+"could not lock" cover. Success is still only the OS lock state, never the call's
+return value. A failure prints `lock-failed <reason>` with a fixed word (`session`,
+`caller`, `permission`, `timeout`); Main logs that word only (`screen lock not
+confirmed`, `away guard helper lock not confirmed`). Main's waits allow for both
+steps (`--lock-screen` 7 s, away helper `lock` 8 s).
+
 ## Desktop viewer
 
 The desktop interaction hierarchy follows a canvas-first approach: device and
@@ -113,6 +339,15 @@ policy at start and on heartbeats, then locks locally on stop, signaling loss or
 lease expiry. Live-lease resume/takeover and display changes do not lock; recovery
 after expiry waits for the already-triggered lock to finish.
 See [native credential behavior](remote-desktop-credentials.md) for password storage.
+Desktop and Mobile default privacy screen and lock-on-exit to enabled when no
+saved override exists; stored explicit choices remain unchanged. Desktop now
+retains explicit privacy-screen and lock-on-exit choices even when they match the
+current default; choosing the default idle duration still clears that override.
+Older desktop versions removed such values, so a historical manual opt-out that was not stored
+cannot be distinguished from an untouched default and follows the new default.
+Mobile already stores explicit `false` and preserves it. These defaults do not
+enable automatic unlock, clipboard sync or host mute, or bypass host capability
+checks; a privacy request is not shown as active until the host confirms it.
 Video quality changes are coalesced while negotiation is pending. The toolbar
 shows receive rate and clears stale network samples, while resolution discovery
 shows loading/failure and offers retry and native-resolution labels.
@@ -131,7 +366,10 @@ rebinding to a different owner or target does not wait on that old barrier.
 The window reuses the existing resource-usage auxiliary-window controller and
 factory for hidden prewarming, two-phase readiness, hide/reuse and bounded crash
 recovery. Prewarming loads only the shell and never connects to or captures a
-computer. Closing/minimizing retires its lease, clears pixels and stops polling;
+computer. It is skipped unless the session can use device-link or the saved
+session mode is `cloud` (auth may still be verifying at startup), so local and
+signed-out profiles keep no spare viewer; after a later sign-in the first viewer
+opens cold. Closing/minimizing retires its lease, clears pixels and stops polling;
 ordinary focus loss releases held input while retaining viewing. A crashed or
 automatically restored viewer uses `resume`, preserving a host's explicit stop.
 An account boundary destroys the viewer windows. The host's single-viewer lease
@@ -214,6 +452,13 @@ indefinitely.
   focus survives rotation and keyboard resizing.
 - The keyboard offers native text composition, modifier combinations, navigation
   keys, and a full key strip. Desktop / All windows use operating system shortcuts.
+- Tapping an editable, focused field on a Mac opens the phone keyboard when the host
+  advertises `editableClick`. Detection follows the click's native input acknowledgement
+  and returns only a boolean. Older hosts, unsupported controls and the macOS lock screen
+  retain the manual keyboard button. Both the system keyboard and the drawn computer
+  keyboard can be dragged down; the desktop fills the revealed area during dismissal.
+  The additive protocol and self-hosted relay compatibility are recorded in
+  [editable-click compatibility](dev-rules/protocol-compatibility/remote-desktop-editable-click.md).
 - Switching displays creates a new lease and retains the control/view-only choice.
   Backgrounding normally releases the lease; explicit system picture in picture
   retains viewing only. Returning to the foreground automatically reconnects. Network failures and viewer process loss also recover automatically,
@@ -284,6 +529,15 @@ attempt and 2,048 characters per candidate. Fields and cursors are validated on
 both sides. Duplicate candidates are applied once. A timed-out exchange does
 not tear down healthy video; polling is bounded to 30 seconds. SDP, candidate
 addresses, credentials and desktop content are not added to logs.
+
+The iOS viewer offers with `max-bundle`, so video, audio and the input channel
+gather candidates on one transport. The default balanced policy gathers a full
+set per media type: a phone with Wi-Fi, cellular and several IPv6 addresses
+produced 108 host candidates for one attempt, close to the 128 limit that ends
+the attempt without a retry. With max-bundle the same networks yield about a
+third of that. Desktop answerers already accept the offered BUNDLE group, so
+older Desktops need no change; the setting is native and ships with a new app
+build.
 
 | Phase                      | Bound                                                   |
 | -------------------------- | ------------------------------------------------------- |
@@ -412,11 +666,17 @@ reconnect behavior after control or input failure.
 ## Authority and lifetime
 
 On macOS, enabling remote desktop automatically checks screen recording in the
-capturing Cindy process and accessibility in the actual input helper. It opens
+capturing Cindy process and both accessibility and event-posting access in the actual input helper. It opens
 an in-app guide if either permission is missing or unconfirmed. The guide reuses
 Computer Use's interactive permission rows and fixed System Settings targets;
 it never treats CuaDriver's permissions as remote desktop permissions. The
 settings page and guide recheck automatically, including when focus returns.
+On an explicit grant, the guide opens the corresponding settings pane if the
+native request still needs approval. A second local action can open the pane in
+a separate Settings window when a sheet blocks the existing one. Finder can reveal the running copy of Cindy
+when more than one is installed. On macOS 27.3 the system can ask which apps
+Cindy may control. The local bundle path stays on the host. See the
+[Mac permission guide](dev-rules/macos-system-permissions.md).
 Closing the guide cancels any pending follow-up that would open System Settings.
 
 The phone shows separate permission states and can request this Cindy guide on
@@ -435,6 +695,40 @@ three seconds with a twelve-second expiry. Every input and completed capture is
 checked against current authorization. Local stop, revocation, relay loss, peer
 offline, display changes, and capture-host loss stop the lease. Stale operations
 cannot resurrect a stopped lease. Input sequence numbers prevent replay.
+
+### Controlled-desktop notice (2026-11-26)
+
+While a viewer is connected, the controlled computer shows "Desktop is being
+remotely controlled/viewed" with Disconnect only as the on-screen overlay
+(`controlledOverlay.ts`), never inside Cindy's main window: the main window is
+part of what the viewer receives, and the notice is for the person at the
+computer (product decision 2026-11-26). The overlay is shown only where capture
+keeps it, and its disconnect confirmation, out of the viewer's picture:
+
+- macOS 14+ (explicit capture filter) and Windows 10 2004+ (content protection).
+- X11, while the offer's video is the native root capture
+  (`readLinuxX11LocalOnlySupport`): the helper receives the overlay's window IDs
+  (`exclude:`) and rebuilds their area from the desktop background and every
+  other viewable top-level window, bottom to top, so a window above the notice
+  stays and the notice and its window-manager frame are gone. Reading obscured
+  windows uses an automatic Composite redirect of the root's children for the
+  helper's lifetime; a compositing manager's own redirect is unaffected. The
+  area is the bounding box of the window's position before and after the
+  capture and in the two previous frames, covering a compositor still showing
+  a dragged notice at its old place. Anything unreadable stays black, never the
+  notice. A helper built without `xcomposite`, a server without Composite, an
+  older viewer (Chromium capture), mixed monitor scaling or a relay screenshot
+  fallback keeps the overlay off; the screenshot fallback removes a visible
+  overlay and skips that frame first.
+- Elsewhere there is no Cindy notice: GNOME and portal desktops show the
+  system's own screen-sharing/remote-control indicators; Hyprland, older macOS
+  and Windows, privacy masks, plugin screens and an overlay that failed to open
+  show none.
+
+Verification: `linux-capture/x11-local-test.py <capture>` (private Xvfb; add
+`--wm` to run under xfwm4's compositor). Checked on Ubuntu 24.04 in a container,
+both modes pass. Electron's real overlay window on an X11 desktop, dragging it
+while connected, and a phone/Mac viewer remain for manual validation.
 
 ### Local UI authority versus compromised application code
 
@@ -497,10 +791,109 @@ On macOS, a drag without `delivery_mode` uses `background` when the driver
 advertises that parameter. A background refusal is returned without an automatic
 foreground retry. Explicit `foreground` remains available, but agents must
 coordinate desktop use with the person before requesting it. Legacy drivers
-without the parameter retain their native behavior. Background delivery itself
+without the parameter retain their native behavior. Before each foreground
+primitive (including each text chunk), Cindy requires at least three seconds of
+system input inactivity, or its existing active away-cover input shield. It does
+not subtract Agent input from that clock: a person moving the mouse during or
+just after a CUA action is indistinguishable from synthetic input. A failed or
+invalid idle probe also refuses foreground delivery with `USER_INPUT_ACTIVE`;
+background operations remain available. This can pause consecutive foreground
+actions or stop typing after a completed prefix; it never automatically replays
+that prefix. Presence detection retains its separate Agent-event heuristic.
+This is a dispatch-boundary guard, not native cancellation: an action already
+inside CUA may finish, and physical input during that action cannot yet stop it.
+Background delivery itself
 does not guarantee focus isolation: the driver may temporarily change application
 or window focus. Cindy does not currently verify restoration of the original
 focused window or text field, and does not force focus back after an action.
+
+## X11 keyboard and mouse control
+
+X11 hosts use the bundled Linux input helper's XTest backend. Video keeps
+Electron's screen capture unless the viewer negotiates the local cursor overlay
+(see [Linux local cursor overlay](#linux-local-cursor-overlay-x11-and-gnome-2026-11-26)). The native `--x11 --check` probe opens the
+current desktop's authenticated X connection and checks XTest without injecting
+input. No root service, `xhost` change or remote X listener is installed. A
+Wayland session with `DISPLAY` set is still Wayland; XWayland never enables this
+backend. Missing display credentials or XTest support does not advertise control.
+
+The existing host opt-ins, peer revocation, expiring control lease, serialized
+batch acknowledgements and input ownership apply unchanged. Pointer coordinates
+are normalized within the selected monitor, then mapped to X root pixels. Uniform
+DPI scaling and negative monitor origins are supported; mixed scaling is rejected
+rather than guessed. Changed monitor geometry releases control before further
+input. Keys follow the Linux Xorg evdev keycode layout. Mouse buttons and both
+wheel axes are supported, with accumulated small wheel deltas.
+
+Text first uses stable keys from the current XKB layout, comparing legacy and
+Unicode keysyms by their Unicode value. Shift and the layout's actual
+ISO_Level3_Shift selector cover third/fourth levels (not a Ctrl+Alt shortcut
+approximation), with paired modifier release and Caps/Num Lock handling.
+Ordinary exact symbols across all supported selector states take precedence over
+Unicode-equivalent aliases, with keypad aliases considered last; terminal
+application-keypad control sequences must not replace available punctuation.
+Characters absent from that layout use
+an unused, unpressed keycode with a temporary symbol mapping. This requires a
+focused application advertising the ordered EWMH `_NET_WM_PING` protocol: its
+reply fences each remapped key before the helper reuses or restores the mapping.
+An X server roundtrip or fixed delay alone is not a client-consumption fence.
+Clients without this protocol still accept text present in their layout. The
+host sends a whole-text `text-check` over the existing private helper pipe and
+waits for its ACK before sending per-character commands. It uses the same native
+planner without posting keys or changing the mapping; unsupported text (including
+an otherwise supported prefix) is refused before any character is injected.
+This is not a device-link wire change. Preflight is not a transaction against
+later focus/layout changes or application failure; a later failure may be partial.
+Missing replies time out as an input failure, never a successful text ACK. Window
+disappearance, cancellation and timeout also restore the original mapping.
+
+Text does not overwrite the clipboard. X11 commands contain one code point per
+native ACK, allowing two two-second client fences within a fresh six-second
+execution budget and the parent's ten-second ACK deadline. The framing queue is
+bounded at 256 KiB so a valid 4096-code-point paste fits even with per-character
+JSON overhead. The existing heartbeat still bounds a stalled parent; a logical
+paste can span many ACKs and last longer than six seconds without being cut off.
+Application/IME handling remains separate from native event translation. EOF, SIGTERM
+and the six-second heartbeat deadline release held keys and buttons. X11 capture,
+lock-screen support and other optional features are not broadened by this backend.
+
+Unsupported keyboard/mouse control has a distinct localized error on desktop
+and mobile; it no longer suggests toggling permissions or fixing the network.
+Wire operations and payloads are unchanged: official and self-hosted relays keep
+forwarding the same opaque input requests. Older viewers can use the X11 host
+without a new capability field; only the host needs the native backend update.
+
+Explicit native integration (requires `Xvfb`, `setxkbmap`, `xkbcomp` and the built input helper):
+`python3 apps/desktop/native/remote-desktop/linux-input/x11-test.py <helper>`.
+It creates its own authenticated X server and tests pointer coordinates, mouse
+buttons, wheel, delayed Unicode consumption, legacy current-layout text,
+unsupported-text rejection, mapping restoration, malformed-batch atomicity,
+and key/button release on EOF, SIGTERM and heartbeat loss. It never injects into
+the user's desktop. `linux-capture/x11-test.py <capture-helper>` does the same for
+cursor-free X11 capture. Host/unit tests separately cover geometry, opt-in, ownership,
+and the unsupported-input message. Full Air-to-GX102 UI validation remains a
+separate acceptance step after installing a build containing this change.
+
+The same production text entry also has a display-free native regression in
+`linux-input/x11-text-test.c`, run by
+`node --test --test-name-pattern='X11 text' apps/desktop/native/remote-desktop/linux-input/test.mjs`.
+It requires a C compiler and Xlib/XKB headers, but no X server or real waits. Its
+in-memory delayed receiver covers mapping lifetime, stale/wrong ping replies,
+timeouts, cancellation, destroyed clients, and preservation of layout/lock state.
+
+## Managed X11 desktop (cloud instance)
+
+Clipboard synchronization uses Electron's X11 CLIPBOARD and PRIMARY selections under the usual
+lease, limits and version checks, on an unchanged local display only. Paste sends Shift+Insert,
+because terminals treat Ctrl+V as literal input. Lock-on-exit is not offered: Xvfb has no locker.
+
+Pointer, keys and committed text go through the authenticated X11/XTest helper
+(`linux-input-guard.py`, system `libxdo.so.3`), never through CDP or the clipboard. Text is sent
+in chunks of at most 32 code points. Main rechecks lease and display between chunks, and the
+helper checks the active window, PID and focus before each character; a focus change stops
+delivery without retrying or redirecting it. Modifiers, Caps Lock and any keycode borrowed for
+Unicode are restored, and held input is released on stop. Wayland, macOS and Windows do not use
+this path.
 
 ## Wayland capture lifetime
 
@@ -543,7 +936,7 @@ be truncated by Chromium’s Wayland text handling even with a correct keysym. O
 compositors keep their existing view-only portal path.
 
 Linux native builds require `cc`, `pkg-config`, `wayland-scanner`, and development
-headers for `wayland-client`, `xkbcommon`, `json-c`, `libturbojpeg`, and `libpng`; packaged builds include
+headers for `wayland-client`, `xkbcommon`, `json-c`, `x11`, `xtst`, `libturbojpeg`, and `libpng`; packaged builds include
 the helpers and require the corresponding shared libraries. In development it is
 compiled into the existing userData native cache. Missing support keeps viewing
 available and does not advertise control. Native parser checks (no compositor or
@@ -560,7 +953,9 @@ phone/network latency benchmark or a guarantee of 30/60 fps. Desktop types,
 related unit tests and native memory/bounds checks pass. Phone-side smoothness
 and packaged Linux startup still require validation.
 
-Other Linux Wayland environments (including XWayland applications) expose
+GNOME Shell sessions use Mutter's own APIs instead of the portal once their probe
+succeeds (see [Linux local cursor overlay](#linux-local-cursor-overlay-x11-and-gnome-2026-11-26)).
+Other Linux Wayland environments expose
 one portal-selected surface. Electron's PipeWire source is not a physical monitor
 enumeration and may have an empty `display_id`; see the
 [Electron Linux caveat](https://www.electronjs.org/docs/latest/api/desktop-capturer#linux)
@@ -568,6 +963,18 @@ and [source contract](https://www.electronjs.org/docs/latest/api/structures/desk
 The host advertises one view-only display slot. Its initial 1280×720 geometry is a
 viewport placeholder; video/JPEG dimensions describe the selected surface. The
 existing viewer fallback supplies its localized display name.
+
+That path needs Electron itself on Wayland. Electron picks Ozone Wayland only when
+`XDG_SESSION_TYPE=wayland`, and `--ozone-platform` overrides that choice. Started
+from a shell without that variable inside a Wayland compositor, Cindy runs on XWayland.
+Capture then reads XWayland's root window, which holds no desktop pixels: viewers
+see a black screen with only the pointer and no portal request is made (#9712).
+Hyprland's native capture does not depend on Electron's backend. Otherwise, on the
+first video offer of each run, the host logs one `remote-desktop:display-backend`
+warning listing the Wayland signals it saw (`XDG_SESSION_TYPE=wayland`,
+`WAYLAND_DISPLAY` set, a `wayland-N` socket in the runtime directory). That exact
+scope is in the log-upload allowlist. The UI does not show this state, and the
+supported compositors are unchanged.
 
 A lease creates one isolated capture window and starts one system picker. Local
 consent may take up to two minutes, independently of each bounded video RPC.
@@ -609,7 +1016,8 @@ video without another picker, then stop sharing and verify capture terminates.
 
 macOS uses a signed Swift helper; Windows uses a Rust helper with Win32 SendInput.
 Forge builds and packages them through the existing tools signing paths. Linux
-Hyprland uses the Wayland virtual input helper described above; other Linux
+Hyprland uses the Wayland virtual input helper described above; X11 uses its XTest backend; GNOME
+Wayland uses Mutter's RemoteDesktop API. Other Linux
 paths remain view-only. No helper bypasses OS security boundaries:
 Windows secure desktop/UAC and elevated applications can reject input, and
 macOS lock/login screens and protected surfaces are not guaranteed controllable.
@@ -965,13 +1373,99 @@ Remaining platform adapters are explicitly separate:
 The macOS pre-login and Linux service adapters remain unimplemented. The remote business protocol and shared relay are unchanged. Recovery
 affects only this desktop lease/video track, not other connected peers.
 
-### Windows system service (implementation awaiting Windows runtime validation)
+### macOS zero frames: check `replayd` before blaming Cindy
 
-Packaged Windows builds include a native SCM service, a Main-only Node-API pipe
+Every macOS capture path runs through the system `replayd` service. When the host
+offer fails after about 4 seconds, the push-frame window reports
+`DESKTOP_VIDEO_UNAVAILABLE` (empty first frame) and an `SCStream` starts
+successfully but delivers 0 frames, suspect a wedged `replayd` first. On
+2026-10-15 a Mac Studio (macOS 27.0.1) had one that had been running for 7 days
+and was flooding the log with `SCRemoteQueue_EnqueueSampleBuffer: Cannot Enqueue
+on an invalid remoteQueue` / `Client terminated the queue`; every
+ScreenCaptureKit capture started and produced nothing. Check with a minimal SCK
+capture or `/usr/bin/log stream --predicate 'process == "replayd"'` (`log` is a
+zsh builtin, use the absolute path). `kill -9` the user-session `replayd` —
+SIGTERM is ignored and launchd restarts it — after which the first frame arrives
+in about 0.3 s. A healthy `replayd` also delivers frames in the locked session
+with window exclusion. An earlier revision of PR #6112 added a lock-screen
+fallback and an unlock-restart chain on measurements taken while `replayd` was
+wedged; both were dropped before merge, and the merged PR only fixes first-frame
+reliability and records the wedged `replayd` as the direct cause. Do not conclude
+"the system API does not work in state X" before confirming the matching system
+service is healthy.
+
+### Windows system service
+
+Windows builds include a native SCM service, a Main-only Node-API pipe
 transport, a session-scoped SYSTEM GDI capture worker and the SendInput helper.
 The settings page installs/removes the service through Windows administrator
-consent. Only a protected all-users Program Files installation is eligible;
-per-user/development installations retain the ordinary desktop path.
+consent. Any packaged installation is eligible, including Cindy's default
+per-user one. Source-mode development runs build the same two host helpers in
+the per-user userData cache for the running Electron architecture, then use the
+same protected staging path; their
+Electron process is accepted only for the exact PID approved by that setup's
+administrator prompt.
+
+#### Where the service executable comes from
+
+The service must not start an executable that ordinary processes can replace,
+or any process running as the user would reach SYSTEM permanently and without a
+prompt. Requiring an all-users Program Files installation was one way to get
+that, at the cost of an administrator prompt on every update, so setup takes the
+other route: while the user is already confirming the administrator prompt, the
+elevated setup child copies `cindy-windows-desktop-host.exe` and
+`cindy-windows-desktop-input.exe` into
+`%ProgramFiles%\Cindy Remote Desktop\<installation id>\`, creates that directory
+owned by Administrators and writable only by Administrators and SYSTEM, and
+registers the service against the copy. The copies are read from the
+installation through a handle opened without write or delete sharing, so the
+bytes that are checked are the bytes that land.
+
+The installation id is a hash of the installation directory, so two
+installations — Cindy and CindyDev, or two copies of one edition — never share a
+service, a pipe or a staged executable. Every participant derives that id from
+the installation directory rather than from its own path, because they run from
+different places: `naming.rs` holds the single derivation, and
+`naming::tests::staged_copy_and_installation_agree_on_one_service_name` pins the
+two sides together.
+
+Setup always stops the service, restages and restarts, so an upgraded Cindy does
+not keep running the previous version's copy. Removal deletes the service, the
+staged directory, and a service registered under the pre-staging name.
+
+The UAC transition does not launch the helper from that user-writable
+directory. It starts the absolute-path Windows PowerShell binary from
+`System32` with `-NoProfile -NonInteractive -EncodedCommand`; the script checks
+the Program Files parent and staging directory for administrator/SYSTEM-only
+ACLs and reparse points, copies the helper there, and starts only that protected
+copy. The unelevated helper holds read-only handles on both bundled helpers
+until the elevated copy and setup finish, so a same-user writer cannot swap the
+bytes during the transition or inject an adjacent `VCRUNTIME140.dll`.
+
+What staging removes is the standing risk: the executable the service starts
+afterwards is out of reach of ordinary processes.
+
+Because Cindy's own uninstaller runs per user without administrator rights, it
+cannot delete the staged directory or the service registration. Removing them is
+the settings page's "remove service" action, which asks for administrator
+consent. A leftover registration is inert — the service is demand-start and
+exits with the Cindy process it was authorized for.
+
+Both Windows helpers and the Main-only Node-API transport statically link the
+MSVC C runtime through `native/remote-desktop/.cargo/config.toml`. Packaging and
+source-mode builds explicitly load this configuration, and source-mode cache
+invalidation includes it. Neither the uninstaller nor the protected service
+bootstrap requires a machine-wide Visual C++ redistributable installation.
+Check the two EXEs and the `.node` artifact's PE imports and Electron loading
+when changing this build configuration.
+
+This applies to newly built versions. An older installed version still runs
+its own uninstaller during replacement; recovery for those versions is outside
+this change. On a clean Windows machine without the VC++ runtime, release
+validation must cover a fresh install, replacement of this fixed version, and
+direct uninstall, both with and without a registered remote desktop service.
+
+#### Authorization and validation
 
 Authorization records a live process handle for the Cindy process explicitly
 approved through the elevated setup helper. Executable path alone is insufficient:
@@ -979,11 +1473,50 @@ plugin utility processes share Cindy.exe. The service starts on demand and exits
 Restarting Cindy or the service requires fresh administrator approval. This is a current limitation, not unattended
 post-reboot support. No authorization secrets or screenshots are persisted.
 
-The broker validates file/directory ownership, writable ACLs, reparse points,
-SCM identity, peer PIDs and active console session. It retains installation
-handles for its lifetime. Workers are fixed-purpose children in kill-on-close jobs
+Registration is accepted only from an elevated process whose image has the same
+contents as the running service's own image: the setup bootstrap runs from the
+protected staging directory and the service from its protected host copy, so
+their paths differ by design and identical contents is what shows they are one
+build. Which
+installation may then drive the service comes from `install.txt` in the
+protected directory — an administrator-written value rather than a path handed
+over the pipe — and it is accepted only if it hashes back to the directory's own
+name, so a rewritten record cannot redirect the service elsewhere. That path is
+user-writable, so the Cindy.exe check against it is a consistency check; what
+actually gates the service is the approved process handle and the active console
+session.
+
+Packaged setup checks that the host and input helpers have a valid Authenticode
+signature from the same signer as the running Cindy executable. Source-mode
+development setup uses an explicit unsigned development trust boundary; it is
+intended for a developer-controlled checkout and does not claim publisher
+provenance. In both modes the broker validates file/directory ownership, writable
+ACLs, reparse points, SCM identity, peer PIDs and active console session over the
+staged directory and
+its parents up to Program Files, and retains those handles for its lifetime.
+Workers are fixed-purpose children in kill-on-close jobs
 with local-only, bounded, timed pipes. Uninstall/upgrade waits for the service to
 stop before removing binaries. Upgrade clears the authorization.
+
+#### Diagnosing a failed setup
+
+Every setup step has a fixed code — `stage-write`, `service-create`,
+`authorize-connect` and so on — carrying the OS error number and nothing else:
+no path, account name or other machine content. The elevated child is hidden, so
+its console output never reaches the parent; it returns its step as its exit
+code instead, and the parent reports it as `elevate-child/<step>`. A failure in
+the generated bootstrap script itself — a check it refuses or an error it raises
+— is `elevate-child/elevate-bootstrap`, so it cannot be mistaken for a rejected
+argument list. Main logs the code under `remote-desktop:windows` and the
+settings page shows it beside the failure, so a report says which step failed
+rather than only that setup failed.
+`windowsLockScreenSetup.test.ts` covers that path end to end in Main.
+
+The service drops and recreates its listening pipe instance after every accept
+timeout, and reports RUNNING just before the first instance exists.
+`WaitNamedPipeW` returns immediately when no instance exists at all, so
+`Pipe::client` retries within its three-second budget rather than failing on a
+connection that merely landed in one of those gaps.
 
 Desktop transitions terminate the old input helper, including pending batches
 and long text input; Main then recovers only the remote desktop lease. Ctrl+Alt+Del
@@ -992,9 +1525,10 @@ Windows policy decides whether software SAS is allowed; Cindy never changes it.
 Capture follows the input desktop and validates the selected monitor's geometry.
 The GDI compatibility stream is capped at a 1280-pixel long edge and 180 KB JPEG.
 
-Validation available on macOS: Windows-target Rust compilation checks and Desktop
-TypeScript checking. Still required on Windows 10/11: signed package linking and
-installation, administrator consent/cancellation, lock/unlock, UAC, policy-enabled
+Validation so far: native release build and unit tests on Windows 11, Desktop
+TypeScript checking, and the Main-side setup tests above. Still required on
+Windows 10/11: signed package linking and installation, administrator
+consent/cancellation, lock/unlock, UAC, policy-enabled
 SAS, mixed-DPI displays, worker cleanup, upgrade/uninstall, and plugin rejection.
 Windows display-mode changes and pre-login/unattended post-reboot control are not
 implemented. A Linux pre-login service remains deferred. Do not present this as fully validated
@@ -1127,6 +1661,20 @@ old RTC generations are discarded. Hidden cursors are not drawn. Unsupported
 cursor images fall back to the existing position indicator without killing video.
 Both Light and Dark use the source raster rather than tinting it.
 
+On a portrait half-fold, the upper region shows the desktop and the lower region
+holds the touchpad or keyboard controls. Landscape half-folds use the ordinary
+full-width landscape viewer. The keyboard toolbar remains below the hinge rather
+than moving into the video region when the system keyboard leaves little room.
+The lower touchpad owns relative cursor movement for its entire contact, including
+pauses, regardless of the video surface's touch/pointer preference. Host position
+feedback resumes after a full 200ms grace period measured from lift (or a later
+local input), even when the finger paused before lifting. New contacts preserve
+edge coordinates; only viewport changes request cursor re-entry. Gesture
+cancellation, control loss and leaving the pad clear that ownership. The local
+React Native/WebView bridge carries contact start/end; the remote input protocol
+is unchanged. Regression coverage lives in Mobile's `viewer.test.ts` and
+`screen.test.tsx` under `src/remote-desktop/__tests__/`.
+
 Desktop viewers use the local system pointer instead of drawing this raster.
 An optional `shape` hint selects a bounded standard cursor keyword (text, hand,
 resize, etc.); size, DPI and accessibility appearance remain owned by the local
@@ -1139,6 +1687,135 @@ Checked: desktop/mobile types, native compilation, a bounded read-only native
 capture returning cursor geometry/raster metadata. Real phone gestures,
 application-by-application cursor transitions and sustained frame rate remain
 for manual verification.
+
+## Linux local cursor overlay: X11 and GNOME (2026-11-26)
+
+Ordinary Linux desktops now get the macOS behavior: the remote pointer is not
+part of the picture, and the viewer's own system pointer takes the remote
+cursor's standard shape. Both paths reuse the existing `cursorOverlay`
+negotiation, frame JSON and viewer code; no wire, relay or Mobile change.
+Viewers that do not request the overlay keep the previous capture unchanged.
+
+**X11** (Ubuntu on Xorg, the managed XFCE desktop). With a negotiating viewer,
+`cindy-linux-desktop-capture` reads the selected monitor's root-window rectangle
+(MIT-SHM when available, otherwise GetImage). The rectangle is the same one the
+XTest input helper uses (`x11InputGeometry`), so pointer and clicks share one
+mapping; mixed monitor scaling, and monitors beyond the helper's buffer bound
+(8192 per side, 16777216 pixels, e.g. an 8K monitor), keep Chromium capture. GetImage never contains
+the pointer. XFIXES supplies the cursor raster, hotspot, position and theme name;
+names map to shape keywords in `linux-capture/cursor_shape.h` (CSS names from
+GTK/Chromium and legacy cursor-font names from Qt/Xt). A fully transparent raster
+reports a hidden pointer. Chromium's desktop source is still enumerated for audio
+and as the fallback when the helper is unavailable. Monitor layout changes
+restart the helper. The same helper keeps the controlled-desktop overlay out
+of the picture (see [Controlled-desktop notice](#controlled-desktop-notice-2026-11-26)).
+
+**GNOME Wayland** (Ubuntu's default session). When `XDG_CURRENT_DESKTOP` names
+GNOME and `cindy-linux-gnome-capture --check` succeeds, Cindy uses Mutter's own
+D-Bus APIs instead of the portal picker, so unattended connections do not wait
+for a local dialog. Monitors come from `org.gnome.Mutter.DisplayConfig`
+(`gnome:<connector>` IDs, logical sizes). Video records one monitor through
+`org.gnome.Mutter.ScreenCast` into PipeWire shared memory with the metadata
+cursor mode (no DMA-BUF import). GNOME has no fallback capture, so streams up
+to 8192x8192 are accepted (an 8K monitor is 33 megapixels); the latest frame is kept in memory and re-sent
+unchanged while Mutter reports no damage. Cursor rasters (up to Mutter's 384x384
+offer; above 256x256 they are dropped) come from stream metadata. Wayland has no
+cursor names: the shape is found by comparing the raster with the user's cursor
+theme (`org.gnome.desktop.interface` cursor-theme/size through libXcursor).
+GNOME 46 premultiplies the theme's already-premultiplied pixels once more, so
+both forms match. Unknown rasters keep the viewer's arrow.
+
+Control uses `org.gnome.Mutter.RemoteDesktop` (`cindy-linux-desktop-input
+--gnome <connector>`): absolute motion on a screen-cast stream of the same
+monitor (never read), evdev buttons and keycodes, 40-unit discrete wheel steps
+and keysym text. Each notification is a synchronous call, so a batch is
+acknowledged only after Mutter accepted it. GNOME shows its screen-sharing and
+remote-control indicators while sessions run, and closes them when the screen
+locks; the helpers then exit and the existing failure paths apply. Audio,
+resolution changes and Hyprland's window/workspace extras are not offered on
+GNOME.
+
+Mutter types only keysyms present in the current keyboard layout, and silently
+drops the rest. ASCII commits are therefore typed as keysyms, while a commit
+containing any other character (Chinese, emoji) is pasted whole through the
+session's clipboard (product decision 2026-11-26): the helper reads the current
+owner's offered types (up to 16 types and 8 MiB, memory only, skipping X11
+bookkeeping targets; at most 24 reads and 1.5 s in total, so the paste stays well
+inside the 6 s input heartbeat). Reads dispatch D-Bus signals, so it works on a
+private copy of the type list; a copy made meanwhile drops the partial save and
+the new owner is read once more. It then offers the text, presses Shift+Insert (Ctrl+V is literal
+input in terminals), waits up to 1.5 s for the focused application's read, then
+offers the saved contents again (also when the helper is stopping). A copy made
+during the paste replaces the saved contents and is kept. Mutter's clipboard
+manager keeps the restored contents after the session ends. A clipboard that was empty keeps the pasted text, since Mutter
+offers no way to clear it. Applications without a Shift+Insert paste binding
+do not receive such text. GNOME 46 sends `mime-types` wrapped as `(as)`; both
+forms are accepted.
+
+**Build and packaging.** JPEG encoding is resolved at runtime (`jpeg.h`):
+`libturbojpeg.so.0` when installed, otherwise gdk-pixbuf, which every GTK desktop
+running Electron has; stock Ubuntu does not ship libturbojpeg. The X11 backend
+needs `x11` and `xfixes` headers (`xext` optional; `xcomposite` for the
+controlled-desktop overlay); the GNOME capture binary needs
+`gio-2.0`, `libpipewire-0.3` and `xcursor`; the GNOME input backend needs `gio-2.0`.
+Missing headers skip only that backend, and the probe then reports it
+unavailable. The GNOME capture is a separate binary so a missing PipeWire
+library can never stop the other capture helper from loading.
+
+**Verification.** Opt-in native tests on a Linux machine with the helpers built:
+`python3 linux-capture/x11-test.py <capture>` (private Xvfb) and
+`python3 linux-capture/gnome-test.py <gnome-capture> <input>` (private headless
+GNOME Shell 46 with the user's PipeWire). The GNOME test includes an
+embedded-cursor control stream that must differ, proving the comparison can
+see a pointer; it also pastes Chinese text into the Shell search entry while
+another session owns the clipboard, and checks that clipboard after the paste
+and after the helper exits. `linux-capture/test.mjs` checks shape names and both JPEG
+backends under ASan/UBSan. Checked on Ubuntu 24.04 (GNOME 46): both tests pass
+with gdk-pixbuf and libturbojpeg. Frame-rate cost on real desktops, a real
+monitor, a running Cindy build and a phone/Mac viewer remain for manual
+validation.
+
+## Linux remote clipboard: X11 and GNOME Wayland (2026-11-27)
+
+Ordinary Linux X11 desktops (Ubuntu Xorg, XFCE cloud desktops and managed Xvfb
+containers) and GNOME Wayland sessions now advertise `clipboardText`,
+`clipboardContent`, `clipboardSync` and `clipboardInline` alongside Hyprland,
+using the existing device-link clipboard wire contract and Desktop size limits
+(24 million pixels, 16 MiB PNG, 512,000 text characters, no file-only transfers
+or clipboard logging).
+
+- **X11** (`linuxX11Clipboard.ts`): enables for any local X11 Unix display
+  socket (`DISPLAY=:N[.M]`) without `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland`
+  or `HYPRLAND_INSTANCE_SIGNATURE`, without requiring `--cloud-instance` or
+  `/usr/bin/xdotool`. The display socket is pinned by `ino`/`dev`/`ctimeMs` and
+  rechecked before and after every read and write. Local OS login sessions
+  (`XDG_SESSION_ID` set) require `/usr/bin/loginctl` and verify
+  `LockedHint=no` (plus `Active=yes` on seated sessions and matching UID) before
+  and after every operation; `powerMonitor.getSystemIdleState(1) === 'locked'`
+  also blocks access on all X11 sessions. Headless Xvfb cloud desktops without
+  an OS login session keep working with socket pinning alone.
+- **GNOME Wayland** (`linuxGnomeClipboard.ts` + `native/remote-desktop/linux-gnome-clipboard.py`):
+  probes `org.gnome.Mutter.RemoteDesktop` and `org.gnome.ScreenSaver` via
+  `--check` without creating a session or showing GNOME's sharing indicator.
+  During an active control session, a lazy isolated Python GIO helper opens one
+  `org.gnome.Mutter.RemoteDesktop.Session` with `EnableClipboard`, tracks
+  `SelectionOwnerChanged` (including GNOME 46's `(as)` tuple form) as an O(1)
+  generation counter, reads external owners via non-blocking `SelectionRead`
+  pipes, serves offered formats via non-blocking `SelectionWrite` transfers, and
+  gates every operation on `org.gnome.ScreenSaver.GetActive() === false`,
+  Mutter's `Closed` signal, and logind lock state when `XDG_SESSION_ID` is set.
+  The helper retires on sync stop, lease end, lock-screen transition, quit or
+  15 s idle so GNOME's remote-control indicator is never left active.
+  Mutter exposes `CLIPBOARD` only (no `PRIMARY` selection), so manual copy
+  verifies the lock state and falls back to `CLIPBOARD`.
+- **Shortcuts**: manual remote paste sends `Shift+Insert` on X11 and GNOME
+  Wayland (matching Chrome/GTK/Qt and avoiding literal `^V` in terminals);
+  automatic clipboard sync never injects keystrokes. Local in-app share-link
+  copy keeps the Hyprland `wlr-data-control` workaround scoped to Hyprland so
+  GNOME Wayland never starts a Mutter remote session for local copies.
+  Verification on macOS covers Desktop Vitest suites and Python unit tests
+  (`linux-gnome-clipboard.test.py`); live GNOME 46 and Ubuntu/XFCE desktop
+  transfers remain for Linux verification.
 
 ## Clipboard and connection handoff
 

@@ -11,8 +11,14 @@ import {
   readBotModelChainSettingsState,
   resetBotModelChainSettings,
   readEffectiveBotModelChain,
+  fillBotModelGroupRoutes,
+  readEffectiveBotPrimaryRoute,
+  setBotModelGroupPreview,
   writeBotModelChainSettings,
 } from '../bot-model-chain-settings-store';
+
+const modelGroups = vi.hoisted(() => ({ config: { routes: [] as Array<Record<string, unknown>> } }));
+vi.mock('../../model-groups/store.js', () => ({ readModelGroupsConfig: () => modelGroups.config, readModelGroupsConfigForSelected: () => modelGroups.config }));
 
 const providerService = vi.hoisted(() => ({
   listProviders: vi.fn<() => Promise<ProviderView[]>>(),
@@ -52,6 +58,32 @@ afterEach(async () => {
 });
 
 describe('bot model chain settings store', () => {
+  // unit regression: a new-task draft change used to switch existing teammates,
+  // including unattended routine sends. Exercise the actual default resolver
+  // and reset with a different harness/source/model/tuning in the draft.
+  it('keeps teammate defaults independent of new-task selections, including after reset', async () => {
+    const rootPath = await testRoot();
+    const providers = [{
+      id: 'openai', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth' },
+      access: { kind: 'subscription', product: 'ChatGPT' },
+      routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { codex: [{ id: 'gpt-5.6-sol', mode: 'chat', status: 'active', efforts: ['medium'], defaultEffort: 'medium' }] },
+    }] as ProviderView[];
+    const before = await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers });
+    expect(before).toHaveLength(1);
+    providers.push({
+      id: 'anthropic', source: 'builtin', connected: true, agents: ['claude-code'],
+      auth: { method: 'oauth' }, access: { kind: 'subscription', product: 'Claude' },
+      routing: { 'claude-code': { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+      models: { 'claude-code': [{ id: 'other-model', mode: 'chat', status: 'active', efforts: ['high'], defaultEffort: 'high' }] },
+    } as ProviderView);
+    setNewMakerDraftCache({ selectedRoute: { harness: 'claude', providerId: 'anthropic', model: 'other-model', effort: 'high', fastMode: true }, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
+    expect(await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers })).toEqual(before);
+    await writeBotModelChainSettings([{ harness: 'pi', model: 'custom-model' }], { rootPath });
+    expect((await resetBotModelChainSettings({ rootPath, providers })).value.modelChain).toEqual(before);
+  });
+
   it('keeps unconfigured defaults empty without writing a Gateway placeholder', async () => {
     const rootPath = await testRoot();
     expect(await readBotModelChainSettingsState({ rootPath, providers: [] })).toMatchObject({
@@ -63,14 +95,13 @@ describe('bot model chain settings store', () => {
     const rootPath = await testRoot();
     const providers = [{
       id: 'openai', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth' },
       access: { kind: 'subscription', product: 'ChatGPT' },
       routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
       models: { codex: [{ id: 'gpt-5.6-sol', mode: 'chat', status: 'active', efforts: ['medium'], defaultEffort: 'medium' }] },
     }] as ProviderView[];
-    // Connected catalog alone cannot select a model while the default mirror is absent.
+    // Teammates can resolve defaults before any new-task draft has synchronized.
     setNewMakerDraftCache({ lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
-    expect((await readBotModelChainSettingsState({ rootPath, providers })).value.modelChain).toEqual([]);
-    setNewMakerDraftCache({ selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5.6-sol', effort: 'medium', fastMode: false }, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
     const state = await readBotModelChainSettingsState({ rootPath, providers });
     expect(state.isCustomized).toBe(false);
     expect(state.value.modelChain[0]).toMatchObject({
@@ -84,10 +115,11 @@ describe('bot model chain settings store', () => {
       .toEqual(state.value);
   });
 
-  it('uses only enabled Luna with Cindy tuning for new and existing default-following partners', async () => {
+  it('uses only enabled Luna with catalog tuning for new and existing default-following partners', async () => {
     const rootPath = await testRoot();
     const providers = [{
       id: 'openai', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth' },
       access: { kind: 'subscription', product: 'ChatGPT' },
       routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
       models: { codex: ['gpt-5.6-sol', 'gpt-5.6-luna'].map(id => ({
@@ -95,20 +127,19 @@ describe('bot model chain settings store', () => {
       })) },
     }] as ProviderView[];
     const selectedRoute = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.6-luna', effort: 'medium', fastMode: false };
+    const expected = [{ ...selectedRoute, effort: 'low' }];
     setModelVisibilityMirror({ 'codex:openai:gpt-5.6-luna': true }, { fallback: false, followCatalogKeys: [] });
     setNewMakerDraftCache({ selectedRoute, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
-    expect((await readBotModelChainSettingsState({ rootPath, providers })).value.modelChain).toEqual([selectedRoute]);
-    expect(await readEffectiveBotModelChain({ modelChainOverride: null, model: 'gpt-5.6-sol', effort: 'low' }, { rootPath, providers })).toEqual([selectedRoute]);
+    expect((await readBotModelChainSettingsState({ rootPath, providers })).value.modelChain).toEqual(expected);
+    expect(await readEffectiveBotModelChain({ modelChainOverride: null, model: 'gpt-5.6-sol', effort: 'low' }, { rootPath, providers })).toEqual(expected);
     setNewMakerDraftCache({ selectedRoute: { ...selectedRoute, providerId: null }, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
-    expect(await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers })).toEqual([selectedRoute]);
+    expect(await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers })).toEqual(expected);
     expect(await fs.readdir(rootPath)).toEqual([]);
-    setModelVisibilityMirror({}, { fallback: true });
-    expect((await readBotModelChainSettingsState({ rootPath, providers })).value.modelChain).toEqual([selectedRoute]);
-    setModelVisibilityMirror({ 'codex:openai:gpt-5.6-luna': false }, { fallback: true });
+    setModelVisibilityMirror({}, { fallback: false, followCatalogKeys: [] });
     expect(await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers })).toEqual([]);
   });
 
-  it('persists an ordered 1-5 route chain as the Main-owned source of truth', async () => {
+  it('persists a single route as the Main-owned source of truth, cutting older multi-route input to the first', async () => {
     const rootPath = await testRoot();
     const modelChain = [
       {
@@ -127,22 +158,24 @@ describe('bot model chain settings store', () => {
       },
     ];
 
+    // 2026-11-26 单模型决定：旧端可能仍送多条，只保留第一条。
     await writeBotModelChainSettings(modelChain, { rootPath });
+    const stored = modelChain.slice(0, 1);
 
     expect(await readBotModelChainSettingsState({ rootPath, providers: [] })).toMatchObject({
       isCustomized: true,
-      value: { modelChain },
+      value: { modelChain: stored },
     });
 
     expect(await readEffectiveBotModelChain({
       model: 'legacy-cache',
       harness: 'claude',
       modelOverride: null,
-    }, { rootPath })).toEqual(modelChain);
+    }, { rootPath })).toEqual(stored);
     expect(await readEffectiveBotModelChain({
       modelChainOverride: null,
       modelChain: [{ harness: 'claude', model: 'stale-cache' }],
-    }, { rootPath })).toEqual(modelChain);
+    }, { rootPath })).toEqual(stored);
   });
 
   it('keeps an explicit per-Bot chain authoritative even if its cache field drifted', async () => {
@@ -165,6 +198,7 @@ describe('bot model chain settings store', () => {
     const otherRoot = await testRoot();
     const providers = [{
       id: 'openai', source: 'builtin', connected: true, agents: ['codex'],
+      auth: { method: 'oauth' },
       access: { kind: 'subscription', product: 'ChatGPT' },
       routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
       models: { codex: [{ id: 'gpt-5.6-sol', mode: 'chat', status: 'active', efforts: ['medium'], defaultEffort: 'medium' }] },
@@ -269,10 +303,10 @@ describe('bot model chain settings store', () => {
 
     it('伙伴自己存的路由在使用时改用新来源，不改写资料里的值', async () => {
       const rootPath = await testRoot();
-      const config = { modelChainOverride: [route('org-pool'), route('org-pool', 'pool-model')] };
+      // 2026-11-26 单模型决定：伙伴只有一条路由。
+      const config = { modelChainOverride: [route('org-pool')] };
       expect(await readEffectiveBotModelChain(config, { rootPath, providers })).toEqual([
         route('xd'),
-        route('org-pool', 'pool-model'),
       ]);
       expect(config.modelChainOverride[0].providerId).toBe('org-pool');
     });
@@ -321,10 +355,10 @@ describe('bot model chain settings store', () => {
 
     it('用户自定义的伙伴默认同样跟随；没挪动、预设 auto 与普通模型原样', async () => {
       const rootPath = await testRoot();
-      await writeBotModelChainSettings([route('org-pool'), route('xd', 'auto')], { rootPath });
+      await writeBotModelChainSettings([route('org-pool')], { rootPath });
       expect(
         await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers }),
-      ).toEqual([route('xd'), route('xd', 'auto')]);
+      ).toEqual([route('xd')]);
       // 保存的设置文件仍是原值。
       expect(
         (await readBotModelChainSettingsState({ rootPath, providers: [] })).value.modelChain[0],
@@ -335,6 +369,55 @@ describe('bot model chain settings store', () => {
           { rootPath, providers },
         ),
       ).toEqual([route('xd')]);
+      expect(
+        await readEffectiveBotModelChain(
+          { modelChainOverride: [route('xd', 'auto')] },
+          { rootPath, providers },
+        ),
+      ).toEqual([route('xd', 'auto')]);
     });
+  });
+});
+
+// PR #11683 Codex review (model-groups.md §6.2): new companion conversations pass model admission with the
+// route they start on. A group's saved model may have been disconnected while the group has another usable
+// source. Production entry: readEffectiveBotPrimaryRoute (bots.ts creation paths). Minimal input: a chain whose
+// primary is a group; preview returns B / null / throws. tier: unit.
+describe('primary route for a new companion conversation', () => {
+  afterEach(() => setBotModelGroupPreview(null));
+  const saved = { harness: 'codex' as const, model: 'saved-a', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'grp' };
+  const picked = { harness: 'pi' as const, model: 'group-b', providerId: 'xd', effort: 'high', fastMode: false };
+  it.each([
+    { name: 'starts on the group pick', preview: async () => picked, expected: { ...picked, modelGroup: 'grp' } },
+    { name: 'keeps the saved model when the group has nothing usable', preview: async () => null, expected: saved },
+    { name: 'keeps the saved model when the preview fails', preview: async () => { throw new Error('boom'); }, expected: saved },
+  ])('$name', async ({ preview, expected }) => {
+    setBotModelGroupPreview(preview);
+    expect(await readEffectiveBotPrimaryRoute({ modelChainOverride: [saved] }, { providers: [] })).toEqual(expected);
+  });
+  it('does not consult groups for a plain primary', async () => {
+    const preview = vi.fn(async () => picked);
+    setBotModelGroupPreview(preview);
+    const { modelGroup: _group, ...plain } = saved;
+    expect(await readEffectiveBotPrimaryRoute({ modelChainOverride: [plain] }, { providers: [] })).toEqual(plain);
+    expect(preview).not.toHaveBeenCalled();
+  });
+});
+
+// model-groups.md §6.2, user 2026-11-20「漏了补全客户端」: a phone or another computer records only the group; this
+// computer fills its current source when saving. Production entry: fillBotModelGroupRoutes (remote save/create).
+// Minimal inputs: a deleted group, a usable group, a group with nothing usable. tier: unit.
+describe('filling model groups chosen from another device', () => {
+  afterEach(() => { setBotModelGroupPreview(null); modelGroups.config = { routes: [] }; });
+  const plain = { harness: 'pi' as const, model: 'previous', providerId: 'xd', effort: '', fastMode: false };
+  const picked = { harness: 'codex' as const, model: 'picked', providerId: 'openai', effort: 'high', fastMode: false };
+  it.each([
+    { name: 'drops a group this computer does not have', groups: [], preview: async () => picked, expected: plain },
+    { name: 'saves the group\'s current source', groups: [{ id: 'grp' }], preview: async () => picked, expected: { ...picked, modelGroup: 'grp' } },
+    { name: 'keeps the previous model when the group has nothing usable', groups: [{ id: 'grp' }], preview: async () => null, expected: { ...plain, modelGroup: 'grp' } },
+  ])('$name', async ({ groups, preview, expected }) => {
+    modelGroups.config = { routes: groups };
+    setBotModelGroupPreview(preview);
+    expect(await fillBotModelGroupRoutes([{ ...plain, modelGroup: 'grp' }, plain])).toEqual([expected, plain]);
   });
 });

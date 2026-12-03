@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BUNDLED_CATALOG } from '@cindy/model-providers';
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-context-limit-'));
 let ownerId = 'test-owner';
@@ -35,6 +36,10 @@ import {
   writeModelContextLimit,
   writeModelContextLimits,
   writeModelContextLimitsWithRefresh,
+  readModelCompactionPct,
+  stageProviderModelCompactionClear,
+  resolveModelCompactionPct,
+  writeModelCompactionWithRefresh,
 } from '../model-context-limit-store';
 
 import { clearSessionProvider } from '../session-provider-store.js';
@@ -47,11 +52,121 @@ function writeRawPrefs(value: unknown): void {
 }
 
 describe('model context limit store', () => {
+  // Unit: one model edit must reach every engine, including a later-enabled bridge alias;
+  // the old test only checked an explicit batch of per-harness writes.
+  it('shares one supplier/model policy across harnesses and resets to 90 without reviving old globals', async () => {
+    const targets = [{ providerId: 'openai', modelId: 'gpt' }];
+    const routes = [
+      ['codex', 'gpt'], ['pi', 'gpt'], ['claude-code', 'chatgpt/gpt'],
+    ] as const;
+    fs.writeFileSync(path.join(path.dirname(PREFS), 'compaction-settings.json'), JSON.stringify({ claudeCodeAutoCompactPct: 75 }));
+    fs.writeFileSync(path.join(path.dirname(PREFS), 'pi-compaction-settings.json'), JSON.stringify({ piAutoCompactPct: 85 }));
+    writeRawPrefs({ limits: { 'codex:openai:gpt': 272_000 } });
+    for (const [agent, model] of routes)
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(90);
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    await writeModelCompactionWithRefresh(targets, 80, async () => {}, async () => {});
+    __testing.invalidate();
+    for (const [agent, model] of routes)
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(80);
+    expect(JSON.parse(fs.readFileSync(PREFS, 'utf8')).compactionPcts).toEqual({ '["openai","gpt"]': 80 });
+    expect(readModelCompactionPct('xd', 'gpt')).toBeNull();
+    expect(readModelCompactionPct('openai', 'other')).toBeNull();
+    await expect(writeModelCompactionWithRefresh(targets, 60, async () => { throw new Error('refresh failed'); }, async () => {})).rejects.toThrow('refresh failed');
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(80);
+    await writeModelCompactionWithRefresh(targets, null, async () => {}, async () => {});
+    for (const [agent, model] of routes)
+      expect(resolveModelCompactionPct(BUNDLED_CATALOG, agent, 'openai', model)).toBe(90);
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    expect(readModelContextLimit('codex', 'openai', 'gpt')).toBe(272_000);
+  });
+  // Owner ruling 2026-10-29: the per-model ratio is back to the full 50–95 range with 1% granularity.
+  it('accepts the full 50–95 ratio range and drops out-of-range stored values', async () => {
+    const targets = [{ providerId: 'openai', modelId: 'gpt' }];
+    await writeModelCompactionWithRefresh(targets, 95, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(95);
+    for (const invalid of [49, 96, 80.5]) {
+      await expect(
+        writeModelCompactionWithRefresh(targets, invalid, async () => {}, async () => {}),
+      ).rejects.toThrow('invalid compaction percentage');
+    }
+    writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 96, '["openai","other"]': 73 } });
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    expect(readModelCompactionPct('openai', 'other')).toBe(73);
+  });
+
+  // The default ratio is not an override: setting it back must read as "not customized".
+  it('treats the default ratio as no override', async () => {
+    const targets = [{ providerId: 'openai', modelId: 'gpt' }];
+    await writeModelCompactionWithRefresh(targets, 73, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBe(73);
+    await writeModelCompactionWithRefresh(targets, 90, async () => {}, async () => {});
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+    // 删掉最后一条覆盖后偏好文件会被重置（不再残留 compactionPcts）。
+    const stored = fs.existsSync(PREFS)
+      ? JSON.parse(fs.readFileSync(PREFS, 'utf8')).compactionPcts
+      : undefined;
+    expect(stored?.['["openai","gpt"]']).toBeUndefined();
+    // A stored default left by an older build reads as no override too.
+    writeRawPrefs({ limits: {}, compactionPcts: { '["openai","gpt"]': 90 } });
+    expect(readModelCompactionPct('openai', 'gpt')).toBeNull();
+  });
+
   beforeEach(() => {
     ownerId = 'test-owner';
     fs.mkdirSync(path.dirname(PREFS), { recursive: true });
     if (fs.existsSync(PREFS)) fs.unlinkSync(PREFS);
     __testing.invalidate();
+  });
+
+  // PR #7460 deletion P1, unit: existing write/reset tests did not cover removing
+  // every model of one connection, including off-catalog models and rollback.
+  // Windows CI #7300: successive atomic writes can share an mtime. Keep real
+  // disk writes but fix their timestamps to expose stale deletion/rollback caches.
+  it('clears only the exact provider compaction policies and restores after deletion failure', async () => {
+    const rename = fs.renameSync;
+    const timestamp = new Date('2026-01-01T00:00:00Z');
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      rename(source, target);
+      if (target === PREFS) fs.utimesSync(target, timestamp, timestamp);
+    });
+    const providerId = 'custom:quote"connection';
+    const target = { providerId, modelId: 'gpt' };
+    const retired = { providerId, modelId: 'retired' };
+    const other = { providerId: `${providerId}:other`, modelId: 'gpt' };
+    const save = (targets: typeof target[], pct: number) =>
+      writeModelCompactionWithRefresh(targets, pct, async () => {}, async () => {});
+    await save([target, retired], 65);
+    await save([other], 80);
+    writeModelContextLimit('codex', providerId, 'gpt', 272_000);
+    const restore = stageProviderModelCompactionClear(providerId);
+    expect(readModelCompactionPct(providerId, 'gpt')).toBeNull();
+    expect(readModelCompactionPct(providerId, 'retired')).toBeNull();
+    expect(readModelCompactionPct(other.providerId, 'gpt')).toBe(80);
+    expect(readModelContextLimit('codex', providerId, 'gpt')).toBe(272_000);
+    expect(stageProviderModelCompactionClear(providerId)()).toBe(true);
+    await save([other], 70);
+    expect(readModelCompactionPct(other.providerId, 'gpt')).toBe(70);
+    expect(readModelCompactionPct(providerId, 'gpt')).toBeNull();
+    expect(restore()).toBe(true);
+    expect(readModelCompactionPct(providerId, 'gpt')).toBe(65);
+    expect(readModelCompactionPct(providerId, 'retired')).toBe(65);
+    expect(readModelCompactionPct(other.providerId, 'gpt')).toBe(70);
+  });
+
+  it('pins deletion rollback to the original owner and preserves newer compaction edits', async () => {
+    const targets = ['gpt', 'retired'].map(modelId => ({ providerId: 'custom:p', modelId }));
+    const save = (pct: number) => writeModelCompactionWithRefresh(targets, pct, async () => {}, async () => {});
+    await save(65);
+    const restore = stageProviderModelCompactionClear('custom:p');
+    await writeModelCompactionWithRefresh([targets[0]!], 80, async () => {}, async () => {});
+    ownerId = 'deletion-other-owner';
+    await save(70);
+    expect(restore()).toBe(true);
+    expect(readModelCompactionPct('custom:p', 'retired')).toBe(70);
+    ownerId = 'test-owner';
+    expect(readModelCompactionPct('custom:p', 'gpt')).toBe(80);
+    expect(readModelCompactionPct('custom:p', 'retired')).toBe(65);
   });
 
   it.each([1_000_000, null])('rolls back failed refresh for limit %s, including mixed/absent aliases', async (limit) => {
@@ -234,6 +349,8 @@ describe('model context limit store', () => {
   });
 });
 
+afterEach(() => vi.restoreAllMocks());
+
 afterAll(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
 
 describe('atomic context edits', () => {
@@ -256,3 +373,12 @@ describe('atomic context edits', () => {
     expect(readModelContextLimit('pi', 'other', 'gpt-6')).toBe(200_000);
   });
 });
+
+// Preserve the existing test owner/path contract after storage ports were extracted.
+vi.mock('../../ownerContext.js', () => ({
+  activeDataOwnerId: () => ownerId,
+  ownerGeneration: () => 1,
+  isOwnerBoundaryPending: () => false,
+  hasCommittedOwner: () => Boolean(ownerId),
+  ownerScopedPath: (...parts: string[]) => path.join(tempRoot, ownerId, ...parts),
+}));

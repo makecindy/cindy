@@ -6,14 +6,16 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { createByokRuntime } from './byokRuntime.js';
 import { broadcastReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { isProviderDisabled } from '@cindy/model-providers';
 
 import { createLogger } from '../logger.js';
 import * as authManager from '../authManager.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isExternalOrganizationByokUser } from './organizationManaged.js';
-import { serverApiFetch, ServerApiError } from '../serverApiClient.js';
+import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import {
   scheduleCodexGatewayKeyRefresh,
   prepareCodexForCustomProviderHostChange,
@@ -25,7 +27,11 @@ import {
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
-import { migrateLegacyNamespacedModelDisableOverrides } from '../maker-host/model-disable-store.js';
+import {
+  migrateLegacyNamespacedModelDisableOverrides,
+  onProviderDisableChange,
+  readModelDisableOverrides,
+} from '../maker-host/model-disable-store.js';
 import { replaceGatewayModelPricing, trackGatewayModelPricingSync } from '../usage/modelPricing.js';
 import { isPricedGatewayModel } from '../../shared/modelPriceQuote.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -37,7 +43,7 @@ import {
 } from '../../shared/modelAccess.js';
 import { getModelAccessCredentialsStore } from './credentialsStore.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { installCindyGatewayKeyRejectionReporter } from './gatewayKeyRejection.js';
+import { installCindyGatewayKeyRejectionReporter, noteCindyGatewayKeyReplaced } from './gatewayKeyRejection.js';
 import {
   createCredentialsSync,
   type CredentialsPayload,
@@ -59,7 +65,8 @@ import {
   listExecutableMediaModels,
   resetExecutableMediaModelCache,
 } from './mediaModels.js';
-export { isModelAccessReady } from './readiness.js';
+import { noteModelAccessSyncState } from './readiness.js';
+export { isModelAccessReady, isModelAccessTransientlyUnavailable } from './readiness.js';
 
 const log = createLogger('modelAccess');
 
@@ -103,7 +110,7 @@ function rotateCredentials(): Promise<CredentialsPayload> {
 /**
  * 写 XD key(main 侧自动下发路径),带 codex env-key 重启副作用:
  * env-key spawn 的 codex app-server 把 gateway key 冻在子进程 env 里,写盘后
- * 必须重建才生效。服务端可能已经撤销旧 key，不能因进程忙碌而拒绝保存新 key。
+ * 代理识别已替换的旧 key 后现读新 key；空闲重建仍作兜底。不能因进程忙碌而拒绝保存新 key。
  * 写入同步完成，相关 host 的刷新独立登记，忙碌或启动中的 host 延后到空闲。
  */
 async function writeXdKeyWithCodexSideEffect(key: string): Promise<boolean> {
@@ -113,8 +120,10 @@ async function writeXdKeyWithCodexSideEffect(key: string): Promise<boolean> {
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) {
     return false;
   }
+  const previousKey = store.get('xd');
   const ok = store.set('xd', key);
   if (!ok) return false;
+  noteCindyGatewayKeyReplaced(previousKey, key);
   notifyXdProviderKeyChanged();
   try {
     scheduleCodexGatewayKeyRefresh();
@@ -163,6 +172,7 @@ let lastModelsSyncStartedAt = 0;
 export const XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
 /** 在途目录请求所属的认证世代。 */
 let modelsSyncGen = -1;
+let modelsSyncSilentSwitch = false;
 /** 旧世代请求在途时新账号的补发标记。 */
 let modelsSyncRerunQueued = false;
 /**
@@ -230,17 +240,22 @@ function applyGatewayModels(
   });
 }
 
+function canSwitchGatewayAutoEngines(): boolean {
+  return Boolean(getReadyBinaryPath('pi') && getReadyBinaryPath('codex'));
+}
+
 async function runModelsSync(
   myGen: number,
   authenticatedUserId: string,
   myAttempt: number,
+  canSwitchAutoEngines: boolean,
 ): Promise<void> {
   // 新请求开始后，旧 LKG 仍可展示但不再能证明“当前账号明确没有某模型”。
   // 只有本次同认证世代的成功响应会重新把三态提升为 authoritative。
   markXdGatewayModelAccessUnknown();
   let models: ModelAccessGatewayModel[];
   try {
-    const request = buildModelsSyncRequest(() => getClientEndpoint('modelAccessApiBaseUrl'));
+    const request = buildModelsSyncRequest(() => getClientEndpoint('modelAccessApiBaseUrl'), canSwitchAutoEngines);
     const payload = await withModelsSyncOverallDeadline(
       serverApiFetch<unknown>(request.path, request.options),
     );
@@ -314,8 +329,9 @@ async function runModelsSync(
   lastModelsSyncSucceededAttempt = myAttempt;
 }
 
-/** 触发一次模型目录同步(同世代 single-flight;旧世代在途时为新账号排队补发)。 */
+/** Refreshes once per account and runtime capability, with one follow-up for a change in flight. */
 function scheduleModelsSync(): void {
+  if (isProviderDisabled(readModelDisableOverrides(), 'xd')) return;
   const gen = authGeneration;
   // localDb takeover and /models run independently during startup. Capture the
   // authenticated owner here instead of asking localDb who owns the cache only
@@ -325,10 +341,10 @@ function scheduleModelsSync(): void {
     log.warn('xd gateway models sync skipped: authenticated user id unavailable');
     return;
   }
+  const canSwitchAutoEngines = canSwitchGatewayAutoEngines();
   if (modelsSyncInflight) {
-    if (modelsSyncGen === gen) return; // 同账号在途,复用
+    if (modelsSyncGen === gen && modelsSyncSilentSwitch === canSwitchAutoEngines) return;
     if (!modelsSyncRerunQueued) {
-      // 旧账号请求在途:等它结束(其结果会被世代闸丢弃)后为当前账号补发。
       modelsSyncRerunQueued = true;
       void modelsSyncInflight.finally(() => {
         modelsSyncRerunQueued = false;
@@ -338,9 +354,10 @@ function scheduleModelsSync(): void {
     return;
   }
   modelsSyncGen = gen;
+  modelsSyncSilentSwitch = canSwitchAutoEngines;
   const attempt = ++modelsSyncAttempt;
   lastModelsSyncStartedAt = Date.now();
-  modelsSyncInflight = runModelsSync(gen, authenticatedUserId, attempt)
+  modelsSyncInflight = runModelsSync(gen, authenticatedUserId, attempt, canSwitchAutoEngines)
     .catch((err) => {
       log.warn('xd gateway models sync threw', {
         error: err instanceof Error ? err.message : String(err),
@@ -354,6 +371,7 @@ function scheduleModelsSync(): void {
 
 let syncInstance: CredentialsSync | null = null;
 let foregroundRefreshListener: (() => void) | null = null;
+let unsubscribeProviderDisable: (() => void) | null = null;
 
 /**
  * 企业 Provider 目录的刷新形态与 Cindy 自有目录一致:窗口聚焦触发 + 5 分钟节流,
@@ -403,12 +421,14 @@ function scheduleByokSync(byok: ByokRuntime, force = false): void {
 function getSync(): CredentialsSync {
   if (!syncInstance) {
     syncInstance = createCredentialsSync({
+      isProviderEnabled: () => !isProviderDisabled(readModelDisableOverrides(), 'xd'),
       fetchCredentials,
       rotateCredentials,
       readXdKey: () => getProviderSecretStore().get('xd'),
       writeXdKey: writeXdKeyWithCodexSideEffect,
       store: getModelAccessCredentialsStore(),
       onStatusChange: (status) => {
+        noteModelAccessSyncState(status.state);
         const auth = authManager.getAuthState();
         noteQuotaCredentialStatus(
           cloudQuotaOwnerKey(auth),
@@ -443,6 +463,13 @@ function getSync(): CredentialsSync {
 /** 当前同步状态(renderer 首帧经 IPC 拉;main 内部也可直接读)。 */
 export function getModelAccessStatus(): ModelAccessStatus {
   return statusWithAccountTier(getSync().getStatus());
+}
+
+/** A cold login can fetch the compatible catalog before local binaries finish preparing. */
+export function noteModelAccessAgentBinariesReady(): void {
+  if (lastAuthUserId && modelsSyncSilentSwitch !== canSwitchGatewayAutoEngines() && getSync().getStatus().state === 'ok') {
+    scheduleModelsSync();
+  }
 }
 
 /**
@@ -519,6 +546,10 @@ function mapServerError(err: unknown): never {
  */
 export function initModelAccess(): void {
   const sync = getSync();
+  unsubscribeProviderDisable?.();
+  unsubscribeProviderDisable = onProviderDisableChange((providerId) => {
+    if (providerId === 'xd') sync.handleProviderAccessChange();
+  });
   setQuotaCredentialStatusReader(() => {
     const auth = authManager.getAuthState();
     if (auth.mode !== 'cloud' || !auth.user?.id || auth.user.id !== lastAuthUserId
@@ -592,23 +623,23 @@ export function initModelAccess(): void {
   };
   app.on('browser-window-focus', foregroundRefreshListener);
   ipcMain.handle('model-access:get-status', () => getModelAccessStatus());
-  registerByokIpc(ipcMain, {
+  const byokControl = {
     getStatus: () => byok.getStatus(),
     // 设置页的显式刷新不受节流限制,但要记时间戳,避免紧接着的聚焦再拉一轮。
     sync: () => {
       lastByokSyncStartedAt = Date.now();
       return byok.sync();
     },
-  }, assertTrustedAppRendererEvent);
+  };
+  registerByokIpc(ipcMain, byokControl, assertTrustedAppRendererEvent);
 
-  ipcMain.handle('model-access:retry', async (): Promise<ModelAccessStatus> => {
+  const retry = async (): Promise<ModelAccessStatus> => {
     if (!getAppCapabilities().canUseCindyGateway) {
       throwIpcError('PERMISSION_DENIED', 'Cindy AI requires a Cindy account.');
     }
     return statusWithAccountTier(await sync.retry());
-  });
-
-  ipcMain.handle('model-access:rotate', async (): Promise<ModelAccessStatus> => {
+  };
+  const rotate = async (): Promise<ModelAccessStatus> => {
     if (!getAppCapabilities().canUseCindyGateway) {
       throwIpcError('PERMISSION_DENIED', 'Cindy AI requires a Cindy account.');
     }
@@ -617,11 +648,37 @@ export function initModelAccess(): void {
     } catch (err) {
       mapServerError(err);
     }
-  });
+  };
+  ipcMain.handle('model-access:retry', retry);
+  ipcMain.handle('model-access:rotate', rotate);
+  cloudControl = {
+    status: getModelAccessStatus,
+    retry,
+    rotate,
+    byokStatus: byokControl.getStatus,
+    byokRetry: async () => {
+      await byokControl.sync();
+      return byokControl.getStatus();
+    },
+  };
+}
+
+let cloudControl: {
+  status(): ModelAccessStatus;
+  retry(): Promise<ModelAccessStatus>;
+  rotate(): Promise<ModelAccessStatus>;
+  byokStatus(): ReturnType<ReturnType<typeof createByokRuntime>['getStatus']>;
+  byokRetry(): Promise<ReturnType<ReturnType<typeof createByokRuntime>['getStatus']>>;
+} | null = null;
+/** The cloud providers page: the same handlers as this Host's own Settings page. */
+export function cloudModelAccessControl(): NonNullable<typeof cloudControl> | null {
+  return cloudControl;
 }
 
 /** 仅测试:重置单例。 */
 export function resetModelAccessForTest(): void {
+  unsubscribeProviderDisable?.();
+  unsubscribeProviderDisable = null;
   lastByokSyncStartedAt = 0;
   byokCodexHostRefreshQueued = false;
   if (foregroundRefreshListener) {
@@ -633,6 +690,7 @@ export function resetModelAccessForTest(): void {
   syncInstance = null;
   modelsSyncInflight = null;
   modelsSyncGen = -1;
+  modelsSyncSilentSwitch = false;
   modelsSyncRerunQueued = false;
   modelsSyncAttempt = 0;
   lastModelsSyncSucceededAttempt = 0;

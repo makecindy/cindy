@@ -21,6 +21,7 @@ import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopov
 import type { SessionMoveTarget } from './sessionMoveTarget';
 import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
+import { sessionRowKey } from './sessionRowKey';
 
 /** 条目是否为当前激活会话(group 命中其下任一会话)。 */
 function entryIsActive(entry: SidebarSessionEntry, activeSessionId?: string): boolean {
@@ -39,6 +40,9 @@ function entryHasAttention(
 
 export interface SessionEntryListProps {
   sessions: readonly Session[];
+  inboxMode?: boolean;
+  inboxRemoteRank?: number;
+  hideInboxActions?: boolean;
   activeSessionId?: string;
   /** Omitted: same as highlight. null: no chat route is active (for example files). */
   navigationActiveSessionId?: string | null;
@@ -48,13 +52,12 @@ export interface SessionEntryListProps {
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | 'handled' | Promise<void | 'marked-read' | 'handled'>;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
-  indented?: boolean;
   matchMap?: ReadonlyMap<string, readonly number[]>;
   /**
    * 会话行 hover 时右侧展示的"项目来源"标签映射(sessionId → displayName/"对话")。
@@ -98,6 +101,9 @@ export interface SessionEntryRowsProps extends Omit<
 
 export function SessionEntryRows({
   entries,
+  inboxMode = false,
+  inboxRemoteRank,
+  hideInboxActions = false,
   activeSessionId,
   navigationActiveSessionId = activeSessionId,
   runningSessionIds,
@@ -111,7 +117,6 @@ export function SessionEntryRows({
   onMoveSession,
   projectOptions,
   onScheduleAction,
-  indented = false,
   matchMap,
   sourceLabelMap,
   sessionVariant = 'text',
@@ -131,6 +136,9 @@ export function SessionEntryRows({
               (selectedSessionIds?.has(nextEntry.session.id) ?? false));
           const commonProps = {
             session: entry.session,
+            inboxMode,
+            inboxRemoteRank,
+            hideInboxActions,
             isActive: entry.session.id === activeSessionId,
             isNavigationActive: entry.session.id === navigationActiveSessionId,
             isRunning: runningSessionIds.has(entry.session.id),
@@ -143,13 +151,12 @@ export function SessionEntryRows({
             onTogglePin,
             onMoveSession,
             projectOptions,
-            indented,
             matchIndices: matchMap?.get(entry.session.id),
           };
 
           return sessionVariant === 'list' ? (
             <SessionCard
-              key={entry.session.id}
+              key={sessionRowKey(entry.session)}
               {...commonProps}
               variant="list"
               isFirst={showFirstDivider && index === 0}
@@ -158,7 +165,7 @@ export function SessionEntryRows({
             />
           ) : (
             <SessionItem
-              key={entry.session.id}
+              key={sessionRowKey(entry.session)}
               {...commonProps}
               sourceLabel={sourceLabelMap?.get(entry.session.id)}
             />
@@ -169,6 +176,8 @@ export function SessionEntryRows({
           <AutomationSessionGroupItem
             key={entry.group.id}
             group={entry.group}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
             navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
@@ -189,7 +198,6 @@ export function SessionEntryRows({
                 ? (collapsed) => onAutomationGroupCollapsedChange(entry.group.id, collapsed)
                 : undefined
             }
-            indented={indented}
             matchMap={matchMap}
             sourceLabelMap={sourceLabelMap}
             sessionVariant={sessionVariant}

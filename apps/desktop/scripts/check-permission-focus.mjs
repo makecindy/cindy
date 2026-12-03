@@ -30,9 +30,9 @@ if (screenshots) mkdirSync(screenshots, { recursive: true });
 // and theme styles are production code; the surrounding page is a synthetic shell.
 const stubs = {
   '@/contexts/AuthContext':
-    'export const useAuth=()=>({dataOwnerId:"synthetic",isAuthenticated:true});export const useOptionalAuthDeviceId=()=>null;',
+    'export const useAuth=()=>({dataOwnerId:"synthetic",isAuthenticated:true});export const useOptionalAuthDeviceId=()=>null;export const useOptionalAuthUser=()=>null;export const useOptionalDataOwnerGeneration=()=>0;',
   '@/contexts/PrRefsContext':
-    'const empty=[];const actions={registerPrConsumer:()=>()=>{}};export const usePrRefsForSession=()=>empty;export const usePrActions=()=>actions;export const usePrStatus=()=>undefined;export const usePrStatuses=()=>({statuses:new Map(),fetchStatusesForSession(){}});',
+    'const empty=[];const actions={registerPrConsumer:()=>()=>{}};export const usePrRefsForSession=()=>empty;export const usePrActions=()=>actions;export const usePrStatus=()=>undefined;export const usePrStatuses=()=>({statuses:new Map(),fetchStatusesForSession(){}});const archive={eligible:false,checkEligibility:()=>false};export const useTaskPrArchiveEligibility=()=>archive;',
   '@/features/scheduler/lib/scheduleSessionBinding':
     'const empty=[];export const useSessionBoundSchedules=()=>empty;export const scheduleFocusPath=()=>"/";',
   '@/features/scheduler/lib/scheduleSidebarIndexRuns':
@@ -41,7 +41,7 @@ const stubs = {
   '@/contexts/WorktreeContext':
     'const noop=()=>{};export const useWorktreeForSession=()=>null;export const useReportWorktreeLiveness=()=>noop;export const useObservedWorktreeForSession=()=>null;export const useRefreshObservedWorktree=()=>noop;',
   '@/lib/makerChatStore':
-    'const running=new Map();export const makerChatStore={ensureInitialMessages(){},hasPausedQueue:()=>false,subscribeAll:()=>()=>{},getRunningSnapshot:()=>running};',
+    'const running=new Map();export const makerChatStore={ensureInitialMessages(){},hasPausedQueue:()=>false,hasPendingIssueConfirm:()=>false,hasQueuedInput:()=>false,subscribeAll:()=>()=>{},getRunningSnapshot:()=>running};',
   '@/lib/toast': 'export const toast={success(){},warning(){},error(){}};',
 };
 let browser;
@@ -75,7 +75,7 @@ try {
     jsx: 'automatic',
     tsconfig: path.join(desktop, 'tsconfig.json'),
     loader: {
-      '.svg': 'dataurl', '.png': 'dataurl',
+      '.svg': 'dataurl', '.png': 'dataurl', '.gif': 'dataurl',
       '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl',
     },
     define: { 'import.meta.env.PROD': 'true', 'import.meta.env.DEV': 'false' },
@@ -86,6 +86,12 @@ try {
           build.onResolve({ filter: /.*/ }, (args) =>
             stubs[args.path] ? { path: args.path, namespace: 'fixture-stub' } : undefined,
           );
+          // Asset URL imports (e.g. the PDF worker) are irrelevant to keyboard focus.
+          build.onResolve({ filter: /\?url$/ }, (args) => ({ path: args.path, namespace: 'fixture-url' }));
+          build.onLoad({ filter: /.*/, namespace: 'fixture-url' }, () => ({
+            contents: 'export default "about:blank";',
+            loader: 'js',
+          }));
           build.onLoad({ filter: /.*/, namespace: 'fixture-stub' }, (args) => ({
             contents: stubs[args.path],
             loader: 'tsx',
@@ -363,18 +369,16 @@ try {
   let wrongCardResponses = 0;
   if (cardsOnly) {
     const kinds = ['plan', 'ask', 'permission', 'issue', 'rename', 'ghost'];
+    // IssueConfirmCard only handles keys targeted inside the card (never BODY).
+    const windowKinds = kinds.filter((kind) => kind !== 'issue');
     for (const theme of ['light', 'dark']) {
       for (const order of ['A,B', 'B,A']) {
-        const cases = kinds.flatMap((a) => kinds.map((b) => ({ a, b, key: 'Escape' })));
-        cases.push(...kinds.map((kind) => ({ a: kind, b: kind,
+        const cases = kinds.flatMap((a) => windowKinds.map((b) => ({ a, b, key: 'Escape' })));
+        cases.push(...windowKinds.map((kind) => ({ a: kind, b: kind,
           key: kind === 'plan' ? 'Enter' : kind === 'ask' ? '1' : 'Control+Enter' })));
         for (const { a, b, key } of cases) {
           await page.setViewportSize({ width: 1440, height: 1800 });
           await page.goto(`http://fixture.local/?layout=rows&theme=${theme}&split=${order}&cardA=${a}&cardB=${b}`);
-          if (key === 'Control+Enter' && b === 'issue') {
-            await page.locator('[data-interaction-session="A"]').getByRole('checkbox').check();
-            await page.locator('[data-interaction-session="B"]').getByRole('checkbox').check();
-          }
           await page.locator('[data-session-id="B"]').click();
           assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BODY');
           await page.keyboard.press(key);

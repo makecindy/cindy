@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SyntheticInteraction, interactionKinds, type InteractionKind } from '../../../scripts/fixtures/permission-focus/interaction-cards';
+import {
+  SyntheticInteraction, interactionKinds, windowShortcutKinds, type InteractionKind,
+} from '../../../scripts/fixtures/permission-focus/interaction-cards';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   // Question file references load the shared i18n initializer transitively.
@@ -38,7 +40,7 @@ function setup(a: InteractionKind, b: InteractionKind, reversed: boolean) {
 
 // Mixed cards matter: an inactive confirmation must not consume the active plan's key.
 describe.each(interactionKinds)('inactive %s', (a) => {
-  describe.each(interactionKinds)('active %s', (b) => {
+  describe.each(windowShortcutKinds)('active %s', (b) => {
     it.each([false, true])('only B handles Escape (reverse registration: %s)', async (reverse) => {
       const f = setup(a, b, reverse);
       f.navigate();
@@ -50,11 +52,8 @@ describe.each(interactionKinds)('inactive %s', (a) => {
 });
 
 describe.each(interactionKinds)('%s primary action', (kind) => {
-  it.each([false, true])('handles its own key only after ownership switches (%s)', async (reverse) => {
+  it.skipIf(!windowShortcutKinds.includes(kind)).each([false, true])('handles its own key only after ownership switches (%s)', async (reverse) => {
     const f = setup(kind, kind, reverse);
-    if (kind === 'issue') {
-      for (const id of ['A', 'B']) fireEvent.click(within(f.card(id)).getByRole('checkbox'));
-    }
     f.navigate();
     fireEvent.keyDown(document.body, {
       key: kind === 'ask' ? '1' : 'Enter',

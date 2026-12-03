@@ -1,14 +1,16 @@
+import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
   formatOrcaCommunicationMessage,
 } from '@cindy/orca-workflow';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
-import { restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
-import type { AgentKind, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
+import { restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
+import type { AgentKind, EngineKind, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
 
 import type {
   AgentInputCreateOpts,
   AgentInputQueuedMessage,
+  AgentInputSerializedFile,
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
@@ -23,7 +25,7 @@ import type {
   AgentInputSendOpts,
   AgentInputSendResult,
   ControlSteerOutcome,
-} from './agent-input-coordinator.js';
+} from './agent-input-coordinator.desktop.js';
 import { runAcceptedCallback, runAcceptedRollback } from './acceptedCallbackRunner.js';
 import { prependHandoffToUserMessage } from './agentHandoff.js';
 
@@ -39,8 +41,8 @@ export type DispatchOrcaInterAgentMessageResult =
   | {
       ok: true;
       mode: OrcaInterAgentDispatchMode;
-      /** Runtime that accepted the message; queued messages have not switched yet. */
-      agentKind?: AgentKind;
+      /** Runtime that accepted the message; queued messages have not switched yet. 'acp' = plugin-engine Worker. */
+      agentKind?: EngineKind;
       clientId: string;
       dispatchOutcome: CollabDispatchSuccessOutcome | CollabDispatchQueuedOutcome;
       targetTitle?: string | null;
@@ -49,6 +51,8 @@ export type DispatchOrcaInterAgentMessageResult =
     }
   | {
       ok: false;
+      /** Proven pre-send failure/rejection; exceptions after handoff are not proof. */
+      reportRejected?: true;
       dispatchOutcome: CollabDispatchFailureOutcome;
     };
 
@@ -62,8 +66,16 @@ export interface DispatchOrcaInterAgentMessageParams {
   source: OrcaInterAgentMessageSource;
   senderLabel: string;
   workerId?: string;
+  /** Persisted by the remote report owner before handoff; never taken from tool arguments. */
+  reportClientId?: string;
+  /** Nonterminal host notice. Retain it under its stable ID while the assignment is current. */
+  queueNoticeIfCurrent?: () => boolean;
+  /** 宿主盖章：仅系统兜底回报可进入 Lead 队列合批；主动回报/派单不设置。 */
+  autoBridge?: true;
   /** 发送方显式选择；缺省排队。steer 只在目标正在运行时插进当前 turn。 */
   delivery?: 'queue' | 'steer';
+  /** 可选, 随消息发给目标的本机图片绝对路径; 仅本机 session 支持, SSH 远端目标拒绝。 */
+  imagePaths?: string[];
   /** Synchronous reserve boundary hook; must return before drain is scheduled. */
   onReserved?: () => void;
   beforeReserve?: () => Promise<void>;
@@ -79,7 +91,7 @@ export interface DispatchOrcaInterAgentMessageParams {
 /** Orca dispatcher 只依赖 maker-core session 的最小发送接口，避免绑定完整 Maker 实例。 */
 interface PersistedUserMessageSession {
   id: string;
-  agentKind?: AgentKind;
+  agentKind?: EngineKind;
   isTurnRunning?: () => boolean;
   getTurnGeneration?: () => number;
   capabilities?: { sameTurnSteer: { supported: boolean } };
@@ -95,6 +107,8 @@ export interface OrcaInterAgentSessionRowSnapshot {
   title: string | null;
   status: string | null;
   userSendAt: string | number | Date | null;
+  /** 图片附件仅支持本机 session; SSH 远端目标必须拒绝。 */
+  remoteHostId?: string | null;
 }
 
 /** register.ts 现有 sendToSessionInternal 的窄结果形状，Orca dispatcher 只消费派发语义。 */
@@ -102,8 +116,8 @@ export type OrcaInterAgentSendToSessionInternalResult =
   | {
       ok: true;
       targetSessionId: string;
-      agentKind: AgentKind;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued';
+      agentKind: EngineKind;
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       /** create + useWorktree 专用回传;dispatcher 恒走 jump(必传 targetSessionId),不消费。 */
@@ -118,6 +132,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'DELETED'
         | 'BUSY'
         | 'AGENT_NOT_READY'
+        | 'HOST_NOT_READY'
         | 'UNSUPPORTED_CAPABILITY'
         // create 显式执行配置专用;dispatcher 恒走 jump,仅镜像共用函数的联合形状。
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
@@ -125,6 +140,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'LEAD_NOT_SUPPORTED'
         // create + useWorktree 专用;dispatcher 恒走 jump,不会收到,仅为镜像 register.ts 联合形状。
         | 'WORKTREE_UNAVAILABLE'
+        | 'DELIVERY_UNKNOWN'
         | 'INTERNAL';
       message: string;
     };
@@ -140,6 +156,16 @@ export interface OrcaInterAgentSendToSessionInternalParams {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   origin?: AgentInputQueuedMessage['origin'];
+  userMessage?: UserMessage;
+}
+
+/** 校验后的图片附件; host 注入的 validateImageAttachments 产出, dispatcher 只消费。 */
+export interface OrcaInterAgentImageAttachment {
+  path: string;
+  name: string;
+  ext: string;
+  size: number;
+  mimeType: string;
 }
 
 /** Orca dispatcher 内部日志接口，保持测试和宿主 logger 可替换。 */
@@ -150,12 +176,26 @@ export interface OrcaInterAgentDispatcherLogger {
 
 /** Orca dispatcher 的 I/O 边界，register.ts 只负责注入 DB、Maker、queue 和 role 解析能力。 */
 export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
-  readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistoryMessage[]>;
+  prepareRestoredReportAcceptance?: (sessionId: string) => {
+    accepted: () => void | Promise<void>;
+    rollback: () => void | Promise<void>;
+  } | undefined;
+  onDirectInputDispatched?: (sessionId: string) => void | Promise<void>;
+  readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   createId: () => string;
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
+  directWorkerRecovery?: {
+    getInputAbortSignal(sessionId: string): AbortSignal;
+    /** Tags host-only routing metadata (e.g. smart-routing auto-switch mode) on a direct Worker's createOpts. */
+    tagDirectWorkerCreateOpts?(sessionId: string, createOpts: AgentInputCreateOpts): Promise<void>;
+    rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void;
+  };
   getSessionRowSnapshot: (sessionId: string) => Promise<OrcaInterAgentSessionRowSnapshot | null>;
   getLiveSession: (sessionId: string) => PersistedUserMessageSession | null | undefined;
+  /** A newly promoted runtime must finish the current turn and hydrate before accepting a report. */
+  needsOrcaRuntimeRefresh?(sessionId: string): boolean;
   /** Apply a deferred route while the per-session send lock is held. */
+  hasSavedModelChoice?: (sessionId: string) => Promise<boolean>;
   applyPendingAgentSwitch?: (sessionId: string) => Promise<void>;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
   peekPendingHandoff?: (sessionId: string) => Promise<string | null>;
@@ -166,7 +206,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     item: AgentInputQueuedMessage,
     expectedTurn: { session: object; turnGeneration: number },
   ) => Promise<ControlSteerOutcome>;
-  shouldQueueNewTurn: (sessionId: string) => boolean;
+  shouldQueueNewTurn: (sessionId: string, orcaReport?: boolean) => boolean;
   hasSendToSessionLock: (sessionId: string) => boolean;
   /**
    * 把 prepare → 重新取 live → send 整段串行化到与 sendToSessionInternal 同一把
@@ -175,11 +215,30 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   withSendToSessionLock?: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
   /** 直发前与 sendToSessionInternal 共用同一套满窗 / compact 失败换窗预检。 */
   prepareUnhealthySession?: (sessionId: string) => Promise<boolean | void>;
+  /**
+   * 项目资源漂移时的 runtime 回收(空闲口径, pi only)。true=已按 runtime-refresh
+   * 关闭旧 runtime,调用方应转 queued/lazy 路径重建投递,不拿旧 argv 跑这一轮。
+   */
+  recycleProjectResourceRuntime?: (sessionId: string) => Promise<boolean>;
+  /**
+   * 直发前补齐 Orca 装载：目标在 runtime 已启动后才成为 Lead/Worker（例如从协同面板
+   * 开启协同）时，live handle 还没有 Orca 说明与工具。与用户发送共用同一套重建；
+   * 已装载或非 Orca 时是空操作。
+   */
+  hydrateOrcaSessionIfNeeded?: (sessionId: string, meta: TSessionMeta) => Promise<void>;
+  /**
+   * 校验 imagePaths(存在性 + 图片扩展名), 返回逐张附件元数据或错误消息。
+   * fs 属 host 边界, dispatcher 不直接碰文件系统。
+   */
+  validateImageAttachments?: (
+    paths: string[],
+  ) => Promise<{ ok: true; images: OrcaInterAgentImageAttachment[] } | { ok: false; message: string }>;
   buildCreateOptsForQueuedSession: (
     sessionId: string,
     meta: TSessionMeta,
   ) => Promise<AgentInputCreateOpts>;
-  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage) => void;
+  /** Queue-owned callbacks settle with the item, even if its admission receipt later fails. */
+  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
   /** Restore first, then synchronously reserve the item at the live queue head. */
   reserveNextQueuedMessage: (
     sessionId: string,
@@ -187,6 +246,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     onReserved?: () => void,
     beforeReserve?: () => Promise<void>,
   ) => Promise<boolean>;
+  /** The Node runtime owns every turn through its send transaction (including live targets). */
+  useHostSendTransaction?: boolean;
   sendToSessionInternal: (
     params: OrcaInterAgentSendToSessionInternalParams,
   ) => Promise<OrcaInterAgentSendToSessionInternalResult>;
@@ -217,14 +278,6 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   log?: OrcaInterAgentDispatcherLogger;
 }
 
-/** queued 消息的 accepted 副作用状态，用于派发失败时只回滚已经执行过的副作用。 */
-interface QueuedOrcaInterAgentAcceptedCallback {
-  accepted: () => void | Promise<void>;
-  rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
-  commit?: () => void | Promise<void>;
-  didRun: boolean;
-}
-
 /** Orca lead/worker 派发协调器，集中管理直发、排队、accepted 副作用和回滚生命周期。 */
 export interface OrcaInterAgentDispatcher {
   dispatchOrEnqueueOrcaInterAgentMessage: (
@@ -243,6 +296,8 @@ export interface OrcaInterAgentDispatcher {
   runQueuedOrcaInterAgentAcceptedCallback: (
     sessionId: string,
     item: AgentInputQueuedMessage,
+    restoredFromSnapshot?: boolean,
+    recoverySourceClientId?: string,
   ) => Promise<void> | undefined;
   rollbackQueuedOrcaInterAgentAcceptedCallback: (
     sessionId: string,
@@ -260,80 +315,31 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
   deps: OrcaInterAgentDispatcherDeps<TSessionMeta>,
 ): OrcaInterAgentDispatcher {
   const log = deps.log ?? defaultLog;
-  const queuedOrcaInterAgentAcceptedCallbacks = new Map<string, QueuedOrcaInterAgentAcceptedCallback>();
-
-  const registerQueuedOrcaInterAgentAcceptedCallback = (
-    clientId: string,
-    accepted: () => void | Promise<void>,
-    rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
-    commit?: () => void | Promise<void>,
-  ): void => {
-    queuedOrcaInterAgentAcceptedCallbacks.set(clientId, {
-      accepted,
-      rollback,
-      commit,
-      didRun: false,
-    });
-  };
-
-  const rollbackQueuedOrcaInterAgentAcceptedCallback = async (
-    sessionId: string,
-    clientId: string | undefined,
-  ): Promise<void> => {
-    if (!clientId) return;
-    const callback = queuedOrcaInterAgentAcceptedCallbacks.get(clientId);
-    if (!callback?.didRun) return;
-    queuedOrcaInterAgentAcceptedCallbacks.delete(clientId);
-    await runAcceptedRollback(callback.rollback, sessionId, clientId, log);
-  };
-
-  const settleQueuedOrcaInterAgentAcceptedCallback = async (
-    sessionId: string,
-    sendOpts: AgentInputSendOpts,
-    result: AgentInputSendResult,
-  ): Promise<void> => {
-    const clientId = sendOpts.persistUserMessage?.clientId;
-    if (!clientId) return;
-    const callback = queuedOrcaInterAgentAcceptedCallbacks.get(clientId);
-    if (!callback) return;
-    if (result.kind === 'session-dispatch' && result.dispatched) {
-      queuedOrcaInterAgentAcceptedCallbacks.delete(clientId);
-      if (callback.didRun) {
-        await runAcceptedCallback(callback.commit, sessionId, clientId, log);
-      }
-      return;
-    }
-    if (callback.didRun) {
-      queuedOrcaInterAgentAcceptedCallbacks.delete(clientId);
-      const reason =
-        result.kind === 'session-dispatch' && result.reason === 'cancelled-before-dispatch'
-          ? result.reason
-          : undefined;
-      await runAcceptedRollback(
-        () => callback.rollback?.(reason),
-        sessionId,
-        clientId,
-        log,
-      );
-    }
-  };
+  const queuedAccepted = createQueuedAcceptedCallbacks(log);
+  const registerQueuedOrcaInterAgentAcceptedCallback = queuedAccepted.register;
+  const rollbackQueuedOrcaInterAgentAcceptedCallback = queuedAccepted.rollback;
+  const settleQueuedOrcaInterAgentAcceptedCallback = queuedAccepted.settle;
+  const discardQueuedOrcaInterAgentAcceptedCallback = queuedAccepted.discard;
 
   const runQueuedOrcaInterAgentAcceptedCallback = (
     sessionId: string,
     item: AgentInputQueuedMessage,
+    restoredFromSnapshot?: boolean,
+    recoverySourceClientId?: string,
   ): Promise<void> | undefined => {
-    const callback = queuedOrcaInterAgentAcceptedCallbacks.get(item.clientId);
-    if (!callback) return undefined;
-    callback.didRun = true;
-    return runAcceptedCallback(callback.accepted, sessionId, item.clientId, log);
-  };
-
-  const discardQueuedOrcaInterAgentAcceptedCallback = (clientId: string): void => {
-    queuedOrcaInterAgentAcceptedCallbacks.delete(clientId);
+    if (!queuedAccepted.has(item.clientId) && restoredFromSnapshot
+      && item.origin?.kind === 'orca' && item.orcaReportDelivery) {
+      const restored = deps.prepareRestoredReportAcceptance?.(sessionId);
+      if (restored) {
+        queuedAccepted.register(item.clientId, restored.accepted, restored.rollback);
+      }
+    }
+    return queuedAccepted.run(sessionId, item, recoverySourceClientId);
   };
 
   const dispatchOrEnqueueOrcaInterAgentMessage = async (
     params: DispatchOrcaInterAgentMessageParams,
+    deliveryAttempt: { started: boolean },
   ): Promise<DispatchOrcaInterAgentMessageResult> => {
     const [meta, dbRow] = await Promise.all([
       deps.getSessionMeta(params.targetSessionId).catch(() => null),
@@ -342,6 +348,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     if (!meta || !dbRow) {
       return {
         ok: false,
+        reportRejected: true,
         dispatchOutcome: {
           ...createHostSendFailure('SEND_FAILED', `session ${params.targetSessionId} not found`),
           source: params.meta.source,
@@ -352,6 +359,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     if (dbRow.status === 'archived' || dbRow.status === 'deleted') {
       return {
         ok: false,
+        reportRejected: true,
         dispatchOutcome: {
           ...createHostSendFailure('SEND_FAILED', `session ${params.targetSessionId} is ${dbRow.status}`),
           source: params.meta.source,
@@ -360,7 +368,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       };
     }
 
-    const clientId = deps.createId();
+    const clientId = params.reportClientId ?? deps.createId();
     // worker 回报的前缀要带发件 worker 的 role,需要反查;只查一次,文本与来源标签共用。
     let workerRolePromise: Promise<string | undefined> | undefined;
     const resolveRole = (): Promise<string | undefined> =>
@@ -368,12 +376,101 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     const buildAgentMessageText = async (): Promise<string> =>
       formatAgentMessage(params.source, params.rawContent, params.workerId, await resolveRole());
     const persistedContent = formatOrcaCommunicationMessage(params.source, params.rawContent);
+    // 图片附件: 入口处一次校验(存在性 + 图片扩展名 + 本机限定);三条投递路径共用。
+    let imageFiles: AgentInputSerializedFile[] = [];
+    if (params.imagePaths?.length) {
+      if (dbRow.remoteHostId) {
+        return {
+          ok: false,
+          dispatchOutcome: {
+            ...createHostSendFailure(
+              'SEND_FAILED',
+              'image attachments are only supported for local sessions; SSH remote targets are not supported',
+            ),
+            source: params.meta.source,
+            context: params.meta.context,
+          },
+        };
+      }
+      if (!deps.validateImageAttachments) {
+        return {
+          ok: false,
+          dispatchOutcome: {
+            ...createHostSendFailure('SEND_FAILED', 'image attachments are not supported by this host'),
+            source: params.meta.source,
+            context: params.meta.context,
+          },
+        };
+      }
+      const validated = await deps.validateImageAttachments(params.imagePaths);
+      if (!validated.ok) {
+        return {
+          ok: false,
+          dispatchOutcome: {
+            ...createHostSendFailure('SEND_FAILED', validated.message),
+            source: params.meta.source,
+            context: params.meta.context,
+          },
+        };
+      }
+      imageFiles = validated.images.map((image) => ({
+        id: deps.createId(),
+        name: image.name,
+        path: image.path,
+        ext: image.ext,
+        size: image.size,
+        category: 'image',
+        mimeType: image.mimeType,
+        // 图片只可能来自本机(SSH 远端在入口已拒):标记 desktop-host,
+        // 原始图片按宿主附件交给 worker 的原生输入路径，由所选模型判定图片能力。
+        pathOrigin: 'desktop-host',
+      }));
+    }
+    // 直发时 image block 跟在格式化文本后;排队/插话时文件挂在 entry.files,
+    // drain 由 buildMakerUserMessage 还原成同样的 block 序列。
+    const agentMessageTextWithImages = async (): Promise<UserMessage> => {
+      const text = await buildAgentMessageText();
+      if (imageFiles.length === 0) return { type: 'user', content: text };
+      return {
+        type: 'user',
+        content: [
+          { type: 'text', text },
+          ...imageFiles.map((file) => ({
+            type: 'image' as const,
+            path: file.path,
+            mimeType: file.mimeType,
+            pathOrigin: 'desktop-host' as const,
+          })),
+        ],
+      };
+    };
+    let revokeDirectReceipt: (() => void) | undefined;
     let acceptedDidRun = false;
     const runAccepted = async (): Promise<void> => {
       acceptedDidRun = true;
+      const recovery = params.source === 'lead' ? deps.directWorkerRecovery : undefined;
+      const runtime = recovery && deps.getLiveSession(params.targetSessionId);
+      const generation = runtime?.getTurnGeneration?.();
+      const signal = recovery?.getInputAbortSignal(params.targetSessionId);
       await params.onAccepted?.();
+      if (recovery && runtime && generation !== undefined && signal && !signal.aborted) {
+        const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta);
+        const [agentMessageText, origin] = await Promise.all([
+          buildAgentMessageText(),
+          resolveOrigin(),
+          recovery.tagDirectWorkerCreateOpts?.(params.targetSessionId, createOpts).catch(() => {}),
+        ]);
+        if (signal.aborted || deps.getLiveSession(params.targetSessionId) !== runtime
+          || runtime.getTurnGeneration?.() !== generation) return;
+        const item = buildQueuedOrcaInterAgentMessage({
+          clientId, agentMessageText, persistedContent,
+          origin, createOpts, files: imageFiles,
+        });
+        revokeDirectReceipt = recovery.rememberDirectWorkerInput(runtime, generation, item, signal);
+      }
     };
     const rollbackAcceptedForRequeue = async (): Promise<void> => {
+      revokeDirectReceipt?.();
       if (!acceptedDidRun) return;
       await runAcceptedRollback(
         params.onAcceptedRollback,
@@ -383,11 +480,12 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       );
       acceptedDidRun = false;
     };
-    const failureResult = async (dispatchOutcome: CollabDispatchFailureOutcome): Promise<DispatchOrcaInterAgentMessageResult> => {
+    const failureResult = async (dispatchOutcome: CollabDispatchFailureOutcome, reportRejected = false): Promise<DispatchOrcaInterAgentMessageResult> => {
+      revokeDirectReceipt?.();
       if (acceptedDidRun) {
         await runAcceptedRollback(params.onAcceptedRollback, params.targetSessionId, clientId, log);
       }
-      return { ok: false, dispatchOutcome };
+      return { ok: false, dispatchOutcome, ...(reportRejected ? { reportRejected: true as const } : {}) };
     };
     const dispatchReceipt = {
       targetTitle: dbRow.title,
@@ -408,6 +506,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         senderLabel,
         displayText: params.rawContent,
         ...(senderSessionId ? { senderSessionId } : {}),
+        ...(params.autoBridge ? { autoBridge: true } : {}),
       };
     };
     let steerFallbackReason: OrcaSteerFallbackReason | undefined;
@@ -424,16 +523,28 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         persistedContent,
         origin: await resolveOrigin(),
         createOpts,
+        ...(imageFiles.length ? { files: imageFiles } : {}),
       });
-      if (params.onAccepted) {
-        registerQueuedOrcaInterAgentAcceptedCallback(
-          clientId,
-          params.onAccepted,
-          params.onAcceptedRollback,
-          params.onAcceptedCommit,
-        );
+      if (params.source === 'worker' && params.workerId) {
+        queued.orcaReportDelivery = { workerId: params.workerId };
+        queued.durableDelivery = true;
       }
-      deps.enqueueQueuedMessage(params.targetSessionId, queued);
+      const releaseAccepted = params.onAccepted && !queuedAccepted.has(clientId)
+        ? queuedAccepted.registerOwned(clientId, params.onAccepted, params.onAcceptedRollback, params.onAcceptedCommit)
+        : undefined;
+      let queueOwnsAccepted = false;
+      try {
+        deliveryAttempt.started = true;
+        const onQueueOwned = () => { queueOwnsAccepted = true; };
+        if (params.queueNoticeIfCurrent) {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
+        } else {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned);
+        }
+      } catch (error) {
+        if (!queueOwnsAccepted) releaseAccepted?.();
+        throw error;
+      }
       log.info(logEvent, {
         targetSessionId: params.targetSessionId,
         clientId,
@@ -451,9 +562,14 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       };
     };
 
+    if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
+
     // 插话只由发送方显式选择（delivery=steer），且只对正在运行的目标尝试；空闲目标照常直发。
     const liveTurn = deps.getLiveSession(params.targetSessionId);
     if (params.delivery === 'steer' && liveTurn?.isTurnRunning?.() === true) {
+      if (params.source === 'worker' && deps.needsOrcaRuntimeRefresh?.(params.targetSessionId)) {
+        return enqueueQueuedMessage('orca report queued until role runtime is ready');
+      }
       if (
         !deps.steerControlInput || !liveTurn.capabilities?.sameTurnSteer.supported ||
         !liveTurn.getTurnGeneration || liveTurn.remoteHostId
@@ -470,12 +586,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             persistedContent,
             origin: await resolveOrigin(),
             createOpts,
+            ...(imageFiles.length ? { files: imageFiles } : {}),
           });
+          if (params.source === 'worker' && params.workerId) {
+            item.orcaReportDelivery = { workerId: params.workerId };
+            item.durableDelivery = true;
+          }
           if (
             deps.getLiveSession(params.targetSessionId) !== liveTurn ||
             !liveTurn.isTurnRunning?.() ||
-            liveTurn.getTurnGeneration?.() !== expectedTurn.turnGeneration
+            liveTurn.getTurnGeneration?.() !== expectedTurn.turnGeneration ||
+            (params.source === 'worker' && deps.needsOrcaRuntimeRefresh?.(params.targetSessionId))
           ) return null;
+          deliveryAttempt.started = true;
           const outcome = await deps.steerControlInput!(params.targetSessionId, item, expectedTurn);
           if (outcome === 'steered') {
             // The message joined the running turn. Accepted/commit callbacks claim a new
@@ -490,7 +613,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             return failureResult({
               ...createHostSendFailure('SEND_FAILED', 'Orca message was blocked by input screening'),
               source: params.meta.source, context: params.meta.context,
-            });
+            }, true);
           }
           if (outcome === 'queued') {
             // The coordinator already owns this exact clientId in a paused queue. Enqueuing
@@ -503,6 +626,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
               steerFallbackReason: 'STEER_UNCERTAIN', ...dispatchReceipt };
           }
           // Not delivered and nothing retained: the ordinary send/queue path is still safe.
+          deliveryAttempt.started = false;
           return null;
         };
         try {
@@ -519,7 +643,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       }
     }
 
-    const shouldQueue = deps.shouldQueueNewTurn(params.targetSessionId)
+    const shouldQueue = (params.source === 'worker' && !deps.getLiveSession(params.targetSessionId))
+      || deps.shouldQueueNewTurn(params.targetSessionId, params.source === 'worker')
       || deps.hasSendToSessionLock(params.targetSessionId)
       || deps.getLiveSession(params.targetSessionId)?.isTurnRunning?.() === true;
     if (shouldQueue) {
@@ -528,16 +653,20 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
 
     try {
       const sendToInternal = async (): Promise<DispatchOrcaInterAgentMessageResult> => {
+        const message = await buildAgentMessageText();
+        const origin = await resolveOrigin();
+        deliveryAttempt.started = true;
         const result = await deps.sendToSessionInternal({
           autoReviewUserText: { kind: 'delegated-continuation' },
           targetSessionId: params.targetSessionId,
-          message: await buildAgentMessageText(),
+          message,
           persistedContent,
           clientId,
           onAccepted: runAccepted,
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
-          origin: await resolveOrigin(),
+          origin,
+          ...(deps.useHostSendTransaction ? { userMessage: await agentMessageTextWithImages() } : {}),
         });
         if (result.ok) {
           if (result.wakeKind === 'queued') {
@@ -570,6 +699,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             targetLastUserSendAt: result.targetLastUserSendAt,
           };
         }
+        if (deps.useHostSendTransaction && result.errorCode === 'BUSY') {
+          // The adapter only returns BUSY for a refusal before the message write.
+          return enqueueQueuedMessage('orca inter-agent message queued after SESSION_RUNNING race');
+        }
+        if (result.errorCode === 'DELIVERY_UNKNOWN') {
+          // Once the Host starts the input write, the target's completion may
+          // already be in flight. Keep the accepted Worker state for its report.
+          if (acceptedDidRun) await runAcceptedCallback(params.onAcceptedCommit, params.targetSessionId, clientId, log);
+          return { ok: false, dispatchOutcome: {
+            kind: 'host-send', accepted: false, code: 'DELIVERY_UNKNOWN', message: result.message,
+            source: params.meta.source, context: params.meta.context,
+          } };
+        }
         return failureResult({
           ...createHostSendFailure(result.errorCode === 'BUSY' ? 'SESSION_RUNNING' : 'SEND_FAILED', result.message),
           source: params.meta.source,
@@ -577,31 +719,72 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         });
       };
       const dispatchLive = async (): Promise<DispatchOrcaInterAgentMessageResult | null> => {
+        if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
+          return enqueueQueuedMessage('orca report queued after input boundary changed');
+        }
+        // User choices belong to the next new turn. Queue the original input under the
+        // send lock so normal preparation restores the choice before opening a runtime.
+        if (await deps.hasSavedModelChoice?.(params.targetSessionId)) {
+          return enqueueQueuedMessage('orca input queued for pending model selection');
+        }
         // Orca delivery bypasses the ordinary renderer send transaction. Apply
         // the same deferred route boundary before reading the live session.
-        await deps.applyPendingAgentSwitch?.(params.targetSessionId);
+        if (params.reportClientId) {
+          // Applying a route can bootstrap (including eager native resume), so
+          // even skipBootstrap is not proof that no allocation happened. Retain
+          // the report first; the coordinator's persisted attempt owns recovery.
+          if ((deps.applyPendingAgentSwitch && !deps.hasPendingAgentSwitch)
+            || deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
+            return enqueueQueuedMessage('orca report queued before route recovery');
+          }
+        } else {
+          await deps.applyPendingAgentSwitch?.(params.targetSessionId);
+        }
         // Cross-engine preparation may retain the intent without throwing. Never
         // deliver to the old runtime, or bypass an unfinished recovery by resuming.
         if (deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
           throw new Error('Agent switch is still pending; retry the send after recovery');
         }
         await deps.prepareUnhealthySession?.(params.targetSessionId);
+        const targetAgentKind = deps.getLiveSession(params.targetSessionId)?.agentKind;
+        try {
+          await deps.hydrateOrcaSessionIfNeeded?.(params.targetSessionId, meta);
+        } catch (err) {
+          if (targetAgentKind === 'acp') throw err;
+          // Best effort: a failed rebuild either left the old runtime (deliver as before)
+          // or closed it (no live below, so the lazy-resume path starts a hydrated one).
+          log.warn('orca inter-agent hydrate before direct send failed', {
+            targetSessionId: params.targetSessionId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        }
         const live = deps.getLiveSession(params.targetSessionId);
         if (!live) return null;
-        const [origin, agentMessageText] = await Promise.all([
-          resolveOrigin(),
-          buildAgentMessageText(),
-        ]);
+        // 项目资源漂移:回收旧 runtime 后转 queued/lazy 路径(sendToSessionInternal
+        // 的 lazy-resume 会重扫重算 argv 重建),不在旧 argv 上跑这一轮。
+        if (await deps.recycleProjectResourceRuntime?.(params.targetSessionId) === true) {
+          return null;
+        }
+        const origin = await resolveOrigin();
+        const agentMessage = await agentMessageTextWithImages();
+        if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
+          return enqueueQueuedMessage('orca report queued after preparation');
+        }
         const result = await sendPersistedUserMessageToSession(deps, {
           session: live,
           dbContent: persistedContent,
-          agentMessage: { type: 'user', content: agentMessageText },
+          agentMessage,
           clientId,
           source: params.meta.source,
           context: params.meta.context,
           origin,
+          shouldDefer: params.source === 'worker'
+            ? () => deps.shouldQueueNewTurn(params.targetSessionId, true) : undefined,
+          onSendAttempt: () => { deliveryAttempt.started = true; },
           onAccepted: runAccepted,
         });
+        if (!result) return enqueueQueuedMessage('orca report queued before send');
+        if (result.reportRejected) deliveryAttempt.started = false;
         if (result.dispatched) {
           if (acceptedDidRun) {
             await runAcceptedCallback(
@@ -615,16 +798,23 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             ...(live.agentKind ? { agentKind: live.agentKind } : {}),
             dispatchOutcome: result.dispatchOutcome, ...dispatchReceipt };
         }
-        if (result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'SESSION_RUNNING') {
+        if (result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'SESSION_RUNNING'
+          && (!params.reportClientId || result.reportRejected)) {
           await rollbackAcceptedForRequeue();
           return enqueueQueuedMessage('orca inter-agent message queued after SESSION_RUNNING race');
         }
-        return failureResult(result.dispatchOutcome);
+        return failureResult(result.dispatchOutcome, result.reportRejected);
       };
+      if (deps.useHostSendTransaction) return await sendToInternal();
       const liveResult = deps.withSendToSessionLock
         ? await deps.withSendToSessionLock(params.targetSessionId, dispatchLive)
         : await dispatchLive();
       if (liveResult) return liveResult;
+      // 带图 no-live(换窗/重建中)与纯文本排队语义对齐:携 files 入队,
+      // drain 经 sendToAgent 用 createOpts 重建 session 后送达,不静默丢图。
+      if (imageFiles.length > 0 || params.source === 'worker') {
+        return enqueueQueuedMessage('orca inter-agent message queued for no-live target');
+      }
       return await sendToInternal();
     } catch (err) {
       return failureResult({
@@ -683,7 +873,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       },
       createOpts,
     });
-    const callbackAlreadyRegistered = queuedOrcaInterAgentAcceptedCallbacks.has(clientId);
+    const callbackAlreadyRegistered = queuedAccepted.has(clientId);
     if (params.onAccepted && !callbackAlreadyRegistered) {
       registerQueuedOrcaInterAgentAcceptedCallback(
         clientId,
@@ -745,7 +935,31 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
   };
 
   return {
-    dispatchOrEnqueueOrcaInterAgentMessage,
+    dispatchOrEnqueueOrcaInterAgentMessage: async (params) => {
+      // Only a host-owned durable report uses this proof to clear its recovery
+      // intent. Preparation failures are safe; invoking any delivery boundary
+      // makes the result unknown until that boundary explicitly rejects it.
+      const deliveryAttempt = { started: false };
+      try {
+        const result = await dispatchOrEnqueueOrcaInterAgentMessage(params, deliveryAttempt);
+        return params.reportClientId && !result.ok && !deliveryAttempt.started
+          ? { ...result, reportRejected: true }
+          : result;
+      } catch (error) {
+        // Preserve the existing exception contract for ordinary messages and
+        // uncertain queue writes. Neither can manufacture a rejection receipt.
+        if (!params.reportClientId || deliveryAttempt.started) throw error;
+        return {
+          ok: false,
+          reportRejected: true,
+          dispatchOutcome: {
+            ...createHostSendFailure('SEND_FAILED', error instanceof Error ? error.message : String(error)),
+            source: params.meta.source,
+            context: params.meta.context,
+          },
+        };
+      }
+    },
     reserveNextOrcaInterAgentMessage,
     registerQueuedOrcaInterAgentAcceptedCallback,
     runQueuedOrcaInterAgentAcceptedCallback,
@@ -797,18 +1011,25 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
     source: string;
     context: string;
     origin?: AgentInputQueuedMessage['origin'];
+    shouldDefer?: () => boolean;
+    onSendAttempt: () => void;
     onAccepted?: () => void | Promise<void>;
   },
-): Promise<CollabDirectDispatchResult> {
+): Promise<(CollabDirectDispatchResult & { reportRejected?: true }) | null> {
   const { session, dbContent, agentMessage, clientId = deps.createId(), source, context, origin, onAccepted } = params;
   let turnChangeSetStarted = false;
+  let rejected = false;
   const humanIntent = restoreAutoReviewUserIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
   const pendingHandoff = await deps.peekPendingHandoff?.(session.id);
   const outgoingMessage = pendingHandoff
     ? prependHandoffToUserMessage(agentMessage, pendingHandoff) as UserMessage
     : agentMessage;
+  // Stop can occur during either preparation read. No await remains between
+  // this guard and the actual send; a deferred report has not been handed off.
+  if (params.shouldDefer?.()) return null;
   const result = await resolveCollabDispatchResult(
     async () => {
+      params.onSendAttempt();
       const sendResult = await session.send(outgoingMessage, {
         planMode: false,
         throwOnStartFailure: true,
@@ -828,9 +1049,11 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
           await runAcceptedCallback(onAccepted, session.id, clientId, deps.log ?? defaultLog);
         },
       });
+      rejected = !sendResult.accepted;
       // Keep the handoff for retries until the target actually accepts it. It is
       // model-only context: dbContent and any requeued message stay unchanged.
       if (pendingHandoff && sendResult.accepted) deps.consumePendingHandoff?.(session.id);
+      if (sendResult.accepted) await deps.onDirectInputDispatched?.(session.id);
       return sendResult;
     },
     { source, context },
@@ -838,7 +1061,7 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   if (turnChangeSetStarted && !result.dispatched) {
     deps.abortDirectTurnChangeSet(session.id);
   }
-  return result;
+  return { ...result, ...(rejected ? { reportRejected: true as const } : {}) };
 }
 
 function makeQueuedDispatchOutcome(source: string): CollabDispatchQueuedOutcome {
@@ -878,12 +1101,40 @@ export function rebuildQueuedOrcaLeadMessage(
   };
 }
 
+/**
+ * 按 worker→lead 排队消息的原始派发格式重建正文,供 Worker「改写 / 合并自己排队中的回报」使用。
+ * 与 rebuildQueuedOrcaLeadMessage 对称:四处正文的格式耦合同源,身份与调度字段锚定原条目。
+ * `workerRole` 取当前 role(改名后的回报前缀跟随新名字),查不到时省略。
+ */
+export function rebuildQueuedOrcaWorkerMessage(
+  entry: AgentInputQueuedMessage,
+  rawContent: string,
+  workerId: string,
+  workerRole?: string,
+): AgentInputQueuedMessage {
+  const agentMessageText = formatAgentMessage('worker', rawContent, workerId, workerRole);
+  const persistedContent = formatOrcaCommunicationMessage('worker', rawContent);
+  return {
+    ...entry,
+    text: agentMessageText,
+    persistedContent,
+    chatMessage: {
+      ...entry.chatMessage,
+      content: persistedContent,
+    },
+    ...(entry.origin?.kind === 'orca'
+      ? { origin: { ...entry.origin, displayText: rawContent } }
+      : {}),
+  };
+}
+
 function buildQueuedOrcaInterAgentMessage(params: {
   clientId: string;
   agentMessageText: string;
   persistedContent: string;
   origin: NonNullable<AgentInputQueuedMessage['origin']>;
   createOpts: AgentInputCreateOpts;
+  files?: AgentInputSerializedFile[];
 }): AgentInputQueuedMessage {
   const createdAt = new Date().toISOString();
   return {
@@ -896,6 +1147,7 @@ function buildQueuedOrcaInterAgentMessage(params: {
     permissionMode: params.createOpts.permissionMode ?? 'bypassPermissions',
     workingDir: params.createOpts.workingDir,
     vendorOptions: params.createOpts.vendorOptions,
+    ...(params.files?.length ? { files: params.files } : {}),
     chatMessage: {
       clientId: params.clientId,
       role: 'user',

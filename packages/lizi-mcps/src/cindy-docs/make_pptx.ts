@@ -9,6 +9,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
+import JSZip from 'jszip';
 import * as pptxgenModule from 'pptxgenjs';
 import type pptxgen from 'pptxgenjs';
 import sharp from 'sharp';
@@ -262,6 +263,45 @@ export async function validateDecodablePptxImage(bytes: Buffer): Promise<boolean
 
 function pptxImageDataUri(mime: PptxImageMime, bytes: Buffer): string {
   return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+/**
+ * pptxgenjs 4.0.1 写出的包有两处不符合 OOXML schema(gitbrent/PptxGenJS#1449),
+ * OOXML 校验报错,PowerPoint 打开时可能提示修复:
+ *  - 每页登记一条 slideMasterN 的 Override,包里却只有 slideMaster1;
+ *  - presentation.xml 把 notesMasterIdLst 写在 sldIdLst 之后。CT_Presentation 是
+ *    xsd:sequence,它必须紧跟 sldMasterIdLst;PowerPoint 自己保存的文件也是这个顺序。
+ * 只删不存在部件的 Override、只挪这一个元素,其余部件的内容不变。
+ */
+export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(buffer);
+  const contentTypesFile = zip.file('[Content_Types].xml');
+  const presentationFile = zip.file('ppt/presentation.xml');
+  if (!contentTypesFile || !presentationFile) return buffer;
+
+  const contentTypes = await contentTypesFile.async('string');
+  const fixedContentTypes = contentTypes.replace(
+    /<Override\b[^>]*\bPartName="\/([^"]+)"[^>]*\/>/g,
+    (override, part: string) => (zip.file(part) ? override : ''),
+  );
+
+  const presentation = await presentationFile.async('string');
+  let fixedPresentation = presentation;
+  const notesMasters = /<p:notesMasterIdLst>[\s\S]*?<\/p:notesMasterIdLst>/.exec(presentation)?.[0];
+  const masterEnd = '</p:sldMasterIdLst>';
+  if (notesMasters) {
+    const withoutNotes = presentation.replace(notesMasters, '');
+    const at = withoutNotes.indexOf(masterEnd);
+    if (at >= 0 && presentation.indexOf(notesMasters) > presentation.indexOf('<p:sldIdLst')) {
+      const insertAt = at + masterEnd.length;
+      fixedPresentation = withoutNotes.slice(0, insertAt) + notesMasters + withoutNotes.slice(insertAt);
+    }
+  }
+
+  if (fixedContentTypes === contentTypes && fixedPresentation === presentation) return buffer;
+  zip.file('[Content_Types].xml', fixedContentTypes);
+  zip.file('ppt/presentation.xml', fixedPresentation);
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
 type PptxGenConstructor = new () => pptxgen;
@@ -845,9 +885,11 @@ export function registerMakePptxTool(
           if (slide.notes && slide.notes.length > 0) page.addNotes(slide.notes);
         }
 
-        const buffer = (await pptx.write({
-          outputType: 'nodebuffer',
-        })) as Buffer;
+        const buffer = await repairPptxPackage(
+          (await pptx.write({
+            outputType: 'nodebuffer',
+          })) as Buffer,
+        );
         await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
         return okPayload({
           ...describeOutput(root, abs, buffer.byteLength),

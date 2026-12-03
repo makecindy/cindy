@@ -10,9 +10,9 @@ export default {
   // explicit: loaded dependencies and declared-but-unused stubs are not UI coverage.
   stubs: {
     'src/renderer/contexts/AuthContext':
-      'export const useAuth=()=>({dataOwnerId:"synthetic",isAuthenticated:true});',
+      'export const useAuth=()=>({dataOwnerId:"synthetic",isAuthenticated:true});export const useOptionalAuthDeviceId=()=>null;export const useOptionalAuthUser=()=>null;export const useOptionalDataOwnerGeneration=()=>0;',
     'src/renderer/contexts/PrRefsContext':
-      'const empty=[];const actions={registerPrConsumer:()=>()=>{}};export const usePrRefsForSession=()=>empty;export const usePrActions=()=>actions;export const usePrStatus=()=>undefined;export const usePrStatuses=()=>({statuses:new Map(),fetchStatusesForSession(){}});',
+      'const empty=[];const actions={registerPrConsumer:()=>()=>{}};export const usePrRefsForSession=()=>empty;export const usePrActions=()=>actions;export const usePrStatus=()=>undefined;export const usePrStatuses=()=>({statuses:new Map(),fetchStatusesForSession(){}});const archive={eligible:false,checkEligibility:()=>false};export const useTaskPrArchiveEligibility=()=>archive;',
     'src/renderer/features/scheduler/lib/scheduleSessionBinding':
       'const empty=[];export const useSessionBoundSchedules=()=>empty;export const scheduleFocusPath=()=>"/";',
     'src/renderer/features/scheduler/lib/scheduleSidebarIndexRuns':
@@ -21,7 +21,7 @@ export default {
     'src/renderer/contexts/WorktreeContext':
       'const noop=()=>{};export const useWorktreeForSession=()=>null;export const useReportWorktreeLiveness=()=>noop;export const useObservedWorktreeForSession=()=>null;export const useRefreshObservedWorktree=()=>noop;',
     'src/renderer/lib/makerChatStore':
-      'const running=new Map();export const makerChatStore={ensureInitialMessages(){},hasPausedQueue:()=>false,subscribeAll:()=>()=>{},getRunningSnapshot:()=>running};',
+      'const running=new Map();export const makerChatStore={ensureInitialMessages(){},hasPausedQueue:()=>false,hasPendingIssueConfirm:()=>false,hasQueuedInput:()=>false,subscribeAll:()=>()=>{},getRunningSnapshot:()=>running};',
     'src/renderer/lib/toast': 'export const toast={success(){},warning(){},error(){}};',
   },
   cases: {

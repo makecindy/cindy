@@ -19,7 +19,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => {
   const updateSetCalls: Array<Record<string, unknown>> = [];
-  // 验证 SELECT 结果队列。若队列为空，makeUpdateChain.set 会自动把"UPDATE 成功"行
+  // 验证读回结果队列。若队列为空，makeUpdateChain.set 会自动把"UPDATE 成功"行
   // 填进来（userSendAt/updatedAt = 本次 ts），模拟正常路径。
   // 需要非默认结果（no-op/MAX updatedAt）的测试先 push 目标行再调函数。
   const selectResults: Array<Array<Record<string, unknown>>> = [];
@@ -35,7 +35,7 @@ const h = vi.hoisted(() => {
       // 自动填充"UPDATE 落地"场景（验证 SELECT 返回该行，广播触发）。
       // 若测试预先 push 了结果，队列非空，跳过自动填充，使用预设值。
       if (selectResults.length === 0 && typeof payload.userSendAt === 'number') {
-        selectResults.push([{ userSendAt: payload.userSendAt, updatedAt: payload.userSendAt }]);
+        selectResults.push([{ userSendAt: payload.userSendAt, lastActivityAt: payload.userSendAt, updatedAt: payload.userSendAt }]);
       }
       return chain;
     };
@@ -44,6 +44,7 @@ const h = vi.hoisted(() => {
       const committed = error === undefined ? Promise.resolve(undefined) : Promise.reject(error);
       return Object.assign(committed, {
         returning: () => committed.then(() => {
+          if (typeof update.userSendAt === 'number') return selectResults.shift() ?? [];
           if (!route.row) return [];
           Object.assign(route.row, update);
           return [{ ...route.row }];
@@ -63,7 +64,7 @@ const h = vi.hoisted(() => {
   };
 
   return {
-    upsertRecentWorkdir: vi.fn(async () => true),
+    touchRecentWorkdir: vi.fn(async () => true),
     ownerCurrent: true,
     captureOwnerScope: false,
     tapWindowBroadcast: vi.fn(),
@@ -71,6 +72,7 @@ const h = vi.hoisted(() => {
     broadcastSubagentRunsInvalidated: vi.fn(),
     agentIslandService: {
       handleSessionClosed: vi.fn(),
+      handleSessionStatusChanged: vi.fn(),
       handleSessionMetadataPatch: vi.fn(),
     },
     updateSetCalls,
@@ -85,6 +87,7 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
+  app: { once: vi.fn() },
   ipcMain: { handle: vi.fn() },
   BrowserWindow: {
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.webContentsSend } }],
@@ -100,7 +103,7 @@ vi.mock('../logger', () => ({
 }));
 // Route admission is injected into the switch handler; this fixture exercises
 // persistence and projection without loading live provider credentials.
-vi.mock('../maker-host/model-route-guard-live.js', () => ({
+vi.mock('../maker-host/model-route-guard-catalog.js', () => ({
   shouldApplyExclusiveProviderRerouteLive: vi.fn(() => false),
 }));
 // 被 sessions.ts 顶层 import 但与本测试无关的副作用模块,全部 stub 掉避免触碰 electron app 路径。
@@ -108,7 +111,7 @@ vi.mock('../localDb/dialogueWorkspace', () => ({ ensureDialogueWorkspaceDir: vi.
 vi.mock('../git-context/prRefsStore', () => ({
   recomputePrRefsForSession: vi.fn(() => Promise.resolve()),
 }));
-vi.mock('../localDb/ipc/recentWorkdirs', () => ({ upsertRecentWorkdir: h.upsertRecentWorkdir }));
+vi.mock('../localDb/ipc/recentWorkdirs', () => ({ touchRecentWorkdir: h.touchRecentWorkdir }));
 vi.mock('../device-link/broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: vi.fn(() =>
     h.captureOwnerScope ? { ownerStamp: { dataOwnerId: 'owner-a', generation: 1 } } : null,
@@ -136,7 +139,8 @@ import {
 import { setSessionRuntimeProjector } from '../localDb/mapper';
 import { dbToMakerAgentKind, makerToDbAgentKind } from '../../shared/agentKindConversion';
 import {
-  clearAllSessionRuntimeControlStates, projectSessionRuntimeControl, recordUserSessionRuntimeMutation,
+  clearAllSessionRuntimeControlStates, getSessionRuntimeControlSnapshot, projectSessionRuntimeControl,
+  recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
   type SessionRuntimeProfile,
 } from '../maker-ipc/sessionRuntimeControl';
 import {
@@ -148,14 +152,14 @@ import { createSessionSnapshotPatchBuffer } from '../../renderer/features/cc-age
 import {
   backgroundTurnPredatesSessionClear,
   noteSessionClearBoundary,
-} from '../messagePersistBroadcaster.js';
+} from '../messagePersistBroadcaster.desktop.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
   h.tapWindowBroadcast.mockReset();
   h.ownerCurrent = true;
   h.captureOwnerScope = false;
-  h.upsertRecentWorkdir.mockResolvedValue(true);
+  h.touchRecentWorkdir.mockResolvedValue(true);
   h.updateSetCalls.length = 0;
   h.selectResults.length = 0;
   h.updateErrors.length = 0;
@@ -207,7 +211,7 @@ describe('cross-agent committed model projection', () => {
     };
     type Snapshot = {
       agentKind: string; model: string; providerId: string | null; effort: SessionRuntimeProfile['effort'];
-      fastMode: boolean; runtimeEffective: SessionRuntimeProfile; agentSwitchIntent: PublicAgentSwitchIntent | null;
+      fastMode: SessionRuntimeProfile['fastMode']; runtimeEffective: SessionRuntimeProfile; agentSwitchIntent: PublicAgentSwitchIntent | null;
     };
     let snapshot: Snapshot = { ...initial, agentKind: makerToDbAgentKind(initial.agentKind), runtimeEffective: initial, agentSwitchIntent: null };
     const buffer = createSessionSnapshotPatchBuffer<Snapshot>();
@@ -221,7 +225,8 @@ describe('cross-agent committed model projection', () => {
       displays.push(resolveComposerModelSelection({
         current: { ...snapshot, agentKind: dbToMakerAgentKind(snapshot.agentKind) },
         effective: snapshot.runtimeEffective,
-        intent: intent ? { ...intent, target: intent.targetAgentKind, effort: intent.effort as SessionRuntimeProfile['effort'] } : null,
+        // This harness only stages built-in selections.
+        intent: intent ? { ...intent, target: intent.targetAgentKind as SessionRuntimeProfile['agentKind'], effort: intent.effort as SessionRuntimeProfile['effort'] } : null,
       }));
       buffer.acknowledgeCommitted(id, snapshot);
     });
@@ -314,6 +319,7 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     h.selectResults.push([
       {
         userSendAt: atMs,
+        lastActivityAt: atMs,
         updatedAt: atMs,
         source,
         workingDir,
@@ -322,7 +328,7 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
       },
     ]);
     await touchUserSendInDb('sess-project', atMs);
-    expect(h.upsertRecentWorkdir).toHaveBeenCalledWith(
+    expect(h.touchRecentWorkdir).toHaveBeenCalledWith(
       projectDir,
       atMs,
       process.platform,
@@ -344,13 +350,14 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     h.selectResults.push([
       {
         userSendAt: atMs,
+        lastActivityAt: atMs,
         updatedAt: atMs,
         workingDir: '/repo',
         ...fields,
       },
     ]);
     await touchUserSendInDb('sess-other', atMs);
-    expect(h.upsertRecentWorkdir).not.toHaveBeenCalled();
+    expect(h.touchRecentWorkdir).not.toHaveBeenCalled();
   });
 
   it('suppresses project refresh after an owner switch during persistence', async () => {
@@ -359,6 +366,7 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     h.selectResults.push([
       {
         userSendAt: atMs,
+        lastActivityAt: atMs,
         updatedAt: atMs,
         workingDir: '/repo',
         source: 'desktop',
@@ -366,12 +374,12 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
         remoteHostId: null,
       },
     ]);
-    h.upsertRecentWorkdir.mockImplementationOnce(async () => {
+    h.touchRecentWorkdir.mockImplementationOnce(async () => {
       h.ownerCurrent = false;
       return true;
     });
     await touchUserSendInDb('sess-project', atMs);
-    expect(h.upsertRecentWorkdir).toHaveBeenCalled();
+    expect(h.touchRecentWorkdir).toHaveBeenCalled();
     expect(
       h.webContentsSend.mock.calls.filter(
         ([channel]) => channel === 'local-db:recent-workdirs:changed',
@@ -393,12 +401,12 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     // 本机所有窗口都收到(被控端自己的 renderer 据此把会话重归项目下)。
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-1',
-      patch: { userSendAt: iso, updatedAt: iso },
+      patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso },
     });
     // device-link tap:经 topic 路由把权威 userSendAt 推给订阅 sessions 的控制端。
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-1',
-      patch: { userSendAt: iso, updatedAt: iso },
+      patch: { userSendAt: iso, lastActivityAt: iso, updatedAt: iso },
     });
   });
 
@@ -419,29 +427,30 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
     expect(typeof payload.patch.updatedAt).toBe('string'); // ISO
   });
 
-  it('atomic guard: UPDATE no-op 时（验证 SELECT 返回空）跳过广播，不向 renderer 发送过时值', async () => {
+  it('atomic guard: UPDATE no-op 时（RETURNING 返回空）跳过广播，不向 renderer 发送过时值', async () => {
     const atMs = 1_700_000_000_000;
-    // 预设空结果：WHERE 条件为假，UPDATE 为 no-op，SELECT 找不到行。
+    // 预设空结果：WHERE 条件为假，UPDATE 为 no-op，RETURNING 没有行。
     h.selectResults.push([]);
     await touchUserSendInDb('sess-noop', atMs);
 
     expect(h.updateSetCalls).toHaveLength(1); // UPDATE 调用了，但 WHERE 阻止了写入
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
     expect(h.webContentsSend).not.toHaveBeenCalled();
-    expect(h.upsertRecentWorkdir).not.toHaveBeenCalled();
+    expect(h.touchRecentWorkdir).not.toHaveBeenCalled();
   });
 
-  it('MAX updatedAt: 广播使用 SELECT 读回的实际 updatedAt，防止 finishedAt 被 firedAt 回退', async () => {
+  it('MAX updatedAt: 广播使用 RETURNING 读回的实际 updatedAt，防止 finishedAt 被 firedAt 回退', async () => {
     const firedAt = 1_700_000_000_000;
     const finishedAt = firedAt + 5_000; // run 完成路径已将 updatedAt 推进到 finishedAt
-    // 模拟 MAX(updated_at, firedAt) = finishedAt 的 SELECT 结果。
-    h.selectResults.push([{ userSendAt: firedAt, updatedAt: finishedAt }]);
+    // 模拟 MAX(updated_at, firedAt) = finishedAt 的 RETURNING 结果。
+    h.selectResults.push([{ userSendAt: firedAt, lastActivityAt: firedAt, updatedAt: finishedAt }]);
     await touchUserSendInDb('sess-max', firedAt);
 
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-max',
       patch: {
         userSendAt: new Date(firedAt).toISOString(),
+        lastActivityAt: new Date(firedAt).toISOString(),
         updatedAt: new Date(finishedAt).toISOString(), // 广播 finishedAt，不回退到 firedAt
       },
     });
@@ -449,6 +458,24 @@ describe('touchUserSendInDb 广播 sessions:patched(device-link 项目归属收�
 });
 
 describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收敛)', () => {
+  // Value: /clear revokes the prior route explanation even if the DB write
+  // fails, while retaining the session's runtime selection. Tier: unit.
+  it('removes in-memory route attribution before awaiting the clear write', async () => {
+    const sessionId = 'sess-clear-route';
+    recordSessionRuntimeRouteChange(sessionId, {
+      by: 'agent', reason: 'explicit',
+      from: { agentKind: 'claude-code', model: 'old', providerId: 'anthropic', agentDeviceId: null },
+      to: { agentKind: 'codex', model: 'new', providerId: 'openai', agentDeviceId: 'studio' },
+    });
+    expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).not.toBeNull();
+    h.updateErrors.push(new Error('db unavailable'));
+    await expect(clearSessionContextInDb(sessionId, Date.now())).rejects.toThrow('db unavailable');
+    expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toBeNull();
+    expect(projectSessionRuntimeControl(sessionId, {
+      agentKind: 'codex', model: 'new', providerId: 'openai', agentDeviceId: 'studio',
+      effort: null, fastMode: false,
+    })).not.toHaveProperty('runtimeLastRouteChange');
+  });
   it('写 clearedAt + sdkSessionId=null,并用 ISO clearedAt 广播给本机窗口和控制端镜像', async () => {
     const atMs = 1_700_000_123_000;
     // Drizzle's MAX/COALESCE expressions are not JavaScript numbers.  Mock the
@@ -464,11 +491,11 @@ describe('clearSessionContextInDb 广播 sessions:patched(device-link /clear 收
     const iso = new Date(atMs).toISOString();
     expect(h.webContentsSend).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-clear',
-      patch: { sdkSessionId: null, clearedAt: iso, updatedAt: iso, preview: null },
+      patch: { sdkSessionId: null, clearedAt: iso, updatedAt: iso, preview: null, runtimeLastRouteChange: null },
     });
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'sess-clear',
-      patch: { sdkSessionId: null, clearedAt: iso, updatedAt: iso, preview: null },
+      patch: { sdkSessionId: null, clearedAt: iso, updatedAt: iso, preview: null, runtimeLastRouteChange: null },
     });
     expect(h.broadcastSubagentRunsInvalidated).toHaveBeenCalledWith('sess-clear', null);
   });
@@ -574,6 +601,60 @@ describe('persistSessionFields(远程 set-* 回流:字段白名单 + 广播)', (
     expect(h.updateSetCalls).toHaveLength(0);
     expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
   });
+
+  // 生产入口与可观察结果：persistSessionFields + applyAgentSwitchToSessionRow；插件引擎任务切到无思考档位模型时，
+  // 真实持久化入口必须把 sessions.effort 写回 '' 并广播 effort=''，而内置引擎仍省略空 effort 保留记忆。
+  // 规则依据：acp-plugin-bridge(插件引擎无档位模型以 '' 落库和回显)与内置引擎固定档位保留记忆不变量。
+  // 覆盖缺口：此前 persistSessionFieldsWith / applyAgentSwitchToSessionRow 经 persistableSessionEffort('') 得到 undefined，
+  // 丢弃了空串，导致数据库和广播仍保留上一个模型的旧思考档位。
+  // 最小失败输入与 tier：unit；传 { model: 'fixed', effort: '' } 时插件引擎未写库或广播漏掉 effort: ''。
+  it('插件引擎切到无思考档位模型时显式清空 effort 并广播，内置引擎保持省略', async () => {
+    await persistSessionFields('sess-builtin', { model: 'fixed-builtin', effort: '' });
+    expect(h.updateSetCalls).toHaveLength(1);
+    expect(h.updateSetCalls[0]).not.toHaveProperty('effort');
+    expect(lastTapPatch()!.patch).toEqual({ model: 'fixed-builtin' });
+
+    h.updateSetCalls.length = 0;
+    h.tapWindowBroadcast.mockClear();
+    await persistSessionFields(
+      'sess-acp',
+      { model: 'fixed-plugin', effort: '' },
+      { allowEmptyEffort: true },
+    );
+    expect(h.updateSetCalls).toHaveLength(1);
+    expect(h.updateSetCalls[0]).toMatchObject({ model: 'fixed-plugin', effort: '' });
+    expect(lastTapPatch()!.patch).toEqual({ model: 'fixed-plugin', effort: '' });
+
+    h.updateSetCalls.length = 0;
+    h.tapWindowBroadcast.mockClear();
+    h.route.row = {
+      id: 'sess-acp-switch',
+      agentKind: 'acp',
+      model: 'fixed-plugin',
+      providerId: 'acp-plugin:dsh-plugin:dsh',
+      effort: '',
+      fastMode: false,
+      scheduledModelBaseline: null,
+    };
+    await applyAgentSwitchToSessionRow('sess-acp-switch', {
+      agentKind: 'acp',
+      model: 'fixed-plugin',
+      providerId: 'acp-plugin:dsh-plugin:dsh',
+      effort: '',
+      fastMode: false,
+    });
+    expect(h.updateSetCalls).toHaveLength(1);
+    expect(h.updateSetCalls[0]).toMatchObject({
+      agentKind: 'acp',
+      model: 'fixed-plugin',
+      effort: '',
+    });
+    expect(lastTapPatch()!.patch).toMatchObject({
+      agentKind: 'acp',
+      model: 'fixed-plugin',
+      effort: '',
+    });
+  });
 });
 
 describe('notifyAgentIslandSessionPatch(归档/删除同步 Agent Island)', () => {
@@ -586,17 +667,17 @@ describe('notifyAgentIslandSessionPatch(归档/删除同步 Agent Island)', () =
     });
 
     await vi.waitFor(() => {
-      expect(h.agentIslandService.handleSessionClosed).toHaveBeenCalledWith('sess-archived');
+      expect(h.agentIslandService.handleSessionStatusChanged).toHaveBeenCalledWith('sess-archived', 'archived');
     });
     expect(h.agentIslandService.handleSessionMetadataPatch).not.toHaveBeenCalled();
 
     notifyAgentIslandSessionPatch('sess-deleted', { status: 'deleted' });
     await vi.waitFor(() => {
-      expect(h.agentIslandService.handleSessionClosed).toHaveBeenCalledWith('sess-deleted');
+      expect(h.agentIslandService.handleSessionStatusChanged).toHaveBeenCalledWith('sess-deleted', 'deleted');
     });
   });
 
-  it('active session 仍只同步 metadata', async () => {
+  it('active session 同步状态后仍会同步 metadata', async () => {
     notifyAgentIslandSessionPatch('sess-active', {
       status: 'active',
       title: 'Active session',
@@ -611,6 +692,7 @@ describe('notifyAgentIslandSessionPatch(归档/删除同步 Agent Island)', () =
         workspaceKind: 'project',
       });
     });
+    expect(h.agentIslandService.handleSessionStatusChanged).toHaveBeenCalledWith('sess-active', 'active');
     expect(h.agentIslandService.handleSessionClosed).not.toHaveBeenCalled();
   });
 });

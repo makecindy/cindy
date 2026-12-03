@@ -1,5 +1,22 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import { ipcMain } from 'electron';
+import { notifyAppSettingsChanged } from '../../app-settings/changes.js';
+import { getDesktopSelectableCatalog } from '../../maker-host/createDesktopProviderService.js';
+import { readAuxiliaryModelSettings, readAuxiliaryModelSettingsState, writeAuxiliaryModelSettingsPatch } from '../../utility-model/auxiliary-model-settings-store.js';
+import { reportAuxiliaryChainOutcome } from '../../utility-model/auxiliaryChainOutcomeSink.js';
+import { hasOneshotProviderCredential } from '../../utility-model/oneshotProviderUsability.js';
+import { MAKER_INVOKE } from '../channels.js';
 
+vi.mock('../../app-settings/changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
+vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
+  getDesktopSelectableCatalog: vi.fn(() => ({ providers: [] })),
+}));
+
+vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => 'Cindy AI · 心动' }));
+
+vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
 }));
@@ -22,17 +39,21 @@ vi.mock('../../maker-host/provider-order-store.js', () => ({
 }));
 
 vi.mock('../../utility-model/auxiliary-model-settings-store.js', () => ({
+  readAuxiliaryModelSettings: vi.fn(),
   readAuxiliaryModelSettingsState: vi.fn(),
+  onAuxiliaryModelSettingsRead: vi.fn(),
   writeAuxiliaryModelSettingsPatch: vi.fn(),
 }));
 
 vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({
-  hasOneshotProviderCredential: () => false,
+  hasOneshotProviderCredential: vi.fn(() => false),
 }));
 
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
+  captureAuxiliaryRoutes: () => () => true,
   isUtilityRouteDisabled: () => false,
   isUtilityRoutePaymentRequired: () => false,
+  requestUtilityText: vi.fn(),
 }));
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
@@ -42,10 +63,16 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 import {
   buildAuxiliaryModelOptions,
   parseAuxiliaryModelSettingsPatch,
+  saveAuxiliaryModelSettings,
+  testAuxiliaryModelSettings,
+  registerAuxiliaryModelSettingsIpc,
 } from '../auxiliary-model-settings.js';
+import { requestUtilityText } from '../../utility-model/oneShotCandidates.js';
 
 const PIN = 'cat:openrouter:codex:openai/gpt-5-mini';
 const PROFILE = 'codex-gpt-5.4-mini';
+const requestText = vi.mocked(requestUtilityText);
+const writeSettings = vi.mocked(writeAuxiliaryModelSettingsPatch);
 
 function catalog() {
   return {
@@ -100,6 +127,98 @@ function builtinCodexCatalog() {
 }
 
 describe('auxiliary model settings IPC helpers', () => {
+  beforeEach(() => {
+    requestText.mockReset();
+    writeSettings.mockReset();
+  });
+  // Unit: a native Settings save must clear the observed config problem without
+  // a later health read or model request (auxiliary-model-health.md, recovery).
+  it('announces recovery when saving a usable replacement for a missing model', async () => {
+    const missing = 'cat:missing:codex:old-model';
+    const store = vi.mocked(readAuxiliaryModelSettings);
+    const state = vi.mocked(readAuxiliaryModelSettingsState);
+    const write = vi.mocked(writeAuxiliaryModelSettingsPatch);
+    const catalogRead = vi.mocked(getDesktopSelectableCatalog);
+    const credentials = vi.mocked(hasOneshotProviderCredential);
+    requestText.mockResolvedValue({ ok: true, text: 'New title', providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'litellm-chat-completions' });
+    store.mockReturnValue({ models: [missing] });
+    const saved = { value: { models: [PIN] }, isCustomized: true, customizedKeys: ['models'], defaults: { models: [] } };
+    state.mockReturnValue(saved);
+    write.mockImplementation(async () => {
+      store.mockReturnValue({ models: [PIN] });
+    });
+    catalogRead.mockReturnValue(catalog());
+    credentials.mockReturnValue(true);
+    try {
+      registerAuxiliaryModelSettingsIpc();
+      reportAuxiliaryChainOutcome('no_candidate');
+      const notify = vi.mocked(notifyAppSettingsChanged);
+      expect(notify).toHaveBeenCalledWith('auxiliary-model-health');
+      notify.mockClear();
+
+      const handler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === MAKER_INVOKE.AUXILIARY_MODEL_SETTINGS_SET)?.[1];
+      expect(handler).toBeDefined();
+      await expect(handler!({} as Electron.IpcMainInvokeEvent, { models: [PIN] })).resolves.toMatchObject({ models: [PIN] });
+      expect(notify).toHaveBeenCalledExactlyOnceWith('auxiliary-model-health');
+    } finally {
+      reportAuxiliaryChainOutcome('success');
+      store.mockReset();
+      state.mockReset();
+      write.mockReset();
+      catalogRead.mockReset();
+      credentials.mockReset();
+    }
+  });
+
+  // Unit: a settings save based on an earlier read is checked before the write and again inside
+  // the store lock, so a chain the settings window saved in the meantime is kept.
+  it('checks a settings save against its read where the chain is written', async () => {
+    const write = vi.mocked(writeAuxiliaryModelSettingsPatch);
+    const store = vi.mocked(readAuxiliaryModelSettings);
+    store.mockReturnValue({ models: [] });
+    try {
+      const stale = { assertUnchanged: () => { throw new Error('CONFLICT'); } };
+      await expect(saveAuxiliaryModelSettings({ models: [] }, new Set(), new Set(), undefined, stale)).rejects.toThrow('CONFLICT');
+      expect(write).not.toHaveBeenCalled();
+      const current = { assertUnchanged: vi.fn() };
+      await saveAuxiliaryModelSettings({ models: [] }, new Set(), new Set(), undefined, current);
+      const inLock = write.mock.calls[0]![1]!;
+      current.assertUnchanged.mockImplementation(() => { throw new Error('CONFLICT'); });
+      expect(() => inLock()).toThrow('CONFLICT');
+    } finally {
+      write.mockReset();
+      store.mockReset();
+    }
+  });
+
+  // Unit: retain experimental remote settings for removal, but reject new selections.
+  // Existing persisted-route cases do not distinguish execution computers.
+  it('keeps a remote selection unavailable even when the local route is usable', () => {
+    const pin = 'remote-cat:other:' + PIN;
+    const choices = buildAuxiliaryModelOptions({ settings: { models: [pin] }, catalog: catalog(),
+      overrides: undefined, hasCredential: () => true });
+    expect(choices.find(option => option.id === pin)?.available).toBe(false);
+    expect(() => parseAuxiliaryModelSettingsPatch({ models: [pin] }, new Set([PIN]))).toThrow();
+    expect(parseAuxiliaryModelSettingsPatch({ models: [] }, new Set([PIN]), new Set([pin]))).toEqual({ models: [] });
+  });
+
+  it('round-trips a Pi-only HTTP choice while retaining old catalog pins', () => {
+    const preset = BUNDLED_CATALOG.presets!.find((entry) => entry.id === 'opencode-go')!;
+    const provider = buildUserProvider({ id: 'go', name: 'Go', runtimes: {
+      pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [{ id: 'deepseek-v4.1-flash', name: 'Flash' }] },
+    } }, { presets: BUNDLED_CATALOG.presets });
+    const pin = `cat:${provider.id}:pi:deepseek-v4.1-flash`;
+    const options = buildAuxiliaryModelOptions({
+      settings: { models: [PIN] }, catalog: { ...BUNDLED_CATALOG, providers: [provider] },
+      overrides: undefined, hasCredential: () => true,
+    });
+    expect(options).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: pin, defaultEnabled: true, available: true }),
+      expect.objectContaining({ id: PIN, available: false }),
+    ]));
+    expect(parseAuxiliaryModelSettingsPatch({ models: [pin, PIN] }, new Set([pin]), new Set([PIN]))).toEqual({ models: [pin, PIN] });
+    expect(() => parseAuxiliaryModelSettingsPatch({ models: ['cat:unknown:pi:model'] }, new Set([pin]))).toThrow(/not currently routable/);
+  });
   it('accepts a unique models list and empty automatic reset', () => {
     const allowed = new Set([PIN]);
     expect(parseAuxiliaryModelSettingsPatch({ models: [PIN] }, allowed)).toEqual({
@@ -150,6 +269,66 @@ describe('auxiliary model settings IPC helpers', () => {
     ]);
   });
 
+  it('routes pi-runtime options through toWireOption without throwing', () => {
+    const piCatalog = {
+      providers: [
+        {
+          id: 'opencode-go',
+          name: 'OpenCode Go',
+          source: 'user',
+          agents: ['pi'],
+          auth: { method: 'apiKey' },
+          routing: {
+            pi: {
+              upstream: 'https://opencode.example/zen/go/v1',
+              authStrategy: 'api-key-header',
+              wireProtocol: 'openai-chat',
+            },
+          },
+          models: {
+            pi: [
+              {
+                id: 'step-5-preview-free',
+                name: 'Step 5 preview free',
+                contextWindow: 200_000,
+                group: 'custom:opencode-go',
+              },
+            ],
+          },
+        },
+      ],
+    } as never;
+    const pin = 'cat:opencode-go:pi:step-5-preview-free';
+    // 用户尚未选中 pi 档(空自定义链)时,设置读取同样要能活着列出可用 pi 选项。
+    const unselected = buildAuxiliaryModelOptions({
+      settings: { models: [] },
+      catalog: piCatalog,
+      overrides: { disabledModels: {}, disabledProviders: {} },
+      hasCredential: () => true,
+    });
+    expect(unselected.map((o) => [o.id, o.available, o.agentSuffix])).toEqual([
+      [pin, true, 'Pi'],
+    ]);
+
+    const options = buildAuxiliaryModelOptions({
+      settings: { models: [pin] },
+      catalog: piCatalog,
+      overrides: { disabledModels: {}, disabledProviders: {} },
+      hasCredential: () => true,
+    });
+
+    expect(options).toEqual([
+      expect.objectContaining({
+        id: pin,
+        providerId: 'opencode-go',
+        agentKind: 'pi',
+        modelId: 'step-5-preview-free',
+        agentSuffix: 'Pi',
+        available: true,
+      }),
+    ]);
+  });
+
   it('marks a migrated utility profile available when its direct route is usable', () => {
     const options = buildAuxiliaryModelOptions({
       settings: { models: [PROFILE] },
@@ -182,5 +361,60 @@ describe('auxiliary model settings IPC helpers', () => {
       agentKind: 'claude-code',
       modelId: 'old-model',
     });
+  });
+
+  it('tests every selected route before allowing the chain to be saved', async () => {
+    requestText.mockResolvedValue({
+      ok: true,
+      text: '连接测试',
+      providerId: 'openrouter',
+      model: 'openai/gpt-5-mini',
+      transport: 'litellm-chat-completions',
+    });
+
+    const result = await testAuxiliaryModelSettings(
+      { models: [PIN, PROFILE] },
+      new Set([PIN]),
+      new Set([PROFILE]),
+      { maker: {} as never, requestText },
+    );
+
+    expect(result).toEqual({ ok: true, tested: [PIN, PROFILE] });
+    expect(requestText).toHaveBeenCalledTimes(2);
+    expect(requestText.mock.calls[0]?.[2]).toMatchObject({
+      providerId: 'openrouter',
+      agentKind: 'codex',
+      model: 'openai/gpt-5-mini',
+      maxTokens: 32,
+      disableReasoning: true,
+      bypassAuxiliaryModelHealth: true,
+    });
+    expect(requestText.mock.calls[1]?.[2]).toMatchObject({
+      pinnedProfileId: PROFILE,
+      bypassAuxiliaryModelHealth: true,
+    });
+  });
+
+  it('stops at the first failed route and reports that selection', async () => {
+    requestText.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [] });
+    await expect(testAuxiliaryModelSettings(
+      { models: [PIN, PROFILE] },
+      new Set([PIN]),
+      new Set([PROFILE]),
+      { maker: {} as never, requestText },
+    )).resolves.toEqual({ ok: false, model: PIN, reason: 'request_failed' });
+    expect(requestText).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not persist a chain when the save-boundary test fails', async () => {
+    requestText.mockResolvedValueOnce({ ok: true, model: 'small', providerId: 'test', transport: 'litellm-chat-completions', text: 'Title' });
+    requestText.mockResolvedValueOnce({ ok: false, reason: 'all_candidates_failed', attempts: [{
+      status: 'failed', reason: 'http_error', httpStatus: 403,
+      providerId: 'provider', model: 'backup', transport: 'codex-responses',
+    }] });
+    await expect(saveAuxiliaryModelSettings(
+      { models: [PIN, PROFILE] }, new Set([PIN]), new Set(), { maker: {} as never, requestText },
+    )).resolves.toEqual({ ok: false, model: PROFILE, reason: 'permission_denied', httpStatus: 403 });
+    expect(writeSettings).not.toHaveBeenCalled();
   });
 });

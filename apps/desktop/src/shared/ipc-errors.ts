@@ -1,3 +1,7 @@
+import { CLOUD_CLIENT_ERRORS, type CloudClientErrorCode } from './cloudSettingsErrors';
+import { CONTRIBUTION_ERROR_CODES } from './pluginContributionContract';
+import { PLUGIN_AUTHOR_IPC_ERROR_CODES } from './pluginAuthor';
+import { WRITABLE_DIRECTORY_GRANT_ERROR_CODES, type WritableDirectoryGrantErrorCode } from './writableDirectoryGrantError';
 import type { BrowserOpenForLoginErrorCode } from './browserBackend';
 
 /** main / preload / renderer 共用的 IPC 错误类型。 */
@@ -70,6 +74,25 @@ export const COMPANION_IMPORT_ERROR_CODES = [
 ] as const;
 
 export type IpcErrorCode =
+  | 'SUBSCRIPTION_LOGIN_CANCELLED'
+  | 'SUBSCRIPTION_ACCOUNT_FAILED'
+  /** The official CLI could not reach its account service, so the sign-in could not be confirmed. */
+  | 'SUBSCRIPTION_ACCOUNT_UNREACHABLE'
+  | 'SUBSCRIPTION_CODEX_PROVIDER_AUTH'
+  | 'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH'
+  | 'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN'
+  /** 2026-11-29 plugin engines: the CLI is still signed in as another account, so a sign-in cannot switch it. */
+  | 'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE'
+  /** 2026-11-24 long-lived Claude token: the account needs its ordinary sign-in first. */
+  | 'SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN'
+  /** An organization policy forbids subscription tokens. */
+  | 'SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED'
+  /** This account or computer cannot be moved onto a long-lived token. */
+  | 'SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED'
+  | WritableDirectoryGrantErrorCode
+  | CloudClientErrorCode
+  | (typeof CONTRIBUTION_ERROR_CODES)[number]
+  | (typeof PLUGIN_AUTHOR_IPC_ERROR_CODES)[number]
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
@@ -77,8 +100,17 @@ export type IpcErrorCode =
   | 'INTERNAL'
   | 'ALREADY_EXISTS'
   | 'PRECONDITION_FAILED'
+  | 'OFFICIAL_PLUGIN_GITHUB_REQUIRED' // 客户端提审限制，不扩展服务端 wire 错误
+  | 'VOICE_SPEECH_TIMEOUT' // 本机语音合成等待响应或音频读取超时
+  | 'VOICE_CONVERSATION_BUSY' // 本机已有语音通话、朗读、试听或听写占用麦克风
   | 'PROVIDER_GROUP_CHANGED' // 编辑期间组设置已变化，拒绝覆盖，需重新读取
+  | 'SHARE_NOT_CONFIGURED'
+  | 'SHARE_UNAVAILABLE'
+  | 'SHARE_READ_FAILED'
   | 'HTML_PREVIEW_TOO_LARGE'
+  | 'PROVIDER_IMPORT_FILE_TOO_LARGE'
+  | 'PROVIDER_IMPORT_FILE_INVALID'
+  | 'PROVIDER_IMPORT_FILE_READ_FAILED'
   | 'HTML_PREVIEW_UNSUPPORTED'
   // 本地模型切换窗口保护的可行动失败原因。device-link 继续降级为
   // PRECONDITION_FAILED，避免把新增 Electron IPC code 变成跨版本 wire 契约。
@@ -99,6 +131,11 @@ export type IpcErrorCode =
   | 'SCHEDULER_NOT_READY'
   | 'PERMISSION_DENIED'
   | 'UNSUPPORTED_CAPABILITY'
+  | 'HOOK_ENDPOINT_UNAVAILABLE'
+  | 'SSH_HARNESS_SWITCH_UNSUPPORTED'
+  | 'MODEL_SELECTION_UNAVAILABLE'
+  | 'MODEL_CATALOG_UNCONFIRMED'
+  | 'HARNESS_SWITCH_NOT_READY'
   | 'SHARED_TASK_HOST_LIMIT'
   | 'SHARED_TASK_JOIN_LIMIT'
   | 'SHARED_TASK_GUEST_LIMIT'
@@ -114,6 +151,7 @@ export type IpcErrorCode =
   | 'REMOTE_AGENT_SHARE_PAUSED'
   | 'REMOTE_AGENT_SHARE_REMOVED'
   | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+  | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
   | 'APP_SHORTCUTS_WRITE_FAILED'
   | 'NO_ACTIVE_TURN'
   | 'SESSION_RUNNING'
@@ -127,6 +165,7 @@ export type IpcErrorCode =
   // 供应商凭证 mutation 窗口(稍后重试)/ 远端不可表达(换来源)/ 订阅未连接(连接 Claude.ai)。
   | 'REMOTE_PROVIDER_UPDATING'
   | 'REMOTE_PROVIDER_UNSUPPORTED'
+  | 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
   | 'REMOTE_NATIVE_OAUTH_UNAVAILABLE'
   // 工作区 .claude 设置会改写 Claude 订阅会话的上游 / 鉴权 / TLS 信任(workspace-settings-guard),
   // 拒绝启动订阅会话。
@@ -151,8 +190,12 @@ export type IpcErrorCode =
   | 'REGION_MISMATCH'
   | 'CREDENTIAL_STORE_UNAVAILABLE'
   | 'AUTH_FLOW_SUPERSEDED'
-  // 智能通讯录: (platform, value) 身份已属于另一个联系人 — message 里带占用者 id
-  | 'IDENTITY_CONFLICT'
+  // 新电脑设置(docs/product-rules/new-device-setup-migration.md):那台电脑版本过旧 / 现在读不到 /
+  // 回包不合法 / 预览已过期(换号、超时或另一次预览)。
+  | 'SETUP_SOURCE_OUTDATED'
+  | 'SETUP_SOURCE_UNAVAILABLE'
+  | 'SETUP_SNAPSHOT_INVALID'
+  | 'SETUP_PLAN_EXPIRED'
   // domain-specific
   | 'STALE_DIFF'
   | 'PUSH_LEASE_EXPIRED'
@@ -187,6 +230,7 @@ export type IpcErrorCode =
   | 'LEARN_BUSY' // 已有 learn run 在进行(全局并发 1)
   | 'LEARN_INVALID_STATE' // run 状态不允许该操作(如对非 awaiting-review 调 apply)
   // remote-ssh：连接阶段
+  | 'SSH_HOST_UNVERIFIED'
   | 'SSH_HOST_KEY_MISMATCH'
   | 'SSH_CONNECT_FAILED'
   | 'SSH_AUTH_FAILED'
@@ -209,6 +253,8 @@ export type IpcErrorCode =
   | 'SSH_AGENT_NOT_INSTALLED'
   // remote-ssh：项目选择器远端目录列表
   | 'SSH_REMOTE_LS_FAILED'
+  // SSH 访问（这台电脑）：手动添加的公钥已达上限，添加公钥弹窗据此说明上限而不是「稍后重试」
+  | 'SSH_ACCESS_KEY_LIMIT'
   // remote-ssh:file-service(SSH 远程会话的文件浏览 daemon)不可用——
   // 连接失败 / 安装失败 / daemon 版本无法对齐 / RPC 通道断开
   | 'REMOTE_FS_UNAVAILABLE'
@@ -224,6 +270,7 @@ export type IpcErrorCode =
   | 'FS_BROWSE_FAILED'
   // device-link(跨设备远程控制)
   | 'DEVICE_LINK_UNAVAILABLE' // relay 不可达 / server 未启用该功能
+  | 'REMOTE_RESULT_UNKNOWN'
   | 'DEVICE_LINK_NOT_CONNECTED' // 本机尚未连上 relay(未登录 / 断线中)
   | 'DEVICE_LINK_BUSY' // 请求队列繁忙，连接仍可能正常
   | 'DEVICE_LINK_STANDBY' // 本实例处于单持有者仲裁的被动态(同机另一实例持有 relay 连接)
@@ -236,6 +283,7 @@ export type IpcErrorCode =
   | 'DEVICE_LINK_DEVICE_UNRESPONSIVE' // 目标设备连续超时被熔断判定无响应(弱网 / 对端卡死),快速失败中
   | 'DEVICE_LINK_VERSION_MISMATCH' // 两端协议/版本不匹配
   | 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' // 远程媒体经 OSS 中转失败(出方向附件上传 / 入方向取媒体)
+  | 'DEVICE_LINK_MEDIA_ACCESS_DENIED' // 控制端源附件不可读，需重新添加可访问的副本
   | 'REMOTE_WORKDIR_INVALID' // 被控端工作目录路径非法
   | 'REMOTE_WORKDIR_NOT_FOUND' // 被控端工作目录不存在
   | 'REMOTE_WORKDIR_NOT_DIRECTORY' // 被控端工作路径存在但不是目录
@@ -257,9 +305,12 @@ export type IpcErrorCode =
   | 'TERMINAL_ALREADY_DISPOSED' // 在已 dispose 的 session 上调 restart 等操作
   // 意识(.cindy 装入)
   | 'GHOST_FILE_INVALID' // 不是合法 zip / 缺 ghost.json / 清单不合格 / 超限
+  | 'GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED' // 下载授权无效或已到期，未开始下载
   | 'GHOST_DOWNLOAD_TIMEOUT' // 市场包下载总时限或无进展超时
   | 'GHOST_DOWNLOAD_FAILED' // 市场包下载网络失败
   | 'GHOST_HOST_UNSUPPORTED' // 插件包使用了当前 Cindy 不认识的未来 schema
+  | 'GHOST_REINSTALL_CLEANUP_PENDING' // 插件上次卸载未完成，可再次尝试安装
+  | 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING' // 等待下次启动续跑插件卸载
   | 'GHOST_COMMAND_CONFLICT' // 显式指令与已装意识撞名(装入拒绝)
   | 'GHOST_ID_RESERVED' // id 属 shared/ghost.ts 登记的官方保留前缀,用户通道拒装(防抢注蹭凭证别名)
   | 'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED' // 本地 .cindy 来源无权使用授权 broker
@@ -283,6 +334,8 @@ export type IpcErrorCode =
   | 'PLAN_CHANGE_RENEWAL_PREPAID' // 下一期已付未生效，等待本期结束后升级
   | 'PLAN_CHANGE_NOT_AVAILABLE' // 当前订阅不能切换到目标套餐，可返回候选列表重选
   | 'RESUME_NOT_AVAILABLE' // 当前订阅已到期、渠道协议失效或状态不可恢复
+  | 'GIFT_CARD_PURCHASE_LIMIT_REACHED' // 礼品卡购买已达上限（滚动 24 小时）
+  | 'GIFT_CARD_ORDER_AMOUNT_TOO_LARGE' // 礼品卡订单总额超过单笔上限（如支付宝）
   // 钉钉机器人连接
   | 'DINGTALK_AUTH_FAILED' // Client ID / Client Secret 被钉钉拒绝
   | 'DINGTALK_NETWORK_FAILED' // 钉钉凭证校验接口不可达
@@ -323,7 +376,8 @@ export type IpcErrorCode =
   | 'PRIVACY_CONSENT_REQUIRED' // 未明示同意《隐私政策》
   | 'LOG_UPLOAD_EMPTY' // 采集后没有任何可上报的记录
   | 'LOG_UPLOAD_FAILED' // 上传失败(离线 / 被拒 / 超时)
-  | 'LOG_UPLOAD_BUSY'; // 已有一次上报在进行中
+  | 'LOG_UPLOAD_BUSY' // 已有一次上报在进行中
+  | 'LOG_UPLOAD_PREVIEW_EXPIRED'; // 预览快照已过期或账号已变更，需要重新预览确认
 
 export interface IpcError {
   code: IpcErrorCode;
@@ -331,15 +385,37 @@ export interface IpcError {
 }
 
 const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
+  'SUBSCRIPTION_LOGIN_CANCELLED',
+  'SUBSCRIPTION_ACCOUNT_FAILED',
+  'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
+  'SUBSCRIPTION_CODEX_PROVIDER_AUTH',
+  'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
+  'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN',
+  'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
+  'SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN',
+  'SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED',
+  'SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED',
+  ...WRITABLE_DIRECTORY_GRANT_ERROR_CODES,
   ...COMPANION_IMPORT_ERROR_CODES,
+  ...CLOUD_CLIENT_ERRORS,
+  ...CONTRIBUTION_ERROR_CODES,
+  ...PLUGIN_AUTHOR_IPC_ERROR_CODES,
   'INVALID_PARAMS',
   'NOT_FOUND',
   'INTERNAL',
   'ALREADY_EXISTS',
-  'IDENTITY_CONFLICT',
   'PRECONDITION_FAILED',
+  'OFFICIAL_PLUGIN_GITHUB_REQUIRED',
+  'VOICE_SPEECH_TIMEOUT',
+  'VOICE_CONVERSATION_BUSY',
   'PROVIDER_GROUP_CHANGED',
+  'SHARE_NOT_CONFIGURED',
+  'SHARE_UNAVAILABLE',
+  'SHARE_READ_FAILED',
   'HTML_PREVIEW_TOO_LARGE',
+  'PROVIDER_IMPORT_FILE_TOO_LARGE',
+  'PROVIDER_IMPORT_FILE_INVALID',
+  'PROVIDER_IMPORT_FILE_READ_FAILED',
   'HTML_PREVIEW_UNSUPPORTED',
   'MODEL_CONTEXT_USAGE_UNKNOWN',
   'MODEL_VISIBILITY_NOT_READY',
@@ -356,6 +432,11 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SCHEDULER_NOT_READY',
   'PERMISSION_DENIED',
   'UNSUPPORTED_CAPABILITY',
+  'HOOK_ENDPOINT_UNAVAILABLE',
+  'SSH_HARNESS_SWITCH_UNSUPPORTED',
+  'MODEL_SELECTION_UNAVAILABLE',
+  'MODEL_CATALOG_UNCONFIRMED',
+  'HARNESS_SWITCH_NOT_READY',
   'SHARED_TASK_HOST_LIMIT',
   'SHARED_TASK_JOIN_LIMIT',
   'SHARED_TASK_GUEST_LIMIT',
@@ -370,6 +451,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'REMOTE_AGENT_SHARE_PAUSED',
   'REMOTE_AGENT_SHARE_REMOVED',
   'REMOTE_AGENT_SHARE_UNAVAILABLE',
+  'REMOTE_AGENT_SHARE_LEGACY_DISABLED',
   'APP_SHORTCUTS_WRITE_FAILED',
   'NO_ACTIVE_TURN',
   'SESSION_RUNNING',
@@ -377,6 +459,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'PI_CATALOG_RELOAD_UNCONFIRMED',
   'REMOTE_PROVIDER_UPDATING',
   'REMOTE_PROVIDER_UNSUPPORTED',
+  'REMOTE_CODEX_SOURCE_UNSUPPORTED',
   'REMOTE_NATIVE_OAUTH_UNAVAILABLE',
   'CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE',
   'REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE',
@@ -391,6 +474,10 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'REGION_MISMATCH',
   'CREDENTIAL_STORE_UNAVAILABLE',
   'AUTH_FLOW_SUPERSEDED',
+  'SETUP_SOURCE_OUTDATED',
+  'SETUP_SOURCE_UNAVAILABLE',
+  'SETUP_SNAPSHOT_INVALID',
+  'SETUP_PLAN_EXPIRED',
   'STALE_DIFF',
   'PUSH_LEASE_EXPIRED',
   'PUSH_NO_REMOTE',
@@ -419,6 +506,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'GOAL_NOT_FOUND',
   'LEARN_BUSY',
   'LEARN_INVALID_STATE',
+  'SSH_HOST_UNVERIFIED',
   'SSH_HOST_KEY_MISMATCH',
   'SSH_CONNECT_FAILED',
   'SSH_AUTH_FAILED',
@@ -436,12 +524,14 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SSH_EXEC_FAILED',
   'SSH_AGENT_NOT_INSTALLED',
   'SSH_REMOTE_LS_FAILED',
+  'SSH_ACCESS_KEY_LIMIT',
   'REMOTE_FS_UNAVAILABLE',
   'HOOK_NOT_CONNECTED',
   'HOOK_PREFS_TIMEOUT',
   'HOOK_MULTI_TEAM_UNSUPPORTED',
   'FS_BROWSE_FAILED',
   'DEVICE_LINK_UNAVAILABLE',
+  'REMOTE_RESULT_UNKNOWN',
   'DEVICE_LINK_NOT_CONNECTED',
   'DEVICE_LINK_BUSY',
   'DEVICE_LINK_STANDBY',
@@ -454,6 +544,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'DEVICE_LINK_DEVICE_UNRESPONSIVE',
   'DEVICE_LINK_VERSION_MISMATCH',
   'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+  'DEVICE_LINK_MEDIA_ACCESS_DENIED',
   'REMOTE_WORKDIR_INVALID',
   'REMOTE_WORKDIR_NOT_FOUND',
   'REMOTE_WORKDIR_NOT_DIRECTORY',
@@ -473,9 +564,12 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'TERMINAL_SHELL_NOT_FOUND',
   'TERMINAL_ALREADY_DISPOSED',
   'GHOST_FILE_INVALID',
+  'GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED',
   'GHOST_DOWNLOAD_TIMEOUT',
   'GHOST_DOWNLOAD_FAILED',
   'GHOST_HOST_UNSUPPORTED',
+  'GHOST_REINSTALL_CLEANUP_PENDING',
+  'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING',
   'GHOST_COMMAND_CONFLICT',
   'GHOST_ID_RESERVED',
   'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED',
@@ -497,6 +591,8 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'PLAN_CHANGE_RENEWAL_PREPAID',
   'PLAN_CHANGE_NOT_AVAILABLE',
   'RESUME_NOT_AVAILABLE',
+  'GIFT_CARD_PURCHASE_LIMIT_REACHED',
+  'GIFT_CARD_ORDER_AMOUNT_TOO_LARGE',
   'DINGTALK_AUTH_FAILED',
   'DINGTALK_NETWORK_FAILED',
   'DINGTALK_STREAM_CONNECTION_FAILED',
@@ -538,6 +634,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'LOG_UPLOAD_EMPTY',
   'LOG_UPLOAD_FAILED',
   'LOG_UPLOAD_BUSY',
+  'LOG_UPLOAD_PREVIEW_EXPIRED',
 ]);
 
 export function isIpcErrorCode(code: unknown): code is IpcErrorCode {
@@ -558,6 +655,26 @@ export function createIpcError(
   return err;
 }
 
+/** In-process reason for a strict canonical creation failure. Keep the public IPC code and message. */
+export function missingBotModelError() {
+  return Object.assign(createIpcError('PRECONDITION_FAILED', '请先连接模型供应商或选择伙伴模型'), {
+    reason: 'BOT_MODEL_REQUIRED' as const,
+  });
+}
+
+export function isMissingBotModelError(err: unknown): boolean {
+  return isIpcError(err) && err.code === 'PRECONDITION_FAILED' && 'reason' in err && err.reason === 'BOT_MODEL_REQUIRED';
+}
+
 export function isIpcError(err: unknown): err is Error & { code: IpcErrorCode } {
   return err instanceof Error && isIpcErrorCode((err as { code?: unknown }).code);
+}
+
+/** The profile has not finished recovering after desktop use (queue or plugins). Optional on structured precondition refusals. Electron invoke carries only the message. */
+export function isProfileReleaseFailure(value: unknown): value is {
+  code: 'PRECONDITION_FAILED'; reason: 'HOST_PROFILE_RELEASE_FAILED';
+} {
+  return typeof value === 'object' && value !== null
+    && 'code' in value && value.code === 'PRECONDITION_FAILED'
+    && 'reason' in value && value.reason === 'HOST_PROFILE_RELEASE_FAILED';
 }

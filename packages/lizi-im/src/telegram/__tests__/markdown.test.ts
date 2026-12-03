@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { markdownToTelegramHtml } from '../markdown.js';
+import { markdownToTelegramHtml, stripTelegramHtmlTags } from '../markdown.js';
 
 describe('markdownToTelegramHtml', () => {
   it('HTML 实体转义(防注入)', () => {
@@ -8,6 +8,14 @@ describe('markdownToTelegramHtml', () => {
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;');
     expect(html).toContain('&amp;');
+  });
+
+  it('400 回退纯文本时解码实体但不误删转义标签', () => {
+    const { html } = markdownToTelegramHtml('A & B < C');
+    expect(stripTelegramHtmlTags(html)).toBe('A & B < C');
+    expect(stripTelegramHtmlTags('&lt;b&gt;')).toBe('<b>');
+    // 只解码渲染新增的一层,保留用户原文中的实体拼写。
+    expect(stripTelegramHtmlTags('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
   });
 
   it('粗体/斜体/删除线/行内 code', () => {
@@ -55,5 +63,20 @@ describe('markdownToTelegramHtml', () => {
     const { html, imageUrls } = markdownToTelegramHtml('![x](https://a.b/i.png)');
     expect(imageUrls).toEqual([]);
     expect(html).toBe('<a href="https://a.b/i.png">x</a>');
+  });
+
+  // 测试价值：cindy-ui 图片节点降级输出 `![alt](<...>)`；既有用例只盖裸 URL，
+  // 漏掉尖括号会导致 Telegram 泄露字面 `![alt](&lt;...&gt;)` 且不抽受管图。
+  // 最小失败输入：`![img](<cindy-media://blobs/a.png>)` 与 `![x](<https://a.b/i.png?a=1&b=2>)`；tier：unit。
+  it('supports CommonMark angle-bracketed destinations for managed images and web links', () => {
+    const managed = markdownToTelegramHtml('before\n![img](<cindy-media://blobs/abc(1).png>)\nafter');
+    expect(managed.imageUrls).toEqual(['cindy-media://blobs/abc(1).png']);
+    expect(managed.html).toBe('before\nafter');
+
+    const web = markdownToTelegramHtml('![chart](<https://a.b/i(1).png?a=1&b=2>) ![](<https://a.b/2.png>) [doc](<https://a.b/d(1)>)');
+    expect(web.imageUrls).toEqual([]);
+    expect(web.html).toBe(
+      '<a href="https://a.b/i(1).png?a=1&amp;b=2">chart</a> <a href="https://a.b/2.png">https://a.b/2.png</a> <a href="https://a.b/d(1)">doc</a>',
+    );
   });
 });
