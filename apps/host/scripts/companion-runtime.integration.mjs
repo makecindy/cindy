@@ -500,13 +500,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
         clearCurrentDbClient(db);
         commitVolatileAppSession('signed-out', null, true);
         await db.dispose();
-        // The startup fixture uses the real Skill cache. Windows keeps its
-        // native directory watches alive when the profile is removed first.
-        const closedWatchers = await disposeBotSkillRuntimeCache();
+        // Release any remaining native watches before removing the fixture profile.
+        await disposeBotSkillRuntimeCache();
         await rm(home, { recursive: true, force: true });
-        if (sent.length > 0) {
-          assert.ok(closedWatchers > 0, 'teardown awaited the real startup directory watchers');
-        }
       }
     }
   });
@@ -649,6 +645,10 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await until(() => live.sent.length === 2, 'queued mobile message was lost');
   finishTurn();
   await until(() => !input.isTurnRunning(canonical), 'second input not settled');
+  // Exercise disposal while the real startup watches still have a directory.
+  // Later retirement can remove those directories and close the watches first.
+  const closedWatchers = await disposeBotSkillRuntimeCache();
+  assert.ok(closedWatchers > 0, 'disposal awaited the real startup directory watchers');
   const rows = () => opened.db.prepare('SELECT client_id FROM messages WHERE session_id=? AND role=?').all(canonical, 'user').map(row => row.client_id);
   assert.deepEqual(rows().sort(), [directRoomClientId('direct-execution', 'source'), 'mobile-queued'].sort());
 
