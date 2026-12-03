@@ -2859,6 +2859,96 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
     });
 
+    describe('archive terminal and rollback regression', () => {
+      it.each(['error', 'done'] as const)('keeps the resident slice retired through %s finalization and its follow-up work', async (type) => {
+        const sessionId = backgroundSession(`archive-terminal-${type}`);
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        const titleChanged = vi.fn();
+        makerChatStore.setTitleUpdateCallback(sessionId, titleChanged);
+        if (type === 'done') getPendingInteractions.mockResolvedValueOnce([{ request: {
+          kind: 'permission', requestId: 'late-snapshot', toolName: 'Read', input: {},
+        } }]);
+        try {
+          const payload = { sessionId, event: {
+            type, source: 'codex', data: type === 'error' ? { message: 'terminal fixture failure', isTerminal: true } : {},
+          } };
+          onEvent?.(payload);
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          await flushPromises();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          // A duplicate terminal frame also reaches pre-dispatch reads.
+          onEvent?.(payload);
+          await flushPromises();
+          expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+          if (type === 'done') {
+            expect(titleChanged).toHaveBeenCalledTimes(2);
+            expect(getPendingInteractions).toHaveBeenCalledWith(sessionId);
+          }
+        } finally { makerChatStore.setTitleUpdateCallback(sessionId, undefined); }
+      });
+
+      it.each(['status', 'session_id'] as const)('does not recreate a retired slice for a late %s helper read', (type) => {
+        const sessionId = backgroundSession(`archive-late-${type}`);
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        onEvent?.({ sessionId, event: { type, source: 'claude-code', data: type === 'status'
+          ? { status: 'Running', isRunning: true } : 'late-sdk-session' } });
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+      });
+
+      it.each(['view', 'running', 'retired'] as const)('preserves the %s archive across a rejected account transition through null', (protection) => {
+        const sessionId = backgroundSession(`archive-rollback-${protection}`);
+        broadcastRow(sessionId, 'old-row', 'old history', 1);
+        const leave = protection === 'view' ? makerChatStore.enterView(sessionId) : undefined;
+        if (protection === 'running') emitStatus({ status: 'Running', isRunning: true }, sessionId);
+        const owner = getDataOwnerGeneration();
+        const stamp = { dataOwnerId: owner.dataOwnerId!, ownerGeneration: owner.generation };
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, stamp);
+        // AuthContext fences before IPC, then restores Main's exact owner and
+        // generation on rejection; neither operation commits an owner change.
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: false });
+        setDataOwnerGeneration(null);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, stamp);
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: false });
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+        if (leave) leave();
+        else if (protection === 'running') emitStatus({ status: 'Done', isRunning: false }, sessionId);
+        broadcastRow(sessionId, 'late-row', 'late archived history', 2);
+        expect(makerChatStore.__hasSessionForTest(sessionId)).toBe(false);
+        onLocalSessionPatched?.({ sessionId, patch: { status: 'active' } }, stamp);
+        broadcastRow(sessionId, 'restored-row', 'restored active history', 3);
+        expect(makerChatStore.getSnapshot(sessionId).messages.at(-1)?.content).toBe('restored active history');
+      });
+
+      it.each(['owner-b', null])('clears old archive metadata only when owner %s commits', (nextOwner) => {
+        const oldOwner = getDataOwnerGeneration();
+        const protectedId = backgroundSession('archive-commit-protected');
+        const retiredId = backgroundSession('archive-commit-retired');
+        broadcastRow(protectedId, 'protected-row', 'protected history', 1);
+        broadcastRow(retiredId, 'retired-row', 'retired history', 1);
+        emitStatus({ status: 'Running', isRunning: true }, protectedId);
+        onLocalSessionPatched?.({ sessionId: protectedId, patch: { status: 'archived' } });
+        onLocalSessionPatched?.({ sessionId: retiredId, patch: { status: 'archived' } });
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: false });
+        setDataOwnerGeneration(null);
+        // Also covers null -> null commit after the pre-commit null fence.
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary({ finalizeSessions: true });
+        setDataOwnerGeneration(nextOwner);
+        expect(makerChatStore.getSnapshot(protectedId).agentStatus.isRunning).toBe(false);
+        onLocalSessionPatched?.({ sessionId: protectedId, patch: { status: 'archived' } }, {
+          dataOwnerId: oldOwner.dataOwnerId!, ownerGeneration: oldOwner.generation,
+        });
+        expect(makerChatStore.__hasSessionForTest(protectedId)).toBe(true);
+        broadcastRow(retiredId, 'new-owner-row', 'new owner history', 2);
+        expect(makerChatStore.getSnapshot(retiredId).messages.at(-1)?.content).toBe('new owner history');
+        emitStatus({ status: 'Running', isRunning: true }, protectedId);
+        emitStatus({ status: 'Done', isRunning: false }, protectedId);
+        expect(makerChatStore.__hasSessionForTest(protectedId)).toBe(true);
+      });
+    });
+
     describe('archive review regression', () => {
       it('notifies the mounted light subscriber on retirement and keeps it subscribed after restore', () => {
         const sessionId = backgroundSession('archive-light');
@@ -2936,6 +3026,7 @@ describe('makerChatStore text delta batching', () => {
         broadcastRow(sessionId, 'old-row', 'old history', 1);
         const leave = makerChatStore.enterView(sessionId);
         onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } });
+        makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
         setDataOwnerGeneration('owner-b');
         leave();
         // Owner teardown is handled elsewhere; this module must not apply the
@@ -2953,6 +3044,7 @@ describe('makerChatStore text delta batching', () => {
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);
       onLocalSessionPatched?.({ sessionId, patch: { status: 'archived' } }, stamp);
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(0);
+      makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary();
       setDataOwnerGeneration('owner-b');
       broadcastRow(sessionId, 'new-owner', 'new owner data', 2);
       expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(1);

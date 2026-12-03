@@ -68,7 +68,6 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   isDataOwnerPushStampCurrent,
-  subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
@@ -2402,6 +2401,10 @@ export function cancelRemoteOptimisticSendsForDataOwnerBoundary(
  * cannot revive the outgoing task snapshot.
  */
 function finalizeSessionsForDataOwnerBoundary(): void {
+  // Only a committed boundary discards archive decisions. The pre-IPC null
+  // fence and a rejected switch's rollback must retain them. Reset before
+  // finalizing so setState cannot retire old-owner slices into new tombstones.
+  resetLocalArchiveRetirement();
   for (const sessionId of sessions.keys()) {
     // The local Maker teardown cannot stop a device-link session; its runtime
     // remains authoritative on the controlled Desktop. Keep the cached remote
@@ -9365,15 +9368,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
   globalListenersInitialized = true;
   const ownsRemoteAuthRetry = options.ownsRemoteAuthRetry !== false;
   ipcUnsubscribers.push(subscribeLocalSessionPatches(observeLocalSessionArchive));
-  let localArchiveOwnerId = getDataOwnerGeneration().dataOwnerId;
-  ipcUnsubscribers.push(subscribeDataOwnerGeneration(() => {
-    const nextOwnerId = getDataOwnerGeneration().dataOwnerId;
-    // Same-owner repair advances the ingress generation without remounting UI
-    // or replaying archived patches. Retain its cache-lifecycle decisions.
-    if (nextOwnerId === localArchiveOwnerId) return;
-    localArchiveOwnerId = nextOwnerId;
-    resetLocalArchiveRetirement();
-  }));
   // The composer can hold an outer send token across hydration/preflight and
   // unmount. Recheck on its final release too, not just our inner task's finally.
   ipcUnsubscribers.push(subscribeAgentSwitchPending(() => {
@@ -9417,7 +9411,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       (event.data as Record<string, unknown> | undefined)?.isRunning === true &&
       !isTurnContinuationBoundaryEvent(event) &&
       (event.data as Record<string, unknown> | undefined)?.skipTurnReset !== true &&
-      getOrCreateState(sessionId).agentStatus.isRunning === true;
+      getSnapshot(sessionId).agentStatus.isRunning === true;
     flushPendingTextDelta(sessionId, deferNotification || isLiveStatusRefreshFrame);
 
     // session_id: 老链路是单独 IPC channel, 新链路融进 maker:event (Claude / Codex 同源)
@@ -9426,7 +9420,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       // 轮 21-W1 HIGH:与 maker-core 侧同款 fail-closed —— 空串/超长/含控制字符
       // 的 sessionId 不得写入内存与持久化(resume 权威键被污染会跨会话误路由)。
       if (!sdkSessionId || sdkSessionId.length > 4096 || /[\r\n\0]/.test(sdkSessionId)) return;
-      const current = getOrCreateState(sessionId);
+      const current = getSnapshot(sessionId);
       if (current.sdkSessionId === sdkSessionId) return;
       setState(sessionId, (s) => ({ ...s, sdkSessionId }));
       // The sidebar observes the same event through a read-only preload. The
@@ -9502,7 +9496,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const isGatewayProxyTokenInvalid =
         errData.reason === GATEWAY_PROXY_TOKEN_INVALID_REASON ||
         isGatewayProxyTokenInvalidError(errData.message ?? '');
-      const preSnap = getOrCreateState(sessionId);
+      const preSnap = getSnapshot(sessionId);
       const authRetryCount = preSnap._authRetryCount ?? 0;
       const ownsGatewayProxyTokenRecovery = ownsRemoteAuthRetry && !ingress.remoteDeviceId;
       const recoveryProviderId =
@@ -9617,7 +9611,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               if (isGatewayProxyTokenInvalid) {
                 await retryLastError(sessionId);
                 if (!isDataOwnerGenerationCurrent(dataOwnerAtIngress)) return;
-                const postRetry = getOrCreateState(sessionId);
+                const postRetry = getSnapshot(sessionId);
                 if (postRetry.error !== null || postRetry.inputRecovery !== null) {
                   throw new Error('gateway credential retry did not take effect');
                 }
@@ -9763,7 +9757,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       // 落一条结构化日志,方便从 agent 流 (agent-*.ndjson) 反查"是哪条 user message + 哪个
       // session/model 触发了这次 banner 报错"。state 取的是 reducer 跑完之后的快照
       // (上面 setState 已经写入),所以 messages / lastAgentMeta 都是最新的。
-      const snap = getOrCreateState(sessionId);
+      // The reducer can retire an archived slice while settling this error.
+      // Diagnostics must not recreate it; keep the terminal side effects.
+      const snap = getSnapshot(sessionId);
       const lastUser = [...snap.messages].reverse().find((m) => m.role === 'user');
       const lastUserText = lastUser
         ? typeof lastUser.content === 'string'
