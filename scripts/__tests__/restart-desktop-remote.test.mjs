@@ -42,9 +42,17 @@ import {
 	parseWorktreePaths,
 	scanRestartProcessTable,
 	osascriptLaunchDarwinTerminalArgs,
+	osascriptLaunchDarwinGhosttyArgs,
+	osascriptCloseDarwinTerminalTtyArgs,
+	osascriptCloseDarwinGhosttyTtyArgs,
 	writeDarwinTerminalLaunchScript,
 	darwinTerminalSourceCommand,
 	prepareDarwinTerminalLaunch,
+	resolveDarwinTerminalBackend,
+	formatDarwinTerminalTabTitle,
+	runningDarwinTerminalBackends,
+	launchDarwinDevTerminal,
+	closeDarwinTerminalTtys,
 	currentDarwinTerminal,
 	resolveDesktopLaunchPolicy,
 	waitForDesktopStartup,
@@ -2164,4 +2172,218 @@ test("agent PTYs launch desktop dev in an independent system terminal instead of
     stripNonInteractiveAgentEnv({ TERM: "xterm-256color", FOO: "bar" }),
     { TERM: "xterm-256color", FOO: "bar" },
   );
+});
+
+// Unit: macOS dev/personal launches prefer Ghostty tabs when installed, allow CINDY_DEV_TERMINAL
+// overrides, and format concise tab titles for multi-tab single-window management.
+// Minimal input: env + app existence fake + tab context. Tier: unit.
+test("macOS terminal backend selection and Ghostty tab title formatting", () => {
+  const installed = new Set(["/Applications/Ghostty.app"]);
+  const userInstalled = new Set([path.join("/Users/dev", "Applications", "Ghostty.app")]);
+  const existsIn = (set) => (candidate) => set.has(candidate);
+  const appPaths = ["/Applications/Ghostty.app", path.join("/Users/dev", "Applications", "Ghostty.app")];
+
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: {}, existsSync: existsIn(installed), appPaths }),
+    { backend: "ghostty", explicit: false },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "AUTO" }, existsSync: existsIn(userInstalled), appPaths }),
+    { backend: "ghostty", explicit: false },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: {}, existsSync: () => false, appPaths }),
+    { backend: "terminal", explicit: false },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "terminal" }, existsSync: existsIn(installed), appPaths }),
+    { backend: "terminal", explicit: true },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { cindy_dev_terminal: "Terminal.app" }, existsSync: existsIn(installed), appPaths }),
+    { backend: "terminal", explicit: true },
+  );
+  assert.deepEqual(
+    resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "ghostty" }, existsSync: existsIn(installed), appPaths }),
+    { backend: "ghostty", explicit: true },
+  );
+  assert.throws(
+    () => resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "ghostty" }, existsSync: () => false, appPaths }),
+    /Ghostty\.app was not found/,
+  );
+  assert.throws(
+    () => resolveDarwinTerminalBackend({ env: { CINDY_DEV_TERMINAL: "iterm" }, existsSync: existsIn(installed), appPaths }),
+    /Unsupported CINDY_DEV_TERMINAL/,
+  );
+
+  assert.equal(
+    formatDarwinTerminalTabTitle({
+      rootDir: path.resolve("/repo/cindy-src"),
+      mode: "remote",
+      env: { CINDY_PERSONAL_MONITOR_DIR: "/tmp/mon", CINDY_PERSONAL_GENERATION: "gen-1" },
+    }),
+    "Cindy Personal · Desktop",
+  );
+  assert.equal(
+    formatDarwinTerminalTabTitle({
+      rootDir: path.resolve("/repo/cindy-src/.cindy-worktrees/my-wt"),
+      mode: "remote",
+      env: { XDT_ISOLATED: "1", XDT_ISOLATED_NAME: "my-wt" },
+    }),
+    "Cindy Dev · my-wt",
+  );
+  assert.equal(
+    formatDarwinTerminalTabTitle({
+      rootDir: path.resolve("/repo/cindy-src"),
+      mode: "local",
+      env: {},
+    }),
+    "Cindy Dev · cindy-src · local",
+  );
+});
+
+// Unit: Ghostty launch opens a named tab in front window without stealing focus, auto-falls back
+// to Terminal.app if Ghostty AppleScript fails, and cleans up the launch script on explicit failure.
+// Minimal input: injected osascript runner/spawner + temp dir. Tier: unit.
+test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails closed when forced", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-ghostty-launch-"));
+  try {
+    const fakeChild = () => ({ pid: 4321, on() {}, unref() {} });
+    const installed = () => true;
+
+    // 1. Happy path: Ghostty opens named tab in existing window without `activate`.
+    const runCalls = [];
+    const spawnCalls = [];
+    const logs = [];
+    const ok = launchDarwinDevTerminal("echo hello", {
+      mode: "remote",
+      rootDir: path.resolve("/repo/cindy-src"),
+      env: { XDT_ISOLATED: "1", XDT_ISOLATED_NAME: "feature-x" },
+      dir,
+      existsSync: installed,
+      runCommand: (cmd, args, opts) => {
+        runCalls.push({ cmd, args, opts });
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      spawnCommand: (...args) => {
+        spawnCalls.push(args);
+        return fakeChild();
+      },
+      logger: { log: (m) => logs.push(m), warn: (m) => logs.push(`WARN:${m}`) },
+    });
+    assert.equal(ok.backend, "ghostty");
+    assert.equal(ok.fallback, false);
+    assert.equal(ok.tabTitle, "Cindy Dev · feature-x");
+    assert.equal(spawnCalls.length, 0);
+    assert.equal(runCalls.length, 1);
+    const ghosttyLines = appleScriptLines(runCalls[0].args);
+    assert.ok(ghosttyLines.includes("set targetTab to new tab in front window with configuration cfg"));
+    assert.ok(ghosttyLines.includes("set wait after command of cfg to false"));
+    assert.ok(!ghosttyLines.includes("activate"), "Ghostty tab launch must not steal focus");
+    assert.equal(runCalls[0].args.at(-2), darwinTerminalSourceCommand(ok.scriptPath));
+    assert.equal(runCalls[0].args.at(-1), "Cindy Dev · feature-x");
+    assert.ok(fs.existsSync(ok.scriptPath));
+
+    // 2. Auto fallback: Ghostty AppleScript failure falls back to Terminal.app with the same script.
+    const fallbackSpawns = [];
+    const fallbackWarnings = [];
+    const fb = launchDarwinDevTerminal("echo fallback", {
+      mode: "remote",
+      rootDir: path.resolve("/repo/cindy-src"),
+      env: {},
+      dir,
+      existsSync: installed,
+      runCommand: () => ({ status: 1, stdout: "", stderr: "Not authorized to send Apple events to Ghostty" }),
+      spawnCommand: (cmd, args) => {
+        fallbackSpawns.push({ cmd, args });
+        return fakeChild();
+      },
+      logger: { log: () => {}, warn: (m) => fallbackWarnings.push(m) },
+    });
+    assert.equal(fb.backend, "terminal");
+    assert.equal(fb.fallback, true);
+    assert.equal(fallbackSpawns.length, 1);
+    assert.equal(fallbackSpawns[0].args.at(-1), darwinTerminalSourceCommand(fb.scriptPath));
+    assert.match(fallbackWarnings.join("\n"), /falling back to Terminal\.app/);
+    assert.ok(fs.existsSync(fb.scriptPath));
+
+    // 3. Explicit CINDY_DEV_TERMINAL=ghostty: removes temp script and throws instead of falling back.
+    const beforeScripts = new Set(fs.readdirSync(dir));
+    assert.throws(
+      () => launchDarwinDevTerminal("echo strict", {
+        mode: "remote",
+        rootDir: path.resolve("/repo/cindy-src"),
+        env: { CINDY_DEV_TERMINAL: "ghostty" },
+        dir,
+        existsSync: installed,
+        runCommand: () => ({ status: 1, stdout: "", stderr: "AppleScript disabled" }),
+        spawnCommand: () => {
+          throw new Error("must not fall back to Terminal.app");
+        },
+        logger: { log: () => {}, warn: () => {} },
+      }),
+      /Failed to open Ghostty tab/,
+    );
+    assert.deepEqual(new Set(fs.readdirSync(dir)), beforeScripts, "failed explicit launch must clean up temp script");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Unit: closing stale dev TTYs must only talk to already-running terminal apps so AppleScript
+// never launches a closed Terminal.app or Ghostty.app during restart.
+// Minimal input: fake process table + osascript spy. Tier: unit.
+test("macOS stale TTY cleanup targets only running terminal apps and short-circuits after Ghostty closes", () => {
+  const ghosttyProc = { pid: 100, command: "/Applications/Ghostty.app/Contents/MacOS/ghostty" };
+  const terminalProc = { pid: 200, command: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal" };
+
+  assert.deepEqual([...runningDarwinTerminalBackends([ghosttyProc])], ["ghostty"]);
+  assert.deepEqual([...runningDarwinTerminalBackends([terminalProc])], ["terminal"]);
+  assert.deepEqual([...runningDarwinTerminalBackends([{ pid: 300, command: "/bin/zsh" }])], []);
+
+  // Only Ghostty running -> never invokes Terminal AppleScript.
+  const ghosttyOnlyCalls = [];
+  closeDarwinTerminalTtys(["/dev/ttys012"], {
+    platform: "darwin",
+    processes: [ghosttyProc],
+    runCommand: (cmd, args) => {
+      ghosttyOnlyCalls.push({ cmd, args });
+      return { status: 0, stdout: "closed\n", stderr: "" };
+    },
+    logger: { warn: () => {} },
+  });
+  assert.equal(ghosttyOnlyCalls.length, 1);
+  assert.deepEqual(ghosttyOnlyCalls[0].args, osascriptCloseDarwinGhosttyTtyArgs("/dev/ttys012"));
+
+  // Both running: ttys012 closed by Ghostty (skips Terminal), ttys013 not in Ghostty (falls through to Terminal).
+  const mixedCalls = [];
+  closeDarwinTerminalTtys(["/dev/ttys012", "/dev/ttys013"], {
+    platform: "darwin",
+    processes: [ghosttyProc, terminalProc],
+    runCommand: (_cmd, args) => {
+      const isGhostty = appleScriptLines(args).some((line) => line.includes('application "Ghostty"'));
+      const tty = args.at(-1);
+      mixedCalls.push({ backend: isGhostty ? "ghostty" : "terminal", tty });
+      return { status: 0, stdout: isGhostty && tty === "/dev/ttys012" ? "closed\n" : "", stderr: "" };
+    },
+    logger: { warn: () => {} },
+  });
+  assert.deepEqual(mixedCalls, [
+    { backend: "ghostty", tty: "/dev/ttys012" },
+    { backend: "ghostty", tty: "/dev/ttys013" },
+    { backend: "terminal", tty: "/dev/ttys013" },
+  ]);
+
+  // Neither running -> zero osascript invocations.
+  const noneCalls = [];
+  closeDarwinTerminalTtys(["/dev/ttys012"], {
+    platform: "darwin",
+    processes: [{ pid: 300, command: "/bin/zsh" }],
+    runCommand: (...args) => {
+      noneCalls.push(args);
+      return { status: 0, stdout: "", stderr: "" };
+    },
+    logger: { warn: () => {} },
+  });
+  assert.equal(noneCalls.length, 0);
 });
