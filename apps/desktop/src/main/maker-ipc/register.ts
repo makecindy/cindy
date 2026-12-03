@@ -79,6 +79,7 @@ import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
 import type { OrcaMcpDeps } from '@cindy/mcps';
 import { createUserSession } from '../localDb/ipc/createUserSession.js';
+import { resolveSessionContextWindow } from '../../shared/sessionContextWindow.js';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
@@ -11242,6 +11243,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const existing = await getDbClient().drizzle.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, o.id!));
       assertSessionCreationCurrent();
       if (existing.length) return null;
+      await options.waitForAccountProviderModelsReady();
+      assertSessionCreationCurrent();
       const row = await createUserSession({
         id: o.id,
         agentKind: makerToDbEngineKind(o.agentKind),
@@ -11257,6 +11260,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         writableDirs: o.writableDirs,
       }, {
         assertCurrent: assertSessionCreationCurrent,
+        ignoreLocalDraftDefaults: true,
+        resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
         senderId: 0,
         userDataDir: app.getPath('userData'),
         notifyPluginSessionCreated: (input) => notifyGhostSessionEvent('created', input),
@@ -11266,7 +11271,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sessionId: row.id,
         agentKind: o.agentKind,
         workDir: row.workingDir!,
-        session: row,
+        session: { ...row, turnElapsedMs: null, imAttached: false },
       };
     },
     // CREATE_SESSION 同样先走 remote ensure:remote draft (尤其 collab

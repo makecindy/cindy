@@ -396,6 +396,23 @@ describe('buildPendingSendItems', () => {
       remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforeDone);
       remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running' });
       expect(caption()).toBe('session.screen.preparing');
+      // A mid-fetch activity preview or tool_use push must not block an authoritative
+      // isTurnRunning: true snapshot from restoring execution (nor drop isRunning on cold reopen),
+      // while an older isTurnRunning: false snapshot still yields to a newer running preview.
+      const beforePreview = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running', workingPhase: 'thinking' });
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false }], beforePreview);
+      expect(remoteSessionStore.isSessionRunning(id)).toBe(true);
+      expect(caption()).toBe('session.screen.preparing');
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforePreview);
+      expect(caption()).toBeNull();
+      const coldId = 'preparing-cold-reopen';
+      const beforeTool = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: coldId, event: { type: 'tool_use', data: { name: 'Bash' } } });
+      expect(remoteSessionStore.isSessionRunning(coldId)).toBe(false);
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: coldId, isTurnRunning: true }], beforeTool);
+      expect(remoteSessionStore.isSessionRunning(coldId)).toBe(true);
+      expect(remoteSessionStore.getSessionRunStatus(coldId).runtimeTurnRunning).toBe(true);
     } finally {
       remoteSessionStore.clear();
     }
