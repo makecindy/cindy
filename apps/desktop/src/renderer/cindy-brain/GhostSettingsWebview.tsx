@@ -9,6 +9,7 @@ import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDi
 import type { RemotePluginSettingsDirectory } from '../../shared/remotePluginSettings';
 
 import { useAuth } from '@/contexts/AuthContext';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -124,8 +125,9 @@ type SettingsFailure = 'crashed' | 'unavailable';
  * 频繁切换,保活 2 秒内连败两次或对端纪元因瞬时重置而递增,设置页即被永久判死,每隔
  * 几分钟就要手动「刷新设置」)。每次重开都是一份全新的只读租约(settings:open),
  * 不重放任何已提交写入;有未确认的保存时不自动重开,仍交给用户核对。
- * 次数有上限,页面连续正常显示满 REMOTE_HEALTHY_RESET_MS 后才重新计次,
- * 对端真的不可达时最多多发三轮打开请求就停下,改为显示原有报错与按钮。
+ * 次数有上限,页面连续正常显示满 REMOTE_HEALTHY_RESET_MS 后才重新计次;
+ * 窗口隐藏期间暂停计时,重新可见后再继续重开;对端真的不可达时最多多发三轮
+ * 打开请求就停下,改为显示原有报错与按钮。
  */
 const REMOTE_AUTO_REOPEN_DELAYS_MS = [1_000, 3_000, 10_000] as const;
 const REMOTE_HEALTHY_RESET_MS = 60_000;
@@ -190,6 +192,7 @@ function SettingsWebviewBody({
   const [autoReopens, setAutoReopens] = useState(0);
   const [showLoading, setShowLoading] = useState(false);
   const [directory, setDirectory] = useState<RemotePluginSettingsDirectory | null>(null);
+  const windowShown = useWindowShown();
   const remoteView = useRef<string | null>(null);
   const answeredDirectory = useRef<string | null>(null);
   const { t } = useTranslation();
@@ -436,14 +439,14 @@ function SettingsWebviewBody({
     !writeUnconfirmed &&
     autoReopens < REMOTE_AUTO_REOPEN_DELAYS_MS.length;
   useEffect(() => {
-    if (!autoReopening) return;
+    if (!autoReopening || !windowShown) return;
     const timer = setTimeout(() => {
       setAutoReopens((count) => count + 1);
       setGeneration((g) => g + 1);
       setFailure(null);
     }, REMOTE_AUTO_REOPEN_DELAYS_MS[autoReopens]);
     return () => clearTimeout(timer);
-  }, [autoReopening, autoReopens]);
+  }, [autoReopening, autoReopens, windowShown]);
 
   const issue = (failure || writeUnconfirmed) && (
     <SettingsIssue
