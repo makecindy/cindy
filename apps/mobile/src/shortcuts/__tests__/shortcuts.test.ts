@@ -112,8 +112,8 @@ describe('iOS Shortcuts & Action Button', () => {
   describe('shortcutIntent parsing & auto-voice lifecycle', () => {
     it.each([
       [
-        'cindy://shortcut/voice-new-task?deviceId=mac-1&initialText=Check%20CI&nonce=n1',
-        { id: 'url:voice-new-task:n1', kind: 'voice_new_task', deviceId: 'mac-1', initialText: 'Check CI' },
+        'cindycn://shortcut/voice-new-task?deviceId=mac-1&deviceName=Mac%20Studio&initialText=Check%20PR%20%2342%20%26%20tests&nonce=n-1',
+        { id: 'url:voice-new-task:n-1', kind: 'voice_new_task', deviceId: 'mac-1', deviceName: 'Mac Studio', initialText: 'Check PR #42 & tests' },
       ],
       [
         'cindycn://shortcut/voice-call?companionId=actor-1&botId=bot-cindy&nonce=n2',
@@ -245,7 +245,7 @@ describe('iOS Shortcuts & Action Button', () => {
         listActors: async () => [
           makeActor({ id: 'a-cindy', externalId: 'bot-cindy', name: 'Cindy', homeDeviceId: 'mac-1' }),
         ],
-        cindyPresetIds: () => ['bot-cindy'],
+        cindyPresetIds: async () => ['bot-cindy'],
         getPreferredDeviceId: () => 'mac-1',
         uploadAttachment: vi.fn(async (file): Promise<RemoteSerializedAttachment> => ({
           id: `up-${file.name}`,
@@ -363,9 +363,12 @@ describe('iOS Shortcuts & Action Button', () => {
     it('messages default Buddy canonical session and returns conversation deep link', async () => {
       const maker = makeMaker();
       const cleanupAttachments = vi.fn();
+      const cindy = makeActor({ id: 'a-cindy', externalId: 'bot-cindy', name: 'Cindy', homeDeviceId: 'mac-1' });
+      const actors = [makeActor({ id: 'other', externalId: 'bot-other', homeDeviceId: 'mac-1' }), cindy];
+      const cindyPresetIds = vi.fn(async () => [cindy.externalId]);
       const result = await executeShortcutBackgroundRequest(
         { id: 'msg-1', kind: 'message_companion', message: 'Check my inbox' },
-        makeDeps({ makerFor: () => maker, cleanupAttachments }),
+        makeDeps({ makerFor: () => maker, cleanupAttachments, listActors: async () => actors, cindyPresetIds }),
         { untilMs: 1_700_000_020_000 },
       );
 
@@ -383,6 +386,23 @@ describe('iOS Shortcuts & Action Button', () => {
         { sendAtMs: 1_700_000_000_000 },
       );
       expect(cleanupAttachments).toHaveBeenCalledWith('msg-1');
+      expect(cindyPresetIds).toHaveBeenCalledWith(actors);
+    });
+
+    it.each([
+      { companionId: 'deleted', botId: 'bot-cindy' },
+      { botId: 'deleted' },
+      {},
+    ])('never sends to a different Buddy when there is no verified target (%j)', async (target) => {
+      const deps = makeDeps({ cindyPresetIds: async () => [] });
+      const result = await executeShortcutBackgroundRequest(
+        { id: 'msg-missing', kind: 'message_companion', message: 'For my Buddy only', ...target },
+        deps,
+        { untilMs: 1_700_000_020_000 },
+      );
+      expect(result).toEqual({ ok: false, errorCode: 'companion_unavailable' });
+      expect(deps.openLink).not.toHaveBeenCalled();
+      expect(deps.makerFor).not.toHaveBeenCalled();
     });
 
     it('combines live server task counts with local top task and formats quota summary', async () => {
@@ -470,10 +490,11 @@ describe('iOS Shortcuts & Action Button', () => {
         },
       };
       const refreshUsageWidgets = vi.fn(async () => true);
+      const now = () => new Date(2026, 11, 4, 12).getTime();
       const quotaResult = await executeShortcutBackgroundRequest(
         { id: 'q-1', kind: 'get_quota_summary', refreshLive: true },
-        makeDeps({ refreshUsageWidgets, readUsageWidgetStore: () => store }),
-        { untilMs: 1_700_000_020_000 },
+        makeDeps({ refreshUsageWidgets, readUsageWidgetStore: () => store, now }),
+        { untilMs: now() + 20_000 },
       );
       expect(refreshUsageWidgets).toHaveBeenCalledTimes(1);
       expect(quotaResult).toEqual({
@@ -482,6 +503,17 @@ describe('iOS Shortcuts & Action Button', () => {
         lowestRemainingPercent: 18,
         todayTokens: '2.4M',
         summary: 'Mac Studio: Claude 62%, Codex 18% · 2.4M tokens',
+      });
+      const nextDay = () => new Date(2026, 11, 5, 0, 1).getTime();
+      expect(await executeShortcutBackgroundRequest(
+        { id: 'q-next-day', kind: 'get_quota_summary' },
+        makeDeps({ readUsageWidgetStore: () => store, now: nextDay }),
+        { untilMs: nextDay() + 20_000 },
+      )).toEqual({
+        ok: true,
+        computerName: 'Mac Studio',
+        lowestRemainingPercent: 18,
+        summary: 'Mac Studio: Claude 62%, Codex 18%',
       });
     });
   });
@@ -506,7 +538,7 @@ describe('iOS Shortcuts & Action Button', () => {
         listActors: async () => [
           makeActor({ id: 'a-cindy', externalId: 'bot-cindy', name: 'Cindy', homeDeviceId: 'mac-1' }),
         ],
-        cindyPresetIds: () => ['bot-cindy'],
+        cindyPresetIds: async () => ['bot-cindy'],
         openLink: vi.fn(async () => undefined),
         invokeBotGet: vi.fn(async () => ({ status: 'active', canonicalSessionId: 'sess-cindy' })),
         startVoiceCall,
@@ -564,6 +596,13 @@ describe('iOS Shortcuts & Action Button', () => {
         sessionId: 'sess-cindy',
         origin: 'phone',
       });
+    });
+
+    it('does not dial a different Buddy when a saved target has been deleted', async () => {
+      const { deps, startVoiceCall } = makeForegroundDeps();
+      await executeShortcutForegroundAction({ id: 'fg-missing', kind: 'voice_call', companionId: 'deleted' }, deps);
+      expect(deps.openLink).not.toHaveBeenCalled();
+      expect(startVoiceCall).not.toHaveBeenCalled();
     });
 
     it('routes pending-tasks to highest priority session and remote-desktop to primary online computer', async () => {

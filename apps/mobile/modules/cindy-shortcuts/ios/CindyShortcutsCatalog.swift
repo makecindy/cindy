@@ -327,19 +327,23 @@ public enum CindyShortcutsStore {
         resetsAtMs: $0.resetsAtMs
       )
     }
-    let latestDay: (String, Double)? = snapshot.usage.flatMap { usage in
-      let paired = zip(usage.days, usage.daily).map { date, day in
-        (date, day.tokens.filter(\.isFinite).reduce(0, +))
-      }.sorted { $0.0 < $1.0 }
-      return paired.last
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd"
+    let today = formatter.string(from: Date())
+    let todayTokens = snapshot.usage.flatMap { usage -> Double? in
+      guard let index = usage.days.firstIndex(of: today), usage.daily.indices.contains(index) else {
+        return nil
+      }
+      return usage.daily[index].tokens.filter(\.isFinite).reduce(0, +)
     }
     return CindyShortcutQuotaReading(
       computerId: computerId,
       computerName: state.deviceName ?? fallbackName,
       receivedAtMs: state.receivedAtMs ?? 0,
       items: items,
-      todayTokens: latestDay?.1,
-      todayDate: latestDay?.0,
+      todayTokens: todayTokens,
+      todayDate: todayTokens == nil ? nil : today,
       needsDesktopUpdate: false
     )
   }

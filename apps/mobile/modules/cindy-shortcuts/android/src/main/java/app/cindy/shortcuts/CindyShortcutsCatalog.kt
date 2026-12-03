@@ -264,19 +264,19 @@ object CindyShortcutsCatalog {
       ACTION_VOICE_NEW_TASK -> {
         sanitizeParam(deviceId)?.takeIf { it != "auto" }?.let { params["deviceId"] = it }
         sanitizeParam(deviceName, MAX_LABEL_LENGTH)?.let { params["deviceName"] = it }
-        sanitizeParam(draft, MAX_DRAFT_LENGTH)?.let { params["draft"] = it }
-        "voice_new_task"
+        sanitizeParam(draft, MAX_DRAFT_LENGTH)?.let { params["initialText"] = it }
+        "voice-new-task"
       }
       ACTION_VOICE_CALL -> {
         sanitizeParam(companionId)?.takeIf { it != "default" }?.let { params["companionId"] = it }
         sanitizeParam(botId)?.let { params["botId"] = it }
-        "voice_call"
+        "voice-call"
       }
       ACTION_NEW_TASK -> {
         sanitizeParam(deviceId)?.takeIf { it != "auto" }?.let { params["deviceId"] = it }
         sanitizeParam(deviceName, MAX_LABEL_LENGTH)?.let { params["deviceName"] = it }
-        sanitizeParam(draft, MAX_DRAFT_LENGTH)?.let { params["draft"] = it }
-        "new_task"
+        sanitizeParam(draft, MAX_DRAFT_LENGTH)?.let { params["initialText"] = it }
+        "new-task"
       }
       ACTION_OPEN_DESTINATION -> {
         params["destination"] = normalizeDestination(destination)

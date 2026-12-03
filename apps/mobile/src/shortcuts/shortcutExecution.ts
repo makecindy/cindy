@@ -48,7 +48,7 @@ export interface ShortcutBackgroundDeps {
   makerFor: (deviceId: string, preSend: () => void) => ShortcutMakerClient;
   invokeBotGet: (deviceId: string, botId: string, preSend: () => void) => Promise<RemoteBotLookupResult | null>;
   listActors: () => Promise<readonly ChatActor[]>;
-  cindyPresetIds: () => readonly string[];
+  cindyPresetIds: (actors: readonly ChatActor[]) => Promise<readonly string[]>;
   getPreferredDeviceId: () => string | null;
   getPreferredAgentKind?: () => NewSessionAgentKind | null;
   uploadAttachment: (
@@ -199,22 +199,22 @@ function selectTargetComputer(
   return { ok: true, device: online };
 }
 
-function matchCompanionActor(
+async function matchCompanionActor(
   actors: readonly ChatActor[],
-  cindyPresetIds: readonly string[],
+  resolveCindyPresetIds: ShortcutBackgroundDeps['cindyPresetIds'],
   companionId?: string,
   botId?: string,
-): ChatActor | null {
+): Promise<ChatActor | null> {
   const bots = actors.filter((actor) => actor.kind === 'bot' && !!actor.externalId);
   if (companionId && companionId !== 'default') {
-    const byId = bots.find((actor) => actor.id === companionId);
-    if (byId) return byId;
+    return bots.find((actor) => actor.id === companionId) ?? null;
   }
   if (botId) {
-    const byBotId = bots.find((actor) => actor.externalId === botId);
-    if (byBotId) return byBotId;
+    const matches = bots.filter((actor) => actor.externalId === botId);
+    return matches.length === 1 ? matches[0]! : null;
   }
-  return selectCarPlayCompanion(bots, null, cindyPresetIds) ?? bots[0] ?? null;
+  const preset = bots.find((actor) => actor.externalId === 'cindy-default');
+  return preset ?? selectCarPlayCompanion(bots, null, await resolveCindyPresetIds(bots));
 }
 
 /**
@@ -233,6 +233,7 @@ export async function executeShortcutBackgroundRequest(
     if (opts.signal?.aborted || now() >= opts.untilMs) {
       throw new Error('SHORTCUT_DEADLINE_EXCEEDED');
     }
+    if (!deps.isAuthenticated()) throw new Error('SHORTCUT_AUTH_CHANGED');
   };
   const retryRead = async <T,>(fn: () => Promise<T>): Promise<T> => {
     for (;;) {
@@ -349,12 +350,14 @@ export async function executeShortcutBackgroundRequest(
         retryRead(() => deps.listActors()),
         retryRead(() => deps.readDeviceList()).catch(() => [] as readonly DeviceView[]),
       ]);
-      const actor = matchCompanionActor(
+      checkDeadline();
+      const actor = await matchCompanionActor(
         actors,
-        deps.cindyPresetIds(),
+        deps.cindyPresetIds,
         request.companionId,
         request.botId,
       );
+      checkDeadline();
       if (!actor?.homeDeviceId) {
         return { ok: false, errorCode: 'companion_unavailable' };
       }
@@ -476,20 +479,13 @@ export async function executeShortcutBackgroundRequest(
         subscriptionPercents.length > 0 ? Math.min(...subscriptionPercents) : undefined;
       const days = state.snapshot.usage?.days ?? [];
       const daily = state.snapshot.usage?.daily ?? [];
-      let todayTokens: string | undefined;
-      if (days.length > 0 && daily.length > 0) {
-        const paired = days
-          .map((date, idx) => ({
-            date,
-            tokens: (daily[idx]?.tokens ?? []).reduce(
-              (acc, val) => acc + (Number.isFinite(val) ? val : 0),
-              0,
-            ),
-          }))
-          .sort((a, b) => a.date.localeCompare(b.date));
-        const latest = paired[paired.length - 1];
-        if (latest) todayTokens = formatCompactTokens(latest.tokens);
-      }
+      const date = new Date(now());
+      const localDay = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+      const tokens = daily[days.indexOf(localDay)]?.tokens;
+      const todayTokens = tokens && formatCompactTokens(tokens.reduce(
+        (total, value) => total + (Number.isFinite(value) ? value : 0),
+        0,
+      ));
       const summaryLines = [
         parts.length > 0 ? `${computerName}: ${parts.join(', ')}` : '',
         todayTokens ? `${todayTokens} tokens` : '',
@@ -508,6 +504,9 @@ export async function executeShortcutBackgroundRequest(
     const msg = error instanceof Error ? error.message : String(error ?? '');
     if (msg === 'SHORTCUT_DEADLINE_EXCEEDED') {
       return { ok: false, errorCode: 'timed_out' };
+    }
+    if (msg === 'SHORTCUT_AUTH_CHANGED') {
+      return { ok: false, errorCode: 'not_signed_in' };
     }
     return {
       ok: false,
@@ -532,7 +531,7 @@ export interface ShortcutForegroundDeps {
   getSessionActivity: (session: RemoteSession) => RemoteSessionLiveActivity | null | undefined;
   buildSessionLink: (deviceId: string, sessionId: string) => string;
   listActors: () => Promise<readonly ChatActor[]>;
-  cindyPresetIds: () => readonly string[];
+  cindyPresetIds: ShortcutBackgroundDeps['cindyPresetIds'];
   openLink: (deviceId: string) => Promise<unknown>;
   invokeBotGet: (deviceId: string, botId: string) => Promise<RemoteBotLookupResult | null>;
   startVoiceCall: (target: {
@@ -629,9 +628,9 @@ export async function executeShortcutForegroundAction(
       deps.listActors().catch(() => [] as readonly ChatActor[]),
       deps.readDeviceList().catch(() => [] as readonly DeviceView[]),
     ]);
-    const actor = matchCompanionActor(
+    const actor = await matchCompanionActor(
       actors,
-      deps.cindyPresetIds(),
+      (bots) => deps.cindyPresetIds(bots).catch(() => []),
       action.companionId,
       action.botId,
     );

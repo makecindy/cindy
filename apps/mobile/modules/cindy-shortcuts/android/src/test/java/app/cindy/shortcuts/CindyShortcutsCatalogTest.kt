@@ -57,7 +57,7 @@ class CindyShortcutsCatalogTest {
       nonce = "n-1",
     )
     assertEquals(
-      "cindycn://shortcut/voice_new_task?deviceId=mac-1&deviceName=Mac%20Studio&draft=Check%20PR%20%2342%20%26%20tests&nonce=n-1",
+      "cindycn://shortcut/voice-new-task?deviceId=mac-1&deviceName=Mac%20Studio&initialText=Check%20PR%20%2342%20%26%20tests&nonce=n-1",
       voice,
     )
 
@@ -67,20 +67,38 @@ class CindyShortcutsCatalogTest {
       companionId = "default",
       nonce = "n-2",
     )
-    assertEquals("cindy://shortcut/voice_call?nonce=n-2", callDefault)
+    assertEquals("cindy://shortcut/voice-call?nonce=n-2", callDefault)
+
+    val callCompanion = CindyShortcutsCatalog.buildDeepLinkString(
+      scheme = "cindy",
+      action = CindyShortcutsCatalog.ACTION_VOICE_CALL,
+      companionId = "actor-1",
+      botId = "bot-cindy",
+      nonce = "n-3",
+    )
+    assertEquals("cindy://shortcut/voice-call?companionId=actor-1&botId=bot-cindy&nonce=n-3", callCompanion)
+
+    val newTask = CindyShortcutsCatalog.buildDeepLinkString(
+      scheme = "cindydev",
+      action = CindyShortcutsCatalog.ACTION_NEW_TASK,
+      deviceId = "auto",
+      draft = "查 CI + logs",
+      nonce = "n-4",
+    )
+    assertEquals("cindydev://shortcut/new-task?initialText=%E6%9F%A5%20CI%20%2B%20logs&nonce=n-4", newTask)
 
     val openBadDest = CindyShortcutsCatalog.buildDeepLinkString(
       scheme = "javascript://evil",
       action = CindyShortcutsCatalog.ACTION_OPEN_DESTINATION,
       destination = "../../secret",
-      nonce = "n-3",
+      nonce = "n-5",
     )
-    assertEquals("cindy://shortcut/open?destination=pending-tasks&nonce=n-3", openBadDest)
+    assertEquals("cindy://shortcut/open?destination=pending-tasks&nonce=n-5", openBadDest)
 
     val unknown = CindyShortcutsCatalog.buildDeepLinkString(
       scheme = "cindy",
       action = "app.cindy.action.SEND_TASK_SILENT",
-      nonce = "n-4",
+      nonce = "n-6",
     )
     assertNull(unknown)
   }

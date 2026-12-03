@@ -26,6 +26,7 @@ export interface ShortcutAutoVoiceRequest {
 }
 
 let pendingAutoVoice: ShortcutAutoVoiceRequest | null = null;
+let autoVoiceAttempted = false;
 const autoVoiceListeners = new Set<() => void>();
 
 function trimString(value: unknown, maxLength: number): string | undefined {
@@ -281,6 +282,7 @@ export function armShortcutAutoVoice(
     expiresAtMs: now + AUTO_VOICE_TTL_MS,
   };
   pendingAutoVoice = next;
+  autoVoiceAttempted = false;
   emitAutoVoiceChange();
   return next;
 }
@@ -294,7 +296,16 @@ export function peekShortcutAutoVoice(now = Date.now()): ShortcutAutoVoiceReques
   return pendingAutoVoice;
 }
 
-export function consumeShortcutAutoVoice(now = Date.now()): ShortcutAutoVoiceRequest | null {
+export function claimShortcutAutoVoice(expected: ShortcutAutoVoiceRequest): boolean {
+  if (autoVoiceAttempted || peekShortcutAutoVoice() !== expected) return false;
+  autoVoiceAttempted = true;
+  return true;
+}
+
+export function consumeShortcutAutoVoice(
+  now = Date.now(), expected?: ShortcutAutoVoiceRequest,
+): ShortcutAutoVoiceRequest | null {
+  if (expected && pendingAutoVoice !== expected) return null;
   const current = peekShortcutAutoVoice(now);
   if (!current) return null;
   pendingAutoVoice = null;
@@ -320,4 +331,5 @@ export function resetShortcutIntentStateForTests(): void {
   seenActionIds.clear();
   pendingActions.length = 0;
   pendingAutoVoice = null;
+  autoVoiceAttempted = false;
 }

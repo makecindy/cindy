@@ -3,6 +3,8 @@ import { AppState, Platform } from 'react-native';
 import * as Linking from 'expo-linking';
 import { useRouter, useSegments } from 'expo-router';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import type { DeviceView } from '@cindy/device-link';
 import { useChatClient } from '@/chat/useChatServer';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
@@ -50,6 +52,9 @@ function parseBackgroundRequest(
   const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : null;
   const kind = raw.kind;
   if (!id) return null;
+  const createdAtMs = typeof raw.createdAtMs === 'number' && Number.isFinite(raw.createdAtMs)
+    ? raw.createdAtMs
+    : undefined;
   const parseAttachments = (input: unknown): ShortcutStagedAttachment[] => {
     if (!Array.isArray(input)) return [];
     const items: ShortcutStagedAttachment[] = [];
@@ -79,6 +84,7 @@ function parseBackgroundRequest(
   if (kind === 'send_task') {
     return {
       id,
+      createdAtMs,
       kind: 'send_task',
       prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
       ...(typeof raw.deviceId === 'string' && raw.deviceId ? { deviceId: raw.deviceId } : {}),
@@ -88,6 +94,7 @@ function parseBackgroundRequest(
   if (kind === 'message_companion') {
     return {
       id,
+      createdAtMs,
       kind: 'message_companion',
       message: typeof raw.message === 'string' ? raw.message : '',
       ...(typeof raw.companionId === 'string' && raw.companionId
@@ -100,6 +107,7 @@ function parseBackgroundRequest(
   if (kind === 'get_task_status') {
     return {
       id,
+      createdAtMs,
       kind: 'get_task_status',
       refreshLive: raw.refreshLive !== false,
     };
@@ -107,6 +115,7 @@ function parseBackgroundRequest(
   if (kind === 'get_quota_summary') {
     return {
       id,
+      createdAtMs,
       kind: 'get_quota_summary',
       ...(typeof raw.deviceId === 'string' && raw.deviceId ? { deviceId: raw.deviceId } : {}),
       refreshLive: raw.refreshLive === true,
@@ -136,42 +145,42 @@ export function ShortcutsRuntimeBridge() {
   const relay = useSelfHostedRelay();
   const accountId = auth.user?.id ?? null;
 
-  const latestRef = useRef({
-    auth,
-    deviceLink,
-    chatApi,
-    relay,
-    accountId,
-    cindyPresetIds: [] as string[],
-    cachedActors: [] as ChatActor[],
-  });
-  latestRef.current.auth = auth;
-  latestRef.current.deviceLink = deviceLink;
-  latestRef.current.chatApi = chatApi;
-  latestRef.current.relay = relay;
-  latestRef.current.accountId = accountId;
+  const latestRef = useRef({ auth, deviceLink, chatApi, relay, accountId });
+  latestRef.current = { auth, deviceLink, chatApi, relay, accountId };
 
   const lastSignatureRef = useRef<string | null>(null);
+  const catalogDataRef = useRef({
+    devices: null as readonly DeviceView[] | null,
+    actors: [] as readonly ChatActor[],
+    cindyPresetIds: [] as readonly string[],
+  });
   const inFlightRequestsRef = useRef(new Set<string>());
 
   // Clear App Group catalog immediately on sign-out or account switch.
   useEffect(() => {
     if (!auth.initialized) return;
+    const catalogData = catalogDataRef.current;
+    catalogData.devices = null;
+    catalogData.actors = [];
+    catalogData.cindyPresetIds = [];
+    const hadCatalog = lastSignatureRef.current !== null;
+    lastSignatureRef.current = null;
     if (!auth.isAuthenticated || !accountId) {
-      lastSignatureRef.current = null;
-      latestRef.current.cachedActors = [];
-      latestRef.current.cindyPresetIds = [];
       clearShortcutAutoVoice();
       shortcutsNative?.clearCatalog();
       return;
     }
     if (!shortcutsNativeSupported) return;
     try {
+      if (hadCatalog) {
+        shortcutsNative?.clearCatalog();
+        clearShortcutAutoVoice();
+        return;
+      }
       const storedRaw = shortcutsNative?.readCatalog();
       if (storedRaw) {
         const parsed = JSON.parse(storedRaw) as { accountId?: string | null };
-        if (parsed.accountId && parsed.accountId !== accountId) {
-          lastSignatureRef.current = null;
+        if (parsed.accountId !== accountId) {
           shortcutsNative?.clearCatalog();
         }
       }
@@ -187,27 +196,31 @@ export function ShortcutsRuntimeBridge() {
     }
     let active = true;
     let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+    const owner = getMobileAuthOwner();
+    const current = () => active && isMobileAuthOwnerCurrent(owner) && AppState.currentState === 'active';
 
-    const syncCatalog = async (includeActors: boolean) => {
-      if (!active || AppState.currentState !== 'active') return;
+    const syncCatalog = async (refreshDirectory: boolean) => {
+      if (!current()) return;
       const cur = latestRef.current;
       if (!cur.auth.isAuthenticated || cur.accountId !== accountId) return;
+      const data = catalogDataRef.current;
 
-      const deviceList = await cur.deviceLink.readDeviceList?.().catch(() => null);
-      if (!active) return;
-      const devices = deviceList?.devices ?? [];
-
-      if (includeActors && cur.chatApi.enabled) {
+      if (refreshDirectory) {
+        const deviceList = await cur.deviceLink.readDeviceList().catch(() => null);
+        if (!current()) return;
+        data.devices = deviceList?.devices ?? [];
+      }
+      if (!data.devices) return;
+      if (refreshDirectory && cur.chatApi.enabled) {
         const actors = await cur.chatApi.client.actors().catch(() => null);
-        if (!active) return;
+        if (!current()) return;
         if (actors) {
-          cur.cachedActors = actors;
-          const bots = actors.filter((a) => a.kind === 'bot' && !!a.externalId);
           const presets = await cur.chatApi.client
-            .cindyCompanionIds(bots, cur.cindyPresetIds, () => active)
-            .catch(() => cur.cindyPresetIds);
-          if (!active) return;
-          cur.cindyPresetIds = presets;
+            .cindyCompanionIds(actors, data.cindyPresetIds, current)
+            .catch(() => data.cindyPresetIds);
+          if (!current()) return;
+          data.actors = actors;
+          data.cindyPresetIds = presets;
         }
       }
 
@@ -216,9 +229,9 @@ export function ShortcutsRuntimeBridge() {
         usageStore?.accountId === accountId ? usageStore.autoDeviceId : null;
       const snapshot = buildShortcutCatalogSnapshot({
         accountId,
-        devices,
-        actors: cur.cachedActors,
-        cindyPresetIds: cur.cindyPresetIds,
+        devices: data.devices,
+        actors: data.actors,
+        cindyPresetIds: data.cindyPresetIds,
         preferredDeviceId,
         sessions: remoteSessionStore.getHomeSessions(),
         getActivity: (session) =>
@@ -232,15 +245,15 @@ export function ShortcutsRuntimeBridge() {
       }
     };
 
-    const scheduleSync = (includeActors: boolean) => {
+    const scheduleSync = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        void syncCatalog(includeActors).catch(() => undefined);
+        void syncCatalog(false).catch(() => undefined);
       }, CATALOG_SYNC_DEBOUNCE_MS);
     };
 
     void syncCatalog(true).catch(() => undefined);
-    const unsubSessions = remoteSessionStore.subscribeHomeStatus(() => scheduleSync(false));
+    const unsubSessions = remoteSessionStore.subscribeHomeStatus(scheduleSync);
     const appStateSub = AppState.addEventListener('change', (next) => {
       if (next === 'active') void syncCatalog(true).catch(() => undefined);
     });
@@ -258,12 +271,13 @@ export function ShortcutsRuntimeBridge() {
     auth.accountGeneration,
     deviceLink.status,
     deviceLink.presenceVersion,
+    deviceLink.rosterVersion,
     chatApi.enabled,
   ]);
 
   // Background App Intent RPC handler (`send_task`, `message_companion`, `get_task_status`, `get_quota_summary`).
   useEffect(() => {
-    if (!shortcutsNativeSupported || !shortcutsNative) return;
+    if (!auth.initialized || !shortcutsNativeSupported || !shortcutsNative) return;
     let mounted = true;
     const native = shortcutsNative;
 
@@ -271,19 +285,23 @@ export function ShortcutsRuntimeBridge() {
       const request = parseBackgroundRequest(raw);
       if (!request || inFlightRequestsRef.current.has(request.id)) return;
       inFlightRequestsRef.current.add(request.id);
+      const cur = latestRef.current;
+      const owner = getMobileAuthOwner();
 
       void (async () => {
         const work = await beginBackgroundWork(BACKGROUND_BUDGET_MS);
-        const untilMs = Date.now() + work.budgetMs;
+        const now = Date.now();
+        const untilMs = Math.min(now + work.budgetMs, (request.createdAtMs ?? now) + BACKGROUND_BUDGET_MS);
         const abort = new AbortController();
-        const timeoutTimer = setTimeout(() => abort.abort(), work.budgetMs);
-        const releaseHold = latestRef.current.deviceLink.holdBackgroundConnection?.() ?? (() => {});
+        const timeoutTimer = setTimeout(() => abort.abort(), Math.max(0, untilMs - now));
+        const releaseHold = cur.deviceLink.holdBackgroundConnection?.() ?? (() => {});
         try {
-          const cur = latestRef.current;
+          const isCurrent = () => mounted && !abort.signal.aborted && isMobileAuthOwnerCurrent(owner);
           const response = await executeShortcutBackgroundRequest(
             request,
             {
-              isAuthenticated: () => cur.auth.initialized && cur.auth.isAuthenticated && !!cur.accountId,
+              isAuthenticated: () => mounted && isMobileAuthOwnerCurrent(owner)
+                && cur.auth.isAuthenticated && !!cur.accountId,
               readDeviceList: async () => {
                 const res = await cur.deviceLink.readDeviceList?.();
                 return res?.devices ?? [];
@@ -304,11 +322,9 @@ export function ShortcutsRuntimeBridge() {
                 ),
               listActors: async () => {
                 if (!cur.chatApi.enabled) return [];
-                const actors = await cur.chatApi.client.actors();
-                cur.cachedActors = actors;
-                return actors;
+                return cur.chatApi.client.actors();
               },
-              cindyPresetIds: () => cur.cindyPresetIds,
+              cindyPresetIds: (actors) => cur.chatApi.client.cindyCompanionIds(actors, [], isCurrent),
               getPreferredDeviceId: () => {
                 const store = readUsageWidgetStore();
                 return store?.accountId === cur.accountId ? store.autoDeviceId : null;
@@ -358,7 +374,7 @@ export function ShortcutsRuntimeBridge() {
                     },
                   },
                   gen,
-                  () => mounted && !abort.signal.aborted,
+                  isCurrent,
                 );
               },
               readUsageWidgetStore,
@@ -388,7 +404,7 @@ export function ShortcutsRuntimeBridge() {
       mounted = false;
       subscription?.remove();
     };
-  }, []);
+  }, [auth.initialized]);
 
   return null;
 }
@@ -405,12 +421,8 @@ export function ShortcutsForegroundBridge() {
   const router = useRouter();
   const segments = useSegments();
 
-  const latestRef = useRef({ auth, deviceLink, chatApi, router, segments, cindyPresetIds: [] as string[] });
-  latestRef.current.auth = auth;
-  latestRef.current.deviceLink = deviceLink;
-  latestRef.current.chatApi = chatApi;
-  latestRef.current.router = router;
-  latestRef.current.segments = segments;
+  const latestRef = useRef({ auth, deviceLink, chatApi, router, segments });
+  latestRef.current = { auth, deviceLink, chatApi, router, segments };
 
   // Forward native foreground AppIntent launches into the unified action queue.
   useEffect(() => {
@@ -449,18 +461,20 @@ export function ShortcutsForegroundBridge() {
     if (!readyToNavigate) return;
     let active = true;
     let processing = false;
+    const owner = getMobileAuthOwner();
+    const current = () => active && isMobileAuthOwnerCurrent(owner);
 
     const drain = async () => {
-      if (!active || processing) return;
+      if (!current() || processing) return;
       processing = true;
       try {
-        while (active) {
+        while (current()) {
           const action = consumePendingShortcutAction();
           if (!action) break;
           const cur = latestRef.current;
           await executeShortcutForegroundAction(action, {
             navigate: ({ pathname, params }) => {
-              if (!active) return;
+              if (!current()) return;
               const currentPath = `/${cur.segments.join('/')}`;
               const hasParams = params && Object.keys(params).length > 0;
               // Avoid stacking duplicate screens when pressing the Action Button repeatedly.
@@ -493,14 +507,9 @@ export function ShortcutsForegroundBridge() {
             buildSessionLink: buildSessionDeepLink,
             listActors: async () => {
               if (!cur.chatApi.enabled) return [];
-              const actors = await cur.chatApi.client.actors();
-              const bots = actors.filter((a) => a.kind === 'bot' && !!a.externalId);
-              cur.cindyPresetIds = await cur.chatApi.client
-                .cindyCompanionIds(bots, cur.cindyPresetIds, () => active)
-                .catch(() => cur.cindyPresetIds);
-              return actors;
+              return cur.chatApi.client.actors();
             },
-            cindyPresetIds: () => cur.cindyPresetIds,
+            cindyPresetIds: (actors) => cur.chatApi.client.cindyCompanionIds(actors, [], current),
             openLink: (deviceId) => cur.deviceLink.openLink(deviceId),
             invokeBotGet: (deviceId, botId) =>
               cur.deviceLink.invoke<RemoteBotLookupResult | null>(
@@ -509,7 +518,7 @@ export function ShortcutsForegroundBridge() {
                 [botId],
                 { noResultCache: true },
               ),
-            startVoiceCall: (target) => mobileVoiceCallStore.startCall(target),
+            startVoiceCall: (target) => current() && mobileVoiceCallStore.startCall(target),
           });
         }
       } finally {
@@ -525,7 +534,7 @@ export function ShortcutsForegroundBridge() {
       active = false;
       unsub();
     };
-  }, [readyToNavigate]);
+  }, [readyToNavigate, auth.accountGeneration]);
 
   return null;
 }
