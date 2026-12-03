@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   invalidateSession: vi.fn(),
   ownerScope: 'cloud:account-a:1',
+  authRealm: 'global',
   ownerInvalidations: new Set<() => void>(),
   logger: {
     debug: vi.fn(),
@@ -22,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('electron', () => ({ net: { fetch: mocks.netFetch } }));
 vi.mock('../appSessionState.js', () => ({
   activeOwnerScopeKey: () => mocks.ownerScope,
-  getActiveAppSession: () => ({ mode: 'cloud' }),
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: mocks.ownerScope.split(':')[1], generation: Number(mocks.ownerScope.split(':')[2]) }),
   isAppSessionBoundaryPending: () => false,
   onAppSessionInvalidated: (listener: () => void) => {
     mocks.ownerInvalidations.add(listener);
@@ -30,6 +31,8 @@ vi.mock('../appSessionState.js', () => ({
   },
 }));
 vi.mock('../authManager', () => ({
+  getDeviceId: () => 'test-device',
+  getActiveAuthRealm: () => mocks.authRealm,
   getAccessToken: mocks.getAccessToken,
   refresh: mocks.refresh,
   invalidateSession: mocks.invalidateSession,
@@ -45,10 +48,247 @@ vi.mock('../logger', () => ({
 }));
 
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop';
+import { createServerApiClient } from '../serverApiClient.js';
+import { createCreditUsageRateLimitFetch, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
+
+function creditHarness() {
+  const state = { owner: 'member-a', generation: 1, enabled: true, endpoint: 'https://credit-a.example.test' };
+  const transport = vi.fn();
+  const refresh = vi.fn(async () => true);
+  const fetch = createCreditUsageRateLimitFetch(createServerApiClient({
+    fetch: transport, locale: () => 'en', log: mocks.logger,
+    auth: { getAccessToken: () => 'fixture-token', refresh, invalidateSession: vi.fn() },
+  }), () => state.enabled ? state : null);
+  const read = (options = {}) => fetch('/api/model-access/credit-usage', { baseUrl: () => state.endpoint, ...options });
+  const limited = () => new Response('{}', { status: 429, headers: { 'Retry-After': '120' } });
+  return { state, transport, refresh, fetch, read, limited };
+}
 
 describe('serverApiFetch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.authRealm = 'global';
+  });
+
+  // Unit, engineering-conventions §3.2: the shared production HTTP entry must
+  // honor credit-usage Retry-After across callers. Existing tests only checked
+  // header parsing. Minimal regression: 429, then a second read before expiry.
+  it('does not physically reread credit usage before Retry-After expires', async () => {
+    vi.useFakeTimers();
+    const baseUrl = 'https://credit-limit.example.test';
+    const request = () => serverApiFetch('/api/model-access/credit-usage', { baseUrl });
+    try {
+      mocks.netFetch.mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'Retry-After': '120' } }));
+      await expect(request()).rejects.toMatchObject({ statusCode: 429 });
+      mocks.netFetch.mockResolvedValue(new Response('{"available":"7"}'));
+      await expect(request()).rejects.toMatchObject({ statusCode: 429, retryAt: Date.now() + 120_000 });
+      expect(mocks.netFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await expect(request()).resolves.toEqual({ available: '7' });
+      expect(mocks.netFetch).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); mocks.netFetch.mockReset(); }
+  });
+
+  it('isolates the same membership and endpoint in different authenticated realms', async () => {
+    const baseUrl = 'https://credit-realms.example.test';
+    const read = () => serverApiFetch('/api/model-access/credit-usage', { baseUrl });
+    mocks.netFetch.mockResolvedValueOnce(new Response('{}', { status: 429, headers: { 'Retry-After': '120' } }));
+    await expect(read()).rejects.toMatchObject({ statusCode: 429 });
+    mocks.authRealm = 'cn';
+    mocks.netFetch.mockResolvedValueOnce(new Response('{"available":"3"}'));
+    await expect(read()).resolves.toEqual({ available: '3' });
+    mocks.authRealm = 'global';
+    await expect(read()).rejects.toMatchObject({ statusCode: 429 });
+    expect(mocks.netFetch).toHaveBeenCalledTimes(2);
+  });
+
+  // Same production client/fake transport, unit: isolate members and endpoints,
+  // but retain the server's deadline when only the window generation is repaired.
+  it('keeps retry deadlines scoped to membership and endpoint across generation repairs', async () => {
+    const h = creditHarness();
+    h.transport.mockResolvedValueOnce(h.limited());
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    h.state.generation++;
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    h.transport.mockImplementation(async () => new Response('{"available":"8"}'));
+    h.state.owner = 'member-b';
+    await expect(h.read()).resolves.toEqual({ available: '8' });
+    h.state.owner = 'member-a'; h.state.endpoint = 'https://credit-b.example.test';
+    await expect(h.read()).resolves.toEqual({ available: '8' });
+    h.state.endpoint = 'https://credit-a.example.test';
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    expect(h.transport).toHaveBeenCalledTimes(3);
+  });
+
+  // #13008 review: the production HTTP entry must stop another Credits read
+  // as soon as 429 headers arrive. Existing tests waited for rejection/abort,
+  // missing the interval where the response body was still pending. Unit;
+  // minimal input: a 429 with Retry-After and an unresolved body, then reread.
+  it('blocks another credit read while the rate-limited response body is still pending', async () => {
+    const h = creditHarness();
+    let entered!: () => void, finish!: (body: object) => void;
+    const bodyStarted = new Promise<void>(resolve => { entered = resolve; });
+    const body = new Promise<object>(resolve => { finish = resolve; });
+    h.transport.mockResolvedValueOnce({ status: 429, ok: false, headers: new Headers({ 'Retry-After': '120' }),
+      json: () => { entered(); return body; },
+    });
+    const pending = h.read();
+    try {
+      await bodyStarted;
+      h.transport.mockImplementation(async () => new Response('{}'));
+      await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+      expect(h.transport).toHaveBeenCalledOnce();
+      h.state.endpoint = 'https://credit-b.example.test';
+      await expect(h.read()).resolves.toEqual({});
+      expect(h.transport).toHaveBeenCalledTimes(2);
+    } finally {
+      finish({});
+      await expect(pending).rejects.toMatchObject({ statusCode: 429 });
+    }
+  });
+
+  it('preserves the HTTP rejection when a retry deadline observer throws', async () => {
+    const h = creditHarness();
+    h.transport.mockResolvedValueOnce(h.limited());
+    await expect(h.read({ onRetryAfter: () => { throw new Error('private observer details'); } }))
+      .rejects.toMatchObject({ statusCode: 429 });
+    expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('private observer details');
+    expect(h.transport).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks the refreshed physical endpoint before sending a 401 retry', async () => {
+    const h = creditHarness();
+    h.state.endpoint = 'https://credit-b.example.test';
+    h.transport.mockResolvedValueOnce(h.limited());
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    h.state.endpoint = 'https://credit-a.example.test';
+    h.transport.mockResolvedValueOnce(new Response('{"error":{"code":"TOKEN_EXPIRED"}}', { status: 401 }));
+    h.refresh.mockImplementationOnce(async () => { h.state.endpoint = 'https://credit-b.example.test'; return true; });
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429, servedBaseUrl: 'https://credit-b.example.test' });
+    expect(h.refresh).toHaveBeenCalledOnce();
+    expect(h.transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not clear a concurrent 429 when an earlier success arrives late', async () => {
+    const h = creditHarness();
+    let finish!: (response: Response) => void;
+    h.transport.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const earlier = h.read();
+    h.transport.mockResolvedValueOnce(h.limited());
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    finish(new Response('{"available":"9"}'));
+    await expect(earlier).resolves.toEqual({ available: '9' });
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    expect(h.transport).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['account', 'generation', 'endpoint', 'disabled'] as const)('drops a credit result overtaken by %s change', async change => {
+    const h = creditHarness();
+    let finish!: (response: Response) => void;
+    h.transport.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const pending = h.read();
+    if (change === 'account') h.state.owner = 'member-b';
+    if (change === 'generation') h.state.generation++;
+    if (change === 'endpoint') h.state.endpoint = 'https://credit-b.example.test';
+    if (change === 'disabled') h.state.enabled = false;
+    finish(new Response('{"available":"9"}'));
+    await expect(pending).rejects.toMatchObject({ statusCode: 409 });
+    expect(h.transport).toHaveBeenCalledOnce();
+  });
+
+  // Unit, engineering-conventions §3.2 & server-channel-review: 503 Service Unavailable with
+  // Retry-After must parse retryAt and share the deadline across credit-usage callers without
+  // blocking a different account/realm/endpoint. Minimal input: one 503 + Retry-After header.
+  it('shares a 503 Retry-After deadline for credit usage and isolates it by account/endpoint', async () => {
+    vi.useFakeTimers();
+    const h = creditHarness();
+    try {
+      h.transport.mockResolvedValueOnce(new Response('Service Unavailable', {
+        status: 503,
+        headers: { 'Retry-After': '90' },
+      }));
+      const physical = await h.read().catch((err: unknown) => err);
+      expect(physical).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      expect(isCreditUsageTransportGated(physical)).toBe(false);
+
+      // Same account + endpoint is blocked locally with 503 before Retry-After expires.
+      const gated = await h.read().catch((err: unknown) => err);
+      expect(gated).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      expect(isCreditUsageTransportGated(gated)).toBe(true);
+      expect(h.transport).toHaveBeenCalledTimes(1);
+
+      // Switching endpoint bypasses the old endpoint's 503 deadline immediately.
+      h.state.endpoint = 'https://credit-b.example.test';
+      h.transport.mockResolvedValueOnce(new Response('{"available":"5"}'));
+      await expect(h.read()).resolves.toEqual({ available: '5' });
+      expect(h.transport).toHaveBeenCalledTimes(2);
+
+      // Switching back to original endpoint still honors remaining 503 deadline until expiry.
+      h.state.endpoint = 'https://credit-a.example.test';
+      await expect(h.read()).rejects.toMatchObject({ statusCode: 503 });
+      await vi.advanceTimersByTimeAsync(90_000);
+      h.transport.mockResolvedValueOnce(new Response('{"available":"6"}'));
+      await expect(h.read()).resolves.toEqual({ available: '6' });
+      expect(h.transport).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not invent a transport deadline for 503 without Retry-After', async () => {
+    const h = creditHarness();
+    h.transport.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+    const error = await h.read().catch((err: unknown) => err);
+    expect(error).toMatchObject({ statusCode: 503, retryAt: undefined });
+    h.transport.mockResolvedValueOnce(new Response('{"available":"4"}'));
+    await expect(h.read()).resolves.toEqual({ available: '4' });
+    expect(h.transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a Retry-After learned before a caller aborts a stalled 429 body', async () => {
+    const h = creditHarness();
+    const controller = new AbortController();
+    let entered!: () => void;
+    const bodyStarted = new Promise<void>(resolve => { entered = resolve; });
+    h.transport.mockImplementationOnce((_url: string, init: RequestInit) => Promise.resolve({
+      status: 429, ok: false, headers: new Headers({ 'Retry-After': '120' }),
+      json: () => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+        entered();
+      }),
+    }));
+    const pending = h.read({ signal: controller.signal });
+    await bodyStarted;
+    const reason = new Error('caller stopped waiting');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    expect(h.transport).toHaveBeenCalledOnce();
+  });
+
+  it('does not let an obsolete generation record a deadline for the new generation', async () => {
+    const h = creditHarness();
+    let finish!: (response: Response) => void;
+    h.transport.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const pending = h.read();
+    h.state.generation++;
+    finish(h.limited());
+    await expect(pending).rejects.toMatchObject({ statusCode: 409 });
+    h.transport.mockResolvedValueOnce(new Response('{"available":"4"}'));
+    await expect(h.read()).resolves.toEqual({ available: '4' });
+    expect(h.transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not throttle other routes, writes, explicit credentials or a 429 without a deadline', async () => {
+    const h = creditHarness();
+    h.transport.mockResolvedValueOnce(new Response('{}', { status: 429 }));
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    h.transport.mockResolvedValueOnce(h.limited());
+    await expect(h.read()).rejects.toMatchObject({ statusCode: 429 });
+    h.transport.mockImplementation(async () => new Response('{}'));
+    await expect(h.fetch('/api/model-access/balance', { baseUrl: h.state.endpoint })).resolves.toEqual({});
+    await expect(h.fetch('/api/model-access/models', { baseUrl: h.state.endpoint })).resolves.toEqual({});
+    await expect(h.read({ method: 'POST', body: {} })).resolves.toEqual({});
+    await expect(h.read({ token: 'explicit-fixture-token' })).resolves.toEqual({});
+    expect(h.transport).toHaveBeenCalledTimes(6);
   });
 
   // Unit: cancellation must cover HTTP and a shared auth refresh. Existing retry
@@ -64,6 +304,7 @@ describe('serverApiFetch', () => {
         entered();
       }));
     } else {
+      mocks.getAccessToken.mockReturnValue('token-a');
       mocks.netFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }));
       mocks.refresh.mockImplementationOnce(() => { entered(); return refreshing; });
     }
@@ -312,6 +553,7 @@ describe('serverApiFetch', () => {
   // - 最小失败输入:ok:false/status:401 + json() 永不 settle + 只传 timeoutMs。
   // - tier:unit(electron net 为进程内 fake)。
   it('keeps the known status when our own deadline cuts a non-OK body short', async () => {
+    mocks.getAccessToken.mockReturnValue('token-a');
     mocks.netFetch.mockImplementation((_url: string, opts: RequestInit) => Promise.resolve({
       ok: false,
       status: 401,
@@ -805,5 +1047,306 @@ describe('serverApiFetch', () => {
     expect(logged).toContain('code=PLAN_CHANGE_NOT_AVAILABLE');
     expect(logged).not.toContain('private subscription detail');
     expect(logged).not.toContain('PRIVATE_SUBSCRIPTION_STATE');
+  });
+
+  // Regression: a 401 from an unauthenticated request (no Authorization header sent)
+  // is not evidence of a rejected/expired token and must not trigger auth.refresh().
+  it('does not auto-refresh on 401 when no Authorization token was sent', async () => {
+    mocks.getAccessToken.mockReturnValue(null);
+    mocks.netFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: { code: 'UNAUTHORIZED', message: '缺少 Bearer token' } }),
+    });
+
+    await expect(
+      serverApiFetch('/api/device-link/devices', {
+        baseUrl: 'https://device-link.example.com',
+      }),
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      statusCode: 401,
+    });
+
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.invalidateSession).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：`createServerApiClient` 对显式声明 `transientGatewayRetries: 1` 的幂等请求，
+  //   在首次遇到瞬时网关 502/503/504 时按 200–600ms 抖动退避后重试一次并成功返回。
+  // - 依据：供应商组多机日志显示单点瞬时 502 直接导致委托分配与只读查询失败；docs/dev-rules/server-channel-review.md。
+  // - 现有覆盖缺口：此前无任何瞬时网关重试契约测试。
+  // - 最小失败输入：首次 502/503/504，第二次 200；默认不开启重试时首次 502 直接抛错。
+  // - tier：unit（进程内 fake fetch + fake timers）。
+  it.each([
+    { status: 502, body: '<html>502 Bad Gateway</html>', randomValue: 0, expectedDelay: 200 },
+    { status: 503, body: 'Service Temporarily Unavailable', randomValue: 0.5, expectedDelay: 400 },
+    { status: 504, body: '<html>504 Gateway Time-out</html>', randomValue: 0.999, expectedDelay: 599 },
+  ])('retries once with bounded jitter on transient gateway $status when opted in', async ({ status, body, randomValue, expectedDelay }) => {
+    vi.useFakeTimers();
+    try {
+      const transport = vi.fn()
+        .mockResolvedValueOnce(new Response(body, { status }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+        random: () => randomValue,
+      });
+
+      const pending = client('/api/device-link/provider-shares/delegations/check', {
+        method: 'POST',
+        body: { shareId: 'share-1' },
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 15_000,
+        transientGatewayRetries: 1,
+        logLabel: '/api/device-link/provider-shares/delegations/check',
+        redactErrorDetails: true,
+      });
+
+      await vi.advanceTimersByTimeAsync(expectedDelay - 1);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ ok: true });
+      expect(transport).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { label: 'default opt-out 502', status: 502, body: '{}', retry: undefined, headers: undefined },
+    { label: '429 with Retry-After', status: 429, body: JSON.stringify({ error: { code: 'RATE_LIMITED' } }), retry: 1 as const, headers: { 'Retry-After': '120' } },
+    { label: '400 bad request', status: 400, body: JSON.stringify({ error: { code: 'BAD_REQUEST' } }), retry: 1 as const, headers: undefined },
+    { label: '404 not found', status: 404, body: JSON.stringify({ error: { code: 'NOT_FOUND' } }), retry: 1 as const, headers: undefined },
+    { label: '500 internal error', status: 500, body: JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }), retry: 1 as const, headers: undefined },
+    { label: 'structured app 503', status: 503, body: JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'The assigned executor is busy' } }), retry: 1 as const, headers: undefined },
+  ])('never retries $label', async ({ status, body, retry, headers }) => {
+    vi.useFakeTimers();
+    try {
+      const transport = vi.fn().mockResolvedValueOnce(new Response(body, { status, headers }));
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+        random: () => 0,
+      });
+
+      const rejected = client('/api/device-link/provider-shares/delegations', {
+        method: 'POST',
+        body: { shareId: 'share-1' },
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 15_000,
+        ...(retry !== undefined ? { transientGatewayRetries: retry } : {}),
+        redactErrorDetails: true,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await rejected;
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect((error as ServerApiError).statusCode).toBe(status);
+      if (status === 429) expect((error as ServerApiError).retryAt).toBeGreaterThan(Date.now());
+      expect(transport).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps consecutive 502 retries to one attempt and preserves redacted ServerApiError', async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = vi.fn().mockImplementation(async () => new Response(
+        JSON.stringify({ error: { code: 'SECRET_UPSTREAM_CODE', message: 'private gateway detail' } }),
+        { status: 502 },
+      ));
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+        random: () => 0,
+      });
+
+      const pending = client('/api/device-link/provider-shares/secret-share-id/check', {
+        method: 'POST',
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 15_000,
+        transientGatewayRetries: 1,
+        logLabel: '/api/device-link/provider-shares/delegations/check',
+        redactErrorDetails: true,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      const error = await pending;
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect(error).toMatchObject({
+        code: 'INTERNAL_ERROR',
+        statusCode: 502,
+        message: '请求失败 (502)',
+        servedBaseUrl: 'https://device-link.example.invalid',
+      });
+      expect(transport).toHaveBeenCalledTimes(2);
+      const logged = JSON.stringify({ debug: mocks.logger.debug.mock.calls, warn: mocks.logger.warn.mock.calls });
+      expect(logged).not.toContain('secret-share-id');
+      expect(logged).not.toContain('private gateway detail');
+      expect(logged).not.toContain('SECRET_UPSTREAM_CODE');
+      expect(logged).toContain('path=/api/device-link/provider-shares/delegations/check');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['abort-during-backoff', 'insufficient-timeout', 'scope-change-before-backoff', 'scope-change-during-backoff'] as const)(
+    'stops transient retry immediately on %s',
+    async scenario => {
+      vi.useFakeTimers();
+      try {
+        let scopeCurrent = true;
+        const scopeError = new Error('scope changed');
+        const controller = new AbortController();
+        const abortReason = new Error('caller cancelled');
+        const transport = vi.fn().mockImplementationOnce(async () => {
+          if (scenario === 'scope-change-before-backoff') scopeCurrent = false;
+          if (scenario === 'insufficient-timeout') await vi.advanceTimersByTimeAsync(700);
+          return new Response('<html>502</html>', { status: 502 });
+        });
+        const client = createServerApiClient({
+          fetch: transport,
+          locale: () => 'zh-CN',
+          log: mocks.logger,
+          auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+          random: () => 0.5, // 400ms delay
+        });
+
+        const pending = client('/api/device-link/provider-shares/delegations', {
+          method: 'POST',
+          baseUrl: () => {
+            if (!scopeCurrent) throw scopeError;
+            return 'https://device-link.example.invalid';
+          },
+          timeoutMs: scenario === 'insufficient-timeout' ? 1_200 : 15_000,
+          signal: controller.signal,
+          transientGatewayRetries: 1,
+          redactErrorDetails: true,
+        }).catch((error: unknown) => error);
+
+        if (scenario === 'abort-during-backoff') {
+          await vi.advanceTimersByTimeAsync(100);
+          controller.abort(abortReason);
+          expect(await pending).toBe(abortReason);
+        } else if (scenario === 'scope-change-during-backoff') {
+          await vi.advanceTimersByTimeAsync(100);
+          scopeCurrent = false;
+          await vi.advanceTimersByTimeAsync(400);
+          expect(await pending).toBe(scopeError);
+        } else if (scenario === 'scope-change-before-backoff') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(await pending).toBe(scopeError);
+        } else {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(await pending).toMatchObject({ statusCode: 502 });
+        }
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // Unit: when a 401 refresh succeeds after the caller's timeoutMs budget is already
+  // exhausted, no post-refresh retry is sent; the client must report a timeout (status 0)
+  // and must never set refreshedAndRetried / invalidateSession on the valid refreshed account.
+  it('returns timeout without invalidating session when 401 refresh finishes after deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const invalidateSession = vi.fn();
+      const refresh = vi.fn(async () => {
+        vi.setSystemTime(Date.now() + 1_600);
+        return true;
+      });
+      const transport = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }),
+      );
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh, invalidateSession },
+        random: () => 0,
+      });
+
+      const error = await client('/api/device-link/provider-shares', {
+        method: 'GET',
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 1_500,
+        transientGatewayRetries: 1,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect(error).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(invalidateSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Live-acceptance P1 #2: rawFetch must enforce timeoutMs and caller AbortSignal even
+  // when the underlying fetch() or response.json() ignores abort and never settles.
+  it('enforces timeoutMs and caller abort even when fetch or response.json ignores signal', async () => {
+    vi.useFakeTimers();
+    try {
+      const hangingFetch = vi.fn(() => new Promise<Response>(() => {}));
+      const client = createServerApiClient({
+        fetch: hangingFetch,
+        locale: () => 'en',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: vi.fn(async () => false), invalidateSession: vi.fn() },
+      });
+
+      const timedOut = client('/v1/me', {
+        baseUrl: 'https://chat.example.invalid',
+        timeoutMs: 1_000,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await timedOut).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+
+      const cancelBody = vi.fn(async () => undefined);
+      const hangingBodyFetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: { cancel: cancelBody },
+        json: () => new Promise(() => {}),
+      }) as unknown as Response);
+      const bodyClient = createServerApiClient({
+        fetch: hangingBodyFetch,
+        locale: () => 'en',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: vi.fn(async () => false), invalidateSession: vi.fn() },
+      });
+
+      const caller = new AbortController();
+      const abortReason = new Error('CALLER_INVALIDATED');
+      const aborted = bodyClient('/v1/actors', {
+        baseUrl: 'https://chat.example.invalid',
+        timeoutMs: 10_000,
+        signal: caller.signal,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+      await Promise.resolve();
+      caller.abort(abortReason);
+      expect(await aborted).toBe(abortReason);
+      expect(cancelBody).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

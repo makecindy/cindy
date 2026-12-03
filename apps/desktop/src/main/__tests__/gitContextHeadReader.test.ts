@@ -6,16 +6,19 @@
  *   - 子目录向上查找、非 git 目录、异常 HEAD 内容
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import {
+  mayBeInsideLinkedWorktree,
   parseHeadContent,
   readGitHead,
   resolveHeadLocation,
 } from '../git-context/headReader';
+import { MainProcessWorkdirProbeError } from '../workdir-probe-host/MainProcessWorkdirProbeClient';
+import { workdirProbeHostClient } from '../workdir-probe-host/index';
 
 let tmpRoot: string;
 
@@ -119,5 +122,56 @@ describe('resolveHeadLocation / readGitHead', () => {
   it('HEAD 文件缺失返回 null', async () => {
     fs.mkdirSync(path.join(tmpRoot, '.git'), { recursive: true });
     expect(await readGitHead(tmpRoot)).toBeNull();
+  });
+
+  // Regression (unit tier): pure-FS pre-check prevents sessionDirResolver from
+  // spawning `git` for non-git dirs and ordinary main checkouts on focus/switch.
+  it('mayBeInsideLinkedWorktree distinguishes non-git, main checkout, linked worktree, and GIT_DIR', async () => {
+    // Non-git directory -> false (no git spawn needed)
+    expect(await mayBeInsideLinkedWorktree(tmpRoot)).toBe(false);
+    // Missing directory -> false
+    expect(await mayBeInsideLinkedWorktree(path.join(tmpRoot, 'does-not-exist'))).toBe(false);
+
+    // Ordinary main checkout (.git directory) + nested subdir -> false
+    const mainRepo = path.join(tmpRoot, 'main-repo');
+    makeRepo(mainRepo, 'ref: refs/heads/main\n');
+    const nested = path.join(mainRepo, 'src', 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    expect(await mayBeInsideLinkedWorktree(mainRepo)).toBe(false);
+    expect(await mayBeInsideLinkedWorktree(nested)).toBe(false);
+
+    // Linked worktree (.git file) + nested subdir -> true (defer to detectCwd)
+    const wtDir = path.join(tmpRoot, 'wt-checkout');
+    const wtSub = path.join(wtDir, 'sub');
+    fs.mkdirSync(wtSub, { recursive: true });
+    fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${path.join(mainRepo, '.git', 'worktrees', 'wt1')}\n`);
+    expect(await mayBeInsideLinkedWorktree(wtDir)).toBe(true);
+    expect(await mayBeInsideLinkedWorktree(wtSub)).toBe(true);
+
+    // Custom GIT_DIR env -> conservatively true
+    const prevGitDir = process.env.GIT_DIR;
+    try {
+      process.env.GIT_DIR = path.join(mainRepo, '.git');
+      expect(await mayBeInsideLinkedWorktree(tmpRoot)).toBe(true);
+    } finally {
+      if (prevGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prevGitDir;
+    }
+
+    // Probe timeout / pool unavailable -> conservatively true (preserve unknown for detectCwd)
+    const runBoundedSpy = vi.spyOn(workdirProbeHostClient, 'runBounded');
+    try {
+      runBoundedSpy.mockRejectedValueOnce(
+        new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'timed out'),
+      );
+      expect(await mayBeInsideLinkedWorktree(mainRepo)).toBe(true);
+
+      runBoundedSpy.mockRejectedValueOnce(
+        new MainProcessWorkdirProbeError('WORKDIR_PROBE_UNAVAILABLE', 'queue full'),
+      );
+      expect(await mayBeInsideLinkedWorktree(mainRepo)).toBe(true);
+    } finally {
+      runBoundedSpy.mockRestore();
+    }
   });
 });

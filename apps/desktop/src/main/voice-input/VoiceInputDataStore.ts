@@ -10,6 +10,7 @@ import {
   dictionaryTermKey,
   isSpeakerGateStrictness,
   materializeDictionary,
+  promoteTermToEntry,
   recordLearningEvent,
   renameTerm,
   replaceTermAliases,
@@ -116,6 +117,13 @@ export class VoiceInputDataStore {
     return this.getSnapshot().settings;
   }
 
+  /** Keyboard dispatch must not load or clone the dictation history. */
+  getLoadedShortcut(): VoiceInputSettings['shortcut'] {
+    if (!this.state || this.stateOwnerId !== getActiveAppSession().dataOwnerId) return null;
+    const shortcut = this.state.settings.shortcut;
+    return shortcut ? { ...shortcut, modifiers: { ...shortcut.modifiers } } : null;
+  }
+
   getHistory(limit?: number): VoiceInputHistoryEntry[] {
     const history = this.load().history;
     return cloneHistory(typeof limit === 'number' ? history.slice(0, Math.max(0, limit)) : history);
@@ -131,6 +139,14 @@ export class VoiceInputDataStore {
       });
     }
     return cloneHistory(compacted);
+  }
+
+  private readonly settingsListeners = new Set<(before: VoiceInputSettings, after: VoiceInputSettings) => void>();
+
+  /** Runs after every settings write with the effective values before and after it. */
+  onSettingsUpdated(listener: (before: VoiceInputSettings, after: VoiceInputSettings) => void): () => void {
+    this.settingsListeners.add(listener);
+    return () => this.settingsListeners.delete(listener);
   }
 
   updateSettings(patch: unknown): VoiceInputSettings {
@@ -155,6 +171,13 @@ export class VoiceInputDataStore {
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
     }
+    for (const listener of this.settingsListeners) {
+      try {
+        listener(current.settings, nextSettings);
+      } catch {
+        // A listener failure must not undo or fail a saved setting.
+      }
+    }
     return cloneSettings(nextSettings);
   }
 
@@ -175,27 +198,80 @@ export class VoiceInputDataStore {
     );
   }
 
-  /** CSV 导入:整批按手动词条认领,单条失败不影响其余。 */
-  importManualDictionaryEntries(texts: string[]): VoiceInputSettings {
+  /** CSV 导入与手机端新增:整批按手动词条认领（可带别名）,单条失败不影响其余。 */
+  importManualDictionaryEntries(
+    entries: Array<string | { text: string; aliases?: string[] }>,
+  ): VoiceInputSettings {
     // 已有多少条也要算进上限:否则对着一份满词典反复导入,记录数可以无限增长,
     // 撑过物化上限与 relay 单帧上限(同步会因此永久停摆)。
-    const existing = this.load().settings.dictionaryEntries.length;
-    const budget = Math.max(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES - existing);
-    if (budget === 0) return cloneSettings(this.load().settings);
-    const accepted = texts.slice(0, budget);
+    const existingEntries = this.load().settings.dictionaryEntries;
+    const existingKeys = new Set(existingEntries.map((entry) => dictionaryTermKey(entry.text)));
+    let remainingBudget = Math.max(0, MAX_VOICE_INPUT_DICTIONARY_ENTRIES - existingEntries.length);
+    const normalizedItems: Array<{ text: string; aliases: string[] }> = [];
+    for (const rawItem of entries) {
+      const text = typeof rawItem === 'string' ? rawItem : rawItem.text;
+      const aliases = typeof rawItem === 'string' ? [] : (rawItem.aliases ?? []);
+      const key = dictionaryTermKey(text);
+      if (!key) continue;
+      if (!existingKeys.has(key)) {
+        if (remainingBudget <= 0) continue;
+        existingKeys.add(key);
+        remainingBudget -= 1;
+      } else if (aliases.length === 0) {
+        continue;
+      }
+      normalizedItems.push({ text, aliases });
+    }
+    if (normalizedItems.length === 0) return cloneSettings(this.load().settings);
     return this.applyDictionaryMutation((current, clock) => {
       let state = current;
       let nextClock = clock;
       let changed = false;
       const nowMs = Date.now();
-      for (const text of accepted) {
-        const result = addManualEntry(state, nextClock, { text, nowMs });
-        state = result.state;
-        nextClock = result.clock;
-        changed = changed || result.changed;
+      for (const item of normalizedItems) {
+        const added = addManualEntry(state, nextClock, { text: item.text, nowMs });
+        state = added.state;
+        nextClock = added.clock;
+        changed = changed || added.changed;
+        if (item.aliases.length > 0) {
+          const termKey = dictionaryTermKey(item.text);
+          const materialized = materializeDictionary(state, {
+            ...DEFAULT_MATERIALIZE_LIMITS,
+            maxAliases: Number.MAX_SAFE_INTEGER,
+          }).entries.find((entry) => dictionaryTermKey(entry.text) === termKey);
+          const mergedAliases = [
+            ...(materialized?.aliases.map((alias) => alias.text) ?? []),
+            ...item.aliases,
+          ];
+          const aliased = replaceTermAliases(state, nextClock, {
+            termKey,
+            primaryText: materialized?.text ?? item.text,
+            aliases: mergedAliases,
+            nowMs,
+          });
+          state = aliased.state;
+          nextClock = aliased.clock;
+          changed = changed || aliased.changed;
+        }
       }
       return { state, clock: nextClock, changed };
     });
+  }
+
+  promoteDictionaryCandidate(text: string): VoiceInputSettings {
+    const termKey = dictionaryTermKey(text);
+    if (!termKey) return cloneSettings(this.load().settings);
+    return this.applyDictionaryMutation((current, clock) =>
+      promoteTermToEntry(current, clock, { termKey, nowMs: Date.now(), markManual: true }),
+    );
+  }
+
+  deleteDictionaryCandidate(text: string): VoiceInputSettings {
+    const termKey = dictionaryTermKey(text);
+    if (!termKey) return cloneSettings(this.load().settings);
+    return this.applyDictionaryMutation((current, clock) =>
+      deleteTerms(current, clock, { termKeys: [termKey], nowMs: Date.now(), suppressAutomatic: true }),
+    );
   }
 
   renameDictionaryEntry(entryId: string, nextText: string): VoiceInputSettings {
@@ -389,19 +465,26 @@ export class VoiceInputDataStore {
     return entry.id;
   }
 
-  updateHistoryEntry(id: string, text: string): void {
+  updateHistoryEntry(id: string, text: string, rawText?: string): void {
     const normalizedText = text.trim();
     if (!id || !normalizedText) return;
     const current = this.load();
     const entry = current.history.find((candidate) => candidate.id === id);
     if (!entry) return;
+    const normalizedRaw = typeof rawText === 'string' && rawText.trim()
+      ? rawText.trim()
+      : undefined;
+    const preservedRawText = entry.rawText ?? normalizedRaw ?? entry.text;
+    const nextEntry: VoiceInputHistoryEntry = {
+      id: entry.id,
+      text: normalizedText,
+      ...(preservedRawText && preservedRawText !== normalizedText ? { rawText: preservedRawText } : {}),
+      createdAt: entry.createdAt,
+    };
     this.replaceState({
       ...current,
       history: normalizeVoiceInputHistory([
-        {
-          ...entry,
-          text: normalizedText,
-        },
+        nextEntry,
         ...current.history.filter((candidate) => candidate.id !== id),
       ]),
     });
@@ -841,6 +924,26 @@ export function registerVoiceInputDataStoreIpc(): void {
     }
   });
 
+  ipcMain.handle('voice-input:dictionary:promote-candidate', (event, text: unknown): VoiceInputSettings => {
+    try {
+      assertTrustedAppRendererEvent(event);
+      const value = typeof text === 'string' ? text.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS) : '';
+      return voiceInputDataStore.promoteDictionaryCandidate(value);
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
+  ipcMain.handle('voice-input:dictionary:delete-candidate', (event, text: unknown): VoiceInputSettings => {
+    try {
+      assertTrustedAppRendererEvent(event);
+      const value = typeof text === 'string' ? text.slice(0, MAX_VOICE_INPUT_DICTIONARY_ENTRY_CHARS) : '';
+      return voiceInputDataStore.deleteDictionaryCandidate(value);
+    } catch (error) {
+      throwVoiceInputDataStoreIpcError(error);
+    }
+  });
+
   ipcMain.handle(
     'voice-input:dictionary:rename-entry',
     (event, payload: { entryId?: unknown; text?: unknown }): VoiceInputSettings => {
@@ -917,10 +1020,14 @@ export function registerVoiceInputDataStoreIpc(): void {
     }
   });
 
-  ipcMain.on('voice-input:history:update', (event, payload: { id?: string; text?: string }) => {
+  ipcMain.on('voice-input:history:update', (event, payload: { id?: string; text?: string; rawText?: string }) => {
     try {
       if (typeof payload?.id === 'string' && typeof payload.text === 'string') {
-        voiceInputDataStore.updateHistoryEntry(payload.id, payload.text);
+        voiceInputDataStore.updateHistoryEntry(
+          payload.id,
+          payload.text,
+          typeof payload.rawText === 'string' ? payload.rawText : undefined,
+        );
       }
       // Every ipcRenderer.sendSync caller must receive a value. Leaving the
       // success path unset blocks the renderer forever after refinement.

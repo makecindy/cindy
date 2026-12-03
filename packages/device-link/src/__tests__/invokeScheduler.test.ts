@@ -339,6 +339,7 @@ describe("invoke admission", () => {
     expect(resolveInvokePriority("local-db:messages:view")).toBe("foreground");
     expect(resolveInvokePriority("local-db:messages:view", true)).toBe("background");
     expect(resolveInvokePriority("git-context:pr-status")).toBe("background");
+    expect(resolveInvokePriority("maker:usage:zhipu-coding-plan")).toBe("background");
     expect(resolveInvokePriority("maker:predict-prompt")).toBe("background");
     const remote = 'maker:remote-agent:v1';
     for (const request of [
@@ -372,5 +373,26 @@ describe("invoke admission", () => {
     expect(bypassInvokeScheduling({ channel: "maker:send", args: [] })).toBe(
       false,
     );
+  });
+
+  // Unit: reports queued calls per scoped peer even when sibling shares hold all physical host slots.
+  it("reports hasQueued per scoped peer across shared physical host capacity", async () => {
+    const scheduler = new InvokeScheduler();
+    const shareA = providerShareHostPeer("share-a", "host-1");
+    const shareB = providerShareHostPeer("share-b", "host-1");
+    const slots = Array.from({ length: 12 }, deferred);
+    const runningA = slots.map((d) => scheduler.run(shareA, "foreground", 30_000, () => d.promise));
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+
+    const queuedB = scheduler.run(shareB, "foreground", 30_000, async () => "ok");
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(true);
+
+    slots[0].resolve();
+    await expect(queuedB).resolves.toBe("ok");
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+    slots.slice(1).forEach((d) => d.resolve());
+    await Promise.all(runningA);
   });
 });

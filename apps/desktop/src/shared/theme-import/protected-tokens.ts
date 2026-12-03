@@ -1,7 +1,7 @@
 /**
  * 外部主题不得接管的 token（语义豁免族）。
  *
- * 依据 `docs/design-rules/DESIGN.md` §10「Semantic Exemption Colors
+ * 依据 `docs/design-rules/exceptions/color.md`「Semantic Exemption Colors
  * (theme-invariant)」与 §16（登录链路 `--login-*` 全族「任何 builtin/扩展主题都
  * 不应 override」）。这些色值承载的是**语义而非风格**——危险红、警告橙、焦点蓝、
  * diff 绿红、登录页品牌体系。一个高饱和的外部主题若把它们一起染掉，用户就会

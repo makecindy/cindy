@@ -12,8 +12,9 @@
  *   - **key 读取器注入**：同 provider-diagnostics 的 setDiagnosticsKeyReader 模式，模块
  *     不直接 import safeStorage（maker-host 不触电 Electron），host 注册期接通。
  *   - 查询型结果：失败不 throw，映射为 ProviderAccountUsageError（规则 13 例外条款）。
- *   - 缓存：TTL 5 分钟内存缓存；手动刷新受 15s 节流；账号切换（owner / generation 变化）
- *     整体失效。缓存键含 providerId + agent，换 runtime 配置不串数据。
+ *   - 缓存：按活跃度自适应内存缓存（活跃 2 分钟 / 空闲 30 分钟，命中已知重置边界且间隔 ≥15s 提前重查）；
+ *     手动刷新受 15s 节流；账号切换（owner / generation 变化）整体失效。缓存键含 providerId + agent，
+ *     换 runtime 配置不串数据。
  */
 
 import { createHash } from 'node:crypto';
@@ -33,17 +34,29 @@ import {
   type ProviderAccountUsageSnapshot,
   type ZhipuCodingPlanQuotaSnapshot,
 } from '../../shared/providerAccountUsage.js';
+import {
+  COMMAND_CODE_API_ORIGIN,
+  COMMAND_CODE_CREDITS_ENDPOINT,
+  COMMAND_CODE_SUBSCRIPTIONS_ENDPOINT,
+  commandCodeUsageEndpoint,
+  parseCommandCodeSubscription,
+  parseCommandCodeUsage,
+  type CommandCodeSubscriptionInfo,
+  type CommandCodeUsageSnapshot,
+} from '../../shared/commandCodeUsage.js';
 import { isKimiCodingProvider, kimiCodingUsageEndpoint, parseKimiCodingUsage } from '../../shared/kimiCodingUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
+import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
 import { createMakerLogger } from './logger-adapter.js';
 
 const log = createMakerLogger('provider-account-usage');
 
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
-const CACHE_TTL_MS = 5 * 60_000;
 const MIN_MANUAL_REFRESH_INTERVAL_MS = 15_000;
 const MAX_RETRY_AFTER_MS = 60 * 60_000;
+const MAX_CACHE_ENTRIES = 256;
+const MAX_ACTIVITY_ENTRIES = 128;
 
 /** 官方账户接口清单。端点是唯一事实源，不从目录 / 用户配置推导。 */
 const INTEGRATIONS = {
@@ -52,6 +65,11 @@ const INTEGRATIONS = {
     origins: ['https://opencode.ai'],
     pathPrefixes: ['/zen/go'],
     endpoint: 'https://opencode.ai/zen/go/v1/usage',
+  },
+  'command-code-quota-v1': {
+    origins: [COMMAND_CODE_API_ORIGIN],
+    pathPrefixes: ['/provider'],
+    endpoint: COMMAND_CODE_CREDITS_ENDPOINT,
   },
   'deepseek-balance-v1': {
     origins: ['https://api.deepseek.com'],
@@ -150,13 +168,54 @@ interface CacheRecord {
   snapshot?: ProviderAccountUsageSnapshot;
   /** A panel read can precede the failed turn, even inside the refresh cooldown. */
   checkedAfterGoLimit?: boolean;
-  expiresAt: number;
+  fetchedAt: number;
+  resetsAtMs: number[];
+  refreshedActivitySeq: number;
   lastAttemptAt: number;
   lastError?: ProviderAccountUsageError;
   retryAt: number;
 }
 
 const cache = new Map<string, CacheRecord>();
+const providerActivitySeq = new Map<string, number>();
+const commandCodeSubscriptionRetryAt = new Map<string, number>();
+
+function setCacheRecord(cacheKey: string, record: CacheRecord): void {
+  cache.delete(cacheKey);
+  cache.set(cacheKey, record);
+  if (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
+function activityScopeKey(ownerStamp: ReturnType<OwnerStampReader>, providerId: string): string {
+  return `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${providerId}`;
+}
+
+/** 记录某第三方供应商发生过真实对话活动，使后续余额/配额缓存按活跃档（5m）而非空闲档（30m）刷新。 */
+export function recordProviderAccountActivity(providerId: string): void {
+  if (!providerId) return;
+  const key = activityScopeKey(ownerStampReader(), providerId);
+  const next = (providerActivitySeq.get(key) ?? 0) + 1;
+  providerActivitySeq.delete(key);
+  providerActivitySeq.set(key, next);
+  if (providerActivitySeq.size > MAX_ACTIVITY_ENTRIES) {
+    const oldest = providerActivitySeq.keys().next().value;
+    if (oldest !== undefined) providerActivitySeq.delete(oldest);
+  }
+}
+
+function isCacheRecordFresh(record: CacheRecord, now: number, currentActivitySeq: number): boolean {
+  if (!record.snapshot || record.fetchedAt <= 0) return false;
+  return !shouldRefreshAdaptiveQuota({
+    now,
+    lastRefreshAt: record.fetchedAt,
+    hasActivitySinceRefresh: currentActivitySeq > record.refreshedActivitySeq,
+    resetsAtMs: record.resetsAtMs,
+    timing: ADAPTIVE_QUOTA_TIERS.officialProviderApi,
+  });
+}
 let kimiRevision = 0;
 let kimiMutationEpoch = 0;
 const kimiIdentities = new Map<string, { identity: string | null; revision: number }>();
@@ -257,6 +316,7 @@ export function resolveProviderAccountUsage(
     ][]) {
       if (!integration.origins.includes(origin)) continue;
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
+      if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
       if (provider.auth.method === 'oauth' && integrationId !== 'kimi-coding-quota-v1') continue;
       if (integration.matchesPath && !integration.matchesPath(url.pathname)) continue;
       if (
@@ -300,6 +360,7 @@ function matchesAnyIntegration(upstream: string): boolean {
     const view = integration as IntegrationView;
     if (!view.origins.includes(url.origin)) return false;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
+    if (view.origins.includes(COMMAND_CODE_API_ORIGIN)) return commandCodeUsageEndpoint(upstream) !== null;
     if (view.matchesPath) return view.matchesPath(url.pathname);
     if (view.pathPrefixes) {
       return view.pathPrefixes.some((p) => url.pathname === p || url.pathname.startsWith(p));
@@ -405,6 +466,47 @@ async function fetchZhipuCodingPlanQuota(
   return fetchAccountJson(resolution, resolution.key, parseZhipuCodingPlanQuota);
 }
 
+async function fetchCommandCodeQuota(
+  resolution: ProviderAccountUsageResolution,
+  cacheKey: string,
+): Promise<CommandCodeUsageSnapshot> {
+  const authorization = `Bearer ${resolution.key}`;
+  const subscriptionResolution: ProviderAccountUsageResolution = {
+    ...resolution,
+    endpoint: COMMAND_CODE_SUBSCRIPTIONS_ENDPOINT,
+  };
+  const now = accountUsageNow();
+  const retryAt = commandCodeSubscriptionRetryAt.get(cacheKey) ?? 0;
+  const subscriptionPromise: Promise<CommandCodeSubscriptionInfo | null> =
+    retryAt > now
+      ? Promise.resolve(null)
+      : fetchAccountJson<CommandCodeSubscriptionInfo | null>(
+          subscriptionResolution,
+          authorization,
+          (value) => parseCommandCodeSubscription(value),
+        ).then(
+          (info) => {
+            commandCodeSubscriptionRetryAt.delete(cacheKey);
+            return info;
+          },
+          (err) => {
+            if (err instanceof AccountUsageRequestError && err.code === 'rate-limited' && err.retryAt) {
+              commandCodeSubscriptionRetryAt.set(cacheKey, err.retryAt);
+            }
+            return null;
+          },
+        );
+  const [creditsPayload, subscription] = await Promise.all([
+    fetchAccountJson(resolution, authorization, (value) => value),
+    subscriptionPromise,
+  ]);
+  try {
+    return parseCommandCodeUsage(creditsPayload, accountUsageNow(), subscription);
+  } catch {
+    throw new AccountUsageRequestError('invalid-response');
+  }
+}
+
 async function fetchAccountJson<T>(
   resolution: ProviderAccountUsageResolution,
   authorization: string,
@@ -414,7 +516,9 @@ async function fetchAccountJson<T>(
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const headers: Record<string, string> = { Authorization: authorization };
-    if (resolution.integrationId === 'opencode-go-quota-v1') headers.Accept = 'application/json';
+    if (resolution.integrationId === 'opencode-go-quota-v1' || resolution.integrationId === 'command-code-quota-v1') {
+      headers.Accept = 'application/json';
+    }
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
       // 与社区工具（cc-switch）实测口径一致：要求 JSON + 英文文案，响应 msg 语言稳定。
       headers['Content-Type'] = 'application/json';
@@ -488,10 +592,11 @@ export async function readProviderAccountUsage(
   }
   const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
   const go = resolution?.integrationId === 'opencode-go-quota-v1';
+  const commandCode = resolution?.integrationId === 'command-code-quota-v1';
   const zhipu = resolution?.integrationId === 'zhipu-coding-plan-quota-v1';
-  const kimi = hasKimiRoute && !go && !zhipu;
+  const kimi = hasKimiRoute && !go && !zhipu && !commandCode;
   const afterGoLimit = go && reason === 'after-limit';
-  const shareRead = kimi || go || zhipu;
+  const shareRead = kimi || go || zhipu || commandCode;
   const identity = resolution ? createHash('sha256').update(JSON.stringify([config, resolution])).digest('hex') : null;
   if (kimi && kimiIdentities.get(scope)?.identity !== identity) {
     kimiIdentities.set(scope, { identity, revision: ++kimiRevision });
@@ -516,7 +621,7 @@ export async function readProviderAccountUsage(
   const flightKey = zhipuAccountKey ?? `${providerScope}:${identity}:${revision}`;
   const previous = shareRead ? quotaInFlight.get(flightKey) : undefined;
   const freshness = afterGoLimit ? QuotaReadFreshness.AfterGoLimit
-    : (go || zhipu) && request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
+    : (go || zhipu || commandCode) && request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
   let pending: Promise<ProviderAccountUsageResult>;
   if (previous && previous.freshness >= freshness) {
     previous.glmCallers?.add(current);
@@ -561,10 +666,13 @@ async function readResolvedAccountUsage(
   // 缓存键含凭证指纹：同一供应商下换 key（不同账户）后旧账户快照绝不复用。
   const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
   const cacheKey = zhipuAccountKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}:${revision}`;
+  const activityKey = activityScopeKey(ownerStamp, request.providerId);
+  const currentActivitySeq = () => providerActivitySeq.get(activityKey) ?? 0;
   const now = accountUsageNow();
   const record = cache.get(cacheKey);
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
-    || resolution.integrationId === 'opencode-go-quota-v1';
+    || resolution.integrationId === 'opencode-go-quota-v1'
+    || resolution.integrationId === 'command-code-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   if (record?.lastError && (structuredQuota || (zhipu && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
@@ -590,13 +698,14 @@ async function readResolvedAccountUsage(
     }
     return { status: 'unavailable', error: 'throttled', retryAt: record.retryAt };
   }
-  if (refreshBlocked && record.snapshot && record.expiresAt > now) {
+  const activitySeqBefore = currentActivitySeq();
+  if (refreshBlocked && record.snapshot && isCacheRecordFresh(record, now, activitySeqBefore)) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
   }
   if (
     !refresh
     && record?.snapshot
-    && record.expiresAt > now
+    && isCacheRecordFresh(record, now, activitySeqBefore)
     && record.lastError === undefined
   ) {
     return { status: 'ready', snapshot: record.snapshot, stale: false, agent: resolution.agent };
@@ -607,20 +716,24 @@ async function readResolvedAccountUsage(
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseKimiCodingUsage)
         : resolution.integrationId === 'opencode-go-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseOpenCodeGoUsage)
+        : resolution.integrationId === 'command-code-quota-v1'
+        ? await fetchCommandCodeQuota(resolution, cacheKey)
         : resolution.integrationId === 'zhipu-coding-plan-quota-v1'
         ? await fetchZhipuCodingPlanQuota(resolution)
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
-    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota'
+    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
       ? snapshot.windows.map(window => window.resetsAt)
       : snapshot.kind === 'zhipu-coding-plan-quota'
         ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
         : [];
-    cache.set(cacheKey, {
+    setCacheRecord(cacheKey, {
       snapshot,
       checkedAfterGoLimit: afterGoLimit,
-      expiresAt: Math.min(fetchedAt + CACHE_TTL_MS, ...resetTimes.filter((time): time is number => time != null && time > fetchedAt)),
+      fetchedAt,
+      resetsAtMs: resetTimes.filter((time): time is number => time != null && Number.isFinite(time) && time > 0),
+      refreshedActivitySeq: activitySeqBefore,
       lastAttemptAt: fetchedAt,
       retryAt: 0,
     });
@@ -629,7 +742,14 @@ async function readResolvedAccountUsage(
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const code = err instanceof AccountUsageRequestError ? err.code : 'unknown';
     if (structuredQuota && code === 'auth') {
-      cache.set(cacheKey, { expiresAt: 0, lastAttemptAt: now, lastError: code, retryAt: 0 });
+      setCacheRecord(cacheKey, {
+        fetchedAt: 0,
+        resetsAtMs: [],
+        refreshedActivitySeq: 0,
+        lastAttemptAt: now,
+        lastError: code,
+        retryAt: 0,
+      });
       return { status: 'unavailable', error: code };
     }
     log.warn(
@@ -647,14 +767,15 @@ async function readResolvedAccountUsage(
       // 仅合并更长的上游等待时间；新余额、有效期与其它并行写入字段保持原值。
       if (retryAt > latest.retryAt) {
         latest = { ...latest, retryAt };
-        cache.set(cacheKey, latest);
+        setCacheRecord(cacheKey, latest);
       }
-      const waiting = retryAt > accountUsageNow();
+      const settledNow = accountUsageNow();
+      const waiting = retryAt > settledNow;
       const error = waiting ? 'rate-limited' : latest.lastError;
       if (latest.snapshot) {
         return {
           status: 'ready', snapshot: latest.snapshot,
-          stale: latest.expiresAt <= accountUsageNow() || error !== undefined,
+          stale: !isCacheRecordFresh(latest, settledNow, currentActivitySeq()) || error !== undefined,
           ...(error ? { error } : {}),
           ...(waiting ? { retryAt } : {}),
           agent: resolution.agent,
@@ -662,9 +783,11 @@ async function readResolvedAccountUsage(
       }
       return { status: 'unavailable', error: waiting ? 'throttled' : error ?? code, ...(waiting ? { retryAt } : {}) };
     }
-    cache.set(cacheKey, {
+    setCacheRecord(cacheKey, {
       snapshot: record?.snapshot,
-      expiresAt: record?.expiresAt ?? 0,
+      fetchedAt: record?.fetchedAt ?? 0,
+      resetsAtMs: record?.resetsAtMs ?? [],
+      refreshedActivitySeq: record?.refreshedActivitySeq ?? 0,
       lastAttemptAt: now,
       lastError: code,
       retryAt,
@@ -687,6 +810,8 @@ async function readResolvedAccountUsage(
 /** 测试辅助：清空缓存与注入重置。 */
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
+  providerActivitySeq.clear();
+  commandCodeSubscriptionRetryAt.clear();
   kimiIdentities.clear();
   quotaInFlight.clear();
   oauthReader = () => null;

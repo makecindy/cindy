@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BROWSER_BACKEND_KINDS } from './browserBackend.js';
 
 /** 只读公开目录，不是 mutation 协议；元数据只供 Host 投影与 CIS 排版，不随报告上传。 */
 export const SETTINGS_READ_TABS = [
@@ -16,6 +17,15 @@ export const SETTINGS_READ_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh
 /** Native IM default channels. `imessage` is newer than the frozen v2 wire and stays native-only. */
 export const SETTINGS_READ_IM_CHANNELS = ['global', 'feishu', 'slack', 'discord', 'wechat', 'telegram', 'dingtalk', 'wecom', 'imessage'] as const;
 export const SETTINGS_READ_SHORTCUT_IDS = [
+  'command-palette', 'command-palette-commands', 'search-tasks', 'toggle-inbox',
+  'session-prev', 'session-next', 'session-next-attention', 'shortcut-cheatsheet',
+  'archive-or-complete-task', 'snooze-task', 'edit-task-tags', 'delete-task',
+  'toggle-task-pin', 'rename-task', 'toggle-task-mute', 'copy-session-link',
+  'fork-task', 'copy-conversation-markdown', 'open-task-new-window',
+  'focus-composer', 'open-model-picker', 'toggle-plan-mode', 'toggle-fast-mode',
+  'increase-reasoning-effort', 'decrease-reasoning-effort',
+  'toggle-right-sidebar', 'toggle-review-tab', 'open-file-browser',
+  'switch-split-pane', 'open-browser-tab',
   'session-history-back', 'session-history-forward', 'region-screenshot',
   'toggle-sidebar', 'open-settings', 'new-maker', 'close-tab-or-window', 'right-tab-prev', 'right-tab-next',
   'find-in-page', 'search-in-project', 'save-file', 'open-terminal', 'zoom-in', 'zoom-out', 'zoom-reset',
@@ -190,7 +200,7 @@ const core = {
   ...group('logUpload', { crashAutoUploadEnabled: bool }, 'about', 'AboutSection', 'shared/logUpload.ts'),
   // Retired; the field id stays in the snapshot wire and always reads as unsupported.
   ...group('iosSimulator', { autoOpenEmbeddedPanel: bool }, 'computer-use', 'ComputerUseSection', 'shared/featureRetirements.ts', 'owner', 'immediate', 'value', ['darwin']),
-  ...group('browser', { backend: z.enum(['external', 'rsb-webview']), useRealProfile: bool }, 'computer-use', 'BrowserBackendSubsection', 'main/browser-backend-settings-store.ts', 'profile', 'nextConnection'),
+  ...group('browser', { backend: z.enum(BROWSER_BACKEND_KINDS), useRealProfile: bool }, 'computer-use', 'BrowserBackendSubsection', 'main/browser-backend-settings-store.ts', 'profile', 'nextConnection'),
   ...group('browser', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
   ...group('android', { adbPathOverrideConfigured: bool, defaultDeviceSerialConfigured: bool }, 'computer-use', 'ComputerUseSection', 'main/android-automation-settings-store.ts', 'profile', 'nextConnection'),
   ...group('android', { enabled: bool }, 'computer-use', 'ComputerUseSection', 'main/maker-host/plugins/settings-reader.ts', 'owner', 'nextTask'),
@@ -201,7 +211,7 @@ const core = {
  * lists the newer ones in its `desktopGeneral` locale choices before a cloud page offers them.
  */
 export const SETTINGS_DISPLAY_LOCALES = [
-  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
+  'system', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'id', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh',
 ] as const;
 const desktop = {
   ...group('desktop', {
@@ -220,13 +230,13 @@ const desktop = {
   ...family(SETTINGS_READ_ISLAND_EVENTS, event => group(`desktop.agentIslandSoundSettings.sounds`, { [event]: sound } as Record<typeof event, typeof sound>,
     'agent-island', 'AgentIslandSection', 'shared/agentIsland.ts#AGENT_ISLAND_SOUND_EVENTS', 'cloudDesktop', 'immediate', 'safeProjection', ['darwin'])),
 };
-export const SETTINGS_READ_ASR_PROVIDERS = ['custom-realtime-asr', 'elevenlabs-scribe-realtime', 'openai-realtime-whisper', 'litellm-gpt-realtime-whisper', 'litellm-qwen3-asr-flash-realtime', 'litellm-volcengine-sauc-asr', 'litellm-batch'] as const;
+export const SETTINGS_READ_ASR_PROVIDERS = ['custom-realtime-asr', 'elevenlabs-scribe-realtime', 'elevenlabs-scribe-v3-live', 'openai-realtime-whisper', 'litellm-gpt-realtime-whisper', 'litellm-qwen3-asr-flash-realtime', 'litellm-volcengine-sauc-asr', 'litellm-batch', 'local-sherpa-onnx'] as const;
 const voice = {
   ...group('voice', { language: z.enum(['auto', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko']), microphoneDeviceIdConfigured: bool,
     muteSystemAudio: bool, playInteractionSound: bool, fastActivationEnabled: bool, composerLongPressEnabled: bool, refinementEnabled: bool,
     refinementInstructionsConfigured: bool, autoDictionaryEnabled: bool, dictionarySyncEnabled: bool, shortcutConfigured: bool,
     serviceMode: z.enum(['cindy', 'byok']), customAsrConfigured: bool,
-    asrProvider: z.enum(SETTINGS_READ_ASR_PROVIDERS), asrProviderChain: z.array(z.enum(SETTINGS_READ_ASR_PROVIDERS)).max(7),
+    asrProvider: z.enum(SETTINGS_READ_ASR_PROVIDERS), asrProviderChain: z.array(z.enum(SETTINGS_READ_ASR_PROVIDERS)).max(SETTINGS_READ_ASR_PROVIDERS.length),
     refinerChain: z.array(modelRoute).max(3),
   }, 'voice-input', 'VoiceInputSection', 'shared/voiceInputData.ts#VoiceInputSettings', 'owner', 'nextConnection'),
   ...group('voice.customAsr', { protocol: z.enum(['openai-realtime', 'qwen-realtime']).nullable(), endpointConfigured: bool, modelConfigured: bool }, 'voice-input', 'VoiceInputSection', 'shared/voiceInputCustomAsr.ts', 'owner', 'nextConnection'),

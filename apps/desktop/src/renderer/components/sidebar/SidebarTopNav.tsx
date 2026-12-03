@@ -24,7 +24,15 @@
  * (伙伴的 rail 入口由 CollapsedView 提供)。
  */
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import {
   CirclePlus,
   Ellipsis,
@@ -35,7 +43,9 @@ import { matchPath, useLocation, useNavigate, useMatch, useNavigation } from 're
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
-import { NavigationCountBadge } from '@/components/sidebar/NavigationCountBadge';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
+import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
@@ -52,6 +62,11 @@ import { useConversationSearchContext } from '@/features/cc-agent/sidebar/conver
 import { GhostMainViewNavEntry, MAIN_VIEW_ICONS } from './GhostMainViewNavEntries';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import {
+  isNewWindowClickModifier,
+  openNewTaskInNewWindow,
+} from '@/features/cc-agent/lib/newTaskSecondaryWindow';
+import { toast } from '@/lib/toast';
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -61,6 +76,7 @@ import {
 import { NewTag } from './NewTag';
 import { SidebarNavigationCustomize } from './SidebarNavigationCustomize';
 import { useHoverOpenMenu } from './useHoverOpenMenu';
+import { useNewTaskWindowContextMenu } from './useNewTaskWindowContextMenu';
 import {
   SIDEBAR_NAVIGATION_ITEM_ICONS,
   ghostIdOfEntry,
@@ -115,7 +131,7 @@ export interface SidebarNavigationAction {
 }
 
 function EntryCountBadge({ count, className }: { count?: SidebarNavigationAction['count']; className?: string }) {
-  return count ? <NavigationCountBadge count={count.value} label={count.label} className={className} /> : null;
+  return count ? <CountBadge count={count.value} label={count.label} className={className} /> : null;
 }
 
 /** One definition per built-in entry, shared by the rows, the rail and More. */
@@ -445,7 +461,20 @@ export function SidebarTopNav({
     setSearchOpenSignal((signal) => signal + 1);
   });
 
-  const handleNew = () => {
+  const handleOpenNewInNewWindow = useCallback(() => {
+    void openNewTaskInNewWindow(location.pathname, () => {
+      toast.error(t('ccAgent.common.openFailed'));
+    });
+  }, [location.pathname, t]);
+
+  const newTaskMenu = useNewTaskWindowContextMenu(handleOpenNewInNewWindow);
+
+  const handleNew = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (isNewWindowClickModifier(event)) {
+      event.preventDefault();
+      handleOpenNewInNewWindow();
+      return;
+    }
     navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
   };
 
@@ -459,6 +488,17 @@ export function SidebarTopNav({
 
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
+  const newTaskShortcut = useAppShortcutDisplay('new-maker');
+
+  useEffect(() => {
+    if (!showScrollable) return;
+    return subscribeDesktopShortcutCommand((command) => {
+      if (command.type !== 'search-tasks') return false;
+      setShowHiddenSearch(true);
+      setSearchOpenSignal((signal) => signal + 1);
+      return true;
+    });
+  }, [showScrollable]);
   const pinSearch = section === 'scrollable' && search.query.trim().length > 0;
   const searchRowRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -653,14 +693,33 @@ export function SidebarTopNav({
       {showPinned && (
         /* 1. 新建 —— 图标 15/1.8 + meta 灰:与项目行的文件夹图标同规格同色
           (2026-07 用户定稿,对齐 Codex;文字仍用 foreground)。 */
-        <button onClick={handleNew} className={ROW_CLASS} aria-label={t('ccAgent.layout.new')}>
-          <CirclePlus
-            size={15}
-            strokeWidth={1.8}
-            className="shrink-0 text-[var(--sidebar-nav-text)]"
-          />
-          <span className="leading-none">{t('ccAgent.layout.new')}</span>
-        </button>
+        <>
+          <button
+            type="button"
+            onClick={handleNew}
+            onContextMenu={newTaskMenu.onContextMenu}
+            onKeyDown={newTaskMenu.onKeyDown}
+            aria-haspopup="menu"
+            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            aria-label={t('ccAgent.layout.new')}
+          >
+            <CirclePlus
+              size={15}
+              strokeWidth={1.8}
+              className="shrink-0 text-[var(--sidebar-nav-text)]"
+            />
+            <span className="leading-none">{t('ccAgent.layout.new')}</span>
+            {newTaskShortcut ? (
+              <span
+                aria-hidden="true"
+                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                {newTaskShortcut}
+              </span>
+            ) : null}
+          </button>
+          {newTaskMenu.contextMenu}
+        </>
       )}
       {showScrollable &&
         (customizing ? (

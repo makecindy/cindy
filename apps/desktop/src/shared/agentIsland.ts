@@ -303,7 +303,7 @@ export function isSilentAgentIslandSoundChoice(choice: AgentIslandSoundChoice): 
   return choice.type === 'builtin' && choice.id === 'none';
 }
 
-/** Task notification sound ownership is per event; no chosen sound means OS defaults. */
+/** Whether Cindy plays an event sound for this alert kind (used to avoid double sounds on fallback OS toasts). */
 export function hasAgentIslandNotificationSound(
   settings: AgentIslandSoundSettings,
   kind: 'done' | 'needs-reply' | 'error',
@@ -910,8 +910,85 @@ export const AGENT_ISLAND_SELECT_SOUND_FILE_CHANNEL = 'agent-island:select-sound
 /** renderer(主窗)→ main:按侧栏「任务范围」筛过的远程设备任务活动。 */
 export const AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL = 'agent-island:set-remote-sessions';
 // Local main-window presentation only; never exposed through device-link.
+export const AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL = 'agent-island:set-sidebar-visibility';
 export const AGENT_ISLAND_SET_COMPANION_CHATS_CHANNEL = 'agent-island:set-companion-chats';
 export const AGENT_ISLAND_READ_COMPANION_CHAT_CHANNEL = 'agent-island:read-companion-chat';
+
+export interface AgentIslandSidebarVisibilityFallbackRules {
+  hideAutomations: boolean;
+  hideTaskCreated: boolean;
+  hideTeammates: boolean;
+}
+
+export interface AgentIslandSidebarVisibilitySnapshot {
+  /** Active local sessions currently hidden by the left-sidebar display rules. */
+  hiddenSessionIds: string[];
+  /** Active local sessions evaluated by the renderer snapshot (visible and hidden). */
+  knownSessionIds: string[];
+  /** Fallback rules evaluated by main for brand-new local sessions not yet in knownSessionIds. */
+  fallbackRules: AgentIslandSidebarVisibilityFallbackRules;
+}
+
+export interface AgentIslandSidebarVisibilityInput extends AgentIslandSidebarVisibilitySnapshot {
+  dataOwnerId: string | null;
+  ownerGeneration: number;
+}
+
+export const AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS = 10_000;
+
+export function parseAgentIslandSidebarVisibility(
+  raw: unknown,
+): AgentIslandSidebarVisibilitySnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const hiddenSessionIds = readBoundedUniqueStringArray(
+    record.hiddenSessionIds,
+    AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
+    AGENT_ISLAND_REMOTE_ID_MAX_LENGTH,
+  );
+  const knownSessionIds = readBoundedUniqueStringArray(
+    record.knownSessionIds,
+    AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS,
+    AGENT_ISLAND_REMOTE_ID_MAX_LENGTH,
+  );
+  if (!hiddenSessionIds || !knownSessionIds) return null;
+  if (!record.fallbackRules || typeof record.fallbackRules !== 'object') return null;
+  const rules = record.fallbackRules as Record<string, unknown>;
+  if (
+    typeof rules.hideAutomations !== 'boolean'
+    || typeof rules.hideTaskCreated !== 'boolean'
+    || typeof rules.hideTeammates !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    hiddenSessionIds,
+    knownSessionIds,
+    fallbackRules: {
+      hideAutomations: rules.hideAutomations,
+      hideTaskCreated: rules.hideTaskCreated,
+      hideTeammates: rules.hideTeammates,
+    },
+  };
+}
+
+function readBoundedUniqueStringArray(
+  raw: unknown,
+  maxItems: number,
+  maxLength: number,
+): string[] | null {
+  if (!Array.isArray(raw) || raw.length > maxItems) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const value = readBoundedString(item, maxLength);
+    if (!value) return null;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
 
 export interface AgentIslandCompanionChatInput {
   sessionId: string;
@@ -979,6 +1056,8 @@ export interface AgentIslandRemoteSessionInput {
   interactionKind?: AgentIslandInteractionKind;
   /** The companion this chat speaks for, when its main computer is the other device. */
   companion?: AgentIslandRemoteCompanionInput;
+  /** Hidden by this window's active left-sidebar display/filter rules (running & question still surface). */
+  sidebarHidden?: boolean;
 }
 
 export interface AgentIslandRemoteCompanionInput {
@@ -1047,6 +1126,7 @@ export function parseAgentIslandRemoteSessions(raw: unknown): AgentIslandRemoteS
       ...(workingPhase ? { workingPhase } : {}),
       ...(interactionKind ? { interactionKind } : {}),
       ...(companion ? { companion } : {}),
+      ...(record.sidebarHidden === true ? { sidebarHidden: true } : {}),
     });
   }
   return out;

@@ -9,12 +9,25 @@
     "stopAllHint": "Inclui solicitações de outras pessoas",
     "step": "Etapa {{step}}/{{total}}"
   },
+  "newMessagesBoundary": "NEW",
   "title": "Conversas em grupo",
   "memberSeparator": ", ",
   "memberCount_one": "{{count}} membro",
   "memberCount_other": "{{count}} membros",
   "organizer": "Organizador",
   "waitingConfirm": "{{name}} está aguardando sua autorização",
+  "assistantDevice": {
+    "title": "A Cindy do grupo está esperando você escolher um computador",
+    "onlyYou": "Só você pode ver",
+    "request": "“{{request}}” começa assim que você escolher um computador.",
+    "requestUnknown": "Sua solicitação começa assim que você escolher um computador.",
+    "requests_one": "{{count}} solicitação está esperando e começa assim que você escolher um computador.",
+    "requests_many": "{{count}} solicitações estão esperando e começam assim que você escolher um computador.",
+    "requests_other": "{{count}} solicitações estão esperando e começam assim que você escolher um computador.",
+    "remember": "Suas próximas solicitações neste grupo usarão o mesmo computador. Você pode mudá-lo nas configurações do grupo.",
+    "cancel": "Cancelar solicitação",
+    "continue": "Continuar"
+  },
   "loadFailedTitle": "Não foi possível carregar esta conversa em grupo",
   "loadFailedDescription": "Não é possível ler esta conversa em grupo no seu computador agora. Tente novamente ou volte para Amigos.",
   "unavailableTitle": "Esta conversa em grupo não está mais disponível",
@@ -22,9 +35,13 @@
   "list": {
     "noMessages": "Nenhuma mensagem ainda",
     "empty": "Nenhuma conversa em grupo ainda. Toque em + para reunir alguns amigos.",
-    "running": "Um amigo está trabalhando"
+    "running": "Um amigo está trabalhando",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Você: {{text}}",
+    "task": "[Tarefa] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Os amigos que funcionam em um computador na nuvem podem entrar no grupo, mas ainda não podem responder na conversa.",
     "title": "Nova conversa em grupo",
     "nameLabel": "Nome do grupo",
     "namePlaceholder": "Ex.: Viagem de fim de semana",
@@ -46,7 +63,9 @@
     "all": "Todos",
     "allHint": "Apenas pessoas",
     "label": "Mencionar um amigo",
+    "avatarHint": "Menciona este amigo no fim do rascunho.",
     "allBots": "Todos os amigos",
+    "groupBuddyTag": "Amigo do grupo",
     "allBotsHint": "Apenas amigos"
   },
   "composer": {
@@ -100,6 +119,8 @@
   },
   "notice": {
     "memberJoined": "{{name}} entrou no grupo",
+    "memberJoinedList": "{{names}} entraram no grupo",
+    "memberJoinedSummary": "{{names}} e mais {{others}} entraram no grupo",
     "memberFailed": "{{name}} não conseguiu responder desta vez",
     "memberTimeout": "{{name}} demorou demais para responder e foi ignorado desta vez",
     "memberUnavailable": "{{name}} está indisponível e não falou desta vez",
@@ -178,7 +199,12 @@
       "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, por isso a ferramenta não foi executada. Tente novamente quando a conexão for restabelecida.",
       "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} devido a uma falha no download ou ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecte seu Cindy para que o Cindy possa trabalhar por você (nenhum Cindy seu está online agora)."
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos não foram entregues a {{name}} devido a uma falha no download. Reenvie os anexos necessários para este pedido.",
+      "ATTACHMENTS_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido ao limite de anexos. Reenvie os anexos necessários para este pedido.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha no download e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecte seu Cindy para que o Cindy possa trabalhar por você (nenhum Cindy seu está online agora).",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar a solicitação.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline."
     }
   },
   "plan": {
@@ -245,7 +271,16 @@
       "failed": "Falhou",
       "cancelled": "Cancelado",
       "timed-out": "Tempo limite esgotado"
-    }
+    },
+    "live": {
+      "running": "Em andamento",
+      "waiting": "Aguardando resposta",
+      "idle": "Ocioso",
+      "failed": "Com erro"
+    },
+    "askedBy": "Pedida por {{requester}}",
+    "untitled": "Tarefa sem título",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Estes arquivos estão no seu computador. Abra-os lá.",
@@ -306,6 +341,8 @@
     },
     "allowMemberInvites": "Permitir que todos convidem amigos",
     "allowMemberInvitesHint": "Quando ativado, todos os membros do grupo podem convidar amigos. Só o proprietário e os administradores podem alterar esta opção.",
+    "allowMemberMentionAll": "Permitir que todos os membros usem @todos",
+    "allowMemberMentionAllHint": "Quando ativado, todos os membros podem usar @todos; quando desativado, apenas o proprietário e os administradores. Só o proprietário e os administradores podem alterar esta opção.",
     "allowMentionAllBots": "Permitir @todos os amigos",
     "allowMentionAllBotsHint": "Só o proprietário do grupo pode alterar. Todos os amigos podem responder; cuidado em grupos grandes. Não afeta a IA que responde em seu nome.",
     "notifications": {
@@ -345,6 +382,7 @@
     "groupDissolved": "Este grupo foi dissolvido. Você ainda pode ler o histórico disponível.",
     "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
     "allBotsMentionDisabled": "O proprietário do grupo ainda não ativou @Todos os amigos.",
+    "allHumansMentionForbidden": "Apenas o dono do grupo e os administradores podem usar @todos.",
     "turnAlreadyStarted": "Este amigo já começou e não pode ser pulado",
     "stopOwnershipUnknown": "Não foi possível parar parte do trabalho porque não foi possível verificar quem o solicitou.",
     "nothingToStop": "Não há trabalho em andamento para parar."
@@ -354,6 +392,7 @@
     "failedStep": "A etapa {{step}} não foi concluída"
   },
   "server": {
+    "cloudReadOnly": "Este computador ainda não pode responder em conversas em grupo. Você pode ver e gerenciar este grupo.",
     "attachmentTooLarge": "Os anexos do grupo devem ter no máximo {{size}} MB. Escolha um arquivo menor.",
     "offline": "Não foi possível conectar à conversa em grupo. Tente novamente.",
     "loadFailed": "Não foi possível carregar esta conversa em grupo agora. Tente novamente.",
@@ -436,7 +475,39 @@
     "sidebarOther": "{{name}} compartilhou uma resposta de tópico",
     "shareFailed_many": "{{count}} respostas estão no tópico, mas não foi possível enviá-las à conversa principal.",
     "replyCount_many": "{{count}} respostas",
-    "newReplies_many": "{{count}} novas respostas"
+    "newReplies_many": "{{count}} novas respostas",
+    "openIndex": "Tópicos",
+    "indexTitle": "Tópicos",
+    "filterAria": "Filtrar tópicos",
+    "filterMine": "Para mim",
+    "filterAll": "Todos",
+    "searchPlaceholder": "Buscar tópicos, respostas ou membros",
+    "clearSearch": "Limpar busca",
+    "listRecent": "Recentes",
+    "indexParticipatedTag": "Participou",
+    "indexMentionedTag": "Mencionado",
+    "indexEmptyMine": "Ainda não há tópicos em que você participou ou foi mencionado",
+    "indexEmptyAll": "Ainda não há tópicos neste grupo",
+    "indexEmptySearch": "Nenhum tópico correspondente",
+    "viewAllThreads": "Ver todos os tópicos",
+    "emptyReply": "Sem texto",
+    "listNews": "Novas respostas",
+    "hintOne": "Novas respostas em um tópico",
+    "hintMany_one": "Novas respostas em {{count}} tópico",
+    "hintMany_many": "Novas respostas em {{count}} tópicos",
+    "hintMany_other": "Novas respostas em {{count}} tópicos",
+    "syncingHistory": "Carregando tópicos anteriores…",
+    "rootKind": {
+      "task": "Tarefa",
+      "image": "Imagem",
+      "video": "Vídeo",
+      "audio": "Áudio",
+      "file": "Arquivo",
+      "share": "Resposta compartilhada",
+      "card": "Cartão"
+    },
+    "selectText": "Selecionar texto",
+    "repliedToTopic": "Respondeu ao tópico"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -511,6 +582,8 @@
     }
   },
   "groupSettings": {
+    "assistantComputer": "Computador de execução",
+    "chooseComputer": "Selecionar computador",
     "tabSettings": "Configurações",
     "youAreOwner": "Você é o proprietário",
     "youAreAdmin": "Você é administrador",
@@ -551,7 +624,10 @@
     "accessNone": "Somente o proprietário",
     "accessChat": "Somente a conversa do grupo",
     "accessTools": "Pode usar ferramentas e informações",
+    "memberPermissions": "Permissões dos membros",
     "replies": "Como os amigos respondem",
+    "assistant": "Cindy do grupo",
+    "assistantHint": "Trabalha no computador de quem a @menciona.",
     "replyModeMentionedNote": "Os amigos ficam em silêncio, a menos que alguém os @mencione.",
     "work": "Divisão do trabalho",
     "organizerHint": "Decide quem executa cada etapa. Por padrão, essa função fica com o primeiro amigo.",
@@ -605,6 +681,7 @@
     "resetAvatar": "Usar foto da conta",
     "avatarFailed": "Não foi possível alterar sua foto neste grupo. Tente novamente.",
     "inviteLinkNote": "Envie o link a um amigo. Essa pessoa entra depois de confirmar.",
+    "publicAddressHint": "Este é o link público do grupo. Todos os membros compartilham o mesmo.",
     "copy": "Copiar",
     "close": "Fechar",
     "copied": "Link de convite copiado",
@@ -620,6 +697,7 @@
     "inviteLink": "Link de convite",
     "pasteLink": "Colar link de convite",
     "invitedBy": "Convidado por {{name}}",
+    "publicGroup": "Grupo público: qualquer pessoa com este link pode entrar",
     "accept": "Aceitar e entrar",
     "previewInvite": "Continuar",
     "loadingInvite": "Carregando convite…",
@@ -656,5 +734,23 @@
   },
   "memberCount_many": "{{count}} membros",
   "waitingForOwner": "Aguardando confirmação",
-  "externalBadge": "Externo"
+  "externalBadge": "Externo",
+  "reaction": {
+    "add": "Adicionar reação",
+    "count": "{{emoji}} · {{count}} reações",
+    "failed": "Não foi possível atualizar a reação. Tente novamente."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "Mais {{count}} reações",
+    "morePicker": "Mais reações",
+    "pickerTitle": "Adicionar reação",
+    "detailsTitle": "Reações",
+    "addMine": "Reagir com {{emoji}}",
+    "removeMine": "Remover {{emoji}}",
+    "loadReactorsFailed": "Não foi possível carregar quem reagiu",
+    "unknownMember": "Membro",
+    "you": "Você",
+    "formerMember": "Ex-membro"
+  }
 }

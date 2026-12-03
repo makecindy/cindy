@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { WorktreeUnmergedIndexError } from '../worktree/contentSnapshot';
+import { WorktreeSubmoduleError } from '../worktree/resourceSafety';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
 import { deferRecycle, MAX_RECYCLE_FAILED_WORK_MS, recycleFailureReason, recyclePolicy } from '../worktree/recyclePolicy';
 
@@ -26,7 +28,7 @@ describe('worktree recycle retry budget', () => {
     deferRecycle(value, 'keep-sentinel', 100);
     expect(recyclePolicy(value).state).toBe('kept');
   });
-  it.each(['archive-integrity', 'ENOSPC', 'EACCES', 'directory-replaced'])('pauses %s without burning more attempts', (reason) => {
+  it.each(['archive-integrity', 'unmerged-conflict', 'submodule-unsupported', 'ENOSPC', 'EACCES', 'directory-replaced'])('pauses %s without burning more attempts', (reason) => {
     const value = record(); deferRecycle(value, reason, 100);
     expect(recyclePolicy(value).state).toBe('paused');
   });
@@ -36,8 +38,12 @@ describe('worktree recycle retry budget', () => {
     value.reason = 'recycle-failed';
     expect(recyclePolicy(value).state).toBe('paused');
   });
-  it('recognizes exact integrity errors without treating arbitrary errors as permanent', () => {
+  it('recognizes exact integrity, unmerged-conflict, and submodule errors without treating arbitrary errors as permanent', () => {
     expect(recycleFailureReason(new Error('archive content does not match worktree inventory'))).toBe('archive-integrity');
+    expect(recycleFailureReason(new WorktreeUnmergedIndexError())).toBe('unmerged-conflict');
+    expect(recycleFailureReason(new WorktreeSubmoduleError())).toBe('submodule-unsupported');
     expect(recycleFailureReason(new Error('temporary unavailable'))).toBe('recycle-failed');
+    const overflow = Object.assign(new Error('git ls-files failed'), { cause: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' } });
+    expect(recycleFailureReason(overflow)).toBe('git-output-too-large');
   });
 });

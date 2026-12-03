@@ -48,15 +48,16 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     /* BEGIN NETWORK_STATS */
     function networkStats(stats, previous) {
       const rows = [...stats.values()];
-      const video = rows.find(
+      const videos = rows.filter(
         (s) =>
           s.type === "inbound-rtp" &&
           (s.kind === "video" || s.mediaType === "video"),
       );
-      const transport = rows.find(
-        (s) => s.type === "transport" && s.selectedCandidatePairId,
-      );
-      const pair = transport
+      const video = videos[0];
+      const transport = video?.transportId
+        ? stats.get(video.transportId)
+        : rows.find((s) => s.type === "transport" && s.selectedCandidatePairId);
+      const pair = transport?.selectedCandidatePairId
         ? stats.get(transport.selectedCandidatePairId)
         : rows.find(
             (s) =>
@@ -74,35 +75,80 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               direct.includes(remote?.candidateType)
             ? "direct"
             : "video";
-      const sample =
-        video &&
-        Number.isFinite(video.bytesReceived) &&
-        Number.isFinite(video.timestamp)
-          ? {
-              id: video.id,
-              path: pair?.id,
-              bytes: video.bytesReceived,
-              time: video.timestamp,
-            }
-          : null;
-      let bytesPerSecond = null;
+      const counter = (value, signed = false) =>
+        Number.isSafeInteger(value) && (signed || value >= 0) ? value : null;
+      let sample = video && Number.isFinite(video.timestamp)
+        ? {
+            id: video.id,
+            ssrc: video.ssrc,
+            path: pair?.id,
+            bytes: counter(video.bytesReceived),
+            frames: counter(video.framesDecoded),
+            received: counter(video.packetsReceived),
+            lost: counter(video.packetsLost, true),
+            time: video.timestamp,
+            unambiguous: videos.length === 1 && !!transport?.selectedCandidatePairId && !!pair?.id,
+          }
+        : null;
+      let bytesPerSecond = null, decodedFps = null, packetLossPercent = null;
       if (
-        sample &&
-        previous &&
-        sample.id === previous.id &&
-        sample.path === previous.path &&
-        sample.time > previous.time &&
-        sample.bytes >= previous.bytes
-      )
-        bytesPerSecond =
-          ((sample.bytes - previous.bytes) * 1000) /
-          (sample.time - previous.time);
+        sample && previous && sample.id === previous.id &&
+        sample.ssrc === previous.ssrc && sample.path === previous.path
+      ) {
+        const elapsed = sample.time - previous.time;
+        if (elapsed <= 0) sample = null;
+        else {
+          const delta = (metric) => {
+            const value = sample[metric], before = previous[metric];
+            return value !== null && before !== null && value >= before ? value - before : null;
+          };
+          const bytes = delta("bytes");
+          if (bytes !== null) bytesPerSecond = bytes * 1000 / elapsed;
+          // Do not include the interval spanning a suspended viewer or an unknown path.
+          if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
+            const frames = delta("frames"), received = delta("received"), lost = delta("lost");
+            if (frames !== null) decodedFps = frames * 1000 / elapsed;
+            if (received !== null && lost !== null && received + lost > 0)
+              packetLossPercent = lost * 100 / (received + lost);
+          }
+        }
+      }
       const latencyMs =
         Number.isFinite(pair?.currentRoundTripTime) &&
         pair.currentRoundTripTime >= 0
           ? pair.currentRoundTripTime * 1000
           : null;
-      return { transport: route, bytesPerSecond, latencyMs, sample };
+      const pick = (value, allowed) =>
+        typeof value === "string" && allowed.includes(value) ? value : null;
+      const candidateTypes = ["host", "srflx", "prflx", "relay"];
+      const networkTypes = [
+        "ethernet",
+        "wifi",
+        "cellular",
+        "vpn",
+        "bluetooth",
+        "unknown",
+      ];
+      const protocols = ["udp", "tcp", "tls"];
+      const path =
+        local || remote
+          ? {
+              localType: pick(local?.candidateType, candidateTypes),
+              remoteType: pick(remote?.candidateType, candidateTypes),
+              localNetwork: pick(local?.networkType, networkTypes),
+              protocol: pick(local?.protocol, protocols),
+              relayProtocol: pick(local?.relayProtocol, protocols),
+            }
+          : null;
+      return {
+        transport: route,
+        bytesPerSecond,
+        latencyMs,
+        decodedFps,
+        packetLossPercent,
+        sample: sample && [sample.bytes, sample.frames, sample.received, sample.lost].some((value) => value !== null) ? sample : null,
+        route: path,
+      };
     };
 
   /* END NETWORK_STATS */ const stage = find("stage"),
@@ -255,8 +301,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     wheelY = null;
     wheelGrip.style.transform = "translateY(0px)";
   }
-  let statsTimer = null,
-    statsSample = null;
+  listen(document, "visibilitychange", () => resetStats());
   const post = (message) => postMessage({ ...message, epoch });
   const clamp = (v) => Math.max(0, Math.min(1, v));
   let fillHeight = false;
@@ -385,7 +430,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function clipNetworkStatus(r = layout()) {
     const status = find("network-status");
     if (!status) return;
-    if (!nativeVideoActive || status.style.display === "none") {
+    if (!nativeVideoActive || status.style.display === "none" || status.hasAttribute("data-quality")) {
       status.style.clipPath = "";
       return;
     }
@@ -1885,6 +1930,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   /* BEGIN RTC */
 
+  let statsTimer = null,
+    statsSample = null,
+    statsRevision = 0,
+    statsHidden = false;
+  function resetStats() {
+    statsSample = null;
+    statsRevision++;
+  }
+
   let trickleIce = false,
     attemptId = null,
     retries = 0,
@@ -1984,7 +2038,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     attemptId = null;
     clearInterval(statsTimer);
     statsTimer = null;
-    statsSample = null;
+    resetStats();
     if (dc) dc.close();
     if (pc) pc.close();
     pc = null;
@@ -2142,19 +2196,42 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     deadlineTimer = null;
     await startRtc(generation, message.iceServers);
   }
+  function isLinkLocalHostCandidate(line) {
+    const parts = String(line || "")
+      .trim()
+      .split(/\s+/);
+    if (
+      parts.length < 8 ||
+      !parts[0].startsWith("candidate:") ||
+      parts[6] !== "typ" ||
+      parts[7] !== "host"
+    )
+      return false;
+    const address = parts[4].split("%")[0].toLowerCase();
+    const ipv4 = address.startsWith("::ffff:") ? address.slice(7) : address;
+    const octets = /^169\.254\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4);
+    if (octets) return Number(octets[1]) <= 255 && Number(octets[2]) <= 255;
+    return /^fe[89ab][0-9a-f]:/.test(address);
+  }
   async function startRtc(g, servers) {
     try {
-      const rtc = new RTCPeerConnection({ iceServers: servers });
+      const rtc = new RTCPeerConnection({
+        iceServers: servers,
+        bundlePolicy: "max-bundle",
+      });
       pc = rtc;
       dc = rtc.createDataChannel("input-v1");
       rtc.addTransceiver("video", { direction: "recvonly" });
       rtc.addTransceiver("audio", { direction: "recvonly" });
       rtc.onicecandidate = ({ candidate }) => {
-        if (g !== generation || !candidate?.candidate || !trickleIce) return;
-        if (localCandidates.length >= net.maxCandidates) {
-          failRtc("candidate-limit", false);
+        if (
+          g !== generation ||
+          !candidate?.candidate ||
+          !trickleIce ||
+          isLinkLocalHostCandidate(candidate.candidate) ||
+          localCandidates.length >= net.maxCandidates
+        )
           return;
-        }
         localCandidates.push({
           candidate: candidate.candidate,
           sdpMid: candidate.sdpMid,
@@ -2195,27 +2272,39 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         } catch {}
       };
       let readingStats = false;
+      const canSample = () => g === generation && pc === rtc &&
+        rtc.connectionState === "connected" && !document.hidden && !statsHidden;
       statsTimer = setInterval(async () => {
-        if (readingStats || g !== generation) return;
+        if (readingStats || !canSample()) return;
         readingStats = true;
+        const revision = statsRevision;
         try {
           const stats = await rtc.getStats();
-          if (g !== generation || pc !== rtc) return;
+          if (!canSample() || statsRevision !== revision) return;
           const result = networkStats(stats, statsSample);
           statsSample = result.sample;
           post({
             type: "network",
+            attemptId,
             transport: result.transport,
             bytesPerSecond: result.bytesPerSecond,
             latencyMs: result.latencyMs,
+            decodedFps: result.decodedFps,
+            packetLossPercent: result.packetLossPercent,
+            ...(result.route ? { route: result.route } : {}),
           });
         } catch {
+          if (canSample() && statsRevision === revision) {
+            resetStats();
+            post({ type: "network", attemptId, transport: "video" });
+          }
         } finally {
           readingStats = false;
         }
       }, 1000);
       rtc.ontrack = (e) => {
         if (g !== generation) return;
+        if (e.track.kind === "video") resetStats();
         video.srcObject = e.streams[0] || new MediaStream([e.track]);
         video.play().catch(() => {});
       };
@@ -2246,6 +2335,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           return;
         }
         if (rtc.connectionState === "disconnected") {
+          resetStats();
           clearTimeout(stableTimer);
           stableTimer = null;
           if (!disconnectTimer) {
@@ -2397,14 +2487,22 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         retries = 0;
         if (!config.nativeMedia) connect();
         break;
-      // The host kept the stream across a display change: layout only.
+      // The host kept this peer, but the picture may now come from another display.
       case "displayGeometry":
+        resetStats();
         applyDisplayGeometry(message);
+        break;
+      case "statsVisibility":
+        if (statsHidden !== (message.hidden === true)) {
+          statsHidden = message.hidden === true;
+          resetStats();
+        }
         break;
       case "keyboard":
         showKeyboard(message.enabled === true);
         break;
       case "resume":
+        resetStats();
         if (video.srcObject) video.play().catch(() => {});
         break;
       case "releaseInput":
@@ -2442,6 +2540,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         status.textContent =
           typeof message.text === "string" ? message.text : "";
         status.style.display = status.textContent ? "block" : "none";
+        if (message.quality === true) status.setAttribute("data-quality", "");
+        else status.removeAttribute("data-quality");
         for (const key of ["top", "right", "fontSize"]) {
           if (Number.isFinite(message[key]) && message[key] >= 0)
             status.style[key] = message[key] + "px";

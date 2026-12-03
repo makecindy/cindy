@@ -1,6 +1,7 @@
 {
   "permission": {
     "install": "Instalar",
+    "installSourceUnverified": "Este computador não informou o repositório deste marketplace personalizado, então não dá para instalar pelo celular. Você pode atualizar a Cindy nesse computador, atualizar este marketplace e pedir ao Agent para tentar de novo; aqui você só pode recusar. Para instalar, confirme no computador.",
     "mcpComplete": "Concluído",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -119,7 +120,22 @@
       "tooShort": "Digite pelo menos {{count}} caracteres.",
       "tooLong": "Digite no máximo {{count}} caracteres."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Pulada",
+    "answeredByCollaborator": "Respondido por outro membro",
+    "answeredByCollaboratorNamed": "Respondido por {{name}}",
+    "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Responder agora",
+    "cancelFollowUp": "Cancelar",
+    "sendFollowUp": "Enviar resposta",
+    "followUpDisclaimer": "Esta pergunta expirou. Sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+    "answeredByOwner": "Respondido pelo proprietário",
+    "closeAllAsync": "Fechar tudo",
+    "jumpToSourceImages": "Ver imagens relacionadas",
+    "jumpToSourceContext": "Ir para a pergunta original",
+    "followedUpBelow": "Respondido abaixo",
+    "followUpSending": "Enviando resposta…",
+    "addFollowUp": "Complementar"
   },
   "kinds": {
     "permission": {
@@ -212,7 +228,7 @@
     "goalObjectiveAccessibility": "Conteúdo do objetivo",
     "goalPlaceholder": "O que você quer alcançar? O Agent continua trabalhando nesse objetivo até concluí-lo ou atingir um limite.",
     "advancedSettings": "Configurações avançadas",
-    "limitsHint": "Se não forem alterados, serão usados os limites padrão do computador remoto; o objetivo para automaticamente quando qualquer limite é atingido e pode ser interrompido manualmente a qualquer momento; \"Ilimitado\" significa que nenhum limite foi definido.",
+    "limitsHint": "Se não forem alterados, serão usados os limites padrão do computador remoto; o objetivo para automaticamente quando qualquer limite é atingido e pode ser interrompido manualmente a qualquer momento; “Ilimitado” significa que nenhum limite foi definido.",
     "maxTurns": "Máximo de turnos",
     "tokenBudget": "Limite de tokens",
     "noProgressLimit": "Limite sem progresso",
@@ -274,6 +290,7 @@
     "inlineFormActionGeneric": "Insira uma configuração no seu computador"
   },
   "inputHandoff": {
+    "refreshVerification": "Atualizar código QR",
     "originWarning": {
       "insecure": "Esta página não usa uma conexão segura. O que você inserir pode ser lido por outras pessoas.",
       "ip-address": "Esta página usa um endereço IP em vez de um domínio. Verifique se é o site esperado.",

@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "調校",
+    "chooseToAdjust": "擇模型以調校",
+    "useModel": "用此模型",
+    "otherModels": "其餘模型（{{count}}）",
     "title": "模型",
     "permissionTitle": "權柄",
     "searchAccessibility": "尋模型",
@@ -92,8 +96,8 @@
     "remoteProvider": "{{provider}} · {{device}}",
     "remoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
     "providerGroup": "{{provider}} · {{group}}",
-    "groupBadge_one": "供方組 · {{count}} 機",
-    "groupBadge_other": "供方組 · {{count}} 機",
+    "groupBadge_one": "機組 · {{count}} 機",
+    "groupBadge_other": "機組 · {{count}} 機",
     "harness": "Harness",
     "restoreRecommended": "復所薦",
     "saveFailed": "存之未成，請再試。",
@@ -110,23 +114,43 @@
     "quotaResetSoon": "將重置",
     "quotaResetIn": "{{duration}}後復初",
     "quotaAverageHint": "週限額 · 諸名籍等權均值",
-    "quotaResetHint": "依今耗速，重置或尚有餘：距 24 小時以內示黃，6 小時以內示紅。"
+    "quotaResetHint": "依今耗速，重置或尚有餘：距 24 小時以內示黃，6 小時以內示紅。",
+    "mixed": {
+      "current": "方用",
+      "sources": "諸源",
+      "expiringShort": "將屆期",
+      "expiringTitle_one": "{{count}} 份配額將屆期而未盡",
+      "expiringTitle_other": "{{count}} 份配額將屆期而未盡",
+      "expiringMore_one": "另有 {{count}} 份",
+      "expiringMore_other": "另有 {{count}} 份",
+      "expiringHint": "重置則不存，宜及今用之。",
+      "memberNote": "{{name}}：{{note}}",
+      "off": "未用",
+      "unreadable": "餘額不可讀"
+    },
+    "brandTabs": "依廠家而擇"
   },
   "modelGroups": {
     "title": "模型組",
+    "routing": "智慧路由",
     "sourceCount_one": "{{count}} 源",
     "sourceCount_other": "{{count}} 源",
     "strategy": {
-      "expiring": "將廢者先用",
-      "order": "依序",
+      "expiring": "自擇",
+      "order": "依序而用",
       "rotate": "輪值",
       "cheapest": "最省",
-      "drain": "盡而後易",
-      "headroom": "餘多者先",
-      "weighted": "依權"
+      "drain": "盡其一再易",
+      "headroom": "所餘最多者先",
+      "weighted": "按比例分"
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "已於此路停用",
+      "unavailable": "未連線，或此模型今不可擇",
+      "limited": "限額已盡",
+      "tight": "五小時限額將滿，姑不用",
+      "noVision": "訊中有圖，彼不能觀圖",
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
       "expiring": "依限額居首",
       "order": "居首之可用者",
@@ -140,18 +164,37 @@
       "drainNext": "前源已盡或不可用，易至此",
       "headroom": "餘額最多",
       "headroomQuota": "限額尚餘 {{left}}%，多於諸源",
-      "weighted": "依權此番分至彼",
+      "weighted": "按比例此番分至彼",
       "exceptionImage": "訊中有圖，唯於能觀圖之源中擇",
       "exceptionImageFallback": "訊中有圖，然無能觀圖之源，照常擇之",
       "exceptionHours": "此時段改行「{{name}}」",
-      "separator": "；"
+      "separator": "；",
+      "usageHabit": "循平素所用之慣，先擇此源",
+      "usageHabitQuota": "循平素所用之慣，先擇此源（尚餘 {{left}}%）",
+      "autoBalance": "他源限額偏緊或正繁忙，故先以此分擔",
+      "autoBalanceQuota": "權衡餘量與負載，先擇此源（尚餘 {{left}}%）",
+      "lessBusy": "他源方有事務在行，先用此閒源",
+      "paygFallback": "訂閱與共享皆暫不可用，暫以按量之源兜底"
     },
     "picker": {
       "switched": "「{{name}}」已將此差事易為 {{model}}",
       "switchUnavailable": "「{{name}}」今無可供此差事之源，模型未易。",
-      "chooseUnavailable": "「{{name}}」今無可用之源，未取之。"
+      "selectedRouteUnavailable": "所擇路由暫無可用之源，訊息未發。",
+      "chooseUnavailable": "「{{name}}」今無可用之源，未取之。",
+      "managedBy": "今由「{{name}}」常管",
+      "detach": "解管",
+      "detached": "已解智慧路由常管，仍用今之模型",
+      "autoTab": "自動",
+      "routeDefault": "路定",
+      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
+      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
     },
-    "anotherDevice": "他機"
+    "anotherDevice": "他機",
+    "sourceRouteTitle_one": "{{name}} · 智慧路由（{{count}} 源）",
+    "sourceRouteTitle_other": "{{name}} · 智慧路由（{{count}} 源）",
+    "switchOffer": {
+      "button": "易為 {{model}} 並續行"
+    }
   },
   "pluginEngines": {
     "genericName": "法器引擎",

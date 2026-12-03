@@ -75,6 +75,19 @@ export interface SchedulerWaitingSchedule {
   waitingSince: number;
 }
 
+/** 连续顺延、尚未真正执行的任务（原因见 lastReason）。 */
+export interface SchedulerDeferredSchedule {
+  scheduleId: string;
+  scheduleName: string;
+  targetSessionId?: string;
+  /** 本轮连续被顺延的次数（>= 1）。 */
+  count: number;
+  /** 本轮连续顺延开始的时间戳（毫秒）。 */
+  firstAt: number;
+  /** 最近一次顺延原因（如 'session-running' / 'user-active' / 'queue-wait-timeout'）。 */
+  lastReason?: string;
+}
+
 /**
  * Scheduler 的瞬时运行快照。通过 IPC 查询并在变化时推送给 renderer；不写数据库。
  */
@@ -92,6 +105,8 @@ export interface SchedulerRuntimeSnapshot {
   maxConcurrentRuns: number;
   inFlightRuns: SchedulerInflightRun[];
   waitingSchedules: SchedulerWaitingSchedule[];
+  /** 当前处于连续顺延状态的调度列表；旧端快照可能省略。 */
+  deferredSchedules?: SchedulerDeferredSchedule[];
 }
 
 /**
@@ -159,10 +174,15 @@ export interface ScheduleWebhookTrigger {
   events?: string[];
   /** 发送方：预设及是否签名，或自定义格式。缺省等于 GitHub 预设并签名。 */
   source?: ScheduleWebhookSource;
+  /** 事件触发次数熔断上限（1–1000）。累计派发满该次数后自动暂停调度；缺省表示不限。 */
+  maxRuns?: number;
 }
 
-/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。 */
-export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId'> & { endpointId?: string };
+/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。maxRuns 省略保留，null 清除。 */
+export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId' | 'maxRuns'> & {
+  endpointId?: string;
+  maxRuns?: number | null;
+};
 
 /** 只含路由所需的扁平元数据；请求正文不落盘，任务需要细节时自行查询。 */
 export interface ScheduleWebhookEvent {
@@ -175,6 +195,18 @@ export interface ScheduleWebhookEvent {
   headSha?: string;
   conclusion?: string;
   receivedAt: number;
+  /** 插件事件：宿主根据真实插件身份生成的来源 `plugin:<id>`；Webhook 事件没有。 */
+  source?: string;
+  /** 插件事件：上游发生时间（毫秒）。 */
+  occurredAt?: number;
+  /** 插件事件：插件提交的简短说明，不可信。 */
+  subject?: string;
+  /** 插件事件：插件提交的平坦字段（有界副本），不可信。 */
+  fields?: Record<string, string | number | boolean>;
+  /** 插件事件的字段超出保存预算、有部分被截掉或丢弃。 */
+  fieldsTruncated?: true;
+  /** 插件事件：因保存预算而未放入 fields 的字段名，避免重验条件时把已丢弃字段误判为缺失。 */
+  omittedFields?: string[];
 }
 
 /**
@@ -226,13 +258,26 @@ export type PreRunHookRunStatus = 'passed' | 'skipped' | 'failed' | 'timed_out' 
 /** 前置检查对本轮任务的最终判定。 */
 export type PreRunHookDecision = 'run' | 'skip' | 'block';
 
+export interface PluginAutomationHostCheck {
+  reason: 'HOST_VERIFIED' | 'HOST_NOT_SELECTED' | 'HOST_MISMATCH' | 'HOST_UNAVAILABLE' | 'HOST_LEASE_DENIED'
+    | 'HOST_EXECUTION_TARGET_INVALID' | 'HOST_CONTEXT_CHANGED';
+  attemptedDeviceId?: string;
+  selectedDeviceName?: string | null;
+  /** This check ran without a hook script. */
+  hostOnly?: true;
+}
+
 /**
  * 单轮前置检查的结构化结果。它独立于 agent 的 resultText：检查可能在创建 session
  * 之前就失败，也可能通过后继续得到正常的 agent 结果。
  */
 export interface PreRunHookRunResult {
+  /** Structured details from this run's plugin automation host check. */
+  automationHost?: PluginAutomationHostCheck;
   /** Explicit successful check, including a healthy no-work skip. Optional for old hooks. */
   checkSucceeded?: true;
+  /** Transient auto-retrying precheck failure suppressed within its grace window (born read, no notify/bump). */
+  transientQuiet?: true;
   /** Optional structured PR check output, annotated on the executing host. */
   prCheckDiagnosis?: unknown;
   status: PreRunHookRunStatus;
@@ -382,6 +427,8 @@ export interface Schedule {
   createdAt: number;
   updatedAt: number;
   lastFiredAt?: number;
+  /** Persistent generation of the schedule used to distinguish replan receipts across instances. */
+  scheduleRevision?: number;
   /** 上一次终态完成（success/failed/aborted）的时间戳。从未跑完过 = undefined。 */
   lastFinishedAt?: number;
   nextFireAt?: number;
@@ -485,7 +532,8 @@ export interface ScheduleRunMoney {
 
 export interface CreateScheduleInput {
   name: string;
-  prompt: string;
+  /** Required for Agent execution. A script can omit it. */
+  prompt?: string;
   /** Release-compat tombstone（见 JobType 注释）。新建恒为 'prompt'，可省略。 */
   jobType?: JobType;
   /** Release-compat tombstone：老 issue-triage 的 JSON 配置；新代码不读不写。 */
@@ -559,7 +607,7 @@ export interface ListFilter {
 export type SchedulerEvent =
   | { type: 'fired'; scheduleId: string; runId: string; silent?: boolean }
   | { type: 'completed'; scheduleId: string; runId: string; sessionId: string; silenced?: boolean }
-  | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string }
+  | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string; silenced?: boolean }
   /**
    * In-flight run 已被标记静默。该事件早于后续 agent done/completed 收口,
    * 消费方用它抑制普通 session completion attention；completed.silenced
@@ -577,7 +625,7 @@ export type SchedulerEvent =
    * ephemeral runningById)需要据此清掉"运行中"态,否则 chip 会卡在 running 直到下一次
    * 真 run 完成。携带 runId 让消费方精确匹配它当初因 'fired' 记下的那一条。
    */
-  | { type: 'deferred'; scheduleId: string; runId: string }
+  | { type: 'deferred'; scheduleId: string; runId: string; deferReason?: string; consecutiveDeferrals?: number }
   /**
    * 本次 fire 被前置检查脚本（preRunHook exit 2）拦截跳过：未启动 agent、零 token。
    * 与 'deferred' 的区别：run 记录**保留**（status='skipped'，生而已读），照常按
@@ -599,7 +647,7 @@ export type SchedulerEvent =
    * 让 UI 能在 run 还在 running 状态时就拿到 sessionId，"Open session" 按钮即时可用。
    */
   | { type: 'session-bound'; scheduleId: string; runId: string; sessionId: string }
-  | { type: 'changed'; scheduleId: string }
+  | { type: 'changed'; scheduleId: string; projectTeammateIds?: string[] | null }
   /** in-flight 数量或并发闸门等待队列发生变化。 */
   | { type: 'runtime-state'; snapshot: SchedulerRuntimeSnapshot }
   /** 主进程在标记某个 schedule 下的已完成 run 为已读后广播，让 sidebar 未读 badge 重新拉数。 */

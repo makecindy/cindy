@@ -23,6 +23,7 @@ import {
   DeviceLinkClient,
   DeviceLinkError,
   isProviderAccessDeniedError,
+  normalizeAgentNetReportedName,
   PROVIDER_SHARE_RELAY_CAPABILITY,
   parseProviderSharePeer,
   providerShareLinkRegion,
@@ -55,8 +56,16 @@ const WS_PATH = '/api/device-link/ws';
 /** 凭证 24 小时过期；提前一小时轮换。 */
 const CREDENTIAL_REFRESH_MARGIN_MS = 60 * 60_000;
 const SESSION_REFRESH_MS = 12 * 60 * 60_000;
-/** 尚无分享时也定期发现账号在其它电脑新接受的分享，不建立空 relay。 */
-const EMPTY_DISCOVERY_MS = 5 * 60_000;
+/** 尚无分享时也定期发现账号在其它电脑新接受的分享，不建立空 relay；拉长间隔并加随机抖动，避免同账号多机齐射撞 429。 */
+const EMPTY_DISCOVERY_MIN_MS = 30 * 60_000;
+const EMPTY_DISCOVERY_JITTER_MS = 30 * 60_000;
+const FAILURE_BACKOFF_BASE_MS = 60_000;
+const FAILURE_BACKOFF_MAX_MS = 30 * 60_000;
+const FAILURE_BACKOFF_JITTER_RATIO = 0.25;
+const RATE_LIMIT_BACKOFF_BASE_MS = 5 * 60_000;
+const RATE_LIMIT_BACKOFF_MAX_MS = 60 * 60_000;
+const RATE_LIMIT_JITTER_MIN_MS = 60_000;
+const RATE_LIMIT_JITTER_MAX_MS = 5 * 60_000;
 const ONLINE_WAIT_MS = 8_000;
 const MARKER_FILE = 'provider-share-regions.json';
 const GROUP_RECOVERY_INTERVAL_MS = 30_000;
@@ -78,12 +87,25 @@ interface RegionState {
   timer: ReturnType<typeof setTimeout> | null;
   /** 连续失败次数，用于退避重试(网络或对方区域暂时不可用时不让分享整段消失)。 */
   failures: number;
+  /** 连续 429 限流次数，独立于普通瞬时错误以维持更长冷却上限。 */
+  rateLimitFailures: number;
   lastFailureWasNetwork: boolean;
   loaded: boolean;
   listConfirmed: boolean;
   /** Request start of the last successful authoritative list for this region. */
   viewAnchor: ViewAnchor | null;
   requestRevision: number;
+}
+
+interface RateLimitCooldown {
+  wallUntil: number;
+  monoUntil: number;
+  failures: number;
+}
+
+interface RateLimitFailure {
+  rateLimited: boolean;
+  retryAt?: number;
 }
 
 interface Runtime {
@@ -107,6 +129,90 @@ let runtime: Runtime | null = null;
 let userDataDir: string | null = null;
 let markerWrites: Promise<void> = Promise.resolve();
 let viewAnchorSequence = 0;
+/** 按 (account, region) 保留 429 冷却，避免同账号非显式重启或焦点事件重置限流退避。 */
+const rateLimitCooldowns = new Map<string, RateLimitCooldown>();
+
+function randomJitterMs(spanMs: number): number {
+  if (spanMs <= 0) return 0;
+  const unit = Math.min(Math.max(Math.random(), 0), 1);
+  return Math.floor(unit * spanMs);
+}
+
+function rateLimitKey(account: string, region: Region): string {
+  return `${account}:${region}`;
+}
+
+function getActiveRateLimitCooldown(account: string, region: Region): { remainingMs: number; failures: number } | null {
+  const key = rateLimitKey(account, region);
+  const entry = rateLimitCooldowns.get(key);
+  if (!entry) return null;
+  // 墙钟与单调钟任一到点即解除：系统睡眠不多等，时钟回拨不拉长等待。
+  const remainingMs = Math.max(0, Math.min(entry.wallUntil - Date.now(), entry.monoUntil - performance.now()));
+  if (remainingMs <= 0) {
+    rateLimitCooldowns.delete(key);
+    return null;
+  }
+  return { remainingMs, failures: entry.failures };
+}
+
+function recordRateLimitCooldown(account: string, region: Region, delayMs: number, failures: number): void {
+  const nowWall = Date.now();
+  const nowMono = performance.now();
+  for (const [key, entry] of rateLimitCooldowns) {
+    if (Math.min(entry.wallUntil - nowWall, entry.monoUntil - nowMono) <= 0) {
+      rateLimitCooldowns.delete(key);
+    }
+  }
+  if (delayMs <= 0) return;
+  const key = rateLimitKey(account, region);
+  const existing = rateLimitCooldowns.get(key);
+  const wallUntil = Math.max(existing?.wallUntil ?? 0, nowWall + delayMs);
+  const monoUntil = Math.max(existing?.monoUntil ?? 0, nowMono + delayMs);
+  rateLimitCooldowns.set(key, {
+    wallUntil,
+    monoUntil,
+    failures: Math.max(existing?.failures ?? 0, failures),
+  });
+}
+
+function clearRateLimitCooldown(account: string, region: Region): void {
+  rateLimitCooldowns.delete(rateLimitKey(account, region));
+}
+
+function readRateLimitFailure(error: unknown): RateLimitFailure {
+  if (!error || typeof error !== 'object') return { rateLimited: false };
+  const row = error as { code?: unknown; statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown };
+  const status = row.statusCode ?? row.status ?? row.httpStatus;
+  const retryAt = typeof row.retryAt === 'number' && Number.isFinite(row.retryAt) ? row.retryAt : undefined;
+  const rateLimited = status === 429 || row.code === 'RATE_LIMITED' || (retryAt !== undefined && retryAt > Date.now());
+  return { rateLimited, retryAt };
+}
+
+function computeFailureBackoffMs(
+  target: RegionState,
+  rateLimit: RateLimitFailure,
+  now: number,
+  nextFailures: number,
+  nextRateLimitFailures: number,
+): number {
+  if (rateLimit.rateLimited) {
+    const confirmedEmpty = target.loaded && target.shares.length === 0;
+    const expMs = confirmedEmpty
+      ? Math.min(RATE_LIMIT_BACKOFF_MAX_MS, EMPTY_DISCOVERY_MIN_MS * 2 ** Math.min(nextRateLimitFailures - 1, 2))
+      : Math.min(RATE_LIMIT_BACKOFF_MAX_MS, RATE_LIMIT_BACKOFF_BASE_MS * 2 ** Math.min(nextRateLimitFailures - 1, 4));
+    const retryAfterMs = rateLimit.retryAt !== undefined
+      ? Math.min(RATE_LIMIT_BACKOFF_MAX_MS, Math.max(0, rateLimit.retryAt - now))
+      : 0;
+    const baseMs = Math.max(expMs, retryAfterMs);
+    const jitterSpan = Math.min(
+      RATE_LIMIT_JITTER_MAX_MS,
+      Math.max(RATE_LIMIT_JITTER_MIN_MS, Math.round(baseMs * FAILURE_BACKOFF_JITTER_RATIO)),
+    );
+    return baseMs + randomJitterMs(jitterSpan);
+  }
+  const baseMs = Math.min(FAILURE_BACKOFF_MAX_MS, FAILURE_BACKOFF_BASE_MS * 2 ** Math.min(nextFailures - 1, 5));
+  return baseMs + randomJitterMs(Math.round(baseMs * FAILURE_BACKOFF_JITTER_RATIO));
+}
 
 function makeViewAnchor(region: Region, wall: number, mono: number): ViewAnchor {
   const order = ++viewAnchorSequence;
@@ -258,6 +364,7 @@ async function peerRequest(
   body: unknown,
   credential?: string,
 ): Promise<Record<string, unknown>> {
+  let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
@@ -272,6 +379,7 @@ async function peerRequest(
       cache: 'no-store',
       logLabel: API_PREFIX,
       redactErrorDetails: true,
+      onRetryAfter: (retryAt) => { observedRetryAt = retryAt; },
       allowedRedactedErrorCodes: [
         'NOT_FOUND', 'CONFLICT', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'BAD_REQUEST', 'RATE_LIMITED',
         'PROVIDER_SHARE_LINK_USED', 'PROVIDER_SHARE_LINK_EXPIRED', 'PROVIDER_SHARE_SELF', 'PROVIDER_SHARE_ALREADY_MEMBER',
@@ -281,7 +389,16 @@ async function peerRequest(
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid provider share response');
     return value as Record<string, unknown>;
   } catch (error) {
-    rethrowProviderShareError(error);
+    try {
+      rethrowProviderShareError(error);
+    } catch (mappedError) {
+      if (observedRetryAt !== undefined && mappedError && typeof mappedError === 'object') {
+        const row = mappedError as { statusCode?: unknown; retryAt?: unknown };
+        if (row.statusCode === undefined) row.statusCode = 429;
+        if (row.retryAt === undefined) row.retryAt = observedRetryAt;
+      }
+      throw mappedError;
+    }
   }
 }
 
@@ -315,7 +432,7 @@ async function recoverExistingMembership(rt: Runtime | null, region: Region, err
   // 已确认的往来先落盘：暂时断网或重启后仍可沿原退避路径恢复。
   await writeMarker(rt.account, region, true, false, () => current(rt)).catch((error) =>
     log.warn('cross-region marker write failed', { error: String(error) }));
-  if (current(rt)) await refreshRegion(rt, region);
+  if (current(rt)) await refreshRegion(rt, region, { force: true });
 }
 
 /** An invitation belongs to the account/runtime that began it, including before startup. */
@@ -423,7 +540,7 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     },
     getHello: () => ({
       capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY],
-      deviceName: deviceName(),
+      deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,
       appVersion: app.getVersion(),
       // 这条连接只用来使用别人分享的供应商，本机不接受对方区域的任何控制。
@@ -453,33 +570,54 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
   return client;
 }
 
+function scheduleRetry(rt: Runtime, state: RegionState, delayMs: number): void {
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = null;
+  if (!current(rt)) return;
+  state.timer = setTimeout(() => { void refreshRegion(rt, state.region); }, Math.max(0, delayMs));
+  (state.timer as { unref?: () => void }).unref?.();
+}
+
 function scheduleRefresh(rt: Runtime, state: RegionState): void {
   if (state.timer) clearTimeout(state.timer);
   state.timer = null;
   if (!current(rt)) return;
-  state.timer = setTimeout(() => { void refreshRegion(rt, state.region); },
-    state.shares.length > 0 ? SESSION_REFRESH_MS : EMPTY_DISCOVERY_MS);
+  const baseDelay = state.shares.length > 0
+    ? SESSION_REFRESH_MS
+    : EMPTY_DISCOVERY_MIN_MS + randomJitterMs(EMPTY_DISCOVERY_JITTER_MS);
+  const cooldown = getActiveRateLimitCooldown(rt.account, state.region);
+  const delay = cooldown ? Math.max(baseDelay, cooldown.remainingMs) : baseDelay;
+  state.timer = setTimeout(() => { void refreshRegion(rt, state.region); }, delay);
   (state.timer as { unref?: () => void }).unref?.();
 }
 
 function initialRegionState(region: Region, loaded = false): RegionState {
-  return { region, apiBase: '', credential: null, expiresAt: 0, shares: [], client: null, refreshing: null, refreshingRevision: 0, timer: null, failures: 0, lastFailureWasNetwork: false, loaded, viewAnchor: null, requestRevision: 0,
+  return { region, apiBase: '', credential: null, expiresAt: 0, shares: [], client: null, refreshing: null, refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded, viewAnchor: null, requestRevision: 0,
     listConfirmed: false };
 }
 
 /** 用新名片换取这台电脑在对方区域的分享列表与连接凭证。 */
-function refreshRegion(rt: Runtime, region: Region): Promise<void> {
+function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean }): Promise<void> {
   let state = rt.regions.get(region);
   if (state?.refreshing) {
     // 新申请获批后的刷新不能仅等待旧一轮；排在旧请求后补读，不提前查询待审批申请。
     return state.refreshingRevision === state.requestRevision ? state.refreshing
-      : state.refreshing.then(() => current(rt) ? refreshRegion(rt, region) : undefined);
+      : state.refreshing.then(() => current(rt) ? refreshRegion(rt, region, options) : undefined);
   }
   if (!state) {
     state = initialRegionState(region);
     rt.regions.set(region, state);
   }
   const target = state;
+  if (!options?.force) {
+    const cooldown = getActiveRateLimitCooldown(rt.account, region);
+    if (cooldown) {
+      target.failures = Math.max(target.failures, cooldown.failures);
+      target.rateLimitFailures = Math.max(target.rateLimitFailures, cooldown.failures);
+      scheduleRetry(rt, target, cooldown.remainingMs);
+      return Promise.resolve();
+    }
+  }
   if (target.timer) clearTimeout(target.timer);
   target.timer = null;
   const revision = target.requestRevision;
@@ -499,7 +637,7 @@ function refreshRegion(rt: Runtime, region: Region): Promise<void> {
       const value = await peerRequest(base, '/session', {
         identityCard,
         deviceId,
-        deviceName: deviceName(),
+        deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
         platform: process.platform,
       });
       if (!isCurrent()) return;
@@ -508,6 +646,8 @@ function refreshRegion(rt: Runtime, region: Region): Promise<void> {
       const expiresAt = credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
       state = target;
       state.failures = 0;
+      state.rateLimitFailures = 0;
+      clearRateLimitCooldown(rt.account, region);
       state.apiBase = base;
       state.credential = credential;
       state.expiresAt = expiresAt;
@@ -532,10 +672,25 @@ function refreshRegion(rt: Runtime, region: Region): Promise<void> {
       scheduleRefresh(rt, state);
       rt.events.changed();
     } catch (error) {
+      const rateLimit = readRateLimitFailure(error);
+      const nextFailures = target.failures + 1;
+      const nextRateLimitFailures = rateLimit.rateLimited ? target.rateLimitFailures + 1 : target.rateLimitFailures;
+      const delayMs = computeFailureBackoffMs(target, rateLimit, Date.now(), nextFailures, nextRateLimitFailures);
+      if (rateLimit.rateLimited) {
+        // 即使本次请求因代次变更或切号而过时，429 仍是原账号在对方区域的真实限流证据。
+        recordRateLimitCooldown(rt.account, region, delayMs, nextRateLimitFailures);
+      }
       if (isCurrent()) {
         const wasConfirmed = target.listConfirmed;
         target.listConfirmed = false;
-        log.warn('cross-region session refresh failed', { region, error: error instanceof Error ? error.message : String(error) });
+        const activeCooldown = getActiveRateLimitCooldown(rt.account, region);
+        const effectiveDelayMs = activeCooldown ? Math.max(delayMs, activeCooldown.remainingMs) : delayMs;
+        log.warn('cross-region session refresh failed', {
+          region,
+          rateLimited: rateLimit.rateLimited,
+          retryInMs: effectiveDelayMs,
+          error: error instanceof Error ? error.message : String(error),
+        });
         if (isAuthoritativeShareListDenial(error)) {
           // Retire this region's directory immediately. A refusal does not
           // count as a successful membership response for preference cleanup.
@@ -549,13 +704,12 @@ function refreshRegion(rt: Runtime, region: Region): Promise<void> {
         } else if (wasConfirmed) {
           rt.events.changed();
         }
-        // 退避重试：1 → 2 → 4 … 最多 30 分钟；关闭跨区开关等确定性错误同样按退避慢慢重试。
-        target.lastFailureWasNetwork = error instanceof Error
+        // 普通失败按 1 → 2 → 4 … 最多 30 分钟加抖动退避；429 尊重 Retry-After 并维持更长退避与冷却。
+        target.lastFailureWasNetwork = !rateLimit.rateLimited && error instanceof Error
           && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]');
-        target.failures += 1;
-        if (target.timer) clearTimeout(target.timer);
-        target.timer = setTimeout(() => { void refreshRegion(rt, region); }, Math.min(30 * 60_000, 60_000 * 2 ** Math.min(target.failures - 1, 5)));
-        (target.timer as { unref?: () => void }).unref?.();
+        target.failures = nextFailures;
+        target.rateLimitFailures = nextRateLimitFailures;
+        scheduleRetry(rt, target, effectiveDelayMs);
       }
     } finally {
       target.refreshing = null;
@@ -591,10 +745,10 @@ export function stopProviderShareCrossRegion(): void {
   runtime = null;
 }
 
-/** 申请被同意后：在对方区域登记这台电脑并连上。 */
+/** 申请被同意或用户主动触发后：立即在对方区域登记这台电脑并连上。 */
 export function refreshProviderShareCrossRegion(region: Region): Promise<void> {
   const rt = runtime;
-  return rt && current(rt) ? refreshRegion(rt, region) : Promise.resolve();
+  return rt && current(rt) ? refreshRegion(rt, region, { force: true }) : Promise.resolve();
 }
 
 /**
@@ -610,7 +764,7 @@ export function restoreCrossRegionReceivedForRemoteGroup(shareIds: readonly stri
   if (shareIds.every((id) => state?.shares.some((share) => share.shareId === id))) return Promise.resolve();
   if (rt.groupRecovery) return rt.groupRecovery;
   if (state?.refreshing) return state.refreshing;
-  if ((state?.failures && state.timer) || Date.now() < rt.nextGroupRecoveryAt) return Promise.resolve();
+  if ((state?.failures && state.timer) || getActiveRateLimitCooldown(rt.account, region) || Date.now() < rt.nextGroupRecoveryAt) return Promise.resolve();
   rt.nextGroupRecoveryAt = Date.now() + GROUP_RECOVERY_INTERVAL_MS;
   // A previously confirmed empty list is stale once another computer reports membership.
   if (state && state.shares.length === 0) state.loaded = false;
@@ -631,7 +785,9 @@ export function retryCrossRegionReceivedForShare(shareId: string): Promise<void>
   if (!state || state.listConfirmed || !state.shares.some(share => share.shareId === shareId && share.status === 'active')) return;
   if (state.refreshing) return state.refreshing;
   // A rate limit, refusal, or repeated failure keeps the existing backoff.
-  if (state.lastFailureWasNetwork && state.failures === 1) return refreshRegion(rt, state.region);
+  if (state.lastFailureWasNetwork && state.failures === 1 && !getActiveRateLimitCooldown(rt.account, state.region)) {
+    return refreshRegion(rt, state.region);
+  }
 }
 
 /** Missing shares are not removed until account discovery has answered successfully. */
@@ -655,7 +811,9 @@ export function ensureCrossRegionReceivedForFavorites(regions: readonly Region[]
   const region = peerRegion();
   if (!rt || !current(rt) || !regions.includes(region)) return;
   const state = rt.regions.get(region);
-  if (!state?.loaded && !state?.refreshing && !state?.timer) void refreshRegion(rt, region);
+  if (!state?.loaded && !state?.refreshing && !state?.timer && !getActiveRateLimitCooldown(rt.account, region)) {
+    void refreshRegion(rt, region);
+  }
 }
 
 /**
@@ -878,7 +1036,7 @@ export async function crossRegionLeave(memberId: string, onLeft?: () => void): P
     }
     onLeft?.();
     rt.events.changed();
-    await refreshRegion(rt, state.region);
+    await refreshRegion(rt, state.region, { force: true });
     return true;
   }
   return false;
@@ -891,6 +1049,9 @@ export const __testing = {
   writeMarker,
   setUserDataDir(dir: string | null) {
     userDataDir = dir;
+  },
+  clearRateLimitCooldowns() {
+    rateLimitCooldowns.clear();
   },
 };
 

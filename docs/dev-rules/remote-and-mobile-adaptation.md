@@ -7,6 +7,37 @@
 > `apps/desktop/src/main/{remote-agent,remote-ssh}/**`、`apps/desktop/src/main/remote-desktop*/**`、
 > `apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
 
+## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
+
+被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑
+当成在线、请求发出去等不到回应，一台都连不上、干等十几秒。现在手机与电脑打开 Agent-Net 连接时，若成功读到的设备列表里没有
+本机，或官方服务回 `DEVICE_REVOKED`，就不打开这条连接、这次按「被拒」走 Device Link，并把开关关掉、写明重新打开即可重新加入；
+打开开关时同样判断，是就先按「重新加入」接回来。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是官方服务对本机身份的明确回答（`DEVICE_REVOKED`）或一次成功读到、里面没有本机的账号设备列表，只说明
+本机被移除；读不到、超时、断网都不算，不涉及其它设备或连接；② 只关本机的 Agent-Net 开关并让本机主连接改走 Device Link（与人关掉
+开关同一条路），别的账号分享来的连接、其它对端不动；重新加入只在本机的人打开开关时发一轮请求，不重试、不轮询，远程切换不触发；
+「仅使用加密连接」时不关，不会因此改走未加密连接；③ 手机 `agentNetRuntime.test.ts`「turns Agent-Net off as removed …」按列表里没有
+自己／身份被撤销／列表读不到／在列表里／仅加密五格驱动真实 `openMobileAgentNetSocket`，电脑 `agentNetRuntime.test.ts`「reports a
+removal …」与 `selfHostedRelayRuntime.test.ts`「turns Agent-Net off with the removed note …」驱动真实主连接工厂与设置 IPC，修复前前两格
+照样打开连接、开关不变。
+
+## 手机开着 Agent-Net 被拒：签「没开」、写明原因、可重新加入（2026-11-30）
+
+现场：iPhone 开着 Agent-Net 被中转拒绝身份（加密连接连上 0.14 秒即以 1006 关闭），按规则改走 Device Link，签名声明却仍说「开着」：
+Lizi 与 XDMacS 对它每个 Device Link 请求都回「Encrypted transport required」，XDMBP 丢掉它的建链（等满 15 秒），HomeMini 的任务读
+不出；开关照旧开着，界面和手机日志都看不出被拒。现在被拒状态集中在 `agentNetRefusal.ts`：签名声明说「没开」，服务的回答写进手机诊断
+日志，开关下写明并给「重新加入 Agent-Net」，重试走「重新加入」的同一组请求后只重启本机主连接。约定与回归见
+[设备移除协议记录](protocol-compatibility/agent-net-device-removal.md)。
+
+故障半径三问：① 证据是服务对本机身份的明确拒绝（握手 401/403、关闭码 4401/4403/4410、`DEVICE_REVOKED` 等，已有判定不变），只说明
+本机这张证书不被接受，不涉及其它设备或连接；② 声明只改本机签出的「开没开」，不改任何对端的判定；重试只在本机的人点按钮时发一轮
+「重新加入」请求、不重试不轮询，接回后只 `restartConnection` 本机主连接一次（被拒时它在线跑在 Device Link 上），别的账号分享来的连接、
+其它对端不动，接不回就不重启；「仅使用加密连接」与自建中转照旧，不显示；③ 手机 `agentNetRuntime.test.ts`「verifies a failed initial relay
+handshake once via directory」驱动真实 `openMobileAgentNetSocket` 与真实签名声明（修复前被拒两行声明为 `true`），`deviceRejoin.test.ts`
+「brings the main connection back after 「重新加入」 …」驱动真实 `DeviceLinkClient`（修复前在线连接重试后不再建连）。
+
 ## 建连限流的服务端重试期限（2026-11-26，#13041）
 
 分享传输建连（`agentNetSharing.ts` 的 scoped 连接工厂申请租约）收到 429 时，`AgentNetSharingError`
@@ -112,6 +143,12 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 - **手机来源页保留分享行**：分享者电脑离线、或刚上线还在连接供应商时，分享来的供应商读成未连接、没有模型。
   Mobile 来源页仍在原位置列出这条分享（`RemoteAgentCatalog.shareSource`），离线时打开后显示「对方电脑不在线」
   说明，与 Desktop 选择器保留分享条目一致。
+- **瞬时离线与后台重同步保留有界缓存（2026-12-01）**：远控电脑短暂离线（`action === 'disconnect'`／
+  `onPeerLinkReset({ offline: true })`、Mobile `markOfflineDeviceMirrors`）或收到目录变化推送重拉期间，
+  只使新鲜缓存失效并递增代际，在原主机信任期内保留模块级有界展示快照（`displayCache`，受同一
+  `MetadataSnapshotExpiry` 约束，旧端未返回预算时从请求开始计 30 分钟）；已挂载与新打开的选择器继续
+  展示并允许使用已缓存模型。已知传输目标离线时跳过目录读取，恢复在线后由重连、打开选择器或回到前台触发静默重读。
+  明确关闭远控、撤权、设备移除、切号登出、预算到期与永久错误仍立即清空新鲜缓存与展示快照。
 - **清单变化推送不清空显示**：分享者上线/离线时被控电脑推一次分享清单变化。Mobile 仍立即作废缓存并重读，但屏幕
   上已有的分享行留到这次重读有结果（最多 12 秒，`SHARE_CHANGE_DISPLAY_HOLD_MS`）；重读失败或超时退回作废后的
   状态，不留无界旧清单。此前这一来回（Android 实测约 2 秒）会让分享消失再出现。
@@ -240,6 +277,20 @@ RPC 准入不计模型任务席位。调度中保留完整 peer 身份，取消�
 故障半径：① 只追加 debug／info 日志，不改变结果发送、丢弃、重试或断链恢复；② 日志只含
 截短的请求 id 与设备引用，不含参数或结果内容；③ 慢阈值沿用既有 `slow execution`，不新增高频
 日志。自建中转只转发原消息，不需升级。验证入口：Device Link `invokePolicy.test.ts`。
+
+### 手机新建任务首条消息的分段计时（2026-11-26）
+
+用户反馈手机新任务点发送后二三十秒才发出去，现有日志只有 `maker:create-session` 的总时长，
+分不清卡在建链、查模型、电脑建会话还是交出首条消息。两端各补一条分段计时，只记录、不改行为：
+
+- 手机：`new-session` 的 `creation timing`（`session/newSessionCreationTiming.ts`），
+  每次管线收口写一条，含点发送到管线开始的 `prepareMs`、各阶段 `stagesMs`、失败那一步的
+  `restMs` 与首条消息 clientId 末 8 位。发件箱路径交出后，送达电脑的耗时看同一 clientId 的
+  `send accepted`。只进用户开启的本机诊断录制。
+- 电脑：`session-start-timing` 的 `session start timing`（`maker-ipc/sessionStartTiming.ts`），
+  `bootstrapSession` 每次结束写一条，分供应商组选电脑、等账号模型目录、目录授权、Agent 启动等
+  阶段。该 scope 已精确加入上传白名单，只有固定阶段名、Agent 种类枚举与毫秒数。Codex 内部
+  app-server 启动与 `thread/start` 的拆分仍看本机任务日志的 `startSession` 与 `thread/start ok`。
 
 ## 弱网下的备用截图与视频恢复（2026-11-15）
 
@@ -633,14 +684,28 @@ Agent-Net 节点（独立线程、核心端点、中继上行和所有对端的�
 - Agent-Net 选连接（`packages/agent-net/src/portableSocket.ts`，Desktop 与手机共用）：对端只在没有到本机的连接时才拨号；
   本机已有连接建立超过 10 秒仍收到它的新拨号，说明对端换了端点，立即换用新连接，不再等旧连接超时。10 秒内的同时拨号
   仍只留首选拨号方那一条。
+- 2026-12-01 补充：Device Link 只按原 seq 重放可靠帧，link-open 是请求，写在被换掉的连接上就随它丢了。iPhone 挂起期间
+  电脑丢掉了连接，回前台后的 link-open 写在旧连接上；电脑重拨后只收到可靠帧，全部按「建链前」丢弃，等满 30 秒请求超时
+  （Nara 诊断 `SYNC_TIMEOUT`）。现在对端重拨换掉连接时（过了同时拨号窗口，或换掉它自己先前拨入的连接），socket 把写在旧
+  连接上、还没回答的最新一条 link-open 以本地通知 `LINK_OPEN_LOST`（不上 wire）报给本机 `DeviceLinkClient`；客户端只在
+  调用方仍在等时以原请求号重发一次：已取消（`closeLink` 先移除等待，与 link-close 是否发出无关）、已被回绝或应答、按任一
+  时钟已过期、已重发过的都不发；重发写不进去（积压满）也不让原请求失败。invoke 不重发（可能已经执行）。
+- 同一 link-open 两份都送到时（原件没丢），被控端的 `sendLinkAccept` 对当前入站链路已应答过的请求号原样重发同一个 accept：
+  不新开链路代次、不丢可丢弃前缀、不再等新的确认，并返回 `true` 告诉调用方这只是重发；Desktop `handleLinkOpen` 据此（而非
+  链路代次：互控时出站方向的 accept 也推进它）在该控制端仍是这条请求建起的活动链路、连接与连接代次未变时不清历史视图、
+  不重装订阅，只把记录的链路代次原位更新，入站控制端守卫照常有效；已失活（如 presence 下线）或连接已换则照常重新激活。已发布的旧版被控端仍按新请求处理第二份：accept 推高
+  `transportBaseSeq`，控制端只认第一份，被控端到控制端方向（推送等）停到链路确认超时后的既有恢复；更新被控端后消失。
 
 故障半径三问：① 证据是单个对端：它的确认超时，并看它自己是否仍在送达；② 只作用于这一个对端的链路或这一条加密连接，
-不拆节点，其它对端和中继上行不受影响；对端仍在送达时什么也不做，安静时只复位它；换用新连接时旧连接里没送达的数据由
-Device Link 按原 seq 重放，重放沿用原有预算；③ `packages/device-link/src/__tests__/client.test.ts` 用两台出站对端（一台持续
-送达、一台静默）验证只复位静默的那台、共享连接不拆、送达那台的请求在原链路完成；
-`packages/agent-net/src/__tests__/portableSocket.test.ts` 验证旧连接超过窗口后对端再拨入立即换用，同时拨号仍只留一条。
-两条用例去掉修复时都失败。不改 wire 值，新旧版本任意组合兼容：只更新一端时，更新的一端不再拆节点、更快认新连接，另一端
-行为不变。中继只转发数据报，自建中转与官方中转都无需改动。
+不拆节点，其它对端和中继上行不受影响；对端仍在送达时什么也不做，安静时只复位它；换用新连接时旧连接里没送达的可靠帧由
+Device Link 按原 seq 重放，重放沿用原有预算；对端重拨换掉连接时只重发这个对端最新一个调用方仍在等的 link-open，同一请求号、
+只此一次，被控端对重复的请求号只原样重发 accept、不动链路状态；③ `packages/device-link/src/__tests__/client.test.ts`
+用两台出站对端（一台持续送达、一台静默）验证只复位静默的那台、共享连接不拆、送达那台的请求在原链路完成；
+`packages/agent-net/src/__tests__/portableSocket.test.ts` 验证旧连接超过窗口后对端再拨入立即换用、只报最新未回答的
+link-open（invoke、较旧与已应答的不报），同时拨号仍只留一条；`client.test.ts` 的「link-open lost with a replaced
+connection」验证只在调用方仍在等时重发一次、被控端对重复请求号原样应答，`dispatchSendSafety.test.ts` 验证重复的同一
+link-open 不清历史视图。各用例去掉修复时都失败。不改 wire 格式，新旧版本任意组合可互通：只更新一端时，更新的一端不再拆节点、
+更快认新连接；新控制端配旧被控端时仍有上一条所说的确认停顿。中继只转发数据报，自建中转与官方中转都无需改动。
 
 ### 中继转发的数据报走 UDP
 
@@ -714,7 +779,64 @@ WebSocket 及满尺寸探针防放大/防重放，`packages/agent-net-native/src
 
 还没解决的：限速线路上每 MiB 的 CPU 仍是 Device Link 的约 3 倍。一半是每一阵开头那一个往返里看时间，另一半是每个包都要在 JS 里
 走一轮（加密、发包、核心的十几次调用）。前者在 Windows 上要有比系统节拍细的计时器，后者要把收发包放到原生线程里，JS 只读写流，
-和手机的原生循环（[会话层方案](../agent-net-session-plan.md) 10.2 节 v2-4）是同一件事。
+和手机的原生循环（[会话层方案](../agent-net-session-plan.md) 10.2 节 v2-4）是同一件事。2026-11-23 起两者都由下一节的原生引擎解决。
+
+### 电脑端 Agent-Net 跑在原生引擎上（2026-11-23）
+
+Desktop 的 Agent-Net worker 有原生模块时，传输跑在手机同一个 Rust 引擎上（`packages/agent-net-native/node`，Node-API 模块）：
+收包、回确认、重传、按节奏发包都在引擎自己的线程里，不经 Main，也不经 worker 的 JS；引擎有东西给 JS 读时往 worker 监听的本机回环
+UDP 端口发一个字节叫醒它（最多一个在路上），数据连续进来时 JS 读完后 1 毫秒内到的合成一次读，空闲后的第一个包照旧马上叫醒。
+`NativeTransport`（手机在用的同一个传输层）在 worker 里驱动它（`socket.ts` 的 `native`），会话层、Device Link 帧和 Main 侧都不变。
+模块由打包时按目标平台从源码构建、放在 worker 包旁边（`forge.config.ts` 的 `stageAgentNetNative`；Windows 打包本来就要 Cargo，
+构建失败即打包失败，其它平台没有 Rust 时不带它）；开发时用 `node packages/agent-net-native/node/build.mjs` 生成。
+没有模块、加载失败、或引擎给出的传输公钥和这台设备的不一致（`AGENT_NET_NATIVE_IDENTITY_MISMATCH`）时照旧用 WASM，
+日志记 `agent-net native engine unavailable (<原因>); the transport runs on WASM`，正常时记 `agent-net transport runs on the native engine`。
+线上协议、中转与对端都不变：新旧版本、原生与 WASM 两端任意组合互通（`nodeNative.integration.test.ts` 直连与只经中转各一遍）。
+Node Host 仍用 WASM。
+
+切换前补上了原生路径比 WASM 路径少的几项，否则电脑端会退步：
+- **中转 UDP「只通登记、不通数据」时退回 WebSocket**、走 UDP 时的往返与停用原因（[协议记录](protocol-compatibility/agent-net-udp-relay.md)末段，
+  引擎能力位 `relay-udp-health`）；UDP 收发字节照旧进 UDP 流量表（`udpTraffic`）。
+- 名册上限 512 → 4096：超过时原生传输整个关掉，WASM 没有这个上限。
+- 引擎收走排队字节就告诉 socket（`onDrain`），和 WASM 一样；原来只在单条连接从 128 KB 以上落下时才报，几条连接加起来超过
+  128 KB 时 Main 要等每秒一次的状态才发下一大帧。
+- **Windows 上的短等待。** `WSAPoll` 的超时跟系统节拍走，1 毫秒的等待实际 15.5 毫秒，按节奏发包的引擎在 12.5 MB/s、往返 32 毫秒的
+  线路上比 WASM 慢 15–20%。现在套接字到包时置一个事件，再配一个高精度计时器，两个一起等（`packages/agent-net-native/src/wait.rs`），
+  1 毫秒的等待 1.57 毫秒，不改整个进程的计时器精度。只影响 Windows，手机不受影响。
+- 身份：电脑端有的身份是存下来的私钥、不是从种子派生的，引擎可以直接收这两把私钥（`create` 的 `keys`），worker 本来就持有它们。
+- **直连与中转的选路**（#12175：自动／直连／中转、双路往返）。选路的判断从 `transport.ts` 搬进不依赖 Node 的 `pathRouter.ts`，
+  WASM 与原生两种传输共用；引擎加了只测速不换路的 `measure`、`preferRelay` 和 `poll` 里的 `probeRtts`（能力位 `path-routing`）。
+  两端的偏好照旧经控制流同步（`{"pathPreference":…,"autoRelay":…}`），原生与 WASM 两端互相跟随（`nodeNative.integration.test.ts`
+  「switches a live peer between direct and relay from either side …」）。手机随新安装包同样跟随电脑端设的偏好、自动模式同样生效；
+  旧安装包不报 `path-routing`，照旧每 10 秒探测候选地址，不读这条消息，和以前一样。
+- **透明代理的 Fake-IP 避让**（#12175）：引擎自己用系统 DNS 解析 STUN 与中转 UDP 的主机名，开着 Clash／Surge 这类代理时会拿到
+  198.18.0.0/15。电脑端先用 `resolveUdpHost` 解析好再把地址交给引擎（`TransportOptions.resolveUdpServer`），每 5 分钟和每次换网
+  重新解析，变了就让引擎改到新地址；解析不出来时把主机名照旧交给引擎。手机不传它，行为不变。
+
+查到并修掉的两个崩溃：Node 在最后一个加载原生模块的 worker 结束时卸载模块，而模块起的线程（收发线程最多再等 250 毫秒、中转与 STUN
+的域名解析要等 DNS）还会回到已卸载的代码，整个进程崩溃（Electron 42，退出码 139，压测两轮之间必现）；模块现在把自己钉在进程里
+（`pin_module`）。原来用 Node-API 的 thread-safe function 叫醒 JS，Electron 结束 worker 时它被释放、收发线程再调用就崩，
+所以改成上面的回环 UDP：收发线程从不调用 Node。
+
+故障半径三问（中转 UDP 退回）：① 证据是这条中转会话上本机自己的收发——经 UDP 发出数据后 4 秒没有任何经中转的数据报进来且一直在重发、
+发往走中转对端的请求 60 秒内超时两次、中转连接上 5 秒里重传占发出的四分之一以上——与其它会话、其它对端无关；② 只切换这条会话的
+数据报走哪条路，不关 WebSocket、不复位对端、不清队列，冷却 30 秒、5 分钟、30 分钟后再试，停用期间登记每 15 秒一次；③ `udp_paths.rs`
+的 `tests` 逐条覆盖（含单个纯确认不触发、两次超时隔一分钟不算、连接关闭计数变小时从头算），`nativeTransport.test.ts` 覆盖 JS 怎么读、
+怎么报，`nodeNative.integration.test.ts` 用真实中转确认路由报 UDP 与往返；这些用例去掉对应实现时都失败。
+引擎启动失败只影响这一次打开：退回 WASM，账号、名册与重连节奏不变。
+
+实测（Windows，Electron 42 跑 `bulk-transfer.ts --modes worker-session --runs 2`，20 MiB、512 KiB 一块、4 块在途、边传边发小请求；
+每 MiB 的 CPU 是两台设备、Main 与两个 worker 合计；`--native <模块>` 跑原生引擎）：
+
+| 线路 | WASM | 原生引擎 |
+|---|---|---|
+| 不限速 | 40–46 MB/s，37–49 毫秒，小请求 6–14 毫秒 | 54–58 MB/s，12–26 毫秒，2–5 毫秒 |
+| 家宽 12.5 MB/s、往返 32 毫秒 | 11.9–12.4 MB/s，70–82 毫秒 | 13.9 MB/s，45–50 毫秒 |
+| 跨地区 6.25 MB/s、往返 200 毫秒 | 3.2–4.1 MB/s，89–134 毫秒 | 3.3–4.3 MB/s，51–61 毫秒 |
+
+只看引擎（两端各一个线程、回环 UDP、不经 JS）：每 MiB 7.5 毫秒对 WASM 的 15–21 毫秒，回环 260 MB/s 对 70–88 MB/s。
+每到一个包都把所有连接的状态拼成 JSON 一度吃掉了这些节省：引擎现在先用核心的 `has_unread` / `has_accepted` 和状态摘要判断有没有
+东西给 JS，没有就不拼（家宽 43–49 → 27–43 毫秒，跨地区 47–54 → 29–34 毫秒，只看引擎）。
 
 ### Agent-Net 会话层上的控制链路（跟着「Agent-Net (Beta)」开关）
 
@@ -887,6 +1009,26 @@ Agent-Net 时（开关开着，或路由只走 Agent-Net）：这时业务拿到
 出错不关别的对端的会话，也不关主连接与分享连接。
 
 ### 共享连接静默与请求隔离
+
+正常状态的共享 WebSocket 同样按物理数据帧限制突发：`DeviceLinkClient` 的首发、ACK 后排空、
+定时 drain／重传、直连回退和裸回包逃生共用每 25ms 滚动区间最多 64 帧的预算，按活跃 relay peer
+公平分配。同一轮同步执行也最多写出 64 帧；同步生产者即使运行超过 25ms，也须先让出事件循环
+才恢复这一轮额度，预算复位与连接停止时清理唯一的让出计时器。原子分片可超过单 peer 份额，
+但不能借未来信用突破连接预算；计量保守延续至最后一片
+真实写入后，失败未写出的片退回预算。等待继续使用原有有界 pending 和 retry timer，只有尚未写出的
+突发等待项才临时加快 drain，不增加重试次数或延长已写请求的截止时间。没有可靠 pending 的旧版
+数据路径达到预算时返回既有 `BACKPRESSURE`；已保留可靠副本的裸回包仍保留原副本。
+认证完成后因数据预算尚未写出的旧版帧保留在原认证队列，由原有计时器继续排空；仍复核原请求
+期限、取消与签名身份，队列后方的控制帧可以继续写出。ACK、认证、建链、心跳和直连协商信令
+不受数据预算阻塞，直连数据及 Agent-Net 的逐 peer 可靠虚拟 socket 不占该物理 relay 信用。
+1013／重启后的低速恢复预算继续独立生效，不把正常吞吐永久限制在 8 帧／250ms。
+
+这是本机写出节奏，理论数据帧上限为每秒 2,560 帧，不是服务端确认或端到端 credit：网络缓冲仍可
+合并多个短区间，控制帧也占服务端队列，持续慢授权仍可能触发 1013。不得据此承诺消除任意服务端
+积压。wire、能力和签名不变，自建中转既有 kind／dst 转发直接兼容，无需升级。
+回归见 `packages/device-link/src/__tests__/client.test.ts` 与
+`scripts/device-link/reconnect.test.ts`：9 peer ×16 条小消息在修前一次写出 144 帧，真实回环
+合包触及 128 帧入口硬边界；修后分段交付、原连接保留，另覆盖原子大包、小 peer、直连及取消。
 
 2026-10-30：Desktop 在业务超时时先检查共享 relay 最近是否仍有入站活动；整条连接
 静默时复用现有有界网络探测，不直接累加某台电脑的熔断失败。任一 peer 的有效回包
@@ -1108,15 +1250,21 @@ mDNS 名，解析要靠双方都能收发组播；跨网段、组播被过滤或
   地址时，ICE 仍能由对端打通：控制通道一直能直连，只公布 mDNS 名的文件通道不能。Info.plist
   缺 `NSLocalNetworkUsageDescription` 时系统不弹授权、直接拒绝；正式包由 `forge.config.ts`
   声明，个人版由 `scripts/personal-build/native-capabilities.mjs` 写入运行时，改动后要用
-  更新过的构建工具重新生成运行时才生效。
-- **应用内检测与提醒（2026-11-22）。** Apple 没有本地网络许可的查询接口，也区分不了「未询问」
+  更新过的构建工具重新生成运行时才生效。此外，同版本 Electron 主二进制原厂共享同一个 Mach-O
+  `LC_UUID`，macOS 27.3 实测（2026-11-26）与开发态 `Electron.app` 或其他 Electron 应用撞
+  `LC_UUID` 时，`nehelper` 会静默继承拒绝、不弹系统授权框也不把 Cindy 列进系统设置；两处
+  构建入口都在签名前通过 [`scripts/macos-macho-uuid.mjs`](../../scripts/macos-macho-uuid.mjs)
+  按 `(bundleId, electronVersion)` 为主二进制写入确定且唯一的 `LC_UUID`。
+- **应用内检测与提醒（2026-11-22，2026-11-26 改进）。** Apple 没有本地网络许可的查询接口，也区分不了「未询问」
   与「已拒绝」。Main 的 [`local-network/access.ts`](../../apps/desktop/src/main/local-network/access.ts)
   向物理网卡的默认网关（默认路由在 VPN 上时取 `route -n get -ifscope <en*> default`）发一次
   TCP/53 连接：立即 `EHOSTUNREACH` 判为 `denied`，连通、拒绝或超时判为 `granted`，没有局域网网关
-  判为 `unknown`，界面在 `unknown` 时什么都不显示。这次探测本身也是未决定的 App 触发系统询问的
-  方式；系统已有决定（含缺 `NSLocalNetworkUsageDescription` 时被静默拒绝的旧安装）就不会再询问，
-  所以「去授权」在约 1.2 秒后仍被拒时打开「系统设置 › 隐私与安全性 › 本地网络」，并在 3 分钟内
-  每 2 秒复查一次。由拒绝变为允许时，Device Link 调用与网卡变化相同的 `notifyNetworkChanged()` /
+  判为 `unknown`，界面在 `unknown` 时什么都不显示。这次探测在 App 处于前台时也是未决定的 App 触发
+  系统询问的方式（后台时 `nehelper` 会跳过弹窗）；为避免把刚弹出的原生授权框顶掉，点击「开启」先将
+  窗口拉回前台触发探测并在 3 分钟内每 2 秒复查，不再在 1.2 秒后强跳系统设置。若系统已有决定（不会再弹
+  原框），界面给出「打开系统设置」（二次点击支持「在新窗口打开」避开卡页）与「在访达中显示当前 App」
+  入口，便于在「隐私与安全性 › 本地网络」打开或通过 `+` 添加。由拒绝变为允许时，Device Link 调用与
+  网卡变化相同的 `notifyNetworkChanged()` /
   `agentNetNetworkChanged()`，立即重试直连，不需要重启。缺许可时 LAN 信标收发都被拦住，「对端是否
   在同一局域网」无从观察，所以侧边栏只在两种可观察的代价出现时提醒
   （[`local-network/reminder.ts`](../../apps/desktop/src/main/local-network/reminder.ts)）：用户刚打开
@@ -1298,6 +1446,10 @@ preparing，本机 Session 可正常关闭，下一条显式消息按原生会�
    打开或连回 Agent 前的只读 `caps` 查询复用共享瞬态重试策略（最多 6 次），等待启动建连或拥堵冷却
    结束；授权拒绝、旧端不支持等非瞬态错误立即结束。只重读这台电脑的能力，不重建 link、不重启 relay，
    不重放 `open`、上传或发送。回归见 `remote-agent/__tests__/connectionPool.test.ts`。其余 op 不自动重放。
+   已发送的 `call` 有两条独立的回传路径：请求回执和现有轮询里的 `result(callId)`。请求回执超时时，
+   控制端采用同一 run、同一 callId 已收到的执行结果；结果尚未到达时再等最多 30 秒。到期仍无结果就保留
+   原超时错误。整个核对过程复用现有轮询，其他任务的游标与重试预算照常。回归见
+   [runClientReply.test.ts](../../apps/desktop/src/main/remote-agent/__tests__/runClientReply.test.ts)。
    设备熔断的 `DEVICE_UNRESPONSIVE` 也属于瞬态错误：`poll` 保留原游标与原两分钟窗口，
    等底层既有单飞探测恢复；注销 run 取消后续重试。共享判据同时让 `reply` / `push` 在原有
    交付次数上限内重试，复用原 requestId／载荷或 seq／帧，不重新执行工具或重放 `open` / `call`。
@@ -1765,6 +1917,15 @@ socket 固定限速。最大逻辑消息仍可在排空后原子发送，不改�
 实现见 `packages/device-link/src/client.ts` 的 `sendInvokeResult`，多控制端回归见同包
 `src/__tests__/client.test.ts`。
 
+收到明确的对端离线信号时，Host 和 Desktop 使用共享 dispatch 的全量回包 outbox 门禁。
+门禁依据该对端承载连接的当代离线证据，保留原 TTL 和定向建链补发。有可用直连、对端重新建链或
+承载连接换代后，旧证据不再挡住发送。可靠队列入队时先按协商的读截止时间把过期结果改成 skip。
+发送尚未就绪且队头滞留超过 60 秒时，只移除可丢弃前缀。确已断链时，余下帧都已滞留超过阈值且
+没有仍需交付的回包，才允许兜底清空。等待确认的链路保留在途结果，仍靠原确认 ACK 推进。有
+未协商截止时间的回包时，队头年龄不能用来判断它已经过期。裸回包防死锁路径照常可用。
+故障和恢复均限于该 peer，共享 relay 沿用原定时器、预算、帧格式和签名规则。
+Host 的双控制端与全量 outbox 回归见 `apps/host/src/device-link.test.mjs`。
+
 ## 模块通过 Remote Resource 接入移动端
 
 面向移动端新增独立产品入口时，默认通过 `@cindy/device-link` 的 Remote Resource
@@ -1884,6 +2045,15 @@ Mobile 伙伴任务卡的列表外补读由 `companionTaskReads.ts` 按账号、
   不依赖队列达到 48 条才触发。直连接上、把仍未确认的中继帧改走直连之前也记录一次同样的
   队头现场（`send` / `moved-to-direct`，独立分桶，不占撤链证据的采样名额）；否则撤链时
   只能看到「已搬走、还没写出」，无法判断原本哪条中继帧挡住了后续直连帧的累计 ACK。
+- `heartbeat` / `heartbeat-summary`：中转心跳由中转直接回复，不经过对端，也不走可靠通道。
+  定时心跳和网络探测发出的 ping 按发送顺序与 pong 配对测往返。单次往返至少 3 秒记
+  `heartbeat`／`slow`；发新 ping 时仍有未回复的记 `heartbeat`／`overdue`，带最老一个的等待时长和
+  未回复数量（超过 8 个只计数不留时间戳，记为 `untracked`）。在线期间每 5 分钟、以及连接断开
+  时各记一条 `heartbeat-summary`（样本数、中位数、最大值、逾期和丢弃次数），没有任何数据的
+  窗口不写。各阶段的传输现场附 `relayRttMs`（当前连接最近一次心跳往返）。心跳也慢，说明这条
+  中转连接本身慢；心跳正常而业务 ACK 慢，问题在可靠层或对端。官方中转和自建中转都按收到顺序
+  直接回 pong；Agent-Net 的 `PortableSocket` 在本机直接回 pong，跑在它上面的客户端测到的是本机
+  回环，不代表网络路径，这时看 `AgentNetWorkerSocket.relayRttMs`。
 
 按 request 前八位关联两端；同一现场拆行时用 `instance + event + part` 拼回，`parts` 用于检查是否缺片。
 各阶段（准入原因、请求／执行／发送结果分桶）每 30 秒保留前四次，随后汇总 `suppressed`；
@@ -2140,7 +2310,7 @@ review 按此检查：功能类 PR 缺这段说明 = P1。
 
 ### 同一台电脑的旧可靠连接与新会话同时存在
 
-同账号 Device Link 等待恢复时，新的任务列表、单条及批量会话读取、待恢复会话和运行中任务查询可以在已认证的 Agent-Net 会话上发出，回包按请求来路交付。旧连接上尚待确认的写入和回执继续在原处恢复。等旧连接没有待发帧、也没有业务请求等结果时，下次控制握手可以交给新会话，再按原订阅流程建订阅。跨账号连接仍按分享资源绑定。对同一台电脑的同一轮拨号共用等待；同会话、相同握手内容和超时预算的并发建链共享一次握手。
+同账号 Device Link 等待恢复时，新的任务列表、单条及批量会话读取、待恢复会话和运行中任务查询可以在已认证的 Agent-Net 会话上发出，回包按请求来路交付。旧连接上尚待确认的写入和回执继续在原处恢复。等旧连接没有待发帧、也没有业务请求等结果时，下次控制握手可以交给新会话，再按原订阅流程建订阅。跨账号连接仍按分享资源绑定。对同一台电脑的同一轮拨号共用等待；同会话、相同握手内容的并发建链跨超时预算共享一次在途握手，各调用者按自身剩余预算独立等待超时，较短握手先超时时较长调用者沿剩余预算自动续开，不因超时参数不同撕裂共享握手或重复递增链路代次。被控端按 `requestId` 有界保留并发入站 `link-open` 能力与 `resumeOnly` 声明，避免重叠建链互相覆盖导致 `agentNetInvokeEpoch` 丢失。
 
 即使 Device Link 显示就绪，同账号设备的可靠窗口、发送缓冲或发送配额也可能阻塞。只在发送端确认本次调用一片都没写出时，任务快照、资源目录（manifest、list、get）与新远程桌面连接的能力、认证协商和启动请求可以交给同一设备当前已认证的 Agent-Net 会话。能在入队前判断就不占序号；已占序号的先撤下原业务帧，同序号保留 skip。只切这一次调用，已发出的分片、结果未知的请求、旧订阅和其他设备继续走原路。新桌面连接在备用会话上取得的租约，其信令、输入和停止跟随同一会话；等待发送时复核取消、显式断开和会话身份。故障证据与动作限于这台设备的一个请求，沿用现有协议和被控端权限检查。
 

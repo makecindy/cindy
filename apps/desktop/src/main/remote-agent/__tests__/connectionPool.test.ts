@@ -440,7 +440,20 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
           scenario.releaseHold = resolve;
         });
       } else if (text === 'bg') {
-        say(await tool('Bash', { command: 'while [ ! -e bg.go ]; do sleep 0.01; done; echo bg-finished', run_in_background: true }));
+        // One Node timer waits for the gate. Git Bash's external sleep starts
+        // another Windows process on every iteration, coupling this pool test to
+        // MSYS process scheduling even after the test has written bg.go.
+        fs.rmSync(path.join(project, 'bg.ready'), { force: true });
+        fs.writeFileSync(path.join(project, 'bg.cjs'), `
+          const fs = require('node:fs');
+          fs.writeFileSync('bg.ready', '');
+          const timer = setInterval(() => {
+            if (!fs.existsSync('bg.go')) return;
+            clearInterval(timer);
+            console.log('bg-finished');
+          }, 10);
+        `);
+        say(await tool('Bash', { command: 'node bg.cjs', run_in_background: true }));
       } else if (text.startsWith('read ')) {
         say(await tool('BashOutput', { bash_id: text.slice(5) }));
       } else if (text === 'cat') {
@@ -508,7 +521,7 @@ let host: ReturnType<typeof createRemoteAgentHost>;
 let intercept: ((request: Record<string, unknown>) => unknown) | null;
 let opens: number;
 
-function createHost() {
+function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
     isAgentAvailable: () => true,
@@ -517,6 +530,7 @@ function createHost() {
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot: hostRoot,
+    ...extra,
   });
 }
 
@@ -597,6 +611,25 @@ async function ask(handle: AgentSessionHandle, watcher: ReturnType<typeof watch>
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The real command must be waiting in the controller's project before releasing its Agent. */
+async function waitForBackgroundReady(): Promise<void> {
+  await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'bg.ready'))).toBe(true), { timeout: 5_000, interval: 20 });
+}
+
+/** BashOutput is incremental: keep earlier bytes while waiting for a natural, successful exit. */
+async function finishBackground(handle: AgentSessionHandle, events: ReturnType<typeof watch>, id: string): Promise<void> {
+  fs.writeFileSync(path.join(project, 'bg.go'), '');
+  let output = '';
+  await vi.waitFor(async () => {
+    const latest = await ask(handle, events, `read ${id}`);
+    output += /<output>\n([\s\S]*?)\n<\/output>/.exec(latest)?.[1] ?? '';
+    expect(latest).toContain('<status>completed</status>');
+    expect(latest).toContain('<exit_code>0</exit_code>');
+    // The child may exit after readBackground sampled the output file's size.
+    expect(output).toContain('bg-finished');
+  }, { timeout: 5_000, interval: 20 });
+}
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ra-pool-')));
@@ -1147,6 +1180,10 @@ describe('remote connection pool with a real host', () => {
     expect(await ask(b, bEvents, 'again')).toBe('ok:again');
   });
 
+  // Windows CI run 46708454094's failure is reproducible when external sleep
+  // outlives the 5s output budget. The real startRemoteAgentSession + Host +
+  // cindy_exec path remains under test; only the finite child fixture changes.
+  // Unit: a ready local child, one released slot, and reads by the original ID.
   it('keeps background commands on this computer across a release and reads them by the same id', async () => {
     const pool = newPool();
     const a = await start(pool);
@@ -1154,6 +1191,7 @@ describe('remote connection pool with a real host', () => {
     const started = await ask(a, events, 'bg');
     const id = /with ID: (\S+?)\./.exec(started)?.[1];
     expect(id).toBeTruthy();
+    await waitForBackgroundReady();
     // 本机执行器里的后台命令不算忙：a 照样有资格让出。
     await sleep(5);
     await start(pool);
@@ -1162,8 +1200,8 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
     expect(scenario.started[2].options.resumeSessionId).toBe(a.id);
-    fs.writeFileSync(path.join(project, 'bg.go'), '');
-    await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+    await finishBackground(a, events, id!);
+    expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     expect(scenario.started).toHaveLength(3);
   });
 
@@ -1178,6 +1216,7 @@ describe('remote connection pool with a real host', () => {
       const started = await ask(a, events, 'bg');
       const id = /with ID: (\S+?)\./.exec(started)?.[1];
       expect(id).toBeTruthy();
+      await waitForBackgroundReady();
       const nativeA = a.id;
       await sleep(5);
       // 对方巡检：不忙且闲置满设置的时长，收回。
@@ -1187,8 +1226,8 @@ describe('remote connection pool with a real host', () => {
       expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
       expect(scenario.started).toHaveLength(2);
       expect(scenario.started[1].options.resumeSessionId).toBe(nativeA);
-      fs.writeFileSync(path.join(project, 'bg.go'), '');
-      await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+      await finishBackground(a, events, id!);
+      expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     } finally {
       vi.useRealTimers();
     }
@@ -1704,6 +1743,187 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(3);
   });
 
+  // Reconnect-upgrade/downgrade regression (unit): real Session + beforeTurn +
+  // startRemoteAgentSession + createRemoteAgentHost across idle release and
+  // reconnect when the peer gains or loses setWritableDirs.
+  it('keeps beforeTurn writableDirs working after idle reconnect to an upgraded peer and skips removed methods on downgrade', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    let peerSupportsWritableDirs = false;
+    const baseCapabilities = {
+      switchModel: { supported: false, reason: 'sdk-missing' as const },
+      availableModels: [],
+      hasFastMode: false,
+      effort: { supported: false, reason: 'sdk-missing' as const },
+      effortLevels: [],
+      reasoningDisplay: [],
+      permissionModes: [],
+      setPermissionModeMidSession: { supported: true as const },
+      multimodal: { text: { supported: true as const }, image: { supported: false as const, reason: 'sdk-missing' as const }, file: { supported: true as const } },
+      fork: { supported: false as const, reason: 'sdk-missing' as const },
+      rewind: { supported: false as const, reason: 'sdk-missing' as const },
+      abort: { supported: true as const },
+      sameTurnSteer: { supported: false as const, reason: 'sdk-missing' as const },
+      memory: { supported: { supported: false as const, reason: 'sdk-missing' as const } },
+      extraDirs: { supported: false as const, reason: 'not-implemented' as const },
+      writableDirs: { supported: false as const, reason: 'not-implemented' as const },
+    };
+    const hostWithUpgrade = createRemoteAgentHost({
+      readLimits: () => limits,
+      isAgentAvailable: () => true,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+      startHosted: async (input) => fakeAgent(input),
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          const inner = fakeAgent({ ...input, kind: 'pi' });
+          const caps = {
+            ...baseCapabilities,
+            writableDirs: peerSupportsWritableDirs
+              ? { supported: true as const }
+              : { supported: false as const, reason: 'not-implemented' as const },
+          };
+          return {
+            ...inner,
+            agentKind: 'acp' as const,
+            get negotiatedCapabilities() {
+              return caps;
+            },
+            ...(peerSupportsWritableDirs
+              ? {
+                  async setWritableDirs(dirs: string[]) {
+                    scenario.calls.push({ method: 'setWritableDirs', args: [dirs] });
+                  },
+                }
+              : {}),
+          };
+        },
+      },
+    });
+    const prevHost = host;
+    host = hostWithUpgrade;
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const extraWritable = path.join(root, 'writable-extra');
+    fs.mkdirSync(extraWritable, { recursive: true });
+    let appliedWritableDirs: string[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: randomUUID(),
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, deps(pool));
+    opened.push(handle);
+    const session = new Session({
+      id: 'acp-upgrade-reconnect',
+      agentKind: 'acp',
+      agentDeviceId: 'provider-device',
+      workDir: project,
+      handle,
+      capabilities: baseCapabilities,
+      logger,
+      turnStallMs: 0,
+      beforeTurn: async (sess) => {
+        if (sess.capabilities.writableDirs?.supported) {
+          await sess.setWritableDirs(appliedWritableDirs);
+        }
+      },
+    });
+    try {
+      // Turn 1: old peer without setWritableDirs.
+      expect(session.capabilities.writableDirs?.supported).toBe(false);
+      expect(await session.send('turn-1')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+
+      // Idle release, then peer upgrades to advertise writableDirs + setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = true;
+
+      // Turn 2 triggers reconnect and updates capabilities + handle methods.
+      expect(await session.send('turn-2')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(session.capabilities.writableDirs?.supported).toBe(true);
+
+      // Turn 3: beforeTurn sees writableDirs.supported === true and must succeed.
+      appliedWritableDirs = [extraWritable];
+      expect(await session.send('turn-3')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+
+      // Idle release again, then peer downgrades (loses setWritableDirs):
+      // capability flips back to false so beforeTurn skips setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = false;
+      expect(await session.send('turn-4')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(session.capabilities.writableDirs?.supported).toBe(false);
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+    } finally {
+      await session.close();
+      await hostWithUpgrade.dispose();
+      host = prevHost;
+    }
+  });
+
+  // PR #13354 review (unit): when the initial connection advertised
+  // setWritableDirs (firstStarted.methods contains it), updating writableDirs
+  // and reconnecting to a downgraded peer lacking setWritableDirs must use the
+  // reconnected peer's methods in reapply() instead of calling setWritableDirs
+  // on the older peer and failing reconnect.
+  it('skips setWritableDirs in reapply when initial peer supported it but reconnected peer does not', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    let peerSupportsWritableDirs = true;
+    const hostWithDowngrade = createRemoteAgentHost({
+      readLimits: () => limits,
+      isAgentAvailable: () => true,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+      startHosted: async (input) => {
+        const inner = fakeAgent(input);
+        return {
+          ...inner,
+          ...(peerSupportsWritableDirs
+            ? {
+                async setWritableDirs(dirs: string[]) {
+                  scenario.calls.push({ method: 'setWritableDirs', args: [dirs] });
+                },
+              }
+            : {}),
+        };
+      },
+    });
+    const prevHost = host;
+    host = hostWithDowngrade;
+    const extraWritable = path.join(root, 'writable-downgrade');
+    fs.mkdirSync(extraWritable, { recursive: true });
+    try {
+      const a = await start(pool);
+      const events = watch(a);
+      await ask(a, events, 'first');
+      // Mutate writableDirs while connected so writableDirs !== openedDirs.writableDirs.
+      await a.setWritableDirs!([extraWritable]);
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+
+      // Idle release, then reconnect to a downgraded peer without setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = false;
+      expect(await ask(a, events, 'after-downgrade')).toBe('ok:after-downgrade');
+      expect(a.setWritableDirs).toBeUndefined();
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+    } finally {
+      await hostWithDowngrade.dispose();
+      host = prevHost;
+    }
+  });
+
   // #12552: real controller + host admission, unit. #6483 covered a lost
   // close but expected the old host's limit rejection. A new host can finish
   // this exact idle session before replacing it, even if every close RPC drops.
@@ -1911,18 +2131,31 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     // 连回的 open 在路上时关掉任务。
     let openGate: (() => void) | null = null;
+    const cleanupGate: { release?: () => void } = {};
+    let openDelivered = false;
     intercept = (request) => {
+      if (request.op === 'close' && openDelivered) return new Promise(resolve => {
+        cleanupGate.release = () => resolve(host.handle(CONTROLLER, request).then(value => value ?? null));
+      });
       if (request.op !== 'open' || openGate) return undefined;
       return new Promise((resolve) => {
-        openGate = () => resolve(host.handle(CONTROLLER, request).then((value) => value ?? null));
+        openGate = () => { openDelivered = true; resolve(host.handle(CONTROLLER, request).then((value) => value ?? null)); };
       });
     };
     const sending = a.send({ type: 'user', content: 'late' });
     await vi.waitFor(() => expect(openGate).not.toBeNull());
-    const closing = a.close({ reason: 'navigation' });
+    let sendSettled = false;
+    const result = sending.then(() => { sendSettled = true; return 'sent'; }, () => { sendSettled = true; return 'rejected'; });
+    await a.close({ reason: 'navigation' });
     openGate!();
-    await closing;
-    await expect(sending).rejects.toThrow();
+    try {
+      await vi.waitFor(() => expect(cleanupGate.release).toBeTypeOf('function'));
+      // One event-loop boundary drains promise handlers without a timing threshold.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(host.limitUsage().total).toBe(1);
+      expect(sendSettled).toBe(false);
+    } finally { cleanupGate.release?.(); }
+    await expect(result).resolves.toBe('rejected');
     // b 为 a 让了位；a 连回途中被关掉，对方不能留下 a 的进程。
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
     expect(pool.size).toBe(1);
@@ -1951,6 +2184,76 @@ describe('remote connection pool with a real host', () => {
     return dir;
   };
   const lastExtraDirs = () => scenario.calls.filter((call) => call.method === 'setExtraDirs').at(-1)!.args[0] as string[];
+
+  it('deduplicates confirmed extraDirs only on the live connection and retries after failure', async () => {
+    const pool = newPool();
+    const handle = await start(pool);
+    const events = watch(handle);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    const library = dirWith('library');
+    const otherLibrary = dirWith('other-library');
+    const calls = () => scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+
+    await handle.setExtraDirs!([first], library);
+    await handle.setExtraDirs!([first], library);
+    expect(calls()).toHaveLength(1);
+
+    const changes = [
+      { dirs: [first, second], root: library },
+      { dirs: [second, first], root: library },
+      { dirs: [first], root: library },
+      { dirs: [first], root: otherLibrary },
+      { dirs: [first], root: null },
+    ];
+    for (const [index, change] of changes.entries()) {
+      await handle.setExtraDirs!(change.dirs, change.root);
+      await handle.setExtraDirs!(change.dirs, change.root);
+      expect(calls()).toHaveLength(index + 2);
+    }
+
+    scenario.failSetExtraDirs = 1;
+    await expect(handle.setExtraDirs!([second], null)).rejects.toThrow();
+    await handle.setExtraDirs!([first], null);
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(9);
+    await handle.setExtraDirs!([second], null, undefined, { rollback: true });
+    expect(calls()).toHaveLength(10);
+
+    await sleep(5);
+    expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+    await ask(handle, events, 'reconnect');
+    const before = calls().length;
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(before + 1);
+  });
+
+  it('does not use an extraDirs confirmation after overlapping updates', async () => {
+    const handle = await start(undefined);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    let releaseFirst: (() => void) | undefined;
+    intercept = (request) => {
+      if (releaseFirst || request.op !== 'call' || request.method !== 'setExtraDirs') return undefined;
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve(host.handle(CONTROLLER, request).then((value) => value ?? null));
+      });
+    };
+    const older = handle.setExtraDirs!([first]);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    try {
+      await handle.setExtraDirs!([second]);
+    } finally {
+      releaseFirst!();
+      await older;
+    }
+    await handle.setExtraDirs!([second]);
+    const calls = scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+    expect(calls).toHaveLength(3);
+    expect(calls[2].args).toEqual(calls[0].args);
+  });
   /** 让对方 Agent 按虚拟路径读文件。 */
   const readVirtual = (handle: AgentSessionHandle, watcher: ReturnType<typeof watch>, file: string) => {
     catTarget = file;
@@ -2027,5 +2330,85 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     await start(pool);
     expect(a.getUsageSnapshot()).toEqual(usage);
+  });
+
+  // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
+  // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
+  // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
+  // 2026-12-02 回归(Antigravity 插件引擎)：回合在后台命令跑完前就结束，从回合结束到唤醒之间界面显示空闲。
+  // 执行器经 backgroundCommandWork 上报「仍会唤醒会话的命令有没有」：回合结束时命令还在跑报有，退出报没有，
+  // 停止回合后停止前的命令不再算(修复前没有任何上报)。远程 Claude Code 与插件引擎走同一条执行器路径。
+  it.each([
+    ['a remote Claude Code session', 'claude-code'],
+    ['a plugin engine session', 'acp'],
+  ] as const)('auto-wakes %s when a cindy_exec background job exits, reports the work until then, and suppresses pre-abort jobs after abort()', async (_label, kind) => {
+    if (kind === 'acp') {
+      await host.dispose();
+      host = createHost({
+        pluginEngines: {
+          isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+          start: async (input) => ({ ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const }),
+        },
+      });
+    }
+    const sessionId = randomUUID();
+    const dispatched: Array<{ sessionId: string; clientId: string; message: string }> = [];
+    const work: Array<{ sessionId: string; reporterId: string; working: boolean }> = [];
+    const handle = await startRemoteAgentSession(kind, {
+      sessionId,
+      workingDir: project,
+      ...(kind === 'acp' ? { model: 'gemini-4-neon', providerId: 'acp-plugin:p:h' } : { model: 'm1' }),
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      backgroundContinuation: {
+        dispatch: async (input) => {
+          input.assertDispatchCurrent?.();
+          dispatched.push({ sessionId: input.sessionId, clientId: input.clientId, message: input.message });
+          return { ok: true, queuedMessageId: input.clientId };
+        },
+      },
+      backgroundCommandWork: (sid, reporterId, working) => work.push({ sessionId: sid, reporterId, working }),
+    });
+    opened.push(handle);
+    const events = watch(handle);
+    const goFile = path.join(project, 'bg.go');
+    fs.rmSync(goFile, { force: true });
+    const reported = () => work.map((item) => item.working);
+
+    const startedText = await ask(handle, events, 'bg');
+    const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
+    expect(firstId).toBeTruthy();
+    expect(startedText).toContain('notified automatically when it finishes');
+    // 回合已经结束(ask 等到了 done)，命令还在跑：任务仍在后台工作。
+    expect(reported()).toEqual([true]);
+    expect(work[0]).toMatchObject({ sessionId });
+
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(() => {
+      expect(dispatched).toHaveLength(1);
+    }, { timeout: 5_000 });
+    expect(dispatched[0]).toMatchObject({ sessionId });
+    expect(dispatched[0]!.message).toContain(firstId!);
+    expect(dispatched[0]!.message).toContain('exit code 0');
+    expect(reported()).toEqual([true, false]);
+
+    // Start a second background job, then abort before it finishes: it must NOT wake the session.
+    fs.rmSync(goFile, { force: true });
+    const secondText = await ask(handle, events, 'bg');
+    const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
+    expect(secondId).toBeTruthy();
+    expect(reported()).toEqual([true, false, true]);
+    await handle.abort();
+    // 停止前启动的命令跑完也不再唤醒会话：立即不再算作仍在工作。
+    expect(reported()).toEqual([true, false, true, false]);
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(async () => {
+      const output = await ask(handle, events, `read ${secondId}`);
+      expect(output).toContain('<status>completed</status>');
+    }, { timeout: 5_000 });
+    expect(dispatched).toHaveLength(1);
+    expect(reported()).toEqual([true, false, true, false]);
+    // 都来自同一个执行器。
+    expect(new Set(work.map((item) => item.reporterId)).size).toBe(1);
   });
 });

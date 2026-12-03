@@ -44,8 +44,10 @@ describe('history reading projection', () => {
     const visibleIds = (items: ReturnType<typeof projectHistoryView>) => items
       .flatMap((item) => item.type === 'messages' ? item.messages : []).map((message) => message.id);
     expect(visibleIds(projectHistoryView(rows, false, true))).toContain('2');
-    const rewritten = rows.map((r) => r.id === '2' ? { ...r, content: body('xdt_card_ix') } : r);
-    expect(visibleIds(projectHistoryView(rewritten, false, true))).not.toContain('2');
+    // Reusing a row object across calls must still recheck its current body:
+    // per-projection reuse must not become an object-identity cache across reads.
+    rows[2].content = body('xdt_card_ix');
+    expect(visibleIds(projectHistoryView(rows, false, true))).not.toContain('2');
   });
   // Unit regression: two 16-character bodies that collide under a single 32-bit
   // FNV-1a (`<tool_use_error>` vs `xdt-file:///Al乇坋`) shared the same stamp here,
@@ -64,6 +66,15 @@ describe('history reading projection', () => {
       // Only the media URI is a delivered result; the tool error stays an activity.
       expect({ index, visible }).toEqual({ index, visible: index === 1 });
     }
+  });
+  // Unit regression: deferred history must return the call itself even when a later reply seals the turn.
+  it('keeps a saved voice call on the timeline beside completed work', () => {
+    const call = { ...row(2, 'assistant', ''), agentMeta: { voiceCall: { version: 1, callId: 'call',
+      startedAt: 1000, endedAt: 2000, turns: [{ id: 'a', role: 'assistant', text: 'Hello', createdAt: 1500, complete: true }], handoffs: [] } } };
+    const rows = [row(0, 'user', 'Start'), row(1, 'thinking', 'checking'), call,
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []);
+    expect(visible).toContainEqual(call);
   });
   // Tier: behavior. A teammate's reply lists the tasks it started from these receipts; folded into
   // deferred work they never reached the chat (2026-11-10).
@@ -257,6 +268,7 @@ describe('automatic process detail reading', () => {
 
 import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
 import { renderHistoryView } from '../historyViewRender.js';
+import { resolveHistoryReadingTail } from '../historyReadingTail.js';
 
 it('does not bind subagent detail fetching to a desktop summary-only enclosing group', async () => {
   const source = [row(0, 'user', 'Question'), row(1, 'tool_use', { toolName: 'Agent', toolUseId: 'toolu_a', input: {} }),
@@ -363,6 +375,50 @@ describe('shared history view lifecycle', () => {
     expect(view.getSnapshot().items).toEqual(overlap ? [...prefix, ...completed] : replacement);
     expect(view.getSnapshot().nextCursor).toBe(overlap ? 'older' : null);
     expect(view.getSnapshot().hasMore).toBe(overlap);
+  });
+
+  // Unit, #13820: after loading one older page, a latest-page read used to
+  // serialize the retained row twice even though it already had the same
+  // reference. A new body of the same length still needs to reach the view.
+  it('reuses retained history without reading its body on a latest-page refresh', async () => {
+    let retainedBodyReads = 0;
+    let latestBody = 'before';
+    const retained = row(0, 'user', 'Earlier');
+    Object.defineProperty(retained, 'content', {
+      enumerable: true,
+      get: () => { retainedBodyReads++; return 'Earlier'; },
+    });
+    const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => ({
+      version: 1,
+      items: before
+        ? [{ type: 'messages', key: 'earlier', messages: [retained] }]
+        : projectHistoryView([row(1, 'user', latestBody)], false),
+      hasMore: !before,
+      nextCursor: before ? null : 'latest',
+    }));
+    const view = new HistoryViewController({
+      refreshOnResume: false,
+      page,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    await view.refresh(true);
+    const loaded = view.getSnapshot();
+    view.setActive(false);
+    view.setActive(true);
+    expect(page).toHaveBeenCalledTimes(2);
+    await view.refresh(false, true);
+    expect(view.getSnapshot().items).toBe(loaded.items);
+
+    latestBody = 'edited';
+    await view.refresh();
+    const edited = view.getSnapshot();
+    expect(edited.items[0]).toBe(loaded.items[0]);
+    expect(edited.items[1]).toMatchObject({ type: 'messages', messages: [{ content: 'edited' }] });
+    expect(edited).toMatchObject({ stale: false, hasMore: false, nextCursor: null });
+    expect(retainedBodyReads).toBe(0);
+    view.setActive(false);
   });
 
   it.each(['success', 'failure', 'blur', 'unavailable'])('reads again after an ACK over an in-flight %s without changing expansion', async (outcome) => {
@@ -926,9 +982,12 @@ describe('shared history view lifecycle', () => {
     // Local cards may be older than remote history; timestamps cannot locate them.
     const help = { ...row(1, 'assistant', 'help'), localCard: true };
     const cost = { ...row(2, 'assistant', 'cost'), localCard: true };
+    const isEphemeral = (message: Message) => message.localCard === true;
+    const tail = vi.fn<(message: Message) => void>();
     const render = (liveMessages: Message[]) => renderHistoryView<Message, unknown>({
       view, snapshot: view.getSnapshot(), liveMessages, streaming: false,
-      isLocalMessage: (message) => message.localCard === true,
+      isLocalMessage: isEphemeral, onOrderedOverlayTail: tail,
+      isLocalUser: message => message.content === 'local follow-up',
       build: (rows) => [...rows], structure: ungroupedStructure,
     });
     expect(render([source[0], help, cost, source[1], row(20, 'assistant', 'stale history')]))
@@ -938,6 +997,18 @@ describe('shared history view lifecycle', () => {
     expect(render([source[0], { ...help, content: 'stale local copy' }, cost, source[2]]))
       .toEqual([source[0], help, cost, source[2]]);
     expect(render(source)).toEqual(source);
+    expect(tail).not.toHaveBeenCalled();
+
+    // A local user before a known row cannot replace it. The same user after
+    // the last known row counts even when an ephemeral card follows it.
+    const pending = row(12, 'user', 'local follow-up');
+    expect(render([source[0], pending, source[2], cost]).at(-1)).toBe(cost);
+    expect(tail).not.toHaveBeenCalled();
+    const raw = [source[0], cost, pending, help];
+    expect(render([source[2], pending, cost]).at(-1)).toBe(cost);
+    expect(tail).toHaveBeenCalledExactlyOnceWith(pending);
+    expect(resolveHistoryReadingTail(undefined, raw, undefined, isEphemeral))
+      .toMatchObject({ clientId: pending.clientId, precedingClientId: source[0].clientId });
     view.setActive(false);
   });
 
@@ -1098,6 +1169,54 @@ describe('locating folded history preserves display expansion', () => {
   // Unit regression for #12529. Existing preview tests keep a mounted owner.
   // A cached running preview must remain usable after its last owner releases
   // it (a card replaced the work group), until a changed revision needs a read.
+  // 2026-11-26 personal build: a running task page crashed with React #185 in
+  // WorkGroupBlock's layout effect -> setVisible -> retainExpanded. Whatever display
+  // change makes a surface unmount when its own range is retained, the controller
+  // must reach a fixed point instead of oscillating until React aborts the page.
+  // The driver mirrors React: effects run after a commit, a publish schedules another.
+  it('stops a surface that unmounts whenever its own range is retained', async () => {
+    let messages = [row(1, 'thinking', 'first'), row(2, 'tool_use', { toolName: 'Bash', toolUseId: 'a', input: {} })];
+    const loops: unknown[] = [];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(messages, true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+      expansionLoop: (event) => loops.push(event),
+    });
+    try {
+      await view.refresh();
+      const key = historyWorkSummaries(view.getSnapshot().items)[0]?.preview?.key;
+      if (!key) throw new Error('Expected a running preview');
+      let release: (() => void) | null = null;
+      let dirty = false;
+      view.subscribe(() => { dirty = true; });
+      const commit = () => {
+        const mounted = !view.getSnapshot().expanded.has(key);
+        if (!mounted && release) { const unmount = release; release = null; unmount(); }
+        if (mounted && !release) release = view.retainExpanded([key]);
+      };
+      let commits = 0;
+      do {
+        dirty = false;
+        commit();
+        if (++commits > 50) throw new Error('Maximum update depth exceeded');
+      } while (dirty);
+
+      expect(commits).toBeLessThan(10);
+      expect(view.getSnapshot().expanded.has(key)).toBe(true);
+      expect(loops).toEqual([expect.objectContaining({
+        key, retainedWith: [key], range: expect.objectContaining({ preview: true, isStreaming: true }),
+      })]);
+
+      // Once the run finishes its preview leaves the page and the kept range is released.
+      messages = [...messages, row(3, 'assistant', 'done')];
+      await view.refresh();
+      expect(view.getSnapshot().expanded.has(key)).toBe(false);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('keeps a completed running preview after release until its revision changes', async () => {
     let messages = [row(1, 'thinking', 'first activity')];
     const view = new HistoryViewController<HistoryMessageSource>({

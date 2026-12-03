@@ -2,7 +2,13 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { writeModelUsage } from '../../localDb/worker/opHandlers/modelUsageTx.js';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import type { ApiFetchOptions } from '../../serverApiClient.js';
+
+const require = createRequire(import.meta.url);
+const migrateHarness = require('../../../../drizzle/scripts/0167_token_usage_harness.ts') as {
+  run: (db: Database.Database) => void;
+};
 
 // DB tier: real UTC ledger and grant persistence semantics. The transport is the
 // only network boundary; fixtures never leave the process.
@@ -41,12 +47,263 @@ vi.mock('../../serverApiClient.desktop.js', () => ({
     return { accepted: true };
   },
 }));
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
+import { getMagpieDiscoveredProviderIds, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
 import { captureModelChoice, reportTokenUsage, revokeAllTokenReporting } from '../reporting.js';
+import { contribution, newGrant, publicModel, resolveModelFamily } from '../ledger.js';
 
 beforeEach(() => {
   Object.assign(state, { user: 'member', text: null, allowed: true, calls: [], fail: false });
+  setActiveCatalog(BUNDLED_CATALOG);
+  setCustomProviders([]);
 });
-it('starts at consent, retries snapshots, attributes auxiliary receipts, and isolates withdrawal and account switching', async () => {
+it('starts at consent, retries snapshots, attributes harness and auxiliary receipts, and isolates withdrawal and account switching', async () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(
+      readFileSync(
+        new URL('../../../../drizzle/0154_daily_token_attribution.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    db.exec(
+      readFileSync(
+        new URL('../../../../drizzle/0155_account_usage_first_day.sql', import.meta.url),
+        'utf8',
+      ),
+    );
+    db.exec(`CREATE TABLE daily_model_usage(day TEXT,agent_kind TEXT,model TEXT,cost_currency TEXT,cost_amount REAL,
+      acp_missing_price INTEGER, cost_is_approximate INTEGER,input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_create_tokens INTEGER,
+      updated_at INTEGER, PRIMARY KEY(day,agent_kind,model,cost_currency))`);
+    db.exec(`CREATE TABLE auxiliary_usage_receipts(recorded_at INTEGER,day TEXT,provider_id TEXT,model TEXT,
+      input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_create_tokens INTEGER)`);
+    const day = new Date().toISOString().slice(0, 10);
+    // Pre-migration historical rows must migrate to harness='unknown' and preserve legacy 5-tuple cell keys.
+    const addLegacy = db.prepare('INSERT INTO daily_token_attribution VALUES(?,?,?,?,?,?,?,?)');
+    addLegacy.run(day, 'preset:magpie', 'provider', 'gpt-6.2-sol', 100, 10, 500, 3);
+    migrateHarness.run(db);
+    state.client = {
+      userId: state.user,
+      client: {
+        query: (q: string, p: unknown[]) => db.prepare(q).all(...p),
+        exec: async (q: string, p: unknown[] = []) => db.prepare(q).run(...p),
+      },
+    };
+    await reportTokenUsage();
+    // Simulate an existing aggregate-only installation whose baseline/acknowledged used legacy 5-tuple keys.
+    const previous = JSON.parse(state.text!);
+    const owner = Object.keys(previous)[0];
+    delete previous[owner].account;
+    previous[owner].baseline = {};
+    state.text = JSON.stringify(previous);
+    await reportTokenUsage();
+    expect(state.calls).toMatchObject([
+      {
+        version: 1,
+        cells: [expect.objectContaining({ source: 'preset:magpie', billing: 'provider', harness: 'unknown', counts: [100, 10, 500, 3] })],
+      },
+    ]);
+    // Re-running without new usage must not replay migrated 'unknown' rows.
+    state.calls = [];
+    await reportTokenUsage();
+    expect(state.calls).toHaveLength(0);
+    await captureModelChoice('gpt-6.2-sol', 'codex')?.();
+    await captureModelChoice('gpt-6.2-sol', 'claude-code')?.();
+    await captureModelChoice('auto')?.();
+    await captureModelChoice('gpt-6.2-sol', 'codex')?.();
+    const record = (recordedAt: number, inputTokens: number, cacheReadTokens: number) =>
+      writeModelUsage(db, {
+        day,
+        agentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        currency: 'USD',
+        amount: 0,
+        approximate: false,
+        recordedAt,
+        inputTokens,
+        outputTokens: 0,
+        cacheReadTokens,
+        cacheCreateTokens: 0,
+        attribution: { provider: 'preset:magpie', billingSource: 'provider' },
+      });
+    const start: number = JSON.parse(state.text!)[owner].account.startsAt;
+    record(start - 1, 1000, 0); // Late receipt from before enrollment, on the same UTC day.
+    record(start, 3, 50);
+    db.prepare(
+      'INSERT INTO auxiliary_usage_receipts(recorded_at,day,provider_id,model,harness,input_tokens,output_tokens,cache_read_tokens,cache_create_tokens) VALUES(?,?,?,?,?,?,?,?,?)',
+    ).run(Date.now(), day, 'private-origin.invalid', 'private-customer', 'auxiliary', 2, 0, 1, null);
+    state.fail = true;
+    await reportTokenUsage();
+    state.fail = false;
+    await reportTokenUsage();
+    await reportTokenUsage();
+    expect(state.calls).toHaveLength(3);
+    expect(state.calls[0]).toEqual(state.calls[1]);
+    expect(state.calls[0]).toMatchObject({ version: 1 });
+    expect(state.calls[2]).toMatchObject({
+      version: 2,
+      choices: [
+        { day, model: 'openai/gpt-6.2-sol', harness: 'codex', modelFamily: 'openai' },
+        { day, model: 'openai/gpt-6.2-sol', harness: 'claude-code', modelFamily: 'openai' },
+        { day, model: 'auto', harness: 'unknown', modelFamily: 'cindy' },
+      ],
+      cells: expect.arrayContaining([
+        expect.objectContaining({
+          source: 'preset:magpie',
+          billing: 'provider',
+          harness: 'codex',
+          modelFamily: 'openai',
+          counts: [3, 0, 50, 0],
+        }),
+        expect.objectContaining({
+          source: 'other',
+          model: 'other',
+          harness: 'auxiliary',
+          modelFamily: 'other',
+          counts: [2, 0, 1, 0],
+        }),
+      ]),
+    });
+    expect(JSON.stringify(state.calls)).not.toMatch(/private-origin|private-customer|member/);
+    const lateChoice = captureModelChoice('unknown', 'pi');
+    state.user = 'second';
+    await lateChoice?.();
+    await reportTokenUsage();
+    expect(state.calls).toHaveLength(3);
+    state.user = 'member';
+    state.allowed = false;
+    revokeAllTokenReporting();
+    db.exec('UPDATE daily_token_attribution SET input_tokens=input_tokens+1');
+    await reportTokenUsage();
+    await reportTokenUsage();
+    expect(state.calls).toHaveLength(3);
+    expect(state.text).toBe('{}');
+    state.allowed = true;
+    await reportTokenUsage();
+    expect(state.calls).toHaveLength(3);
+  } finally {
+    db.close();
+  }
+});
+
+it('retains bundled, runtime official, built-in auxiliary/embedding, and unwrapped public models while blocking private and BYOK IDs', () => {
+  expect(publicModel('glm-5.4')).toBe('glm-5.4');
+  expect(publicModel('glm-5.4[1m]')).toBe('glm-5.4');
+  expect(publicModel('GLM-5.4')).toBe('glm-5.4');
+  expect(publicModel('k3.1-pro')).toBe('moonshotai/kimi-k3.1-pro');
+  expect(publicModel('qwen3-coder-next')).toBe('qwen3-coder-next');
+  expect(publicModel('ark-code-latest')).toBe('ark-code-latest');
+  expect(publicModel('LongCat-2.0')).toBe('LongCat-2.0');
+  expect(publicModel('deepseek-v4.1-flash-20261017')).toBe('deepseek/deepseek-v4.1-flash');
+  expect(publicModel('cindy/auto-review')).toBe('cindy/auto-review');
+  expect(publicModel('cindy/web-search')).toBe('cindy/web-search');
+  expect(publicModel('codex-auto-review')).toBe('codex-auto-review');
+  expect(publicModel('text-embedding-3-small')).toBe('openai/text-embedding-3-small');
+  expect(publicModel('voyage/voyage-4')).toBe('voyage/voyage-4');
+  // Org BYOK aliases and unlisted private models must stay 'other' even if the suffix looks public.
+  expect(publicModel('byok-org1/claude-opus-4-7')).toBe('other');
+  expect(publicModel('private-custom-model')).toBe('other');
+  expect(publicModel('unknown')).toBe('unknown');
+
+  // Newer official catalog snapshots expand the allowlist without touching user custom providers.
+  const newerCatalog = {
+    ...BUNDLED_CATALOG,
+    presets: [
+      ...(BUNDLED_CATALOG.presets ?? []),
+      {
+        id: 'future-preset',
+        name: 'Future Preset',
+        models: [{ id: 'future-public-model', name: 'Future Public Model' }],
+      },
+    ],
+  } as unknown as typeof BUNDLED_CATALOG;
+  expect(publicModel('future-public-model')).toBe('other');
+  expect(publicModel('future-public-model', newerCatalog)).toBe('future-public-model');
+});
+
+it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque choices without leaking private labels', async () => {
+  const secret = '11'.repeat(32);
+  const day = new Date().toISOString().slice(0, 10);
+  const grant = newGrant(secret, day, []);
+  const magpieHints = new Map<string, readonly string[]>([
+    ['team-alpha', ['anthropic']],
+    ['smart-router', ['magpie']],
+    ['gpt-6.2-sol', ['magpie']],
+    ['multi-backend', ['anthropic', 'openai']],
+    ['opaque-internal', ['corp-internal-gateway']],
+  ]);
+  const makeRow = (provider: string, model: string) => ({
+    day,
+    provider,
+    billing: 'provider',
+    model,
+    harness: 'claude-code',
+    ordinary: 10,
+    output: 5,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+
+  expect(contribution(grant, makeRow('preset:magpie', 'team-alpha'), { magpieHints })).toMatchObject({
+    source: 'preset:magpie',
+    model: 'other',
+    modelFamily: 'anthropic',
+  });
+  expect(contribution(grant, makeRow('preset:magpie', 'smart-router'), { magpieHints })).toMatchObject({
+    source: 'preset:magpie',
+    model: 'other',
+    modelFamily: 'mixed',
+  });
+  expect(contribution(grant, makeRow('preset:magpie', 'gpt-6.2-sol'), { magpieHints })).toMatchObject({
+    model: 'openai/gpt-6.2-sol',
+    modelFamily: 'mixed',
+  });
+  expect(resolveModelFamily('gpt-6.2-sol', 'gpt-6.2-sol', ['magpie'])).toBe('mixed');
+  expect(contribution(grant, makeRow('preset:magpie', 'multi-backend'), { magpieHints })).toMatchObject({
+    source: 'preset:magpie',
+    model: 'other',
+    modelFamily: 'mixed',
+  });
+  // Unrecognized private owned_by falls back to 'other' and never leaves the closed taxonomy.
+  expect(contribution(grant, makeRow('preset:magpie', 'opaque-internal'), { magpieHints })).toMatchObject({
+    source: 'preset:magpie',
+    model: 'other',
+    modelFamily: 'other',
+  });
+  // Magpie hints must not bleed into non-Magpie custom providers.
+  expect(contribution(grant, makeRow('custom-proxy', 'team-alpha'), { magpieHints })).toMatchObject({
+    source: 'other',
+    model: 'other',
+    modelFamily: 'other',
+  });
+  // BYOK strips org slug locally before closed-enum family inference.
+  expect(resolveModelFamily('byok-kimi-org/claude-opus-4-7', 'other')).toBe('anthropic');
+  expect(resolveModelFamily('byok-org1/internal-secret', 'other')).toBe('other');
+  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('anthropic');
+  expect(resolveModelFamily('nvidia/llama-3.1-nemotron-70b-instruct', 'other')).toBe('nvidia');
+  expect(resolveModelFamily('meta.llama3-1-70b-instruct-v1:0', 'other')).toBe('meta');
+  expect(resolveModelFamily('us.meta.llama4-scout-17b-instruct-v1:0', 'other')).toBe('meta');
+
+  // Verify Magpie choices with different closed families deduplicate separately in reportTokenUsage.
+  const magpieProvider = buildUserProvider(
+    {
+      id: 'my-magpie',
+      name: 'Private Magpie Label',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'http://127.0.0.1:18080/v1',
+          models: [
+            { id: 'team-alpha', name: 'Team Alpha', discoveredSource: { kind: 'magpie', providerId: 'anthropic', label: 'Secret Team Label' } },
+            { id: 'smart-router', name: 'Smart Router', discoveredSource: { kind: 'magpie', providerId: 'magpie', label: 'Secret Router Label' } },
+            { id: 'gpt-6.2-sol', name: 'Public Alias', discoveredSource: { kind: 'magpie', providerId: 'magpie' } },
+          ],
+        },
+      },
+    },
+    { presets: BUNDLED_CATALOG.presets },
+  );
+  setCustomProviders([magpieProvider]);
+  expect(getMagpieDiscoveredProviderIds('my-magpie').get('gpt-6.2-sol')).toEqual(['magpie']);
   const db = new Database(':memory:');
   try {
     db.exec(
@@ -66,9 +323,7 @@ it('starts at consent, retries snapshots, attributes auxiliary receipts, and iso
       updated_at INTEGER, PRIMARY KEY(day,agent_kind,model,cost_currency))`);
     db.exec(`CREATE TABLE auxiliary_usage_receipts(recorded_at INTEGER,day TEXT,provider_id TEXT,model TEXT,
       input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_create_tokens INTEGER)`);
-    const day = new Date().toISOString().slice(0, 10);
-    const add = db.prepare('INSERT INTO daily_token_attribution VALUES(?,?,?,?,?,?,?,?)');
-    add.run(day, 'preset:magpie', 'provider', 'gpt-6.2-sol', 100, 10, 500, 3);
+    migrateHarness.run(db);
     state.client = {
       userId: state.user,
       client: {
@@ -76,88 +331,25 @@ it('starts at consent, retries snapshots, attributes auxiliary receipts, and iso
         exec: async (q: string, p: unknown[] = []) => db.prepare(q).run(...p),
       },
     };
+    await captureModelChoice('team-alpha', 'claude-code', 'my-magpie')?.();
+    await captureModelChoice('smart-router', 'claude-code', 'my-magpie')?.();
+    await captureModelChoice('gpt-6.2-sol', 'claude-code', 'my-magpie')?.();
+    // A later selection of the same public ID must not replay this day's choice.
+    setCustomProviders([]);
+    await captureModelChoice('gpt-6.2-sol', 'claude-code')?.();
     await reportTokenUsage();
-    // Simulate an existing aggregate-only installation. It must get a distinct baseline
-    // even if its aggregate grant started earlier; its previous usage stays aggregate-only.
-    const previous = JSON.parse(state.text!);
-    const owner = Object.keys(previous)[0];
-    delete previous[owner].account;
-    previous[owner].baseline = {};
-    state.text = JSON.stringify(previous);
-    await reportTokenUsage();
-    expect(state.calls).toMatchObject([{ version: 1 }]);
-    state.calls = [];
-    await captureModelChoice('gpt-6.2-sol')?.();
-    await captureModelChoice('auto')?.();
-    await captureModelChoice('gpt-6.2-sol')?.();
-    const record = (recordedAt: number, inputTokens: number, cacheReadTokens: number) =>
-      writeModelUsage(db, {
-        day,
-        agentKind: 'codex',
-        model: 'gpt-6.2-sol',
-        currency: 'USD',
-        amount: 0,
-        approximate: false,
-        recordedAt,
-        inputTokens,
-        outputTokens: 0,
-        cacheReadTokens,
-        cacheCreateTokens: 0,
-        attribution: { provider: 'preset:magpie', billingSource: 'provider' },
-      });
-    const start: number = JSON.parse(state.text!)[owner].account.startsAt;
-    record(start - 1, 1000, 0); // Late receipt from before enrollment, on the same UTC day.
-    record(start, 3, 50);
-    db.prepare('INSERT INTO auxiliary_usage_receipts VALUES(?,?,?,?,?,?,?,?)').run(
-      Date.now(),
-      day,
-      'private-origin.invalid',
-      'private-customer',
-      2,
-      0,
-      1,
-      null,
-    );
-    state.fail = true;
-    await reportTokenUsage();
-    state.fail = false;
-    await reportTokenUsage();
-    await reportTokenUsage();
-    expect(state.calls).toHaveLength(3);
-    expect(state.calls[0]).toEqual(state.calls[1]);
-    expect(state.calls[0]).toMatchObject({ version: 1 });
-    expect(state.calls[2]).toMatchObject({
-      version: 2,
-      choices: [
-        { day, model: 'openai/gpt-6.2-sol' },
-        { day, model: 'auto' },
-      ],
-      cells: expect.arrayContaining([
-        expect.objectContaining({
-          source: 'preset:magpie',
-          billing: 'provider',
-          counts: [3, 0, 50, 0],
-        }),
-        expect.objectContaining({ source: 'other', model: 'other', counts: [2, 0, 1, 0] }),
-      ]),
-    });
-    expect(JSON.stringify(state.calls)).not.toMatch(/private-origin|private-customer|member/);
-    const lateChoice = captureModelChoice('unknown');
-    state.user = 'second';
-    await lateChoice?.();
-    await reportTokenUsage();
-    expect(state.calls).toHaveLength(3);
-    state.user = 'member';
-    state.allowed = false;
-    revokeAllTokenReporting();
-    db.exec('UPDATE daily_token_attribution SET input_tokens=input_tokens+1');
-    await reportTokenUsage();
-    await reportTokenUsage();
-    expect(state.calls).toHaveLength(3);
-    expect(state.text).toBe('{}');
-    state.allowed = true;
-    await reportTokenUsage();
-    expect(state.calls).toHaveLength(3);
+    expect(state.calls).toEqual([
+      {
+        version: 2,
+        cells: [],
+        choices: [
+          { day, model: 'other', harness: 'claude-code', modelFamily: 'anthropic' },
+          { day, model: 'other', harness: 'claude-code', modelFamily: 'mixed' },
+          { day, model: 'openai/gpt-6.2-sol', harness: 'claude-code', modelFamily: 'mixed' },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(state.calls)).not.toMatch(/team-alpha|smart-router|Secret|my-magpie|18080/);
   } finally {
     db.close();
   }

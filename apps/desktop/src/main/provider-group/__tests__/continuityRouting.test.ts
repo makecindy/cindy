@@ -39,7 +39,7 @@ function fixture(options: { withLocal?: boolean } = {}) {
   });
   const executor = createGroupContinuityExecutor({ capture: () => () => clock.current, inspect, bindFast: bind,
     wall: () => clock.wall, mono: () => clock.mono });
-  const config = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+  const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
     members: [
       ...(options.withLocal ? [{ kind: 'local' }] : []),
       { kind: 'device', agentDeviceId: 'M', providerId: 'openai' },
@@ -533,7 +533,7 @@ describe('same-account group continuity routing', () => {
 
   it('keeps a neighbour provider usable when another group is forgotten', async () => {
     const f = fixture();
-    const otherConfig = normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true, allowFast: false,
+    const otherConfig = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
       members: [{ kind: 'device', agentDeviceId: 'M2', providerId: 'anthropic' }] }, 'anthropic')!;
     const otherGrant = { ...f.grant, id: 'grant-other', group: 'anthropic', providerId: 'anthropic' };
     const otherAck = await f.executor.handle('O', { action: 'continuity-prepare', grant: otherGrant });
@@ -623,7 +623,7 @@ describe('same-account group continuity routing', () => {
   // - Tier: unit integration (real client/executor; fake transport/metadata capture).
   it('does not evict a neighbour when an uncapturable pick or existing-key refresh needs no new row', async () => {
     const clock = { wall: 0, mono: 0, online: true };
-    const configFor = (agentDeviceId: string) => normalizeProviderGroupConfig({ strategy: 'least', autoSwitch: true,
+    const configFor = (agentDeviceId: string) => normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true,
       allowFast: false, members: [{ kind: 'device', agentDeviceId, providerId: 'openai' }] }, 'openai')!;
     const oldConfig = configFor('M'), newConfig = configFor('M2');
     const oldMember = oldConfig.members[0], newMember = newConfig.members[0];
@@ -860,5 +860,50 @@ describe('same-account group continuity routing', () => {
     clock.wall = 1_001_800_000; clock.mono = 2;
     await expect(executor.handle('O', { action: 'continuity-prepare', grant: victim }))
       .resolves.toMatchObject({ id: 'victim' });
+  });
+
+  it('rotates tied running=0 offline continuity picks across prepared executors under expiring', async () => {
+    const clock = { wall: 0, mono: 0, ownerOnline: true };
+    const executors = new Map(['M1', 'M2'].map(id => [id, createGroupContinuityExecutor({
+      capture: () => () => true,
+      inspect: async () => ({ running: 0, fastPolicyRequired: false }),
+      bindFast: async () => {},
+      wall: () => clock.wall, mono: () => clock.mono,
+    })]));
+    const config = normalizeProviderGroupConfig({ strategy: 'expiring', autoSwitch: true, allowFast: false,
+      members: [
+        { kind: 'device', agentDeviceId: 'M1', providerId: 'openai' },
+        { kind: 'device', agentDeviceId: 'M2', providerId: 'openai' },
+      ] }, 'openai')!;
+    let preparedIdx = 0;
+    const livePick = vi.fn<ProviderGroupRemoteClient['pick']>(async () => {
+      if (!clock.ownerOnline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
+      const member = config.members[preparedIdx++]!;
+      const grant: GroupContinuityGrant = { id: `grant-${member.agentDeviceId}`, group: 'openai', controller: 'C',
+        providerId: 'openai', agentKind: 'codex', model: 'model', fastPolicyRequired: false, remainingMs: 1_800_000 };
+      const ack = await executors.get(member.agentDeviceId!)!.handle('O', { action: 'continuity-prepare', grant });
+      return parseProviderGroupRemotePick({ kind: 'member', member, label: member.agentDeviceId!,
+        continuity: { ...ack, config } }, 'openai');
+    });
+    const invoke = vi.fn<ProviderGroupRemoteInvoke>(async (target, _channel, args, options) => {
+      options?.preSend?.();
+      return { ok: true, result: await executors.get(target)!.handle('C', args[0]) };
+    });
+    const client = createGroupContinuityClient({
+      livePick, invoke, capture: () => () => true, ownerMayRespond: () => clock.ownerOnline,
+      retryable: () => true, wall: () => clock.wall, mono: () => clock.mono,
+    });
+    // 在线预热两个执行机 M1、M2 的连续性上下文。
+    await client.pick('O', { providerId: 'openai', sessionId: 'warm-1', agentKind: 'codex', model: 'model', exclude: [] });
+    await client.pick('O', { providerId: 'openai', sessionId: 'warm-2', agentKind: 'codex', model: 'model', exclude: [] });
+    // 组主机离线后，两台执行机均 running=0：连续 4 次离线派发应交替分散到 M1/M2，而非反复压在 M1。
+    clock.ownerOnline = false;
+    const picked: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const result = await client.pick('O', { providerId: 'openai', sessionId: `offline-${i}`,
+        agentKind: 'codex', model: 'model', exclude: [], allowOffline: true });
+      picked.push(result.kind === 'member' ? result.member.agentDeviceId! : 'none');
+    }
+    expect(picked).toEqual(['M1', 'M2', 'M1', 'M2']);
   });
 });

@@ -1,4 +1,5 @@
 import { recordGunzip } from '@/debug/jankMetrics';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { base64ToUint8Array, decodeGzipBase64TextBounded } from './gzipBase64';
 import { gunzipBase64Worklet, type GunzipWorkletResult } from './gunzipBase64Worklet';
 
@@ -12,14 +13,56 @@ export const OFF_THREAD_GUNZIP_MIN_OUTPUT_BYTES = 256 * 1024;
 /** Runs are serial, so this also has to cover a short backlog of large results. */
 export const OFF_THREAD_GUNZIP_TIMEOUT_MS = 10_000;
 
-type Schedule = (base64: string, maxChars: number, done: (result: GunzipWorkletResult) => void) => void;
+export type OffThreadGunzipFallbackReason =
+  | 'native-failed'
+  | 'worklet-unavailable'
+  | 'worklet-timeout'
+  | 'worklet-throw'
+  | 'worklet-failed';
 
-/** Uses the worklets package every build already ships, so this needs no native change. */
+type Schedule = (base64: string, maxChars: number, done: (result: GunzipWorkletResult) => void) => void;
+type NativeGunzip = (base64: string, maxChars: number) => Promise<string>;
+
+const NATIVE_LIMIT_EXCEEDED_CODE = 'DECOMPRESSED_LIMIT_EXCEEDED';
+
+/**
+ * Optional native zlib / GZIPInputStream module shipped in newer builds.
+ * Older native binaries return null here and fall through to the JS worklet runtime.
+ */
+function loadNativeGunzip(): NativeGunzip | null {
+  try {
+    const { requireOptionalNativeModule } =
+      require('expo-modules-core') as typeof import('expo-modules-core');
+    const native = requireOptionalNativeModule<{
+      gunzipBase64(base64: string, maxChars: number): Promise<string>;
+    }>('CindyCompression');
+    if (typeof native?.gunzipBase64 !== 'function') return null;
+    return (base64, maxChars) => native.gunzipBase64(base64, maxChars);
+  } catch {
+    return null;
+  }
+}
+
+function isNativeLimitExceededError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? (error as { code?: unknown }).code : undefined;
+  if (code === NATIVE_LIMIT_EXCEEDED_CODE) return true;
+  const message = 'message' in error ? (error as { message?: unknown }).message : undefined;
+  return typeof message === 'string' && message.includes(NATIVE_LIMIT_EXCEEDED_CODE);
+}
+
+/** Uses the worklets package every build already ships, so older native binaries stay off-thread too. */
 function createWorkletSchedule(): Schedule | null {
   try {
     const { createWorkletRuntime, scheduleOnRN, scheduleOnRuntime } =
       require('react-native-worklets') as typeof import('react-native-worklets');
-    const runtime = createWorkletRuntime({ name: 'cindy-gunzip' });
+    // react-native-worklets 0.13+ enables an event loop + networking stack by default.
+    // The gunzip runtime only runs pure synchronous inflation, so keep both disabled.
+    const runtime = createWorkletRuntime({
+      name: 'cindy-gunzip',
+      enableEventLoop: false,
+      enableNetworking: false,
+    });
     return (base64, maxChars, done) => {
       scheduleOnRuntime(runtime, (input: string, limit: number) => {
         'worklet';
@@ -54,7 +97,9 @@ function clock(): number {
 
 export function createOffThreadGunzip(options: {
   createSchedule: () => Schedule | null;
+  loadNative?: () => NativeGunzip | null;
   decodeOnThread?: (base64: string, maxChars: number) => string;
+  onFallback?: (reason: OffThreadGunzipFallbackReason) => void;
   minBase64Chars?: number;
   minOutputBytes?: number;
   timeoutMs?: number;
@@ -63,7 +108,19 @@ export function createOffThreadGunzip(options: {
   const minChars = options.minBase64Chars ?? OFF_THREAD_GUNZIP_MIN_BASE64_CHARS;
   const minOutput = options.minOutputBytes ?? OFF_THREAD_GUNZIP_MIN_OUTPUT_BYTES;
   const timeoutMs = options.timeoutMs ?? OFF_THREAD_GUNZIP_TIMEOUT_MS;
+  let nativeDecoder: NativeGunzip | null | undefined;
   let schedule: Schedule | null | undefined;
+  const reportedReasons = new Set<OffThreadGunzipFallbackReason>();
+
+  const noteFallback = (reason: OffThreadGunzipFallbackReason) => {
+    if (reportedReasons.has(reason)) return;
+    reportedReasons.add(reason);
+    if (options.onFallback) {
+      options.onFallback(reason);
+    } else {
+      mobileDebugLog('warn', 'performance', 'off-thread gunzip fallback', { reason });
+    }
+  };
 
   const onThread = (base64: string, maxChars: number, fallback: boolean) => {
     const startedAt = clock();
@@ -78,13 +135,34 @@ export function createOffThreadGunzip(options: {
     if (base64.length < minChars && (gzipUncompressedSizeHint(base64) ?? 0) < minOutput) {
       return onThread(base64, maxChars, false);
     }
+    if (options.loadNative) {
+      if (nativeDecoder === undefined) nativeDecoder = options.loadNative();
+      const nativeRun = nativeDecoder;
+      if (nativeRun) {
+        try {
+          const text = await nativeRun(base64, maxChars);
+          recordGunzip({ offThread: true });
+          return text;
+        } catch (error) {
+          if (isNativeLimitExceededError(error)) {
+            throw new RangeError('decompressed text exceeds limit');
+          }
+          noteFallback('native-failed');
+        }
+      }
+    }
     if (schedule === undefined) schedule = options.createSchedule();
     const run = schedule;
-    if (!run) return onThread(base64, maxChars, true);
+    if (!run) {
+      noteFallback('worklet-unavailable');
+      return onThread(base64, maxChars, true);
+    }
+    let failureReason: OffThreadGunzipFallbackReason = 'worklet-failed';
     const result = await new Promise<GunzipWorkletResult | null>((resolve) => {
       const timer = setTimeout(() => {
         // A runtime that stopped answering would delay every later result by the full timeout.
         if (schedule === run) schedule = null;
+        failureReason = 'worklet-timeout';
         resolve(null);
       }, timeoutMs);
       try {
@@ -94,6 +172,7 @@ export function createOffThreadGunzip(options: {
         });
       } catch {
         clearTimeout(timer);
+        failureReason = 'worklet-throw';
         resolve(null);
       }
     });
@@ -102,9 +181,13 @@ export function createOffThreadGunzip(options: {
       return result.text;
     }
     if (result?.limitExceeded) throw new RangeError(result.message);
+    noteFallback(failureReason);
     // pako stays the authority: an unexpected failure here must not fail a valid response.
     return onThread(base64, maxChars, true);
   };
 }
 
-export const gunzipBase64OffThread = createOffThreadGunzip({ createSchedule: createWorkletSchedule });
+export const gunzipBase64OffThread = createOffThreadGunzip({
+  loadNative: loadNativeGunzip,
+  createSchedule: createWorkletSchedule,
+});

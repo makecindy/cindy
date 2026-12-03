@@ -24,7 +24,8 @@ export const revokedDevicesStore = {
   },
 
   clearRevoked(deviceId: string): void {
-    revocationTokens.delete(deviceId);
+    // A new grant clears the revoked status, while operations captured under
+    // the previous grant must still observe that it ended.
     if (!revoked.delete(deviceId)) return;
     emit();
   },

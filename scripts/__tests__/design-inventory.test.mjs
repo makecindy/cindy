@@ -132,6 +132,7 @@ test('extractRouterFacts: 真实 router.tsx 的三类去向逐条钉死', () => 
     '/cc-agent/orca/:sessionId OrcaWorkflowRoute',
     '/cc-agent/scheduled SchedulerPage',
     '/cloud-settings CloudSettingsRoute',
+    '/device-settings CloudSettingsRoute',
     '/issues IssueTrackerFeatureLayout',
     '/login LoginPage',
     '/maker-experimental MakerExperimentalView',
@@ -835,7 +836,7 @@ test('plugins.installed 纳入直接渲染子组件与 plugin-motion.css', () =>
     'PluginManagementLayout',
     'MarketPluginDetailView',
     'PluginProjectMenu',
-    'MyPublishesSection',
+    'MyPluginsPage',
     'AddMarketplaceDialog',
     'UpdateAllDialog',
   ]) {
@@ -850,7 +851,7 @@ test('plugins.installed 纳入直接渲染子组件与 plugin-motion.css', () =>
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const generated = surfaces.find((surface) => surface.id === 'desktop.plugins.installed');
   assert.ok(generated.styleSources.some((file) => file.endsWith('plugin-motion.css')));
-  assert.ok(generated.styleSources.some((file) => file.endsWith('MyPublishesSection.tsx')));
+  assert.ok(generated.styleSources.some((file) => file.endsWith('MyPluginsPage.tsx')));
 });
 
 test('主窗口壳纳入全局基础样式 globals.css', () => {
@@ -1111,7 +1112,7 @@ test('defaultHumanSeed: 全量 legacy + unassigned,protected 与迁移状态正�
   assert.equal(seed.includes('cindy-updater/ui'), true);
   assert.equal(seed.includes('DESIGN.md §16 登录链路'), true);
   assert.equal(seed.includes('DESIGN.md §15 CINDY 皮肤族'), true);
-  assert.equal(seed.includes('DESIGN.md §10 语义豁免色族消费者'), true);
+  assert.equal(seed.includes('exceptions/color.md 语义豁免色族消费者'), true);
   assert.equal(seed.includes('登记成员 workflow-status-cell'), true);
   assert.equal(seed.includes('登记成员 usage-heatmap-day / usage-token-bar'), true);
   assert.equal(seed.includes('system-category-square'), true);

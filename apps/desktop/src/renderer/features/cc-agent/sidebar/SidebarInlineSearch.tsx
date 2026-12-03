@@ -18,8 +18,10 @@ import { Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 import {
+  PinnedSearchChip,
   SearchFilterMenu,
   type useConversationSearch,
 } from './ConversationSearchBox';
@@ -55,6 +57,7 @@ export function SidebarInlineSearch({
   onFocusLeave,
 }: SidebarInlineSearchProps) {
   const { t } = useTranslation();
+  const searchShortcut = useAppShortcutDisplay('search-tasks');
   const inputRef = useRef<HTMLInputElement>(null);
   const [hovered, setHovered] = useState(false);
   // 焦点是否在本行内(输入框 / 排序 / 筛选触发钮)。用「行级 focus-within」而非只看输入框:
@@ -66,7 +69,7 @@ export function SidebarInlineSearch({
   const [forceOpen, setForceOpen] = useState(false);
 
   // 展开条件:hover / 焦点在行内 / 选项菜单打开 / 有查询 / 程序化展开。任一成立即呈搜索框。
-  const expanded = hovered || focusWithin || menuOpen || forceOpen || search.query.length > 0;
+  const expanded = hovered || focusWithin || menuOpen || forceOpen || search.pinnedOnly || search.query.length > 0;
 
   // 项目右键「在此项目内搜索」会把搜索锁定到该项目(projectSelection 固定为它)。展开态里用一颗
   // 可关闭的 chip 呈现锁定项目,点 X 调 clearLock 解锁回到全局搜索——否则内联形态没有任何解锁入口
@@ -135,7 +138,14 @@ export function SidebarInlineSearch({
       )}
     >
       {/* 与顶部三行同规格同色(15/1.8 + CINDY nav text)。 */}
-      <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
+      {search.pinnedOnly ? (
+        <PinnedSearchChip onRemove={() => {
+          search.setProjectSelection('all');
+          inputRef.current?.focus();
+        }} />
+      ) : (
+        <Search size={15} strokeWidth={1.8} className="shrink-0 text-[var(--sidebar-nav-text)]" />
+      )}
       {expanded ? (
         <>
           {(search.lockedProjectKey || search.lockedSessionGroupName) && (
@@ -194,10 +204,20 @@ export function SidebarInlineSearch({
               </button>
             </Tip>
           )}
+          {!search.query && searchShortcut ? (
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)]"
+            >
+              {searchShortcut}
+            </span>
+          ) : null}
           {/* 选项钮:只一颗——排序与各项筛选都收在这个菜单里(排序是它的首行子菜单)。
                紧凑纯图标形态,与搜索框合为一体(无分隔线、无文字提示)。
                菜单开合上报 → 打开期间保持展开,不因鼠标移到菜单而收起。 */}
           <SearchFilterMenu
+            matchAll={search.matchAll}
+            onMatchAllChange={search.setMatchAll}
             status={search.statusFilter}
             agentKind={search.agentFilter}
             lastActivity={search.lastActivityFilter}

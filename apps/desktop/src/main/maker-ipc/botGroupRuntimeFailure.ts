@@ -1,14 +1,22 @@
-import { isBotGroupClientId, isBotGroupInTaskClientId, isBotGroupRuntimeFailureCode, type BotGroupRuntimeFailureCode } from '../../shared/botGroupChat.js';
+import {
+  isBotGroupClientId,
+  isBotGroupInTaskClientId,
+  isBotGroupRuntimeFailureCode,
+  type BotGroupFailureDiagnosticStage,
+  type BotGroupLocalFailureDiagnostic,
+  type BotGroupRuntimeFailureCode,
+} from '../../shared/botGroupChat.js';
 import { isPiImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
+  redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits.js';
 import type { BotGroupChatService } from './botGroupChatService.js';
-import { parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
 
@@ -73,8 +81,72 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
   }
   if (data?.codexErrorInfo === 'httpConnectionFailed' || data?.codexErrorInfo === 'responseStreamConnectionFailed'
     || data?.codexErrorInfo === 'responseStreamDisconnected') return 'NETWORK_ERROR';
+  // Device Link IPC and the remote Agent controller preserve these transport codes in error envelopes.
+  if (/\b(?:DEVICE_LINK_TIMEOUT|REMOTE_AGENT_TIMEOUT)\b/.test(text)) return 'RUNTIME_TIMEOUT';
+  if (/\b(?:DEVICE_LINK_NOT_CONNECTED|DEVICE_LINK_DEVICE_OFFLINE|REMOTE_AGENT_OFFLINE)\b/.test(text)) return 'NETWORK_ERROR';
   if (/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|REQUEST_TIMEOUT)\b|fetch failed|socket hang up/i.test(text)) return 'NETWORK_ERROR';
   return 'RUNTIME_ERROR';
+}
+
+const MAX_LOCAL_DIAGNOSTIC_SUMMARY_CHARS = 400;
+const UNC_PATH_RE = /\\\\[^\s"'`<>|\\]+\\[^\s"'`<>|]+/g;
+const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'`<>|]+/g;
+const POSIX_ABS_PATH_RE = /(?<![A-Za-z0-9:/.])\/(?:Users|home|Volumes|root|private|var|tmp|opt|srv|mnt|media|etc|workspace|projects?|src)\/[^\s"'`<>|]+/gi;
+
+function sanitizeLocalDiagnosticText(raw: string): string {
+  const redacted = redactSensitiveText(raw)
+    .replace(UNC_PATH_RE, '<path>')
+    .replace(WINDOWS_DRIVE_PATH_RE, '<path>')
+    .replace(POSIX_ABS_PATH_RE, '<path>');
+  const normalized = redacted.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= MAX_LOCAL_DIAGNOSTIC_SUMMARY_CHARS) return normalized;
+  return `${normalized.slice(0, MAX_LOCAL_DIAGNOSTIC_SUMMARY_CHARS - 1).trimEnd()}…`;
+}
+
+/**
+ * Build a redacted, executor-local failure diagnostic. Never uploaded to Chat Server
+ * or broadcast to other group members (bot-group-chat.md §4.4).
+ */
+export function buildBotGroupLocalFailureDiagnostic(
+  error: unknown,
+  stage: BotGroupFailureDiagnosticStage,
+  sessionId?: string,
+): BotGroupLocalFailureDiagnostic {
+  const data = error && typeof error === 'object' ? error as {
+    code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
+    errorStatus?: unknown; status?: unknown; codexErrorInfo?: unknown;
+    error?: { message?: unknown; code?: unknown };
+  } : null;
+  const rawParts = [
+    data?.message,
+    data?.error?.message,
+    data?.sdkError,
+    error instanceof Error ? error.message : typeof error === 'string' ? error : undefined,
+    data?.reason,
+    data?.code,
+    data?.error?.code,
+  ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  const joined = rawParts.join('\n');
+  const signals = extractNonSecretErrorSignals(joined);
+  const explicitStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/i.exec(joined);
+  const httpStatus = typeof data?.errorStatus === 'number'
+    ? data.errorStatus
+    : typeof data?.status === 'number'
+      ? data.status
+      : signals.errorStatus ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
+  const rawCode = [data?.code, data?.error?.code, data?.codexErrorInfo, data?.reason]
+    .find((value): value is string => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 80);
+  const errorCode = rawCode ? sanitizeLocalDiagnosticText(rawCode) : undefined;
+  const primaryText = rawParts[0] ?? (errorCode ? errorCode : 'Unknown runtime failure');
+  const summary = sanitizeLocalDiagnosticText(primaryText) || 'Unknown runtime failure';
+  return {
+    stage,
+    ...(errorCode ? { errorCode } : {}),
+    ...(typeof httpStatus === 'number' && Number.isFinite(httpStatus) ? { httpStatus } : {}),
+    summary,
+    ...(sessionId ? { sessionId } : {}),
+    recordedAt: Date.now(),
+  };
 }
 
 /** A persisted input can fail without producing any Agent terminal event. */
@@ -86,8 +158,16 @@ export async function settleUndispatchedBotGroupTurn(
   error: unknown,
 ): Promise<boolean> {
   if (disposition !== 'failed' || !service) return false;
-  return service.settleLaneTurn({ sessionId, activeInputClientId: clientId, outcome: 'error',
-    resultText: '', failureCode: botGroupRuntimeFailureCode(error), undispatched: true });
+  return service.settleLaneTurn({
+    sessionId,
+    activeInputClientId: clientId,
+    outcome: 'error',
+    resultText: '',
+    failureCode: botGroupRuntimeFailureCode(error),
+    failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', sessionId),
+    undispatched: true,
+    imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
+  });
 }
 
 /** A closed runtime may never emit done/error. Capture its input before close
@@ -101,6 +181,12 @@ export async function settleClosedBotGroupTurn(
   // A group execution answered inside an ordinary task (the group Cindy's task, a task card's task)
   // ends with that turn too, so a runtime that closes without a terminal settles it instead of the lease timing out.
   if (preserveInput || !service || !(isBotGroupClientId(activeInputClientId) || isBotGroupInTaskClientId(activeInputClientId))) return false;
-  return service.settleLaneTurn({ sessionId, activeInputClientId, outcome: 'error',
-    resultText: '', failureCode: 'RUNTIME_ERROR' });
+  return service.settleLaneTurn({
+    sessionId,
+    activeInputClientId,
+    outcome: 'error',
+    resultText: '',
+    failureCode: 'RUNTIME_ERROR',
+    failureDiagnostic: buildBotGroupLocalFailureDiagnostic('Runtime closed before producing a terminal event', 'runtime-closed', sessionId),
+  });
 }

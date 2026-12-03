@@ -34,6 +34,7 @@ import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalcula
 import {
   createRemoteAgentHost,
   hostSessionIdFor,
+  MAX_DIRECT_GUEST_OPERATIONS,
   type GroupRelayMember,
   type GroupRelayPlan,
   type HostedStartInput,
@@ -244,15 +245,19 @@ async function waitForGuestPurge(controller: string, env: ReturnType<typeof setu
 const MEMBER_MINI: GroupRelayMember = { memberKey: 'device:mini:anthropic-2', agentDeviceId: 'mini', providerId: 'anthropic-2', sameAccount: true };
 const MEMBER_STUDIO: GroupRelayMember = { memberKey: 'device:studio:anthropic', agentDeviceId: 'studio', providerId: 'anthropic', sameAccount: true };
 
-/** 真实组启动判定接到三端 harness，验证本机与中转启动入口确实服从任务错误和自动切换开关。 */
-function startFailurePolicy(autoSwitch: boolean) {
-  const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter;
+/** 真实组启动判定接到三端 harness，验证本机与中转启动入口确实服从任务错误、组成员变更和自动切换开关。 */
+function startFailurePolicy(
+  autoSwitch: boolean,
+  options: { members?: GroupRelayMember[]; groupDeleted?: boolean; router?: ProviderGroupRouter } = {},
+) {
+  const router = options.router ?? ({ markCooling: vi.fn() } as unknown as ProviderGroupRouter);
   const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
+  const members = options.members ?? [MEMBER_MINI, MEMBER_STUDIO];
   return createProviderGroupGuestRelay({
     scope: () => ({ router, externalLoad, isCurrent: () => true }),
-    readGroup: () => ({ strategy: 'order', autoSwitch, members: [
+    readGroup: () => (options.groupDeleted ? null : { strategy: 'order', autoSwitch, members: [
       { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'shared-provider', limit: 4, weight: 1, paused: false },
-      ...[MEMBER_MINI, MEMBER_STUDIO].map((m) => ({ key: m.memberKey, kind: 'device' as const, agentDeviceId: m.agentDeviceId, providerId: m.providerId, limit: 4, weight: 1, paused: false })),
+      ...members.map((m) => ({ key: m.memberKey, kind: 'device' as const, agentDeviceId: m.agentDeviceId, providerId: m.providerId, limit: 4, weight: 1, paused: false })),
     ] }),
     connect: () => { throw new Error('not used for failure decisions'); },
     now: Date.now,
@@ -1424,7 +1429,8 @@ describe('provider group relay for shared users', () => {
       else if (controller === other) await gate;
       return null;
     });
-    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', directGuestExecution: {
+    const warn = vi.fn();
+    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', log: { info: vi.fn(), warn }, directGuestExecution: {
       ownerScope: () => 'owner', allocate, status() {}, release: async () => {}, switch: async () => ({}), usage() {},
       delegate: async () => false, forget: () => false,
       sessionAllowed: () => true, sessionDelegated: () => false,
@@ -1436,7 +1442,7 @@ describe('provider group relay for shared users', () => {
     try {
       await entered;
       // The distinct operations are real admitted work, not duplicate waiters.
-      fillers = Promise.all(Array.from({ length: 255 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
+      fillers = Promise.all(Array.from({ length: MAX_DIRECT_GUEST_OPERATIONS - 1 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
       const uploadId = '33333333-3333-4333-8333-333333333333';
       const bytes = Buffer.from('invalid gzip');
       await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
@@ -1445,13 +1451,28 @@ describe('provider group relay for shared users', () => {
         payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
       await host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
         payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
-      later = Promise.allSettled([host.handle(peer, request)]);
+      later = Promise.allSettled([host.handle(peer, request), host.handle(peer, { ...request, sessionId: 'task-2' })]);
       release(); await head; await fillers;
-      expect(await later).toEqual([expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
-        message: expect.stringContaining('too many pending shared task operations'),
-      }) })]);
+      expect(await later).toEqual([
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+      ]);
+      const queueWarns = warn.mock.calls.filter(([msg]) => msg === 'remote agent direct guest operation queue is full');
+      expect(queueWarns).toHaveLength(1);
+      expect(queueWarns[0][1]).toEqual({
+        stage: 'queue',
+        reason: 'capacity',
+        activeCount: MAX_DIRECT_GUEST_OPERATIONS,
+        queueCount: 2,
+        limit: MAX_DIRECT_GUEST_OPERATIONS,
+        suppressed: 0,
+      });
       await expect(host.handle(peer, request)).resolves.toBeNull();
-      expect(allocate).toHaveBeenCalledTimes(257);
+      expect(allocate).toHaveBeenCalledTimes(MAX_DIRECT_GUEST_OPERATIONS + 1);
     } finally { release(); await head; await fillers; await later; await host.abortAll(); await host.dispose(); }
   });
 
@@ -2650,6 +2671,66 @@ describe('provider group "switch to another computer" for shared users', () => {
     expect(env.relay.plan).toHaveBeenCalledTimes(offersSwitch ? 2 : 1);
     if (offersSwitch) {
       expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 Host → 真实 guestRelay.noteStartFailure → 受邀者事件流与换机重开；原成员被移出组并拒绝续接时，受邀者收到换电脑凭证并成功落到组内健康成员。
+  // - Bug／规则依据：线上供应商组移除关闭远程调用的成员后，历史中转会话续接触发 REMOTE_AGENT_PROVIDER_NOT_ALLOWED 且被 noteStartFailure 拒签，受邀者陷入持续重连循环；与 provider-groups.md §4 续接换机规则一致。
+  // - 现有覆盖缺口：上一个用例中 mini 仍在组内，未覆盖原成员已移出组且拒绝续接时的签发、冷却隔离与边界条件。
+  // - 最小失败输入：受邀者会话曾落到 mini，随后 mini 移出组并在续接时返回 REMOTE_AGENT_PROVIDER_NOT_ALLOWED（对照 autoSwitch=false、组已删除、INVALID_PARAMS）。
+  // - tier：unit；单进程 fake transport 走真实 Host 与 guestRelay 入口。
+  it.each([
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: false, offersSwitch: true },
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: false, groupDeleted: false, offersSwitch: false },
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED', autoSwitch: true, groupDeleted: true, offersSwitch: false },
+    { code: 'INVALID_PARAMS', autoSwitch: true, groupDeleted: false, offersSwitch: false },
+  ])('历史中转成员移出组后续接报 $code (autoSwitch=$autoSwitch, deleted=$groupDeleted)，发凭证=$offersSwitch', async ({ code, autoSwitch, groupDeleted, offersSwitch }) => {
+    let failResume = false;
+    const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter & { markCooling: ReturnType<typeof vi.fn> };
+    const env = setup({
+      intercept: async (_agentDeviceId, request, forward) => {
+        if (failResume && request.op === 'open') throw new Error(`[${code}] provider disabled`);
+        return forward();
+      },
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = first.started.id as string;
+    await first.client.close('close', 'navigation');
+    await waitFor(() => env.members.mini.runCount() === 0);
+
+    // mini 已被移出供应商组，组内仅剩 studio（或整组已删除）。
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(autoSwitch, {
+      members: [MEMBER_STUDIO],
+      groupDeleted,
+      router,
+    }));
+    failResume = true;
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const stream: Array<Record<string, unknown>> = [];
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push(state); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `33333333-3333-4333-8333-${String(runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, { acceptsGroupSwitch: true, options: { resumeSessionId: nativeId } })))
+      .rejects.toThrow();
+
+    const token = stream.map((state) => state.providerGroupSwitch).find((v): v is string => typeof v === 'string');
+    expect(!!token).toBe(offersSwitch);
+    expect(router.markCooling).not.toHaveBeenCalled();
+    if (offersSwitch) {
+      failResume = false;
+      const reopened = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }));
+      expect(env.memberStarted.studio).toHaveLength(1);
+      await reopened.client.close('close', 'navigation');
     }
   });
 

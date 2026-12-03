@@ -191,6 +191,12 @@ export class GhostErrandSlot {
     this.userGestures.set(ghostId, this.now() + USER_GESTURE_TTL_MS);
   }
 
+  /** 只读检查该插件实例是否处于宿主确认的面板/界面点击窗口内（不消费手势）。 */
+  hasActiveUserGesture(ghostId: string): boolean {
+    const expiresAt = this.userGestures.get(ghostId);
+    return expiresAt !== undefined && expiresAt > this.now();
+  }
+
   /** 插件停用/卸载时清除节流状态与任务记录,防止权限/信息残留。 */
   clearGhost(ghostId: string): void {
     this.lastRunAt.delete(ghostId);

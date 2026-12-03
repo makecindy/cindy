@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
   dismissTo: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
+  routes: [] as Array<{ name: string }>,
+  cachedSessions: [] as any[],
   prevent: false, onRemove: undefined as ((event: { data: { action: object }; repeat: () => void }) => void) | undefined,
   acknowledge: vi.fn(), readDevices: vi.fn(), invoke: vi.fn(async () => [] as any[]),
   openLink: vi.fn(async () => undefined), owner: { generation: 1 },
@@ -24,7 +26,7 @@ vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, Link: () => nu
   Plus: () => null, Search: () => null, X: () => null }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: any) => el('div', null, children) }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ dismissTo: mock.dismissTo }),
-  useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch }) }));
+  useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes }) }) }));
 vi.mock('expo-router/react-navigation', () => ({ usePreventRemove: (prevent: boolean, callback: typeof mock.onRemove) => {
   mock.prevent = prevent; mock.onRemove = callback;
 } }));
@@ -41,7 +43,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ read
   openLink: mock.openLink, invoke: mock.invoke, status: 'online', presenceVersion: 0 }) }));
 vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => mock.revoked }));
 vi.mock('@/session/useTeammateRoster', () => ({ useTeammateRoster: () => mock.roster }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => [] } }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => mock.cachedSessions } }));
 vi.mock('@/session/incomingShare', async importOriginal => {
   const original = await importOriginal<typeof import('@/session/incomingShare')>();
   return { ...original, selectIncomingShareDestination: (...args: Parameters<typeof original.selectIncomingShareDestination>) => {
@@ -63,6 +65,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
   mock.dismissTo.mockReset();
+  mock.routes = [];
+  mock.cachedSessions = [];
   mock.invoke.mockResolvedValue([]);
   mock.roster.items = [];
   __resetIncomingShareForTest();
@@ -161,4 +165,51 @@ it.each([false, true])('leaves safely after cancellation (native acknowledgement
   expect(mock.acknowledge).toHaveBeenCalledOnce();
   // Failure retains the same batch for retry; success cannot replay it.
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(failed); });
+});
+
+// 入口/结果：真实 IncomingShareScreen 过滤离线宿主的伙伴与缓存任务；依据：离线伙伴和离线电脑缓存任务此前仍可点击，选后会永久卡住信箱；
+// 缺口：原测试仅提供在线主机；最小反例：宿主 online=false 时伙伴按钮须 disabled 且缓存任务不渲染。
+it('disables offline companions and omits cached tasks from offline computers', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('offline-mac', { online: false })] });
+  mock.cachedSessions = [{ id: 'cached-task', deviceLinkDeviceId: 'offline-mac', title: 'Stale Cached Task', status: 'active' }];
+  mock.roster.items = [{ key: 'offline-bot', host: { deviceId: 'offline-mac', deviceName: 'Offline Mac' }, item: {
+    ref: { collectionId: 'bots', kind: 'bot', id: 'bot-off' },
+    display: { title: 'Offline Bot' }, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-off-s' } }],
+  } }];
+  await act(async () => root.render(el(IncomingShareScreen)));
+  const botButton = container.querySelector('[aria-label="Offline Bot, Offline Mac"]') as HTMLButtonElement;
+  expect(botButton.disabled).toBe(true);
+  expect(container.textContent).not.toContain('Stale Cached Task');
+  await act(() => botButton.click());
+  expect(mock.select).not.toHaveBeenCalled();
+  expect(mock.dismissTo).not.toHaveBeenCalled();
+});
+
+// 入口/结果：真实 IncomingShareScreen 在栈内已有 sessions/new 时保留原参数；依据：此前总是覆盖 deviceId/deviceOptions，会冲掉新建页已选目录或恢复草稿参数；
+// 缺口：原测试无 navigation.getState().routes；最小反例：routes 含 sessions/new 时 dismissTo 只传 '/sessions/new'。
+it('returns to an already-open new-task screen without overwriting its route params', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  mock.routes = [{ name: 'sessions/new' }, { name: 'incoming-share' }];
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
+  expect(mock.select).toHaveBeenCalledWith('share-1', 'new');
+  expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith('/sessions/new');
+});
+
+// 入口/结果：真实 IncomingShareScreen 在多批次排队时交接当前批次；依据：选择目标后 currentBatch 切到另一待选批次，若未钉住交接批次会导致 usePreventRemove 误删排队中的旧批次；
+// 缺口：原测试仅单一批次；最小反例：队列含 share-1 与 share-2 时交接 share-2 完成 dismissTo，share-1 不得被 acknowledge。
+it('pins the handed-off batch so dismissing the chooser never discards another queued share', async () => {
+  const secondAck = vi.fn();
+  stageIncomingShareBatch([{ value: 'https://example.invalid/second', shareType: 'url' } as any], secondAck, 'share-2');
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  let removed = false;
+  mock.dismissTo.mockImplementation(() => { removed = remove({ type: 'DISMISS_TO' }); });
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
+  expect(removed).toBe(true);
+  expect(mock.select).toHaveBeenCalledWith('share-2', 'new');
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  expect(secondAck).not.toHaveBeenCalled();
+  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
+  await act(() => { expect(consumeIncomingShareBatch('share-2')).toBe(true); });
 });

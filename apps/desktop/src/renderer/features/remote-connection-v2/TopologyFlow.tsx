@@ -1,5 +1,5 @@
 /**
- * TopologyFlow —— 拓扑线上的「消息在走」(DESIGN.md §14.4「Remote connection message packets」)。
+ * TopologyFlow —— 拓扑线上的「消息在走」(docs/design-rules/exceptions/motion.md「Remote connection message packets」)。
  * ---------------------------------------------------------------------------
  * 用户裁决(2026-11-07):连着是绿色实线;最近几秒有业务收发时,这条绿线变成朝消息方向流动的绿色虚线。
  * 不用光点、不用第二种颜色。做法是在实线上放一排卡片底色的小段,沿线匀速往前走(每秒 SPEED px),

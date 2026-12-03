@@ -39,7 +39,25 @@ await fs.mkdir(env.HOME);
 for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 
+// Two sequential cold `tsx src/main.ts serve` launches routinely take 42-56 s on
+// hosted macOS/Windows runners (each launch ~22-30 s); keep the whole-script hang
+// limit above twice the slowest observed run, matching lifecycle.e2e.mjs.
+const IPC_ROUTE_TIMEOUT_MS = 150_000;
+const timings = new Map();
+let stageStarted;
+let timedOut = false;
+function beginStage(name) {
+  if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
+  stageStarted = { name, time: performance.now() };
+}
+function formatExitContext(code, signal, elapsedMs) {
+  const stage = stageStarted?.name ?? 'unknown';
+  const timeoutNote = timedOut ? `, script deadline ${IPC_ROUTE_TIMEOUT_MS}ms exceeded` : '';
+  return `stage=${stage}, elapsed=${Math.round(elapsedMs)}ms, code=${code}, signal=${signal}${timeoutNote}`;
+}
+
 function launch() {
+  const startedAt = performance.now();
   const child = spawn(releaseDir ? path.join(releaseDir, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath,
     releaseDir ? [path.join(releaseDir, 'bin/host.mjs'), 'serve']
       : ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'src/main.ts', 'serve'], {
@@ -52,15 +70,20 @@ function launch() {
     child.stdout.on('data', chunk => { output += chunk; if (output.includes('cindy-host listening on ')) resolve(); });
     child.stderr.on('data', chunk => { output += chunk; });
     child.once('error', reject);
-    child.once('exit', () => reject(new Error(`Host exited before listening: ${output}`)));
+    child.once('exit', (code, signal) => reject(new Error(
+      `Host exited before listening (${formatExitContext(code, signal, performance.now() - startedAt)}): ${output || '(no output)'}`,
+    )));
   });
   listening.catch(() => undefined);
   return { child, exit, listening };
 }
 
 async function stop(host) {
+  const startedAt = performance.now();
   assert.deepEqual(await requestHostStop(profile), { stopping: true });
-  assert.equal((await host.exit).code, 0);
+  const exited = await host.exit;
+  assert.equal(exited.code, 0,
+    `Host did not stop cleanly (${formatExitContext(exited.code, exited.signal, performance.now() - startedAt)}): ${exited.output || '(no output)'}`);
   const deadline = Date.now() + 10_000;
   while (readHostEndpoint(profile) && Date.now() < deadline) await delay(25);
   assert.equal(readHostEndpoint(profile), null, 'Host must release its profile');
@@ -68,8 +91,12 @@ async function stop(host) {
 
 const signedOut = () => ({ dataOwnerId: null, ownerGeneration: 0, canEnterApp: false });
 
-const deadline = setTimeout(() => { for (const child of children) child.kill('SIGTERM'); }, 60_000);
+const deadline = setTimeout(() => {
+  timedOut = true;
+  for (const child of children) child.kill('SIGTERM');
+}, IPC_ROUTE_TIMEOUT_MS);
 try {
+  beginStage('first');
   const first = launch();
   await first.listening;
   const endpoint = readHostEndpoint(profile);
@@ -105,6 +132,7 @@ try {
 
   // Replace the Host at the same address: the pinned proxy refuses the new instance.
   await stop(first);
+  beginStage('replacement');
   const replacement = launch();
   await replacement.listening;
   const next = readHostEndpoint(profile);
@@ -127,6 +155,9 @@ try {
   console.log('PASS: a pinned proxy refuses a replacement Host instance at the same address; an unpinned one never forwards to a Host that is not ready');
 } finally {
   clearTimeout(deadline);
+  if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
+  for (const [stage, ms] of timings) console.log(`ipc-route ${stage}: ${Math.round(ms)} ms`);
+  if (timedOut) console.error(`ipc-route timed out after ${IPC_ROUTE_TIMEOUT_MS} ms`);
   const remaining = [...children];
   const exits = remaining.map(child => (child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : once(child, 'exit')));
   for (const child of remaining) child.kill('SIGTERM');

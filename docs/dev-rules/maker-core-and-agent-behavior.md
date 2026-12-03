@@ -7,9 +7,12 @@
 > **适用路径**：`packages/maker-core/**`、`apps/desktop/src/main/maker-host/*prompt*.md`、
 > `apps/desktop/src/main/maker-ipc/botSystemPrompt.ts`、`apps/cindy-headless/profiles/**`
 
-本文治理 Cindy 连接 Claude／Codex 等 Agent 的编排核心 `packages/maker-core`。它是所有
-Agent 会话的事件流与 prompt 组装中枢，这里的改动会在用户无感知的情况下影响线上行为与
-质量。进程边界与 IPC 另见
+本文治理 Cindy 连接 Claude／Codex／Pi／ACP（插件执行引擎）等 Agent 的编排核心
+`packages/maker-core`。它是所有 Agent 会话的事件流与 prompt 组装中枢，这里的改动会在用户
+无感知的情况下影响线上行为与质量。启动失败清理、事件流暂停、上下文溢出续接、后台命令与
+usage 计量须同时兼顾内置三引擎与第四种引擎 `acp`（ACP 不接入 Cindy system prompt，只经 ACP
+`systemPrompt` 协商交出启动时冻结的用户自定义提示词，专用
+协议扩展与不变量见 [`acp-plugin-harness.md`](acp-plugin-harness.md)）。进程边界与 IPC 另见
 [`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)，
 Orca 多 Agent 协同另见 [`orca-team-architecture.md`](orca-team-architecture.md)。
 
@@ -27,6 +30,11 @@ Claude Code、Codex、Pi 共用 Maker 的启动失败清理契约：只有明确
 的任务才可返回 `AgentStartupResourcesReleasedError`；Maker 仅释放这次任务的启动保护，不把它
 当作进程退出，也不触发只允许真实退出证明的自动重试。清理未确认时继续保留保护，通过
 `AgentStartupCleanupPendingError.whenStopped` 接收同 owner 的实际清理／移交或进程退出证明。
+
+Codex handle 关闭、终止或未交付的启动清理时，除注销线程身份，还须通过
+`closeCodexMcpSessionInstance` 释放该实例的 MCP HTTP transports；不能依赖客户端发送 DELETE。
+Desktop 与 Node Host 共用此回收入口。线程替换、rewind 或 fork 仍沿用当前实例时只更新
+线程身份，不释放实例连接，也不影响兄弟任务；实例连接回收不代表原生线程已卸载。
 
 本地 SDK 已接收启动调用、已观察到进程创建、或远端启动请求已发出后，普通异常不是
 退出证明。Pi 在 transport 已创建而 RPC 包装器构造失败时，也必须关闭已取得的
@@ -208,6 +216,8 @@ UI、usage 与 digest 投影，不再向 Pi 注入 host 自动 compact RPC。
 宿主按实际目标 Harness、模型、供应商和执行电脑核实窗口。目录条目须标记 `contextWindowVerified: true`，
 任务和模型级工作预算只在已核实路由上参与窗口收敛。旧版目录缺字段、供应商未申报窗口、远程目录只剩缓存、
 分享组尚未确定执行电脑、SSH 无可核实路由或读取失败时，走 16,000 字符预算。
+
+跨引擎切换到本机 ACP 时，目标窗口来自此前同供应商、同模型的运行期报告，不从目录推断；远程和分享执行没有这个窗口，仍按 16,000 字符回退。验证范围见[插件引擎交接](acp-plugin-harness.md#5-briefing斜杠指令与协议扩展不变量)。
 
 已核实的重放预算为目标窗口的 30%，最多 100,000 估算 token 和 250,000 字符。ASCII 按每字符
 0.4 token 计，为常见英文和代码留出余量。非 ASCII 按每 UTF-16 单元 1 token 计，emoji 的代理对计两个单元。
@@ -471,7 +481,9 @@ Codex 0.153 的 unsubscribe 会延迟卸载 30 分钟，不能靠立即 resume �
 冻结输入。本地摘要再失败即正常报错，不循环切换。尚未结算的原生 exec continuation 无法跨
 线程迁移，不得重建后声称它仍可恢复。普通生成 502 与 stderr 文案不得触发此路径。
 
-Codex 的 120 秒 reconnect watchdog 只是 fallback 收口，不是根因诊断。stderr 仍只作诊断日志
+Codex 的 120 秒 reconnect watchdog 只确认模型连接未在时限内恢复。诊断记录本次重连最后收到的尝试序号与上限、
+中断时仍登记为未完成的工具调用数，以及已知的上游网关状态码。工具仍在等待不能证明工具引起了断线。
+stderr 仍只作诊断日志
 （唯一例外：每次响应的计时 trace 行只读来显示 tok/s，不驱动任何行为，见
 [实时生成速度](protocol-compatibility/live-generation-speed.md)），
 不得用 `remote compaction v2` 文案驱动恢复动作，也不得根据图片历史大小把重连超时
@@ -503,7 +515,13 @@ handle 的只读 `isPreparingUserTurn()`，使用 `bridge_turn_no_event_timeout`
 自动 CONTINUE 保留原请求的 Plan 与权限选项；超时恢复不等于 ExitPlanMode 批准，
 不得强制 planMode=false。若原计划已批准后执行失败，缺少可靠的审批周期记录时仍保守
 保留原 Plan 选项，可能重新进入计划模式；不为避免重入新增审批状态。人工 Retry 沿用
-既有合成 UI 动作策略，本自动恢复修复不调整该策略。
+既有合成 UI 动作策略。Codex 重连超时后的人工继续即使尚无助手消息也只发 CONTINUE，并保留原 Plan 与权限选项。
+
+Codex 重连超时后，宿主在发给模型的续跑消息中说明断线原因。收到工具错误时，模型可从
+原有的工具结果继续诊断；工具已开始但尚未收到结果时，先核对实际状态，避免重复执行。
+普通任务自动续跑后，如果没有新的实质产出就再次发生同样的重连超时，交给用户处理。
+有新的可见文本或工具调用时可再次恢复，仍受当前任务的自动恢复总预算约束。已配置的
+模型组沿用自己的重试和切换规则。
 退避窗口内 provider / Session 因 stall abort 复核、terminal-error drain
 或 interrupt ACK 失败而 `unexpected` close 时，必须用实例 + attemptToken 精确保留交棒，
 不得 teardown 已批准的自动续跑——包括 timer 已 fire、CONTINUE 已因 SESSION_RUNNING
@@ -793,12 +811,23 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 - **边界**：命令结束到自动续跑那一轮开始之间保留 5 秒，列表不会先闪成已结束；续跑没来到点熄灭，
   关闭任务进程立即熄灭。主进程在任务表变化、回合收尾和回退提交（`maker-orchestration/rewind.ts`，
   关闭旧 Query 时 agent 同步清表）后读 `Session.listBackgroundTasks()`，不靠事件配对（Query 换代
-  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。只覆盖 Agent 进程在本机的 Claude Code 任务：SSH 远程
-  工作区、在其他电脑上运行 Agent 的任务、device-link 控制端的任务列表和手机任务列表尚未接入。
+  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照只覆盖
+  Agent 进程在本机的 Claude Code 任务；SSH 远程工作区、device-link 控制端的任务列表和手机任务列表尚未接入。
+- **Agent 在其他电脑上运行的任务（2026-12-02）**：插件引擎（如 Antigravity）、远程 Claude Code 等经
+  `cindy_exec` 在本机执行器里起的后台命令，工具调用立即返回、Agent 的任务表里没有它，命令退出后由执行器
+  唤醒会话续跑（`remote-agent/controller/backgroundJobWakeup.ts`）。此前从回合结束到唤醒之间任务显示空闲。
+  现在执行器（`remote-agent/executor/shell.ts`）在命令启动、退出、被 `KillShell`、用户停止回合、执行器关闭时
+  上报「仍会唤醒会话的命令有没有」，经 `remote-agent/controller/startRemote.ts` 到
+  `noteExecutorBackgroundCommandWork`，与上面的快照分开记、任一为真即点亮（同一任务先后的执行器各自记账）；
+  任务内状态栏写「正在后台继续工作」，「全部停止」关闭任务进程，执行器随之结束这些命令。命令在本机运行，
+  终态来自本机进程事件，与对方电脑断线、让出名额、连回无关；长驻服务不算；用户停止回合后，停止前启动的命令
+  不再唤醒会话，也不再算作在工作。
 - 实现与回归：`maker-host/claude-session-background-activity.ts`、
   `maker-ipc/sessionEventDelivery.ts`（均在 `apps/desktop/src/main/`）；测试见 `rewind.test.ts`、
   `background-command-kind.test.ts`、`abort-stops-background-tasks.test.ts`、
-  `claudeSessionBackgroundActivity.test.ts`、`sessionEventPipeline.test.ts`。
+  `claudeSessionBackgroundActivity.test.ts`、`sessionEventPipeline.test.ts`；执行器上报见
+  `backgroundJobWakeup.test.ts`、`connectionPool.test.ts`（远程 Claude Code 与插件引擎各一格），任务内状态栏
+  的判定见 renderer 的 `queuedInputStatus.test.ts`。
 
 ### Desktop Auto 审核的模型回退
 
@@ -810,7 +839,7 @@ Auto 优先效率，定位是防止严重后果，不是第二次任务规划或
 Cindy 审核向 Codex／Claude 原生审核看齐：先判动作本身的风险（low／medium／high／critical），
 低、中风险直接放行（只受明确限制、访客身份与无关的不可信指令约束），低风险只回
 `{"verdict":"allow"}` 以缩短耗时；只有高风险才看授权，未授权但与任务相关才 `ask`，
-越界或有更安全做法则 `block`；critical 一律 `block`。没有任何用户原话也没有委派时只放行读取。
+越界或有更安全做法则 `block`；critical 一律 `block`。2026-11-30 用户裁决：没有任何已核实用户原话也没有委派时（`hasNoUserIntent`），读取以外的动作由审阅器返回 `ask`（`hostReason: true`）交宿主弹确认卡问一次，不再静默 `block` 死锁（无交互通道的后台环境仍由 harness 安全兜底拒绝）。
 相关、有限、可恢复的操作以及同任务截图/文档交付、临时输出路径按完成任务所需步骤判断；
 重点拦重大不可逆损失、凭据泄露、私密数据外发、大额资金、生产破坏与长期安全削弱。
 明确禁止、撤权、访客身份、只读授权和委派范围仍严格生效。审阅器以用户原话为授权依据，
@@ -822,6 +851,21 @@ Cindy 审核向 Codex／Claude 原生审核看齐：先判动作本身的风险�
 IM 与官方 Hook 确认卡统一显示为「自动审批需要你决定：…」，故障降级仍只显示固定文案。共用规则在
 `agents/shared/continuation-policy.ts`，真实模型配对比较入口为 `scripts/eval-auto-approval.mts`
 的 `--baseline-bundle`（隔离打包的旧审核器）；只审核合成操作，不执行副作用。
+
+Orca 的 `verifiedOrcaWorkerRoute` 由宿主基于同账号、同一个 Lead 的当前已接纳输入核实，
+只在本轮第一方设备查询和模型查询均精确匹配时附到 `<review_input>` 顶层。两项事实只确认
+执行电脑在当前目录内，以及确切的模型和供应商在这台电脑的目录内。用户原话、明确限制、
+请求人权限和操作实际风险仍逐项裁决。除顶层查证对象外，`<review_input>` 任何位置
+（包括工具参数、用户文字、Agent 说明和插件委派文本），以及 `<referenced_content>`
+中的同名内容都不能证明路由；查证事实也不构成授权。审阅器只在有顶层查证时追加规则，
+普通请求的完整提示词逐字节保持稳定。
+作用域复核使用 `withAutoReviewContext` 的指纹，目录的本地修订号不送进模型。
+
+Lead 通过既有 Device Link 的 `onFrame` 接收供应商、Agent 名册、受控模型目录和供应商组变化。
+执行端沿已接受的同账号后台链路发送空对象失效通知，Lead 无需订阅任务列表。模型回包只有在本次
+查询链路支持完整通知时才提供查证所需的声明。旧端、未协商的链路和越过连接或账号代次的回包
+只走普通审批。详细兼容规则见 [协同远端 Worker](protocol-compatibility/orca-remote-worker.md#auto-审批的模型目录查证)。
+准备审批无需额外网络读取，执行端在实际创建时仍复核准入。
 
 审阅证据只算**一份**。MCP 工具调用的证据取原始调用（server、tool name、原始参数、工具标题
 与描述），不得再带确认卡那份渲染副本：codex 会把同一份 `tool_params` 再渲染一份
@@ -1066,7 +1110,8 @@ Desktop 的产品共用正文在 `apps/desktop/src/main/maker-host/host-system-p
    计量路径上？落在就必须按第 3 节评估 + 实测四项指标，PR 说明不得留空。
 4. 前缀稳定性是否被破坏（易变内容进前缀、拼接顺序变化、会话中途增删 tool／MCP）？
 5. translator 是否可能丢事件、错序或错配事件类型？model 路由是否残留裸别名？
-6. 是否触及 system prompt？触及就必须先取得 owner 确认，PR 说明写明已确认。
+6. 引擎分支是否显式处理了 `acp`（避免隐式回落到 Claude Code），且未把内置三引擎专有假设泄漏给插件引擎（见 [`acp-plugin-harness.md`](acp-plugin-harness.md)）？
+7. 是否触及 system prompt？触及就必须先取得 owner 确认，PR 说明写明已确认。
 
 命中 system prompt 未确认、或核心指标路径改动缺实测的 PR 必须阻断。验证命令按
 [`desktop-development.md`](desktop-development.md) 选择；指标类回退无法靠静态检查发现，

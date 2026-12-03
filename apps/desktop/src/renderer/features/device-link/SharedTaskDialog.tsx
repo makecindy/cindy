@@ -11,6 +11,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Textarea } from '@/components/ui/input';
+import { UnderlineTabs } from '@/components/ui/underline-tabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
@@ -22,6 +23,7 @@ import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
 import { filterVisibleSharedTasks } from './sharedTaskVisibility';
+import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
 
 type Tab = 'join' | 'joined' | 'owned';
@@ -48,6 +50,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { dataOwnerId, isAuthenticated, user } = useAuth();
+  const devices = useDeviceLinkDeviceList();
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
   const invitationOwner = useRef(getDataOwnerGeneration());
   const autoAttempted = useRef<string | null>(null);
   const ownerGeneration = getDataOwnerGeneration().generation;
@@ -74,36 +79,58 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const targetEpoch = useRef(0);
   const detailRequest = useRef<{ target: Target; epoch: number; sequence: number } | null>(null);
   const pending = useRef(false);
-  const lists = useRef({ owned: { sequence: 0, loading: false }, joined: { sequence: 0, loading: false } });
+  const lists = useRef({
+    owned: { sequence: 0, loading: false, pendingBypass: false },
+    joined: { sequence: 0, loading: false, pendingBypass: false },
+  });
   const codeInput = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const confirmationOrigin = useRef<Origin>(null);
   const detailOrigin = useRef<Origin>(null);
 
-  const loadList = useCallback(async (kind: 'owned' | 'joined') => {
+  const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
     const slot = lists.current[kind];
-    if (slot.loading) return;
+    if (slot.loading) {
+      if (bypassRemoteDisabledCooldown) slot.pendingBypass = true;
+      return;
+    }
     slot.loading = true;
+    slot.pendingBypass = false;
     const sequence = ++slot.sequence;
     const captured = epoch.current;
     const owner = getDataOwnerGeneration();
     const current = () => captured === epoch.current && sequence === slot.sequence && isDataOwnerGenerationCurrent(owner);
+    let rerunBypass = false;
     try {
       const items = await window.electronAPI.sharedTask.account({ action: kind === 'owned' ? 'owned' : 'list' });
       if (!Array.isArray(items)) throw new Error('Invalid shared task list');
       if (!current()) return;
-      const visible = await filterVisibleSharedTasks(items as SharedTaskOwnedItem[], current);
+      const visible = await filterVisibleSharedTasks(items as SharedTaskOwnedItem[], current, {
+        bypassRemoteDisabledCooldown,
+        devices: devicesRef.current,
+      });
       if (!current()) return;
       if (kind === 'owned') setOwned(visible);
       else setJoined(visible);
       setListErrors(previous => ({ ...previous, [kind]: false }));
     } catch {
       if (current()) setListErrors(previous => ({ ...previous, [kind]: true }));
-    } finally { if (sequence === slot.sequence) slot.loading = false; }
+    } finally {
+      if (sequence === slot.sequence) {
+        slot.loading = false;
+        rerunBypass = slot.pendingBypass && current();
+        slot.pendingBypass = false;
+      }
+    }
+    if (rerunBypass) void loadList(kind, true);
   }, []);
   const invalidateLists = () => {
-    for (const slot of Object.values(lists.current)) { slot.sequence++; slot.loading = false; }
+    for (const slot of Object.values(lists.current)) {
+      slot.sequence++;
+      slot.loading = false;
+      slot.pendingBypass = false;
+    }
   };
   const loadDetail = useCallback(async (item: Target, connect = false) => {
     const captured = epoch.current;
@@ -140,7 +167,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setInvitation(isDataOwnerGenerationCurrent(invitationOwner.current) ? initialInvitation ?? '' : '');
     setErrors({}); setSuccess(null); setConfirm(null);
     pending.current = false; setBusy(false);
-    if (open && isAuthenticated) { void loadList('owned'); void loadList('joined'); }
+    if (open && isAuthenticated) { void loadList('owned', true); void loadList('joined', true); }
     return () => { epoch.current++; targetEpoch.current++; invalidateLists(); };
   }, [open, dataOwnerId, ownerGeneration, isAuthenticated, initialTarget, initialInvitation, loadList, embedded]);
   useEffect(() => {
@@ -176,7 +203,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (embedded && next === 'join') { setManualOpen(true); setInvitation(''); setErrors({}); return; }
     setManualOpen(false);
     setTarget(null); setSuccess(null); setTab(next);
-    if (next !== 'join') void loadList(next);
+    if (next !== 'join') void loadList(next, true);
   };
   const ask = (next: Confirmation) => {
     confirmationOrigin.current = { element: document.activeElement as HTMLElement, scroll: panel.current?.scrollTop ?? 0 };
@@ -195,7 +222,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const back = () => {
     if (pending.current) return;
     setTarget(null); setTab(target?.guestId ? 'joined' : 'owned');
-    void loadList(target?.guestId ? 'joined' : 'owned');
+    void loadList(target?.guestId ? 'joined' : 'owned', true);
     restore(detailOrigin.current);
   };
   const manage = (item: SharedTaskOwnedItem) => {
@@ -257,7 +284,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         if (!current()) return;
         const joinedDetail = await window.electronAPI.sharedTask.account({ action: 'get', sharedTaskId: result.sharedTaskId }) as SharedTaskDetail;
         if (!current()) return;
-        const visible = await filterVisibleSharedTasks([joinedDetail], current);
+        const visible = await filterVisibleSharedTasks([joinedDetail], current, {
+          bypassRemoteDisabledCooldown: true,
+        });
         if (!current()) return;
         if (!visible.length) { toast.error(t('sharedTask.invitationUnavailable')); return; }
         setInvitation(''); setSuccess({ sharedTaskId: result.sharedTaskId, title: joinedDetail.title });
@@ -404,8 +433,13 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
         {notice(t('sharedTask.joinNotice'))}<div className="flex justify-end pt-3"><Button type="submit" variant="cta" size="lg" loading={busy}>{t('sharedTask.join')}</Button></div>
       </form>);
   const tabKeys: Tab[] = embedded ? ['owned', 'joined'] : ['join', 'joined', 'owned'];
+  const tabLabel = (key: Tab) => t(key === 'join' ? 'sharedTask.joinTab' : key === 'joined' ? 'sharedTask.joinedTab' : 'sharedTask.tabOwned');
+  const tabCount = (key: Tab) => key === 'join' ? undefined : (key === 'owned' ? owned : joined)?.length;
   const hub = <>
-    <div role="tablist" aria-label={t('sharedTask.title')} className={`flex flex-wrap border-b border-[var(--border-default)] ${embedded ? 'mb-6 gap-7' : 'mb-5 gap-1 pb-4'}`}>
+    {/* 设置页里是页面级导航，用 UnderlineTabs；弹窗里仍是整行按钮。 */}
+    {embedded ? <UnderlineTabs aria-label={t('sharedTask.title')} className="mb-6" value={tab} onValueChange={switchTab} disabled={busy}
+      items={tabKeys.map(key => ({ value: key, label: tabLabel(key), count: tabCount(key), id: `shared-task-tab-${key}`, 'aria-controls': `shared-task-panel-${key}` }))} />
+    : <div role="tablist" aria-label={t('sharedTask.title')} className="mb-5 flex flex-wrap gap-1 border-b border-[var(--border-default)] pb-4">
       {tabKeys.map((key, index, keys) => {
         const props = {
           id: `shared-task-tab-${key}`, role: 'tab', 'aria-selected': tab === key,
@@ -417,14 +451,12 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
             switchTab(next); document.getElementById(`shared-task-tab-${next}`)?.focus();
           },
         };
-        const label = <>{t(key === 'join' ? 'sharedTask.joinTab' : key === 'joined' ? 'sharedTask.joinedTab' : 'sharedTask.tabOwned')}
-          {key !== 'join' && (key === 'owned' ? owned : joined) !== null && <span className="ml-2 text-11 text-[var(--text-secondary)]">{(key === 'owned' ? owned : joined)?.length}</span>}</>;
-        return embedded ? <button key={key} {...props} type="button"
-          className={`relative min-h-11 min-w-0 pb-3 text-13 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)] disabled:opacity-50 ${tab === key ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>
-          {label}{tab === key && <span aria-hidden className="absolute -bottom-px inset-x-0 h-0.5 bg-[var(--text-primary)]" />}
-        </button> : <Button key={key} {...props} variant={tab === key ? 'primary' : 'secondary'} tone={tab === key ? 'default' : 'quiet'} size="lg" className="min-w-0 flex-1 px-2 text-13">{label}</Button>;
+        const count = tabCount(key);
+        const label = <>{tabLabel(key)}
+          {count !== undefined && <span className="ml-2 text-11 text-[var(--text-secondary)]">{count}</span>}</>;
+        return <Button key={key} {...props} variant={tab === key ? 'primary' : 'secondary'} tone={tab === key ? 'default' : 'quiet'} size="lg" className="min-w-0 flex-1 px-2 text-13">{label}</Button>;
       })}
-    </div>
+    </div>}
     {!embedded && <div hidden={tab !== 'join'} role="tabpanel" id="shared-task-panel-join" aria-labelledby="shared-task-tab-join">
       <p className="mb-5 text-13 text-[var(--text-secondary)]">{t('sharedTask.joinIntro')}</p>
       <OwnRelayCrossAccountNotice feature="sharedTask" className="-mt-3 mb-5" />

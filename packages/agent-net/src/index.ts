@@ -3,7 +3,13 @@ export { AgentNetWorkerSocket, type AgentNetAppSocket } from './workerSocket.js'
 export type { PeerRule } from './socketPorts.js';
 export { startRelayGateway } from './gateway.js';
 export { createCoreTransport, decideAutoPreferRelay } from './transport.js';
-export type { TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics } from './types.js';
+export { createPortMapSession, type PortMapDeps, type PortMappingResult, type PortMapSession } from './portMap.js';
+export {
+  classifyNatMapping, formatPeerRelayDiagnosticsLog, formatTransportDiagnosticsLog,
+  type DirectConnectBlocker, type NatMappingKind, type PeerRelayDiagnostics, type TransportDiagnostics,
+  type PortMapController, type PortMappingEntry, type PortMapProtocol,
+} from './types.js';
+export type { TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics, UdpRebindReason } from './types.js';
 export { SessionError, SessionPeer, newSessionRequestId, type SessionConfig, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionRequestOptions,
   type SessionResult } from './session/peer.js';
 export type { SessionLane } from './session/lanes.js';
@@ -16,7 +22,7 @@ export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, build
 export {
   AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane, isSessionUnlinkedPushChannel, type AgentNetSessionLinksOptions,
 } from './session/sessionLinks.js';
-export { outboundOnSession, routeSessionPeers } from './session/sessionRouting.js';
+export { outboundOnSession, routeSessionPeers, type RouteSessionPeersOptions } from './session/sessionRouting.js';
 export {
   PEER_LINK_CONNECTION_METHODS, PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS, PEER_LINK_MERGED_METHODS, PEER_LINK_ROUTED_METHODS, SESSION_INVOKE_REPLAY,
   type PeerInvokePayload, type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod,
@@ -26,3 +32,34 @@ export {
   AgentNetMembership, MEMBERSHIP_PERIODIC_MS, MEMBERSHIP_READ_MIN_INTERVAL_MS, MEMBERSHIP_RECHECK_INTERVAL_MS, MEMBERSHIP_RETRY_FIRST_MS,
   type AgentNetMembershipPorts,
 } from './membership.js';
+export {
+  AGENT_NET_WEBRTC_CAPABILITY,
+  AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  AGENT_NET_WEBRTC_CHANNEL_LABEL,
+  AGENT_NET_WEBRTC_CONTROL_MAX_BYTES,
+  AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES,
+  AGENT_NET_WEBRTC_MAX_SDP_BYTES,
+  DEFAULT_CLOUDFLARE_STUN_SERVERS,
+  AgentNetWebRtcOverlay,
+  parseAgentNetRtcSignal,
+  validateAgentNetIceServers,
+  type AgentNetIceServer,
+  type AgentNetRtcOpenInfo,
+  type AgentNetRtcPeerPort,
+  type AgentNetRtcRoute,
+  type AgentNetRtcRuntime,
+  type AgentNetRtcSession,
+  type AgentNetRtcSessionEvents,
+  type AgentNetRtcSignal,
+  type AgentNetWebRtcOverlayOptions,
+} from './webrtcOverlay.js';
+export {
+  createDomAgentNetRtcRuntime,
+  type DomAgentNetRtcRuntimeOptions,
+} from './webrtcDomRuntime.js';
+export {
+  createAgentNetRtcBridge,
+  createAgentNetRtcHost,
+  type AgentNetRtcBridgeCommand,
+  type AgentNetRtcBridgeEvent,
+} from './webrtcBridge.js';

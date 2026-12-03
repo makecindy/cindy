@@ -8,13 +8,30 @@ import { cn } from '@/lib/utils';
 import { useFeishuBot, type FeishuBotService, type FeishuBotStatus } from '@/hooks/useFeishuBot';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Button } from '@/components/ui/button';
+import { SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
 import { savedCredentialsNoteKey, shouldShowSavedCredentialsCard } from './feishuBotPresentation';
-import { ImChannelSettingsCard, useImChannelSettingsSummary } from './ImChannelSettingsCard';
+import {
+  formatImDefaultRouteSummary,
+  ImChannelSettingsCard,
+  useImChannelSettingsSummary,
+} from './ImChannelSettingsCard';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
 import { FeishuBotNotificationSection } from './FeishuBotNotificationSection';
-import { FeishuGroupSettingsSection } from './FeishuGroupSettingsSection';
+import {
+  ImBotBlockCard,
+  ImBotPersonalWay,
+  ImBotStatusText,
+  ImBotSubPage,
+  ImPersonalBotLayout,
+  useImBotNav,
+  type ImBotStatusTone,
+} from './ImBotPageParts';
+import { ImChatSettingsCard } from './ImChatSettingsSection';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
+import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
+import { FeishuBotQrConfig } from './FeishuBotQrConfig';
 
 const APP_LAUNCHER_URL: Record<FeishuBotService, string> = {
   feishu: 'https://open.feishu.cn/page/launcher?from=backend_oneclick',
@@ -82,7 +99,7 @@ export function FeishuBotSection({
       }
       notificationSettings={
         <>
-          <FeishuGroupSettingsSection />
+          <ImChatSettingsCard channel="feishu" />
           <div className="h-px w-full bg-[var(--border-default)]" />
           <FeishuBotNotificationSection />
         </>
@@ -98,6 +115,7 @@ export function FeishuBotSectionView({
   idPrefix = '',
   canDisconnect = true,
   canReconnect = true,
+  credentialEntry = 'qr',
   routeSummary,
   defaultSettings,
   connectionDetails,
@@ -112,6 +130,8 @@ export function FeishuBotSectionView({
   idPrefix?: string;
   canDisconnect?: boolean;
   canReconnect?: boolean;
+  /** 本地设置页用扫码授权; 云端表单没有本机 IPC, 继续用手填凭证。 */
+  credentialEntry?: 'qr' | 'form';
   controller: Omit<
     ReturnType<typeof useFeishuBot>,
     'lifecycleAnnouncement' | 'setLifecycleAnnouncement' | 'saveSuccess'
@@ -184,11 +204,7 @@ export function FeishuBotSectionView({
       id={`${idPrefix}${imBotSettings.feishu.targetId}`}
       title={t(imBotSettings.feishu.titleKey)}
       description={t('settings.feishuBot.description')}
-      routeSummary={
-        routeSummary
-          ? `${t(`settings.imBot.defaults.agents.${routeSummary.agentKind}`)} · ${routeSummary.model}`
-          : null
-      }
+      routeSummary={formatImDefaultRouteSummary(routeSummary, t)}
       expanded={expanded}
       onToggle={onToggle}
       status={
@@ -229,7 +245,7 @@ export function FeishuBotSectionView({
           onReconnect={reconnect}
           onClear={handleClearClick}
         />
-      ) : (
+      ) : credentialEntry === 'form' ? (
         <ManualConfig
           services={services}
           service={service}
@@ -247,6 +263,8 @@ export function FeishuBotSectionView({
           onSave={save}
           onOpenLauncher={openLauncher}
         />
+      ) : (
+        <FeishuBotQrConfig service={service} setService={setService} />
       )}
       <div className="h-px w-full bg-[var(--border-default)]" />
       {defaultSettings}
@@ -424,8 +442,7 @@ function ManualConfig(props: {
             label: t(`settings.feishuBot.services.${service}`),
           }))}
           fullWidth
-          height={44}
-          optionHeight={34}
+          density="lg"
         />
       </fieldset>
 
@@ -531,5 +548,198 @@ function ManualConfig(props: {
         {t('settings.feishuBot.bind')}
       </Button>
     </div>
+  );
+}
+
+const statusTone: Record<FeishuBotStatus, ImBotStatusTone> = {
+  idle: 'off',
+  testing: 'progress',
+  connected: 'connected',
+  reconnecting: 'progress',
+  conflict: 'attention',
+  error: 'error',
+};
+
+export function useFeishuListStatus(): { configured: boolean; tone: ImBotStatusTone; labelKey: string } {
+  const { status, hasSavedCreds, isReconnecting } = useFeishuBot();
+  const display = isReconnecting ? 'testing' : status;
+  return { configured: hasSavedCreds, tone: statusTone[display], labelKey: statusKey[display] };
+}
+
+/** 设置 → IM 机器人 → 飞书 / Lark 里「你自己的机器人」, 以及它的更深一层页面。 */
+export function FeishuBotSettings({
+  preferredService,
+  searchActivation,
+}: {
+  preferredService?: FeishuBotService | null;
+  searchActivation?: number;
+}) {
+  const {
+    service,
+    setService,
+    appId,
+    setAppId,
+    appSecret,
+    setAppSecret,
+    status,
+    errorMessage,
+    hasSavedCreds,
+    hasLoadedState,
+    ownerOpenId,
+    validationError,
+    isSaving,
+    isClearing,
+    isReconnecting,
+    save,
+    reconnect,
+    clear,
+  } = useFeishuBot();
+
+  const [showSecret, setShowSecret] = useState(false);
+  const nav = useImBotNav();
+  const replyTarget = useImReplyTarget('feishu');
+  const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
+  const { confirm } = useConfirmDialog();
+  const { t } = useTranslation();
+  const name = t('settings.imBot.apps.feishu');
+
+  useEffect(() => {
+    if (hasLoadedState && !hasSavedCreds && preferredService) setService(preferredService);
+  }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
+
+  // 在填写页绑好之后进这个机器人的设置页。
+  useEffect(() => {
+    if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
+  }, [hasSavedCreds, nav]);
+
+  const displayStatus = isReconnecting ? 'testing' : status;
+  const canSave = appId.trim().length > 0 && appSecret.trim().length > 0 && !isSaving;
+
+  const handleClearClick = useCallback(async () => {
+    const confirmed = await confirm({
+      title: t('settings.feishuBot.clearConfirm.title'),
+      description: t('settings.feishuBot.clearConfirm.description'),
+      confirmText: t('settings.feishuBot.clearConfirm.confirm'),
+      cancelText: t('settings.feishuBot.clearConfirm.cancel'),
+    });
+    if (!confirmed) return;
+    await clear();
+  }, [confirm, clear, t]);
+
+  const openLauncher = useCallback(() => {
+    window.electronAPI.openExternal?.(APP_LAUNCHER_URL[service]);
+  }, [service]);
+
+  const manualConfig = (
+    <ManualConfig
+      services={FEISHU_SERVICES}
+      service={service}
+      setService={setService}
+      appId={appId}
+      setAppId={setAppId}
+      appSecret={appSecret}
+      setAppSecret={setAppSecret}
+      showSecret={showSecret}
+      setShowSecret={setShowSecret}
+      validationError={validationError}
+      errorMessage={errorMessage}
+      isSaving={isSaving}
+      canSave={canSave}
+      onSave={save}
+      onOpenLauncher={openLauncher}
+    />
+  );
+
+  switch (nav.page) {
+    case 'groupPermission':
+      return (
+        <ImBotSubPage title={t('settings.imBot.rows.groupPermission')} description={name}>
+          <ImBotBlockCard><ImDefaultSettingsSection channel="feishu" variant="group-permission" /></ImBotBlockCard>
+        </ImBotSubPage>
+      );
+    case 'notifications':
+      return (
+        <ImBotSubPage title={t('settings.imBot.rows.notifications')} description={name}>
+          <FeishuBotNotificationSection />
+        </ImBotSubPage>
+      );
+    case 'setup':
+      return (
+        <ImBotSubPage title={t('settings.imBot.ways.personalSetupTitle')} description={t('settings.feishuBot.description')}>
+          <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+        </ImBotSubPage>
+      );
+  }
+
+  if (!shouldShowSavedCredentialsCard(hasSavedCreds)) {
+    return (
+      <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
+        <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+      </ImBotPersonalWay>
+    );
+  }
+
+  const serviceName = t(`settings.feishuBot.services.${service}`);
+  const hasError = !isReconnecting && (displayStatus === 'error' || displayStatus === 'conflict');
+  return (
+    <ImPersonalBotLayout
+      id={imBotSettings.feishu.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="feishu" />}
+      defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
+      chats={(
+        // 设置搜索「飞书群聊」落在这张卡上(锚点 id 沿用, 深链不失效)。
+        <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
+          <ImChatSettingsCard channel="feishu" />
+        </div>
+      )}
+      more={(
+        <>
+          {toCompanion ? null : (
+            <SettingsRow title={t('settings.imBot.rows.groupPermission')} hint={t('settings.imBot.rows.groupPermissionHint')}
+              chevron onClick={() => nav.open('groupPermission')} />
+          )}
+          <SettingsRow title={t('settings.imBot.rows.notifications')} chevron onClick={() => nav.open('notifications')} />
+        </>
+      )}
+      connection={(
+        <SettingsCard data-feishu-connection-card="">
+          <SettingsRow
+            wrap
+            title={`${serviceName} · ${maskTail(appId)}`}
+            hint={<ImBotStatusText tone={statusTone[displayStatus]}>
+              {[t(statusKey[displayStatus]), ownerOpenId
+                ? t('settings.imBot.rows.ownerId', { id: maskTail(ownerOpenId) })
+                : t('settings.feishuBot.connected.ownerWaiting')].join(' · ')}
+            </ImBotStatusText>}
+            trailing={
+              <ImReconnectButton
+                variant="secondary"
+                size="sm"
+                loading={isReconnecting}
+                onReconnect={reconnect}
+                disabled={isClearing || displayStatus === 'testing'}
+                aria-label={t('settings.feishuBot.connected.reconnect', { service: serviceName })}
+              >
+                <RefreshCw size={14} />
+                {t('settings.feishuBot.saved.reconnect')}
+              </ImReconnectButton>
+            }
+          />
+          {hasError ? (
+            <SettingsBlock>
+              <ImConnectionError
+                role="status"
+                message={t('settings.feishuBot.saved.errorHeading', { service: serviceName })}
+                description={t(savedCredentialsNoteKey(displayStatus, errorMessage))}
+                details={errorMessage ?? undefined}
+              />
+            </SettingsBlock>
+          ) : null}
+          <SettingsRow data-settings-search-action="Clear the failed bot connection" danger title={t('settings.imBot.rows.unbind')}
+            disabled={isClearing || isReconnecting} onClick={() => void handleClearClick()} />
+        </SettingsCard>
+      )}
+    />
   );
 }

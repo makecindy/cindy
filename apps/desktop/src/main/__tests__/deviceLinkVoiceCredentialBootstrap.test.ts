@@ -42,7 +42,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc';
 import { requiresSessionLink } from '../device-link/linkRecovery';
 import { createSubscriptionReplayScheduler } from '../device-link/subscriptionReplayScheduler';
-import { createResponsivenessTracker, isDeviceResponsivenessProbeEligible } from '../device-link/responsivenessTracker';
+import {
+  createResponsivenessTracker,
+  isDeviceResponsivenessProbeEligible,
+  isProviderShareHostProbeEligible,
+} from '../device-link/responsivenessTracker';
 import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_MAX_MS } from '@cindy/maker-shared/device-responsiveness';
 import type * as SubscriptionRegistry from '../device-link/subscriptions';
 
@@ -147,11 +151,20 @@ function providerRecoveryHarness() {
   const client = { connectionFor, hasOfflineDirectPath: () => false,
     onPeerStreamAccepted: (cb: typeof accepted) => { accepted = cb; },
     onPeerRouteStateChanged: (cb: typeof routeOffline) => { routeOffline = cb; } };
+  const activeShares = new Map<string, { status: string; hostDeviceId: string }>([
+    ['recovery-share', { status: 'active', hostDeviceId: 'recovery-host' }],
+    ['other-share', { status: 'active', hostDeviceId: 'other-host' }],
+    ['retained-share', { status: 'active', hostDeviceId: 'retained-host' }],
+  ]);
+  const activeDirectTargets = new Set<string>();
   const context = createContext({
     client, routedClient: { connectionFor, onScopedConnectionStatus: (cb: typeof scopedStatus) => { scopedStatus = cb; } },
     presenceAvailableByDevice: presence, presenceOnlineByDevice: online,
     isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
+    isProviderShareHostProbeEligible,
+    findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
+    providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
@@ -169,6 +182,7 @@ function providerRecoveryHarness() {
   const tracker = createResponsivenessTracker({ now: () => now, isProbeEligible: eligible,
     probeInvoke: probe, onUnresponsiveChanged: () => {} });
   return { peer, other, retained, ordinary, presence, online, revoked, disabled, tracker, probe, eligible,
+    activeShares, activeDirectTargets,
     accept: () => accepted(peer, 'fresh-stream'), connection, client, scopedStatus,
     setOwner: (value: boolean) => { owner = value; }, finish: () => finish(), fail: () => fail(new DeviceLinkError('INVOKE_TIMEOUT', 'still unreachable')),
     setRelayOnline: (value: boolean) => { relayOnline = value; },
@@ -233,6 +247,23 @@ describe('provider-share recovery bootstrap', () => {
       h.presence.set(peer, false);
       expect(h.eligible(peer)).toBe(false);
     }
+  });
+
+  // Guard regression (2026-11-30): only the active share owner or a delegated executor with an
+  // active direct task/probe may bypass ordinary presence gating for background breaker probes.
+  it('blocks background probes for unleased delegated executors and inactive shares', () => {
+    const h = providerRecoveryHarness();
+    const delegatedExecutor = providerShareHostPeer('recovery-share', 'executor-m');
+    expect(h.eligible(h.peer)).toBe(true);
+    expect(h.eligible(delegatedExecutor)).toBe(false);
+    h.activeDirectTargets.add(delegatedExecutor);
+    expect(h.eligible(delegatedExecutor)).toBe(true);
+    h.activeDirectTargets.delete(delegatedExecutor);
+    expect(h.eligible(delegatedExecutor)).toBe(false);
+    h.activeShares.set('recovery-share', { status: 'paused', hostDeviceId: 'recovery-host' });
+    expect(h.eligible(h.peer)).toBe(false);
+    h.activeShares.delete('recovery-share');
+    expect(h.eligible(h.peer)).toBe(false);
   });
 
   it.each(['revoked', 'disabled', 'not owner', 'relay offline'])('offline recovery preserves the %s probe boundary', async gate => {
@@ -387,7 +418,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     // admission observer so the actual handleLinkOpen can reach its replay callback.
     noteControllerAccessAllowed: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
-    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Set(),
+    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,

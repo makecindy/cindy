@@ -28,7 +28,6 @@ import { getDbClient, tryGetDbClient } from '../client/current';
 import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
 import { notifyAgentIslandCompanionChanged } from '../agentIslandSessionPatch.js';
 import type {
-  BotsReplaceCanonicalSessionResult,
   BotGroupsCreateLaneResult,
 } from '../client/tx/types.js';
 import {
@@ -47,7 +46,14 @@ import { isIpcError } from '../../../shared/ipc-errors.js';
 import { isBotVisibleRemotely } from './botRemoteVisibility.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from './botRemoteSessionAccess.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
-import { openSession, type OpenedSessionRow } from '../sessionOpening.js';
+import { openSession } from '../sessionOpening.js';
+import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotGender, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
+import { botSessionPayload, botSessionPermissionMode, botSessionRouteFields } from './botSessionCore.js';
+import {
+  createBotCanonicalSessionCore, reconcileBotCanonicalLink,
+  type CreateBotCanonicalSessionInput, type CreateBotCanonicalSessionResult, type CreateBotCanonicalSessionHostOptions,
+} from './botCanonicalSessionCore.js';
+export type { CreateBotCanonicalSessionInput } from './botCanonicalSessionCore.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import {
   readBotModelChainSettingsState,
@@ -59,33 +65,24 @@ import {
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
-  botProfileContentChanged,
-  botProfileModelSelectionChanged,
-  mergeBotProfileCapabilities,
   normalizeBotProfileModelChain,
 } from './botProfileVersioning.js';
 import {
   botProfileDir,
   ensureBotWorkspaceDir,
-  ensureBotChatOnlyWorkspaceDir,
-  migrateBotProfileFolder,
   readBotProfileFolder,
-  writeBotProfileFolder,
 } from '../../maker-ipc/botProfileFolder.js';
-import { syncBotProfileFromFolder } from '../../maker-ipc/botProfileFolderSync.js';
+import { reconcileBotProfileFolderCore } from './botProfileFromFolderCore.js';
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 import { createLogger } from '../../logger.js';
 import { collectTaskResponsibilityScopes } from '../../maker-ipc/botTaskResponsibility.js';
-import { ensureBotProjectAutomations, ensureWorkspaceRepository, readWorkspaceRepositoryStatus, nameBotProject, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.js';
+import { ensureBotProjectAutomations, ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../maker-ipc/botProjectMode.js';
+import { nameBotProject, prepareBotProjectWorkspace } from '../../maker-ipc/botProjectMode.desktop.js';
 import { normalizeRecentWorkdirPath } from './recentWorkdirs.js';
 import { setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
 import { ownTeammateProjectState } from '../../scheduler-host/ownTeammateProject.js';
 import { readBotResponsibilityScope } from '../../maker-ipc/botTaskCreation.js';
-import {
-  NEW_BOT_DEFAULT_PI_MODEL,
-  NEW_BOT_DEFAULT_PI_PROVIDER,
-} from '../../../shared/botDefaults.js';
 import { normalizeBotModelChain } from '../../../shared/botModelChain.js';
 import { validateTaskModel } from '../../maker-ipc/appDefaultModelControl.js';
 import {
@@ -95,11 +92,10 @@ import {
 } from '../../appSessionState.js';
 import {
   isManagedBotAvatarUrl,
-  isSupportedBotAvatarValue,
-  portableBotAvatarOrFallback,
 } from '../../../shared/botAvatarValue.js';
 import { migrateLegacyTeammateAvatar } from './legacyTeammateAvatar.js';
 import { MAKER_PUSH } from '../../maker-ipc/channels.js';
+import { setBotProfileAvatarCore } from './botAvatarProfileCore.js';
 import { decodeBotAvatarImage, validateBotAvatarBuffer, storeTeammateAvatarImage, readDefaultTeammatePortrait } from './botAvatarSelection.js';
 import {
   inferBotTemplatePresetId,
@@ -114,11 +110,11 @@ import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvat
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
 import type { BotPackageOpening } from '../../../shared/botMarket.js';
 import { botDmThreadRouteKey, parseBotDmThreadRouteKey, type BotDmThreadSummary } from '../../../shared/botDmThread.js';
-import { botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey, chatGroupThreadRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, parseBotGroupIdFromRouteKey, type ChatLaneAccess } from '../../../shared/botGroupChat.js';
+import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
+import { ensureBotGroupLane, type BotGroupLaneInput } from './botGroupLaneCore.js';
 import { queueBotInvitation as enqueueBotInvitation } from '../../maker-ipc/botInvitation.js';
 import { getAuthState } from '../../authManager.js';
 import { getMakerIfReady, validateBotCapabilityAdditions } from '../../maker-host/index.js';
-import type { BotCapabilityUpdate } from '../../maker-ipc/botCapabilityService.js';
 import { getResolvedMainLocale } from '../../i18n.desktop.js';
 import { SUPPORTED_LOCALES, type SupportedLocale } from '../../../shared/locale.js';
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
@@ -140,12 +136,16 @@ function queueBotInvitation(botId: string, retry = false): void {
 }
 
 /** Bind async profile work to the account that initiated it. */
-function captureBotOperationOwner() {
+function captureBotOperationOwner(intent?: 'create') {
+  if (intent === 'create' && isAppSessionBoundaryPending()) {
+    throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
+  }
   const scopeKey = activeOwnerScopeKey();
   const userDataDir = ownerScopedUserDataPath();
   const assertCurrent = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scopeKey) {
-      throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
+      throwIpcError('PRECONDITION_FAILED', intent === 'create'
+        ? '账号已切换，请在当前账号重新创建伙伴' : '账号已切换，请在当前账号重试');
     }
   };
   assertCurrent();
@@ -184,81 +184,6 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
   return botMemoryService;
 }
 
-/**
- * 把这份档案摊到伙伴自己的家(`<userData>/bots/<botId>/`)。
- *
- * 分工见 botProfileFolder.ts 的开头:**文件是当前值与编辑面**(用户拿编辑器改、
- * 伙伴自己用文件工具改都落这里),**`bot_profile_versions` 行是运行时的冻结快照**
- * (任务启动认版本号,整轮不变)。所以改完文件不会让进行中的对话当场变身,而是
- * 下一轮生效 —— 契约 9.3 节要的第三种状态。
- *
- * `userContextSource` 存在 capabilities 里,但它在磁盘上有自己的位置
- * (`memories/USER.md`,与 Hermes 同路径),所以这里拆出来单独写。
- *
- * 写文件失败**不让保存整个失败**:数据库那份才是运行时读的东西,文件只影响
- * 「能不能用编辑器改」。吞掉异常但记一笔,不静默。
- */
-function botUserContextSource(config: Record<string, unknown>): string {
-  return typeof config.userContextSource === 'string' ? config.userContextSource : '';
-}
-
-/**
- * The Home files are user-owned: a save may rewrite a slot only while that slot
- * still exactly matches the frozen snapshot. A strict read cannot distinguish an
- * unreadable file from a hand edit, so any error fails closed. Callers must
- * complete legacy-Home migration/seeding before relying on this comparison.
- */
-async function folderSourcesUnchanged(
-  userDataDir: string,
-  botId: string,
-  expected: { identitySource?: string; userContextSource?: string },
-): Promise<boolean> {
-  try {
-    const folder = await readBotProfileFolder(userDataDir, botId, { strict: true });
-    return (expected.identitySource === undefined || folder.identitySource === expected.identitySource)
-      && (expected.userContextSource === undefined || folder.userContextSource === expected.userContextSource);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Seed a Bot Home that was never created (profiles from before the folder existed)
- * so any save leaves editable SOUL.md / USER.md. Idempotent: an existing SOUL.md
- * means the Home exists and nothing is touched.
- */
-async function ensureBotProfileFolderSeeded(
-  botId: string,
-  identitySource: string,
-  config: Record<string, unknown>,
-  userDataDir = ownerScopedUserDataPath(),
-): Promise<boolean> {
-  try {
-    await migrateBotProfileFolder(userDataDir, botId, {
-      identitySource,
-      userContextSource: botUserContextSource(config),
-      config: Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'userContextSource')),
-    }, app.getPath('userData'));
-    return true;
-  } catch (cause) {
-    log.warn('seed bot profile folder failed', { botId, error: String(cause) });
-    return false;
-  }
-}
-
-async function syncBotProfileFolder(
-  botId: string,
-  patch: { identitySource?: string; userContextSource?: string },
-  userDataDir = ownerScopedUserDataPath(),
-): Promise<void> {
-  try {
-    await writeBotProfileFolder(userDataDir, botId, patch);
-  } catch (cause) {
-    log.warn('write bot profile folder failed', { botId, error: String(cause) });
-  }
-}
-import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
-import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { coordinateBotModelSelection } from '../../maker-ipc/botModelSelectionCoordinator.js';
 import { searchConversations } from '../conversationSearch.js';
 import { signalBotProfilesChanged } from '../../maker-ipc/botProfilesChangedSignal.js';
@@ -270,58 +195,6 @@ import {
 
 /** Sender of the latest visible message in a Bot's canonical chat. */
 type BotChatRole = 'user' | 'assistant';
-
-const MAX_TEXT = 4000;
-/**
- * An avatar is either a single grapheme or a reserved `cindy://avatar/…` sentinel
- * that resolves to bundled artwork (see
- * `renderer/features/bots/botAvatarIdentity.ts`). The longest sentinel shipped
- * today is `cindy://avatar/preset/whitecat` (30 chars). Custom images are strict
- * `cindy-media://blobs/<sha>.<image-ext>` addresses produced by main; arbitrary
- * URLs, file paths and inline blobs remain outside this field's contract.
- */
-const MAX_AVATAR_TEXT = 128;
-
-function readBotAvatar(value: unknown, required = false): string {
-  const avatar = readText(value, 'avatar', MAX_AVATAR_TEXT, required);
-  if (!avatar && !required) return '';
-  if (!isSupportedBotAvatarValue(avatar)) {
-    throwIpcError('INVALID_PARAMS', 'avatar 只能是一个表情、内置角色或已上传图片');
-  }
-  return avatar;
-}
-
-export interface CreateBotCanonicalSessionInput {
-  botId: string;
-  expectedCanonicalSessionId: string | null;
-  expectedProfileVersion: number;
-  /** Repair a dangling profile pointer only; never renew a task that still exists. */
-  recoverMissingOnly?: boolean;
-}
-
-type CreateBotCanonicalSessionResult = {
-  created: boolean;
-  canonicalSessionId: string;
-  session: ReturnType<typeof sessionToCamel>;
-  /** True when created via the trusted host-only take-over path without a usable model route yet. */
-  missingModel?: boolean;
-};
-
-type CreateBotCanonicalSessionHostOptions = {
-  /** Host-only flag for explicit cloud take-over; never accepted from renderer IPC payloads. */
-  allowMissingModel?: boolean;
-};
-
-type CanonicalLinkReconciliation = {
-  status:
-    | 'unchanged'
-    | 'repaired-mirror'
-    | 'migrated'
-    | 'missing-pointer'
-    | 'missing-session'
-    | 'conflict';
-  canonicalSessionId: string | null;
-};
 
 let createBotCanonicalSessionImpl:
   ((input: CreateBotCanonicalSessionInput, beforeCommit?: () => Promise<void>, hostOptions?: CreateBotCanonicalSessionHostOptions) => Promise<CreateBotCanonicalSessionResult>) | null =
@@ -344,141 +217,18 @@ export async function createBotCanonicalSession(
   return result;
 }
 
-export type EnsureBotGroupLaneResult =
-  | { ok: true; sessionId: string; created: boolean; replacedSessionId?: string; permissionSynced?: boolean }
-  | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string };
+export type { EnsureBotGroupLaneResult } from './botGroupLaneCore.js';
 
-function botSessionPayload(row: OpenedSessionRow) {
-  return {
-    id: row.id,
-    title: row.title,
-    workingDir: row.workingDir ?? null,
-    ...(row.projectDir ? { projectDir: row.projectDir } : {}),
-    workspaceKind: row.workspaceKind,
-    model: row.model,
-    effort: row.effort,
-    fastMode: row.fastMode,
-    permissionMode: row.permissionMode,
-    agentKind: row.agentKind,
-    remoteHostId: row.remoteHostId ?? null,
-    providerId: row.providerId ?? null,
-    agentDeviceId: row.agentDeviceId ?? null,
-    extraDirs: row.extraDirs,
-    source: row.source,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
-/**
- * The Bot's isolated lane for one group chat (docs/product-rules/bot-group-chat.md).
- * Same Profile, Home workspace and model chain as the canonical Chat; never a
- * second canonical Session. Group work is listed under its companion project.
- *
- * With `plan`, the Bot's 分工 Session for that plan instead (§7.4): same Profile and
- * model chain, but it works in the plan's recorded work directory. A worktree plan
- * passes the Session id the worktree was registered for.
- *
- * With `threadRootId` (server groups only), the Bot's own lane for that Thread: same
- * Profile, model chain and working place as the group lane, but its own context.
- *
- * With `talkPlanId` (server groups only), the Bot's own lane for that queue: like a Thread
- * lane, it talks in the group lane's place with its own context; no project folder.
- *
- * With `projectDir` (the group's project folder on this computer), a V2 teammate's group and
- * Thread lanes that answer its owner work in that folder instead of the Home workspace, like an
- * ordinary task there (bot-group-chat.md §7.5). The lane follows the folder: one created
- * elsewhere is archived and replaced.
- */
-export async function ensureBotGroupLaneSession(input: {
-  botId: string;
-  groupId: string;
-  title: string;
-  chatAccess?: ChatLaneAccess;
-  plan?: { planId: string; workDir: string; sessionId?: string };
-  threadRootId?: string;
-  talkPlanId?: string;
-  personalDigest?: boolean;
-  projectDir?: string;
-  continueConversation?: boolean;
-}, registeredProject?: (dir: string) => Promise<string | null>): Promise<EnsureBotGroupLaneResult> {
-  const owner = captureBotOperationOwner();
-  const client = getDbClient();
-  const db = client.drizzle;
-  const routeKey = input.personalDigest && input.chatAccess
-    ? `${chatGroupLaneRouteKey(input.groupId,input.chatAccess)}:personal-digest`
-    : input.plan
-    ? input.chatAccess ? `${chatGroupLaneRouteKey(input.groupId, input.chatAccess)}:plan:${input.plan.planId}` : botGroupPlanRouteKey(input.groupId, input.plan.planId)
-    : input.chatAccess && input.talkPlanId ? chatGroupTalkRouteKey(input.groupId, input.chatAccess, input.talkPlanId)
-    : input.chatAccess && input.threadRootId ? chatGroupThreadRouteKey(input.groupId, input.chatAccess, input.threadRootId)
-    : input.chatAccess ? chatGroupLaneRouteKey(input.groupId, input.chatAccess) : botGroupLaneRouteKey(input.groupId);
-  const [existing] = await db
-    .select({ sessionId: botSessionLinks.sessionId, workingDir: sessions.workingDir, projectDir: sessions.projectDir, workspaceKind: sessions.workspaceKind })
-    .from(botSessionLinks)
-    .innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-    .where(and(
-      eq(botSessionLinks.botId, input.botId),
-      eq(botSessionLinks.role, 'group'),
-      eq(botSessionLinks.routeKey, routeKey),
-      isNull(botSessionLinks.archivedAt),
-      eq(sessions.source, 'bot'),
-      eq(sessions.status, 'active'),
-    ))
-    .limit(1);
-  let wantedProject = input.projectDir ?? null;
-  if (input.continueConversation && existing?.projectDir && registeredProject)
-    wantedProject = await registeredProject(existing.projectDir) ?? wantedProject;
-  const conversationOnly = groupLaneUsesChatWorkspace(routeKey);
-  const chatDir = conversationOnly ? await ensureBotChatOnlyWorkspaceDir(owner.userDataDir, input.botId, groupLaneOfRouteKey(routeKey)) : null;
-  owner.assertCurrent();
-  const priorProject = existing?.projectDir ?? (existing?.workspaceKind === 'project' ? existing.workingDir : null);
-  const legacyHome = !wantedProject && existing?.workingDir === path.join(botProfileDir(owner.userDataDir, input.botId), 'workspace');
-  const moves = !!existing && (chatDir
-    ? existing.workingDir !== chatDir || priorProject !== wantedProject
-    : !input.plan && (priorProject !== wantedProject || legacyHome));
-  if (existing && !moves) {
-    await syncBotLanePermission(existing.sessionId);
-    owner.assertCurrent();
-    return { ok: true, sessionId: existing.sessionId, created: false, permissionSynced: true };
-  }
-  const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, input.botId)).limit(1);
-  if (!profile || profile.status !== 'active') {
-    return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴当前不可用' };
-  }
-  const [profileVersion] = await db
-    .select()
-    .from(botProfileVersions)
-    .where(and(
-      eq(botProfileVersions.botId, input.botId),
-      eq(botProfileVersions.version, profile.currentVersion),
-    ))
-    .limit(1);
-  if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
-  const config = parseJson(profileVersion.capabilitiesJson);
-  const primaryRoute = await readEffectiveBotPrimaryRoute(config);
-  if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
-  const workspaceKind = wantedProject && !conversationOnly ? ('project' as const) : ('dialogue' as const);
-  const now = Date.now();
-  const sessionId = resolveBusinessSessionId(input.plan?.sessionId);
-  const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
-    body: { title: input.title, workspaceKind, projectDir: wantedProject,
-      workingDir: chatDir || input.plan?.workDir || wantedProject || undefined, ...botSessionRouteFields(config, primaryRoute) },
-  }, async row => client.tx<BotGroupsCreateLaneResult>('bots.createGroupLane', {
-    botId: input.botId,
-    groupId: input.groupId,
-    routeKey,
-    ...(moves ? { replaceSessionId: existing.sessionId } : {}),
-    session: botSessionPayload(row),
-  }));
-  owner.assertCurrent();
-  if (result.permissionRepairCanonicalSessionId) {
-    await syncBotLinkedLanePermissions(result.permissionRepairCanonicalSessionId);
-    owner.assertCurrent();
-  }
-  if (result.created) emitSessionCreated(result.sessionId);
-  if (result.replacedSessionId) broadcastSessionPatched(result.replacedSessionId, { status: 'archived' });
-  return { ok: true, sessionId: result.sessionId, created: result.created,
-    ...(result.replacedSessionId ? { replacedSessionId: result.replacedSessionId } : {}) };
+export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredProject?: (dir: string) => Promise<string | null>) {
+  return ensureBotGroupLane({
+    captureOwner: () => captureBotOperationOwner(),
+    db: () => getDbClient(),
+    readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+    syncLanePermission: id => syncBotLanePermission(id),
+    syncLinkedPermissions: id => syncBotLinkedLanePermissions(id),
+    sessionCreated: id => emitSessionCreated(id),
+    sessionArchived: id => broadcastSessionPatched(id, { status: 'archived' }),
+  }, input, registeredProject);
 }
 
 export type EnsureBotChannelLaneResult =
@@ -814,21 +564,8 @@ export async function archiveBotChannelLanes(input: {
  * bot_profiles.canonical_session_id column is retained only as a compatibility
  * mirror while old databases are being brought forward.
  */
-async function reconcileCanonicalLink(
-  botId: string,
-  client = getDbClient(),
-): Promise<CanonicalLinkReconciliation> {
-  try {
-    return await client.tx<CanonicalLinkReconciliation>('bots.reconcileCanonicalLink', {
-      botId,
-      now: Date.now(),
-    });
-  } catch (error) {
-    // A failed reconciliation must never make us guess a Session. Consumers
-    // treat this as a closed recovery state and surface health/repair UI.
-    log.warn('canonical link reconciliation failed closed', { botId, error: String(error) });
-    return { status: 'conflict', canonicalSessionId: null };
-  }
+function reconcileCanonicalLink(botId: string, client = getDbClient()) {
+  return reconcileBotCanonicalLink(botId, client, (message, fields) => log.warn(message, fields));
 }
 
 /**
@@ -841,154 +578,9 @@ async function reconcileCanonicalLink(
  * 挂在开新任务之前 —— 那正是「下一轮」的起点。整个过程失败不阻断开任务:最坏是
  * 这一轮还用旧身份,下一轮再收。
  */
-export async function reconcileBotProfileFolder(
-  botId: string,
-): Promise<{ from: number; to: number } | null> {
-  const userDataDir = ownerScopedUserDataPath();
-  let derived: { from: number; to: number } | null = null;
-  const legacyUserDataDir = app.getPath('userData');
-  const client = getDbClient();
-  const db = client.drizzle;
-  try {
-    await syncBotProfileFromFolder(botId, {
-      readSnapshot: async (id) => {
-        const [profile] = await db
-          .select({ currentVersion: botProfiles.currentVersion })
-          .from(botProfiles)
-          .where(eq(botProfiles.id, id))
-          .limit(1);
-        if (!profile) return null;
-        const [version] = await db
-          .select()
-          .from(botProfileVersions)
-          .where(
-            and(
-              eq(botProfileVersions.botId, id),
-              eq(botProfileVersions.version, profile.currentVersion),
-            ),
-          )
-          .limit(1);
-        if (!version) return null;
-        return {
-          identitySource: version.identitySource,
-          config: parseJson(version.capabilitiesJson),
-          currentVersion: profile.currentVersion,
-        };
-      },
-      readFolder: (id) => readBotProfileFolder(userDataDir, id),
-      // 播种顺带把技能从旧目录搬进来 —— 存量伙伴第一次走到这里时一并完成。
-      seedFolder: async (id, seed) => {
-        await migrateBotProfileFolder(userDataDir, id, seed, legacyUserDataDir);
-      },
-      deriveVersion: async (input) => {
-        const result = await client.tx<{ currentVersion: number }>('bots.updateProfile', {
-          id: input.botId,
-          identitySource: input.identitySource,
-          capabilitiesJson: safeJson(input.config),
-          profileContentChanged: true,
-          expectedCurrentVersion: input.expectedCurrentVersion,
-          now: Date.now(),
-        });
-        derived = { from: input.expectedCurrentVersion, to: result.currentVersion };
-      },
-    });
-  } catch (cause) {
-    log.warn('reconcile bot profile folder failed', { botId, error: String(cause) });
-  }
-  return derived;
-}
-
-function botSessionAgentKind(config: { harness?: unknown }): 'cc' | 'codex' | 'pi' | 'acp' {
-  return config.harness === 'codex' || config.harness === 'pi' || config.harness === 'acp' ? config.harness : 'cc';
-}
-
-function defaultBotModelForConfig(config: Record<string, unknown>): string {
-  const kind = botSessionAgentKind(config);
-  return kind === 'pi' ? NEW_BOT_DEFAULT_PI_MODEL : kind === 'acp' ? 'default' : 'claude-sonnet-4-6';
-}
-
-function botSessionPermissionMode(config: Record<string, unknown>): 'ask' | 'auto' | 'bypassPermissions' {
-  return config.permissions === 'trusted' ? 'bypassPermissions' : config.permissions === 'auto' ? 'auto' : 'ask';
-}
-
-type BotPrimaryRoute = Awaited<ReturnType<typeof readEffectiveBotModelChain>>[number];
-
-/** Session runtime fields every Bot-owned Chat (canonical or group lane) starts from. */
-function botSessionRouteFields(config: Record<string, unknown>, primaryRoute: BotPrimaryRoute | null) {
-  const agentKind = botSessionAgentKind(primaryRoute ?? config);
-  return {
-    model:
-      primaryRoute?.model ??
-      (typeof config.model === 'string' && config.model.trim()
-        ? config.model.trim()
-        : defaultBotModelForConfig(config)),
-    providerId:
-      primaryRoute?.providerId ??
-      (typeof config.providerId === 'string' && config.providerId.trim()
-        ? config.providerId.trim()
-        : config.providerId === null
-          ? null
-          : agentKind === 'pi'
-            ? NEW_BOT_DEFAULT_PI_PROVIDER
-            : undefined),
-    // Local admission chooses the model default. Remote tasks skip it and persist '' for no selection.
-    effort: primaryRoute?.effort || (primaryRoute?.agentDeviceId ? '' : undefined),
-    fastMode: agentKind === 'acp' ? false : (primaryRoute?.fastMode ?? config.fastMode === true),
-    agentDeviceId: primaryRoute?.agentDeviceId ?? null,
-    agentKind,
-    permissionMode: botSessionPermissionMode(config),
-  };
-}
-
-function readText(value: unknown, field: string, max = MAX_TEXT, required = false): string {
-  if (typeof value !== 'string') {
-    if (!required && (value === undefined || value === null)) return '';
-    throwIpcError('INVALID_PARAMS', `${field} 必须是字符串`);
-  }
-  const text = value.trim();
-  if (required && !text) throwIpcError('INVALID_PARAMS', `${field} 不能为空`);
-  if (text.length > max) throwIpcError('INVALID_PARAMS', `${field} 超过长度上限 ${max}`);
-  return text;
-}
-
-/**
- * 角色性别。只收已知取值,别的一律当没给 —— 界面文案据它取「她 / 他」,
- * 收到脏值不如回落到「用名字称呼」(见 shared/botGender.ts)。
- */
-function readBotGender(value: unknown): 'female' | 'male' | undefined {
-  return value === 'female' || value === 'male' ? value : undefined;
-}
-
-function parseJson(value: string, fallback: Record<string, unknown> = {}): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value ?? {});
-  } catch {
-    return '{}';
-  }
-}
-
-function normalizeBotModelCapabilitiesOrThrow(
-  config: Record<string, unknown>,
-): Record<string, unknown> {
-  try {
-    return normalizeBotProfileModelChain(config);
-  } catch (error) {
-    throwIpcError(
-      'INVALID_PARAMS',
-      error instanceof Error ? error.message : 'Bot model chain is invalid',
-    );
-  }
+export async function reconcileBotProfileFolder(botId: string) {
+  return reconcileBotProfileFolderCore(botId, { ...captureBotOperationOwner(), client: getDbClient() },
+    app.getPath('userData'), (message, fields) => log.warn(message, fields));
 }
 
 /** How many candidate rows the preview query inspects (see below). */
@@ -1860,223 +1452,77 @@ export async function recoverActiveTeammateInvitations(): Promise<void> {
 
 /** Shared image write; callers supply validated bytes, never a remote filesystem path. */
 export async function setBotProfileAvatar(botId: string, image: { buffer: Buffer; mimeType: string }, expectedVersion?: number, expectedAvatar?: string) {
-  const ownerBoundary = captureBotOperationOwner();
+  const owner = captureBotOperationOwner();
   const client = getDbClient();
-  const db = client.drizzle;
-    const [current] = await db.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-    if (!current) throwIpcError('NOT_FOUND', 'Bot 不存在');
-    if (expectedVersion !== undefined && current.currentVersion !== expectedVersion) throwIpcError('PRECONDITION_FAILED', 'Buddy changed');
-    if (current.status === 'archived') {
-      throwIpcError('PRECONDITION_FAILED', '已停止的 Bot 不能修改头像');
-    }
-    const [version] = await db
-      .select()
-      .from(botProfileVersions)
-      .where(
-        and(
-          eq(botProfileVersions.botId, botId),
-          eq(botProfileVersions.version, current.currentVersion),
-        ),
-      )
-      .limit(1);
-    if (!version) throwIpcError('PRECONDITION_FAILED', 'Bot Profile 版本不存在');
-
-    // The file bytes are published first, then the profile address and durable
-    // reference move together in one SQLite transaction. If the transaction
-    // loses a race, the unreferenced content-addressed blob is recycler-safe.
-    ownerBoundary.assertCurrent();
-    const written = await storeTeammateAvatarImage(image, db, ownerBoundary.assertCurrent);
-    const capabilities = parseJson(version.capabilitiesJson);
-    const clearsFallback = capabilities.cloudAvatarFallback === true;
-    delete capabilities.cloudAvatarFallback;
-    const now = Date.now();
-    await client.tx('bots.updateProfile', {
-      id: botId,
-      avatar: written.url,
-      identitySource: version.identitySource,
-      capabilitiesJson: safeJson(capabilities),
-      profileContentChanged: clearsFallback,
-      expectedCurrentVersion: current.currentVersion,
-      expectedAvatar: expectedAvatar ?? current.avatar,
-      botAvatarRef: { id: randomUUID(), hash: written.hash, createdAt: now },
-      now,
-    });
-    ownerBoundary.assertCurrent();
-    const profile = await readProfile(client, botId);
-    ownerBoundary.assertCurrent();
-    broadcastBotProfileChanged({ botId, change: 'updated' });
-    return profile;
+  await setBotProfileAvatarCore(botId, image, { client, assertCurrent: owner.assertCurrent, store: storeTeammateAvatarImage },
+    expectedVersion, expectedAvatar);
+  const profile = await readProfile(client, botId);
+  owner.assertCurrent();
+  broadcastBotProfileChanged({ botId, change: 'updated' });
+  return profile;
 }
 
-/**
- * Trusted, main-only inputs of a companion restored from the cloud (cloud-companions.md §3.1):
- * the preset it was made from, provenance of a local stand-in avatar, whether the cloud
- * profile replaces a copy whose first meeting never finished, and whether its name may
- * equal another companion's here (the default Cindy stays unique).
- * Never reachable from a renderer or model body. The stand-in marker lives in
- * the profile transaction, not in disposable companion sync bookkeeping.
- */
-export interface RestoredBotOrigin { templateId?: unknown; avatarFallback?: boolean; replacesUnfinishedMeeting?: true; allowSameName?: true }
+const profileWriter = createBotProfileWriter({
+  captureOwner: intent => ({ ...captureBotOperationOwner(intent), client: getDbClient() }),
+  legacyUserDataDir: () => app.getPath('userData'),
+  readProfile,
+  readBotCreationDraft,
+  readBotInvitationLocale,
+  queueBotInvitation,
+  readDefaultTeammatePortrait,
+  decodeBotAvatarImage,
+  storeTeammateAvatarImage,
+  defaultNewBotCapabilities,
+  validateTaskModel: route => validateTaskModel(route),
+  readEffectiveBotModelChain: config => readEffectiveBotModelChain(config),
+  async onNewTeammate(id, owner) { await newTeammateSetup?.(id, owner.userDataDir, owner.assertCurrent); },
+  async onProjectModeChanged(id, displayName, config, owner) {
+    const prepared = await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir,
+      legacyUserDataDir: app.getPath('userData') }).catch(error => {
+      log.warn('buddy project preparation failed', { botId: id, error: String(error) });
+      return null;
+    });
+    owner.assertCurrent();
+    if (!prepared) return;
+    const [route] = await readEffectiveBotModelChain(config).catch(() => []);
+    await ensureBotProjectAutomations({ botId: id, displayName, workingDir: prepared.workingDir, route })
+      .catch(error => log.warn('buddy project automations failed', { botId: id, error: String(error) }));
+  },
+  async onProjectRenamed(id, name, previous, owner) {
+    const projectDir = normalizeRecentWorkdirPath(await ensureBotWorkspaceDir(owner.userDataDir, id, app.getPath('userData')));
+    if (projectDir) await nameBotProject(id, projectDir, name, previous);
+  },
+  async onPermissionChanged(id, canonical, assertCurrent) {
+    try {
+      if (canonical) {
+        const maker = getMakerIfReady();
+        const live = maker?.getSession(canonical.sessionId);
+        try { await live?.setPermissionMode(canonical.mode as 'ask' | 'auto' | 'bypassPermissions'); }
+        catch (error) {
+          assertCurrent();
+          if (maker?.getSession(canonical.sessionId) === live) await maker?.closeSession(canonical.sessionId);
+          throw error;
+        }
+        assertCurrent();
+        broadcastSessionPatched(canonical.sessionId, { permissionMode: canonical.mode });
+      }
+    } finally {
+      assertCurrent();
+      await syncBotPermissionsByBotId(id, canonical?.sessionId);
+    }
+  },
+  withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, async () => {
+    if (sessionId) await withSessionPermissionChange(sessionId, commit);
+    else await commit();
+  }),
+  coordinateBotModelSelection,
+  requestRuntimeRefresh: requestBotRuntimeEpochRefresh,
+  onChanged: (botId, change) => broadcastBotProfileChanged({ botId, change }),
+  warn: (message, fields) => log.warn(message, fields),
+});
 
-/** Main-owned creation path shared by the renderer and Bot runtime tools. */
-export async function createBotProfile(raw: unknown, restored?: RestoredBotOrigin) {
-  const body =
-    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const draftEntry = body.creationDraftToken ? readBotCreationDraft(body.creationDraftToken) : undefined;
-  const name = readText(body.name ?? body.displayName, 'name', 200, true);
-  const description = readText(body.description, 'description', draftEntry ? 2000 : 12000);
-  const id =
-    draftEntry?.botId || readText(body.id, 'id', 128) || `bot_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  // New identities must map one-to-one to portable directory names. Keep the
-  // legacy directory resolver unchanged so existing profiles still open.
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(id)) {
-    throwIpcError('INVALID_PARAMS', 'Bot id must be a lowercase portable directory identifier');
-  }
-  // Retired sentinels are accepted only when explicitly supplied by an older client.
-  const requestedAvatar = readBotAvatar(body.avatar);
-  // Managed addresses must come from validated image bytes ingested below,
-  // never from a renderer or model supplying a URL string alone.
-  let avatar = portableBotAvatarOrFallback(requestedAvatar);
-  const avatarImage = decodeBotAvatarImage(body.avatarImageBase64);
-  const avatarColor = readText(body.avatarColor, 'avatarColor', 32) || 'violet';
-  const identitySource =
-    (draftEntry ? `${draftEntry.draft.background}\n\n${draftEntry.draft.conversationStyle}\n\nCurrent profile:\n${name}\n${description}` : readBotProfileSource(body.identitySource, 'identitySource')) || buildDefaultBotIdentity(name, description);
-  const skills = draftEntry ? draftEntry.draft.skillRefs : Array.isArray(body.skills)
-    ? body.skills.filter((item): item is string => typeof item === 'string').slice(0, 100)
-    : [];
-  // Older clients may request a welcome; its supplied text is never an assistant message.
-  const prepareInvitation = body.prepareInvitation === true || Boolean(readText(body.welcomeMessage, 'welcomeMessage'));
-  const hasRequestedCapabilities =
-    body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities);
-  const requestedCapabilities = hasRequestedCapabilities
-    ? (body.capabilities as Record<string, unknown>)
-    : {};
-  const userContextSource = readBotProfileSource(body.userContextSource, 'userContextSource');
-  const gender = readBotGender(body.gender);
-  // Old clients may still submit retired template ids with a complete profile.
-  // Accept those as ordinary teammates, without installing or reconstructing a template.
-  const retiredTemplate = body.templateId === 'dash' || body.templateId === 'lizi';
-  const templateId = retiredTemplate ? undefined : body.templateId;
-  if (draftEntry && templateId !== undefined) throwIpcError('INVALID_PARAMS', '请选择创建伙伴或预设伙伴');
-  if (templateId !== undefined && !isBotTemplatePresetId(templateId)) {
-    throwIpcError('INVALID_PARAMS', '未知的伙伴模板');
-  }
-  const creationOwnerBoundary = {
-    scopeKey: activeOwnerScopeKey(),
-    userDataDir: ownerScopedUserDataPath(),
-  };
-  const assertCreationOwnerStillCurrent = () => {
-    if (
-      isAppSessionBoundaryPending() ||
-      activeOwnerScopeKey() !== creationOwnerBoundary.scopeKey
-    ) {
-      throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重新创建伙伴');
-    }
-  };
-  if (isAppSessionBoundaryPending()) {
-    throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
-  }
-  const persistedCapabilities = normalizeBotModelCapabilitiesOrThrow({
-    permissions: 'auto',
-    toolsetMode: 'inherit',
-    mcpMode: 'inherit',
-    ...(hasRequestedCapabilities ? {} : await defaultNewBotCapabilities()),
-    ...requestedCapabilities,
-    toolCapabilityVersion: 1,
-    skills,
-    ...(draftEntry ? { skillMode: 'allowlist', mcpMode: 'inherit', mcpServers: draftEntry.draft.mcpRefs, toolsetMode: 'inherit', toolsets: draftEntry.draft.toolsetRefs } : {}),
-    userContextSource,
-    ...(gender ? { gender } : {}),
-  });
-  // Progress is main-owned; callers can request an invitation, never supply its result.
-  delete persistedCapabilities.invitation;
-  delete persistedCapabilities.templateId;
-  delete persistedCapabilities.cloudAvatarFallback;
-  if (restored?.avatarFallback === true) persistedCapabilities.cloudAvatarFallback = true;
-  if (templateId) persistedCapabilities.templateId = templateId;
-  else if (isBotTemplatePresetId(restored?.templateId)) persistedCapabilities.templateId = restored.templateId;
-  if (prepareInvitation) persistedCapabilities.invitation = {
-    id: randomUUID(), stage: 'skills', locale: readBotInvitationLocale(body.locale),
-    avatarRequested: body.generateAvatar === true && !avatarImage,
-    welcomeContext: normalizeBotWelcomeContext(body.welcomeContext),
-    ...(draftEntry ? { draft: { ...draftEntry.draft, background: `${draftEntry.draft.background}\n\nCurrent profile (use this name and introduction):\n${name}\n${description}` } } : {}),
-  };
-  const now = Date.now();
-  const client = getDbClient();
-  const db = client.drizzle;
-  let botAvatarRef: { id: string; hash: string; createdAt: number } | undefined;
-  const existingIds = await db.select({ id: botProfiles.id }).from(botProfiles);
-  assertCreationOwnerStillCurrent();
-  if (draftEntry && existingIds.some(p => p.id === id)) return readProfile(client, id);
-  if (templateId === 'cindy') {
-    const existingCindy = await findExistingCindy(client);
-    assertCreationOwnerStillCurrent();
-    if (existingCindy?.status === 'deleting') throwIpcError('PRECONDITION_FAILED', 'Cindy 正在删除，请稍后重试');
-    if (existingCindy) return existingCindy;
-  }
-  assertCreationOwnerStillCurrent();
-  const newHome = botProfileDir(creationOwnerBoundary.userDataDir, id).toLowerCase();
-  if (existingIds.some((profile) => botProfileDir(creationOwnerBoundary.userDataDir, profile.id).toLowerCase() === newHome)) {
-    throwIpcError('ALREADY_EXISTS', 'Bot home already belongs to another profile');
-  }
-  const selectedImage = avatarImage ?? (!requestedAvatar ? await readDefaultTeammatePortrait(existingIds.length) : null);
-  if (selectedImage) {
-    const written = await storeTeammateAvatarImage(selectedImage, db, assertCreationOwnerStillCurrent);
-    avatar = written.url;
-    botAvatarRef = { id: randomUUID(), hash: written.hash, createdAt: now };
-  }
-  try {
-  await client.tx('bots.createProfile', {
-    id,
-    ...(botAvatarRef ? { botAvatarRef } : {}),
-    displayName: name,
-    description,
-    avatar,
-    avatarColor,
-    identitySource,
-    capabilitiesJson: safeJson(persistedCapabilities),
-    ...(restored?.allowSameName === true ? { allowDuplicateName: true } : {}),
-    // Main-owned projection, never read from the renderer/model request body.
-    inactiveCindyIds: inactiveCompanionCopyIds(companionHomes.snapshot()),
-    now,
-  });
-  } catch (error) {
-    assertCreationOwnerStillCurrent();
-    if (templateId === 'cindy' && (error as { code?: string }).code === 'ALREADY_EXISTS') {
-      const existing = await findExistingCindy(client);
-      if (existing?.status === 'deleting') throwIpcError('PRECONDITION_FAILED', 'Cindy 正在删除，请稍后重试');
-      if (existing) return existing;
-    }
-    if ((error as { code?: string }).code === 'ALREADY_EXISTS') throwIpcError('ALREADY_EXISTS', '已有同名伙伴，请换一个名字');
-    throw error;
-  }
-  assertCreationOwnerStillCurrent();
-  // Every teammate is a project (V2) from the start, before its first chat; a failure retries on
-  // the next start like the upgrade of an existing teammate.
-  try {
-    await newTeammateSetup?.(id, creationOwnerBoundary.userDataDir, assertCreationOwnerStillCurrent);
-  } catch (error) {
-    log.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
-  }
-  assertCreationOwnerStillCurrent();
-  if (prepareInvitation) {
-    // Creation is already committed. A fallible presentation read must not
-    // strand that durable invitation before it reaches the runtime queue.
-    queueBotInvitation(id);
-    const profile = await readProfile(client, id);
-    broadcastBotProfileChanged({ botId: id, change: 'created' });
-    return profile;
-  }
-  await syncBotProfileFolder(
-    id,
-    { identitySource, userContextSource: botUserContextSource(persistedCapabilities) },
-    creationOwnerBoundary.userDataDir,
-  );
-  assertCreationOwnerStillCurrent();
-  const profile = await readProfile(client, id);
-  assertCreationOwnerStillCurrent();
-  broadcastBotProfileChanged({ botId: id, change: 'created' });
-  return profile;
+export async function createBotProfile(...args: Parameters<typeof profileWriter.createBotProfile>) {
+  return profileWriter.createBotProfile(...args);
 }
 
 /** Caller holds the original lifecycle lock; only fully saved native imports reach here. */
@@ -2108,354 +1554,13 @@ export async function prepareImportedBotInvitation(botId: string, requestId: str
   queueBotInvitation(botId);
 }
 
-/** Shared profile mutation for trusted settings and owner-bound capability selection. */
-export async function updateBotProfile(raw: unknown, expectedVersion?: number,
-  validateAdditions?: (update: BotCapabilityUpdate) => Promise<void>, restored?: RestoredBotOrigin) {
-  const body =
-    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const id = readText(body.id, 'botId', 128, true);
-  const owner = captureBotOperationOwner();
-  const client = getDbClient();
-  if (body.retryInvitation === true) {
-    queueBotInvitation(id, true);
-    return readProfile(client, id);
-  }
-  const db = client.drizzle;
-  const [current] = await db.select().from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
-  if (!current) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  // Explicit recovery accepts the saved choice, rather than guessing that an
-  // unversioned automation baseline is stale because its provider is missing.
-  const acceptsSavedModel = body.acceptSavedModelSelectionVersion !== undefined;
-  if (acceptsSavedModel && (!Number.isSafeInteger(body.acceptSavedModelSelectionVersion)
-    || (body.acceptSavedModelSelectionVersion as number) < 1)) {
-    throwIpcError('INVALID_PARAMS', 'acceptSavedModelSelectionVersion must be a positive integer');
-  }
-  if (acceptsSavedModel && current.currentVersion !== body.acceptSavedModelSelectionVersion) {
-    throwIpcError('PRECONDITION_FAILED', '伙伴配置已更新，请重新读取后重试');
-  }
-  if (expectedVersion !== undefined && current.currentVersion !== expectedVersion) {
-    throwIpcError('PRECONDITION_FAILED', '伙伴配置已更新，请重新读取后重试');
-  }
-  const now = Date.now();
-  const patch: Partial<typeof botProfiles.$inferInsert> = { updatedAt: now };
-  if (body.name !== undefined || body.displayName !== undefined)
-    patch.displayName = readText(body.name ?? body.displayName, 'name', 200, true);
-  // Same bound as creation and `update_teammate_profile`: a description created
-  // there must stay editable here.
-  if (body.description !== undefined)
-    patch.description = readText(body.description, 'description', 12000);
-
-  const expectedAvatar =
-    body.avatar !== undefined && body.expectedAvatar !== undefined
-      ? readBotAvatar(body.expectedAvatar, true)
-      : current.avatar;
-  if (body.avatar !== undefined) {
-    const nextAvatar = readBotAvatar(body.avatar, true);
-    if (isManagedBotAvatarUrl(nextAvatar) && nextAvatar !== current.avatar) {
-      throwIpcError('INVALID_PARAMS', '请通过头像选择器上传图片');
-    }
-    // A delayed full-form autosave must not roll back an avatar that won in
-    // another window. An idempotent echo of the winner remains harmless.
-    if (expectedAvatar === current.avatar || nextAvatar === current.avatar) {
-      patch.avatar = nextAvatar;
-    }
-  }
-  if (body.avatarColor !== undefined)
-    patch.avatarColor = readText(body.avatarColor, 'avatarColor', 32, true);
-  if (body.enabled !== undefined) {
-    if (typeof body.enabled !== 'boolean')
-      throwIpcError('INVALID_PARAMS', 'enabled 必须是 boolean');
-    patch.status = body.enabled ? 'active' : 'paused';
-  }
-  const hiddenAt =
-    body.hidden === undefined
-      ? undefined
-      : body.hidden === true
-        ? now
-        : body.hidden === false
-          ? null
-          : throwIpcError('INVALID_PARAMS', 'hidden 必须是 boolean');
-  const pinnedAt =
-    body.pinned === undefined
-      ? undefined
-      : body.pinned === true
-        ? now
-        : body.pinned === false
-          ? null
-          : throwIpcError('INVALID_PARAMS', 'pinned 必须是 boolean');
-  const [version] = await db
-    .select()
-    .from(botProfileVersions)
-    .where(
-      and(
-        eq(botProfileVersions.botId, id),
-        eq(botProfileVersions.version, current.currentVersion),
-      ),
-    )
-    .limit(1);
-  const previous = parseJson(version?.capabilitiesJson ?? '{}');
-  const preparation = botInvitationProgress(previous.invitation);
-  const retryingPortrait = preparation?.stage === 'avatar' && current.canonicalSessionId;
-  // A take-over replaces this copy with the cloud profile: its own meeting no longer means anything.
-  const droppingMeeting = restored?.replacesUnfinishedMeeting === true && !!preparation && preparation.stage !== 'ready';
-  if (preparation && preparation.stage !== 'ready' && !retryingPortrait && !droppingMeeting && (body.name !== undefined || body.description !== undefined || body.identitySource !== undefined)) {
-    throwIpcError('PRECONDITION_FAILED', '伙伴正在准备见面，请完成准备后再编辑资料');
-  }
-  const nextConfig = mergeBotProfileCapabilities({
-    previous,
-    capabilities:
-      body.capabilities &&
-      typeof body.capabilities === 'object' &&
-      !Array.isArray(body.capabilities)
-        ? (body.capabilities as Record<string, unknown>)
-        : undefined,
-    skills: body.skills,
-    hasSkills: Object.prototype.hasOwnProperty.call(body, 'skills'),
-    capabilityBaseline: body.capabilityBaseline,
-  });
-  // Template identity survives renames and cannot be replaced through settings.
-  const retainedTemplate = typeof previous.templateId === 'string' ? previous.templateId
-    : isBotTemplatePresetId(restored?.templateId) ? restored.templateId
-      : inferBotTemplatePresetId(version?.identitySource ?? '');
-  if (retainedTemplate) nextConfig.templateId = retainedTemplate;
-  else delete nextConfig.templateId;
-  // Keep preparation checkpoints outside caller-editable capabilities. Dropping the record also
-  // stops a running or recovered invitation (it ends as INVITATION_REPLACED) from greeting again.
-  if (previous.invitation && !droppingMeeting) nextConfig.invitation = previous.invitation;
-  else delete nextConfig.invitation;
-  // Only cloud restoration can set/reset this provenance; ordinary settings
-  // edits (including stale full-form saves) cannot release it. A real image
-  // clears it atomically in setBotProfileAvatar.
-  if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true)) nextConfig.cloudAvatarFallback = true;
-  else delete nextConfig.cloudAvatarFallback;
-  if (Object.prototype.hasOwnProperty.call(body, 'userContextSource')) {
-    nextConfig.userContextSource = readBotProfileSource(body.userContextSource, 'userContextSource');
-  }
-  // 没显式传就保持原值(mergeBotProfileCapabilities 已经把 previous 整份带过来了),
-  // 显式传脏值则清掉 —— 与 readBotGender 的口径一致。
-  if (Object.prototype.hasOwnProperty.call(body, 'gender')) {
-    const nextGender = readBotGender(body.gender);
-    if (nextGender) nextConfig.gender = nextGender;
-    else delete nextConfig.gender;
-  }
-  // A V2 teammate stays a project: V1's own engines are gone, so there is nothing to go back to.
-  if (readBotProjectMode(previous)) nextConfig.projectMode = true;
-  const normalizedNextConfig = normalizeBotModelCapabilitiesOrThrow(nextConfig);
-  // Legacy chain-only profiles gain mirrored fields during normalization.
-  // Compare the same representation so unrelated edits do not validate stale routes.
-  const modelSelectionChanged = botProfileModelSelectionChanged(normalizeBotModelCapabilitiesOrThrow(previous), normalizedNextConfig);
-  const acceptsModelSelection = modelSelectionChanged || acceptsSavedModel;
-  if (acceptsModelSelection) {
-    const primary = (await readEffectiveBotModelChain(normalizedNextConfig))[0];
-    owner.assertCurrent();
-    if (!primary || !await validateTaskModel(primary)) {
-      throwIpcError('INVALID_PARAMS', 'Model route unavailable');
-    }
-    owner.assertCurrent();
-  }
-  const previousIdentitySource = version?.identitySource ?? '';
-  const nextName = patch.displayName ?? current.displayName;
-  const nextDescription = patch.description ?? current.description;
-  const identityMetadataChanged =
-    nextName !== current.displayName || nextDescription !== current.description;
-  let regeneratedDefaultIdentity = false;
-  // Only an untouched Cindy-generated default follows a name/description edit.
-  // Migrate/seed the authoritative Home first: an old non-owner Home may still
-  // hold a hand-edited SOUL that has not reached this owner's directory yet. Use
-  // the committed config here so a rejected save cannot leak uncommitted context
-  // into the Home files before the transaction succeeds.
-  if (
-    body.identitySource === undefined
-    && identityMetadataChanged
-    && previousIdentitySource === buildDefaultBotIdentity(current.displayName, current.description)
-  ) {
-    const homeReady = await ensureBotProfileFolderSeeded(id, previousIdentitySource, previous, owner.userDataDir);
-    owner.assertCurrent();
-    regeneratedDefaultIdentity = homeReady && await folderSourcesUnchanged(
-      owner.userDataDir,
-      id,
-      { identitySource: previousIdentitySource },
-    );
-    owner.assertCurrent();
-  }
-  const nextIdentitySource =
-    body.identitySource !== undefined
-      ? readBotProfileSource(body.identitySource, 'identitySource') ||
-        buildDefaultBotIdentity(nextName, nextDescription)
-      : regeneratedDefaultIdentity
-        ? buildDefaultBotIdentity(nextName, nextDescription)
-        : previousIdentitySource;
-  const profileContentChanged = botProfileContentChanged({
-    previousCapabilities: previous,
-    nextCapabilities: normalizedNextConfig,
-    previousIdentitySource,
-    nextIdentitySource,
-  }) || (patch.displayName !== undefined && patch.displayName !== current.displayName)
-    || (patch.description !== undefined && patch.description !== current.description);
-  // Only the renderer save boundary needs this hook; model-side selections already validate
-  // before calling this function. Both paths retain the transaction's profile-version CAS.
-  await validateAdditions?.({ botId: id, canonicalSessionId: current.canonicalSessionId,
-    previous, next: normalizedNextConfig });
-  owner.assertCurrent();
-  const changesPermissions = body.capabilities != null && typeof body.capabilities === 'object'
-    && Object.prototype.hasOwnProperty.call(body.capabilities, 'permissions');
-  const modelFollowers = acceptsModelSelection ? await db.select({ sessionId: botSessionLinks.sessionId })
-    .from(botSessionLinks).where(and(eq(botSessionLinks.botId, id),
-      inArray(botSessionLinks.role, ['canonical', 'group', 'channel', 'thread', 'routine']),
-      isNull(botSessionLinks.archivedAt))) : [];
-  const commitProfile = async () => {
-    await coordinateBotModelSelection(modelFollowers.map((link) => link.sessionId), async () => {
-      // Hold send locks only through persistence/invalidation, not runtime
-      // permission refresh, which may wait for the current turn to finish.
-      owner.assertCurrent();
-      await client.tx('bots.updateProfile', {
-        id,
-        ...(acceptsModelSelection ? { clearScheduledModelBaseline: true } : {}),
-        ...(changesPermissions ? { canonicalPermissionMode: botSessionPermissionMode(normalizedNextConfig) } : {}),
-        ...(restored?.allowSameName === true ? { allowDuplicateName: true } : {}),
-        ...(restored?.templateId === 'cindy' ? { inactiveCindyIds: inactiveCompanionCopyIds(companionHomes.snapshot()) } : {}),
-        ...(patch.displayName !== undefined ? { displayName: patch.displayName } : {}),
-        ...(patch.description !== undefined ? { description: patch.description } : {}),
-        ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
-        ...(patch.avatarColor !== undefined ? { avatarColor: patch.avatarColor } : {}),
-        ...(patch.status !== undefined ? { status: patch.status } : {}),
-        ...(hiddenAt !== undefined ? { hiddenAt } : {}),
-        ...(pinnedAt !== undefined ? { pinnedAt } : {}),
-        identitySource: nextIdentitySource,
-        capabilitiesJson: safeJson(normalizedNextConfig),
-        profileContentChanged,
-        expectedCurrentVersion: current.currentVersion,
-        clearBotAvatarRefs:
-          patch.avatar !== undefined &&
-          isManagedBotAvatarUrl(current.avatar) &&
-          !isManagedBotAvatarUrl(patch.avatar),
-        now,
-      });
-    });
-    owner.assertCurrent();
-    if (changesPermissions) {
-      // Read the committed canonical row: profile and chat permissions change together,
-      // and a concurrent newer settings save must not be rolled back by this continuation.
-      const [canonical] = await db.select({ sessionId: botSessionLinks.sessionId, mode: sessions.permissionMode })
-        .from(botSessionLinks).innerJoin(sessions, eq(sessions.id, botSessionLinks.sessionId))
-        .where(and(eq(botSessionLinks.botId, id), eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt))).limit(1);
-      owner.assertCurrent();
-      try {
-        if (canonical) {
-          const maker = getMakerIfReady();
-          const live = maker?.getSession(canonical.sessionId);
-          try { await live?.setPermissionMode(canonical.mode as 'ask' | 'auto' | 'bypassPermissions'); }
-          catch (error) {
-            // A failed hot switch cannot leave the old, more permissive runtime alive.
-            owner.assertCurrent();
-            if (maker?.getSession(canonical.sessionId) === live) await maker?.closeSession(canonical.sessionId);
-            throw error;
-          }
-          owner.assertCurrent();
-          broadcastSessionPatched(canonical.sessionId, { permissionMode: canonical.mode });
-        }
-      } finally {
-        owner.assertCurrent();
-        await syncBotPermissionsByBotId(id, canonical?.sessionId);
-      }
-    }
-  };
-  if (changesPermissions) {
-    const [canonical] = await db.select({ sessionId: botSessionLinks.sessionId }).from(botSessionLinks)
-      .where(and(eq(botSessionLinks.botId, id), eq(botSessionLinks.role, 'canonical'), isNull(botSessionLinks.archivedAt))).limit(1);
-    owner.assertCurrent();
-    // Serialize the DB commit and runtime continuation together with the chat
-    // permission chip; native Session serialization alone only orders transports.
-    await withBotPermissionChangeForBot(id, async () => {
-      if (canonical) await withSessionPermissionChange(canonical.sessionId, commitProfile);
-      else await commitProfile();
-    });
-  } else await commitProfile();
-  // The files are the user's editing surface: rewrite only the file whose content this
-  // save changed. An automatically regenerated default SOUL is written only if the
-  // authoritative file still matches the frozen snapshot at the write boundary; a
-  // hand edit made while the DB commit or permission refresh was in flight survives
-  // and is adopted by the next folder reconciliation.
-  const nextUserContextSource = botUserContextSource(normalizedNextConfig);
-  const previousUserContextSource = botUserContextSource(previous);
-  const folderPatch = {
-    ...(nextIdentitySource !== previousIdentitySource ? { identitySource: nextIdentitySource } : {}),
-    ...(nextUserContextSource !== previousUserContextSource ? { userContextSource: nextUserContextSource } : {}),
-  };
-  const folderReady = await ensureBotProfileFolderSeeded(id, nextIdentitySource, normalizedNextConfig, owner.userDataDir);
-  owner.assertCurrent();
-  const finalFolderPatch = { ...folderPatch };
-  if (regeneratedDefaultIdentity && finalFolderPatch.identitySource !== undefined) {
-    const unchangedAtWriteBoundary = folderReady && await folderSourcesUnchanged(
-      owner.userDataDir,
-      id,
-      { identitySource: previousIdentitySource },
-    );
-    owner.assertCurrent();
-    if (!unchangedAtWriteBoundary) delete finalFolderPatch.identitySource;
-  }
-  if (Object.keys(finalFolderPatch).length > 0) {
-    await syncBotProfileFolder(id, finalFolderPatch, owner.userDataDir);
-    owner.assertCurrent();
-  }
-  // Project mode (experimental): turning it on makes the workspace a registered,
-  // versioned project before the refreshed chat loads its AGENTS.md.
-  if (readBotProjectMode(normalizedNextConfig) && !readBotProjectMode(previous)) {
-    const displayName = patch.displayName ?? current.displayName;
-    const prepared = await prepareBotProjectWorkspace({
-      botId: id,
-      displayName,
-      ownerRoot: owner.userDataDir,
-      legacyUserDataDir: app.getPath('userData'),
-    }).catch((error) => {
-      log.warn('buddy project preparation failed', { botId: id, error: String(error) });
-      return null;
-    });
-    owner.assertCurrent();
-    // The nightly review becomes the project's own automation.
-    if (prepared) {
-      const [route] = await readEffectiveBotModelChain(normalizedNextConfig).catch(() => []);
-      await ensureBotProjectAutomations({ botId: id, displayName, workingDir: prepared.workingDir, route })
-        .catch((error) => log.warn('buddy project automations failed', { botId: id, error: String(error) }));
-      owner.assertCurrent();
-    }
-  } else if (readBotProjectMode(normalizedNextConfig) && patch.displayName !== undefined
-    && patch.displayName !== current.displayName) {
-    // The project carries the teammate's standard name; a name the user gave it is kept.
-    const projectDir = normalizeRecentWorkdirPath(
-      await ensureBotWorkspaceDir(owner.userDataDir, id, app.getPath('userData')),
-    );
-    if (projectDir) await nameBotProject(id, projectDir, patch.displayName, current.displayName);
-    owner.assertCurrent();
-  }
-  if (profileContentChanged || acceptsSavedModel) {
-    const [canonical] = await db
-      .select({ sessionId: botSessionLinks.sessionId })
-      .from(botSessionLinks)
-      .where(
-        and(
-          eq(botSessionLinks.botId, id),
-          eq(botSessionLinks.role, 'canonical'),
-          isNull(botSessionLinks.archivedAt),
-        ),
-      )
-    .limit(1);
-    owner.assertCurrent();
-    if (canonical) requestBotRuntimeEpochRefresh(canonical.sessionId,
-      acceptsModelSelection ? 'model' : 'profile');
-  }
-  const profile = await readProfile(client, id);
-  owner.assertCurrent();
-  broadcastBotProfileChanged({ botId: id, change: 'updated' });
-  return profile;
+export async function updateBotProfile(...args: Parameters<typeof profileWriter.updateBotProfile>) {
+  return profileWriter.updateBotProfile(...args);
 }
 
 async function findExistingCindy(client: ReturnType<typeof getDbClient>) {
-  const rows = await client.drizzle.select({ id: botProfiles.id, status: botProfiles.status, config: botProfileVersions.capabilitiesJson, identity: botProfileVersions.identitySource }).from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion))).where(ne(botProfiles.status, 'archived')).orderBy(botProfiles.createdAt);
-  const inactive = new Set(inactiveCompanionCopyIds(companionHomes.snapshot()));
-  const existing = rows.find(row => (row.status === 'deleting' || !inactive.has(row.id))
-    && (parseJson(row.config).templateId === 'cindy' || inferBotTemplatePresetId(row.identity) === 'cindy'));
-  return existing ? readProfile(client, existing.id) : null;
+  const row = await findExistingCindyRow(client);
+  return row ? readProfile(client, row.id) : null;
 }
 
 /** Teammate history search; the local settings IPC and the remote settings host share it. */
@@ -2708,161 +1813,14 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
   });
 
-  const createBotCanonicalSessionUnlocked = async (
-    input: CreateBotCanonicalSessionInput,
-    beforeCommit?: () => Promise<void>,
-    hostOptions?: CreateBotCanonicalSessionHostOptions,
-  ): Promise<CreateBotCanonicalSessionResult> => {
-    const botId = readText(input.botId, 'botId', 128, true);
-    const expectedCanonicalSessionId = input.expectedCanonicalSessionId;
-    if (!Number.isInteger(input.expectedProfileVersion) || input.expectedProfileVersion < 1) {
-      throwIpcError('INVALID_PARAMS', 'expectedProfileVersion 必须是正整数');
-    }
-    const expectedProfileVersion = input.expectedProfileVersion;
-    const owner = captureBotOperationOwner();
-    const client = getDbClient();
-    const db = client.drizzle;
-    const [profile] = await db.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-    if (!profile) throwIpcError('NOT_FOUND', 'Bot 不存在');
-    if (profile.status !== 'active' && profile.status !== 'paused') {
-      throwIpcError('PRECONDITION_FAILED', `Bot 当前状态为 ${profile.status}`);
-    }
-    const canonicalResolution = await reconcileCanonicalLink(botId, client);
-    const authoritativeCanonicalSessionId = canonicalResolution.canonicalSessionId;
-    const recoverableCompatibilityMirror =
-      input.recoverMissingOnly === true &&
-      canonicalResolution.status === 'missing-session' &&
-      profile.canonicalSessionId === expectedCanonicalSessionId;
-    if (input.recoverMissingOnly) {
-      if (
-        !expectedCanonicalSessionId ||
-        (authoritativeCanonicalSessionId !== expectedCanonicalSessionId &&
-          !recoverableCompatibilityMirror)
-      ) {
-        throwIpcError('PRECONDITION_FAILED', 'Bot 主任务已变化，请刷新后重试');
-      }
-      const [existingCanonical] = await db
-        .select({ id: sessions.id, status: sessions.status })
-        .from(sessions)
-        .where(eq(sessions.id, expectedCanonicalSessionId))
-        .limit(1);
-      if (existingCanonical && existingCanonical.status !== 'deleted') {
-        throwIpcError('PRECONDITION_FAILED', 'Bot 主任务仍然存在，不能按丢失任务恢复');
-      }
-    }
-    const [profileVersion] = await db
-      .select()
-      .from(botProfileVersions)
-      .where(
-        and(
-          eq(botProfileVersions.botId, botId),
-          eq(botProfileVersions.version, profile.currentVersion),
-        ),
-      )
-      .limit(1);
-    if (!profileVersion) throwIpcError('PRECONDITION_FAILED', 'Bot 当前 Profile 版本不存在');
-
-    // Ensure the Profile-owned workspace before opening the SQLite write
-    // transaction. It survives every Session generation and every lost CAS.
-    const now = Date.now();
-    const sessionId = resolveBusinessSessionId(undefined);
-    const config = parseJson(profileVersion.capabilitiesJson);
-    const invitation = botInvitationProgress(config.invitation);
-    if (invitation && invitation.stage !== 'ready' && invitation.stage !== 'welcome')
-      throwIpcError('PRECONDITION_FAILED', '伙伴正在准备见面');
-    const primaryRoute = await readEffectiveBotPrimaryRoute(config);
-    const missingModel = !primaryRoute;
-    if (missingModel && !hostOptions?.allowMissingModel) {
-      throwIpcError('PRECONDITION_FAILED', '请先连接模型供应商或选择伙伴模型');
-    }
-    const workspace = await privateBotWorkspace(botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir });
-    const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
-      body: { title: profile.displayName, ...workspace, ...botSessionRouteFields(config, primaryRoute) },
-    }, async (insertRow, assertCurrent) => {
-      await beforeCommit?.();
-      assertCurrent();
-      return client.tx<BotsReplaceCanonicalSessionResult>('bots.replaceCanonicalSession', {
-        botId,
-        expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
-        compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
-        expectedProfileVersion,
-        session: botSessionPayload(insertRow),
-        now,
-      });
-    });
-    const canonicalSessionId = result.canonicalSessionId;
-    const archivedCanonicalSessionId = result.archivedCanonicalSessionId;
-    const created = result.created;
-
-    owner.assertCurrent();
-    if (!canonicalSessionId) {
-      throwIpcError('PRECONDITION_FAILED', 'Bot 主任务创建失败');
-    }
-    if (archivedCanonicalSessionId) {
-      await getMakerIfReady()
-        ?.closeSession(archivedCanonicalSessionId)
-        .catch(() => undefined);
-      // The Profile workspace survives recovery of a missing/deleted task.
-    }
-    const [canonical] = await db
-      .select()
-      .from(sessions)
-      .where(eq(sessions.id, canonicalSessionId))
-      .limit(1);
-    if (!canonical) throwIpcError('NOT_FOUND', 'Bot 主任务不存在');
-    broadcastBotProfileChanged({ botId, change: 'updated' });
-    return {
-      created,
-      canonicalSessionId,
-      ...(missingModel ? { missingModel: true } : {}),
-      session: sessionToCamel({
-        ...canonical,
-        messageCount: 0,
-        latestMessageContent: null,
-        latestMessageRole: null,
-      }),
-    };
-  };
-
-  const createBotCanonicalSessionPrepared = async (
-    input: CreateBotCanonicalSessionInput,
-    beforeCommit?: () => Promise<void>,
-    hostOptions?: CreateBotCanonicalSessionHostOptions,
-  ) => {
-    const owner = captureBotOperationOwner();
-    // Bring legacy pointer-only profiles into the link registry before any
-    // create/replace CAS. Once a canonical link exists, the worker transaction
-    // compares against that link rather than trusting the compatibility mirror.
-    await reconcileCanonicalLink(input.botId);
-    owner.assertCurrent();
-    const previousSessionId = input.expectedCanonicalSessionId;
-    if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, beforeCommit, hostOptions);
-    return coordinateBotCanonicalReplacement(previousSessionId, () =>
-      createBotCanonicalSessionUnlocked(input, beforeCommit, hostOptions),
-    );
-  };
-
-  createBotCanonicalSessionImpl = async (input, beforeCommit, hostOptions) => {
-    const owner = captureBotOperationOwner();
-    /*
-      解析主任务前先把家里的文件收进来。用户拿编辑器改完 SOUL.md、
-      或者伙伴自己改完自己的灵魂,都在这一刻变成一个新版本;现有主任务
-      的下一轮会按新版本组装，不需要更换任务。
-
-      放在锁外面:它只读文件、按需派生版本,不碰 canonical 指针,与替换协调器
-      要保护的东西不重叠。失败已在内部吞掉并记一笔,最坏是这一轮还用旧身份。
-    */
-    const derived = await reconcileBotProfileFolder(input.botId);
-    owner.assertCurrent();
-    if (!derived) return createBotCanonicalSessionPrepared(input, beforeCommit, hostOptions);
-    // The host itself just folded the user's file edit into a new version. A caller
-    // that saw the version before it is not racing a concurrent change; any other
-    // mismatch still loses the create CAS.
-    broadcastBotProfileChanged({ botId: input.botId, change: 'updated' });
-    return createBotCanonicalSessionPrepared(input.expectedProfileVersion === derived.from
-      ? { ...input, expectedProfileVersion: derived.to }
-      : input, beforeCommit, hostOptions);
-  };
+  createBotCanonicalSessionImpl = createBotCanonicalSessionCore({
+    captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
+    readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+    reconcileProfileFolder: botId => reconcileBotProfileFolder(botId),
+    closeSession: async id => getMakerIfReady()?.closeSession(id),
+    onChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
+    warn: (message, fields) => log.warn(message, fields),
+  });
 
   ipcMain.handle('local-db:bots:create-canonical-session', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

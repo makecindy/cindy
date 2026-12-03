@@ -3,6 +3,10 @@ import {
   PeerRecoveryScheduler,
   DeviceLinkError,
   PROTOCOL_VERSION,
+  SSH_ACCESS_CHANNEL,
+  SSH_ACCESS_EXAMPLES,
+  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+  COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL,
   type Envelope,
   type InvokePayload,
   type LinkOpenPayload,
@@ -34,7 +38,7 @@ export function createHost(client: DeviceLinkClient) {
   const executions = new Map<string, number>();
   const received: Envelope[] = [];
   let paused = false;
-  let failNextSubscribe = false;
+  let failNextSubscribe: boolean | string = false;
   let heldResult: (() => void) | undefined;
   const off = client.onFrame((env) => {
     received.push(env);
@@ -52,7 +56,7 @@ export function createHost(client: DeviceLinkClient) {
     let result: unknown;
     switch (channel) {
       case "device-link:subscribe":
-        if (failNextSubscribe) {
+        if (failNextSubscribe === true || failNextSubscribe === env.src) {
           failNextSubscribe = false;
           client.sendInvokeResult(env.src, env.id, {
             ok: false,
@@ -78,6 +82,25 @@ export function createHost(client: DeviceLinkClient) {
         break;
       case "local-db:sessions:list":
         result = [{ id: SESSION_ID, title: "Fixture" }];
+        break;
+      // A target's SSH access status, from the examples shared by both ends (packages/device-link/src/sshAccess.ts).
+      case SSH_ACCESS_CHANNEL:
+        result = SSH_ACCESS_EXAMPLES.status.valid[0].input;
+        break;
+      case COMPANION_CLOUD_CAPS_CHANNEL:
+        result = { companionCloud: 2, companionCloudReceive: 4 };
+        break;
+      case COMPANION_CLOUD_TARGETS_CHANNEL:
+        result = [{ deviceId: 'fixture-desktop', name: 'Fixture desktop', online: true }];
+        break;
+      case COMPANION_CLOUD_HAND_OVER_CHANNEL:
+        result = { ok: false, code: 'BUSY' };
+        break;
+      case COMPANION_CLOUD_FLUSH_CHANNEL:
+        result = { ok: true };
+        break;
+      case COMPANION_CLOUD_MERGE_CHANNEL:
+        result = { ok: false, code: 'HOME_OUTDATED' };
         break;
       case "fixture:held": {
         const { src, id } = env;
@@ -105,8 +128,8 @@ export function createHost(client: DeviceLinkClient) {
     setPaused(value: boolean) {
       paused = value;
     },
-    failSubscriptionOnce() {
-      failNextSubscribe = true;
+    failSubscriptionOnce(deviceId?: string) {
+      failNextSubscribe = deviceId ?? true;
     },
     get hasHeldResult() {
       return Boolean(heldResult);

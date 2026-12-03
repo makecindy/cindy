@@ -2,8 +2,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { once } from 'node:events';
 import { VoiceCallContext } from '@cindy/maker-core';
-import { RealtimeVoiceSession, RealtimePcmResampler } from '../realtimeSession.js';
-import type { RealtimeProtocol } from '../../../shared/realtimeVoice.js';
+import {
+  RealtimeVoiceSession,
+  isPromptEchoTranscript,
+  type RealtimeDisconnectInfo,
+} from '../realtimeSession.js';
+import { RealtimePcmResampler } from '../realtimeProtocol.js';
+import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_TRANSCRIPTION_MODEL_ID,
+  type RealtimeProtocol,
+  type RealtimeVoiceSelection,
+} from '../../../shared/realtimeVoice.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
   createOutboundHttpAgent: async () => undefined,
@@ -13,7 +23,10 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((f) => f()));
 });
 
-async function fixture(protocol: RealtimeProtocol) {
+async function fixture(
+  protocol: RealtimeProtocol,
+  selectionOverride?: Partial<RealtimeVoiceSelection>,
+) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address();
@@ -43,8 +56,9 @@ async function fixture(protocol: RealtimeProtocol) {
       protocol,
       providerId: 'test',
       agent: 'codex',
-      modelId: protocol === 'openai-realtime' ? 'gpt-realtime-2' : 'qwen-audio-3.0-realtime-plus',
+      modelId: protocol === 'glm-realtime' ? 'glm-realtime-flash' : protocol === 'openai-realtime' ? 'gpt-realtime-2' : 'qwen-audio-3.0-realtime-plus',
       voice: 'voice',
+      ...selectionOverride,
     },
     connection: () => ({ protocol, url: `ws://127.0.0.1:${address.port}`, headers: {} }),
     assertCurrent: () => {
@@ -67,9 +81,6 @@ async function fixture(protocol: RealtimeProtocol) {
   });
   await session.start();
   const send = (e: object) => peer.send(JSON.stringify(e));
-  const flush = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  };
   return {
     session,
     received,
@@ -78,14 +89,18 @@ async function fixture(protocol: RealtimeProtocol) {
     turns,
     handoff,
     send,
-    flush,
+    async drainEvents() {
+      const pong = once(peer, 'pong');
+      peer.ping();
+      await pong;
+    },
     changeOwner: () => {
       current = false;
     },
   };
 }
 
-describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
+describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-realtime'])(
   '%s real loopback WebSocket',
   (protocol) => {
     it('configures the native protocol and streams 24 kHz audio without TTS', async () => {
@@ -93,13 +108,19 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
       const config = f.received[0].session;
       if (protocol === 'openai-realtime') {
         expect(config.audio.input.format.rate).toBe(24000);
+        expect(config.audio.input.transcription).toBeUndefined();
+        expect(config.tools[0].name).toBe('handoff_task');
+        expect(config.tools[0].parameters.required).toEqual(['request']);
+      } else if (protocol === 'glm-realtime') {
+        expect(config).toMatchObject({ model: 'glm-realtime-flash', input_audio_format: 'pcm16',
+          output_audio_format: 'pcm', turn_detection: { type: 'server_vad', create_response: false } });
         expect(config.tools[0].name).toBe('handoff_task');
       } else {
         expect(config.input_audio_format).toBe('pcm');
         expect(config.tools[0].function.name).toBe('handoff_task');
       }
       f.session.audio(new ArrayBuffer(640));
-      await f.flush();
+      await f.drainEvents();
       const audio = f.received.find((e) => e.type === 'input_audio_buffer.append');
       expect(Buffer.from(audio.audio, 'base64').length).toBe(
         protocol === 'openai-realtime' ? 958 : 640,
@@ -114,7 +135,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
         delta: Buffer.alloc(480).toString('base64'),
       });
       f.send({ type: 'response.done', response: { id: 'response', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events).toContainEqual({ type: 'realtime-audio', itemId: 'answer' });
       expect(await f.session.read('answer')).toEqual({ pcm: new ArrayBuffer(480), done: true });
     });
@@ -141,7 +162,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
       transcribe('q1', 'First question');
       f.send({ type: 'input_audio_buffer.committed', item_id: 'silence' });
       transcribe('silence', '');
-      await f.flush();
+      await f.drainEvents();
       expect(f.record.turns.map(turn => turn.id)).toEqual(['greeting', 'q1', 'a1', 'q2', 'a2']);
       expect(f.record.turns[2]).toMatchObject({ text: 'First answer', complete: true });
     });
@@ -150,7 +171,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
       const f = await fixture(protocol);
       f.send({ type: 'response.created', response: { id: 'stream' } });
       f.send({ type: 'response.audio.delta', response_id: 'stream', item_id: 'answer', delta: Buffer.alloc(48).toString('base64') });
-      await f.flush();
+      await f.drainEvents();
       await f.session.read('answer');
       const pending = f.session.read('answer');
       f.send({ type: 'error', error: { code: 'server_error', message: 'private diagnostics' } });
@@ -158,13 +179,62 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
       expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
     });
 
-    it('fails an active call when its required original transcript cannot be produced', async () => {
+    it('keeps an active call running without a user bubble when input transcription fails, while still rejecting unverified handoff', async () => {
       const f = await fixture(protocol);
-      f.send({ type: 'input_audio_buffer.speech_started', item_id: 'input' });
-      f.send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'input' });
-      await f.flush();
-      expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      f.send({ type: 'input_audio_buffer.speech_started', item_id: 'input-1' });
+      f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'input-1' });
+      f.send({ type: 'input_audio_buffer.committed', item_id: 'input-1' });
+      f.send({ type: 'response.created', response: { id: 'resp-1' } });
+      f.send({
+        type: 'response.function_call_arguments.done',
+        response_id: 'resp-1',
+        item_id: 'tool-1',
+        ...(protocol === 'glm-realtime' ? { output_index: 0 } : { call_id: 'call-1' }),
+        name: 'handoff_task',
+        arguments: JSON.stringify({ supplement: 'cannot replace user utterance' }),
+      });
+      f.send({ type: 'response.done', response: { id: 'resp-1', status: 'completed' } });
+      f.send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'input-1' });
+      await vi.waitFor(() => {
+        expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+      });
+      expect(JSON.parse(f.received.find((e) => e.item?.type === 'function_call_output').item.output)).toEqual({
+        status: 'not_accepted',
+      });
       expect(f.handoff).not.toHaveBeenCalled();
+      expect(f.events.some((e) => e.type === 'error')).toBe(false);
+      expect(f.events).toContainEqual({
+        type: 'realtime-utterance',
+        itemId: 'input-1',
+        text: '',
+        question: false,
+      });
+      expect(f.turns.some(([, role]) => role === 'user')).toBe(false);
+      // The model's audio reply for a failed-transcription turn is NOT interrupted or dropped,
+      // and a later turn with transcription succeeds normally in the same call.
+      f.send({ type: 'input_audio_buffer.speech_started', item_id: 'input-2' });
+      f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'input-2' });
+      f.send({ type: 'input_audio_buffer.committed', item_id: 'input-2' });
+      f.send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'input-2' });
+      f.send({ type: 'response.created', response: { id: 'resp-2' } });
+      f.send({
+        type: protocol === 'openai-realtime' ? 'response.output_audio.delta' : 'response.audio.delta',
+        response_id: 'resp-2',
+        item_id: 'answer-2',
+        content_index: 0,
+        delta: Buffer.alloc(480).toString('base64'),
+      });
+      f.send({
+        type: protocol === 'openai-realtime' ? 'response.output_audio_transcript.done' : 'response.audio_transcript.done',
+        response_id: 'resp-2',
+        item_id: 'answer-2',
+        transcript: 'Still heard you',
+      });
+      f.send({ type: 'response.done', response: { id: 'resp-2', status: 'completed' } });
+      await f.drainEvents();
+      expect(f.events.some((e) => e.type === 'error')).toBe(false);
+      expect(await f.session.read('answer-2')).toEqual({ pcm: new ArrayBuffer(480), done: true });
+      expect(f.record.turns).toMatchObject([{ id: 'answer-2', role: 'assistant', text: 'Still heard you', complete: true }]);
     });
 
     it('waits for the matching late transcript and deduplicates function calls', async () => {
@@ -177,27 +247,36 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
         type: 'response.function_call_arguments.done',
         response_id: 'response',
         item_id: 'tool-item',
-        call_id: 'tool',
+        ...(protocol === 'glm-realtime' ? { output_index: 0 } : { call_id: 'tool' }),
         name: 'handoff_task',
         arguments: JSON.stringify({ supplement: 'model context', original: 'forged' }),
       };
       f.send(tool);
       f.send(tool);
       f.send({ type: 'response.done', response: { id: 'response', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       expect(f.handoff).not.toHaveBeenCalled();
       f.send({
         type: 'conversation.item.input_audio_transcription.completed',
         item_id: 'user-1',
         transcript: '实际用户原话',
       });
-      await f.flush();
+      await vi.waitFor(() => {
+        expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+      });
+      await f.drainEvents();
       expect(f.turns).toContainEqual(['user-1', 'user', '实际用户原话']);
       expect(f.handoff).toHaveBeenCalledExactlyOnceWith('user-1', 'model context');
       expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+      if (protocol === 'glm-realtime')
+        expect(f.received.find(e => e.item?.type === 'function_call_output').item).not.toHaveProperty('call_id');
+      // Complete the tool confirmation turn before delivering the background task result.
+      f.send({ type: 'response.created', response: { id: 'resp-confirm' } });
+      f.send({ type: 'response.done', response: { id: 'resp-confirm', status: 'completed' } });
+      await f.drainEvents();
       f.session.deliverResult('task-1', 'actual result');
       f.session.deliverResult('task-1', 'actual result');
-      await f.flush();
+      await f.drainEvents();
       expect(
         f.received.filter((e) => e.item?.content?.[0]?.text?.includes('actual result')),
       ).toHaveLength(1);
@@ -243,7 +322,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
         item_id: 'question-answer',
         transcript: '选第一个',
       });
-      await f.flush();
+      await f.drainEvents();
       expect(f.events).toContainEqual({
         type: 'realtime-utterance',
         itemId: 'question-answer',
@@ -253,8 +332,9 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
       expect(f.turns).toHaveLength(0);
       f.changeOwner();
       f.send({ type: 'response.created', response: { id: 'late' } });
-      await f.flush();
-      expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      await vi.waitFor(() => {
+        expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      });
       expect(f.handoff).not.toHaveBeenCalled();
     });
 
@@ -271,11 +351,11 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
         delta: Buffer.alloc(480).toString('base64'),
       });
       f.send({ type: 'response.done', response: { id: 'next', status: 'completed' } });
-      await f.flush();
+      await f.drainEvents();
       const interrupt = f.events.find((e) => e.type === 'realtime-interrupt');
       f.session.interrupt(undefined, interrupt.throughResponse);
       expect((await f.session.read('next-answer')).pcm.byteLength).toBe(480);
-      await f.flush();
+      await f.drainEvents();
       expect(f.received.filter((e) => e.type === 'response.cancel')).toHaveLength(0);
     });
 
@@ -305,7 +385,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
     it('suppresses a muted unfinished utterance and its automatic response after unmute', async () => {
       const f = await fixture(protocol);
       f.send({ type: 'input_audio_buffer.speech_started', item_id: 'muted-input' });
-      await f.flush();
+      await f.drainEvents();
       f.session.setMuted(true);
       f.session.setMuted(false);
       f.send({ type: 'input_audio_buffer.committed', item_id: 'muted-input' });
@@ -314,7 +394,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
         item_id: 'muted-input',
         transcript: '旧音频',
       });
-      await f.flush();
+      await f.drainEvents();
       expect(f.turns).toHaveLength(0);
       expect(f.events.some((e) => e.type === 'realtime-utterance')).toBe(false);
       f.send({ type: 'response.created', response: { id: 'stream' } });
@@ -324,7 +404,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime'])(
         item_id: 'stream-answer',
         delta: Buffer.alloc(48).toString('base64'),
       });
-      await f.flush();
+      await f.drainEvents();
       // The suppressed automatic response is discarded, and no audio escapes.
       expect((await f.session.read('stream-answer')).done).toBe(true);
     });
@@ -340,4 +420,852 @@ it('resamples continuously across odd capture frame boundaries', () => {
     split.convert(Uint8Array.from(p).buffer),
   );
   expect(Buffer.concat(parts)).toEqual(full);
+});
+
+it.each(['cancelled', 'ambiguous', 'superseded'])('does not dispatch a %s untagged GLM tool', async scenario => {
+  const f = await fixture('glm-realtime');
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'one' });
+  await vi.waitFor(() => expect(f.received.some(e => e.type === 'response.create')).toBe(true));
+  f.send({ type: 'response.created', response: { id: 'reply' } });
+  const tool = { type: 'response.function_call_arguments.done', response_id: 'reply',
+    name: 'handoff_task', arguments: '{"supplement":"one"}', output_index: 0 };
+  f.send(tool);
+  if (scenario === 'ambiguous') f.send({ ...tool, output_index: 1 });
+  if (scenario === 'superseded') f.send({ type: 'input_audio_buffer.committed', item_id: 'two' });
+  f.send({ type: 'response.done', response: { id: 'reply', status: scenario === 'cancelled' ? 'cancelled' : 'completed' } });
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'one', transcript: 'original' });
+  if (scenario === 'ambiguous') {
+    await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: '' }));
+  } else {
+    await f.drainEvents();
+  }
+  expect(f.handoff).not.toHaveBeenCalled();
+});
+
+it('does not bind a GLM task to the last of two unanswered inputs', async () => {
+  const f = await fixture('glm-realtime');
+  const commit = (id: string) => {
+    f.send({ type: 'input_audio_buffer.committed', item_id: id });
+    f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: id });
+  };
+  commit('first');
+  f.send({ type: 'response.created', response: { id: 'busy' } });
+  commit('second');
+  commit('third');
+  f.send({ type: 'response.done', response: { id: 'busy', status: 'completed' } });
+  await vi.waitFor(() => expect(f.received.filter(e => e.type === 'response.create')).toHaveLength(2));
+  f.send({ type: 'response.created', response: { id: 'combined' } });
+  f.send({ type: 'response.function_call_arguments.done', response_id: 'combined', output_index: 0,
+    name: 'handoff_task', arguments: '{"supplement":"context"}' });
+  f.send({ type: 'response.done', response: { id: 'combined', status: 'completed' } });
+  await vi.waitFor(() => expect(f.received.find(e => e.item?.type === 'function_call_output')?.item.output)
+    .toBe(JSON.stringify({status: 'not_accepted'})));
+  expect(f.handoff).not.toHaveBeenCalled();
+});
+
+it('requests one GLM response for speech and an already delivered task result, retaining the input ID', async () => {
+  const f = await fixture('glm-realtime');
+  const requests = () => f.received.filter(e => e.type === 'response.create');
+  f.send({ type: 'input_audio_buffer.speech_started', item_id: 'current-input' });
+  await f.drainEvents();
+  f.session.deliverResult('earlier-task', 'Earlier task completed');
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'current-input' });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'current-input' });
+  await f.drainEvents();
+  expect(requests()).toHaveLength(1);
+
+  f.send({ type: 'response.created', response: { id: 'combined' } });
+  f.send({ type: 'response.function_call_arguments.done', response_id: 'combined', output_index: 0,
+    name: 'handoff_task', arguments: '{"supplement":"follow up"}' });
+  f.send({ type: 'response.done', response: { id: 'combined', status: 'completed' } });
+  await f.drainEvents();
+  expect(requests()).toHaveLength(1);
+
+  // Only the later tool result needs another generation. It must still use the
+  // original utterance, even when its transcript arrives after response.done.
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'current-input', transcript: 'current request' });
+  await vi.waitFor(() => expect(requests()).toHaveLength(2));
+  expect(f.handoff).toHaveBeenCalledExactlyOnceWith('current-input', 'follow up');
+});
+
+it.each(['before mute', 'before stop', 'after stop'] as const)(
+  'resumes a pending GLM task result once when muted speech ends (commit %s)', async commitOrder => {
+    const f = await fixture('glm-realtime');
+    const requests = () => f.received.filter(e => e.type === 'response.create');
+    const input = 'muted-input';
+    const commit = () => f.send({ type: 'input_audio_buffer.committed', item_id: input });
+    f.send({ type: 'input_audio_buffer.speech_started', item_id: input });
+    await f.drainEvents();
+
+    f.session.deliverResult('earlier-task', 'Earlier task completed');
+    if (commitOrder === 'before mute') {
+      commit();
+      await f.drainEvents();
+    }
+    f.session.setMuted(true);
+    if (commitOrder === 'before stop') commit();
+    await f.drainEvents();
+    expect(requests()).toHaveLength(0);
+
+    f.send({ type: 'input_audio_buffer.speech_stopped', item_id: input });
+    await f.drainEvents();
+    expect(requests()).toHaveLength(1);
+
+    if (commitOrder === 'after stop') commit();
+    f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: input, transcript: 'muted speech' });
+    f.send({ type: 'response.created', response: { id: 'task-result' } });
+    f.send({ type: 'response.audio.delta', response_id: 'task-result', item_id: 'answer', delta: Buffer.alloc(48).toString('base64') });
+    f.send({ type: 'response.done', response: { id: 'task-result', status: 'completed' } });
+    await f.drainEvents();
+    expect(requests()).toHaveLength(1);
+    expect(f.events).toContainEqual({ type: 'realtime-audio', itemId: 'answer' });
+    expect(f.turns.some(([, role]) => role === 'user')).toBe(false);
+    expect(f.received.some(e => e.type === 'response.cancel')).toBe(false);
+  },
+);
+
+it('waits for the GLM handoff receipt before generating a pending background reply', async () => {
+  const f = await fixture('glm-realtime');
+  const requests = () => f.received.filter(e => e.type === 'response.create');
+  let accept!: (accepted: boolean) => void;
+  f.handoff.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'new-request' });
+  f.send({ type: 'response.created', response: { id: 'tool-reply' } });
+  f.send({ type: 'response.function_call_arguments.done', response_id: 'tool-reply', output_index: 0,
+    name: 'handoff_task', arguments: '{"supplement":"context"}' });
+  f.send({ type: 'response.done', response: { id: 'tool-reply', status: 'completed' } });
+  await f.drainEvents();
+  f.session.deliverResult('earlier-task', 'finished');
+  await f.drainEvents();
+  expect(requests()).toHaveLength(1);
+
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'new-request', transcript: 'start this task' });
+  await f.drainEvents();
+  expect(f.handoff).toHaveBeenCalledExactlyOnceWith('new-request', 'context');
+  expect(requests()).toHaveLength(1);
+  accept(true);
+  await f.drainEvents();
+  const output = f.received.filter(e => e.item?.type === 'function_call_output');
+  expect(output).toHaveLength(1);
+  expect(JSON.parse(output[0].item.output)).toEqual({ status: 'accepted' });
+  expect(requests()).toHaveLength(2);
+  expect(f.received.indexOf(output[0])).toBeLessThan(f.received.indexOf(requests()[1]));
+  f.send({ type: 'response.created', response: { id: 'continuation' } });
+  f.send({ type: 'response.done', response: { id: 'continuation', status: 'completed' } });
+  await f.drainEvents();
+  expect(requests()).toHaveLength(2);
+});
+
+it('starts one merged GLM reply when the final committed speaker stops after response.done', async () => {
+  const f = await fixture('glm-realtime');
+  const requests = () => f.received.filter(e => e.type === 'response.create');
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'first' });
+  f.send({ type: 'response.created', response: { id: 'busy' } });
+  for (const id of ['second', 'third']) {
+    f.send({ type: 'input_audio_buffer.speech_started', item_id: id });
+    f.send({ type: 'input_audio_buffer.committed', item_id: id });
+    f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: id });
+    if (id === 'second') f.send({ type: 'input_audio_buffer.speech_stopped', item_id: id });
+  }
+  f.send({ type: 'response.done', response: { id: 'busy', status: 'completed' } });
+  await f.drainEvents();
+  expect(requests()).toHaveLength(1);
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'third' });
+  await f.drainEvents();
+  expect(requests()).toHaveLength(2);
+
+  f.send({ type: 'response.created', response: { id: 'merged' } });
+  f.send({ type: 'response.function_call_arguments.done', response_id: 'merged', output_index: 0,
+    name: 'handoff_task', arguments: '{"supplement":"ambiguous"}' });
+  f.send({ type: 'response.done', response: { id: 'merged', status: 'completed' } });
+  await f.drainEvents();
+  expect(f.handoff).not.toHaveBeenCalled();
+  expect(f.received.find(e => e.item?.type === 'function_call_output')?.item.output)
+    .toBe(JSON.stringify({ status: 'not_accepted' }));
+});
+
+it('disables upstream input transcription on openai-realtime so local ASR sidecar handles subtitles without corrupting handoffs', async () => {
+  const alias = await fixture('openai-realtime', {
+    providerId: 'xd',
+    agent: undefined,
+    modelId: CINDY_REALTIME_MODEL_ID,
+  });
+  expect(alias.received[0].session.audio.input.transcription).toBeUndefined();
+
+  const catalogGateway = await fixture('openai-realtime', {
+    providerId: 'xd',
+    agent: undefined,
+    modelId: 'gpt-realtime-mini',
+  });
+  expect(catalogGateway.received[0].session.audio.input.transcription).toBeUndefined();
+
+  const byok = await fixture('openai-realtime', {
+    providerId: 'openai-byok',
+    agent: 'codex',
+    modelId: 'gpt-realtime-mini',
+  });
+  expect(byok.received[0].session.audio.input.transcription).toBeUndefined();
+});
+
+it('configures near_field noise reduction, 850ms VAD, and dispatches handoff_task immediately with realtime request without waiting for transcription', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const received: any[] = [];
+  let peer!: WebSocket;
+  server.on('connection', (socket) => {
+    peer = socket;
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      received.push(e);
+      if (e.type === 'session.update')
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+    });
+  });
+  const handoff = vi.fn(async () => true);
+  const beginTurn = vi.fn();
+  const session = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: { companionName: 'Cindy', locale: 'zh-CN', identity: '你是 Cindy' },
+    emit: () => {},
+    beginTurn,
+    turn: () => true,
+    handoff,
+    interrupted: () => {},
+  });
+  cleanups.push(async () => {
+    session.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await session.start();
+  expect(received[0].session.audio.input.noise_reduction).toEqual({ type: 'near_field' });
+  expect(received[0].session.audio.input.turn_detection.silence_duration_ms).toBe(850);
+  expect(received[0].session.audio.input.transcription).toBeUndefined();
+  expect(received[0].session.instructions).toContain('## 通话风格与语言');
+
+  // User speaks and realtime immediately calls handoff_task with `request` — no input_audio_transcription event ever arrives!
+  peer.send(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'u-anth' }));
+  peer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'u-anth' }));
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-anth' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.function_call_arguments.done',
+      response_id: 'resp-anth',
+      item_id: 'tool-anth',
+      call_id: 'call-anth',
+      name: 'handoff_task',
+      arguments: JSON.stringify({
+        request: '查一下 Anthropic 股票现在多少钱',
+        supplement: '承接刚才提到的 Anthropic 纳斯达克上市新闻',
+      }),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-anth', status: 'completed' } }));
+  await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());
+  expect(beginTurn).toHaveBeenCalledWith('u-anth', 'user');
+  expect(handoff).toHaveBeenCalledWith(
+    'u-anth',
+    '承接刚才提到的 Anthropic 纳斯达克上市新闻',
+    '查一下 Anthropic 股票现在多少钱',
+  );
+});
+
+it('skips duplicate response.create when accepted handoff already spoke in the same response, but still speaks on rejection', async () => {
+  const f = await fixture('openai-realtime');
+  const creates = () => f.received.filter((e) => e.type === 'response.create');
+
+  // Turn 1: model speaks "稍等" AND calls handoff_task in the same response -> accepted (no duplicate response.create).
+  f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u1' });
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u1' });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u1', transcript: '查一下任务' });
+  f.send({ type: 'response.created', response: { id: 'resp-spoke' } });
+  f.send({
+    type: 'response.output_audio.delta',
+    response_id: 'resp-spoke',
+    item_id: 'a1',
+    content_index: 0,
+    delta: Buffer.alloc(480).toString('base64'),
+  });
+  f.send({
+    type: 'response.function_call_arguments.done',
+    response_id: 'resp-spoke',
+    item_id: 'tool-1',
+    call_id: 'call-1',
+    name: 'handoff_task',
+    arguments: JSON.stringify({ supplement: '查任务' }),
+  });
+  f.send({ type: 'response.done', response: { id: 'resp-spoke', status: 'completed' } });
+  await vi.waitFor(() => {
+    expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+  });
+  await f.drainEvents();
+  expect(JSON.parse(f.received.find((e) => e.item?.type === 'function_call_output').item.output)).toEqual({
+    status: 'accepted',
+  });
+  expect(creates()).toHaveLength(0);
+
+  // Turn 2: model speaks AND calls handoff_task, but handoff is rejected -> MUST trigger response.create.
+  f.handoff.mockResolvedValueOnce(false);
+  f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u2' });
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u2' });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'u2' });
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u2', transcript: '再试一次' });
+  f.send({ type: 'response.created', response: { id: 'resp-reject' } });
+  f.send({
+    type: 'response.output_audio.delta',
+    response_id: 'resp-reject',
+    item_id: 'a2',
+    content_index: 0,
+    delta: Buffer.alloc(480).toString('base64'),
+  });
+  f.send({
+    type: 'response.function_call_arguments.done',
+    response_id: 'resp-reject',
+    item_id: 'tool-2',
+    call_id: 'call-2',
+    name: 'handoff_task',
+    arguments: JSON.stringify({ supplement: '再试' }),
+  });
+  f.send({ type: 'response.done', response: { id: 'resp-reject', status: 'completed' } });
+  await vi.waitFor(() => {
+    expect(creates()).toHaveLength(1);
+  });
+
+  // Turn 3: model calls handoff_task silently (no audio) -> accepted MUST trigger response.create once.
+  f.send({ type: 'response.created', response: { id: 'resp-reject-followup' } });
+  f.send({ type: 'response.done', response: { id: 'resp-reject-followup', status: 'completed' } });
+  f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u3' });
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u3' });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'u3' });
+  f.send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'u3', transcript: '帮我查日志' });
+  f.send({ type: 'response.created', response: { id: 'resp-silent' } });
+  f.send({
+    type: 'response.function_call_arguments.done',
+    response_id: 'resp-silent',
+    item_id: 'tool-3',
+    call_id: 'call-3',
+    name: 'handoff_task',
+    arguments: JSON.stringify({ supplement: '查日志' }),
+  });
+  f.send({ type: 'response.done', response: { id: 'resp-silent', status: 'completed' } });
+  await vi.waitFor(() => {
+    expect(creates()).toHaveLength(2);
+  });
+  // Both explicit OpenAI continuation responses MUST disable tools at the wire level
+  // so the model cannot re-invoke handoff_task during confirmation/rejection speech.
+  for (const req of creates()) {
+    expect(req).toEqual({ type: 'response.create', response: { tool_choice: 'none' } });
+  }
+});
+
+it('delivers idle-only taskProgress with tool_choice none and sanitizes deep links in deliverResult', async () => {
+  const f = await fixture('openai-realtime');
+  const creates = () => f.received.filter((e) => e.type === 'response.create');
+
+  // Blocked while user is speaking.
+  f.send({ type: 'input_audio_buffer.speech_started', item_id: 'u1' });
+  await f.drainEvents();
+  expect(f.session.deliverProgress('task-p1', { elapsedSec: 9, summary: '正在拉取任务进度' })).toBe(false);
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'u1' });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+  await f.drainEvents();
+
+  // Blocked while a response is active.
+  f.send({ type: 'response.created', response: { id: 'resp-active' } });
+  await f.drainEvents();
+  expect(f.session.deliverProgress('task-p1', { elapsedSec: 10, summary: '正在拉取任务进度' })).toBe(false);
+  f.send({ type: 'response.done', response: { id: 'resp-active', status: 'completed' } });
+  await f.drainEvents();
+
+  // Succeeds when completely idle, disables tools, and does NOT block final deliverResult.
+  expect(f.session.deliverProgress('task-p1', { elapsedSec: 11, summary: '已定位到 3 个任务，正在拉取进度' })).toBe(true);
+  await vi.waitFor(() => expect(creates()).toHaveLength(1));
+  expect(creates()[0]).toEqual({ type: 'response.create', response: { tool_choice: 'none' } });
+  const progressItem = f.received.find((e) => e.item?.content?.[0]?.text?.includes('taskProgress'));
+  expect(JSON.parse(progressItem.item.content[0].text).taskProgress).toEqual({
+    taskId: 'task-p1',
+    elapsedSec: 11,
+    summary: '已定位到 3 个任务，正在拉取进度',
+  });
+
+  // Finish the progress response, then deliver final result with cindy:// links.
+  f.send({ type: 'response.created', response: { id: 'resp-progress' } });
+  f.send({ type: 'response.done', response: { id: 'resp-progress', status: 'completed' } });
+  await f.drainEvents();
+  f.session.deliverResult('task-p1', '已完成 [#468 界面重做](cindy://session/abc?device=dev-1)');
+  await vi.waitFor(() => expect(creates()).toHaveLength(2));
+  expect(creates()[1]).toEqual({ type: 'response.create', response: { tool_choice: 'none' } });
+  const resultItem = f.received.find((e) => e.item?.content?.[0]?.text?.includes('taskResult'));
+  const parsedResult = JSON.parse(resultItem.item.content[0].text);
+  expect(parsedResult.taskResult.text).toBe('已完成 #468 界面重做');
+  expect(parsedResult.narrationRequirement).toContain('concrete core findings');
+  // Once final result is delivered, later progress pings for the same task are rejected.
+  expect(f.session.deliverProgress('task-p1', { elapsedSec: 20, summary: 'late' })).toBe(false);
+});
+
+it('filters hallucinated transcription prompt echoes without dropping normal speech', async () => {
+  const prompt = 'test, Dash, Cindy, Claude code, issue, harness, worktree, session, reviewer, PR, Worker';
+  expect(isPromptEchoTranscript(prompt, prompt)).toBe(true);
+  expect(isPromptEchoTranscript('Dash, Cindy, Claude code, issue, harness, worktree', prompt)).toBe(true);
+  expect(isPromptEchoTranscript('Dash, Cindy, issue, worktree, reviewer', prompt)).toBe(true);
+  expect(isPromptEchoTranscript('帮我看一下 Dash 和 Cindy 的 PR 进展', prompt)).toBe(false);
+  expect(isPromptEchoTranscript('好', prompt)).toBe(false);
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const received: any[] = [];
+  const events: any[] = [];
+  const turns: any[] = [];
+  const warn = vi.fn();
+  let peer!: WebSocket;
+  server.on('connection', (socket) => {
+    peer = socket;
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      received.push(e);
+      if (e.type === 'session.update')
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+    });
+  });
+  const handoff = vi.fn(async () => true);
+  const session = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    transcriptionPrompt: prompt,
+    emit: (e) => events.push(e),
+    beginTurn: vi.fn(),
+    turn: (...args) => {
+      turns.push(args);
+      return true;
+    },
+    handoff,
+    interrupted: vi.fn(),
+    log: { info: vi.fn(), warn },
+  });
+  cleanups.push(async () => {
+    session.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await session.start();
+
+  peer.send(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'echo-1' }));
+  peer.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'echo-1' }));
+  peer.send(
+    JSON.stringify({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'echo-1',
+      transcript: prompt,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(received).toContainEqual({ type: 'conversation.item.delete', item_id: 'echo-1' }),
+  );
+  expect(turns).toEqual([]);
+  expect(events).toContainEqual({
+    type: 'realtime-utterance',
+    itemId: 'echo-1',
+    text: '',
+    question: false,
+  });
+  expect(warn).toHaveBeenCalledWith('realtime transcription prompt echo filtered', {
+    chars: prompt.length,
+  });
+});
+
+it('logs structured privacy-safe disconnect diagnostics and lets onDisconnect take over recoverable drops', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  let peer!: WebSocket;
+  server.on('connection', (socket) => {
+    peer = socket;
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update')
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+    });
+  });
+
+  const makeSession = (onDisconnect?: (info: RealtimeDisconnectInfo) => boolean) => {
+    const events: any[] = [];
+    const warn = vi.fn();
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        providerId: 'xd',
+        modelId: CINDY_REALTIME_MODEL_ID,
+        voice: 'marin',
+      },
+      connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+      assertCurrent: () => {},
+      reference: 'Cindy',
+      emit: (e) => events.push(e),
+      beginTurn: vi.fn(),
+      turn: vi.fn(() => true),
+      handoff: vi.fn(async () => true),
+      interrupted: vi.fn(),
+      onDisconnect,
+      log: { info: vi.fn(), warn },
+    });
+    cleanups.push(async () => {
+      session.stop();
+    });
+    return { session, events, warn };
+  };
+  cleanups.push(async () => {
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  // Case 1: Recoverable server close (1001) handed to host reconnect -> suppresses error event.
+  const disconnects: RealtimeDisconnectInfo[] = [];
+  const s1 = makeSession((info) => {
+    disconnects.push(info);
+    return true;
+  });
+  await s1.session.start();
+  peer.close(1001, 'secret internal reason must not be logged');
+  await vi.waitFor(() => expect(disconnects).toHaveLength(1));
+  expect(disconnects[0]).toMatchObject({
+    reason: 'socket_close',
+    recoverable: true,
+    wasReady: true,
+    closeCode: 1001,
+  });
+  expect(s1.events).toEqual([]);
+  expect(s1.warn).toHaveBeenCalledWith(
+    'realtime session disconnected',
+    expect.objectContaining({ reason: 'socket_close', recoverable: true, closeCode: 1001 }),
+  );
+  expect(JSON.stringify(s1.warn.mock.calls)).not.toContain('secret internal reason');
+
+  // Case 2: Non-recoverable auth provider_error -> does not trigger reconnect and emits error.
+  const onDisconnect2 = vi.fn(() => true);
+  const s2 = makeSession(onDisconnect2);
+  await s2.session.start();
+  peer.send(
+    JSON.stringify({
+      type: 'error',
+      error: {
+        type: 'authentication_error',
+        code: 'invalid_api_key',
+        message: 'sk-secret-value should never appear in logs',
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(s2.events).toContainEqual({ type: 'error', text: '' }));
+  expect(onDisconnect2).not.toHaveBeenCalled();
+  expect(s2.warn).toHaveBeenCalledWith(
+    'realtime session disconnected',
+    expect.objectContaining({
+      reason: 'provider_error',
+      recoverable: false,
+      errorCode: 'invalid_api_key',
+      errorType: 'authentication_error',
+    }),
+  );
+  expect(JSON.stringify(s2.warn.mock.calls)).not.toContain('sk-secret-value');
+});
+
+it('defers taskResult injection until user speech and its reply finish so the result lands at the tail and is never swallowed', async () => {
+  const f = await fixture('openai-realtime');
+  const creates = () => f.received.filter((e) => e.type === 'response.create');
+  const resultItems = () =>
+    f.received.filter((e) => e.item?.content?.[0]?.text?.includes('Migration returned BUSY'));
+
+  // User starts speaking a new question while a prior background task finishes mid-utterance.
+  f.send({ type: 'input_audio_buffer.speech_started', item_id: 'user-long' });
+  await f.drainEvents();
+  expect(f.session.deliverResult('task-late', 'Migration returned BUSY')).toBe(true);
+  await f.drainEvents();
+
+  // Must NOT inject conversation.item.create or response.create while the user is speaking.
+  expect(resultItems()).toHaveLength(0);
+  expect(creates()).toHaveLength(0);
+
+  // User stops speaking; OpenAI server VAD will auto-create the reply for the user's utterance.
+  f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'user-long' });
+  f.send({ type: 'input_audio_buffer.committed', item_id: 'user-long' });
+  await f.drainEvents();
+  expect(resultItems()).toHaveLength(0);
+  expect(creates()).toHaveLength(0);
+
+  // Server answers the user's spoken question first.
+  f.send({ type: 'response.created', response: { id: 'resp-user-question' } });
+  await f.drainEvents();
+  expect(resultItems()).toHaveLength(0);
+  expect(creates()).toHaveLength(0);
+
+  // Once the user's reply finishes (response.done), taskResult is injected at the tail
+  // and immediately followed by one tool-disabled response.create.
+  f.send({ type: 'response.done', response: { id: 'resp-user-question', status: 'completed' } });
+  await vi.waitFor(() => expect(resultItems()).toHaveLength(1));
+  expect(creates()).toHaveLength(1);
+  expect(creates()[0]).toEqual({ type: 'response.create', response: { tool_choice: 'none' } });
+  expect(f.session.takePendingResults()).toEqual([]);
+
+  // If another result is queued while a response is active and the socket drops before flush,
+  // takePendingResults() hands it back for reconnect replay.
+  f.send({ type: 'response.created', response: { id: 'resp-result-1' } });
+  await f.drainEvents();
+  expect(f.session.deliverResult('task-queued-for-reconnect', 'Queued while busy')).toBe(true);
+  expect(f.session.takePendingResults()).toEqual([
+    { taskId: 'task-queued-for-reconnect', text: 'Queued while busy' },
+  ]);
+});
+
+// Regression (P1-6 + P2-7): OpenAI Realtime sends native audio.output.speed
+// (default 1.1 or user-configured), retries once without speed if a proxy
+// rejects speed on session.update, and logs privacy-safe connect timings + serverModel.
+it('applies OpenAI realtime speed with graceful proxy fallback and logs connect observability', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  let rejectSpeed = false;
+  const receivedUpdates: any[] = [];
+  server.on('connection', (socket) => {
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type === 'session.update') {
+        receivedUpdates.push(e.session);
+        if (rejectSpeed && e.session?.audio?.output?.speed !== undefined) {
+          socket.send(
+            JSON.stringify({
+              type: 'error',
+              error: {
+                type: 'invalid_request_error',
+                code: 'unknown_parameter',
+                param: 'session.audio.output.speed',
+                message: 'Unsupported speed parameter',
+              },
+            }),
+          );
+          return;
+        }
+        socket.send(
+          JSON.stringify({
+            type: 'session.updated',
+            session: { ...e.session, model: 'gpt-realtime-2-2026-09-01' },
+          }),
+        );
+      }
+    });
+  });
+  cleanups.push(async () => {
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  // Case 1: Custom speed accepted + observability logged with serverModel.
+  const info1 = vi.fn();
+  const s1 = new RealtimeVoiceSession({
+    callId: 'call-obs-1',
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime-pro',
+      voice: 'marin',
+      speed: 1.25,
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: vi.fn(),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+    log: { info: info1, warn: vi.fn() },
+  });
+  cleanups.push(async () => {
+    s1.stop();
+  });
+  await s1.start();
+  expect(receivedUpdates[0].audio.output.speed).toBe(1.25);
+  expect(s1.getServerModel()).toBe('gpt-realtime-2-2026-09-01');
+  expect(s1.getAppliedSpeed()).toBe(1.25);
+  expect(info1).toHaveBeenCalledWith(
+    'realtime session ready',
+    expect.objectContaining({
+      callId: 'call-obs-1',
+      protocol: 'openai-realtime',
+      requestedModel: 'cindy/realtime-pro',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+      voice: 'marin',
+      speed: 1.25,
+      dialMs: expect.any(Number),
+      sessionUpdateMs: expect.any(Number),
+      totalConnectMs: expect.any(Number),
+    }),
+  );
+
+  // Case 2: Proxy rejects audio.output.speed -> retries session.update once without speed.
+  rejectSpeed = true;
+  receivedUpdates.length = 0;
+  const warn2 = vi.fn();
+  const s2 = new RealtimeVoiceSession({
+    callId: 'call-obs-2',
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'custom-proxy',
+      agent: 'codex',
+      modelId: 'gpt-realtime-2',
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: vi.fn(),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+    log: { info: vi.fn(), warn: warn2 },
+  });
+  cleanups.push(async () => {
+    s2.stop();
+  });
+  await s2.start();
+  expect(receivedUpdates).toHaveLength(2);
+  expect(receivedUpdates[0].audio.output.speed).toBe(1.1);
+  expect(receivedUpdates[1].audio.output.speed).toBeUndefined();
+  expect(s2.getAppliedSpeed()).toBeUndefined();
+  expect(warn2).toHaveBeenCalledWith(
+    'realtime session speed unsupported, retrying without speed',
+    expect.objectContaining({ callId: 'call-obs-2', errorCode: 'unknown_parameter' }),
+  );
+});
+
+// Regression (P1-6): deliverProgress must not stack onto audio still playing on
+// the speaker, and deliverResult must immediately supersede an active progress response.
+it('skips taskProgress while speaker playback is active and supersedes progress playback when taskResult arrives', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  let clock = 100_000;
+  const received: any[] = [];
+  const events: any[] = [];
+  let peer!: WebSocket;
+  server.on('connection', (socket) => {
+    peer = socket;
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      received.push(e);
+      if (e.type === 'session.update') {
+        socket.send(JSON.stringify({ type: 'session.updated', session: e.session }));
+      }
+    });
+  });
+  const session = new RealtimeVoiceSession({
+    selection: {
+      mode: 'realtime',
+      protocol: 'openai-realtime',
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      voice: 'marin',
+    },
+    connection: () => ({ protocol: 'openai-realtime', url: `ws://127.0.0.1:${address.port}`, headers: {} }),
+    assertCurrent: () => {},
+    reference: 'Cindy',
+    emit: (e) => events.push(e),
+    beginTurn: vi.fn(),
+    turn: vi.fn(() => true),
+    handoff: vi.fn(async () => true),
+    interrupted: vi.fn(),
+    now: () => clock,
+  });
+  cleanups.push(async () => {
+    session.stop();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await session.start();
+  const drain = async () => {
+    const pong = once(peer, 'pong');
+    peer.ping();
+    await pong;
+  };
+
+  // Server emits a 2-second spoken reply (96,000 bytes at 24 kHz PCM16) and finishes generating immediately.
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-1' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.output_audio.delta',
+      response_id: 'resp-1',
+      item_id: 'item-1',
+      delta: Buffer.alloc(96_000).toString('base64'),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-1', status: 'completed' } }));
+  await drain();
+  // Drain buffered bytes from session so only speaker playback time remains.
+  expect((await session.read('item-1')).done).toBe(true);
+
+  // 500ms later, speaker still has 1.5s left -> deliverProgress MUST return false!
+  clock += 500;
+  expect(
+    session.deliverProgress('task-1', { elapsedSec: 20, summary: '正在查阅日志' }),
+  ).toBe(false);
+
+  // After playback completes (clock + 2000ms), deliverProgress succeeds with hardened narrationRequirement.
+  clock += 2_000;
+  expect(
+    session.deliverProgress('task-1', { elapsedSec: 22, summary: '正在查阅日志' }),
+  ).toBe(true);
+  await vi.waitFor(() =>
+    expect(received.some((e) => e.item?.content?.[0]?.text?.includes('STILL RUNNING'))).toBe(true),
+  );
+
+  // Server starts speaking the progress update (3 seconds of audio) and finishes generating.
+  peer.send(JSON.stringify({ type: 'response.created', response: { id: 'resp-prog' } }));
+  peer.send(
+    JSON.stringify({
+      type: 'response.output_audio.delta',
+      response_id: 'resp-prog',
+      item_id: 'item-prog',
+      delta: Buffer.alloc(144_000).toString('base64'),
+    }),
+  );
+  peer.send(JSON.stringify({ type: 'response.done', response: { id: 'resp-prog', status: 'completed' } }));
+  await drain();
+
+  // Final result arrives while the progress audio is still playing -> immediately cancels
+  // stale progress playback (emits realtime-interrupt) and sends taskResult right away.
+  clock += 400;
+  events.length = 0;
+  expect(session.deliverResult('task-1', '已定位原因并完成修复')).toBe(true);
+  expect(events).toContainEqual(expect.objectContaining({ type: 'realtime-interrupt' }));
+  await vi.waitFor(() =>
+    expect(
+      received.some((e) => e.item?.content?.[0]?.text?.includes('已定位原因并完成修复')),
+    ).toBe(true),
+  );
 });

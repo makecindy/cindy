@@ -51,6 +51,8 @@ export interface ProfileScanPorts {
   isPidAlive(pid: number): boolean;
   /** The OS identity of live PIDs (one `ps` or PowerShell query for the batch). */
   readProcessIdentities(pids: readonly number[]): Promise<ReadonlyMap<number, ProcessIdentitySnapshot | null>>;
+  /** Best-effort deletion of a proven-stale registry record (see concurrentInstanceScan). */
+  unlink(file: string): Promise<void>;
 }
 
 export const nodeProfileScanPorts: ProfileScanPorts = {
@@ -64,6 +66,7 @@ export const nodeProfileScanPorts: ProfileScanPorts = {
     catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
   },
   readProcessIdentities: pids => readProcessIdentities(pids),
+  unlink: file => fsp.unlink(file),
 };
 
 interface Registration {
@@ -121,6 +124,7 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
         if (match) lock = { pid: Number(match[1]), target };
         return target;
       },
+      unlink: file => ports.unlink(file),
       lstat: async file => {
         // The shared scanner asks for the lock identity only after this stat (also when it fails).
         let mtimeMs: number | undefined;
@@ -333,6 +337,7 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
     holdForDesktop(message: string): void;
     releaseDesktopHold(): Promise<boolean>;
   };
+  reconcileWorktreesAfterRelease?(): Promise<void> | undefined;
   getPlugins(): ProfilePluginRuntime | null;
   refreshPlugins(): Promise<void> | undefined;
   setState(state: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] }): void;
@@ -343,6 +348,20 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
 export function createHostProfileCoexistenceMonitor(options: HostProfileCoexistenceOptions): CoexistenceMonitor {
   const { input, log, isCurrent, getPlugins, setState } = options;
   let releasingInput = false;
+  async function releaseDesktopHold() {
+    const released = await input.releaseDesktopHold();
+    if (!released) return false;
+    try {
+      await options.reconcileWorktreesAfterRelease?.();
+    } catch (error) {
+      // The queue is already open. A worktree repair failure must not skip the resume callbacks.
+      log.warn('worktree provisioning reconcile after profile release failed', {
+        error: error instanceof Error ? error.name : 'UnknownError',
+      });
+    }
+    return released;
+  }
+
   function resumePlugins() {
     const plugins = getPlugins();
     if (!plugins?.pluginPauseFailure()) return;
@@ -371,7 +390,7 @@ export function createHostProfileCoexistenceMonitor(options: HostProfileCoexiste
       setState({ state: 'waiting-for-turns', desktops: [] });
       if (releasingInput) return;
       releasingInput = true;
-      void input.releaseDesktopHold().then(released => {
+      void releaseDesktopHold().then(released => {
         if (!released || !isCurrent() || monitor.state().state !== 'clear' || input.isHeldForDesktop()) return;
         setState({ state: 'clear', desktops: [] });
         resumePlugins();

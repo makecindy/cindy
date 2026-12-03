@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requestFork } from '@/lib/sessionService';
+import { makerApiFor } from '@/lib/makerTransport';
 
 vi.mock('@/lib/makerTransport', () => ({
   makerApiFor: vi.fn(),
@@ -12,6 +14,47 @@ vi.mock('@/features/device-link/stickySessionOrigin', () => ({
 }));
 
 type SessionLike = { id: string };
+
+// Review 6108147671: production requestFork adapter + raw IPC failures, unit.
+// Hooks mock this adapter, so only these inputs can distinguish refusal from
+// transport uncertainty and catch a second, separately constructed denial.
+describe('sessionService recoverable fork errors', () => {
+  const request = { version: 1 as const, action: 'create' as const,
+    requestId: 'request', sourceSessionId: 'source', messageClientId: 'anchor' };
+  const fork = vi.fn();
+  beforeEach(() => {
+    fork.mockReset();
+    vi.mocked(makerApiFor).mockReturnValue({ fork } as unknown as ReturnType<typeof makerApiFor>);
+  });
+  it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'INVALID_PARAMS'])('throws an explicit %s refusal without claiming a failed receipt or querying status', async code => {
+    fork.mockRejectedValue(new Error(`[${code}] refused`));
+    await expect(requestFork(request)).rejects.toMatchObject({ code });
+    expect(fork).toHaveBeenCalledExactlyOnceWith(request);
+  });
+  it('shows the actual lookup refusal while preserving the uncertain write', async () => {
+    fork.mockRejectedValueOnce(new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost'))
+      .mockRejectedValueOnce(new Error('[PERMISSION_DENIED] lookup refused'));
+    await expect(requestFork(request)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(fork.mock.calls.map(call => call[0].action)).toEqual(['create', 'status']);
+  });
+  it.each(['failed', 'not-sent', 'unknown', 'complete'])('uses the authoritative %s receipt after a lost response', async state => {
+    const receipt = { state, ...(state === 'complete' ? { session: { id: 'committed' } } : {}) };
+    fork.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] reply lost')).mockResolvedValueOnce(receipt);
+    expect(await requestFork(request)).toMatchObject(receipt);
+    expect(fork.mock.calls[1]![0]).toEqual({ ...request, action: 'status' });
+    expect(fork).toHaveBeenCalledTimes(2);
+  });
+  it('does not claim failure when both responses are lost', async () => {
+    fork.mockRejectedValue(new Error('[NOT_CONNECTED] connection lost'));
+    expect(await requestFork(request)).toEqual({ state: 'unknown' });
+    expect(fork).toHaveBeenCalledTimes(2);
+  });
+  it('does not repeat an explicit status query', async () => {
+    fork.mockRejectedValue(new Error('[INVOKE_TIMEOUT] lookup lost'));
+    await expect(requestFork({ ...request, action: 'status' })).rejects.toThrow('[INVOKE_TIMEOUT] lookup lost');
+    expect(fork).toHaveBeenCalledTimes(1);
+  });
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

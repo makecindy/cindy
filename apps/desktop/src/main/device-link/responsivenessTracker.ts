@@ -25,6 +25,7 @@ import {
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   isProviderSharePeer,
+  parseProviderSharePeer,
   shortDeviceRef,
   REMOTE_AGENT_CHANNEL,
   type DeviceLinkErrorCode,
@@ -92,6 +93,27 @@ export function isDeviceResponsivenessProbeEligible(
 }
 
 /**
+ * Only an active share owner (which has durable membership authority and no
+ * ordinary presence online edge) or a delegated executor with an active direct
+ * task/recovery probe may be probed while its breaker is open. Probing an
+ * unleased delegated executor repeats futile link-open refusals until the
+ * 30-minute relay route expires.
+ */
+export function isProviderShareHostProbeEligible(
+  deviceId: string,
+  deps: {
+    findActiveShare(shareId: string): { status: string; hostDeviceId: string } | null;
+    hasActiveDirectTarget(target: string): boolean;
+  },
+): boolean {
+  const peer = parseProviderSharePeer(deviceId);
+  if (!peer || peer.role !== 'host') return false;
+  const share = deps.findActiveShare(peer.shareId);
+  if (!share || share.status !== 'active') return false;
+  return share.hostDeviceId === peer.deviceId || deps.hasActiveDirectTarget(deviceId);
+}
+
+/**
  * 被控端 dispatch 在进入 dispatchLocalInvoke(IPC/DB 路径)之前特判应答的通道:
  * 它们的成功只证明对端进程与 device-link 服务活着,不证明 IPC/DB 子系统健康,
  * 统一按不定论收尾(与 mobile 同语义;desktop 额外把 subscribe / unsubscribe 也
@@ -111,6 +133,7 @@ export const OPEN_LINK_OBSERVATION_CHANNEL = 'device-link:observe:open-link';
 
 export const BREAKER_NEUTRAL_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'device-link:media:fetch',
+  'device-link:voice:call',
   'device-link:voice:credential-sync',
   'device-link:voice:dictionary-learning',
   'device-link:voice:transcribe',
@@ -120,13 +143,15 @@ export const BREAKER_NEUTRAL_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Renderer 启动时会在同一轮并发预取这些只读信息。一次链路抖动导致整批超时只应
+ * Renderer 启动或打开草稿时会并发查询这些只读信息。一次链路抖动导致整批超时只应
  * 贡献一次 strike；其它通道仍按独立请求计数，避免把无关的重叠故障吞成一批。
  */
 const BOOTSTRAP_FAN_OUT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:get-capabilities',
   'maker:provider:list',
   'maker:git-safety:get',
+  'maker:list-agent-skills',
+  'maker:scan-at-resources',
 ]);
 const BOOTSTRAP_FAN_OUT_COHORT_WINDOW_MS = 250;
 /**
@@ -232,6 +257,8 @@ export interface DeviceResponsivenessTracker {
   ): Promise<T>;
   /** 周期探测 tick:对每个熔断 open、探测窗口已到且前置条件满足的设备发一发单飞探测。 */
   probeTick(): void;
+  /** 按需单飞探测:若目标熔断 open、退避已到期且满足探活门禁,完成一次受控探活并结算熔断;复用在途探测。 */
+  probeDevice(deviceId: string): Promise<void>;
   isUnresponsive(deviceId: string): boolean;
   getUnresponsiveDeviceIds(): string[];
   /** 撤权 / presence 不可用等「响应性已无意义」的场景:清单个设备并作废其在途结果。 */
@@ -247,6 +274,7 @@ export function createResponsivenessTracker(
   const now = deps.now ?? Date.now;
   const unresponsive = new Set<string>();
   const linkRecoveryInFlight = new Map<string, Promise<unknown>>();
+  const probeInFlight = new Map<string, Promise<void>>();
   const bootstrapFanOutCohorts = new Map<string, { cohort: number; expiresAt: number }>();
   const lifecycleEpochs = new Map<string, number>();
   const activeDeliverySince = new Map<string, number>();
@@ -378,80 +406,89 @@ export function createResponsivenessTracker(
     }
   };
 
+  const probeDevice = (deviceId: string): Promise<void> => {
+    const existing = probeInFlight.get(deviceId);
+    if (existing) return existing;
+    if (!unresponsive.has(deviceId)) return Promise.resolve();
+    const lifecycleEpoch = lifecycleEpochs.get(deviceId) ?? 0;
+    lifecycleEpochs.set(deviceId, lifecycleEpoch);
+    if (!breaker.probeDue(deviceId)) return Promise.resolve();
+    if (!deps.isProbeEligible(deviceId)) return Promise.resolve();
+    log.debug(`probing unresponsive device ${shortDeviceRef(deviceId)}`);
+    const slot = breaker.acquire(deviceId, breaker.createCohort(deviceId), {
+      allowProbe: true,
+    });
+    if (slot.decision !== 'probe') return Promise.resolve();
+    const probeStartedAt = now();
+    let probePromise: Promise<unknown>;
+    try {
+      const probe = deviceResponsivenessProbe(deviceId);
+      probePromise = deps.probeInvoke(
+        deviceId,
+        probe.channel,
+        probe.args,
+      );
+    } catch (err) {
+      probePromise = Promise.reject(err);
+    }
+    const settled = Promise.resolve(probePromise).then(
+      () => {
+        if (probeInFlight.get(deviceId) === settled) probeInFlight.delete(deviceId);
+        activeDeliverySince.delete(deviceId);
+        settle(
+          deviceId,
+          slot,
+          classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true),
+        );
+      },
+      (err) => {
+        if (probeInFlight.get(deviceId) === settled) probeInFlight.delete(deviceId);
+        const classified = classifyDeviceSendFailure(err);
+        const sameLifecycle = lifecycleEpochs.get(deviceId) === lifecycleEpoch;
+        const excusedByActiveDelivery =
+          classified === 'timeout'
+          && sameLifecycle
+          && deps.confirmRelayForTimeout?.(deviceId) !== false
+          && shouldExcuseTimeoutForActiveDelivery(deviceId, probeStartedAt);
+        const outcome = classified === 'timeout' && (
+          !sameLifecycle
+          || deps.confirmRelayForTimeout?.(deviceId) === false
+          || excusedByActiveDelivery
+        )
+          ? 'inconclusive' : classified;
+        settle(deviceId, slot, outcome, false);
+        // 探测是 open 后唯一会真正穿过 peer link 的流量。若它仍等满超时，
+        // 继续按单-peer 半径重开 link；clear/reset 已翻代时 breaker 会先关闭。
+        if (
+          sameLifecycle &&
+          breaker.isOpen(deviceId) &&
+          (outcome === 'timeout' || (excusedByActiveDelivery && deps.canUpgradeLink?.(deviceId) === true))
+        ) {
+          triggerLinkRecovery(deviceId);
+        }
+        log.debug(`responsiveness probe failed for ${shortDeviceRef(deviceId)}`, err);
+      },
+    );
+    probeInFlight.set(deviceId, settled);
+    return settled;
+  };
+
   const probeTick = (): void => {
     for (const deviceId of [...unresponsive]) {
-      const lifecycleEpoch = lifecycleEpochs.get(deviceId) ?? 0;
-      lifecycleEpochs.set(deviceId, lifecycleEpoch);
-      if (!breaker.probeDue(deviceId)) continue;
-      if (!deps.isProbeEligible(deviceId)) continue;
-      log.debug(`probing unresponsive device ${shortDeviceRef(deviceId)}`);
-      const slot = breaker.acquire(deviceId, breaker.createCohort(deviceId), {
-        allowProbe: true,
-      });
-      if (slot.decision !== 'probe') continue;
-      const probeStartedAt = now();
-      let probePromise: Promise<unknown>;
-      try {
-        const probe = deviceResponsivenessProbe(deviceId);
-        probePromise = deps.probeInvoke(
-          deviceId,
-          probe.channel,
-          probe.args,
-        );
-      } catch (err) {
-        probePromise = Promise.reject(err);
-      }
-      void Promise.resolve(probePromise)
-        .then(
-          () => {
-            activeDeliverySince.delete(deviceId);
-            settle(
-              deviceId,
-              slot,
-              classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true),
-            );
-          },
-          (err) => {
-            const classified = classifyDeviceSendFailure(err);
-            const sameLifecycle = lifecycleEpochs.get(deviceId) === lifecycleEpoch;
-            const excusedByActiveDelivery =
-              classified === 'timeout'
-              && sameLifecycle
-              && deps.confirmRelayForTimeout?.(deviceId) !== false
-              && shouldExcuseTimeoutForActiveDelivery(deviceId, probeStartedAt);
-            const outcome = classified === 'timeout' && (
-              !sameLifecycle
-              || deps.confirmRelayForTimeout?.(deviceId) === false
-              || excusedByActiveDelivery
-            )
-              ? 'inconclusive' : classified;
-            settle(deviceId, slot, outcome, false);
-            // 探测是 open 后唯一会真正穿过 peer link 的流量。若它仍等满超时，
-            // 继续按单-peer 半径重开 link；clear/reset 已翻代时 breaker 会先关闭。
-            if (
-              sameLifecycle &&
-              breaker.isOpen(deviceId) &&
-              (outcome === 'timeout' || (excusedByActiveDelivery && deps.canUpgradeLink?.(deviceId) === true))
-            ) {
-              triggerLinkRecovery(deviceId);
-            }
-            throw err;
-          },
-        )
-        .catch((err) => {
-          log.debug(`responsiveness probe failed for ${shortDeviceRef(deviceId)}`, err);
-        });
+      void probeDevice(deviceId);
     }
   };
 
   return {
     guardInvoke,
     probeTick,
+    probeDevice,
     isUnresponsive: (deviceId) => unresponsive.has(deviceId),
     getUnresponsiveDeviceIds: () => [...unresponsive],
     clearDevice: (deviceId) => {
       lifecycleEpochs.set(deviceId, (lifecycleEpochs.get(deviceId) ?? 0) + 1);
       linkRecoveryInFlight.delete(deviceId);
+      probeInFlight.delete(deviceId);
       bootstrapFanOutCohorts.delete(deviceId);
       activeDeliverySince.delete(deviceId);
       breaker.clear(deviceId);
@@ -459,6 +496,7 @@ export function createResponsivenessTracker(
     resetAll: () => {
       for (const [deviceId, epoch] of lifecycleEpochs) lifecycleEpochs.set(deviceId, epoch + 1);
       linkRecoveryInFlight.clear();
+      probeInFlight.clear();
       bootstrapFanOutCohorts.clear();
       activeDeliverySince.clear();
       breaker.resetAll();

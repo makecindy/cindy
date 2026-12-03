@@ -10,6 +10,9 @@
  *   中转给出的不安全存储请求被客户端拒绝；存储不可达时（含经中转下载）返回可重试的 503 MEDIA_STORAGE_UNAVAILABLE；
  *   删除前签发、删除后才到达的写入由过期清理在授权失效后删除；客户端连不上存储时上传下载回退到中转。
  *   最小失败输入：1 MiB + 5311 字节附件，跨 AEAD 块边界 seek；删除后再用旧地址写入第一块。
+ *   Nara #25：整读只取一次密文并报告收到的字节；缺长度的对象按 Range 回退，直存 6 秒无响应头改从中转取件。
+ * - 分享限流（2026-11-26 cooker02 生成分享链接 429）：中转不读回环 ingress 追加的客户端，自建中转的所有访客共用一个
+ *   180 次/分钟的桶。最小失败输入：同一设备第 181 次请求（旧实现返回 200）；同时断言 Retry-After、按来源 1200 次与脱敏日志。
  * - tier：integration，必须经真实本地 socket 与临时磁盘，禁止用 handler mock 代替。
  * - 实测耗时：2026-11-14 本机整文件约 13 秒（真实 socket 与磁盘的集成用例；附件直传部分约 2 秒）。
  */
@@ -24,7 +27,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { createHmac } from 'node:crypto';
-import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
+import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
 import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
 import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
@@ -48,6 +51,50 @@ it('advertises a configured STUN host next to the bound UDP port', async () => {
   expect(await (await fetch(split.relay.url + API + '/info')).json())
     .toMatchObject({ udpPort: split.relay.udpAddress?.port, stunHost: 'agent-net-stun.example.test' });
   await expect(startAgentNetRelay({ dataDir: split.dataDir, udpPort: 0, stunHost: 'agent-net-stun.example.test:3479' })).rejects.toThrow('INVALID_STUN_HOST');
+});
+
+// 2026-11-26 cooker02 share-link 429 (official relay; this self-hosted copy had the same shape): the relay never read
+// the client the loopback ingress appends, so every guest of a self-hosted relay shared one 180/min bucket; refusals
+// carried no Retry-After and left no record. A verified device now has its own budget, the per-address bucket only
+// stops floods, and refusals say when to retry and are logged redacted.
+it('limits sharing per verified device and per forwarded client, answers with Retry-After and logs redacted', async () => {
+  let networkId = '';
+  const warnings: Record<string, unknown>[] = [];
+  const f = await fixture({ logger: { info() {}, error() {}, warn: fields => { warnings.push(fields); } }, sharing: {
+    async authenticate(req) {
+      const device = req.headers['x-unit-device'];
+      if (typeof device !== 'string') throw new AppError('UNAUTHORIZED', 401, 'No scoped card');
+      return { accountId: 'owner-account', deviceId: device, networkId };
+    },
+    providers: { hostCapability: 'provider-share-v1', identityCards: {
+      async verify() { throw new Error('Unused'); }, async inspect() { throw new Error('Unused'); },
+    } },
+  } });
+  networkId = f.bootstrap.networkId;
+  const request = (client: string, device?: string) => fetch(f.relay.url + API + '/sharing/shared-tasks', {
+    headers: { 'x-forwarded-for': '198.51.100.9, ' + client, ...(device ? { 'x-unit-device': device } : {}) },
+  });
+  const burst = async (count: number, client: string, device?: string) => {
+    const statuses: number[] = [];
+    for (let sent = 0; sent < count; sent += 100) statuses.push(...await Promise.all(
+      Array.from({ length: Math.min(100, count - sent) }, () => request(client, device).then(r => r.status))));
+    return statuses;
+  };
+  expect(await burst(180, '192.0.2.1', 'device-a')).not.toContain(429);
+  const refused = await request('192.0.2.3', 'device-a');
+  expect(refused.status).toBe(429);
+  expect(Number(refused.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  expect(Number(refused.headers.get('retry-after'))).toBeLessThanOrEqual(60);
+  expect((await request('192.0.2.1', 'device-b')).status).not.toBe(429);
+  // 181 requests so far from 192.0.2.1; its address bucket holds 1200.
+  expect(await burst(1019, '192.0.2.1')).toEqual(Array(1019).fill(401));
+  expect((await request('192.0.2.1')).status).toBe(429);
+  expect((await request('192.0.2.2')).status).toBe(401);
+  expect(warnings).toEqual(expect.arrayContaining([
+    expect.objectContaining({ limit: 'sharing-device', maximum: 180 }),
+    expect.objectContaining({ limit: 'sharing', subject: '192.0.2.0/24', maximum: 1200 }),
+  ]));
+  expect(JSON.stringify(warnings)).not.toMatch(/device-a|owner-account|192\.0\.2\.1\b/);
 });
 
 // Bug: opaque media storage alone did not protect App attachments or authenticated video seeks.
@@ -75,6 +122,53 @@ it('streams authenticated attachments to both endpoints, supports seeks and reje
   await writeFile(path.join(f.dataDir, 'media', uploaded.id), stored);
   const corrupted = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4');
   await expect(corrupted.arrayBuffer()).rejects.toThrow();
+});
+
+it('rejects truncated or trailing ciphertext and preserves the cause when cancelling a single read', async () => {
+  const f = await fixture(), member = await f.join();
+  const uploaded = await uploadEncryptedMedia(f.client, 'member', member.identity.transportKey, 1, async () => Buffer.from('x'));
+  const stored = await readFile(path.join(f.dataDir, 'media', uploaded.id));
+  const headers = { 'content-length': String(stored.length) };
+  const serve = vi.spyOn(member.client, 'mediaResponse');
+  const open = (options?: Parameters<typeof openEncryptedMedia>[5]) =>
+    openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'text/plain', options);
+  for (const [chunks, error] of [
+    [[stored.subarray(0, -1)], 'MEDIA_INCOMPLETE'],
+    [[stored, Uint8Array.of(0)], 'MEDIA_STREAM_OVERFLOW'],
+  ] as const) {
+    serve.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    }), { headers }));
+    await expect((await open()).arrayBuffer()).rejects.toThrow(error);
+  }
+  const reason = new Error('progress observer failed');
+  const cancel = vi.fn().mockRejectedValue(new Error('cleanup failed'));
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(stored.subarray(0, MEDIA_ENCRYPTED_HEADER_BYTES));
+      controller.enqueue(stored.subarray(MEDIA_ENCRYPTED_HEADER_BYTES));
+    },
+    cancel,
+  });
+  serve.mockResolvedValueOnce(new Response(stream, { headers }));
+  const response = await open({ onByteProgress(bytes) { if (bytes !== MEDIA_ENCRYPTED_HEADER_BYTES) throw reason; } });
+  await expect(response.arrayBuffer()).rejects.toBe(reason);
+  expect(cancel).toHaveBeenCalledWith(reason);
+  expect(stream.locked).toBe(false);
+
+  const caller = new AbortController();
+  const stalled = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(stored.subarray(0, MEDIA_ENCRYPTED_HEADER_BYTES)); },
+    cancel,
+  });
+  serve.mockResolvedValueOnce(new Response(stalled, { headers }));
+  const waiting = await open({ signal: caller.signal });
+  caller.abort();
+  await expect(waiting.arrayBuffer()).rejects.toBe(caller.signal.reason);
+  expect(cancel).toHaveBeenCalledWith(caller.signal.reason);
 });
 
 it('authenticates binary uploads before accepting bytes and cleans up a changing source', async () => {
@@ -107,8 +201,17 @@ describe('direct media transfer', () => {
     expect(direct.counts).toMatchObject({ relayAppends: 0 });
     expect(direct.counts.storageAppends).toBeGreaterThan(0);
     expect(direct.objects.get(uploaded.id)!.includes(plain.subarray(100, 200))).toBe(false);
-    const whole = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4');
+    let received = 0;
+    const whole = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4', {
+      onByteProgress(bytes) { received += bytes; },
+    });
     expect(Buffer.from(await whole.arrayBuffer())).toEqual(plain);
+    expect(direct.counts.storageReads).toBe(1);
+    expect(received).toBe(direct.objects.get(uploaded.id)!.length);
+    direct.flags.chunkedFullRead = true;
+    const chunked = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4');
+    expect(Buffer.from(await chunked.arrayBuffer()).equals(plain)).toBe(true);
+    expect(direct.counts.storageReads).toBe(4);
     const start = 1024 * 1024 - 13, end = start + 35;
     const seek = await openEncryptedMedia(member.client, uploaded.id, uploaded.headerSha256, `bytes=${start}-${end}`, 'video/mp4');
     expect(seek.status).toBe(206);
@@ -225,7 +328,14 @@ describe('direct media transfer', () => {
     // A firewall that lets the relay through but not the storage.
     let blocked = 0;
     const transport = { fetch: (async (input, init) => {
-      if (String(input).startsWith(direct.base)) { blocked++; throw new TypeError('fetch failed'); }
+      if (String(input).startsWith(direct.base)) {
+        blocked++;
+        if (init?.method === 'GET') {
+          vi.advanceTimersByTime(6_000);
+          return fetch(input, init);
+        }
+        throw new TypeError('fetch failed');
+      }
       return fetch(input, init);
     }) as typeof fetch };
     const owner = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.rootPublicKey, undefined, transport);
@@ -238,8 +348,11 @@ describe('direct media transfer', () => {
     expect(blocked).toBe(1);
     const reader = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined, transport);
     const read = async () => Buffer.from(await (await openEncryptedMedia(reader, uploaded.id, uploaded.headerSha256, undefined, 'video/mp4')).arrayBuffer());
-    expect(await read()).toEqual(plain);
-    expect(await read()).toEqual(plain);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await read()).toEqual(plain);
+      expect(await read()).toEqual(plain);
+    } finally { vi.useRealTimers(); }
     expect(blocked).toBe(2);
     expect(direct.counts.storageReads).toBe(0); expect(direct.counts.relayReads).toBeGreaterThan(0);
   });
@@ -277,6 +390,7 @@ async function directStorage() {
     if (!object) return done(404);
     counts.storageReads++;
     const match = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    if (!match && flags.chunkedFullRead) return done(200, { 'transfer-encoding': 'chunked' }, object);
     if (!match) return done(200, { 'content-length': object.length }, object);
     const start = Number(match[1]), end = Math.min(object.length - 1, match[2] ? Number(match[2]) : object.length - 1);
     if (start >= object.length) return done(416);
@@ -285,7 +399,7 @@ async function directStorage() {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   cleanups.push(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/objects/`;
-  const flags = { unsafeReads: false, broken: false, refuseReads: false };
+  const flags = { unsafeReads: false, broken: false, refuseReads: false, chunkedFullRead: false };
   return {
     objects, counts, base, flags,
     rotate() { generation++; },
@@ -424,6 +538,9 @@ describe('independent V2 relay', () => {
     expect(limited).toBe(true); expect(accepted).toBeGreaterThan(0);
     const directory = await f.client.request<{ delegations: unknown[] }>('GET', '/directory');
     expect(directory.delegations).toHaveLength(accepted);
+    const snapshot = await f.client.directorySnapshot();
+    expect(snapshot.delegations).toHaveLength(accepted);
+    expect(snapshot.devices.length).toBeGreaterThan(0);
     expect(Buffer.byteLength(JSON.stringify(directory))).toBeLessThan(MAX_CONTROL_BYTES);
     await f.restart();
     expect((await f.client.request<{ delegations: unknown[] }>('GET', '/directory')).delegations).toHaveLength(accepted);
@@ -496,7 +613,7 @@ describe('independent V2 relay', () => {
     const closed = once(uplink, 'close');
     const revoked = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId + '/members/' + memberId + '/remove', 'POST', {}, true)
       : await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, true);
-    expect(revoked.status).toBe(200); expect(await closed).toEqual([4410]);
+    expect(revoked.status).toBe(200); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     expect((await f.client.directory()).some(view => view.certificate.deviceId === 'owner')).toBe(true);
     await f.restart();
@@ -506,6 +623,176 @@ describe('independent V2 relay', () => {
     if (kind === 'shared-task') expect(rows.body.guests).toHaveLength(0);
     else expect(rows.body.shares[0].status).toBe('paused');
     await expect(f.client.request('POST', '/grants', { delegation })).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+  });
+  // 2026-11-26 linked Device Link provider shares (agent-net-linked-provider-shares.md). Real HTTP/store/restart:
+  // the end-to-end lease is covered in packages/agent-net socket.integration; these are the service's own fences.
+  // Minimal failing inputs: linking an ID that is already a native V2 share (would let a link bypass its member book);
+  // a restart dropping the link; the private book exposing it; a 65th waiting guest device flooding one host; a lease
+  // signed before the link was removed coming back with a new registration; a guest stuck on the previous host's request ID.
+  it('fences linked Device Link provider shares: native IDs, other accounts, the private book, restarts and waiting guests', async () => {
+    const actor = (token: string) => token === 'Bearer unit-owner' ? { accountId: 'owner-account', deviceId: 'owner' }
+      : token === 'Bearer other-owner' ? { accountId: 'other-account', deviceId: 'owner' }
+      : token === 'Bearer impostor' ? { accountId: 'impostor-account', deviceId: 'guest-device-0' }
+      : token === 'Bearer second-host' ? { accountId: 'owner-account', deviceId: 'second' }
+      : /^Bearer guest-\d+$/.test(token) ? { accountId: 'guest-account', deviceId: 'guest-device-' + token.slice(13) } : null;
+    // A clock the case holds still: removing and linking again within one millisecond must not reuse a generation.
+    const clock = Date.now();
+    const f = await fixture({ now: () => clock, sharing: {
+      async authenticate(req) { const found = actor(String(req.headers.authorization));
+        if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected'); return { ...found, networkId: f.certificate.networkId }; },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    const guests = new Map<string, Identity>();
+    const call = async (target: string, method: string, input: unknown, token = 'Bearer unit-owner',
+      proof: boolean | AgentNetClient = token === 'Bearer unit-owner', applicant?: Identity) => {
+      const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
+      const signer = proof === true ? f.client : proof || null;
+      const response = await fetch(f.relay.url + resource, { method, headers: { authorization: token, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(signer ? { 'x-agent-net-authorization': signer.header(method, resource, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, resource, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const ask = (n: number, resourceId = 'v1-share', fresh = false) => {
+      const identity = !fresh && guests.get(String(n)) || generateIdentity('guest-device-' + n); guests.set(String(n), identity);
+      return call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId, memberId: 'v1-member-' + n,
+        signingKey: identity.signingKey, transportKey: identity.transportKey }, 'Bearer guest-' + n, false, identity);
+    };
+    expect((await call('/info', 'GET', undefined)).body.features).toContain('linked-provider-shares-v1');
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer unit-owner', false)).status).toBe(401);
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' })).body).toEqual({ shareId: 'v1-share', linked: true });
+    // A native V2 share keeps its own member book: it can never be linked.
+    const native = await call('/sharing/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
+      deviceName: 'Host', identityCard: 'unit-verified-card' });
+    expect(native.status).toBe(200);
+    expect(await call('/sharing/provider-shares/linked', 'POST', { shareId: native.body.shareId }))
+      .toMatchObject({ status: 409, body: { error: { code: 'PROVIDER_SHARE_LINK_CONFLICT' } } });
+    // Another account cannot take over or remove the link, even from a certified device of this network
+    // (refused as a foreign identity, or as a link owned by another account); the link keeps working below.
+    expect([403, 409]).toContain((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer other-owner', true)).status);
+    const foreignRemove = await call('/sharing/provider-shares/linked/v1-share/remove', 'POST', {}, 'Bearer other-owner', true);
+    expect(foreignRemove.status === 403 || foreignRemove.body.removed === false).toBe(true);
+    // The private (local key) book never accepts links.
+    const privateTarget = API + '/private-sharing/provider-shares/linked', privateBody = JSON.stringify({ shareId: 'v1-share' });
+    expect((await fetch(f.relay.url + privateTarget, { method: 'POST', headers: { 'content-type': 'application/json',
+      'x-agent-net-authorization': f.client.header('POST', privateTarget, privateBody) }, body: privateBody })).status).toBe(404);
+    await f.restart();
+    const first = await ask(0);
+    expect(first.body).toMatchObject({ status: 'pending' });
+    const directory = await f.client.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(directory.delegationRequests).toEqual([expect.objectContaining({ kind: 'provider-share', resourceId: 'v1-share', hostDeviceId: 'owner',
+      guestDeviceId: 'guest-device-0', scope: { memberId: 'v1-member-0', guestSubject: 'guest-account', memberVersion: expect.any(Number) } })]);
+    expect((await ask(0)).body.id).toBe(first.body.id);
+    // The host signs device 0; a signed guest holds none of the 64 places for guests still waiting.
+    const delegation = await f.client.acceptDelegationRequest(directory.delegationRequests[0], () => undefined);
+    const signed = new AgentNetClient(f.relay.url, guests.get('0')!, f.certificate, f.rootPublicKey, delegation);
+    await expect(signed.directory()).resolves.toBeDefined();
+    // Another account claiming the same device ID is a separate (unsigned) guest: it neither replaces nor disconnects this one.
+    const impostor = generateIdentity('guest-device-0');
+    expect((await call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-share', memberId: 'v1-member-0',
+      signingKey: impostor.signingKey, transportKey: impostor.transportKey }, 'Bearer impostor', false, impostor)).body).toMatchObject({ status: 'pending' });
+    await expect(signed.directory()).resolves.toBeDefined();
+    // Signed guest renewal, waiting guest renewal, and removal withdrawing the signed lease at once.
+    // (The full 256 pending-guest race cap and 128 directory batch cap are covered in cluster.integration.test.ts to avoid 256 NTFS fsyncs here.)
+    expect((await ask(1)).status).toBe(200);
+    expect((await ask(0)).status).toBe(200);
+    expect((await ask(1)).status).toBe(200);
+    expect((await call('/sharing/provider-shares/linked/v1-share/remove', 'POST', {})).body).toEqual({ removed: true });
+    await expect(signed.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+    expect((await ask(0)).status).toBe(404);
+    // Linking again is a new generation: the old lease stays dead and the guest gets a new request.
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' })).status).toBe(200);
+    await expect(signed.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
+    const again = await ask(0);
+    expect(again.body.id).not.toBe(first.body.id);
+    // Requests left from the earlier registration can never be signed and no longer hold places.
+    expect((await ask(70)).status).toBe(200);
+    // Another computer of the account takes the share over: the guest's request moves to it under a new ID it can sign.
+    const second = await f.join('second');
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer second-host', second.client)).status).toBe(200);
+    const moved = await ask(0);
+    expect(moved.body.id).not.toBe(again.body.id);
+    const handed = (await second.client.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory'))
+      .delegationRequests.find(request => request.id === moved.body.id)!;
+    expect(handed).toMatchObject({ hostDeviceId: 'second', guestDeviceId: 'guest-device-0' });
+    await expect(second.client.acceptDelegationRequest(handed, () => undefined)).resolves.toMatchObject({ hostDeviceId: 'second' });
+  });
+  // 2026-11-27 linked V1 shares are keyed per (networkId, shareId) (agent-net-linked-provider-shares.md, cindy-server PR #1696 P1):
+  // a V1 guest who knows the share ID and links it first in its own network must not block the real host from migrating the share.
+  // Minimal failing input: guest links `shareId` on `account:guest` before host links `shareId` on `account:host`.
+  it('isolates linked Device Link provider shares per network so a guest squatting a share ID cannot block the real host', async () => {
+    const root = generateKeyPairSync('ed25519').privateKey, rootPublicKey = publicBytes(root);
+    const guestHostId = generateIdentity('guest-pc'), realHostId = generateIdentity('host-pc');
+    const guestCert = issueCertificate(root, { networkId: 'account:guest', subject: 'guest-account', identity: guestHostId, role: 'owner' });
+    const hostCert = issueCertificate(root, { networkId: 'account:host', subject: 'host-account', identity: realHostId, role: 'owner' });
+    const actors: Record<string, { accountId: string; deviceId: string; networkId: string }> = {
+      'Bearer squatter': { accountId: 'guest-account', deviceId: 'guest-pc', networkId: 'account:guest' },
+      'Bearer squatter-on-host': { accountId: 'guest-account', deviceId: 'guest-pc', networkId: 'account:host' },
+      'Bearer real-host': { accountId: 'host-account', deviceId: 'host-pc', networkId: 'account:host' },
+      'Bearer approved-guest': { accountId: 'guest-account', deviceId: 'guest-laptop', networkId: 'account:host' },
+    };
+    const f = await fixture({ mode: 'official', bootstrap: undefined, enroll: async (req) => {
+      const c = req.headers['x-test-device'] === 'host-pc' ? hostCert : guestCert;
+      return { certificate: c, rootPublicKey, networkId: c.networkId, name: 'Account network', deviceName: c.deviceId };
+    }, sharing: {
+      async authenticate(req) {
+        const found = actors[String(req.headers.authorization)];
+        if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected');
+        return found;
+      },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    for (const device of ['guest-pc', 'host-pc']) {
+      expect((await fetch(f.relay.url + API + '/enroll', { method: 'POST', headers: { 'x-test-device': device }, body: '{}' })).status).toBe(200);
+    }
+    const squatterClient = new AgentNetClient(f.relay.url, guestHostId, guestCert, rootPublicKey);
+    const hostClient = new AgentNetClient(f.relay.url, realHostId, hostCert, rootPublicKey);
+    const call = async (target: string, method: string, input: unknown, token: string, signer?: AgentNetClient, applicant?: Identity) => {
+      const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(f.relay.url + resource, { method, headers: {
+        authorization: token, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(signer ? { 'x-agent-net-authorization': signer.header(method, resource, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, resource, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    // 1. V1 guest squats the known shareId in its own network first.
+    expect(await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-shared' }, 'Bearer squatter', squatterClient))
+      .toEqual({ status: 200, body: { shareId: 'v1-shared', linked: true } });
+    // 2. Real host links the same shareId in its own network without conflict.
+    expect(await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-shared' }, 'Bearer real-host', hostClient))
+      .toEqual({ status: 200, body: { shareId: 'v1-shared', linked: true } });
+    // 3. Approved guest requests transport against the real host's network; only the real host sees and signs it.
+    const visitor = generateIdentity('guest-laptop');
+    expect((await call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-shared', memberId: 'v1-member-1',
+      signingKey: visitor.signingKey, transportKey: visitor.transportKey }, 'Bearer approved-guest', undefined, visitor)).body)
+      .toMatchObject({ status: 'pending', networkId: 'account:host' });
+    const squatterDir = await squatterClient.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(squatterDir.delegationRequests).toEqual([]);
+    const hostDir = await hostClient.request<{ delegationRequests: import('@cindy/agent-net-protocol').DelegationRequest[] }>('GET', '/directory');
+    expect(hostDir.delegationRequests).toEqual([expect.objectContaining({ resourceId: 'v1-shared', networkId: 'account:host', hostDeviceId: 'host-pc' })]);
+    const delegation = await hostClient.acceptDelegationRequest(hostDir.delegationRequests[0], () => undefined);
+    const signed = new AgentNetClient(f.relay.url, visitor, hostCert, rootPublicKey, delegation);
+    await expect(signed.directory()).resolves.toBeDefined();
+    // 4. Restart preserves both registrations; squatter unlinking its own network (or probing host's) never affects host's lease.
+    await f.restart();
+    const signedAfterRestart = new AgentNetClient(f.relay.url, visitor, hostCert, rootPublicKey, delegation);
+    await expect(signedAfterRestart.directory()).resolves.toBeDefined();
+    expect((await call('/sharing/provider-shares/linked/v1-shared/remove', 'POST', {}, 'Bearer squatter', squatterClient)).body)
+      .toEqual({ removed: true });
+    expect((await call('/sharing/provider-shares/linked/v1-shared/remove', 'POST', {}, 'Bearer squatter-on-host', squatterClient)).status)
+      .toBe(403);
+    await expect(signedAfterRestart.directory()).resolves.toBeDefined();
+    // 5. Real host unlinking withdraws the guest lease immediately.
+    expect((await call('/sharing/provider-shares/linked/v1-shared/remove', 'POST', {}, 'Bearer real-host', hostClient)).body)
+      .toEqual({ removed: true });
+    await expect(signedAfterRestart.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
   it('drops in-flight datagrams for a removed member without disconnecting healthy peers on the same uplink', async () => {
     const f = await fixture(), removed = await f.join('removed'), healthy = await f.join('healthy');
@@ -652,7 +939,12 @@ describe('independent V2 relay', () => {
     // Tenants survive a restart; state written before tenants existed infers the owner's network.
     const file = path.join(f.dataDir, 'agent-net-state.json');
     await f.relay.close();
-    const saved = JSON.parse(await readFile(file, 'utf8')); delete saved.primaryNetworkId; await writeFile(file, JSON.stringify(saved));
+    const saved = JSON.parse(await readFile(file, 'utf8')); delete saved.primaryNetworkId;
+    // A linked Device Link share on each network (written as the account sharing service would).
+    const linkedRow = (shareId: string, network: string) => ({ shareId, networkId: network, hostDeviceId: 'host', ownerAccountId: 'account', linkedAt: 1, generation: 1 });
+    saved.sharing = { version: 1, tasks: [], invitations: [], shares: [], links: [], requests: [], credentials: [], bindings: [],
+      ...saved.sharing, linkedShares: [linkedRow('tenant-share', networkId), linkedRow('owner-share', f.certificate.networkId)] };
+    await writeFile(file, JSON.stringify(saved));
     await f.restart();
     expect((await f.client.request<{ tenants: unknown[] }>('GET', '/tenants')).tenants).toEqual([
       expect.objectContaining({ networkId, accountName: 'Bob', devices: 2 })]);
@@ -673,10 +965,11 @@ describe('independent V2 relay', () => {
     const uplink = await revived.connect(); f.uplinks.push(uplink);
     const closed = once(uplink, 'close');
     await f.client.request('DELETE', '/tenants/' + encodeURIComponent(networkId));
-    expect(await closed).toEqual([4410]);
+    expect(await closed).toEqual([4410, expect.any(String), undefined]);
     expect(JSON.parse(await readFile(file, 'utf8')).privateSharing).toMatchObject({
       tasks: [{ sharedTaskId: retainedTask }], bindings: [{ networkId: f.certificate.networkId }],
     });
+    expect(JSON.parse(await readFile(file, 'utf8')).sharing.linkedShares).toEqual([expect.objectContaining({ shareId: 'owner-share' })]);
     await expect(revived.directory()).rejects.toMatchObject({ code: 'NETWORK_UNKNOWN' });
     expect((await f.client.request<{ tenants: unknown[] }>('GET', '/tenants')).tenants).toEqual([]);
     await expect(f.client.request('DELETE', '/tenants/' + encodeURIComponent(f.certificate.networkId))).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -989,7 +1282,7 @@ describe('independent V2 relay', () => {
     const mediaId = await f.client.uploadMedia(registered.guestRelayId, ciphertext);
     expect(Buffer.from(decryptMedia(guest.transportPrivateKey, await guestClient.downloadMedia(mediaId))).toString()).toBe('private shared attachment');
     const closed = once(g, 'close');
-    await f.client.request('DELETE', '/grants/' + delegation.id); expect(await closed).toEqual([4410]);
+    await f.client.request('DELETE', '/grants/' + delegation.id); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guestClient.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     await expect(guestClient.downloadMedia(mediaId)).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
@@ -1052,7 +1345,7 @@ describe('independent V2 relay', () => {
     await f.client.request('POST', '/notify', { to: 'member', ciphertext: 'encrypted-notification' });
     expect(delivered).toEqual([expect.objectContaining({ to: 'member', registration: expect.objectContaining({ token: 'test-token' }), ciphertext: 'encrypted-notification' })]);
     const uplink = await member.connect(); f.uplinks.push(uplink);
-    const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410]);
+    const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(member.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
     await f.restart(); await expect(new AgentNetClient(f.relay.url, m.identity, m.certificate, f.rootPublicKey).directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
   });
@@ -1067,7 +1360,7 @@ describe('independent V2 relay', () => {
     const delegation = createDelegation(f.owner, f.certificate, { kind: 'shared-task', resourceId: 'task', guest });
     await f.client.request('POST', '/grants', { delegation });
     const g = await new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, delegation).connect(); f.uplinks.push(g);
-    const guestClosed = once(g, 'close'); g.send('member', Buffer.from([1])); expect(await guestClosed).toEqual([1008]);
+    const guestClosed = once(g, 'close'); g.send('member', Buffer.from([1])); expect(await guestClosed).toEqual([1008, expect.any(String), undefined]);
     // 2026-11-14: relayed datagrams can also arrive on the UDP port; the same scope applies there.
     const member = await m.client.connect(); f.uplinks.push(member);
     const g2 = await new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, delegation).connect(); f.uplinks.push(g2);
@@ -1078,7 +1371,7 @@ describe('independent V2 relay', () => {
     await acked;
     const udpClosed = once(g2, 'close');
     socket.send(encodeUdpUp(g2.udp!, 1n, udpRelayPeerHash('member'), Buffer.from([1])), f.relay.udpAddress!.port, '127.0.0.1');
-    expect(await udpClosed).toEqual([1008]);
+    expect(await udpClosed).toEqual([1008, expect.any(String), undefined]);
   });
 
   it('serves STUN from its own UDP listener without an official traversal server', async () => {
@@ -1102,5 +1395,35 @@ describe('independent V2 relay', () => {
     expect(bytes[25]).toBe(2); expect(bytes.readUInt16BE(26) ^ 0x2112).toBe((socket.address() as { port: number }).port);
     const mask = Buffer.concat([request.subarray(4, 8), request.subarray(8, 20)]);
     expect([...bytes.subarray(28)].map((x, i) => x ^ mask[i])).toEqual([...Buffer.alloc(15), 1]);
+  });
+
+  // 测试价值：验证自建 Agent-Net 中转同步透传可选 remoteDesktopEnabled（presence → roster/directory），
+  // 旧端缺省不伪造 false，且非法类型被 1008 拒绝（protocol-compatibility.md）。tier: integration。
+  it('forwards optional remoteDesktopEnabled in presence and roster while keeping legacy omission and rejecting non-booleans', async () => {
+    const f = await fixture();
+    const a = await f.client.connect(); f.uplinks.push(a);
+    const b = await f.join();
+    const bUp = await b.client.connect(); f.uplinks.push(bUp);
+
+    bUp.presence(true, [], { platform: 'win32', app: 'cindy', appVersion: '0.1.150', remoteDesktopEnabled: false });
+    await vi.waitFor(async () => {
+      const dir = await f.client.directory();
+      expect(dir.find((d) => d.certificate.deviceId === b.identity.deviceId)?.remoteDesktopEnabled).toBe(false);
+    });
+    const dirFalse = await f.client.directory();
+    expect(dirFalse.find((d) => d.certificate.deviceId === f.certificate.deviceId)).not.toHaveProperty('remoteDesktopEnabled');
+
+    bUp.presence(true, [], { platform: 'win32', app: 'cindy', appVersion: '0.1.150', remoteDesktopEnabled: true });
+    await vi.waitFor(async () => {
+      const dir = await f.client.directory();
+      expect(dir.find((d) => d.certificate.deviceId === b.identity.deviceId)?.remoteDesktopEnabled).toBe(true);
+    });
+
+    // Non-boolean remoteDesktopEnabled is rejected with 1008 invalid control.
+    const badClosed = once(bUp, 'close');
+    (bUp as unknown as { ws: { send(data: string): void } }).ws.send(
+      JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
+    );
+    expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
   });
 });
