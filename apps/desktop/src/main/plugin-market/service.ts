@@ -2818,9 +2818,11 @@ export class PluginMarketService {
           (binding.record.serverRoot && binding.record.serverRoot !== context.serverRoot)) {
         throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
       }
+      // The catalog preflight may have renewed the token for this owner.
+      const writeContext = this.reviewContext(owner, target);
       return this.api.putMyReview(target.pluginId, { anonymous: draft.anonymous, stars: draft.stars, text: draft.text,
         installedVersion: binding.ghost.manifest.version,
-        ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, context);
+        ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, writeContext);
     });
   }
 

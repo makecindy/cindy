@@ -91,6 +91,7 @@ const runtime = vi.hoisted(() => ({
       } | null,
   ),
   pluginApiBaseUrl: 'https://plugin.test.invalid' as string | null,
+  accessToken: 'review-test-token',
   session: {
     mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
     dataOwnerId: 'user-1' as string | null,
@@ -105,7 +106,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../authManager.js', () => ({
-  getAccessToken: () => 'review-test-token',
+  getAccessToken: () => runtime.accessToken,
   getAuthState: () => ({
     user: runtime.authIdentity,
     mode: runtime.session.mode,
@@ -360,6 +361,7 @@ afterEach(() => {
   runtime.approvedInstallEvidence.mockReset();
   runtime.approvedInstallEvidence.mockReturnValue(null);
   runtime.pluginApiBaseUrl = 'https://plugin.test.invalid';
+  runtime.accessToken = 'review-test-token';
   runtime.session = {
     mode: 'cloud',
     dataOwnerId: 'user-1',
@@ -6097,7 +6099,7 @@ function recordForTest(
 
 // 生产入口：PluginMarketService 评价方法。实施契约 §4.3 的安装/来源/owner 边界；
 // 现有 service fixture 只覆盖安装与市场读取。最小失败输入：同名异源记录、停用旧版本、
-// 等待目录时切账号。tier: unit，复用已有 harness，不新增模块初始化。
+// 等待目录时切账号或同一账号续期。tier: unit，复用已有 harness，不新增模块初始化。
 describe('Plugin review ownership and installation', () => {
   function reviewHarness(enabled = true) {
     const item = summary({ namespace: null });
@@ -6118,6 +6120,21 @@ describe('Plugin review ownership and installation', () => {
     expect(h.api.putMyReview.mock.calls[0]?.slice(0, 2)).toEqual([PLUGIN_ID,
       { anonymous: true, stars: 4, text: '', installedVersion: '0.9.0', installedReleaseId: 'old-release' }]);
     expect(h.api.myReview).not.toHaveBeenCalled();
+  });
+  it('uses the renewed token when the catalog preflight refreshes the same session', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const resolve = h.api.resolve.getMockImplementation()!;
+    h.api.resolve.mockImplementationOnce(async (...args) => {
+      runtime.accessToken = 'review-test-token-renewed';
+      return resolve(...args);
+    });
+
+    await h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' });
+
+    expect(h.api.putMyReview).toHaveBeenCalledWith(PLUGIN_ID, expect.any(Object), expect.objectContaining({
+      token: 'review-test-token-renewed', serverRoot: target.serverRoot,
+    }));
   });
   it.each([
     { serverRoot: 'https://other.invalid' },
