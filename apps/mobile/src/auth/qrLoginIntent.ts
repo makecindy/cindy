@@ -28,6 +28,7 @@ export interface QrLoginIntent {
 }
 
 let pending: QrLoginIntent | null = null;
+let pendingConsentRequired = false;
 let sequence = 0;
 let expiry: ReturnType<typeof setTimeout> | undefined;
 let qrAddAccountSessionId = 0;
@@ -40,6 +41,7 @@ function notify(): void {
 
 function release(): void {
   pending = null;
+  pendingConsentRequired = false;
   clearTimeout(expiry);
   expiry = undefined;
 }
@@ -110,12 +112,23 @@ export function receiveQrLoginIntent(path: string): boolean {
 }
 
 /** 取走并清空当前待处理的扫码登录链接（一次消费）。 */
-export function takePendingQrLoginIntent(): QrLoginIntent | null {
-  if (!pending) return null;
+export function takePendingQrLoginIntent(expectedId?: number): QrLoginIntent | null {
+  if (!pending || (expectedId !== undefined && pending.id !== expectedId)) return null;
   const next = pending;
   release();
   notify();
   return next;
+}
+
+export function takeQrLoginIntentForNavigation(expectedId: number, isAuthenticated: boolean): QrLoginIntent | null {
+  if (pending?.id !== expectedId) return null;
+  if (!isAuthenticated && pending.payload) {
+    pendingConsentRequired = true;
+    return null;
+  }
+  const consentWasRequired = pendingConsentRequired;
+  const intent = takePendingQrLoginIntent(expectedId);
+  return consentWasRequired ? null : intent;
 }
 
 export function clearQrLoginIntent(): void {

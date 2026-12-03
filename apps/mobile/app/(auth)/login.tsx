@@ -2,7 +2,7 @@ import type { ViewInstance } from 'react-native';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { resolveLoginGroupPlacement } from '@/auth/loginGroupPlacement';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useRouter } from 'expo-router';
 import { X } from 'lucide-react-native';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { hasNativeLoginButtons, LoginNativeButton } from '@/components/LoginNativeButton';
@@ -29,6 +29,7 @@ import {
 import { AuthApiError, isValidEmail } from '@cindy/auth-client';
 import { authErrorText, getAuthLocale, loginText } from '@/auth/loginMessages';
 import { isQrScanSupported } from '@/auth/qrScanSupport';
+import { takePendingQrLoginIntent, usePendingQrLoginIntent } from '@/auth/qrLoginIntent';
 import { canResumePendingConsent, makeConsentStamp, type ConsentStamp } from '@/auth/consentGate';
 import { acceptPrivacyConsent } from '@/analytics/analyticsConsentStore';
 import { initMobileTapdb } from '@/analytics/mobileTapdb';
@@ -196,7 +197,15 @@ export function LoginScreen({
      手机端无游客登录(远程连接客户端必须有账号,产品拍板 2026-07-24)。
      pending 动作只存本组件(不进 AuthContext 状态机;仓规 9)。 ── */
   const [consentAccepted, setConsentAccepted] = useState(false);
-  const [consentDialogOpen, setConsentDialogOpen] = useState(false);
+  const [manualConsentDialogOpen, setConsentDialogOpen] = useState(false);
+  const pendingQrLogin = usePendingQrLoginIntent();
+  const focused = useIsFocused();
+  const qrConsentId = !manualConsentDialogOpen && focused && !additionalAccount &&
+    auth.initialized && !auth.recoveringSession && !auth.isAuthenticated && !auth.isBusy &&
+    !realmConfirmation && !auth.captchaChallenge && pendingQrLogin?.payload
+    ? pendingQrLogin.id
+    : undefined;
+  const consentDialogOpen = manualConsentDialogOpen || qrConsentId !== undefined;
   // pending 带开门时刻快照(stamp),同意时复验防陈旧续接(codex 审查 P1;consentGate 单测覆盖)
   const pendingConsentAction = useRef<{
     action: () => void;
@@ -256,10 +265,20 @@ export function LoginScreen({
     pendingConsentAction.current = null;
     setConsentDialogOpen(false);
   };
+  const agreeQrConsent = () => {
+    if (qrConsentId === undefined) return;
+    const intent = takePendingQrLoginIntent(qrConsentId);
+    if (!intent?.payload) return;
+    agreeConsent();
+    void auth.beginQrLogin(intent.payload);
+  };
+  const dismissQrConsent = () => {
+    if (qrConsentId !== undefined) takePendingQrLoginIntent(qrConsentId);
+  };
   // 弹窗打开期间登录上下文漂移(认证完成/步骤切换)→ 自动收窗弃 pending,
   // 避免用户对着一个已失效来源视图的弹窗做决定
   useEffect(() => {
-    if (!consentDialogOpen) return;
+    if (!manualConsentDialogOpen) return;
     const pending = pendingConsentAction.current;
     const current = makeConsentStamp(
       auth.loginState?.step,
@@ -275,7 +294,7 @@ export function LoginScreen({
     }
   }, [
     additionalAccount,
-    consentDialogOpen,
+    manualConsentDialogOpen,
     auth.isAuthenticated,
     auth.isBusy,
     auth.loginState?.step,
@@ -1613,8 +1632,8 @@ export function LoginScreen({
           body={loginText('consentDialogBody')}
           agreeLabel={loginText('consentAgree')}
           disagreeLabel={loginText('consentDisagree')}
-          onAgree={agreeConsent}
-          onDisagree={dismissConsent}
+          onAgree={qrConsentId === undefined ? agreeConsent : agreeQrConsent}
+          onDisagree={qrConsentId === undefined ? dismissConsent : dismissQrConsent}
           onOpenTerms={() => openLegalLink('terms')}
           onOpenPrivacy={() => openLegalLink('privacy')}
         />

@@ -7,6 +7,7 @@ import {
   getQrAddAccountSessionId,
   useQrAddAccountSessionId,
 } from '@/auth/qrLoginIntent';
+import { goBackGuarded } from '@/utils/backGuard';
 import { LoginScreen } from './(auth)/login';
 
 export default function AddAccountScreen() {
@@ -58,8 +59,8 @@ export default function AddAccountScreen() {
               return;
             }
             clearQrAddAccountSession(closingQrSessionId);
-            if (isFromQr && router.canGoBack?.()) router.back();
-            else router.replace(isFromQr ? '/' : '/devices');
+            if (isFromQr) goBackGuarded(router);
+            else router.replace('/devices');
           },
           () => { closeStartedRef.current = false; },
         );
