@@ -309,6 +309,11 @@ export async function applyScheduledBaselineSelection(input: {
       providerId: nextProviderId,
       effort: nextEffort ?? null,
       fastMode: nextFastMode,
+      ...(baselineAgent === 'pi' ? {
+        thinking: atomicSelection?.thinking ?? (
+          model === baseline.model && nextProviderId === baseline.providerId ? baseline.thinking : undefined
+        ),
+      } : {}),
     },
     rawScheduledModelBaseline,
   );

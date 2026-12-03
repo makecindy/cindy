@@ -16,6 +16,7 @@ export interface ScheduledModelSelection {
   providerId: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
+  thinking?: boolean;
   /** Restored when returning from a temporary scheduled switch that narrowed permissionMode. */
   permissionMode?: ScheduledModelBaseline['permissionMode'];
 }
@@ -23,6 +24,9 @@ export interface ScheduledModelSelection {
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {
   agentKind: AgentKind;
 };
+
+export type ScheduledModelPreferencePatch = Partial<Pick<ScheduledModelSelection,
+  'model' | 'providerId' | 'effort' | 'fastMode' | 'thinking'>>;
 
 export interface ScheduledModelSelectionLease {
   release: () => void;

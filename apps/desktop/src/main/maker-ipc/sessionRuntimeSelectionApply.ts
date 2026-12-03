@@ -71,7 +71,7 @@ import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../mod
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
-import type { ScheduledModelSelection } from './scheduledModelSelection.js';
+import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
 
 /** Moved from register.ts (registerMakerIpc). */
 export type InternalRuntimeSelectionOptions = {
@@ -162,7 +162,7 @@ export interface SessionRuntimeSelectionPorts {
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
-  updateScheduledPreference: (sessionId: string, patch: { model?: string; providerId?: string | null; effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null) => Promise<unknown>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;
   localModelWindowSwitchErrorCode: (code: IpcErrorCode) => IpcErrorCode;
@@ -192,7 +192,7 @@ export interface AgentDeviceRuntimeSelectionInput {
   sessionId: string;
   model: string;
   providerId: unknown;
-  atomicSelection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast' } | undefined;
+  atomicSelection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean } | undefined;
   /** 渲染端按那台的目录确认过的目标上下文窗口(换到更小窗口的模型时)。 */
   confirmedContextWindow?: number;
   internalOptions: InternalRuntimeSelectionOptions;

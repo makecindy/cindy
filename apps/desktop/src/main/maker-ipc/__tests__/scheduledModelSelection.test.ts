@@ -1439,6 +1439,43 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
     }
   });
 
+  it.each([true, false])('restores an explicit Pi thinking choice (%s) from the persisted baseline', async thinking => {
+    const baseline: ScheduledModelSelection = {
+      agentKind: 'pi', agentDeviceId: null, model: 'owner-pi', providerId: 'pi-provider', effort: 'high', fastMode: false,
+    };
+    const targetModel = { id: 'next-pi', name: 'Next Pi', mode: 'chat', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false } as CatalogModel;
+    const piProvider = { ...provider('pi-provider'), agents: ['pi'], models: { pi: [targetModel] } } satisfies ProviderView;
+    const harness = await setupSetModelHarness({
+      agentKind: 'pi', model: 'temporary-pi', providerId: 'temporary-provider',
+      scheduledModelBaseline: JSON.stringify({ ...baseline, agentDeviceId: 'studio', scopeId: 'sched-pi' }),
+    }, { remoteProviders: [piProvider] });
+    try {
+      await expect(harness.handleSetModel(harness.id, targetModel.id, 'pi-provider', undefined,
+        { effort: 'high', fastMode: false, thinking }, { source: 'user' })).resolves.toMatchObject({ persistedRoute: true });
+      expect(harness.runtimeSetModel).not.toHaveBeenCalled();
+      const scope = createScheduledModelScope({
+        createId: () => 'unused',
+        read: async () => ({ profile: selection, baseline: harness.row.scheduledModelBaseline }),
+        write: async (_id, saved) => { harness.row.scheduledModelBaseline = saved ? JSON.stringify(saved) : null; },
+        isBusy: () => false,
+        apply: async (_id, saved) => applyScheduledModelSelection(saved, {
+          getTarget: async () => ({ agentKind: 'pi', agentDeviceId: null, status: 'active' }),
+          isBusy: () => false,
+          resolveSelection: async (route) => resolveScheduledModelSelection(route, [piProvider]),
+          switchHarness: async (route) => {
+            expect(route).toMatchObject({ model: targetModel.id, thinking });
+            return { engineReady: true };
+          },
+          applyModel: async (route) => { expect(route).toMatchObject({ model: targetModel.id, thinking }); },
+        }),
+      });
+      await scope.restore(harness.id);
+      expect(harness.row.scheduledModelBaseline).toBeNull();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
   it('still allows switchSessionAgent -> selectSameAgentModel to stage a pick targeting the temporary DB engine', async () => {
     const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const initialBaseline = JSON.stringify({

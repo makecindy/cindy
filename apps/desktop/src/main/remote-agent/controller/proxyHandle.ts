@@ -599,6 +599,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         state = { ...state, model, ...(opts?.effort ? { effort: opts.effort } : {}) };
       }
       deps.onModel?.(model, opts);
+      if (opts?.thinkingEnabled !== undefined) deps.onThinkingEnabled?.(opts.thinkingEnabled);
     },
     // 已让出名额时下一次连回本来就是带新模型的冷启动接回，不用另外重建。
     requiresModelSwitchRebuild: async (model: string, opts?: Parameters<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>[1]) => {
