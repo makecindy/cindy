@@ -22,6 +22,38 @@ const point = read('control-point.json');
 
 afterEach(() => vi.useRealTimers());
 
+// Active memory search always returns allow on errors, so action alone
+// cannot distinguish an intentional reply from gateway degradation.
+it.each([
+  ['explicit allow', { action: 'allow' }, false],
+  ['unsupported verdict', { action: 'block' }, true],
+  ['deadline', 'timeout', true],
+] as const)('reports memory search %s', async (_name, reply, failure) => {
+  const ghost: InstalledGhost = { ...approved, manifest: { ...approved.manifest, subscribe: { hooks: ['will-search-memory'] } } };
+  vi.useFakeTimers();
+  const pending = simulateForgePlugin({
+    instanceId, scenario: { kind: 'control-point', name: 'will-search-memory', data: { query: 'Example', limit: 1 }, reply },
+  }, { isCurrent: () => true, readInstall: () => ghost });
+  await vi.runAllTimersAsync();
+  await expect(pending).resolves.toMatchObject({ ok: true, wouldDeliver: true, resultType: 'allow', failure, timedOut: reply === 'timeout' });
+});
+
+it.each([
+  ['codex', 'allow', 'allow', true],
+  ['codex', 'block', 'deny', true],
+  ['codex', 'skip-optimization', 'skip-optimization', true],
+  ['pi', 'skip-optimization', 'tool', false],
+] as const)('reports host tool result validation for %s with %s policy', async (engine, onFailure, resultType, failure) => {
+  const ghost: InstalledGhost = { ...approved, manifest: { ...approved.manifest, subscribe: { hooks: ['did-tool-result'] } } };
+  await expect(simulateForgePlugin({
+    instanceId, scenario: {
+      kind: 'control-point', name: 'did-tool-result', onFailure,
+      data: { engine, toolName: 'ExampleTool', input: {}, result: 'sample' },
+      reply: { action: 'tool', tool: { result: { content: [] } } },
+    },
+  }, { isCurrent: () => true, readInstall: () => ghost })).resolves.toMatchObject({ ok: true, resultType, failure });
+});
+
 // Unit: the Forge report identifies where a simulated tool outcome failed
 // even when different failures produce the same native decision.
 it.each([

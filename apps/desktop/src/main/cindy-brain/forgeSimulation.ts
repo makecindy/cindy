@@ -127,6 +127,8 @@ export async function simulateForgePlugin(
 
   let running = scenario.kind === 'control-point' || scenario.runtime !== 'asleep';
   let wouldDeliver = false;
+  let failure = false;
+  let timedOut = false;
   // The replay never acts on its snapshot. Check the live installation at the
   // simulated pipe and again before releasing the answer, rather than doing
   // repeated filesystem projections inside the gateway's synchronous routing.
@@ -146,6 +148,10 @@ export async function simulateForgePlugin(
     },
     now: Date.now,
     ownerScope: { capture: () => undefined, isCurrent: ownerCurrent, isStable: ownerCurrent },
+    onControlPointFailure: kind => {
+      failure = true;
+      if (kind === 'timeout') timedOut = true;
+    },
   });
 
   if (scenario.kind === 'event') {
@@ -167,15 +173,12 @@ export async function simulateForgePlugin(
   }
   const data = controlData(scenario);
   const target = { pluginId: instanceId, onFailure };
-  const timedOut = () => wouldDeliver && scenario.reply === 'timeout';
   const timeout = (ms?: number) => scenario.reply === 'timeout' ? 1 : ms;
   let resultType: GhostRuntimeControlPointResult['action'] | 'none' | 'ask' | 'deny' = 'none';
-  let failure = false;
   if (!isRuntimePluginPoint(point)) {
     if (scenario.selection !== 'none') {
       const result = await gateway.screenControlPoint(point, data, target, timeout());
       resultType = result.action;
-      failure = 'failure' in result && result.failure;
     }
   } else {
     const selected: RuntimePluginSettings = scenario.selection === undefined || scenario.selection === 'task'
@@ -187,11 +190,8 @@ export async function simulateForgePlugin(
       readSettings: () => settings,
       readTaskSettings: () => selected,
       captureOwner: () => ownerCurrent,
-      screen: async (name, input, selection, ms) => {
-        const answer = await gateway.screenControlPoint(name, input, selection, timeout(ms));
-        if (!toolPoint && 'failure' in answer && answer.failure) failure = true;
-        return answer;
-      },
+      screen: (name, input, selection, ms) => gateway.screenControlPoint(name, input, selection, timeout(ms)),
+      onHostFailure: () => { failure = true; },
     });
     if (toolPoint) {
       if (settings?.[point]?.length) {
@@ -199,16 +199,13 @@ export async function simulateForgePlugin(
           const tools = createPluginToolLifecycle({
             readSettings: () => settings,
             control: () => control,
-            onVerdictFailure: () => { failure = true; },
           });
           const result = await tools.run(sessionId, data as GhostToolPointData, signal);
           resultType = result.degraded ? 'skip-optimization' : result.decision ??
             (Object.keys(result).length > 0 ? 'tool' : 'allow');
-          failure ||= result.degraded === true || timedOut();
         } catch (error) {
           if (!(error instanceof RuntimePluginControlError)) throw error;
           resultType = error.action;
-          failure = error.failure;
         }
       }
     } else try {
@@ -227,12 +224,11 @@ export async function simulateForgePlugin(
     } catch (error) {
       if (!(error instanceof RuntimePluginControlError)) throw error;
       resultType = error.action;
-      failure = error.failure;
     }
   }
   if (!currentInstall()) return authorityChanged();
   return {
-    ok: true, wouldDeliver, resultType, failure, timedOut: timedOut(),
+    ok: true, wouldDeliver, resultType, failure, timedOut,
     ...(resultType === 'route' ? { requiresHostValidation: true } : {}),
   };
 }
