@@ -1357,6 +1357,10 @@ function markdownEscaped(text: string, index: number): boolean {
 function markdownInlineBlockBoundaries(text: string): Set<number> {
   const boundaries = new Set<number>();
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
+  const startsBlock = (content: string) => heading.test(content) ||
+    /^ {0,3}(?:=+|-+)[ \t]*$/.test(content) ||
+    /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content) ||
+    /^ {0,3}(?:`{3,}|~{3,})/.test(content);
   let previous: { content: string; quoteDepth: number } | undefined;
   let listIndents: number[] = [];
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
@@ -1365,6 +1369,10 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
     let quoteDepth = quote.replace(/[^>]/g, "").length;
     let content = line[0].slice(quote.length).replace(/\r?\n$/, "");
     const indent = quote.length + (content.match(/^[ \t]*/)?.[0].length ?? 0);
+    if (previous && content.trim() && (!previous.content.trim() ||
+      startsBlock(previous.content) || startsBlock(content))) {
+      while (listIndents.length && listIndents[listIndents.length - 1] > indent) listIndents.pop();
+    }
     // List continuation indentation is a container, not an indented code
     // block. Keep all nesting levels so a four-space nested heading is seen.
     let low = 0;
@@ -1399,9 +1407,7 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
     if (previous && quoteDepth !== previous.quoteDepth && !startsList) listIndents = [];
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
       (quoteDepth > 0 && quoteDepth !== previous.quoteDepth) ||
-      heading.test(previous.content) || heading.test(content) ||
-      /^ {0,3}(?:=+|-+)[ \t]*$/.test(content) ||
-      /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content))) {
+      startsBlock(previous.content) || startsBlock(content))) {
       boundaries.add(line.index - 1);
     }
     previous = { content, quoteDepth };
