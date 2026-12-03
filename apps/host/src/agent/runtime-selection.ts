@@ -328,9 +328,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionPatched,
     projectModelGroupBinding,
   }));
-  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline) => {
+  const broadcastSessionRuntimeProjection: typeof publishProjection = (id, baseline, opts) => {
     settlement.observeControl(id);
-    return publishProjection(id, baseline);
+    return publishProjection(id, baseline, opts);
   };
   // The task read projector (register.ts setSessionRuntimeProjector), which bindHostSessionRuntimeHooks
   // installs: every task read shows what the task runs on, an accepted runtime override included.

@@ -12977,7 +12977,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? isNull(sessions.scheduledModelBaseline) : eq(sessions.scheduledModelBaseline, expectedBaseline)))
         .returning({ id: sessions.id });
       if (!updated.length) return false;
-      await broadcastSessionRuntimeProjection(sessionId);
+      await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return true;
     },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||

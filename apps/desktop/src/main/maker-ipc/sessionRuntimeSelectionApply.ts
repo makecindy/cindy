@@ -23,6 +23,7 @@ import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists } from '../maker-host/custom-provider-store.js';
@@ -200,6 +201,7 @@ export interface AgentDeviceRuntimeSelectionInput {
     agentDeviceId: string | null;
     model: string | null;
     sdkSessionId: string | null;
+    scheduledModelBaseline?: string | null;
   };
   assertRuntimeOwnerCurrent(): void;
   assertSharedTaskCurrent: { admit(): void };
@@ -382,6 +384,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           workingDir: sessions.workingDir,
           contextTokens: sessions.contextTokens,
           contextWindow: sessions.contextWindow,
+          scheduledModelBaseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
@@ -725,6 +728,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           previousIntent.targetAgentKind === dbToMakerAgentKind(runtimeStatus.agentKind) &&
           previousIntent.providerId === selectedProviderId ? previousIntent.confirmedContextWindow : undefined);
         const deviceLinkModelSelectionOrigin = readDeviceLinkModelSelectionOrigin();
+        const scheduledBaseline = parseScheduledModelBaseline(runtimeStatus.scheduledModelBaseline);
+        const currentAgentDeviceId = runtimeStatus.agentDeviceId ?? null;
+        const projectedAgentDeviceId =
+          scheduledBaseline?.agentDeviceId !== undefined
+            ? scheduledBaseline.agentDeviceId
+            : currentAgentDeviceId;
         const intent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
           ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
@@ -738,6 +747,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           providerId: effectiveProviderId === undefined ? currentProviderId : effectiveProviderId,
           effort: atomicSelection ? atomicSelection.effort ?? undefined : runtimeStatus.effort ?? undefined,
           fastMode: atomicSelection?.fastMode ?? runtimeStatus.fastMode,
+          ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
         };
