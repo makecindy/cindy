@@ -115,7 +115,11 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     const result = await invalidateLocalUserPromptRuntimes(maker);
     // codex 标记写入在资格判定内 await，完成顺序不再稳定：按集合比较。
     expect([...result.requestedSessionIds].sort()).toEqual(['clean', 'with-task', 'with-wake']);
-    expect(maker.closeCalls.map((call) => call.id).sort()).toEqual(['clean', 'with-task', 'with-wake']);
+    expect(maker.closeCalls.map((call) => call.id).sort()).toEqual([
+      'clean',
+      'with-task',
+      'with-wake',
+    ]);
     for (const call of maker.closeCalls) {
       expect(call.opts).toEqual({ afterCurrentTurn: true, soft: true });
     }
