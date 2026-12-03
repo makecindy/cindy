@@ -1,63 +1,30 @@
-import { readFileSync } from 'node:fs';
-import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../../remote-agent/controller/deviceCatalog';
+import { clearSessionProvider } from '../../maker-host/session-provider-store';
 import { estimateHandoffTokens } from '../agentHandoff';
+import { createAgentDeviceRuntimeSelection } from '../agentDeviceRuntimeSelection';
 import { createContextOverflowRollover } from '../contextOverflowRollover';
 import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, projectPendingAgentSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
-import { readDeviceLinkModelSelectionOrigin, runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
-import type { createSharedTaskPendingSelectionGuard } from '../sharedTaskSetting';
-import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement';
 import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
 import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
-import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState, deferSessionRuntimeAxisMutation,
-  getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange,
-  recordUserSessionRuntimeMutation, resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation,
-  type SessionRuntimeProfile } from '../sessionRuntimeControl';
+import { createSelectSameAgentModel } from '../sessionRuntimeSelectionLanding';
+import type { ApplySessionRuntimeSelection } from '../sessionRuntimeSelectionApply';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState,
+  getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
-// Run the production remote-selection adapter, send boundary and window rollover
-// together. Only device I/O, native processes and persistent writes are replaced.
-const source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
-  ts.ScriptTarget.Latest, true);
-let remoteSelection = '';
-let selectionAdapter = '';
-function visit(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'applyAgentDeviceRuntimeSelection') {
-    remoteSelection = node.initializer!.getText(source);
-  }
-  ts.forEachChild(node, visit);
-}
-visit(source);
-
-// selectSameAgentModel moved verbatim into sessionRuntimeSelectionLanding.ts: the adapter is the function
-// createSelectSameAgentModel returns, with the same names (throwIpcError, applySessionRuntimeSelection).
-function landingSelectionAdapter(): string {
-  const landing = ts.createSourceFile('sessionRuntimeSelectionLanding.ts',
-    readFileSync(new URL('../sessionRuntimeSelectionLanding.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-  let adapter = '';
-  const find = (node: ts.Node) => {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === 'createSelectSameAgentModel') {
-      const returned = node.body?.statements.find(ts.isReturnStatement);
-      adapter = returned?.expression?.getText(landing) ?? '';
-    }
-    ts.forEachChild(node, find);
-  };
-  find(landing);
-  return adapter;
-}
-selectionAdapter = landingSelectionAdapter();
-const compile = (expression: string, bindings: Record<string, unknown>) => {
-  const js = ts.transpileModule(`return ${expression};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-};
+beforeEach(() => {
+  clearSessionProvider('s1');
+  clearSessionRuntimeControlState('s1');
+});
 
 function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'worker', cold = false) {
   const agentKind = agent === 'cc' ? 'claude-code' : agent;
   const state = { tokens: 1000, window: 200000, verified: true };
-  const row = { status: 'active', orcaRole: role, agentKind: agent, model: 'old', providerId: 'provider',
+  const row = { source: null, status: 'active', orcaRole: role, agentKind: agent, model: 'old', providerId: 'provider',
     agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native', clearedAt: null };
   const runtime = { isTurnRunning: () => false, getUsageSnapshot: () => ({ contextTokens: state.tokens, contextWindow: 1000000 }),
     setModel: vi.fn(), setFastMode: vi.fn(), requiresModelSwitchRebuild: vi.fn(async () => false) };
@@ -86,33 +53,23 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
     } as unknown as ProviderView],
   }));
   const persist = vi.fn(async () => {});
-  const throwIpcError = (code: string, message: string): never => { throw new Error(`[${code}] ${message}`); };
-  const accept = vi.fn(() => 1);
   const bindings = {
-    acceptSessionRuntimeMutation: accept, broadcastSessionPatched: vi.fn(),
+    broadcastSessionPatched: vi.fn(),
     maker: { getSession: () => live, closeSession: close }, agentSwitchPending: pending,
-    hasSessionProvider: () => false, getSessionProvider: () => 'provider', normalizeSessionProviderId: (id: unknown) => id,
-    dbToMakerAgentKind: () => agentKind, isSessionInTurn: () => false,
-    assertAgentDeviceRouteUsable: vi.fn(async () => {}), readUsableAgentDeviceCatalog: readProviders,
-    resolveDeviceHandoffWindow, resolveDesktopHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
-    readDeviceLinkModelSelectionOrigin, isProviderShareAgentDeviceId: () => false,
-    agentSwitchDeps: { onPendingSwitchChanged: vi.fn() }, projectPendingAgentSwitchIntent,
+    isSessionInTurn: () => false,
+    assertAgentDeviceRouteUsable: vi.fn(async () => null), readUsableAgentDeviceCatalog: readProviders,
+    resolveHandoffWindow: async () => null, contextOverflowRolloverHolder: rollover,
+    agentSwitchDeps: { onPendingSwitchChanged: vi.fn() },
     wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist,
     updateScheduledPreference: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
-    unbindModelGroupSession: vi.fn(),
-    isDeviceLinkInvoke: () => false, markRemoteSettingPersistedInsideHandler: vi.fn(),
-    setSessionProvider: vi.fn(), setSessionEffort: vi.fn(), setSessionFastMode: vi.fn(), getSessionEffort: () => 'high',
-    recordUserSessionRuntimeMutation: () => 1, broadcastSessionRuntimeProjection: async () => {},
-    recordSessionRuntimeRouteChange: vi.fn(),
-    withRehydrateCloseSuppressed: async (_id: string, run: () => unknown) => run(), throwIpcError, log,
+    markRemoteSettingPersistedInsideHandler: vi.fn(),
+    broadcastSessionRuntimeProjection: async () => {}, log,
   };
-  const applyRemote = compile(remoteSelection, bindings);
+  const applyRemote = createAgentDeviceRuntimeSelection(() => bindings as unknown as ReturnType<Parameters<typeof createAgentDeviceRuntimeSelection>[0]>);
   const assertRuntimeOwnerCurrent = vi.fn();
-  const selectSameAgentModel = compile(selectionAdapter, { throwIpcError,
-    applySessionRuntimeSelection: (sessionId: string, model: string, providerId: unknown,
-      selection: { effort: string; fastMode: boolean; confirmedContextWindow?: number },
-      internalOptions: { pendingSelectionAccess?: ReturnType<typeof createSharedTaskPendingSelectionGuard> }) => applyRemote({
+  const selectSameAgentModel = createSelectSameAgentModel({
+    applySessionRuntimeSelection: (sessionId, model, providerId, selection, internalOptions) => applyRemote({
       sessionId, model, providerId, atomicSelection: selection, internalOptions, runtimeStatus: row,
       confirmedContextWindow: selection.confirmedContextWindow,
       assertRuntimeOwnerCurrent: () => { internalOptions.pendingSelectionAccess?.(); assertRuntimeOwnerCurrent(); },
@@ -129,7 +86,7 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
   const fallback = () => applyRemote({ sessionId: 's1', model: 'new', providerId: 'other',
     atomicSelection: { effort: 'high', fastMode: true }, internalOptions: { source: 'fallback' }, runtimeStatus: row,
     assertRuntimeOwnerCurrent, assertSharedTaskCurrent: { admit: vi.fn() }, supersededByOwnerBoundary: () => false });
-  return { state, stage, fallback, accept, history,
+  return { state, stage, fallback, history,
     send: (nextInputChars?: number) => applyPendingAgentSwitchIfIdle(deps, 's1', { nextInputChars }),
     readProviders, pending, runtime, close, rebuild, persist, rollover, drainPersistQueue, assertRuntimeOwnerCurrent };
 }
@@ -351,8 +308,9 @@ it('applies same-location fallback to the remote runtime and retains its executi
   expect(h.runtime.setModel).toHaveBeenCalledWith('new', { providerId: 'other', effort: 'high' });
   expect(h.runtime.setFastMode).toHaveBeenCalledWith(true);
   expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', providerId: 'other' }), undefined);
-  expect(h.accept).toHaveBeenCalledWith(expect.objectContaining({ source: 'fallback',
-    profile: expect.objectContaining({ agentDeviceId: 'executor', providerId: 'other', model: 'new' }) }));
+  expect(getSessionRuntimeControlSnapshot('s1').effectiveOverride).toMatchObject({
+    agentDeviceId: 'executor', providerId: 'other', model: 'new',
+  });
 });
 
 // set_session_runtime → the production runtime writer → register.ts's remote-Agent selection →
@@ -366,7 +324,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
   function setupTool() {
     clearSessionRuntimeControlState('s1');
     const state = { inTurn: true };
-    const row = { status: 'active', orcaRole: 'worker', agentKind: 'codex', model: 'old', providerId: 'provider',
+    const row = { source: null, status: 'active', orcaRole: 'worker', agentKind: 'codex', model: 'old', providerId: 'provider',
       agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native' };
     const runtime = { setModel: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn(),
       requiresModelSwitchRebuild: vi.fn(async () => false) };
@@ -375,22 +333,15 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       id: 'provider', connected: true, routing: { codex: {} },
       models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] },
     } as unknown as ProviderView] }));
-    const throwIpcError = (code: string, message: string): never => { throw Object.assign(new Error(message), { code }); };
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
-    const applyRemote = compile(remoteSelection, {
-      acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
-      getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
-      resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation, findCatalogModel, effectiveSourceIdForModel,
+    const applyRemote = createAgentDeviceRuntimeSelection(() => ({
       maker: { getSession: () => runtime }, agentSwitchPending: createPendingAgentSwitchRegistry(),
-      hasSessionProvider: () => false, getSessionProvider: () => 'provider', normalizeSessionProviderId: (id: unknown) => id,
-      dbToMakerAgentKind: () => 'codex', isSessionInTurn: () => state.inTurn, readUsableAgentDeviceCatalog: catalog,
-      isProviderShareAgentDeviceId: () => false, contextOverflowRolloverHolder: null,
+      isSessionInTurn: () => state.inTurn, readUsableAgentDeviceCatalog: catalog,
+      contextOverflowRolloverHolder: null, resolveHandoffWindow: async () => null,
       wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist, broadcastSessionPatched: vi.fn(),
-      setSessionProvider: vi.fn(), setSessionEffort: vi.fn(), setSessionFastMode: vi.fn(), getSessionEffort: () => 'high',
-      broadcastSessionRuntimeProjection: async () => {}, throwIpcError, log,
-    });
-    const applySessionRuntimeSelection = (sessionId: string, model: string, providerId: unknown,
-      selection: { effort: SessionRuntimeProfile['effort']; fastMode: boolean }, internalOptions: Record<string, unknown>) => applyRemote({
+      broadcastSessionRuntimeProjection: async () => {}, log,
+    }) as unknown as ReturnType<Parameters<typeof createAgentDeviceRuntimeSelection>[0]>);
+    const applySessionRuntimeSelection: ApplySessionRuntimeSelection = (sessionId, model, providerId, selection, internalOptions) => applyRemote({
       sessionId, model, providerId, atomicSelection: selection, internalOptions, runtimeStatus: row,
       assertRuntimeOwnerCurrent: () => {}, assertSharedTaskCurrent: { admit: () => {} }, supersededByOwnerBoundary: () => false,
     });
@@ -408,7 +359,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       agentSwitchPending: createPendingAgentSwitchRegistry(), applySessionRuntimeSelection,
       readSessionRuntimeProfiles: async () => ({ effective: effective(), control: getSessionRuntimeControlSnapshot('s1') }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
-      updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      keepSessionTaskChoice: async () => {},
       // As register.ts binds it.
       settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
     } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
@@ -448,7 +399,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     const h = setupTool();
 
     expect(await h.set({ effort: 'max' })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE',
-      message: 'effort "max" is unavailable for model "old"' });
+      message: '[INVALID_PARAMS] effort "max" is unavailable for model "old"' });
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 0, pending: null });
   });
 

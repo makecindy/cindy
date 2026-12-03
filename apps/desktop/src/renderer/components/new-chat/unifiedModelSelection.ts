@@ -479,10 +479,7 @@ export function buildUnifiedRail(
   providerOrder?: readonly string[],
 ): UnifiedRailItem[] {
   const items: UnifiedRailItem[] = [];
-  // 最近 / ★ 常驻(设计稿 renderRail:collection 永远在第一格,空收藏点进去看空态引导)——
-  // 只在有数据时出现会让功能不可发现(Chris 2026-08-13 实测:「分类栏直接砍了?」)。
-  items.push({ kind: 'recent' });
-  items.push({ kind: 'favorites' });
+  // 「最近使用」与「收藏」收进「全部」格里的上方二级页签(2026-12-01 用户裁决)，左栏从「全部」起步。
   if (sessionAgent) items.push({ kind: 'engine', agent: sessionAgent });
   items.push({ kind: 'all' });
   const seen = new Set<string>();
@@ -494,8 +491,8 @@ export function buildUnifiedRail(
   }
   const ordered =
     providerOrder === undefined ? firstSeen : applyProviderOrderIds(firstSeen, providerOrder);
-  // 合并了整个供应商的路由排在普通供应商前面：它们与「智能路由」那一格是一组(侧栏在这组后面画分隔线)。
-  for (const providerId of [...ordered.filter(isSourceRouteProviderId), ...ordered.filter((id) => !isSourceRouteProviderId(id))]) {
+  // 合并了整个供应商的路由不占左栏：它们收在「智能路由」那一格里(2026-11-30 用户裁决)，成员照常各占一格。
+  for (const providerId of ordered.filter((id) => !isSourceRouteProviderId(id))) {
     items.push({ kind: 'provider', providerId });
   }
   return items;
@@ -625,8 +622,10 @@ function clusterByProvider(
     }
     cluster.push(entry);
   }
-  const ordered =
+  const byOrder =
     providerOrder === undefined ? clusterOrder : applyProviderOrderIds(clusterOrder, providerOrder);
+  // 合并后的供应商排在普通供应商前面(「全部」里同一个模型会出现两次：先是交给路由的那一行，再是只用某一家的)。
+  const ordered = [...byOrder.filter(isSourceRouteProviderId), ...byOrder.filter((id) => !isSourceRouteProviderId(id))];
   return ordered.map((providerId) => ({
     providerId,
     items: [...clusters.get(providerId)!].sort(
@@ -748,10 +747,11 @@ export function buildUnifiedListSections(args: {
    */
   const resolvePool = args.resolveEntries ?? entries;
   const resolveStoredEntry = (providerId: string, modelId: string) => {
-    const direct = resolveStoredModelEntry(resolvePool, providerId, modelId);
-    if (direct) return direct;
+    // 先看别名：存的成员已并进一条合并的供应商时，这条记录算作交给路由，落在合并后的那一行(成员自己那一行也在列表里，
+    // 不先看别名就会悄悄变成「只用这一家」)。
     const alias = args.resolveStoredProviderAlias?.(providerId, modelId);
-    return alias ? resolveStoredModelEntry(resolvePool, alias.providerId, alias.modelId) : null;
+    const aliased = alias ? resolveStoredModelEntry(resolvePool, alias.providerId, alias.modelId) : null;
+    return aliased ?? resolveStoredModelEntry(resolvePool, providerId, modelId);
   };
 
   const sections: UnifiedListSection[] = [];

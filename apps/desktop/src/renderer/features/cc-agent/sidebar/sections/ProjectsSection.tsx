@@ -70,7 +70,7 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from '../../hooks/useRemoteHostProjectOrders';
-import { SortableList } from '@/components/sidebar/SortableList';
+import { SortableList, type SortableReorderMove } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
@@ -82,8 +82,8 @@ import {
   getProjectSessionCollapseLimit,
 } from '../../lib/sidebarCollapseConfig';
 import {
+  applyVisibleProjectReorder,
   normalizeManualProjectOrder,
-  mergeVisibleReorder,
   snapshotManualProjectOrder,
   sidebarContentFilterCount,
   loadDeviceGroupCollapsedKeys,
@@ -91,6 +91,7 @@ import {
   loadDialogueGroupCollapsedKeys,
   persistDialogueGroupCollapsedKeys,
   DIALOGUE_GROUP_ALL_KEY,
+  type VisibleProjectReorderMove,
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
   AUTOMATIONS_GROUP_KEY,
@@ -379,23 +380,39 @@ export function ProjectsSection({
   const { mode: mainViewMode } = useSidebarMainViewMode();
   const mainSessionVariant: 'text' | 'list' = mainViewMode === 'list' ? 'list' : 'text';
   // SortableList 只在自定义项目顺序且按项目分组时挂载。
-  // 折叠溢出且未点「显示全部」时禁用，避免只重排可见前缀。
-  const projectOrderScope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
+  // 超过 20 项折叠溢出时仍保持可拖，落定后把被拖项精确并回全量顺序，保留折叠项原序。
+  const projectOrderScope = useMemo(
+    () => projectOrderWriteScopeForSelection(selectedMachineForOrder),
+    [selectedMachineForOrder],
+  );
   const hostSnapshotForDisplay =
     projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
       ? localHostProjectOrder.snapshot
       : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
         ? remoteHostProjectOrders.orders.get(projectOrderScope.deviceId)
         : undefined;
-  const displayedProjectOrder = resolveDisplayedProjectOrder(
-    projectOrderScope,
-    hostSnapshotForDisplay,
-    filter,
-    projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
-      ? localHostProjectOrder.snapshot.manualProjectOrder
-      : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
-        ? (controllerManualOrderForDevice(projectOrderScope.deviceId, hostSnapshotForDisplay) ?? [])
-        : [],
+  const displayedProjectOrder = useMemo(
+    () =>
+      resolveDisplayedProjectOrder(
+        projectOrderScope,
+        hostSnapshotForDisplay,
+        {
+          projectOrder: filter.projectOrder,
+          manualProjectOrder: filter.manualProjectOrder,
+        },
+        projectOrderScope.kind === 'host' && projectOrderScope.deviceId === null
+          ? localHostProjectOrder.snapshot.manualProjectOrder
+          : projectOrderScope.kind === 'host' && projectOrderScope.deviceId
+            ? (controllerManualOrderForDevice(projectOrderScope.deviceId, hostSnapshotForDisplay) ?? [])
+            : [],
+      ),
+    [
+      projectOrderScope,
+      hostSnapshotForDisplay,
+      filter.projectOrder,
+      filter.manualProjectOrder,
+      localHostProjectOrder.snapshot.manualProjectOrder,
+    ],
   );
   const customProjectOrder =
     filter.groupBy === 'project' && displayedProjectOrder.projectOrder === 'custom';
@@ -414,11 +431,17 @@ export function ProjectsSection({
   const getProjectId = useCallback((p: ProjectNodeData) => p.projectKey, []);
 
   const handleReorder = useCallback(
-    (visibleNewOrder: string[]) => {
+    (
+      visibleNewOrder: string[],
+      context: {
+        visibleBefore: readonly string[];
+        collapsedEntries?: readonly MainListEntry[];
+        move?: VisibleProjectReorderMove;
+      },
+    ) => {
       // SortableList 给我们的是当前 **可见** projects 的新顺序。机器 / vendor / 项目过滤态下,
-      // 不可见的 project(其它机器 / 被过滤掉的)必须**保持原位** —— 与置顶拖拽同一套「原位 merge」
-      // 语义(mergeVisibleReorder),而不是把它们甩到末尾(否则切回「所有」时其它机器项目的相对
-      // 位置会被无关拖拽悄悄打乱)。做法:先取全量规范顺序作 baseline,再把可见新序原位填回。
+      // 不可见的 project(其它机器 / 被过滤掉的)必须**保持原位**; 折叠溢出态下按单次拖拽
+      // 插到目标相邻可见项的前后,避免折叠豁免项拖入头部时错排隐藏项目。
       const scope = projectOrderWriteScopeForSelection(selectedMachineForOrder);
       const hostSnapshot =
         scope.kind === 'host' && scope.deviceId === null
@@ -426,13 +449,22 @@ export function ProjectsSection({
           : scope.kind === 'host' && scope.deviceId
             ? remoteHostProjectOrders.orders.get(scope.deviceId)
             : undefined;
+      const collapsedScope = context.collapsedEntries?.flatMap((entry) =>
+        entry.kind === 'project' ? [entry.project.projectKey] : [],
+      );
+      const mergeOrder = (fullOrder: readonly string[], order: readonly string[]) =>
+        applyVisibleProjectReorder(fullOrder, context.visibleBefore, order, {
+          collapsedScope,
+          move: context.move,
+          comparisonKey: projectComparisonKey,
+        });
       const persistViewer = (order: readonly string[]) => {
         const fullOrder = normalizeManualProjectOrder(
           filter.manualProjectOrder,
           projectKeysForOrderBaseline,
           localPlatform,
         );
-        const merged = mergeVisibleReorder(fullOrder, order, projectComparisonKey);
+        const merged = mergeOrder(fullOrder, order);
         filter.setManualProjectOrder(merged, projectKeysForOrderBaseline);
         if (filter.projectOrder !== 'custom') filter.setProjectOrder('custom');
       };
@@ -447,7 +479,7 @@ export function ProjectsSection({
           localKeys,
           localPlatform,
         );
-        const next = mergeVisibleReorder(fullOrder, visibleNewOrder, projectComparisonKey);
+        const next = mergeOrder(fullOrder, visibleNewOrder);
         void localHostProjectOrder
           .apply({
             manualProjectOrder: next,
@@ -471,7 +503,7 @@ export function ProjectsSection({
           controllerManualOrderForDevice(deviceId, remoteHostProjectOrders.orders.get(deviceId)) ??
           [];
         const fullOrder = normalizeManualProjectOrder(current, remoteKeys, localPlatform);
-        const next = mergeVisibleReorder(fullOrder, visibleNewOrder, projectComparisonKey);
+        const next = mergeOrder(fullOrder, visibleNewOrder);
         void remoteHostProjectOrders
           .apply(deviceId, {
             manualProjectOrder: next,
@@ -771,8 +803,8 @@ export function ProjectsSection({
     return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
-      projectOrder: filter.projectOrder,
-      manualProjectOrder: filter.manualProjectOrder,
+      projectOrder: displayedProjectOrder.projectOrder,
+      manualProjectOrder: displayedProjectOrder.manualProjectOrder,
       priorityContext,
     });
   }, [
@@ -782,8 +814,8 @@ export function ProjectsSection({
     remoteDeviceIndex,
     selectedMachineId,
     filter.sortBy,
-    filter.projectOrder,
-    filter.manualProjectOrder,
+    displayedProjectOrder.projectOrder,
+    displayedProjectOrder.manualProjectOrder,
     priorityContext,
   ]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{
@@ -1222,8 +1254,8 @@ export function ProjectsSection({
           ) : null}
           {/* 混排渲染(D / E 期):
               - 自定义项目顺序:Cindy Make 固定在前,项目段走 SortableList,
-                其后是散排对话 / 对话组。折叠+溢出时禁用拖拽,点「显示全部」后再拖。
-                可与设备分组叠加:每段各自拖本段项目。
+                其后是散排对话 / 对话组。折叠溢出时仍可直接拖动可见项目,落定后
+                按单次移动并回全量序。可与设备分组叠加:每段各自拖本段项目。
               - 按最近活动:按 deviceSections 切段(设备分组开启时),段内项目行与
                 散排对话按任务排序口径交错,项目行不可拖。 */}
           {customProjectOrder && !deviceGroupingActive ? (
@@ -1231,8 +1263,20 @@ export function ProjectsSection({
               <SortableList
                 items={visibleProjectNodes}
                 getId={getProjectId}
-                onReorder={handleReorder}
-                disabled={!projectDragEnabled || (projectsOverflow && !showAllProjects)}
+                onReorder={(newOrder) =>
+                  handleReorder(newOrder, {
+                    visibleBefore: visibleProjectNodes.map(getProjectId),
+                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
+                  })
+                }
+                onReorderMove={(move: SortableReorderMove) =>
+                  handleReorder(move.newOrderIds, {
+                    visibleBefore: visibleProjectNodes.map(getProjectId),
+                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
+                    move,
+                  })
+                }
+                disabled={!projectDragEnabled}
                 reducedMotion={reducedMotion}
                 handle={MANUAL_PROJECT_SORT_HANDLE}
                 filter={MANUAL_PROJECT_SORT_FILTER}
@@ -1362,6 +1406,10 @@ export function ProjectsSection({
                             section.entries,
                             expandedDeviceSections.has(key),
                           );
+                          const collapsedEntries =
+                            sectionView.isOverflowing && !expandedDeviceSections.has(key)
+                              ? section.entries
+                              : undefined;
                           const sectionDialogueTarget = section.deviceId
                             ? { deviceId: section.deviceId, deviceName: name }
                             : null;
@@ -1383,12 +1431,20 @@ export function ProjectsSection({
                                   <SortableList
                                     items={sectionProjects}
                                     getId={getProjectId}
-                                    onReorder={handleReorder}
-                                    disabled={
-                                      !projectDragEnabled ||
-                                      (sectionView.isOverflowing &&
-                                        !expandedDeviceSections.has(key))
+                                    onReorder={(newOrder) =>
+                                      handleReorder(newOrder, {
+                                        visibleBefore: sectionProjects.map(getProjectId),
+                                        collapsedEntries,
+                                      })
                                     }
+                                    onReorderMove={(move: SortableReorderMove) =>
+                                      handleReorder(move.newOrderIds, {
+                                        visibleBefore: sectionProjects.map(getProjectId),
+                                        collapsedEntries,
+                                        move,
+                                      })
+                                    }
+                                    disabled={!projectDragEnabled}
                                     reducedMotion={reducedMotion}
                                     handle={MANUAL_PROJECT_SORT_HANDLE}
                                     filter={MANUAL_PROJECT_SORT_FILTER}

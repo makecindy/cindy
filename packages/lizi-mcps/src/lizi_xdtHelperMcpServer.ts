@@ -5,6 +5,7 @@ import { registerTerminalTools, type TerminalToolCallbacks } from './xdt-helper/
 import { registerFileTools, type FileToolCallbacks } from './xdt-helper/files.js';
 import { registerStorageTools, type StorageToolCallbacks } from './xdt-helper/storage.js';
 import { registerHostServiceTools, type HostServicesToolCallbacks } from './xdt-helper/host_services.js';
+import { registerHostDiagnosticsTools, type HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';
 import { createControlReader } from './xdt-helper/control-catalog.js';
 import { registerAppModelsTools, type AppModelsCallbacks } from './xdt-helper/app_models.js';
 import { registerProviderReadTools, type ProviderReadCallbacks } from './xdt-helper/provider_reads.js';
@@ -16,6 +17,7 @@ import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/gith
 import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
 import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
 import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
+import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
 /**
  * lizi_xdtHelperMcpServer.ts
  * ---------------------------------------------------------------------------
@@ -95,6 +97,8 @@ import {
   registerUpdateSessionQueuedMessageTool,
   registerSteerSessionQueuedMessageTool,
   registerMoveSessionQueuedMessageTool,
+  registerHoldSessionQueuedMessageTool,
+  registerReleaseSessionQueueHoldTool,
   registerCancelSessionQueuedMessageTool,
   registerSteerSessionTool,
   registerStopSessionTurnTool,
@@ -166,7 +170,7 @@ export type {
 const D_LIST_TOOLS =
   'Cindy 设置/控制入口：query 搜索壁纸、模型、伙伴、自动化、设备等；key 读单项说明；name 读已发现工具的参数。例：list_tools({query:"伙伴模型"})。' +
   `探索当前任务获准的 ${BRAND_NAME} 能力。登录、保密输入或扫码用 request_input_handoff；提问用各自的提问工具；连接 Grok 在 auth 类目，插件账号用 cindy 的 connect_account；` +
-  'github 类目用于定时追踪 PR/CI/评审变化与管理任务 PR 关联，不替代 gh 等命令行；查询不会建立任务关联。其它先不传 category 查看用途与本机/跨电脑范围，再按类目发现工具，用 call_tool 执行。';
+  'github 类目用于定时追踪 PR/CI/评审变化、按 PR 查找任务及管理关联；查询不会建立任务关联。其它先不传 category 查看用途与本机/跨电脑范围，再按类目发现工具，用 call_tool 执行。';
 
 const D_CALL_TOOL =
   '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
@@ -184,7 +188,7 @@ const CALL_TOOL_INPUT = {
 
 // list_tools 入口类目: cindy(自省) / control(会话控制面) / history(聊天历史) / feedback(官方反馈提交) / handoff(session 间 handoff)。
 // 协同 team 工具已拆到独立 cindy_orca server(插件开关 gate)。
-const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage'] as const;
+const CATEGORY_ENUM = ['cindy', 'auth', 'control', 'history', 'groups', 'feedback', 'handoff', 'skills', 'app_update', 'bots', 'github', 'settings', 'terminal', 'files', 'storage', 'discovery', 'usage'] as const;
 
 /**
  * 类目概览里每个类目的一句话用途 + 作用范围(本机 / 可跨电脑)。只陈述事实:模型在概览
@@ -198,8 +202,8 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   cindy: [
     `${BRAND_NAME} 能力说明、界面操作帮助（get_capabilities scope=help）与当前任务信息；`,
     `get_capabilities({key:"self-management"}) 是管理自己的任务、定时任务、项目、伙伴的工具索引；`,
-    `get_capabilities({key:"computer-use"}) 说明如何核实任务的桌面工具状态并定位自动操作电脑设置。`,
-    `本机。`,
+    `get_capabilities({key:"computer-use"}) 说明如何核实任务的桌面工具状态并定位自动操作电脑设置；`,
+    `只读宿主诊断（get_plugin_runtime_status / read_host_logs）默认查本机，可传 device 查同账号在线电脑（插件运行态与脱敏主日志）。`,
   ].join(''),
   settings: [
     '管理 Cindy 的全局设置、默认模型与 API 供应商连接（添加、安全填写密钥、发现型号、测试连接），普通任务和伙伴共用。',
@@ -222,7 +226,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '改名、移动、标签、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
   ].join(''),
   github: [
-    '读取 PR、CI、评审变化与详情，明确管理任务关联。',
+    '读取 PR、CI、评审变化与详情，按 PR 查找关联任务，明确管理任务关联。',
     '本机与同账号跨电脑；',
     '查询不会关联任务或启动跟进。',
   ].join(''),
@@ -266,6 +270,10 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '伙伴：资料、能力、关联项目（list_teammate_projects / set_teammate_project，仅自身）、发现伙伴与主力电脑，以及本机工作区迁移（teammate_workspace_migration）。',
     '发现伙伴（list_agents，返回伙伴主对话的 session_id，发消息用 handoff 类的 send_to_session）与主力电脑（get_teammate_home / move_teammate_home）可跨电脑；',
     '其余本机。',
+  ].join(''),
+  groups: [
+    '群聊消息读、查、写（以当前登录人类用户本人身份操作）：列出与查看已加入的群（list_groups / get_group）、在云端权威消息库中单群或跨群检索消息并带回上下文（search_group_messages）、按序号或围绕消息精确读取上下文与话题楼层（read_group_messages / list_group_threads）、在主群发言或引用回复（send_group_message）、围绕消息生成新话题或回复已有话题（reply_group_thread）、添加或移除消息 emoji 表情（set_group_reaction）。',
+    '群内任务可省略 group_id；普通任务、伙伴私聊、Subagent、Worker 及远程任务共用宿主云端群聊连接。',
   ].join(''),
 };
 
@@ -349,7 +357,7 @@ function registerListToolsEntry(
                 tools: tools.map((t) => ({
                   name: t.name,
                   description: t.description,
-                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'skills' || t.category === 'auth' ? {
+                  ...(t.category === 'settings' || t.category === 'bots' || t.category === 'groups' || t.category === 'skills' || t.category === 'auth' ? {
                     inputSchema: z.toJSONSchema(z.strictObject(registry.get(t.name)!.inputShape)),
                   } : {}),
                 })),
@@ -494,6 +502,7 @@ export interface XdtHelperMcpDeps {
   files?: FileToolCallbacks;
   storage?: StorageToolCallbacks;
   hostServices?: HostServicesToolCallbacks;
+  hostDiagnostics?: HostDiagnosticsToolCallbacks;
   subscriptionUsage?: SubscriptionUsageCallbacks;
   github?: GithubToolCallbacks;
   getSessionProject?: import('./xdt-helper/get_current_session_id.js').GetCurrentSessionIdDeps['getSessionProject'];
@@ -623,6 +632,8 @@ export interface XdtHelperMcpDeps {
    * scan_importable_sessions / import_sessions / get_session_import_status 会被注册。
    */
   sessionImport?: SessionImportCallbacks;
+  /** Cloud group chat read/search/write primitives acting as the human account owner. */
+  groupChat?: GroupChatToolCallbacks;
 }
 
 /**
@@ -667,23 +678,25 @@ export function createXdtHelperMcpServer(
       ...(sessionId && !remoteBotOnly ? { tools: new Set(['list_agents', ...(!context.remoteHostId ? ['teammate_workspace_migration'] : [])]) } : {}),
     });
     if (!sessionId) return allow(remoteBotOnly ? new Set() : defaultCategories);
-    if (!deps.resolveSurface) return allow(remoteBotOnly ? new Set(['auth', 'cindy']) : defaultCategories);
+    if (!deps.resolveSurface) return allow(remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories);
     const surface = await deps.resolveSurface({ sessionId }).catch(() => 'restricted' as const);
     if (surface === 'bot' || surface === 'bot-main') {
       // Companion identity adds self-management, not a narrower ordinary tool surface.
-      const categories = remoteBotOnly ? new Set(['auth', 'cindy']) : defaultCategories;
+      const categories = remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories;
       return allow(new Set([...categories, 'bots']));
     }
     if (surface === 'restricted') return none;
-    return allow(remoteBotOnly ? new Set(['auth', 'cindy']) : defaultCategories);
+    return allow(remoteBotOnly ? new Set(['auth', 'cindy', 'groups']) : defaultCategories);
   };
 
   if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.hostServices) registerHostServiceTools(registry, deps.hostServices, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.hostDiagnostics) registerHostDiagnosticsTools(registry, deps.hostDiagnostics, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.subscriptionUsage) registerSubscriptionUsageTools(registry, deps.subscriptionUsage, () => resolveLiziMcpSessionContext(sessionCtx));
-  if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx).sessionId);
+  if (deps.github) registerGithubTools(registry, deps.github, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.groupChat) registerGroupChatTools(registry, deps.groupChat, () => resolveLiziMcpSessionContext(sessionCtx));
 
   // 'cindy' 类: 自省 (无 host 依赖, 始终注册)。
   registerGetCapabilitiesTool(registry, deps.runtimeCapabilities
@@ -826,6 +839,8 @@ export function createXdtHelperMcpServer(
     registerCancelSessionQueuedMessageTool(registry, controlDeps);
     registerSteerSessionQueuedMessageTool(registry, controlDeps);
     registerMoveSessionQueuedMessageTool(registry, controlDeps);
+    registerHoldSessionQueuedMessageTool(registry, controlDeps);
+    registerReleaseSessionQueueHoldTool(registry, controlDeps);
     registerSteerSessionTool(registry, controlDeps);
     registerStopSessionTurnTool(registry, controlDeps);
     registerGetSessionRuntimeTool(registry, controlDeps);
