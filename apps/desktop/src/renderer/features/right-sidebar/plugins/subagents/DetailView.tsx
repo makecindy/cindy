@@ -403,6 +403,9 @@ function TranscriptDetailView({
   const sendShortcutLabel = getComposerSendShortcutLabel(
     sendShortcutPreference,
     window.electronAPI?.platform,
+    sendShortcutPreference === 'smart'
+      ? { multiline: isMultilineComposerText(controlVoice.displayText) }
+      : undefined,
   );
   const controlActionBusy = controlBusy || stoppingVoice;
   const submitControl = async (action: SubagentControlIntent | undefined): Promise<void> => {

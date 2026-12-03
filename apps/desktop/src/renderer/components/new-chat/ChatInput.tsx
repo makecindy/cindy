@@ -1474,10 +1474,6 @@ export function ChatInput({
     );
   };
   const resolvedPlaceholder = placeholder ?? t('newChat.chatInput.defaultPlaceholder');
-  const composerSendShortcutLabel = getComposerSendShortcutLabel(
-    composerSendShortcutPreference,
-    window.electronAPI?.platform,
-  );
   const steerShortcutLabel = useMemo(
     () => (window.electronAPI?.platform === 'darwin' ? '⌘↵' : 'Ctrl+Enter'),
     [],
@@ -3123,6 +3119,7 @@ export function ChatInput({
       const nextRenderSnapshot = composerRenderSnapshot(
         composerTriggerSnapshotOf(ed),
         !composerDocIsEmpty(ed.state.doc),
+        getComposerSendShortcutPreference() === 'smart' && composerDocIsMultiline(ed.state.doc),
       );
       if (shouldRefreshComposerRender(renderSnapshotRef.current, nextRenderSnapshot)) {
         renderSnapshotRef.current = nextRenderSnapshot;
@@ -3205,6 +3202,7 @@ export function ChatInput({
       const nextRenderSnapshot = composerRenderSnapshot(
         composerTriggerSnapshotOf(ed),
         !composerDocIsEmpty(ed.state.doc),
+        renderSnapshotRef.current?.multiline ?? false,
       );
       if (shouldRefreshComposerRender(renderSnapshotRef.current, nextRenderSnapshot)) {
         renderSnapshotRef.current = nextRenderSnapshot;
@@ -9461,7 +9459,16 @@ export function ChatInput({
   );
 
   const hasMessage = !isEditorEmpty(editor);
-  renderSnapshotRef.current = composerRenderSnapshot(trigger, hasMessage);
+  const smartDraftMultiline =
+    composerSendShortcutPreference === 'smart' &&
+    (Boolean(editor && !editor.isDestroyed && composerDocIsMultiline(editor.state.doc)) ||
+      (voiceBusyOnCurrentComposer && isMultilineComposerText(voiceInput.draftText)));
+  renderSnapshotRef.current = composerRenderSnapshot(trigger, hasMessage, smartDraftMultiline);
+  const composerSendShortcutLabel = getComposerSendShortcutLabel(
+    composerSendShortcutPreference,
+    window.electronAPI?.platform,
+    composerSendShortcutPreference === 'smart' ? { multiline: smartDraftMultiline } : undefined,
+  );
   const hasComposerPayload = hasMessage || hasPreparedOrPendingAttachments || browserComments.length > 0;
   const hasVoiceDraftText = voiceBusyOnCurrentComposer && voiceInput.draftText.trim().length > 0;
   const recommendationComposerState = {
@@ -10710,6 +10717,10 @@ export function ChatInput({
                       disabledMode={modeBlocked('steer') ? 'steer' : undefined}
                       defaultMode={runningDeliveryMode}
                       modifierSendsAlternate={modifierSendsAlternate}
+                      defaultSendsWithEnter={
+                        composerSendShortcutPreference === 'enter' ||
+                        (composerSendShortcutPreference === 'smart' && !smartDraftMultiline)
+                      }
                       platform={window.electronAPI?.platform}
                       onSend={(mode) => void handleClickSend(mode)}
                       onDefaultChange={setFollowUpBehavior}
