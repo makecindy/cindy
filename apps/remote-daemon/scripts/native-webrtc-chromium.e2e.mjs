@@ -83,6 +83,7 @@ let clock = Date.now();
 const daemon = new RemoteDaemonServer({
   rootDir: daemonRoot,
   version: '0.1.0',
+  initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
   disconnectGraceMs: 250,
   now: () => clock,
   adapter: createDefaultPlatformAdapter({

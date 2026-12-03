@@ -207,7 +207,7 @@ export class RemoteDaemonEdgeManager {
    *    `CINDY_REMOTE_DAEMON_EDGE_TOKEN`) for automated verification / self-hosted setups.
    */
   async startFromEnvOrStore(): Promise<boolean> {
-    if (this.disposed) return false;
+    if (this.disposed || !this.daemon.hasAuthorizationSettings()) return false;
     if (this.credentialStore) {
       try {
         const stored = await this.credentialStore.read();
@@ -328,6 +328,7 @@ export class RemoteDaemonEdgeManager {
 
   async applyConfig(raw: RemoteDaemonEdgeConfig): Promise<void> {
     if (this.disposed) return;
+    if (!this.daemon.hasAuthorizationSettings()) throw new Error('DAEMON_AUTHORIZATION_REQUIRED');
     const next = this.validateConfig(raw);
 
     // Zero-drop in-place refresh for short-lived delegated V1 tokens on the same relay.

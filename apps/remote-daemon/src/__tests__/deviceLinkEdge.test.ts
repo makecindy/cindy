@@ -141,6 +141,7 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     daemon = new RemoteDaemonServer({
       rootDir: daemonRoot,
       version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       adapter,
     });
     await daemon.start();

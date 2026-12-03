@@ -31,6 +31,12 @@ import {
 import { RemoteDesktopService, type PlatformDesktopAdapter } from '../remoteDesktopService.js';
 import type { NativeMediaClient } from '../media/nativeMediaClient.js';
 
+const DENY_REMOTE_SETTINGS: RemoteDaemonSettings = {
+  remoteControlEnabled: false,
+  remoteDesktopEnabled: false,
+  revokedControllers: [],
+};
+
 export interface RemoteDaemonServerOptions {
   rootDir: string;
   version?: string;
@@ -38,7 +44,7 @@ export interface RemoteDaemonServerOptions {
   host?: string;
   adapter: PlatformDesktopAdapter;
   credentialProvider?: RemoteCredentialProvider;
-  initialSettings?: Partial<RemoteDaemonSettings>;
+  initialSettings?: RemoteDaemonSettings;
   mediaBinaryPath?: string;
   mediaClient?: NativeMediaClient;
   disconnectGraceMs?: number;
@@ -150,7 +156,7 @@ export class RemoteDaemonServer {
   private readonly startedAt: number;
   private boundPort: number | null = null;
 
-  private settings: RemoteDaemonSettings;
+  private settings: RemoteDaemonSettings | null;
   private apiToken = '';
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -183,18 +189,15 @@ export class RemoteDaemonServer {
       throw new Error(`REMOTE_DAEMON_NON_LOOPBACK_FORBIDDEN: ${this.host}`);
     }
 
-    this.settings = {
-      remoteControlEnabled: options.initialSettings?.remoteControlEnabled ?? true,
-      remoteDesktopEnabled: options.initialSettings?.remoteDesktopEnabled ?? true,
-      revokedControllers: [...(options.initialSettings?.revokedControllers ?? [])],
-    };
+    const settings = options.initialSettings;
+    this.settings = settings ? { ...settings, revokedControllers: [...settings.revokedControllers] } : null;
 
     this.store = new VersionedDaemonStore(options.rootDir);
 
     this.remoteDesktop = new RemoteDesktopService({
       adapter: options.adapter,
       credentialProvider: options.credentialProvider,
-      getSettings: () => this.settings,
+      getSettings: () => this.settings ?? DENY_REMOTE_SETTINGS,
       mediaBinaryPath: options.mediaBinaryPath,
       mediaClient: options.mediaClient,
       now: this.now,
@@ -287,24 +290,30 @@ export class RemoteDaemonServer {
   }
 
   getSettings(): RemoteDaemonSettings {
-    return {
-      ...this.settings,
-      revokedControllers: [...this.settings.revokedControllers],
-    };
+    const settings = this.settings ?? DENY_REMOTE_SETTINGS;
+    return { ...settings, revokedControllers: [...settings.revokedControllers] };
+  }
+
+  hasAuthorizationSettings(): boolean {
+    return this.settings !== null;
   }
 
   updateSettings(patch: Partial<RemoteDaemonSettings>): RemoteDaemonSettings {
-    if (typeof patch.remoteControlEnabled === 'boolean') {
-      this.settings.remoteControlEnabled = patch.remoteControlEnabled;
+    const control = typeof patch?.remoteControlEnabled === 'boolean' ? patch.remoteControlEnabled : undefined;
+    const desktop = typeof patch?.remoteDesktopEnabled === 'boolean' ? patch.remoteDesktopEnabled : undefined;
+    const revoked = Array.isArray(patch?.revokedControllers) &&
+      patch.revokedControllers.every((id) => typeof id === 'string' && id.length > 0)
+      ? patch.revokedControllers
+      : undefined;
+    if (!this.settings && (control === undefined || desktop === undefined || revoked === undefined)) {
+      return this.getSettings();
     }
-    if (typeof patch.remoteDesktopEnabled === 'boolean') {
-      this.settings.remoteDesktopEnabled = patch.remoteDesktopEnabled;
-    }
-    if (Array.isArray(patch.revokedControllers)) {
-      this.settings.revokedControllers = patch.revokedControllers.filter(
-        (v): v is string => typeof v === 'string' && v.length > 0,
-      );
-    }
+    const current = this.settings ?? DENY_REMOTE_SETTINGS;
+    this.settings = {
+      remoteControlEnabled: control ?? current.remoteControlEnabled,
+      remoteDesktopEnabled: desktop ?? current.remoteDesktopEnabled,
+      revokedControllers: revoked ? [...revoked] : current.revokedControllers,
+    };
     this.remoteDesktop.controller.tick();
     const updated = this.getSettings();
     this.edgeManager?.handleSettingsChanged(updated);

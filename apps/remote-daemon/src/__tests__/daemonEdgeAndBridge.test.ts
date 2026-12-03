@@ -168,6 +168,7 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
       listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
       canControl: async () => true,
     } });
+    server.updateSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
     daemon = server;
     await server.start();
     desktopV1 = new RemoteDaemonBridgeClient({ rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null });
@@ -258,6 +259,7 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const server = new RemoteDaemonServer({
       rootDir: path.join(tmpRoot, 'starting-daemon'),
       version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       disconnectGraceMs: 0,
       adapter: {
         platform: 'darwin',
@@ -318,6 +320,7 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     daemon = new RemoteDaemonServer({
       rootDir: daemonRoot,
       version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       disconnectGraceMs: 60_000,
       now: () => clock,
       adapter,

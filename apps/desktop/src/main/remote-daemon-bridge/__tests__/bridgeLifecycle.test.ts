@@ -35,6 +35,9 @@ async function writeBundleFixture(root: string, includeNative = true) {
       : process.platform === 'darwin' ? 'cindy-macos-h264-capture' : 'cindy-linux-desktop-capture';
     await fs.writeFile(path.join(native, media), 'media');
     await fs.writeFile(path.join(native, capture), 'capture');
+    if (process.platform === 'darwin') {
+      await fs.writeFile(path.join(native, 'cindy-macos-desktop-input'), 'input');
+    }
   }
   const sha256 = await computeDirectorySha256(sourceDir);
   await fs.writeFile(sourceDir + '.manifest.json', JSON.stringify({ version, ...target, sha256 }));
@@ -86,6 +89,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     daemon = new RemoteDaemonServer({
       rootDir: daemonRoot,
       version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       adapter: {
         platform: 'darwin',
         listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],
@@ -316,6 +320,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         autoStart: false,
         bundledRelease: null,
         onInvoke: async () => ({ ok: true }),
+        getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
         getEdgeConfig: async () => ({
           mode: 'delegated-relay',
           deviceName: 'Dash-Mac',

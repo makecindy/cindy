@@ -260,6 +260,7 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     daemon = new RemoteDaemonServer({
       rootDir: path.join(tmpRoot, 'an-daemon'),
       version: '0.1.0',
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
       adapter: {
         platform: 'darwin',
         listDisplays: async () => [{ id: '1', name: 'Main', width: 1280, height: 720 }],

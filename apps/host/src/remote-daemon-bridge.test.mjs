@@ -95,6 +95,7 @@ test('attachHostToRemoteDaemon attaches as host upstream, syncs/revokes edge con
 
     // Sync delegated-relay edge config from Host -> Daemon connects to relay!
     const edgeReady = once(edgeEvents, 'connected', { signal: AbortSignal.timeout(4_000) });
+    hostV1.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
     hostV1.syncEdgeConfig({
       mode: 'delegated-relay',
       deviceName: 'Cloud-Host',

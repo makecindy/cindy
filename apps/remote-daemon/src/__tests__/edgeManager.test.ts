@@ -240,7 +240,9 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     };
 
     const daemonRoot = path.join(tmpRoot, 'daemon');
-    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter });
+    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter,
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
     edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: credStore.store });
     daemon.attachEdgeManager(edgeManager);
     await daemon.start();
@@ -371,7 +373,9 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
       canControl: async () => true,
     };
     const daemonRoot = path.join(tmpRoot, 'daemon-revocable');
-    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter });
+    daemon = new RemoteDaemonServer({ rootDir: daemonRoot, version: '0.1.0', adapter,
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
     edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore: credStore.store });
     daemon.attachEdgeManager(edgeManager);
     await daemon.start();
@@ -431,7 +435,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(credStore.stored).toBeNull();
   });
 
-  it('starts RemoteDaemonEdgeManager from the production CLI bundle and keeps remote desktop alive after bridge disconnects', async () => {
+  it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
     relay = await createTestRelay();
     const bundlePath = path.join(tmpRoot, 'daemon.mjs');
     const buildScript = fileURLToPath(new URL('../../scripts/build.mjs', import.meta.url));
@@ -441,7 +445,15 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     spawnedCli = spawn(
       process.execPath,
       [bundlePath, 'start', '--root', daemonRoot, '--synthetic', '--version', '0.9.9'],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          CINDY_REMOTE_DAEMON_EDGE_WS_URL: relay.url,
+          CINDY_REMOTE_DAEMON_EDGE_TOKEN: 'env-short-jwt',
+          CINDY_REMOTE_DAEMON_EDGE_MODE: 'delegated-relay',
+        },
+      },
     );
 
     let stderr = '';
@@ -473,17 +485,44 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     });
     await bridge.connect();
 
-    const helloPromise = relay.nextFrame((e) => e.kind === 'hello');
-    bridge.syncEdgeConfig({
-      mode: 'delegated-relay',
+    expect((await bridge.fetchStatus()).edgeAuthMode).toBeNull();
+    expect(relay.connections).toBe(0);
+    const config = {
+      mode: 'delegated-relay' as const,
       deviceName: 'CLI-Daemon',
       wsUrl: relay.url,
       accessToken: 'cli-short-jwt',
       expiresAt: Date.now() + 60_000,
+    };
+    bridge.syncSettings({ remoteControlEnabled: true, remoteDesktopEnabled: true });
+    bridge.syncEdgeConfig(config);
+    await vi.waitFor(() => expect(bridge!.currentEdgeState?.issue).toBe('DAEMON_AUTHORIZATION_REQUIRED'));
+    expect(relay.connections).toBe(0);
+
+    const helloPromise = relay.nextFrame((e) => e.kind === 'hello');
+    bridge.syncSettings({
+      remoteControlEnabled: true,
+      remoteDesktopEnabled: true,
+      revokedControllers: ['viewer-revoked'],
     });
+    bridge.syncEdgeConfig(config);
     await helloPromise;
     await vi.waitFor(() => expect(bridge!.currentEdgeState?.connected).toBe(true));
     expect(edgeStates).toContain('delegated-relay:true');
+
+    const denied = relay.nextFrame((env) => env.kind === 'invoke-result' && env.id === 'cli-rd-revoked');
+    relay.send({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'cli-rd-revoked',
+      src: 'viewer-revoked',
+      dst: 'daemon-edge-1',
+      payload: {
+        channel: REMOTE_DESKTOP_CHANNEL,
+        args: [{ op: 'start', displayId: 'synthetic-1', control: true }],
+      },
+    });
+    expect((await denied).payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
 
     // Start remote desktop over relay, disconnect bridge (simulating Desktop upgrade), verify heartbeat succeeds!
     const startResPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'cli-rd-1');
