@@ -129,6 +129,10 @@ export const SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL = 'sidebar-tab-window:assigned'
  * 离开时 main 销毁窗口;有页签被否决则窗口留着。
  */
 export const SIDEBAR_TAB_WINDOW_CLOSE_REQUESTED_CHANNEL = 'sidebar-tab-window:close-requested';
+/** main → 弹出窗口(send):窗口即将关闭,先卸载全部插件面板(触发 webview.remove 与 pagehide)再回执 teardown-done。 */
+export const SIDEBAR_TAB_WINDOW_TEARDOWN_CHANNEL = 'sidebar-tab-window:teardown';
+/** renderer → main(invoke):弹出窗口已完成面板卸载,主进程可以安全 win.close()。 */
+export const SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL = 'sidebar-tab-window:teardown-done';
 /** main → 弹出窗口(send):显示 / 隐藏切换。 */
 export const SIDEBAR_TAB_WINDOW_VISIBILITY_CHANGED_CHANNEL =
   'sidebar-tab-window:visibility-changed';

@@ -51,6 +51,11 @@ import { invokeGhostMobileRelay, fetchGhostMobilePage, fetchGhostSettings } from
 import { remoteResourceRegistry } from '../device-link/remoteResourceRegistry.js';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, PLUGIN_COLLECTION, type PluginPagePoll } from '@cindy/device-link';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp, captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
+import {
+  GhostPanelGuestRegistry,
+  registerGhostPanelGuestRegistryIpc,
+  type GhostPanelGuestWebContentsLike,
+} from './ghostPanelGuestRegistry.js';
 
 let mobilePluginPages: MobilePluginPages | null = null;
 let remotePluginManagement: RemotePluginManagement | null = null;
@@ -1631,6 +1636,7 @@ export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
   pluginDeviceSync.reset();
   pluginLiveScreenViews.endAll();
   await getGhostLibrarySlot().disposeAll();
+  panelGuestRegistrySingleton?.dispose();
   if (libraryExtraDirSync) {
     await libraryExtraDirSync(null).catch((error) => {
       log.warn('library extraDirs owner-boundary sync failed', {
@@ -1678,6 +1684,23 @@ export async function suspendAllGhosts(): Promise<void> {
   }
 }
 let ipcRegistered = false;
+let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
+function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
+  if (!panelGuestRegistrySingleton) {
+    panelGuestRegistrySingleton = new GhostPanelGuestRegistry({ log });
+  }
+  return panelGuestRegistrySingleton;
+}
+
+/** did-attach-webview 将实际附加的 guest WebContents 绑定到对应签发 token 的单活许可。 */
+export function attachGhostPanelGuestWebContents(
+  instanceKey: string,
+  ownerId: number,
+  guest: GhostPanelGuestWebContentsLike,
+  options: { token?: string; scope?: string },
+): void {
+  panelGuestRegistrySingleton?.attachGuest(instanceKey, ownerId, guest, options);
+}
 
 /** 意识仓库根(userData/cindy-brain;旧 brain 目录首次解析时原地迁移)。 */
 let brainRootCache: GhostRepoRootCacheEntry | null = null;
@@ -10033,6 +10056,11 @@ export function registerGhostIpc(): void {
   });
   if (ipcRegistered) return;
   ipcRegistered = true;
+  registerGhostPanelGuestRegistryIpc({
+    ipcMain,
+    assertTrustedSender: assertTrustedAppRendererEvent,
+    registry: getGhostPanelGuestRegistry(),
+  });
   // 插件工具审批按真实已装实例与 receipt 判定，调用参数里的名字只用来定位。
   setGhostToolApprovalResolver(runtimePluginHost.resolveToolApproval, runtimePluginHost.resolveStartupToolApproval);
   const readMail = createMailReader({
