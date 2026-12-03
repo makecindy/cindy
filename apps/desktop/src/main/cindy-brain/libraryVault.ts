@@ -2218,6 +2218,11 @@ export class LibraryVault {
       this.accountFileUsageChange(src.usageTarget, fileBytes, null);
       this.accountFileUsageChange(dst.usageTarget, prior?.isFile() ? prior.size : null, fileBytes);
       await this.recordUsageMutationUnlocked(req.assertCurrent);
+      // 账本落盘可能经历 Win32 退避;期间源祖先若被换成库外链接,沿旧路径剪枝会删到
+      // 库外空目录。剪枝前复验源边界,不通过就跳过(剪枝只是整理,跳过无害)。
+      if (!(await this.isTargetBoundaryCurrent(boundaries[0]))) {
+        return { ok: true as const, from, to };
+      }
       // 源空目录剪枝(rename 腾出的父目录不残留)。
       let dir = path.dirname(src.target);
       while (isInsideDir(this.root, dir) && foldCase(dir) !== foldCase(path.resolve(this.root))) {

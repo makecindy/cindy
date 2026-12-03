@@ -2172,6 +2172,52 @@ describe('LibraryVault', () => {
       }
     });
 
+    it('win32 rename 后批量账本落盘退避期间源祖先被换成库外链接时，不剪枝库外空目录', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.write({ path: 'mv/deep/src.txt', content: 'payload' })).toMatchObject({ ok: true });
+
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usagePersists = 0;
+      let swapOnNextPersist = false;
+      const outside = path.join(tmpRoot, 'outside-prune');
+      await fs.promises.mkdir(path.join(outside, 'deep'), { recursive: true });
+      const mv = path.join(libraryRoot, 'mv');
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (s, d) => {
+        if (String(d) === usageFile) {
+          usagePersists += 1;
+          if (swapOnNextPersist) {
+            swapOnNextPersist = false;
+            await realRename(mv, path.join(libraryRoot, 'mv-old'));
+            await fs.promises.symlink(outside, mv, 'junction');
+            throw errno('EPERM', 'usage ledger lock');
+          }
+        }
+        await realRename(s, d);
+      });
+      // 用公开写入把变更计数推到批量落盘边界:先等到一次落盘,再补 31 次,下一次变更(rename)即触发落盘。
+      let n = 0;
+      while (usagePersists === 0 && n < 64) {
+        expect(await vault.write({ path: `fill/${n}.txt`, content: 'x' })).toMatchObject({ ok: true });
+        n += 1;
+      }
+      expect(usagePersists).toBeGreaterThan(0);
+      for (let i = 0; i < 31; i += 1) {
+        expect(await vault.write({ path: `fill/${n + i}.txt`, content: 'x' })).toMatchObject({ ok: true });
+      }
+      const before = usagePersists;
+      swapOnNextPersist = true;
+
+      const res = await driveFakeRetryTimers(() => vault.rename({ from: 'mv/deep/src.txt', to: 'keep/dst.txt' }));
+      expect(usagePersists).toBeGreaterThan(before);
+      expect(res).toMatchObject({ ok: true });
+      expect(await fs.promises.readFile(path.join(libraryRoot, 'keep', 'dst.txt'), 'utf8')).toBe('payload');
+      expect(fs.existsSync(path.join(outside, 'deep'))).toBe(true);
+    });
+
     it('ino=0 卷上无锁冲突的覆盖与非覆盖 rename 照旧成功（存量兼容）', async () => {
       const vault = makeVault();
       await vault.open();
