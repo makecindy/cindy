@@ -163,6 +163,7 @@ export function readAutoReviewProjection(
           AND coalesce(CASE WHEN json_valid(json_extract(NEW.payload, '$.appendEvent.agentMeta'))
             THEN substr(json_extract(json_extract(NEW.payload, '$.appendEvent.agentMeta'), '$.autoReviewUserText'), 1, 19)
             ELSE NULL END, '') <> '[UI_ACTION_TRIGGER]'
+          AND substr(coalesce(json_extract(NEW.payload, '$.appendEvent.clientId'), ''), 1, 24) <> 'question-reply:answered:'
           AND json_extract(NEW.payload, '$.appendEvent.createdAt') > (CASE WHEN json_valid(OLD.payload) THEN json_extract(OLD.payload, '$.lastEventAt') ELSE NULL END)
           THEN NULL ELSE (
           SELECT json_group_array(json_object('sessionId', session_id, 'clientId', client_id,

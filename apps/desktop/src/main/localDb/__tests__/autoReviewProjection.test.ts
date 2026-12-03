@@ -456,4 +456,55 @@ describe('durable Auto authority projection', () => {
     expect(read(db).sessionIntent).toEqual(expected);
     expect(read(db).reviewIntent).toEqual(expected);
   });
+
+  it.each(['reply-first', 'card-first'] as const)(
+    'preserves prior authorization across pending ask_user and paired same-ms reply (%s)',
+    (order) => {
+      const db = open();
+      const replyClientId = 'question-reply:answered:req-1:abcdef';
+      const replyText = '> 查哪个库？\n\nprod_readonly';
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+        'u1', 'worker', 'u1', 'user', '帮我查表，只读授权', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: '帮我查表，只读授权' }),
+      );
+      db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+        'ask1', 'worker', 'ask1', 'ask_user',
+        JSON.stringify({ requestId: 'req-1', questions: [{ question: '查哪个库？' }], status: 'pending', answers: null }),
+        20,
+        JSON.stringify({ autoReviewUserText: { kind: 'pending' } }),
+      );
+      // Pending card must not wipe sessionIntent or mark reviewIntent unverified.
+      expect(read(db).sessionIntent).toBe('帮我查表，只读授权');
+      expect(read(db).reviewIntent).toBe('帮我查表，只读授权');
+
+      const insertReply = () => db.prepare('INSERT INTO messages VALUES (?,?,?,?,?,?,?,NULL)').run(
+        replyClientId, 'worker', replyClientId, 'user', replyText, 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: replyText }),
+      );
+      const resolveCard = () => db.prepare('UPDATE messages SET content=?, agent_meta=? WHERE id=?').run(
+        JSON.stringify({ requestId: 'req-1', questions: [{ question: '查哪个库？' }], status: 'answered', answers: { '查哪个库？': 'prod_readonly' } }),
+        JSON.stringify({ autoReviewUserText: { text: 'Clarifications:\n- 查哪个库？ → prod_readonly', acceptedAt: 30, replyClientId } }),
+        'ask1',
+      );
+      if (order === 'reply-first') {
+        insertReply();
+        read(db);
+        resolveCard();
+      } else {
+        resolveCard();
+        read(db);
+        insertReply();
+      }
+      const expected = { earlierUserMessages: ['帮我查表，只读授权'], currentUserMessage: replyText };
+      const incremental = read(db);
+      expect(incremental.sessionIntent).toEqual(expected);
+      expect(incremental.reviewIntent).toEqual(expected);
+
+      // Force full rebuild and verify incremental projection matches identically.
+      db.prepare("UPDATE auto_review_projections SET payload='{}'").run();
+      const rebuilt = read(db);
+      expect(rebuilt.sessionIntent).toEqual(expected);
+      expect(rebuilt.reviewIntent).toEqual(expected);
+    },
+  );
 });

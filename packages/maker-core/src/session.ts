@@ -1,4 +1,4 @@
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { parseAsyncQuestionReplyWireText, parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 /**
  * Session — 单次 agent 会话的上层包装。
  *
@@ -793,18 +793,31 @@ export class Session {
             ? this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin, attachments)
             : this.asyncQuestionAnswerDispatcher(text, signal, requestId, displayText, origin);
         }
-        const options = { signal, [ASYNC_QUESTION_ANSWER]: true as const };
-        const payload: UserMessage | string = attachments?.length
+        const parsedReply = parseAsyncQuestionReplyWireText(text);
+        const autoReviewText = parsedReply
+          ? (parsedReply.hasAuthoredAnswer || (!parsedReply.isNativeFormat && !attachments?.length)
+            ? parsedReply.displayText : '')
+          : (attachments?.length && displayText.split('\n').every((line) => line.length === 0 || line.startsWith('> '))
+            ? '' : displayText);
+        const imageBlocks = (attachments ?? []).map((img) => ({
+          type: 'image' as const,
+          path: img.url || img.path,
+          mimeType: img.mimeType,
+          ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
+        }));
+        const options = {
+          signal,
+          [ASYNC_QUESTION_ANSWER]: true as const,
+          [AUTO_REVIEW_SOURCE_CONTENT]: imageBlocks.length
+            ? [...(autoReviewText ? [{ type: 'text' as const, text: autoReviewText }] : []), ...imageBlocks]
+            : autoReviewText,
+        };
+        const payload: UserMessage | string = imageBlocks.length
           ? {
               type: 'user',
               content: [
                 ...(text ? [{ type: 'text' as const, text }] : []),
-                ...attachments.map((img) => ({
-                  type: 'image' as const,
-                  path: img.url || img.path,
-                  mimeType: img.mimeType,
-                  ...(img.pathOrigin ? { pathOrigin: img.pathOrigin } : {}),
-                })),
+                ...imageBlocks,
               ],
             }
           : text;
