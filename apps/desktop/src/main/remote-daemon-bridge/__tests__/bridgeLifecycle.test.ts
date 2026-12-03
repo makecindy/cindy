@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { RemoteDaemonBridgeClient } from '../../../../../remote-daemon/src/bridgeClient.js';
 import { RemoteDaemonServer } from '../../../../../remote-daemon/src/edge/daemonServer.js';
 import { computeDirectorySha256 } from '../../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
@@ -211,6 +212,37 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     await vi.waitFor(() => expect(daemon?.getSettings().revokedControllers).toEqual(['changed-again']));
   });
 
+  it('does not restore embedded Device Link when a Host replaces the Desktop bridge', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'superseded-daemon');
+    daemon = new RemoteDaemonServer({
+      rootDir,
+      adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
+    });
+    await daemon.start();
+    const delegations: boolean[] = [];
+    expect(await mod.attachToIndependentRemoteDaemon({
+      rootDir,
+      onInvoke: async () => null,
+      onDelegationChanged: (delegated) => delegations.push(delegated),
+    })).toBe(true);
+
+    const replacement = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'host',
+      appVersion: '2.1.0',
+      onInvoke: async () => null,
+    });
+    try {
+      await replacement.connect();
+      await vi.waitFor(() => expect(mod.getActiveRemoteDaemonBridge()).toBeNull());
+      expect(replacement.isConnected).toBe(true);
+      expect(delegations).toEqual([true]);
+    } finally {
+      replacement.disconnect();
+    }
+  });
+
   it('does not use a runtime or attach to a daemon located in the packaged app install', async () => {
     const mod = await import('../index.desktop.js');
     const install = path.join(tmpRoot, process.platform === 'darwin' ? 'Cindy.app' : 'Cindy');
@@ -329,7 +361,9 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
           expiresAt: Date.now() + 60_000,
         }),
         onDelegationChanged: (delegated) => delegations.push(delegated),
-        onEdgeStateChanged: (state) => edgeStates.push({ mode: state.mode, connected: state.connected }),
+        onEdgeStateChanged: (state) => {
+          if (state) edgeStates.push({ mode: state.mode, connected: state.connected });
+        },
       });
       expect(attached).toBe(true);
       expect(delegations).toEqual([true]);

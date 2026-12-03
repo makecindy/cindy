@@ -36,6 +36,7 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../remote-daemon/src/protocol.js';
 import {
   attachHostToRemoteDaemon,
   isHostRemoteDaemonOptIn,
@@ -715,10 +716,12 @@ async function maybeAttachHostRemoteDaemon(): Promise<void> {
     onEdgeStateChanged: (edge) => {
       activeDeviceLink.setDaemonEdgeStatus({ connected: edge.connected, issue: edge.issue });
     },
-    onDisconnected: () => {
+    onDisconnected: (reason) => {
       if (remoteDaemonBridge === attached) {
         remoteDaemonBridge = null;
-        activeDeviceLink.setDelegatedToDaemon(false, null);
+        const superseded = reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED;
+        if (superseded) activeDeviceLink.setDaemonEdgeStatus({ connected: false, issue: null });
+        activeDeviceLink.setDelegatedToDaemon(superseded, null);
       }
     },
   });

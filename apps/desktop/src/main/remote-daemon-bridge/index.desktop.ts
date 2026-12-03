@@ -4,6 +4,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { RemoteDaemonBridgeClient } from '../../../../remote-daemon/src/bridgeClient.js';
+import { REMOTE_DAEMON_UPSTREAM_SUPERSEDED } from '../../../../remote-daemon/src/protocol.js';
 import {
   assertDaemonRootOutsideAppInstall,
   isPathInsideDirectory,
@@ -234,7 +235,7 @@ interface DesktopBridgeOptions {
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
-  onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
+  onEdgeStateChanged?: (edge: RemoteDaemonEdgeState | null) => void;
   onDelegationChanged?: (delegated: boolean) => void;
   getSettings?: () => Partial<RemoteDaemonSettings>;
   /** Build revocable, remote-connection-only edge authorization (never refreshToken). */
@@ -301,7 +302,11 @@ async function connectDesktopBridge(
       } else {
         activeClient = null;
         activeEdgeState = null;
-        options.onDelegationChanged?.(false);
+        if (reason === REMOTE_DAEMON_UPSTREAM_SUPERSEDED) {
+          options.onEdgeStateChanged?.(null);
+        } else {
+          options.onDelegationChanged?.(false);
+        }
       }
     },
   });

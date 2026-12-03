@@ -1202,7 +1202,7 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
   }
 }
 
-export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState): void {
+export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null): void {
   const wasConnected = daemonEdgeState?.connected === true;
   daemonEdgeState = edge;
   if (!delegatedToDaemon) return;
@@ -1210,7 +1210,7 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState): void {
     status: getDeviceLinkStatus(),
     directDataDeviceIds: getDirectDataDeviceIds(),
   });
-  if (edge.connected && !wasConnected) {
+  if (edge?.connected && !wasConnected) {
     onOnlineCallback?.();
   }
 }

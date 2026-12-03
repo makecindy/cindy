@@ -9,6 +9,7 @@ import {
   isSupportedBridgeProtocol,
   REMOTE_DAEMON_BRIDGE_PROTOCOL_VERSION,
   REMOTE_DAEMON_SUPPORTED_PROTOCOL_VERSIONS,
+  REMOTE_DAEMON_UPSTREAM_SUPERSEDED,
   REMOTE_DAEMON_VERSION,
   type DaemonEndpointRecord,
   type DaemonStatusSnapshot,
@@ -715,7 +716,7 @@ export class RemoteDaemonServer {
         // Replace any stale upstream cleanly (e.g. upgraded Cindy Desktop reconnecting).
         if (this.upstream && this.upstream.ws !== ws) {
           this.rejectPendingUpstreamInvokes('CINDY_UPSTREAM_SUPERSEDED');
-          this.upstream.ws.close(4001, 'superseded');
+          this.upstream.ws.close(4001, REMOTE_DAEMON_UPSTREAM_SUPERSEDED);
         }
         this.upstream = {
           ws,
