@@ -9873,25 +9873,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     // 托管云实例用实例自己保存的个性化正文，不用控制端传来的副本。
     if (getInstanceConfig()) await captureHostPersonalization(o);
-    // 本地任务：请求快照可能已旧。先做一次预检前现读（早读），并把结果记为
-    // 基线；预检（本地模型就绪、指令注入等）完成后、建会话前还有终读+代数
-    // 同边界捕获（见下方 admit 前），终读覆盖预检横跨保存的窗口。
-    const bootstrapUserPromptBase = o.userPrompt;
+    // 本地任务：请求快照可能已旧。先做一次预检前现读（早读）并同边界捕获
+    // 启动代数；基线在早读之后固定（后续 append 都挂在早读结果上）。预检
+    // 完成后、建会话前还有终读+代数同边界捕获（见下方 admit 前），终读覆盖
+    // 预检横跨保存的窗口；终读失败时保留早读代数，发布点栅栏仍会命中。
     if (!getInstanceConfig() && !o.remoteHostId && !o.agentDeviceId && o.userPrompt !== undefined) {
       try {
-        const fresh = await manageAppPreferences('user-prompt');
-        if (typeof fresh.userPrompt === 'string' && fresh.userPrompt !== o.userPrompt) {
-          // CreateOpts 与 HostStartupPreferences 的 userPrompt 都是 readonly；
-          // 仓库惯例用局部投影解除（同 remoteHostId 的 mutableCreateOpts 先例）。
-          const mutable = o as {
-            userPrompt?: string;
-            hostStartupPreferences: { userPrompt?: string };
-          };
+        const fresh = await maker.readLatestStartupUserPrompt(async () => {
+          const prefs = await manageAppPreferences('user-prompt');
+          return typeof prefs.userPrompt === 'string' ? prefs.userPrompt : undefined;
+        });
+        // CreateOpts 与 HostStartupPreferences 的 userPrompt 都是 readonly；
+        // 仓库惯例用局部投影解除（同 remoteHostId 的 mutableCreateOpts 先例）。
+        const mutable = o as {
+          userPrompt?: string;
+          hostStartupPreferences: { userPrompt?: string };
+          startupUserPromptGeneration?: number;
+        };
+        if (typeof fresh.userPrompt === 'string' && fresh.userPrompt !== mutable.userPrompt) {
           mutable.userPrompt = fresh.userPrompt;
           mutable.hostStartupPreferences.userPrompt = fresh.userPrompt;
         }
-      } catch { /* 预检快照兜底 */ }
+        mutable.startupUserPromptGeneration = fresh.generation;
+      } catch { /* 预检快照兜底；代数未捕获则栅栏不命中，但终读仍在 */ }
     }
+    const bootstrapUserPromptBase = o.userPrompt;
     startTimer.lap('workdir');
     assertAccess?.();
     // Plugin engines bring their own models and sign-in: never wait on (or fail with) the Cindy

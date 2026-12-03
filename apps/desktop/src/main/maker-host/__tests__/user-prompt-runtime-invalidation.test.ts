@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker, Session } from '@cindy/maker-core';
 
-import { writeCodexHistoryHasProductPrompt } from '../session-storage.js';
+import {
+  listCodexSessionsWithProductPromptMarker,
+  writeCodexHistoryHasProductPrompt,
+} from '../session-storage.js';
 import { invalidateLocalUserPromptRuntimes } from '../user-prompt-runtime-invalidation.js';
 
 vi.mock('../session-storage.js', () => ({
+  listCodexSessionsWithProductPromptMarker: vi.fn(async () => []),
   writeCodexHistoryHasProductPrompt: vi.fn(async () => {}),
 }));
 
 const writeCodexMarker = vi.mocked(writeCodexHistoryHasProductPrompt);
+const listCodexMarker = vi.mocked(listCodexSessionsWithProductPromptMarker);
 
 type InvalidationMaker = Pick<
   Maker,
@@ -58,6 +63,7 @@ function fakeMaker(
 describe('invalidateLocalUserPromptRuntimes', () => {
   beforeEach(() => {
     writeCodexMarker.mockClear();
+    listCodexMarker.mockClear();
   });
 
   it('closes eligible local ordinary runtimes of every user-prompt harness with deferred-after-turn semantics', async () => {
@@ -167,7 +173,24 @@ describe('invalidateLocalUserPromptRuntimes', () => {
       requestedSessionIds: [],
       deferredSessionIds: [],
       failedSessionIds: [],
+      coldMarkersCleared: 0,
     });
     expect(maker.closeCalls).toEqual([]);
+  });
+
+  it('clears stale product-prompt markers on cold local codex sessions but skips live, remote and unknown boundaries', async () => {
+    listCodexMarker.mockResolvedValueOnce(['cold-local', 'still-live', 'remote-one', 'gone']);
+    const maker = fakeMaker(
+      [fakeSession('still-live', 'codex')],
+      {
+        'remote-one': { id: 'remote-one', remoteHostId: 'other-box' },
+        gone: null,
+      },
+    );
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    // still-live 由退役路径清；cold-local 由清扫清；remote-one / gone 边界排除。
+    const clearedIds = writeCodexMarker.mock.calls.map((call) => call[0]).sort();
+    expect(clearedIds).toEqual(['cold-local', 'still-live']);
+    expect(result.coldMarkersCleared).toBe(1);
   });
 });

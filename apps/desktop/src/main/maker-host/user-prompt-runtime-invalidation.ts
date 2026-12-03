@@ -1,11 +1,16 @@
 import type { Maker, Session } from '@cindy/maker-core';
 
-import { writeCodexHistoryHasProductPrompt } from './session-storage.js';
+import {
+  listCodexSessionsWithProductPromptMarker,
+  writeCodexHistoryHasProductPrompt,
+} from './session-storage.js';
 
 export interface UserPromptRuntimeInvalidationResult {
   requestedSessionIds: string[];
   deferredSessionIds: string[];
   failedSessionIds: string[];
+  /** 冷 Codex 会话清掉的 product-prompt 标记数（无活运行时、下次原生 resume 恢复投递）。 */
+  coldMarkersCleared: number;
 }
 
 type UserPromptInvalidationMaker = Pick<
@@ -101,6 +106,25 @@ export async function invalidateLocalUserPromptRuntimes(
   outcomes.forEach((outcome, index) => {
     if (outcome.status === 'rejected') failures.add(requestedSessionIds[index]!);
   });
+  // 冷 Codex 会话（无活运行时）：DB 的 product-prompt 标记仍为 true，原生
+  // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型 ——
+  // 保存时同批清标记（活运行时由上方退役路径清，同值幂等；跳过 live 集
+  // 避免与在途退役写竞争）。
+  let coldMarkersCleared = 0;
+  try {
+    const liveIds = new Set(requestedSessionIds);
+    const candidates = await listCodexSessionsWithProductPromptMarker();
+    for (const id of candidates) {
+      if (liveIds.has(id)) continue;
+      try {
+        const meta = await maker.getSessionMeta(id);
+        if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
+          await writeCodexHistoryHasProductPrompt(id, false);
+          coldMarkersCleared += 1;
+        }
+      } catch { /* 边界未知不越界 */ }
+    }
+  } catch { /* 标记清扫失败不阻塞退役结果 */ }
   return {
     requestedSessionIds,
     deferredSessionIds: outcomes.flatMap((outcome, index) =>
@@ -109,5 +133,6 @@ export async function invalidateLocalUserPromptRuntimes(
         : [],
     ),
     failedSessionIds: requestedSessionIds.filter((id) => failures.has(id)),
+    coldMarkersCleared,
   };
 }
