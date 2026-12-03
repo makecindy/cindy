@@ -1822,6 +1822,22 @@ describe('new session model', () => {
     expect(filterRecentWorkspaceOptions(all, 'missing')).toEqual([]);
   });
 
+  // #14657, unit: a Windows host path must match the same path typed with slashes.
+  // A POSIX path may legitimately contain a backslash, so only Windows paths normalize.
+  it('matches a Windows host path regardless of the separator the user typed', () => {
+    const sessions = [
+      remoteSession('win', { workingDir: 'D:\\work\\client', deviceLinkDeviceId: 'win-pc' }),
+      remoteSession('posix', { workingDir: '/repo/weird\\name', deviceLinkDeviceId: 'mac-a' }),
+    ];
+    const all = buildRecentWorkspaceOptions(sessions, 'win-pc', Infinity, new Map());
+    for (const query of ['D:/work/client', 'D:\\work\\client', 'work/client', 'work\\client']) {
+      expect(filterRecentWorkspaceOptions(all, query)).toMatchObject([{ workingDir: 'D:\\work\\client' }]);
+    }
+    const posix = buildRecentWorkspaceOptions(sessions, 'mac-a', Infinity, new Map());
+    expect(filterRecentWorkspaceOptions(posix, 'weird\\name')).toMatchObject([{ workingDir: '/repo/weird\\name' }]);
+    expect(filterRecentWorkspaceOptions(posix, 'weird/name')).toEqual([]);
+  });
+
   // #6916, unit: the production picker must display host metadata without changing its path.
   it('uses the selected host alias for recent workspace quick picks', () => {
     const sessions = [remoteSession('app', { projectDir: '/repo/app', workingDir: '/tmp/checkout', deviceLinkDeviceId: 'mac-a' })];
