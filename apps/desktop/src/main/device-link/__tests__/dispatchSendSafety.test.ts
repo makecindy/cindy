@@ -14,8 +14,12 @@ import {
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
+  CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DL_SESSION_HANDOFF_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
+  DL_UNSUBSCRIBE_CHANNEL,
+  SESSION_ACTIVITY_CHANNEL,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -57,7 +61,7 @@ vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
 
-import { __testing, dropAllControllers, runInvoke, wireInboundDispatch, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
+import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
 import { __testing as registry } from '../invoke-registry';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
@@ -1724,5 +1728,157 @@ describe('history delta bases follow the Host closing a controller', () => {
       off();
       client.stop();
     }
+  });
+});
+
+/**
+ * 回归覆盖：区分「查看本机」与「发出命令正在本机执行」，以及现代控制端首次 link-open 不得回退 legacy '*'。
+ * - 生产入口：handleLinkOpen / handleSubscriptionFrame / runInvoke / forwardPush / setRemoteDesktopSessionActivity / getActiveControllers
+ * - 现有覆盖缺口：此前仅测试了带 BACKGROUND_LINK_V1 的 link-open，未覆盖不含 BACKGROUND_LINK_V1 的现代桌面客户端，也未区分 viewing 与 executing 活动强度。
+ * - tier: unit（纯内存假时钟与桩 handler）
+ */
+describe('modern link-open and viewing vs executing controller activity', () => {
+  it('modern topic-capable controller opening without BACKGROUND_LINK_V1 does not install legacy wildcard', () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+
+    __testing.handleLinkOpen(client as never, 'mac-studio-3', 'open-1', {
+      controllerName: 'Dash Mac Studio (3)',
+      protocolVersion: PROTOCOL_VERSION,
+      appVersion: '0.1.155',
+      capabilities: [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1],
+    });
+
+    expect(subscriptions.__testing.topicsOf('mac-studio-3')).toEqual([]);
+    expect(getActiveControllers()).toEqual([]);
+
+    // 侧边栏订阅 sessions 仍不进入 controlledBy。
+    expect(__testing.handleSubscriptionFrame('mac-studio-3', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'], controllerName: 'Dash Mac Studio (3)' }],
+    })).toEqual({ ok: true, result: { ok: true } });
+    expect(getActiveControllers()).toEqual([]);
+  });
+
+  it('distinguishes viewing a session from executing a remote-dispatched command until the turn ends', async () => {
+    vi.useFakeTimers();
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    let resolveEnqueue!: (value: unknown) => void;
+    registry.register('maker:input:enqueue', () => new Promise((resolve) => { resolveEnqueue = resolve; }));
+    registry.register('local-db:messages:list', () => []);
+    try {
+      // 1. 仅订阅 session:<id> 且做只读查询：保持 viewing（不带 activity: 'executing'）。
+      __testing.handleSubscriptionFrame('mac-3', {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-1'], controllerName: 'Mac Studio (3)' }],
+      });
+      await expect(runInvoke('mac-3', { channel: 'local-db:messages:list', args: ['s-1'] }))
+        .resolves.toMatchObject({ ok: true });
+      expect(getActiveControllers()).toEqual([{ deviceId: 'mac-3', name: 'Mac Studio (3)' }]);
+
+      // 2. 发起远程执行命令：在途即升级为 executing。
+      const pending = runInvoke('mac-3', {
+        channel: 'maker:input:enqueue',
+        args: ['s-1', { text: 'run tests' }],
+      });
+      expect(getActiveControllers()).toEqual([
+        { deviceId: 'mac-3', name: 'Mac Studio (3)', activity: 'executing' },
+      ]);
+
+      // 3. 入队返回后进入运行态；即便控制端此刻离开会话（退订 session:s-1），只要本机还在跑它发的任务仍保持 executing。
+      resolveEnqueue({ ok: true });
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-1', phase: 'running' });
+      __testing.handleSubscriptionFrame('mac-3', {
+        channel: DL_UNSUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-1'] }],
+      });
+      expect(getActiveControllers()).toEqual([
+        { deviceId: 'mac-3', name: 'Mac Studio (3)', activity: 'executing' },
+      ]);
+
+      // 4. 任务完成后立即清空 executing；未订阅者直接移出 controlledBy。
+      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-1', phase: 'completed' });
+      expect(getActiveControllers()).toEqual([]);
+
+      // 5. 若命令未真的拉起 turn，启动宽限期满自动收敛，不永久卡在 executing。
+      registry.register('maker:input:resume', () => ({ ok: true }));
+      await expect(runInvoke('mac-3', { channel: 'maker:input:resume', args: ['s-idle'] }))
+        .resolves.toMatchObject({ ok: true });
+      expect(getActiveControllers()).toEqual([
+        { deviceId: 'mac-3', name: 'Mac Studio (3)', activity: 'executing' },
+      ]);
+      vi.advanceTimersByTime(15_000);
+      expect(getActiveControllers()).toEqual([]);
+
+      // 6. 若命令在 invoke 返回前就已完成整个 turn，不额外残留 15s 启动宽限态。
+      registry.register('maker:send', () => {
+        __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-fast', phase: 'running' });
+        __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 's-fast', phase: 'completed' });
+        return { ok: true };
+      });
+      await expect(runInvoke('mac-3', { channel: 'maker:send', args: ['s-fast', 'ping'] }))
+        .resolves.toMatchObject({ ok: true });
+      expect(getActiveControllers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {
+    setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: false });
+    expect(getActiveControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);
+    expect(getUpdateRelaunchControllers()).toEqual([{ deviceId: 'mac-rd', name: 'mac-rd' }]);
+
+    setRemoteDesktopSessionActivity({ peer: 'mac-rd', controlling: true });
+    expect(getActiveControllers()).toEqual([
+      { deviceId: 'mac-rd', name: 'mac-rd', activity: 'executing' },
+    ]);
+    expect(getUpdateRelaunchControllers()).toEqual([
+      { deviceId: 'mac-rd', name: 'mac-rd', activity: 'executing' },
+    ]);
+
+    setRemoteDesktopSessionActivity(null);
+    expect(getActiveControllers()).toEqual([]);
+    expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('tracks maker:review:start via reviewerSessionId and ignores read-only session handoff probes', async () => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    registry.register('maker:review:start', () => ({ ok: true, runId: 'r-1', reviewerSessionId: 'rev-s1' }));
+    registry.register(DL_SESSION_HANDOFF_CHANNEL, () => ({ ok: true, valid: true }));
+
+    // Read-only handoff probe (validate-task-action / task-action-capability) must not mark executing.
+    await expect(runInvoke('mac-3', {
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'validate-task-action', targetSessionId: 's-1', receiptId: 'rcpt-1' }],
+    })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual([]);
+
+    // maker:review:start tracks reviewerSessionId until the review turn finishes.
+    await expect(runInvoke('mac-3', {
+      channel: 'maker:review:start',
+      args: [{ workingDir: '/tmp/repo' }],
+    })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual([
+      { deviceId: 'mac-3', name: 'mac-3', activity: 'executing' },
+    ]);
+    __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, { sessionId: 'rev-s1', phase: 'completed' });
+    expect(getActiveControllers()).toEqual([]);
+
+    // handoff stop-turn clears an active executing session instead of starting one.
+    registry.register('maker:send', () => ({ ok: true }));
+    await expect(runInvoke('mac-3', { channel: 'maker:send', args: ['s-2', 'hi'] }))
+      .resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual([
+      { deviceId: 'mac-3', name: 'mac-3', activity: 'executing' },
+    ]);
+    await expect(runInvoke('mac-3', {
+      channel: DL_SESSION_HANDOFF_CHANNEL,
+      args: [{ action: 'stop-turn', sessionId: 's-2' }],
+    })).resolves.toMatchObject({ ok: true });
+    expect(getActiveControllers()).toEqual([]);
   });
 });

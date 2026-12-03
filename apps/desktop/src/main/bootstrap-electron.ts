@@ -790,6 +790,7 @@ import {
   handleDeviceLinkSystemSuspend,
   getControllerName,
   notifyRemoteDesktopEnabledChanged,
+  notifyRemoteDesktopSessionChanged,
   remoteBackgroundInvoke,
   revokeController,
 } from './device-link';
@@ -7849,6 +7850,7 @@ const registerIpcHandlers = () => {
         readPiActivityForBanner: () =>
           hasActivePiSubagentRuns(path.join(app.getPath('userData'), 'pi-agent-home'), { hostPid: process.pid }),
         describeTurns: () => describeRelaunchTurns(() => listInTurnSessionIds(getMakerIfReady())),
+        listInTurnSessionIds: () => listInTurnSessionIds(getMakerIfReady()),
       });
       // Client mode returned above and never reaches the runtime assembly.
       // getMakerCore() 首次调用触发 Maker 构造，同时发起自定义 MCP 初始加载。
@@ -11793,6 +11795,7 @@ app.on('ready', async () => {
       name: getControllerName,
       revoke: revokeController,
       notifyRemoteDesktopEnabled: notifyRemoteDesktopEnabledChanged,
+      notifyRemoteDesktopSessionChanged,
     },
     getLiveScreenHost,
   );

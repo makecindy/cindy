@@ -7744,7 +7744,7 @@
         "hostNote": "請在該電腦上透過套件管理員或命令列更新 Cindy 背景服務；如需更新 Pi 核心，請前往遠端設定。",
         "openRemoteSettings": "開啟遠端設定",
         "availableNote": "可從 {{current}} 更新至 {{target}}。立即更新會在該裝置下載安裝檔並重啟 Cindy。",
-        "busyHint": "該裝置目前有執行中的任務或背景工作，立即更新將會中斷。",
+        "busyHint": "該裝置目前有正在進行的任務或背景工作，立即更新會暫時中斷它們。對話任務可在更新完成後點擊「繼續任務」恢復。",
         "downloadingNote": "正在該裝置下載 {{version}}，下載完成後將自動重啟。可關閉視窗在背景等待。",
         "relaunchingNote": "正在重啟以套用 {{version}}，期間連線會短暫中斷。",
         "upToDateNote": "目前已安裝 {{version}}，已是該裝置更新通道的最新版本。",
@@ -7757,7 +7757,13 @@
         "legacyPolicyNote": "將該裝置更新至較新版本的 Cindy 後，即可在此直接設定閒置自動更新與更新時段。",
         "policySaveFailed": "無法儲存該裝置的自動更新設定",
         "installNow": "立即更新至 {{version}}",
-        "done": "完成"
+        "done": "完成",
+        "activityIdle": "目前沒有正在進行的任務，可直接更新。",
+        "activityTasksOnly_one": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
+        "activityTasksOnly_other": "目前有 {{count}} 個正在進行的任務。重啟更新會暫時中斷，更新完成後可在對應任務中點擊「繼續任務」恢復。",
+        "activityTasksAndBackground_one": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
+        "activityTasksAndBackground_other": "目前有 {{count}} 個正在進行的任務，以及背景指令、生成或排程任務。對話任務可在更新後點擊「繼續任務」恢復，但背景指令與進行中的生成會被直接中止。",
+        "activityBackgroundOnly": "目前沒有進行中的對話任務，但有背景指令、生成或排程任務正在執行，重啟會直接中止它們。"
       }
     },
     "imBot": {
@@ -10811,9 +10817,11 @@
     "indicator": {
       "tooltipOnline": "狀態 · {{count}} 台裝置在線",
       "tooltipNone": "狀態 · 目前沒有其他裝置在線",
-      "tooltipControllingOne": "{{name}} 正在連線至本機",
-      "tooltipControllingMany": "{{name}} 等 {{count}} 台正在連線至本機",
-      "tooltipManage": "點擊開啟裝置管理"
+      "tooltipManage": "點擊開啟裝置管理",
+      "tooltipViewingOne": "{{name}} 正在檢視本機任務",
+      "tooltipViewingMany": "{{name}} 等 {{count}} 台正在檢視本機任務",
+      "tooltipExecutingOne": "{{name}} 正在本機執行任務",
+      "tooltipExecutingMany": "{{name}} 等 {{count}} 台正在本機執行任務"
     },
     "newDeviceNotice": {
       "title": "新裝置已連線",
@@ -10848,15 +10856,19 @@
         "connected": "已連線",
         "revoked": "已撤銷存取",
         "remoteControlOff": "未開遠控",
-        "controllingThisMac": "連入本機",
         "newBadge": "新裝置",
-        "controllingBadge": "連入本機"
+        "viewingThisMac": "檢視本機",
+        "viewingBadge": "檢視中",
+        "executingThisMac": "本機執行中",
+        "executingBadge": "本機執行中"
       },
       "drawer": {
         "ariaLabel": "裝置詳情：{{name}}",
         "close": "關閉詳情",
         "status": "狀態",
-        "permissions": "存取權限"
+        "permissions": "存取權限",
+        "viewingThisMac": "正在檢視本機任務",
+        "executingThisMac": "正在本機執行任務"
       },
       "thisDeviceTitle": "本機設定",
       "thisDeviceDisabledHint": "開啟上方「允許同帳號裝置控制本機」後，即可繼續設定本機的遠端桌面與 SSH 存取。",

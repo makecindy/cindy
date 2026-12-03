@@ -7786,7 +7786,7 @@
         "hostNote": "Update the Cindy background service with the computer’s package manager or command line. To update the Pi kernel, open Remote settings.",
         "openRemoteSettings": "Open remote settings",
         "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
-        "busyHint": "This device currently has running tasks or background work. Updating now will interrupt them.",
+        "busyHint": "This device currently has active tasks or background work. Updating now will interrupt them; conversation tasks can be resumed afterward with “Continue task”.",
         "downloadingNote": "Downloading {{version}} on this device. Cindy will restart automatically once ready. You can close this dialog.",
         "relaunchingNote": "Restarting to apply {{version}}. The connection will briefly drop.",
         "upToDateNote": "Version {{version}} is already the latest release on this device's channel.",
@@ -7799,7 +7799,13 @@
         "legacyPolicyNote": "Update Cindy on this device to a newer release to manage idle auto-updates and update windows remotely.",
         "policySaveFailed": "Failed to save auto-update settings for this device",
         "installNow": "Update now to {{version}}",
-        "done": "Done"
+        "done": "Done",
+        "activityIdle": "No tasks are currently in progress. Ready to update.",
+        "activityTasksOnly_one": "{{count}} task is currently in progress. Restarting to update will pause it temporarily, and you can click “Continue task” to resume after updating.",
+        "activityTasksOnly_other": "{{count}} tasks are currently in progress. Restarting to update will pause them temporarily, and you can click “Continue task” in each task to resume after updating.",
+        "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or schedules) are active. You can resume the task with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
+        "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or schedules) are active. You can resume tasks with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
+        "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, generation, or scheduled runs are active and will be stopped on restart."
       }
     },
     "imBot": {
@@ -10854,9 +10860,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} is viewing tasks on this computer",
+      "tooltipViewingMany": "{{count}} devices (including {{name}}) are viewing tasks on this computer",
+      "tooltipExecutingOne": "{{name}} is executing a task on this computer",
+      "tooltipExecutingMany": "{{count}} devices (including {{name}}) are executing tasks on this computer"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10891,15 +10899,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Viewing here",
+        "viewingBadge": "Viewing",
+        "executingThisMac": "Executing here",
+        "executingBadge": "Executing here"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Viewing tasks on this computer",
+        "executingThisMac": "Executing a task on this computer"
       },
       "thisDeviceTitle": "This device",
       "thisDeviceDisabledHint": "Turn on remote control for this computer above to configure Remote Desktop and SSH access.",

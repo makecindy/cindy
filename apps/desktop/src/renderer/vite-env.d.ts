@@ -4595,7 +4595,7 @@ interface ElectronAPI {
       connectionIssue: DeviceLinkConnectionIssuePayload | null;
       standby: boolean;
       identityConflict?: import('../shared/deviceLinkIpc').DeviceLinkIdentityConflict | null;
-      controlledBy: Array<{ deviceId: string; name: string }>;
+      controlledBy: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];
@@ -4675,7 +4675,9 @@ interface ElectronAPI {
     ) => () => void;
     /** 被控端可见性:本机正在被哪些控制端控制 */
     onControlledState: (
-      cb: (payload: { controllers: Array<{ deviceId: string; name: string }> }) => void,
+      cb: (payload: {
+        controllers: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
+      }) => void,
     ) => () => void;
     /** 控制端:被某被控端撤销了访问权限,payload: { deviceId } */
     onAccessRevoked: (cb: (payload: { deviceId: string }) => void) => () => void;

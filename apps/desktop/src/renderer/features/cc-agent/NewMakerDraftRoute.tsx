@@ -136,7 +136,7 @@ import {
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
-import { hasAcknowledgedRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
+import { ensureActiveRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import {
   buildTaskCreationPreview, commitRemoteSessionHandoff, createRemoteSessionForPreview, previewRemoteCreation,
   rememberRemoteCreationRetry, remoteCreationRetryId, updateRemoteCreationAttachments,
@@ -5629,9 +5629,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     firstMessageIdentity,
                     beforeEnqueue: async () => {
                       try {
-                        if (!(await hasAcknowledgedRemoteSessionSubscription(remoteDeviceId, remoteSessionId))) {
-                          await window.electronAPI.deviceLink.subscribe?.(remoteDeviceId, [`session:${remoteSessionId}`]);
-                        }
+                        await ensureActiveRemoteSessionSubscription(remoteDeviceId, remoteSessionId);
                       } catch (err) {
                         log.warn('[draft send plugin engine] subscribe before remote first send failed', err);
                       }
@@ -6538,14 +6536,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     ...(opts?.slashCommandRanges !== undefined
                       ? { slashCommandRanges: opts.slashCommandRanges }
                       : {}),
-                    // 优先复用创建期间已建立的会话订阅，首轮推送不用再等一次往返。
-                    // 用户已离开或连接换代时，发件队列仍独立补订阅和投递。
+                    // 优先复用创建期间活跃视图的会话订阅，首轮推送不用再等一次往返。
+                    // 用户已离开视图时不制造无主订阅，直接放行发件队列投递首条。
                     firstMessageIdentity,
                     beforeEnqueue: async () => {
                       try {
-                        if (!await hasAcknowledgedRemoteSessionSubscription(deviceId, remoteSessionId)) {
-                          await window.electronAPI.deviceLink.subscribe(deviceId, [`session:${remoteSessionId}`]);
-                        }
+                        await ensureActiveRemoteSessionSubscription(deviceId, remoteSessionId);
                       } catch (err) {
                         log.warn('[draft send] subscribe before remote first send failed', err);
                       }

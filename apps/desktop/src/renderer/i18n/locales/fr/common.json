@@ -7854,7 +7854,7 @@
         "hostNote": "Mettez à jour le service d’arrière-plan de Cindy avec le gestionnaire de paquets ou la ligne de commande de l’ordinateur. Pour mettre à jour le noyau Pi, ouvrez les paramètres distants.",
         "openRemoteSettings": "Ouvrir les paramètres distants",
         "availableNote": "Mise à jour disponible de {{current}} vers {{target}}. Lancer maintenant télécharge la version sur cet appareil et redémarre Cindy.",
-        "busyHint": "Cet appareil a des tâches en cours d'exécution ou un travail en arrière-plan. Mettre à jour maintenant les interrompra.",
+        "busyHint": "Cet appareil exécute actuellement des tâches ou des traitements en arrière-plan. Mettre à jour maintenant les interrompra ; les tâches de conversation pourront être reprises ensuite via « Continuer la tâche ».",
         "downloadingNote": "Téléchargement de {{version}} sur cet appareil. Cindy redémarrera automatiquement une fois prêt. Vous pouvez fermer cette fenêtre.",
         "relaunchingNote": "Redémarrage pour appliquer {{version}}. La connexion sera brièvement interrompue.",
         "upToDateNote": "La version {{version}} est déjà la dernière sur le canal de cet appareil.",
@@ -7867,7 +7867,15 @@
         "legacyPolicyNote": "Mettez à jour Cindy sur cet appareil vers une version plus récente pour configurer les mises à jour automatiques et leur plage horaire à distance.",
         "policySaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
         "installNow": "Mettre à jour vers {{version}}",
-        "done": "Terminé"
+        "done": "Terminé",
+        "activityIdle": "Aucune tâche en cours. Prêt pour la mise à jour.",
+        "activityTasksOnly_one": "{{count}} tâche est actuellement en cours. Le redémarrage la mettra en pause temporairement ; vous pourrez la reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksOnly_other": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksAndBackground_one": "{{count}} tâche et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. La tâche pourra être reprise après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "activityTasksAndBackground_other": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées.",
+        "activityBackgroundOnly": "Aucune tâche de conversation en cours, mais des commandes, générations ou exécutions planifiées en arrière-plan sont actives et seront arrêtées au redémarrage.",
+        "activityTasksOnly_many": "{{count}} tâches sont actuellement en cours. Le redémarrage les mettra en pause temporairement ; vous pourrez les reprendre via « Continuer la tâche » après la mise à jour.",
+        "activityTasksAndBackground_many": "{{count}} tâches et des traitements en arrière-plan (commandes, génération ou planifications) sont actifs. Les tâches pourront être reprises après la mise à jour, tandis que les commandes et générations en cours seront arrêtées."
       }
     },
     "imBot": {
@@ -10933,9 +10941,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} consulte des tâches sur cet ordinateur",
+      "tooltipViewingMany": "{{count}} appareils (dont {{name}}) consultent des tâches sur cet ordinateur",
+      "tooltipExecutingOne": "{{name}} exécute une tâche sur cet ordinateur",
+      "tooltipExecutingMany": "{{count}} appareils (dont {{name}}) exécutent des tâches sur cet ordinateur"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10970,15 +10980,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Consultation",
+        "viewingBadge": "Consultation",
+        "executingThisMac": "Exécution ici",
+        "executingBadge": "Exécution ici"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Consulte des tâches sur cet ordinateur",
+        "executingThisMac": "Exécute une tâche sur cet ordinateur"
       },
       "thisDeviceTitle": "Cet appareil",
       "thisDeviceDisabledHint": "Activez le contrôle à distance ci-dessus pour configurer le Bureau à distance et l’accès SSH.",

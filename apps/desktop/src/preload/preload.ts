@@ -5651,7 +5651,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         at: number;
       } | null;
       standby: boolean;
-      controlledBy: Array<{ deviceId: string; name: string }>;
+      controlledBy: Array<{ deviceId: string; name: string; activity?: 'viewing' | 'executing' }>;
       revokedControllers: string[];
       disabledControlDeviceIds: string[];
       unresponsiveDeviceIds: string[];

@@ -16,8 +16,22 @@
  */
 
 import { useSyncExternalStore } from 'react';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 
 let devices: DeviceLinkDeviceView[] | null = null;
+let devicesUpdatedAt = 0;
+let cachedForApi: object | null = null;
+let cachedOwner: DataOwnerGeneration | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedOwner = null;
+  cachedForApi = null;
+  devicesUpdatedAt = 0;
+});
 // Membership outlives display rows: a partial/expired directory cannot prove a cached peer is gone.
 let registeredDeviceIds: ReadonlySet<string> | null = null;
 const subs = new Set<() => void>();
@@ -220,6 +234,7 @@ function setDevices(
   next: DeviceLinkDeviceView[],
   budget: { requestedAt: { wall: number; mono: number }; remainingMs: number } | undefined,
   source: 'complete' | 'partial' | 'stale',
+  captureMeta?: { api: object | null; owner: DataOwnerGeneration },
 ): boolean {
   const authoritative = source === 'complete';
   // 按 deviceId 稳定排序,避免服务端返回顺序抖动触发无谓重渲染。
@@ -246,6 +261,13 @@ function setDevices(
   const requestChanged = setRequestState('ready', null);
   const authorityChanged = directoryAuthoritative !== authoritative;
   directoryAuthoritative = authoritative;
+  const resolvedOwner = captureMeta?.owner ?? getDataOwnerGeneration();
+  const resolvedApi = captureMeta ? captureMeta.api : (typeof window !== 'undefined' ? (window.electronAPI?.deviceLink ?? null) : null);
+  if (resolvedApi && isDataOwnerGenerationCurrent(resolvedOwner)) {
+    cachedForApi = resolvedApi;
+    cachedOwner = resolvedOwner;
+    devicesUpdatedAt = Date.now();
+  }
   if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
@@ -274,6 +296,9 @@ function clearDevices(): void {
   directoryAuthoritative = false;
   if (!changed) return;
   devices = null;
+  devicesUpdatedAt = 0;
+  cachedForApi = null;
+  cachedOwner = null;
   initialRequestSettled = true;
   subs.forEach((fn) => fn());
 }
@@ -376,6 +401,7 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
   const next = applyDeviceRename(devices, deviceId, name);
   if (next === devices) return; // 引用未变 = 无需改动
   devices = next as DeviceLinkDeviceView[];
+  devicesUpdatedAt = Date.now();
   subs.forEach((fn) => fn());
 }
 
@@ -393,6 +419,7 @@ export function removeDeviceLinkDevice(deviceId: string): void {
   const previous = devices;
   if (devices?.some(device => device.deviceId === deviceId)) {
     devices = devices.filter(device => device.deviceId !== deviceId);
+    devicesUpdatedAt = Date.now();
   }
   if (devices !== previous || membershipChanged) subs.forEach(fn => fn());
   refreshImpl?.();
@@ -525,9 +552,11 @@ function ensureStarted(): void {
 
     try {
       const requestedAt = { wall: Date.now(), mono: performance.now() };
+      const ownerAtStart = getDataOwnerGeneration();
+      const apiAtStart = typeof window !== 'undefined' ? (window.electronAPI?.deviceLink ?? null) : null;
       const result = await window.electronAPI.deviceLink.listDevices();
       // 期间发生过清空(stop / 登出)或更晚的 refresh → 本次响应已陈旧,丢弃。
-      if (gen !== loadGeneration) {
+      if (gen !== loadGeneration || !isDataOwnerGenerationCurrent(ownerAtStart)) {
         finishRefresh(gen, background);
         return;
       }
@@ -557,6 +586,7 @@ function ensureStarted(): void {
         list,
         result.displayBudget ? { requestedAt, remainingMs: result.displayBudget.remainingMs } : undefined,
         source,
+        { api: apiAtStart, owner: ownerAtStart },
       );
       // A source already retired cannot be refreshed into validity by another
       // stale answer. Keep the normal retry cadence instead of a tight loop.
@@ -687,6 +717,17 @@ function getSnapshot(): DeviceLinkDeviceView[] | null {
 /** 订阅全量设备列表(共享单例);null = 尚未加载。 */
 export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** 同步读取当前已缓存的全量设备快照（仅在同一 deviceLink bridge 与当前账号代次上有效），供弹窗首帧零闪烁预热。 */
+export function getCachedDeviceLinkDeviceList(
+  api?: object | null,
+): { devices: DeviceLinkDeviceView[]; updatedAt: number; authoritative: boolean } | null {
+  const snap = getSnapshot();
+  if (!snap || !cachedForApi || !cachedOwner || !isDataOwnerGenerationCurrent(cachedOwner)) return null;
+  const targetApi = api ?? (typeof window !== 'undefined' ? window.electronAPI?.deviceLink ?? null : null);
+  if (!targetApi || targetApi !== cachedForApi) return null;
+  return { devices: snap, updatedAt: devicesUpdatedAt, authoritative: directoryAuthoritative };
 }
 
 /** Null until the first complete directory. Partial reads can confirm presence only. */

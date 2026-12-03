@@ -7854,7 +7854,7 @@
         "hostNote": "Actualiza el servicio en segundo plano de Cindy con el gestor de paquetes o la línea de comandos del equipo. Para actualizar el núcleo Pi, abre los ajustes remotos.",
         "openRemoteSettings": "Abrir ajustes remotos",
         "availableNote": "Actualiza de {{current}} a {{target}}. Al actualizar ahora se descargará la versión en este dispositivo y se reiniciará Cindy.",
-        "busyHint": "Este dispositivo tiene tareas en ejecución o trabajo en segundo plano. Actualizar ahora los interrumpirá.",
+        "busyHint": "Este dispositivo tiene tareas o procesos en segundo plano activos. Actualizar ahora los interrumpirá; las tareas de conversación se pueden reanudar después con «Continuar tarea».",
         "downloadingNote": "Descargando {{version}} en este dispositivo. Cindy se reiniciará automáticamente al terminar. Puedes cerrar esta ventana.",
         "relaunchingNote": "Reiniciando para aplicar {{version}}. La conexión se interrumpirá brevemente.",
         "upToDateNote": "La versión {{version}} ya es la más reciente en el canal de este dispositivo.",
@@ -7867,7 +7867,15 @@
         "legacyPolicyNote": "Actualiza Cindy en este dispositivo a una versión más reciente para configurar remotamente las actualizaciones automáticas y su ventana horaria.",
         "policySaveFailed": "No se pudo guardar la configuración de actualización automática de este dispositivo",
         "installNow": "Actualizar ahora a {{version}}",
-        "done": "Listo"
+        "done": "Listo",
+        "activityIdle": "No hay tareas en curso. Listo para actualizar.",
+        "activityTasksOnly_one": "Hay {{count}} tarea en curso. Reiniciar para actualizar la pausará temporalmente y podrás reanudarla con «Continuar tarea» al terminar.",
+        "activityTasksOnly_other": "Hay {{count}} tareas en curso. Reiniciar para actualizar las pausará temporalmente y podrás reanudarlas con «Continuar tarea» al terminar.",
+        "activityTasksAndBackground_one": "Hay {{count}} tarea en curso y procesos en segundo plano (comandos, generación o programaciones). La tarea podrá reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán.",
+        "activityTasksAndBackground_other": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán.",
+        "activityBackgroundOnly": "No hay tareas de conversación en curso, pero hay comandos, generaciones o ejecuciones programadas en segundo plano que se detendrán al reiniciar.",
+        "activityTasksOnly_many": "Hay {{count}} tareas en curso. Reiniciar para actualizar las pausará temporalmente y podrás reanudarlas con «Continuar tarea» al terminar.",
+        "activityTasksAndBackground_many": "Hay {{count}} tareas en curso y procesos en segundo plano (comandos, generación o programaciones). Las tareas podrán reanudarse tras actualizar, pero los comandos y generaciones en curso se detendrán."
       }
     },
     "imBot": {
@@ -10933,9 +10941,11 @@
     "indicator": {
       "tooltipOnline": "Devices · {{count}} online",
       "tooltipNone": "Devices · No other devices online",
-      "tooltipControllingOne": "{{name}} is connected to this computer",
-      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
-      "tooltipManage": "Click to manage linked devices"
+      "tooltipManage": "Click to manage linked devices",
+      "tooltipViewingOne": "{{name}} está viendo tareas en este ordenador",
+      "tooltipViewingMany": "{{count}} dispositivos (incluido {{name}}) están viendo tareas en este ordenador",
+      "tooltipExecutingOne": "{{name}} está ejecutando una tarea en este ordenador",
+      "tooltipExecutingMany": "{{count}} dispositivos (incluido {{name}}) están ejecutando tareas en este ordenador"
     },
     "newDeviceNotice": {
       "title": "New device connected",
@@ -10970,15 +10980,19 @@
         "connected": "Connected",
         "revoked": "Access revoked",
         "remoteControlOff": "Remote off",
-        "controllingThisMac": "Connected here",
         "newBadge": "New",
-        "controllingBadge": "Connected here"
+        "viewingThisMac": "Viendo aquí",
+        "viewingBadge": "Viendo",
+        "executingThisMac": "Ejecutando aquí",
+        "executingBadge": "Ejecutando aquí"
       },
       "drawer": {
         "ariaLabel": "Device details: {{name}}",
         "close": "Close details",
         "status": "Status",
-        "permissions": "Permissions"
+        "permissions": "Permissions",
+        "viewingThisMac": "Viendo tareas en este ordenador",
+        "executingThisMac": "Ejecutando una tarea en este ordenador"
       },
       "thisDeviceTitle": "Este dispositivo",
       "thisDeviceDisabledHint": "Activa el control remoto arriba para configurar el Escritorio remoto y el acceso SSH.",
