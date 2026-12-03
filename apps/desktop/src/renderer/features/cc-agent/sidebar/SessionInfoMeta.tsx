@@ -35,7 +35,7 @@ import { prNumberLabel } from '@cindy/maker-shared';
  * 等价于"只查可见行"(列表有 collapse 上限,数量有界)。
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { Folders, GitPullRequest } from 'lucide-react';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { useTranslation } from 'react-i18next';
@@ -149,30 +149,79 @@ export function buildSessionInfoPieces(
  * 在 icon 上(open 按所在表面取,见 prStatusIconColor)。状态未加载时 icon
  * 灰色 GitPullRequest 占位;文字状态与未解决条数进 title。
  */
-function readSidebarSurfaceLightness(isActive: boolean): number | null {
-  if (typeof document === 'undefined') return null;
-  const token = isActive ? '--sidebar-item-active' : '--sidebar';
-  return hslTripletLightness(getComputedStyle(document.documentElement).getPropertyValue(token));
+interface SidebarSurfaceLightnessSnapshot {
+  inactive: number | null;
+  active: number | null;
 }
 
-function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: boolean }) {
-  const { t } = useTranslation();
-  const themeIsDark = useIsDarkMode();
-  const [backgroundLightness, setBackgroundLightness] = useState(() =>
-    readSidebarSurfaceLightness(Boolean(isActive)),
-  );
-  useEffect(() => {
-    const read = () => setBackgroundLightness(readSidebarSurfaceLightness(Boolean(isActive)));
-    read();
-    const observer = new MutationObserver(read);
-    observer.observe(document.documentElement, {
+const EMPTY_SURFACE_LIGHTNESS: SidebarSurfaceLightnessSnapshot = { inactive: null, active: null };
+let cachedSurfaceLightness: SidebarSurfaceLightnessSnapshot = EMPTY_SURFACE_LIGHTNESS;
+let hasCachedSurfaceLightness = false;
+const surfaceLightnessListeners = new Set<() => void>();
+let surfaceLightnessObserver: MutationObserver | null = null;
+
+function readSidebarSurfaceLightnessSnapshot(): SidebarSurfaceLightnessSnapshot {
+  if (typeof document === 'undefined') return EMPTY_SURFACE_LIGHTNESS;
+  const style = getComputedStyle(document.documentElement);
+  const inactive = hslTripletLightness(style.getPropertyValue('--sidebar'));
+  const active = hslTripletLightness(style.getPropertyValue('--sidebar-item-active'));
+  if (
+    hasCachedSurfaceLightness &&
+    cachedSurfaceLightness.inactive === inactive &&
+    cachedSurfaceLightness.active === active
+  ) {
+    return cachedSurfaceLightness;
+  }
+  cachedSurfaceLightness = { inactive, active };
+  hasCachedSurfaceLightness = true;
+  return cachedSurfaceLightness;
+}
+
+function getSidebarSurfaceLightnessSnapshot(): SidebarSurfaceLightnessSnapshot {
+  if (typeof document === 'undefined') return EMPTY_SURFACE_LIGHTNESS;
+  if (surfaceLightnessListeners.size === 0 || !hasCachedSurfaceLightness) {
+    return readSidebarSurfaceLightnessSnapshot();
+  }
+  return cachedSurfaceLightness;
+}
+
+function subscribeSidebarSurfaceLightness(listener: () => void): () => void {
+  surfaceLightnessListeners.add(listener);
+  if (!surfaceLightnessObserver && typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+    readSidebarSurfaceLightnessSnapshot();
+    surfaceLightnessObserver = new MutationObserver(() => {
+      const prev = cachedSurfaceLightness;
+      const next = readSidebarSurfaceLightnessSnapshot();
+      if (next === prev) {
+        return;
+      }
+      surfaceLightnessListeners.forEach((cb) => cb());
+    });
+    surfaceLightnessObserver.observe(document.documentElement, {
       attributes: true,
       // data-theme:同模式切社区/导入主题时 class 与 colorScheme 都不动,
       // applyTheme 只改 dataset.theme(2026-08-17 review P1)。
       attributeFilter: ['class', 'style', 'data-theme'],
     });
-    return () => observer.disconnect();
-  }, [isActive, themeIsDark]);
+  }
+  return () => {
+    surfaceLightnessListeners.delete(listener);
+    if (surfaceLightnessListeners.size === 0 && surfaceLightnessObserver) {
+      surfaceLightnessObserver.disconnect();
+      surfaceLightnessObserver = null;
+    }
+  };
+}
+
+function PrNumberPiece({ prRef, isActive }: { prRef: SessionPrRef; isActive?: boolean }) {
+  const { t } = useTranslation();
+  const themeIsDark = useIsDarkMode();
+  const surfaceLightness = useSyncExternalStore(
+    subscribeSidebarSurfaceLightness,
+    getSidebarSurfaceLightnessSnapshot,
+    () => EMPTY_SURFACE_LIGHTNESS,
+  );
+  const backgroundLightness = isActive ? surfaceLightness.active : surfaceLightness.inactive;
   // fetch 从恒定的 actions context 拿——经 usePrStatuses 拿会连带订阅整表快照,
   // 徽标就退化回"任一状态变化全体重渲染"。
   const { fetchStatusesForSession } = usePrActions();

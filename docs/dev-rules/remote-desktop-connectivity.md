@@ -7,24 +7,28 @@ data-only connection; object storage remains its fallback (see below).
 
 ## ICE configuration
 
-Each viewer attempt requests `GET /api/device-link/ice-servers` from its authenticated
-device-link service. The controlled Desktop independently requests that same API
-while preparing its capture window. API credentials stay in Main / native Mobile;
-only short-term TURN allocation credentials cross the dedicated capture/WebView
-bridge. These scoped WebRTC credentials cannot authorize desktop input or invoke
-business APIs. They are never embedded in static HTML, persisted or logged.
+Each viewer attempt requests `GET /api/device-link/ice-servers?peerDeviceId=…` from its
+existing authenticated device-link service. The controlled Desktop independently
+requests the API with its authorized counterpart's device ID. See the
+[TURN region contract](protocol-compatibility/remote-desktop-turn-regions.md) for
+lease/attempt checks, mixed versions, and the CIS browser and file exceptions.
+API credentials stay in Main / native Mobile; only short-term TURN allocation
+credentials cross the media bridge. They cannot authorize desktop input or
+invoke business APIs and are never embedded in static HTML, persisted or logged.
 
 Response: `{iceServers: [{urls: string[], username: string, credential: string}],
-expiresAt: string | null}`. At most four entries and four STUN/TURN URLs per entry;
+expiresAt: string | null, iceServerGroups?: {region: string, indexes: number[]}[]}`.
+At most four entries and four STUN/TURN URLs per entry;
 URL scheme/length/ports and credential lifetime are checked before bridge delivery.
 Require two minutes of remaining lifetime for cold capture/SDP/ICE headroom.
 The owning backend supplies its deployment's node pool; no new user region setting.
 
 Missing endpoint, empty configuration, invalid response and an eight-second timeout
 fall back to the old public STUN list. With a valid self-hosted list, public STUN
-is not added. All configured nodes participate in ICE checks; a dead first node
-does not prevent using candidates from the others. URI ordering is not a promise
-of priority. Candidate statistics already distinguish direct, relay and JPEG paths,
+is not added. ICE probes all nodes in a valid flat list or in the single selected
+region group. The order of URLs within a group does not guarantee priority. A failed
+first region can move to the backup only after both peers have closed the old
+media connection. Candidate statistics distinguish direct, relay and JPEG paths,
 and Desktop logs privacy-safe route transitions (candidate/network/protocol enums
 without IPs or URLs) when the selected path changes. Both browser viewer and
 Desktop capture host use `bundlePolicy: 'max-bundle'` (matching the iOS native
@@ -36,7 +40,7 @@ separately exchanged candidate list. The legacy full-SDP path sends the
 candidates gathered in the peer connection's local SDP as generated.
 
 Every existing bounded media retry fetches fresh configuration on both peers.
-No configuration cache, WSS reconnect or new global retry loop. All Desktop/Mobile
+No persistent credential cache, WSS reconnect or new global retry loop. All Desktop/Mobile
 video and file callers share the configuration budget in
 [`remoteDesktopIce.ts`](../../packages/device-link/src/remoteDesktopIce.ts).
 The WebView and iOS native receiver allow another 500 ms for bridge delivery
@@ -54,6 +58,20 @@ TURN; old viewer + new Desktop can use host-side TURN. Existing full-SDP and tri
 ICE capabilities stay unchanged. The desktop-video connectivity change adds no new wire kinds or native dependencies.
 The independent file transport below has its own authorized IPC channel.
 
+## Viewing connection quality
+
+Desktop shows the current route and receive statistics in the viewer’s **Display & Sound** panel.
+Its on-screen overlay is off by default, including in full screen. The panel switch changes only
+this viewer profile’s display preference; it does not reconnect the video or change the route.
+Mobile shows the same measurements in the existing connection status. An older iOS native
+receiver can still show its existing statistics without reporting FPS or loss.
+
+FPS counts frames decoded by the viewer, not the requested capture frame rate. Packet loss is
+the increase in lost packets divided by the increase in received plus lost packets between two
+samples (normally one second apart). Both require the same video stream and selected path.
+Missing counters, a retired stream, or JPEG fallback produce no reading, not a zero. A sample
+with no new packets has no loss percentage.
+
 ## iOS native video and Picture in Picture
 
 New iOS binaries expose `CindyRemotePresentation.nativeVideo`. They receive and
@@ -62,7 +80,8 @@ decode WebRTC in `RemoteDesktopReceiver`, and display sample buffers through
 geometry only. Older binaries and Android retain the browser receiver; JPEG
 compatibility frames remain available on every platform. The native receiver uses
 the same full-SDP/trickle-ICE signaling adapter, scoped TURN configuration and
-bounded retry policy. No protocol version or service endpoint changes.
+bounded retry policy. The TURN region change does not modify the native bridge
+or require a rebuilt iOS binary.
 
 While system PiP is actually active and host presentation authorization is confirmed,
 the native DataChannel answers the existing

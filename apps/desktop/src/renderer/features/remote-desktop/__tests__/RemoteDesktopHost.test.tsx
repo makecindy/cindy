@@ -4,9 +4,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { startDesktopCaptureHost } from '../captureHost';
 const disposers: Array<() => void> = [];
 import { nativeCaptureStream } from '../nativeCaptureStream';
+import { RemoteDesktopHost } from '../RemoteDesktopHost';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('@/components/ui/confirm-dialog', () => ({ ConfirmDialog: () => null }));
+vi.mock('@/components/ui/confirm-dialog', () => ({
+  ConfirmDialog: ({ open, onOpenChange }: { open: boolean; onOpenChange(open: boolean): void }) =>
+    open ? <button data-testid="permission-guide" onClick={() => onOpenChange(false)} /> : null,
+}));
 vi.mock('@/components/settings/RemoteDesktopPermissions', () => ({
   RemoteDesktopPermissions: () => null,
 }));
@@ -269,4 +273,75 @@ it('exchanges replayable candidates without recapturing, tolerates transient dis
     next: 128,
     complete: false,
   });
+});
+
+// Main window guide (RemoteDesktopHost): it used to call remoteDesktop.state()
+// every 1000ms for the whole life of the main window just to learn whether the
+// permission guide was open. It now reads once on mount and again only when
+// Main pushes a guide open/close change; a burst during a read coalesces into a
+// single follow-up read so the last change is still applied.
+it('reads the permission guide state on mount and on Main pushes instead of polling', async () => {
+  vi.useFakeTimers();
+  let guide = false;
+  const pending: Array<() => void> = [];
+  let holdReads = false;
+  const state = vi.fn(
+    () =>
+      new Promise<{ enabled: boolean; permissionGuide: boolean }>((resolve) => {
+        const answer = () => resolve({ enabled: true, permissionGuide: guide });
+        if (holdReads) pending.push(answer);
+        else answer();
+      }),
+  );
+  let push: (() => void) | undefined;
+  const unsubscribe = vi.fn();
+  const dismissPermissionGuide = vi.fn(async () => {
+    guide = false;
+  });
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktop: {
+        state,
+        dismissPermissionGuide,
+        onPermissionGuideChanged: (listener: () => void) => {
+          push = listener;
+          return unsubscribe;
+        },
+      },
+    },
+  });
+  try {
+    const view = render(<RemoteDesktopHost />);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(state).toHaveBeenCalledTimes(1);
+    expect(view.queryByTestId('permission-guide')).toBeNull();
+
+    guide = true;
+    await act(async () => push!());
+    expect(state).toHaveBeenCalledTimes(2);
+    expect(view.getByTestId('permission-guide')).toBeTruthy();
+
+    // Three pushes while one read is in flight: one follow-up read, latest state wins.
+    holdReads = true;
+    act(() => push!());
+    act(() => push!());
+    act(() => push!());
+    expect(state).toHaveBeenCalledTimes(3);
+    guide = false;
+    holdReads = false;
+    await act(async () => pending.shift()!());
+    expect(state).toHaveBeenCalledTimes(4);
+    expect(view.queryByTestId('permission-guide')).toBeNull();
+
+    guide = true;
+    await act(async () => push!());
+    act(() => view.getByTestId('permission-guide').click());
+    expect(dismissPermissionGuide).toHaveBeenCalledOnce();
+    expect(view.queryByTestId('permission-guide')).toBeNull();
+
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(window, 'electronAPI');
+  }
 });

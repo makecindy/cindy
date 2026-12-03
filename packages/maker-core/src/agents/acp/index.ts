@@ -70,6 +70,7 @@ export {
 } from './acp-agent.js';
 export {
   CINDY_PLUGIN_GATEWAY_MCP_SERVER,
+  CINDY_SCHEDULER_MCP_SERVER,
   collectPluginEngineSkillNames,
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,
@@ -81,6 +82,7 @@ export {
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
+  type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';
 export {
