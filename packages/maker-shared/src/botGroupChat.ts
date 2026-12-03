@@ -597,15 +597,20 @@ export function botGroupLiveThreadsSignature(threads: readonly BotGroupThreadSum
   ].join('\u001f')).join('\u001e');
 }
 
+interface ParsedThreadReadState {
+  readSeq: bigint;
+  following: boolean;
+}
+
 function parseThreadReadSignature(signature: string | undefined): {
-  readSeqByRoot: Map<string, bigint>;
+  byRoot: Map<string, ParsedThreadReadState>;
   mentionReadIds: Set<string>;
 } | null {
   if (!signature) return null;
   const hashIdx = signature.indexOf('#');
   const readPart = hashIdx >= 0 ? signature.slice(0, hashIdx) : signature;
   const mentionPart = hashIdx >= 0 ? signature.slice(hashIdx + 1) : '';
-  const readSeqByRoot = new Map<string, bigint>();
+  const byRoot = new Map<string, ParsedThreadReadState>();
   if (readPart) {
     for (const entry of readPart.split('|')) {
       const firstColon = entry.indexOf(':');
@@ -613,34 +618,37 @@ function parseThreadReadSignature(signature: string | undefined): {
       if (firstColon <= 0 || lastColon <= firstColon + 1) continue;
       const rootKey = entry.slice(0, firstColon).toLowerCase();
       const seqStr = entry.slice(firstColon + 1, lastColon);
-      if (!DECIMAL_SEQ.test(seqStr)) continue;
+      const followStr = entry.slice(lastColon + 1);
+      if (!DECIMAL_SEQ.test(seqStr) || (followStr !== '0' && followStr !== '1')) continue;
       const seq = BigInt(seqStr);
-      const prev = readSeqByRoot.get(rootKey);
-      if (prev === undefined || seq > prev) readSeqByRoot.set(rootKey, seq);
+      const following = followStr === '1';
+      const prev = byRoot.get(rootKey);
+      if (!prev) byRoot.set(rootKey, { readSeq: seq, following });
+      else byRoot.set(rootKey, { readSeq: seq > prev.readSeq ? seq : prev.readSeq, following: prev.following || following });
     }
   }
   const mentionReadIds = new Set(mentionPart ? mentionPart.split(',').filter(Boolean) : []);
-  if (readSeqByRoot.size === 0 && mentionReadIds.size === 0) return null;
-  return { readSeqByRoot, mentionReadIds };
+  if (byRoot.size === 0 && mentionReadIds.size === 0) return null;
+  return { byRoot, mentionReadIds };
 }
 
 function reconcileUnreadWithReads(
   item: BotGroupThreadSummary,
-  parsedReads: { readSeqByRoot: Map<string, bigint>; mentionReadIds: Set<string> } | null,
+  read: ParsedThreadReadState | undefined,
+  mentionReadIds: ReadonlySet<string> | undefined,
 ): BotGroupThreadUnread {
-  if (!parsedReads || (item.unread.count === 0 && !item.unread.mentioned)) return item.unread;
-  const readSeq = parsedReads.readSeqByRoot.get(item.rootId.toLowerCase());
-  if (readSeq !== undefined) {
+  if (item.unread.count === 0 && !item.unread.mentioned) return item.unread;
+  if (read !== undefined) {
     const itemLastSeq = item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)
       ? BigInt(item.lastReplySeq)
       : item.unread.latest !== undefined && Number.isSafeInteger(item.unread.latest) && item.unread.latest > 0
         ? BigInt(item.unread.latest)
         : null;
-    if (itemLastSeq !== null && readSeq >= itemLastSeq) {
+    if (itemLastSeq !== null && read.readSeq >= itemLastSeq) {
       return { count: 0, mentioned: false };
     }
   }
-  if (item.unread.mentioned && item.lastMention?.messageId && parsedReads.mentionReadIds.has(item.lastMention.messageId)) {
+  if (item.unread.mentioned && item.lastMention?.messageId && mentionReadIds?.has(item.lastMention.messageId)) {
     return { ...item.unread, mentioned: false };
   }
   return item.unread;
@@ -648,9 +656,9 @@ function reconcileUnreadWithReads(
 
 /**
  * Overlay fresher live snapshot summaries onto server-indexed thread rows without letting a
- * 100-message window truncate historical unread counts or older code refs. When authoritative
- * read positions (`threadReadSignature`) cover a loaded thread's newest reply sequence (including
- * paginated older rows preserved across head refreshes), clears its stale unread count immediately.
+ * 100-message window truncate historical unread counts or older code refs. Reconciles retained
+ * paginated rows against authoritative read and follow state (`threadReadSignature`) so cross-device
+ * reads and unfollows apply immediately without refetching older pages.
  */
 export function mergeBotGroupLiveThreadOverlay(
   serverItems: readonly BotGroupThreadSummary[],
@@ -658,15 +666,30 @@ export function mergeBotGroupLiveThreadOverlay(
   filter: 'mine' | 'all',
   includeLiveOnly: boolean,
   threadReadSignature?: string,
+  followOverrides?: ReadonlyMap<string, boolean>,
 ): BotGroupThreadSummary[] {
   const parsedReads = parseThreadReadSignature(threadReadSignature);
   const liveById = new Map(liveThreads.map(item => [item.rootId, item]));
   const seen = new Set<string>();
   const merged = serverItems.map(item => {
     seen.add(item.rootId);
-    const reconciledUnread = reconcileUnreadWithReads(item, parsedReads);
+    const read = parsedReads?.byRoot.get(item.rootId.toLowerCase());
+    const reconciledUnread = reconcileUnreadWithReads(item, read, parsedReads?.mentionReadIds);
+    const localFollow = followOverrides?.get(item.rootId);
+    const reconciledFollowing = localFollow !== undefined
+      ? localFollow
+      : item.following !== undefined && read !== undefined
+        ? read.following
+        : item.following;
     const live = liveById.get(item.rootId);
-    if (!live) return reconciledUnread === item.unread ? item : { ...item, unread: reconciledUnread };
+    if (!live) {
+      if (reconciledUnread === item.unread && reconciledFollowing === item.following) return item;
+      return {
+        ...item,
+        unread: reconciledUnread,
+        ...(reconciledFollowing !== undefined ? { following: reconciledFollowing } : {}),
+      };
+    }
     const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
     // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
     // window-truncated 0 wipe out a non-zero server unread count unless authoritative read state
@@ -675,12 +698,17 @@ export function mergeBotGroupLiveThreadOverlay(
     const unreadMentioned = reconciledUnread.mentioned || live.unread.mentioned;
     const unreadLatest = Math.max(reconciledUnread.latest ?? 0, live.unread.latest ?? 0) || undefined;
     const mergedRefs = liveNewer && live.refs?.length ? mergeThreadCodeRefs(live.refs, item.refs) : undefined;
+    const effectiveFollowing = localFollow !== undefined
+      ? localFollow
+      : live.following !== undefined
+        ? live.following
+        : reconciledFollowing;
     return {
       ...item,
       ...(live.rootText ? { rootText: live.rootText } : {}),
       ...(live.rootKind ? { rootKind: live.rootKind } : {}),
       unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
-      ...(live.following !== undefined ? { following: live.following } : {}),
+      ...(effectiveFollowing !== undefined ? { following: effectiveFollowing } : {}),
       replyCount: Math.max(item.replyCount, live.replyCount),
       ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
       ...(mergedRefs ? { refs: mergedRefs } : {}),

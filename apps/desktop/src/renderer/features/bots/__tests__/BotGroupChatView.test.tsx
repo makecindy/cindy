@@ -8305,12 +8305,13 @@ describe('sidebar topic reply navigation', () => {
     expect(within(reopened).queryByRole('button', { name: 'bots.groupChat.server.thread.following' })).toBeNull();
   });
 
-  // Unit, PR #15099 Greptile P2 (clear stale unread on paginated older rows when cross-device read advances):
-  // Existing tests only checked head-page unread refresh, not page-2 rows preserved in olderItems.
-  // Minimal input: page 1 (seq 100) + page 2 unread thread (seq 50, unread 2) -> threadReadSignature advances to >= 50 -> head refresh preserves page 2.
-  it('clears stale unread badges on paginated page-2 threads when cross-device threadReadSignature covers their lastReplySeq', async () => {
+  // Unit, PR #15099 Greptile + Codex P2 (reconcile read & follow state on paginated older rows when cross-device threadReadSignature changes):
+  // Existing tests only checked head-page refreshes, not page-2 rows preserved in olderItems.
+  // Minimal input: page 1 (seq 100) + page 2 unread row (seq 50) + page 2 followed-only row (seq 45) -> cross-device read & unfollow via threadReadSignature.
+  it('reconciles cross-device read clears and unfollows on paginated page-2 threads via threadReadSignature', async () => {
     const idHead = '80000000-0000-4000-8000-0000000000b1';
     const idPage2 = '80000000-0000-4000-8000-0000000000b2';
+    const idPage2Follow = '80000000-0000-4000-8000-0000000000b3';
     const now = Date.now();
     const headRow = {
       rootId: idHead,
@@ -8340,9 +8341,23 @@ describe('sidebar topic reply navigation', () => {
       lastReplySeq: '50',
       lastReply: { authorName: 'Bob', text: 'Old unread reply', createdAt: now - 30_000 },
     };
+    const page2FollowOnlyRow = {
+      rootId: idPage2Follow,
+      rootAuthorName: 'Carol',
+      rootAuthorBotId: null,
+      rootText: 'Page 2 followed-only topic',
+      rootCreatedAt: now - 130_000,
+      replyCount: 2,
+      following: true,
+      participated: false,
+      mentionedMe: false,
+      unread: { count: 1, mentioned: false, latest: 45 },
+      lastReplySeq: '45',
+      lastReply: { authorName: 'Carol', text: 'Followed reply', createdAt: now - 40_000 },
+    };
     const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
       if (input.before === '100') {
-        return Promise.resolve({ ok: true, threads: [page2UnreadRow], hasMore: false, nextBefore: null });
+        return Promise.resolve({ ok: true, threads: [page2UnreadRow, page2FollowOnlyRow], hasMore: false, nextBefore: null });
       }
       return Promise.resolve({ ok: true, threads: [headRow], hasMore: true, nextBefore: '100' });
     });
@@ -8351,7 +8366,7 @@ describe('sidebar topic reply navigation', () => {
     let currentGroup = detail({
       serverBacked: true,
       supportsGroupThreadIndex: true,
-      threadReadSignature: `${idPage2}:40:1`,
+      threadReadSignature: `${idPage2}:40:1|${idPage2Follow}:40:1`,
       threads: [headRow],
     });
     mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
@@ -8361,18 +8376,19 @@ describe('sidebar topic reply navigation', () => {
     const panel = await screen.findByTestId('bot-group-thread-list-panel');
     await within(panel).findByText('Page 1 topic');
 
-    // Load page 2 -> page-2 unread row shows unread badge (2).
+    // Load page 2 -> both page-2 rows appear in Mine with unread badges.
     fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
     await within(panel).findByText('Page 2 unread topic');
+    expect(within(panel).getByText('Page 2 followed-only topic')).toBeTruthy();
     expect(panel.querySelector('[data-thread-index-unread="2"]')).toBeTruthy();
 
-    // Another device reads page 2 up to seq 50 -> threadReadSignature advances; head refresh preserves page 2 with cleared unread.
+    // Another device reads idPage2 up to seq 50 and unfollows idPage2Follow -> threadReadSignature updates.
     vi.useFakeTimers();
     try {
       currentGroup = detail({
         serverBacked: true,
         supportsGroupThreadIndex: true,
-        threadReadSignature: `${idPage2}:50:1`,
+        threadReadSignature: `${idPage2}:50:1|${idPage2Follow}:40:0`,
         threads: [headRow],
       });
       await act(async () => {
@@ -8383,6 +8399,7 @@ describe('sidebar topic reply navigation', () => {
         await vi.advanceTimersByTimeAsync(250);
       });
       expect(within(panel).getByText('Page 2 unread topic')).toBeTruthy();
+      expect(within(panel).queryByText('Page 2 followed-only topic')).toBeNull();
       expect(panel.querySelector('[data-thread-index-unread]')).toBeNull();
     } finally {
       vi.useRealTimers();

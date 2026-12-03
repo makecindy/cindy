@@ -352,11 +352,14 @@ export function ChatThreadListPanel({
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [olderExpandedOverride, setOlderExpandedOverride] = useState<boolean | null>(null);
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
+  const [localFollowOverrides, setLocalFollowOverrides] = useState<ReadonlyMap<string, { following: boolean; baseSignature: string | undefined }>>(() => new Map());
   const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
   const [reloadNonce, setReloadNonce] = useState(0);
   const serverIndexEnabled = serverIndexed && typeof window.electronAPI?.maker?.chatServer?.listThreads === 'function';
   const historyRevisionRef = useRef(historyRevision);
   historyRevisionRef.current = historyRevision;
+  const threadReadSignatureRef = useRef(threadReadSignature);
+  threadReadSignatureRef.current = threadReadSignature;
   const cacheKey = serverThreadPageCacheKey(groupId, historyRevision, filter);
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
@@ -667,16 +670,40 @@ export function ChatThreadListPanel({
     { value: 'all', label: t(key('filterAll')) },
   ], [t]);
 
+  useEffect(() => {
+    setLocalFollowOverrides(previous => {
+      if (previous.size === 0) return previous;
+      let changed = false;
+      const next = new Map(previous);
+      for (const [rootId, entry] of next) {
+        if (entry.baseSignature !== threadReadSignature) {
+          next.delete(rootId);
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [threadReadSignature]);
+
+  const activeFollowOverrides = useMemo<ReadonlyMap<string, boolean> | undefined>(() => {
+    if (localFollowOverrides.size === 0) return undefined;
+    const map = new Map<string, boolean>();
+    for (const [rootId, entry] of localFollowOverrides) {
+      if (entry.baseSignature === threadReadSignature) map.set(rootId, entry.following);
+    }
+    return map.size > 0 ? map : undefined;
+  }, [localFollowOverrides, threadReadSignature]);
+
   const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
     if (!serverIndexEnabled) return threads;
     if (serverState.items.length > 0) {
-      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature);
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, activeFollowOverrides);
     }
     if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
       return threads;
     }
     return [];
-  }, [debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadReadSignature, threads]);
+  }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadReadSignature, threads]);
 
   const { unread, recent } = useMemo(() => {
     if (serverIndexEnabled && debouncedQuery) {
@@ -778,6 +805,11 @@ export function ChatThreadListPanel({
       if (!result.ok) toast.error(t(chatErrorKey(result.errorCode)));
       else {
         if (serverIndexEnabled) {
+          setLocalFollowOverrides(previous => {
+            const next = new Map(previous);
+            next.set(thread.rootId, { following: result.following, baseSignature: threadReadSignatureRef.current });
+            return next;
+          });
           setServerState(previous => ({
             ...previous,
             items: previous.items.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),

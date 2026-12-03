@@ -5196,10 +5196,10 @@ it('pauses mobile thread-index 429 retries while backgrounded and resumes with o
   }
 });
 
-// Unit, PR #15099 Greptile P2 (clear stale unread on paginated page-2 rows on mobile when threadReadSignature advances):
-// Existing mobile server-index tests did not cover cross-device read clearing for older paginated rows.
-// Minimal input: page 1 (seq 100) + page 2 unread row (seq 50, unread 2) -> threadReadSignature advances to >= 50.
-it('clears stale unread indicators on mobile page-2 threads when cross-device threadReadSignature covers their lastReplySeq', async () => {
+// Unit, PR #15099 Greptile + Codex P2 (reconcile read & follow state on mobile page-2 rows via threadReadSignature):
+// Existing mobile server-index tests did not cover cross-device read clearing or unfollowing for older paginated rows.
+// Minimal input: page 1 (seq 100) + page 2 unread row (seq 50) + page 2 followed-only row (seq 45) -> read & unfollow via threadReadSignature.
+it('reconciles cross-device read clears and unfollows on mobile page-2 threads via threadReadSignature', async () => {
   const now = Date.now();
   const headRow = {
     rootId: 'root-m-p1',
@@ -5228,8 +5228,22 @@ it('clears stale unread indicators on mobile page-2 threads when cross-device th
     lastReplySeq: '50',
     lastReply: { authorName: 'Bob', text: 'Old reply', createdAt: now - 30_000 },
   };
+  const page2FollowOnlyRow = {
+    rootId: 'root-m-p2-follow',
+    rootAuthorName: 'Carol',
+    rootAuthorBotId: 'carol',
+    rootText: 'Mobile page 2 followed-only',
+    rootCreatedAt: now - 130_000,
+    replyCount: 2,
+    following: true,
+    participated: false,
+    mentionedMe: false,
+    unread: { count: 1, mentioned: false, latest: 45 },
+    lastReplySeq: '45',
+    lastReply: { authorName: 'Carol', text: 'Followed reply', createdAt: now - 40_000 },
+  };
   const listThreads = vi.fn().mockImplementation((options?: { before?: string }) => {
-    if (options?.before === '100') return Promise.resolve({ threads: [page2Row], hasMore: false, nextBefore: null });
+    if (options?.before === '100') return Promise.resolve({ threads: [page2Row, page2FollowOnlyRow], hasMore: false, nextBefore: null });
     return Promise.resolve({ threads: [headRow], hasMore: true, nextBefore: '100' });
   });
   h.chat.server = true;
@@ -5237,13 +5251,14 @@ it('clears stale unread indicators on mobile page-2 threads when cross-device th
   await render(group({
     serverBacked: true,
     supportsGroupThreadIndex: true,
-    threadReadSignature: 'root-m-p2:40:1',
+    threadReadSignature: 'root-m-p2:40:1|root-m-p2-follow:40:1',
     threads: [headRow],
   }), 'ready', undefined, '');
 
   await click('botGroup.threadsButton');
   await click('botGroup.threadIndex.loadMore');
   expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
+  expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).not.toBeNull();
   expect(byId('botGroup.threadIndex.sheet')?.textContent).toContain('groupChat.thread.newReplies');
 
   vi.useFakeTimers();
@@ -5253,7 +5268,7 @@ it('clears stale unread indicators on mobile page-2 threads when cross-device th
       group: group({
         serverBacked: true,
         supportsGroupThreadIndex: true,
-        threadReadSignature: 'root-m-p2:50:1',
+        threadReadSignature: 'root-m-p2:50:1|root-m-p2-follow:40:0',
         threads: [headRow],
       }),
     };
@@ -5263,6 +5278,7 @@ it('clears stale unread indicators on mobile page-2 threads when cross-device th
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(byId('botGroup.threadIndex.row.root-m-p2')).not.toBeNull();
+    expect(byId('botGroup.threadIndex.row.root-m-p2-follow')).toBeNull();
     expect(byId('botGroup.threadIndex.sheet')?.textContent).not.toContain('groupChat.thread.newReplies');
   } finally {
     vi.useRealTimers();
