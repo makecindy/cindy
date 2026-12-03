@@ -61,7 +61,7 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/compon
 import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
-import { EffortQuickMenu, EFFORT_QUICK_MENU_SURFACE_CLASS, type EffortQuickMenuSpeed } from './EffortQuickMenu';
+import { ComposerEffortTrigger, type ComposerEffortShortcut } from './ComposerEffortTrigger';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -5901,20 +5901,9 @@ export function ModelSelector({
     };
   })();
 
-  const effortShortcut: {
-    kind: 'model' | 'engine' | 'route';
-    label: string;
-    title: string;
-    efforts: readonly Effort[];
-    effort: Effort;
-    recommended: Effort | null;
-    recommendedLabel?: string;
-    labelOf: (effort: Effort) => string;
-    onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
-    speed: EffortQuickMenuSpeed | null;
-    hint?: string | null;
-  } | null = (() => {
+  const effortShortcut: ComposerEffortShortcut | null = (() => {
     if (!shortcutAllowed) return null;
+    const lang = resolvedTranslationLanguage(i18n);
     if (triggerEngine) {
       const engine = triggerEngine.engine;
       if (!engine || !triggerEngine.effort || !triggerEngineEffortLabel) return null;
@@ -5933,6 +5922,7 @@ export function ModelSelector({
         effort: triggerEngine.effort,
         recommended: row.defaultEffort ?? null,
         labelOf: (value: Effort) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
+        compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: (value: Effort) => {
           if (!isPluginEngineEffort(value)) return false;
           if (session) {
@@ -5970,6 +5960,7 @@ export function ModelSelector({
         recommended: activeRouteEffort.recommended,
         ...(activeRouteEffort.recommendedLabel ? { recommendedLabel: activeRouteEffort.recommendedLabel } : {}),
         labelOf: activeRouteEffort.labelOf,
+        compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, null, value),
         onEffortChange: activeRouteEffort.onEffortChange,
         speed: null,
         ...(activeRouteEffort.hint ? { hint: activeRouteEffort.hint } : {}),
@@ -5988,6 +5979,7 @@ export function ModelSelector({
       effort,
       recommended: triggerProviderModel?.defaultEffort ?? null,
       labelOf,
+      compactLabelOf: (value: Effort) => modelCompactEffortLabel(lang, t, currentModel, value, effortMeta.get(value)),
       // The displayed effort may still be the old value while a write is queued.
       onEffortChange: (level: Effort) => onEffortChange(level),
       speed: shortcutSpeedCapable && onFastModeChange
@@ -6721,60 +6713,19 @@ export function ModelSelector({
         trigger={effortShortcut ? (
           <span className={cn('inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
             {trigger}
-            <Popover
-              modal={false}
-              onOpenChange={(next) => {
-                if (next && openRef.current) setOpenWithoutAutoRefresh(false);
+            <ComposerEffortTrigger
+              shortcut={effortShortcut}
+              ariaLabel={effortShortcutLabel}
+              menuLabel={effortMenuLabel}
+              popoverSide={popoverSide}
+              dense={dense}
+              disabled={switching || disabled}
+              engineMarkNode={engineMarkNode}
+              triggerFastOn={triggerFastOn}
+              onOpenPopover={() => {
+                if (openRef.current) setOpenWithoutAutoRefresh(false);
               }}
-            >
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  disabled={switching || disabled}
-                  aria-label={effortShortcutLabel}
-                  title={effortShortcutLabel}
-                  data-composer-effort-trigger
-                  className={cn(
-                    'flex h-full shrink-0 items-center gap-1 rounded-full pr-2.5 pl-1',
-                    'text-[var(--text-primary)] hover:bg-[var(--surface-hover-soft)] data-[state=open]:bg-[var(--surface-hover-soft)]',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)] disabled:opacity-50',
-                    dense ? 'text-12' : 'text-13',
-                  )}
-                >
-                  {effortShortcut.kind === 'model' ? engineMarkNode : (
-                    <span aria-hidden="true" className="font-normal text-[var(--model-trigger-meta)]">·</span>
-                  )}
-                  {effortShortcut.label}
-                  {effortShortcut.kind === 'model' && triggerFastOn && (
-                    <SpeedIcon
-                      mode={triggerFastOn}
-                      size={dense ? 12 : 13}
-                      className="ml-0.5 shrink-0 text-[var(--composer-pill-icon)]"
-                    />
-                  )}
-                </button>
-              </PopoverTrigger>
-              {/* 与模型面板行尾的强度标同一份内容:拉杆 + 速度档;调完留着,点外面或 Esc 收起。 */}
-              <PopoverContent
-                side={popoverSide}
-                align="end"
-                sideOffset={8}
-                aria-label={effortMenuLabel}
-                className={EFFORT_QUICK_MENU_SURFACE_CLASS}
-              >
-                <EffortQuickMenu
-                  efforts={effortShortcut.efforts}
-                  effort={effortShortcut.effort}
-                  recommended={effortShortcut.recommended}
-                  recommendedLabel={effortShortcut.recommendedLabel}
-                  labelOf={effortShortcut.labelOf}
-                  onEffortChange={effortShortcut.onEffortChange}
-                  speed={effortShortcut.speed}
-                  hint={effortShortcut.hint ?? null}
-                  disabled={switching || disabled}
-                />
-              </PopoverContent>
-            </Popover>
+            />
           </span>
         ) : trigger}
       >
