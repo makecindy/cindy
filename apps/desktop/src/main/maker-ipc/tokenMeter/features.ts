@@ -281,6 +281,11 @@ export function featureCountsOfRequestBody(body: unknown): FeatureCounts {
   }
   for (const key of MESSAGE_KEYS) {
     const list = body[key];
+    // Responses 允许 input 直接是字符串或字符串数组，不是消息对象。
+    if (typeof list === 'string') {
+      countFeatureChars(counts, list);
+      continue;
+    }
     if (!Array.isArray(list)) continue;
     for (const item of list) walkMessage(counts, item);
   }

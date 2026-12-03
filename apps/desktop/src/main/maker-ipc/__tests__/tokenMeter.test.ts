@@ -103,6 +103,13 @@ describe('token meter features', () => {
     expect(gemini.han).toBe(4);
   });
 
+  it('counts a Responses request whose input is a bare string', () => {
+    // Codex 允许 `input` 直接给字符串，不给数组；漏读会把整轮请求当空正文。
+    const counts = featureCountsOfRequestBody({ model: 'm', input: 'hello world' });
+    expect(counts.latin).toBe(10);
+    expect(counts.ws).toBe(1);
+  });
+
   it('leaves image payloads out of the character counts', () => {
     // Base64 image data is a per-turn constant that no character ratio explains; counting it
     // would swamp every real text feature.
@@ -266,25 +273,31 @@ describe('token meter estimator', () => {
   });
 });
 
-describe('token meter ledger', () => {
-  function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false): void {
-    const orig = emptyFeatureCounts();
-    orig.latin = 10_000;
-    const sent = emptyFeatureCounts();
-    sent.latin = 10_000 - savedChars;
-    ledger.record('session-1', ROUTE, {
-      orig,
-      sent,
-      unchanged: savedChars === 0,
-      bodyOnly,
-    });
-  }
+/** 记一条请求样本：latin 正文、折叠 savedChars 个字符。 */
+function record(ledger: TokenMeterLedger, savedChars: number, bodyOnly = false): void {
+  const orig = emptyFeatureCounts();
+  orig.latin = 10_000;
+  const sent = emptyFeatureCounts();
+  sent.latin = 10_000 - savedChars;
+  ledger.record('session-1', ROUTE, {
+    orig,
+    sent,
+    unchanged: savedChars === 0,
+    bodyOnly,
+  });
+}
 
+/** 逐边界增量用量行（null 键按序追加）。 */
+function usageRows(...inputs: number[]): Array<{ key: string | null; input: number }> {
+  return inputs.map((input) => ({ key: null, input }));
+}
+
+describe('token meter ledger', () => {
   it('pairs each request with the usage segment of the same turn', () => {
     const ledger = new TokenMeterLedger();
     record(ledger, 4_000);
     record(ledger, 2_000);
-    ledger.noteTurnUsage('session-1', { inputTokens: [40_000, 20_000] });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000, 20_000) });
 
     const settlements = ledger.takeSettlements('session-1');
     expect(settlements).toHaveLength(2);
@@ -296,7 +309,7 @@ describe('token meter ledger', () => {
     const ledger = new TokenMeterLedger();
     record(ledger, 4_000);
     record(ledger, 2_000);
-    ledger.noteTurnUsage('session-1', { inputTokens: [40_000] });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000) });
 
     expect(ledger.takeSettlements('session-1')).toEqual([]);
   });
@@ -309,11 +322,11 @@ describe('token meter ledger', () => {
     record(ledger, 9_000);
     record(ledger, 8_000);
     record(ledger, 3_000);
-    ledger.noteTurnUsage('session-1', { inputTokens: [30_000] });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(30_000) });
     expect(ledger.takeSettlements('session-1')).toEqual([]);
 
     record(ledger, 4_000);
-    ledger.noteTurnUsage('session-1', { inputTokens: [40_000] });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000) });
     const settlements = ledger.takeSettlements('session-1');
     expect(settlements).toHaveLength(1);
     expect(settlements[0]!.savedTokens).toBeGreaterThan(0);
@@ -322,7 +335,7 @@ describe('token meter ledger', () => {
   it('reports no error band until the rolling residual median clears the gate', () => {
     const ledger = new TokenMeterLedger();
     record(ledger, 4_000);
-    ledger.noteTurnUsage('session-1', { inputTokens: [40_000] });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(40_000) });
 
     const [first] = ledger.takeSettlements('session-1');
     expect(first!.errorPct).toBeNull();
@@ -335,7 +348,7 @@ describe('token meter ledger', () => {
     const ledger = new TokenMeterLedger();
     for (let i = 0; i < MIN_FIT_SAMPLES * 2; i += 1) {
       record(ledger, 1_000, true);
-      ledger.noteTurnUsage('session-1', { inputTokens: [10_000] });
+      ledger.noteTurnUsage('session-1', { inputTokens: usageRows(10_000) });
     }
 
     expect(ledger.takeSettlements('session-1').every((item) => item.scope === 'body-only')).toBe(
@@ -348,14 +361,14 @@ describe('token meter ledger', () => {
     const ledger = new TokenMeterLedger();
     for (let i = 0; i < MIN_FIT_SAMPLES * 3; i += 1) {
       record(ledger, 1_000 + i * 37);
-      ledger.noteTurnUsage('session-1', { inputTokens: [10_000] });
+      ledger.noteTurnUsage('session-1', { inputTokens: usageRows(10_000) });
       ledger.takeSettlements('session-1');
     }
     const trained = ledger.inspectRoute(ROUTE).fit;
     expect(trained).not.toBeNull();
 
     record(ledger, 5_000);
-    ledger.noteTurnUsage('session-1', { inputTokens: [50_000] });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(50_000) });
     const [settlement] = ledger.takeSettlements('session-1');
 
     expect(settlement!.origTokens).toBeGreaterThan(0);
@@ -375,7 +388,7 @@ describe('token meter ledger', () => {
       orig.latin = sent.latin + 9_000;
       orig.han = sent.han + 1_200;
       ledger.record('session-1', ROUTE, { orig, sent, unchanged: false, bodyOnly: false });
-      ledger.noteTurnUsage('session-1', { inputTokens: [sampleFor(sent)] });
+      ledger.noteTurnUsage('session-1', { inputTokens: usageRows(sampleFor(sent)) });
       ledger.takeSettlements('session-1');
       last = sent;
     }
@@ -403,7 +416,10 @@ describe('token meter usage collection', () => {
       },
     });
 
-    expect(usage?.inputTokens).toEqual([21_003, 27_000]);
+    expect(usage?.inputTokens).toEqual([
+      { key: null, input: 21_003 },
+      { key: null, input: 27_000 },
+    ]);
   });
 
   it('reads per-request usage from a Claude Code done event', () => {
@@ -419,7 +435,10 @@ describe('token meter usage collection', () => {
       },
     });
 
-    expect(usage?.inputTokens).toEqual([900, 1_600]);
+    expect(usage?.inputTokens).toEqual([
+      { key: null, input: 900 },
+      { key: null, input: 1_600 },
+    ]);
   });
 
   it('reads per-request usage from an ACP done event', () => {
@@ -432,11 +451,52 @@ describe('token meter usage collection', () => {
       },
     });
 
-    expect(usage?.inputTokens).toEqual([21_007]);
+    expect(usage?.inputTokens).toEqual([{ key: null, input: 21_007 }]);
   });
 
   it('returns nothing when a turn reports no per-request usage', () => {
     expect(tokenMeterTurnUsageOf({ type: 'done', data: {} })).toBeNull();
     expect(tokenMeterTurnUsageOf({ type: 'done', data: { usage: { segments: [] } } })).toBeNull();
+  });
+
+  it('merges continuation boundaries: cumulative snapshots replace, increments append', () => {
+    // 一个产品回合可能跨多个 done：Pi 同一 settlementId 下报累计快照（同键替换），
+    // Claude Code/ACP 逐边界报增量（null 键按序追加）。两种口径合并后都应能配对。
+    const ledger = new TokenMeterLedger();
+    record(ledger, 4_000);
+    record(ledger, 2_000);
+    record(ledger, 1_000);
+    ledger.noteTurnUsage('session-1', {
+      inputTokens: [
+        { key: 'pi/s1/#0', input: 40_000 },
+        { key: 'pi/s1/#1', input: 20_000 },
+      ],
+    });
+    ledger.noteTurnUsage('session-1', { inputTokens: usageRows(10_000) });
+
+    const settlements = ledger.takeSettlements('session-1');
+    expect(settlements).toHaveLength(3);
+    expect(settlements[0]!.sentTokens).toBeLessThan(settlements[2]!.sentTokens);
+
+    const cumulative = new TokenMeterLedger();
+    record(cumulative, 4_000);
+    record(cumulative, 2_000);
+    record(cumulative, 1_000);
+    cumulative.noteTurnUsage('session-1', {
+      inputTokens: [
+        { key: 'pi/s1/#0', input: 40_000 },
+        { key: 'pi/s1/#1', input: 20_000 },
+      ],
+    });
+    // 同一 settlementId 的累计快照：第二个 done 覆盖前两段并新增第三段。
+    cumulative.noteTurnUsage('session-1', {
+      inputTokens: [
+        { key: 'pi/s1/#0', input: 40_000 },
+        { key: 'pi/s1/#1', input: 20_000 },
+        { key: 'pi/s1/#2', input: 10_000 },
+      ],
+    });
+
+    expect(cumulative.takeSettlements('session-1')).toHaveLength(3);
   });
 });

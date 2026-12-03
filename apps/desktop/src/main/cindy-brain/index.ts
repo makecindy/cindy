@@ -3390,8 +3390,9 @@ type PendingActivityRequest = {
 /**
  * 真实用量到达时把逐请求输入 Token 交给 TokenMeter。
  *
- * 配对靠“数量相等”，不等就整回合弃样：宁可少一个样本，也不能把别的轮次（如
- * 子代理、断点续跑）的用量算到本回合的请求上。
+ * 用量行跨续跑边界按身份键合并，回合末尾（takeSettlements）一次性配对；
+ * 数量不等就整回合弃样：宁可少一个样本，也不能把别的轮次（如子代理、断点
+ * 续跑）的用量算到本回合的请求上。
  */
 function noteTokenMeterTurnUsage(sessionId: string, ev: MinimalAgentEvent): void {
   if (ev.type === 'error') {
@@ -3407,9 +3408,10 @@ function noteTokenMeterTurnUsage(sessionId: string, ev: MinimalAgentEvent): void
     return;
   }
   if (ev.type !== 'done') return;
+  // 边界 done 不带用量属正常（Claude Code 逐边界只报增量，有的边界没有用量），
+  // 不能在这里弃样；回合边界的 takeSettlements/discardTurn 兜底清理。
   const usage = tokenMeterTurnUsageOf(ev);
   if (usage) tokenMeter().noteTurnUsage(sessionId, usage);
-  else tokenMeter().discardTurn(sessionId);
 }
 
 /**

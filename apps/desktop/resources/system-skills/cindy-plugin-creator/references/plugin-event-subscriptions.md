@@ -105,8 +105,17 @@ cindy.onHostMessage(function (msg) {
   if (msg.name === 'did-turn-end') {
     // msg.data = { sessionId, agent, model?, durationMs, endReason, usage? }
     // usage 各字段可选(各引擎上报详尽度不同,别假设字段必在):
-    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens? }
+    //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
+    //     requests? }
     // error 终态也可带已消耗的 usage；Pi 输出上限会保留它，不要只统计 completed。
+    // 可选 requests[] = 宿主侧逐请求输入量估计（tokenMeter，默认关闭；只有会话
+    //   挂了 will-model-request 插件时才有值）:
+    //   { origTokens, sentTokens, savedTokens, errorPct, scope }
+    //   savedTokens = origTokens − sentTokens（同一模型对原始正文 vs 折叠后正文的
+    //   token 估计差）；scope: 'whole-body' | 'body-only'（增量续写只计本次请求体）。
+    //   errorPct=null 表示该路由尚未通过残差门控，数字只是粗略值，别当精确
+    //   账单数字展示。聚合字段是引擎上报的真实用量，requests[] 是特征模型估计，
+    //   两者来源不同，别互相推算。
     // msg.seq 每个插件单调递增;msg.dropped(可选)= 你熄灯期溢出丢弃的事件数。
     // 生命周期:会话被关掉或引擎被替换时,主机会给还在场的那一轮补发
     // endReason: 'interrupted',让 start/end 成对。但这不是投递保证——熄灯期

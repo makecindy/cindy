@@ -42,8 +42,18 @@ export function routeKeyOf(route: TokenMeterRouteKey): string {
 }
 
 /** 每请求真实输入用量（input + cacheRead + cacheCreate），按发出顺序。 */
+export interface TokenMeterUsageRow {
+  /**
+   * 身份键：同键的用量是累计快照，后到者替换（Pi 的 segments 共享 settlementId）；
+   * null 表示逐边界增量（Claude Code 的 usageSegments、ACP 回执），按序追加。
+   * 续跑边界逐个 done 地到，合并后才能和跨边界的请求队列配对。
+   */
+  key: string | null;
+  input: number;
+}
+
 export interface TokenMeterTurnUsage {
-  inputTokens: number[];
+  inputTokens: TokenMeterUsageRow[];
 }
 
 export interface PendingRequest {
@@ -81,6 +91,10 @@ interface SessionState {
   interceptSamples: number[];
   /** 已配对但尚未随 did-turn-end 下发的结算结果。 */
   ready: RequestSettlement[];
+  /** 逐请求用量行，跨续跑边界按身份键合并；结算时一次性配对。 */
+  usageRows: Map<string, number>;
+  /** null 键用量行的自增序号（每个边界一份编号，保证按序追加）。 */
+  usageRowSeq: number;
 }
 
 function median(values: number[]): number {
@@ -101,7 +115,13 @@ export class TokenMeterLedger {
   record(sessionId: string, route: TokenMeterRouteKey, request: PendingRequest): void {
     let session = this.sessions.get(sessionId);
     if (!session) {
-      session = { pending: [], interceptSamples: [], ready: [] };
+      session = {
+        pending: [],
+        interceptSamples: [],
+        ready: [],
+        usageRows: new Map(),
+        usageRowSeq: 0,
+      };
       this.sessions.set(sessionId, session);
       if (this.sessions.size > MAX_SESSIONS) {
         const oldest = this.sessions.keys().next().value;
@@ -124,10 +144,15 @@ export class TokenMeterLedger {
     this.routeState(routeKeyOf(route));
   }
 
-  /** 放弃某会话本回合的待配对请求（请求被 skip/block/失败时调用）。 */
+  /**
+   * 放弃某会话本回合的待配对请求与用量（终态失败 / 回合兜底清理时调用）。
+   */
   discardTurn(sessionId: string): void {
     const session = this.sessions.get(sessionId);
-    if (session) session.pending.length = 0;
+    if (!session) return;
+    session.pending.length = 0;
+    session.usageRows.clear();
+    session.usageRowSeq = 0;
   }
 
   /**
@@ -143,6 +168,8 @@ export class TokenMeterLedger {
   settleTurn(sessionId: string, actualInputs: number[]): RequestSettlement[] {
     const session = this.sessions.get(sessionId);
     if (!session) return [];
+    session.usageRows.clear();
+    session.usageRowSeq = 0;
     const pending = session.pending;
     session.pending = [];
     if (pending.length === 0 || actualInputs.length === 0) return [];
@@ -219,24 +246,34 @@ export class TokenMeterLedger {
   }
 
   /**
-   * 回合结束时把逐请求真实用量交给账本配对，结果留待下一条 did-turn-end 取走。
-   *
-   * 数量不符即整轮弃样：子代理、断点续跑、压缩插入都会让两边行数对不上，
+   * 回合内的一个 done 事件把逐请求用量交给账本，跨续跑边界按身份键合并：
+   * 同键替换（Pi 的 segments 是同一 settlementId 的累计快照），
+   * 新键/null 键追加（Claude Code 与 ACP 逐边界只报增量）。
+   * 真正的配对延迟到 takeSettlements，最后一个边界到齐后再算，
+   * 数量不符仍整轮弃样：子代理、断点续跑、压缩插入都会让两边行数对不上，
    * 按位置硬配会以「拟合很好、外推很差」的形式污染系数。
    */
   noteTurnUsage(sessionId: string, usage: TokenMeterTurnUsage): void {
-    const settlements = this.settleTurn(sessionId, usage.inputTokens);
-    if (settlements.length === 0) return;
     const session = this.sessions.get(sessionId);
-    if (session) session.ready = settlements;
+    if (!session) return;
+    for (const row of usage.inputTokens) {
+      if (!(row.input > 0)) continue;
+      const key = row.key ?? `${++session.usageRowSeq}`;
+      session.usageRows.set(key, row.input);
+    }
   }
 
-  /** 取走本回合已配对的结算结果。 */
+  /** 取走本回合已配对的结算结果；有未结算的用量行时先结算一次。 */
   takeSettlements(sessionId: string): RequestSettlement[] {
     const session = this.sessions.get(sessionId);
-    if (!session || session.ready.length === 0) return [];
+    if (!session) return [];
+    if (session.usageRows.size > 0) {
+      session.ready = this.settleTurn(sessionId, [...session.usageRows.values()]);
+    }
     const ready = session.ready;
     session.ready = [];
+    // 回合边界兜底：本回合的请求没等到用量（流式截断/旧引擎）时不留给下一回合。
+    session.pending.length = 0;
     return ready;
   }
 
