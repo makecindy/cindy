@@ -873,7 +873,7 @@ jobs:
       - name: Checkout client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           lfs: true
 
       - name: Setup pnpm
@@ -926,6 +926,10 @@ jobs:
 
       # Reuse this supported runner and its native dependencies. Do not filter the
       # workflow itself: PRs, merge queue and main pushes must keep the stable gate.
+      # The gate compares exact trees, so fetch only a missing event base, not all history.
+      - name: Prepare database comparison
+        run: node scripts/ci-database-tests.mjs prepare
+
       - name: Select database regressions
         id: database-changes
         run: node scripts/ci-database-tests.mjs detect
