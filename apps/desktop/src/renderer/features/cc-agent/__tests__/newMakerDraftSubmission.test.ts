@@ -1046,7 +1046,8 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(localResult.enableOrca).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
       workerAgent: 'acp', providerId: engine.providerId, model: modelId,
     }));
-    expect(localResult.enableOrca.mock.calls[0]![1]).not.toHaveProperty('agentDeviceId');
+    const [, localOptions] = localResult.enableOrca.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(localOptions).not.toHaveProperty('agentDeviceId');
 
     // 本机草稿选择远程执行设备与远程插件引擎时，两者位置均原样透传。
     runInNewContext(executable('onCreate'), { patchCollab, setCreateWorkerOpen: vi.fn() })({
