@@ -1761,6 +1761,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const nextEntryCandidates: Array<{ entry: CachedThreadIndexEntry; summary: BotGroupThreadSummary }> = [];
     const pendingInRoom = threads.hasPending(roomId);
     for (const rootId of rootIds) {
+      if (deletedRoots.has(rootId)) continue;
       const resolvedRoot = resolveRoot(rootId);
       if (resolvedRoot === null || resolvedRoot?.deleted) continue;
       const root = resolvedRoot ?? undefined;

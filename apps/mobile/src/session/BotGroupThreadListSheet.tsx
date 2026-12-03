@@ -146,6 +146,10 @@ function ThreadRow({
 const SERVER_THREAD_PAGE_LIMIT = 20;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
 
+function liveThreadsSignatureOf(threads: readonly BotGroupThreadSummary[]): string {
+  return threads.map(item => `${item.rootId}:${item.rootText}:${item.replyCount}:${item.unread.count}:${item.unread.mentioned ? 1 : 0}:${item.following ? 1 : 0}:${item.lastReply?.createdAt ?? 0}`).join('|');
+}
+
 function mergeLiveThreads(
   serverItems: readonly BotGroupThreadSummary[],
   liveThreads: readonly BotGroupThreadSummary[],
@@ -159,9 +163,16 @@ function mergeLiveThreads(
     const live = liveById.get(item.rootId);
     if (!live) return item;
     const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    // Live threads only count unread replies inside the newest 100-message snapshot window; never
+    // let a window-truncated 0 clear an authoritative non-zero server unread count.
+    const unreadCount = Math.max(item.unread.count, live.unread.count);
+    const unreadMentioned = item.unread.mentioned || live.unread.mentioned;
+    const unreadLatest = Math.max(item.unread.latest ?? 0, live.unread.latest ?? 0) || undefined;
     return {
       ...item,
-      unread: live.unread,
+      ...(live.rootText ? { rootText: live.rootText } : {}),
+      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
+      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
       ...(live.following !== undefined ? { following: live.following } : {}),
       replyCount: Math.max(item.replyCount, live.replyCount),
       ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
@@ -216,17 +227,34 @@ export function BotGroupThreadListSheet({
   const loadMoreControllerRef = useRef<AbortController | null>(null);
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
+    refreshing: boolean;
     items: BotGroupThreadSummary[];
     hasMore: boolean;
     nextBefore: string | null;
     loadingMore: boolean;
     loadMoreError: boolean;
-  }>({ status: 'idle', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+  }>({ status: 'idle', refreshing: false, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+  const liveThreadsSignature = useMemo(() => liveThreadsSignatureOf(threads), [threads]);
+  const lastLiveSignatureRef = useRef(liveThreadsSignature);
+  const [liveRefreshNonce, setLiveRefreshNonce] = useState(0);
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = serverState.items.length;
 
   useEffect(() => {
     setQuery('');
     setDebouncedQuery('');
   }, [groupId]);
+
+  useEffect(() => {
+    if (!visible || !serverIndexEnabled) {
+      lastLiveSignatureRef.current = liveThreadsSignature;
+      return;
+    }
+    if (lastLiveSignatureRef.current === liveThreadsSignature) return;
+    lastLiveSignatureRef.current = liveThreadsSignature;
+    const timer = setTimeout(() => setLiveRefreshNonce(n => n + 1), 150);
+    return () => clearTimeout(timer);
+  }, [liveThreadsSignature, serverIndexEnabled, visible]);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -238,25 +266,43 @@ export function BotGroupThreadListSheet({
     return () => clearTimeout(timer);
   }, [query, serverIndexEnabled]);
 
+  const prevFetchParamsRef = useRef({ visible, groupId, filter, debouncedQuery, reloadNonce });
   useEffect(() => {
-    if (!visible || !serverIndexEnabled || !listThreads) return;
     loadMoreControllerRef.current?.abort();
     loadMoreControllerRef.current = null;
     const seq = ++requestSeqRef.current;
+    if (!visible || !serverIndexEnabled || !listThreads) {
+      prevFetchParamsRef.current = { visible, groupId, filter, debouncedQuery, reloadNonce };
+      setServerState(previous => (previous.refreshing || previous.loadingMore
+        ? { ...previous, refreshing: false, loadingMore: false }
+        : previous));
+      return;
+    }
+    const prev = prevFetchParamsRef.current;
+    const isLiveRefreshOnly = prev.visible && prev.groupId === groupId && prev.filter === filter
+      && prev.debouncedQuery === debouncedQuery && prev.reloadNonce === reloadNonce && liveRefreshNonce > 0;
+    prevFetchParamsRef.current = { visible, groupId, filter, debouncedQuery, reloadNonce };
     const controller = new AbortController();
     const cacheKey = `${groupId ?? ''}:${filter}`;
     const cached = !debouncedQuery ? pageCacheRef.current.get(cacheKey) : undefined;
-    setServerState(cached
-      ? { status: 'ready', items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
-      : { status: 'loading', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    const limit = isLiveRefreshOnly
+      ? Math.min(50, Math.max(SERVER_THREAD_PAGE_LIMIT, loadedCountRef.current))
+      : SERVER_THREAD_PAGE_LIMIT;
+    if (isLiveRefreshOnly) {
+      setServerState(previous => ({ ...previous, refreshing: true, loadingMore: false }));
+    } else {
+      setServerState(cached
+        ? { status: 'ready', refreshing: true, items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+        : { status: 'loading', refreshing: true, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    }
     void listThreads({
       scope: filter,
-      limit: SERVER_THREAD_PAGE_LIMIT,
+      limit,
       ...(debouncedQuery ? { query: debouncedQuery } : {}),
     }, controller.signal)
       .then(result => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        if (!debouncedQuery) {
+        if (!debouncedQuery && limit === SERVER_THREAD_PAGE_LIMIT) {
           pageCacheRef.current.delete(cacheKey);
           pageCacheRef.current.set(cacheKey, result);
           while (pageCacheRef.current.size > 24) {
@@ -267,6 +313,7 @@ export function BotGroupThreadListSheet({
         }
         setServerState({
           status: 'ready',
+          refreshing: false,
           items: result.threads,
           hasMore: result.hasMore,
           nextBefore: result.nextBefore,
@@ -276,13 +323,13 @@ export function BotGroupThreadListSheet({
       })
       .catch(() => {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        setServerState(previous => ({ ...previous, status: 'error', loadingMore: false }));
+        setServerState(previous => ({ ...previous, status: 'error', refreshing: false, loadingMore: false }));
       });
     return () => { controller.abort(); };
-  }, [debouncedQuery, filter, groupId, listThreads, reloadNonce, serverIndexEnabled, visible]);
+  }, [debouncedQuery, filter, groupId, listThreads, liveRefreshNonce, reloadNonce, serverIndexEnabled, visible]);
 
   const handleLoadMore = useCallback(() => {
-    if (!serverIndexEnabled || !listThreads || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
+    if (!serverIndexEnabled || !listThreads || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
     const seq = requestSeqRef.current;
     const cursor = serverState.nextBefore;
     loadMoreControllerRef.current?.abort();
@@ -315,7 +362,7 @@ export function BotGroupThreadListSheet({
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
         setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
       });
-  }, [debouncedQuery, filter, listThreads, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore]);
+  }, [debouncedQuery, filter, listThreads, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore, serverState.refreshing]);
 
   useEffect(() => () => { loadMoreControllerRef.current?.abort(); }, []);
 
@@ -484,6 +531,7 @@ export function BotGroupThreadListSheet({
                   action={{
                     label: t(key('loadMore')),
                     onPress: handleLoadMore,
+                    disabled: serverState.refreshing,
                     testID: 'botGroup.threadIndex.loadMore',
                   }}
                 />

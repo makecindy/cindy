@@ -7466,4 +7466,60 @@ describe('sidebar topic reply navigation', () => {
     expect(listThreads).toHaveBeenLastCalledWith({ groupId: 'g1', scope: 'mine', before: '500', limit: 20 });
     expect(within(panel).queryByTestId('bot-group-thread-load-more')).toBeNull();
   });
+
+  // Unit tier: a window-truncated 0 unread in live group.threads must never wipe out an
+  // authoritative non-zero server unread count, and Load more stays paused while a cached page-1
+  // refresh is in flight.
+  it('preserves server unread counts when live snapshot window is 0 and pauses Load more during cached refresh', async () => {
+    const unreadId = '80000000-0000-4000-8000-000000000071';
+    let resolveReopen!: (value: unknown) => void;
+    const listThreads = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        threads: [{
+          rootId: unreadId, rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+          rootText: 'Historical unread thread', rootCreatedAt: Date.now() - 86_400_000,
+          replyCount: 5, following: true, participated: false, mentionedMe: true,
+          unread: { count: 3, mentioned: true, latest: 220 },
+          lastReply: { authorName: 'Alice', text: 'Need review', createdAt: Date.now() - 3_600_000 },
+        }],
+        hasMore: true,
+        nextBefore: '220',
+      })
+      .mockImplementationOnce(() => new Promise(resolve => { resolveReopen = resolve; }));
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+    mocks.getBotGroup.mockResolvedValue({
+      ok: true,
+      group: detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [{
+          rootId: unreadId, rootAuthorName: 'Alice', rootAuthorBotId: 'alice',
+          rootText: 'Historical unread thread', rootCreatedAt: Date.now() - 86_400_000,
+          replyCount: 5, following: true, participated: false, mentionedMe: true,
+          // Unread replies slid outside the 100-message snapshot window.
+          unread: { count: 0, mentioned: false },
+          lastReply: { authorName: 'Alice', text: 'Need review', createdAt: Date.now() - 3_600_000 },
+        }],
+      }),
+    });
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Historical unread thread');
+    // Server's unread section ("listNews") and count 3 must remain intact.
+    expect(within(panel).getByText('bots.groupChat.server.thread.listNews')).toBeTruthy();
+    expect(panel.querySelector('[data-thread-index-unread="3"]')).toBeTruthy();
+
+    // Close and reopen: cached item renders immediately, while Load more is disabled until refresh settles.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-thread-list-panel')).toBeNull());
+    fireEvent.click(headerBtn);
+    const reopened = await screen.findByTestId('bot-group-thread-list-panel');
+    const loadMoreBtn = within(reopened).getByTestId('bot-group-thread-load-more') as HTMLButtonElement;
+    expect(loadMoreBtn.disabled).toBe(true);
+    resolveReopen({ ok: true, threads: [], hasMore: false, nextBefore: null });
+    await waitFor(() => expect(within(reopened).queryByTestId('bot-group-thread-load-more')).toBeNull());
+  });
 });

@@ -298,6 +298,10 @@ export type ServerThreadListPageCache = {
 const SERVER_THREAD_PAGE_LIMIT = 20;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
 
+function liveThreadsSignatureOf(threads: readonly BotGroupThreadSummary[]): string {
+  return threads.map(item => `${item.rootId}:${item.rootText}:${item.replyCount}:${item.unread.count}:${item.unread.mentioned ? 1 : 0}:${item.following ? 1 : 0}:${item.lastReply?.createdAt ?? 0}`).join('|');
+}
+
 function mergeLiveThreadOverlay(
   serverItems: readonly BotGroupThreadSummary[],
   liveThreads: readonly BotGroupThreadSummary[],
@@ -311,9 +315,17 @@ function mergeLiveThreadOverlay(
     const live = liveById.get(item.rootId);
     if (!live) return item;
     const liveNewer = (live.lastReply?.createdAt ?? 0) > (item.lastReply?.createdAt ?? 0);
+    // Live threadSummaries only inspect the newest 100-message snapshot window; never let a
+    // window-truncated 0 wipe out a non-zero server unread count. Authoritative read clears arrive
+    // via the live-invalidation server refresh.
+    const unreadCount = Math.max(item.unread.count, live.unread.count);
+    const unreadMentioned = item.unread.mentioned || live.unread.mentioned;
+    const unreadLatest = Math.max(item.unread.latest ?? 0, live.unread.latest ?? 0) || undefined;
     return {
       ...item,
-      unread: live.unread,
+      ...(live.rootText ? { rootText: live.rootText } : {}),
+      ...(live.rootKind ? { rootKind: live.rootKind } : {}),
+      unread: { count: unreadCount, mentioned: unreadMentioned, ...(unreadLatest ? { latest: unreadLatest } : {}) },
       ...(live.following !== undefined ? { following: live.following } : {}),
       replyCount: Math.max(item.replyCount, live.replyCount),
       ...(liveNewer && live.lastReply ? { lastReply: live.lastReply } : {}),
@@ -372,6 +384,7 @@ export function ChatThreadListPanel({
   const cacheKey = `${groupId}:${filter}`;
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
+    refreshing: boolean;
     items: BotGroupThreadSummary[];
     hasMore: boolean;
     nextBefore: string | null;
@@ -379,14 +392,19 @@ export function ChatThreadListPanel({
     loadMoreError: boolean;
   }>(() => {
     if (!serverIndexEnabled) {
-      return { status: 'idle', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+      return { status: 'idle', refreshing: false, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
     }
     const cached = pageCache?.get(cacheKey);
     return cached
-      ? { status: 'ready', items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
-      : { status: 'loading', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+      ? { status: 'ready', refreshing: true, items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+      : { status: 'loading', refreshing: true, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
   });
   const requestSeqRef = useRef(0);
+  const liveThreadsSignature = useMemo(() => liveThreadsSignatureOf(threads), [threads]);
+  const lastLiveSignatureRef = useRef(liveThreadsSignature);
+  const [liveRefreshNonce, setLiveRefreshNonce] = useState(0);
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = serverState.items.length;
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -398,6 +416,14 @@ export function ChatThreadListPanel({
   }, []);
 
   useEffect(() => {
+    if (!serverIndexEnabled) return;
+    if (lastLiveSignatureRef.current === liveThreadsSignature) return;
+    lastLiveSignatureRef.current = liveThreadsSignature;
+    const timer = setTimeout(() => setLiveRefreshNonce(n => n + 1), 150);
+    return () => clearTimeout(timer);
+  }, [liveThreadsSignature, serverIndexEnabled]);
+
+  useEffect(() => {
     const trimmed = query.trim();
     if (!serverIndexEnabled || !trimmed) {
       setDebouncedQuery(trimmed);
@@ -407,30 +433,42 @@ export function ChatThreadListPanel({
     return () => clearTimeout(timer);
   }, [query, serverIndexEnabled]);
 
+  const prevFetchParamsRef = useRef({ groupId, filter, debouncedQuery, reloadNonce });
   useEffect(() => {
     if (!serverIndexEnabled) return;
     const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
     if (!listThreads) return;
+    const prev = prevFetchParamsRef.current;
+    const isLiveRefreshOnly = prev.groupId === groupId && prev.filter === filter
+      && prev.debouncedQuery === debouncedQuery && prev.reloadNonce === reloadNonce && liveRefreshNonce > 0;
+    prevFetchParamsRef.current = { groupId, filter, debouncedQuery, reloadNonce };
     const seq = ++requestSeqRef.current;
     const keyForCache = `${groupId}:${filter}`;
     const cached = !debouncedQuery ? pageCache?.get(keyForCache) : undefined;
-    setServerState(cached
-      ? { status: 'ready', items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
-      : { status: 'loading', items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    const limit = isLiveRefreshOnly
+      ? Math.min(50, Math.max(SERVER_THREAD_PAGE_LIMIT, loadedCountRef.current))
+      : SERVER_THREAD_PAGE_LIMIT;
+    if (isLiveRefreshOnly) {
+      setServerState(previous => ({ ...previous, refreshing: true, loadingMore: false }));
+    } else {
+      setServerState(cached
+        ? { status: 'ready', refreshing: true, items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+        : { status: 'loading', refreshing: true, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    }
     void (async () => {
       try {
         const result = await listThreads({
           groupId,
           scope: filter,
-          limit: SERVER_THREAD_PAGE_LIMIT,
+          limit,
           ...(debouncedQuery ? { query: debouncedQuery } : {}),
         });
         if (!mountedRef.current || seq !== requestSeqRef.current) return;
         if (!result.ok) {
-          setServerState(previous => ({ ...previous, status: 'error', loadingMore: false }));
+          setServerState(previous => ({ ...previous, status: 'error', refreshing: false, loadingMore: false }));
           return;
         }
-        if (!debouncedQuery && pageCache) {
+        if (!debouncedQuery && pageCache && limit === SERVER_THREAD_PAGE_LIMIT) {
           pageCache.delete(keyForCache);
           pageCache.set(keyForCache, { threads: result.threads, hasMore: result.hasMore, nextBefore: result.nextBefore });
           while (pageCache.size > 24) {
@@ -441,6 +479,7 @@ export function ChatThreadListPanel({
         }
         setServerState({
           status: 'ready',
+          refreshing: false,
           items: result.threads,
           hasMore: result.hasMore,
           nextBefore: result.nextBefore,
@@ -449,13 +488,13 @@ export function ChatThreadListPanel({
         });
       } catch {
         if (!mountedRef.current || seq !== requestSeqRef.current) return;
-        setServerState(previous => ({ ...previous, status: 'error', loadingMore: false }));
+        setServerState(previous => ({ ...previous, status: 'error', refreshing: false, loadingMore: false }));
       }
     })();
-  }, [debouncedQuery, filter, groupId, pageCache, reloadNonce, serverIndexEnabled]);
+  }, [debouncedQuery, filter, groupId, liveRefreshNonce, pageCache, reloadNonce, serverIndexEnabled]);
 
   const handleLoadMore = useCallback(async () => {
-    if (!serverIndexEnabled || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
+    if (!serverIndexEnabled || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
     const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
     if (!listThreads) return;
     const seq = requestSeqRef.current;
@@ -492,7 +531,7 @@ export function ChatThreadListPanel({
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setServerState(previous => ({ ...previous, loadingMore: false, loadMoreError: true }));
     }
-  }, [debouncedQuery, filter, groupId, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore]);
+  }, [debouncedQuery, filter, groupId, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore, serverState.refreshing]);
 
   const options = useMemo<readonly SegmentedOption<BotGroupThreadFilter>[]>(() => [
     { value: 'mine', label: t(key('filterMine')) },
@@ -808,6 +847,7 @@ export function ChatThreadListPanel({
                     tone="quiet"
                     size="sm"
                     className="w-full"
+                    disabled={serverState.refreshing}
                     data-testid="bot-group-thread-load-more"
                     onClick={() => void handleLoadMore()}
                   >
