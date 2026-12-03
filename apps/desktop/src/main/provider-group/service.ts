@@ -70,6 +70,25 @@ import {
 
 export { PROVIDER_GROUP_SUPERSEDED_ERROR, PROVIDER_GROUP_UNAVAILABLE_ERROR } from './failurePolicy.js';
 
+/**
+ * 组内已绑定成员被暂停或移出组且无可用替补(或关闭自动换电脑)时阻断本次发送：
+ * 与普通的发送前探测失败不同，调用方不得吞掉该错误放行消息落回已停用/已移出成员。
+ */
+export class ProviderGroupMemberBlockedError extends Error {
+  readonly code = 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' as const;
+  readonly reason: 'paused' | 'removed';
+
+  constructor(reason: 'paused' | 'removed') {
+    super(
+      reason === 'paused'
+        ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'
+        : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available',
+    );
+    this.name = 'ProviderGroupMemberBlockedError';
+    this.reason = reason;
+  }
+}
+
 export interface ProviderGroupSessionRow {
   agentKind: AgentKind;
   model: string | null;
@@ -2304,13 +2323,110 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       const canSwitch = (config.autoSwitch || accepted !== undefined)
         && await deps.isFailoverEligible(sessionId, { kind: 'before-send', clientId: options?.clientId, scheduled: options?.scheduled });
-      if (!canSwitch) return;
-      const row = await deps.readSessionRow(sessionId);
-      if (!row?.model || row.remoteHostId) return;
-      const current = await verifyBinding(sessionId, source, binding, config, row);
+      const rawRow = await deps.readSessionRow(sessionId);
+      if (!rawRow?.model || rawRow.remoteHostId) return;
+      let row: ProviderGroupSessionRow & { model: string } = { ...rawRow, model: rawRow.model };
+      if (row.agentDeviceId && row.agentDeviceId === source.ownerDeviceId && !row.providerId) {
+        const providerId = await remoteProviderId(row);
+        if (!providerId) return;
+        row = { ...row, providerId };
+      }
+      const located = await locatedMemberKey(source, binding.providerId, row);
+      const isLocalSelfUse = (memberKey: string) => source.ownerDeviceId === null && memberKey === 'local';
+      // 成员刚被移出仍存在的组(非本机自用)：保留绑定以便立即自动切往替补成员或阻断本次发送，
+      // 绝不静默解除绑定放行消息落回已移除成员。
+      const removedFromGroup = located === binding.memberKey
+        && !config.members.some((m) => m.key === located)
+        && !isLocalSelfUse(located);
+      const current = removedFromGroup ? null : await verifyBinding(sessionId, source, binding, config, row);
       // 本机的暂停只限制接外部新任务，本机自用仍照常检查故障并恢复。
-      // 其他组员的暂停继续保持既有任务位置。
-      if (!current || (current.paused && !(source.ownerDeviceId === null && current.kind === 'local'))) return;
+      // 其他组员(含分享成员、其他自有电脑)以及远端组上的任意组员被暂停时，必须立即切走或阻断。
+      const pausedBlocked = !!current && current.paused && !isLocalSelfUse(current.key);
+      if (pausedBlocked || removedFromGroup) {
+        const blockedReason: 'paused' | 'removed' = pausedBlocked ? 'paused' : 'removed';
+        const blockedKey = current?.key ?? binding.memberKey;
+        if (!config.autoSwitch || !canSwitch) {
+          throw new ProviderGroupMemberBlockedError(blockedReason);
+        }
+        const tried = router.markTried(sessionId, blockedKey);
+        const localProviderId = blockedKey === 'local' && !source.ownerDeviceId ? row.providerId : binding.providerId;
+        const skipped = createSkippedTargets();
+        const failedTargets: string[] = [];
+        const { run, done } = trackRun(sessionId);
+        const isCurrent = () => !run.superseded && options?.signal?.aborted !== true;
+        try {
+          for (;;) {
+            if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
+            const pick = await source.pick({
+              sessionId,
+              providerId: binding.providerId,
+              config,
+              agentKind: row.agentKind,
+              model: row.model,
+              exclude: skipped.exclusion(new Set([...tried, blockedKey])),
+              allowOffline: false,
+            });
+            if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
+            if (pick.kind !== 'member') {
+              if (pick.kind === 'unavailable') {
+                const back = await skipped.awaitAny((member) => awaitSkippedTarget(
+                  sessionId, source, member, localProviderId, isCurrent, () => options?.progress?.('switching'), options?.signal,
+                ), isCurrent);
+                if (!isCurrent()) throw new ProviderGroupMemberBlockedError(blockedReason);
+                if (back) continue;
+              }
+              if (failedTargets.length === 0) router.resetTurn(sessionId);
+              else preSendFailed.set(sessionId, { keys: failedTargets, at: deps.now() });
+              throw new ProviderGroupMemberBlockedError(blockedReason);
+            }
+            const route = source.routeOf(pick.member, localProviderId);
+            await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, pick.member.key));
+            try {
+              await deps.switchAgentLocation(sessionId, {
+                agentKind: row.agentKind,
+                model: row.model,
+                providerId: route.providerId,
+                agentDeviceId: route.agentDeviceId,
+              }, { beforeSend: true, isCurrent });
+              deps.log.info('provider group: moved a task before sending', {
+                sessionId,
+                from: blockedKey,
+                to: pick.member.key,
+                reason: blockedReason,
+              });
+              return;
+            } catch (error) {
+              if (removedFromGroup) {
+                const latestRow = await deps.readSessionRow(sessionId);
+                const latestKey = latestRow ? await locatedMemberKey(source, binding.providerId, latestRow) : null;
+                if (latestKey === binding.memberKey) await deps.writeBinding(sessionId, binding);
+                else await restoreBindingAfterFailedSwitch(sessionId, source, binding.providerId, config);
+              } else {
+                await restoreBindingAfterFailedSwitch(sessionId, source, binding.providerId, config);
+              }
+              const targetSignals = providerGroupFailureSignals(error);
+              const target = decide(sessionId, targetSignals, 'target', pick.member.key);
+              if (target.action !== 'switch' || !isCurrent()) {
+                deps.log.warn('provider group: moving a task before sending failed', { sessionId, error: errorText(error) });
+                if (failedTargets.length > 0 && isCurrent()) preSendFailed.set(sessionId, { keys: failedTargets, at: deps.now() });
+                throw new ProviderGroupMemberBlockedError(blockedReason);
+              }
+              deps.log.warn('provider group: moving a task before sending failed; trying the next one', {
+                sessionId,
+                member: pick.member.key,
+                error: errorText(error),
+              });
+              if (!failedTargets.includes(pick.member.key)) failedTargets.push(pick.member.key);
+              router.markTried(sessionId, pick.member.key);
+              if (target.cool) source.cool(binding.providerId, pick.member.key, target.cause, deps.readResetAt(targetSignals), row.model);
+              skipped.failed(pick.member, isUnreachableTarget(target));
+            }
+          }
+        } finally {
+          done();
+        }
+      }
+      if (!canSwitch || !current) return;
       const cached = await source.shouldMoveAway(binding.providerId, config, current.key, row.model, row.agentKind);
       if (cached === null) return;
       // 用户确认过换号、这台也没出问题：换到确认的那台。那台出了问题时交给下面出问题换电脑的流程。

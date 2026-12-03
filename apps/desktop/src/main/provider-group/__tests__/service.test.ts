@@ -1539,6 +1539,44 @@ describe('beforeSend', () => {
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
   });
 
+  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing or removing a non-local member
+  // must immediately move existing bound tasks to another member before send, or block sending
+  // when no replacement exists or autoSwitch is off.
+  it.each(['paused', 'removed'] as const)('moves or blocks an existing task before send when its non-local member is %s', async (state) => {
+    const members = state === 'paused' ? [LOCAL, { ...MINI, paused: true }] : [LOCAL];
+    const h = harness({
+      members,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await h.service.beforeSend('s1');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+
+    // No usable replacement (local offline): must reject instead of falling through to the paused/removed member.
+    const blocked = harness({
+      members,
+      offline: ['local'],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    blocked.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    // Binding is preserved so a subsequent retry stays blocked until a replacement is available.
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(MINI.key);
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+    // autoSwitch disabled: also blocks rather than silently sending to the paused/removed member.
+    const manual = harness({
+      members,
+      autoSwitch: false,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    manual.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(manual.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(manual.deps.switchAgentLocation).not.toHaveBeenCalled();
+  });
+
   it('keeps the binding when the move fails for a reason that is not about the target, so the send reports it', async () => {
     const h = harness({ offline: ['local'] });
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });

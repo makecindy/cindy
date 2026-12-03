@@ -1,6 +1,8 @@
 /** Subscription snapshots used for group eligibility and balancing, never credentials or token estimates. */
 import {
+  claudeModelFamily,
   matchScopedWindowForModel,
+  type ClaudeScopedUsageWindow,
   type ClaudeSubscriptionUsageSnapshot,
   type ClaudeUsageWindow,
 } from '@cindy/maker-shared/subscription-usage';
@@ -271,26 +273,48 @@ function codexUsageState(snapshot: ProviderGroupCodexUsageSnapshot, model: strin
 export interface ProviderGroupShareQuotaSnapshot {
   updatedAt: number;
   windows: ProviderGroupMemberQuota[];
+  /** Model-scoped weekly windows (e.g. Opus/Sonnet) preserved for Claude plan exhaustion checks; excluded from ranking. */
+  scoped?: ClaudeScopedUsageWindow[];
+  /** Provider family hint so Claude stops at 100% plan quota without burning Extra Usage credits while ChatGPT keeps credits fallback. */
+  providerKind?: 'claude' | 'openai' | 'other';
 }
 
 const SHARE_WINDOW_FALLBACK_MS = { session: FIVE_HOURS_MS, week: WEEK_MS } as const;
 
 /**
  * 分享者授权的额度回包 → 一个账号的窗口。与额度总览同一取法(menubar/sharedSubscriptions.ts)：只取状态正常、
- * 没有余额池、周窗口未过期的账号里周剩余最多的那个，不相加百分比、不混用不同账号的窗口。按模型的独立窗口
- * 对应不到模型，不参与。未开放、读不到或格式不对返回 null(按读不到用量处理)。
+ * 没有余额池、周窗口未过期的账号里未耗尽且周剩余最多的那个，不相加百分比、不混用不同账号的窗口。按模型的独立窗口
+ * 不参与排序，但保留用于 Claude 套餐耗尽判定(避免开启 Extra Usage 时静默消耗付费 credits)。未开放、读不到或格式不对返回 null。
  */
-export function providerGroupShareQuotaFromInsights(raw: unknown, now: number): ProviderGroupShareQuotaSnapshot | null {
+export function providerGroupShareQuotaFromInsights(
+  raw: unknown,
+  now: number,
+  options?: { providerKind?: 'claude' | 'openai' | 'other' },
+): ProviderGroupShareQuotaSnapshot | null {
   const view = parseProviderShareInsights(raw);
   if (!view?.capabilities.quota || view.status.quota !== 'ready' || !view.quota) return null;
-  let best: { remaining: number; account: (typeof view.quota.accounts)[number] } | null = null;
+  let best: { exhausted: boolean; remaining: number; account: (typeof view.quota.accounts)[number] } | null = null;
   for (const account of view.quota.accounts) {
     if (account.state !== 'ready' || account.balance || account.updatedAt === null) continue;
     const week = account.windows.find((window) => window.kind === 'week');
     if (!week || (week.resetsAt !== null && week.resetsAt <= now)) continue;
-    if (!best || week.remainingPercent > best.remaining) best = { remaining: week.remainingPercent, account };
+    const exhausted = account.windows.some((window) =>
+      window.kind !== 'scoped'
+      && window.remainingPercent <= 0
+      && (window.resetsAt === null || window.resetsAt > now));
+    if (!best || (best.exhausted && !exhausted) || (best.exhausted === exhausted && week.remainingPercent > best.remaining)) {
+      best = { exhausted, remaining: week.remainingPercent, account };
+    }
   }
   if (!best) return null;
+  const scoped: ClaudeScopedUsageWindow[] = best.account.windows.flatMap((window) => {
+    if (window.kind !== 'scoped' || typeof window.label !== 'string' || !window.label.trim()) return [];
+    return [{
+      modelDisplayName: window.label,
+      utilization: Math.min(100, Math.max(0, 100 - window.remainingPercent)),
+      resetsAt: window.resetsAt !== null && window.resetsAt > 0 ? window.resetsAt / 1000 : null,
+    }];
+  });
   return providerGroupShareQuotaSnapshot({
     updatedAt: best.account.updatedAt,
     windows: best.account.windows.flatMap((window) => window.kind === 'scoped' ? [] : [{
@@ -299,6 +323,8 @@ export function providerGroupShareQuotaFromInsights(raw: unknown, now: number): 
       windowMs: window.windowMinutes && window.windowMinutes > 0
         ? window.windowMinutes * 60_000 : SHARE_WINDOW_FALLBACK_MS[window.kind],
     }]),
+    ...(scoped.length > 0 ? { scoped } : {}),
+    ...(options?.providerKind ? { providerKind: options.providerKind } : {}),
   }, now);
 }
 
@@ -316,7 +342,22 @@ export function providerGroupShareQuotaSnapshot(raw: unknown, now: number): Prov
       && typeof length === 'number' && Number.isFinite(length) && length > 0
       ? [{ usedPercent: Math.min(100, used), resetAtMs: reset as number | null, windowMs: length }] : [];
   });
-  return windows.length > 0 ? { updatedAt: value.updatedAt as number, windows } : null;
+  const scoped = (Array.isArray(value.scoped) ? value.scoped : []).flatMap((rawWindow): ClaudeScopedUsageWindow[] => {
+    const item = record(rawWindow);
+    const window = windowOf(rawWindow);
+    if (!window || typeof item?.modelDisplayName !== 'string') return [];
+    return [{ ...window, modelDisplayName: item.modelDisplayName, modelId: typeof item.modelId === 'string' ? item.modelId : null }];
+  });
+  const providerKind = value.providerKind === 'claude' || value.providerKind === 'openai' || value.providerKind === 'other'
+    ? value.providerKind : undefined;
+  return windows.length > 0
+    ? {
+        updatedAt: value.updatedAt as number,
+        windows,
+        ...(scoped.length > 0 ? { scoped } : {}),
+        ...(providerKind ? { providerKind } : {}),
+      }
+    : null;
 }
 
 export function providerGroupMemberUsageState(
@@ -330,10 +371,23 @@ export function providerGroupMemberUsageState(
   agentKind?: string,
 ) {
   if (member.shareQuota) {
-    // 分享的额度只用来排先后：它是分享者账号共用的、只代表其中一个账号，也看不到 credits 等其他准入，
-    // 不能据此判定用完而不分配；真撞到上限时照常由实际错误冷却。
-    const state = quotaWindowsScheduleState(providerGroupShareQuotaSnapshot(member.shareQuota, now)?.windows ?? [], now);
-    return { ...state, limited: false, resetAtMs: null };
+    const snapshot = providerGroupShareQuotaSnapshot(member.shareQuota, now);
+    const state = quotaWindowsScheduleState(snapshot?.windows ?? [], now);
+    // Claude 账号开启 Extra Usage / Usage credits 后，套餐窗口到 100% 不会返回 429 而是静默扣付费余额，
+    // 因此 Claude 分享成员一旦所有可读账号的适用窗口归零即视为耗尽；ChatGPT 分享保留 credits 兜底规则。
+    const isClaudeShare = snapshot?.providerKind === 'claude'
+      || (snapshot?.providerKind !== 'openai' && (agentKind === 'claude-code' || claudeModelFamily(model) !== null));
+    if (!isClaudeShare) return { ...state, limited: false, resetAtMs: null };
+    const scoped = matchScopedWindowForModel(snapshot?.scoped, model);
+    const windows = [
+      ...(snapshot?.windows ?? []).map((w) => ({
+        usedPercent: w.usedPercent,
+        resetsAtSec: w.resetAtMs !== null ? w.resetAtMs / 1000 : null,
+      })),
+      ...(scoped ? [{ usedPercent: scoped.utilization, resetsAtSec: scoped.resetsAt }] : []),
+    ];
+    const limit = windows.length > 0 ? accountUsageLimitFromWindows(windows, now) : { limited: false, resetAtMs: null };
+    return { ...state, limited: limit.limited, resetAtMs: limit.resetAtMs };
   }
   return member.codexUsage ? codexUsageState(member.codexUsage, model, now, agentKind) : providerGroupUsageState(member.claudeUsage, model, now);
 }
@@ -363,6 +417,7 @@ export function providerGroupUsageSnapshot(raw: unknown, now: number): ClaudeSub
     }),
     rateLimitStatus: typeof value.rateLimitStatus === 'string' ? value.rateLimitStatus : null,
     representativeClaim: typeof value.representativeClaim === 'string' ? value.representativeClaim : null,
+    ...(typeof value.usingOverage === 'boolean' ? { usingOverage: value.usingOverage } : {}),
   };
 }
 

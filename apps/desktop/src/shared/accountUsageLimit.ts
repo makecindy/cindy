@@ -45,5 +45,20 @@ export function claudeAccountUsageLimit(
   const claim = snapshot.rateLimitStatus === 'rejected' ? snapshot.representativeClaim : null;
   const rejectedWindow = claim === 'five_hour' ? snapshot.fiveHour : claim === 'seven_day' ? snapshot.sevenDay : null;
   if (rejectedWindow) windows.push({ usedPercent: 100, resetsAtSec: rejectedWindow.resetsAt });
+  // Claude Extra Usage / Usage Credits: once Anthropic reports active overage billing, plan quota
+  // is exhausted even without an HTTP 429 or updated 100% window percentage. Never burn credits silently.
+  if (snapshot.usingOverage === true) {
+    const claimedWindow = snapshot.representativeClaim === 'five_hour'
+      ? snapshot.fiveHour
+      : snapshot.representativeClaim === 'seven_day'
+        ? snapshot.sevenDay
+        : null;
+    const base = windows.length > 0 ? accountUsageLimitFromWindows(windows, nowMs) : null;
+    if (base?.limited) return base;
+    const claimedResetMs = typeof claimedWindow?.resetsAt === 'number' && claimedWindow.resetsAt * 1000 > nowMs
+      ? claimedWindow.resetsAt * 1000
+      : null;
+    return { limited: true, resetAtMs: claimedResetMs };
+  }
   return windows.length === 0 ? null : accountUsageLimitFromWindows(windows, nowMs);
 }
