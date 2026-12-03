@@ -67,17 +67,9 @@ export interface ShortcutBackgroundDeps {
   } | null>;
   refreshUsageWidgets?: () => Promise<boolean>;
   readUsageWidgetStore: () => UsageWidgetStore | null;
-  createSessionId?: () => string;
+  createSessionId: () => string;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
-}
-
-function defaultCreateSessionId(): string {
-  const cryptoWithUuid = globalThis.crypto as Crypto | undefined;
-  if (typeof cryptoWithUuid?.randomUUID === 'function') {
-    return cryptoWithUuid.randomUUID();
-  }
-  return `mobile-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 const DEFAULT_AGENT_ORDER: readonly NewSessionAgentKind[] = NEW_SESSION_AGENT_OPTIONS.map((o) => o.kind);
@@ -290,7 +282,7 @@ export async function executeShortcutBackgroundRequest(
       }
 
       checkDeadline();
-      const sessionId = (deps.createSessionId ?? defaultCreateSessionId)();
+      const sessionId = deps.createSessionId();
       const createOpts = {
         id: sessionId,
         agentKind: runtime.agentKind,

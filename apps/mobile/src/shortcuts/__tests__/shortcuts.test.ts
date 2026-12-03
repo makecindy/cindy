@@ -263,6 +263,7 @@ describe('iOS Shortcuts & Action Button', () => {
         readHomeSessions: () => [],
         getSessionActivity: () => null,
         readUsageWidgetStore: () => null,
+        createSessionId: () => '123e4567-e89b-42d3-a456-426614174000',
         now: () => 1_700_000_000_000,
         sleep: async () => undefined,
         ...overrides,
@@ -272,7 +273,8 @@ describe('iOS Shortcuts & Action Button', () => {
     it('creates a task with attachments, enqueues idempotent shortcut message, and cleans staged files', async () => {
       const maker = makeMaker();
       const cleanupAttachments = vi.fn();
-      const deps = makeDeps({ makerFor: () => maker, cleanupAttachments });
+      const sessionId = 'a348284d-f366-4bc3-8c92-b0919f87c18d';
+      const deps = makeDeps({ makerFor: () => maker, cleanupAttachments, createSessionId: () => sessionId });
 
       const result = await executeShortcutBackgroundRequest(
         {
@@ -289,12 +291,14 @@ describe('iOS Shortcuts & Action Button', () => {
 
       expect(result).toMatchObject({
         ok: true,
+        sessionId,
         deviceId: 'mac-1',
         deviceName: 'Mac Studio',
       });
       expect(result.deepLink).toContain('cindy://sessions/');
       expect(maker.createSession).toHaveBeenCalledWith(
         expect.objectContaining({
+          id: sessionId,
           agentKind: 'claude-code',
           model: 'claude-sonnet-4-6',
           workspaceKind: 'dialogue',
