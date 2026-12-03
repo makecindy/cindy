@@ -789,3 +789,59 @@ it('displays default priority tiers per source in automatic routes and persists 
     h.groups = prevGroups;
   }
 });
+
+it.each([true, false])('can pin any tier and restore per-engine defaults for a mixed source (auto: %s)', async (auto) => {
+  const previousProviders = h.providers;
+  Element.prototype.scrollIntoView ??= () => undefined;
+  const coding = { upstream: 'https://api.kimi.com/coding/v1' };
+  const mixed = {
+    id: 'mixed', name: 'Mixed billing', source: 'user', connected: true,
+    auth: { method: 'apiKey' }, access: { kind: 'api' }, agents: ['claude-code', 'pi'],
+    routing: { 'claude-code': coding, pi: { upstream: 'https://api.kimi.com/v1' } },
+    models: { 'claude-code': [{ id: 'kimi-a', name: 'Kimi A' }], pi: [{ id: 'kimi-b', name: 'Kimi B' }] },
+  };
+  h.providers = [mixed];
+  const routeId = auto ? 'auto:kimi' : 'mine';
+  let config: ModelGroupsConfig = {
+    routes: [],
+    sourceRoutes: [{ id: routeId, name: 'Kimi', strategy: 'expiring', auto: auto ? true : undefined, sources: [{ providerId: mixed.id }] }],
+  };
+  const save = vi.fn(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+    config = normalizeModelGroupsConfig(change(config));
+    return true;
+  });
+  const source = () => config.autoSources?.[routeId]?.[0] ?? config.sourceRoutes![0].sources[0];
+  function Harness() {
+    const options = useSourceOptions();
+    const route = { ...config.sourceRoutes![0], sources: [source()] };
+    return <SourceRouteDetail route={route} config={config} options={options} save={save} onBack={() => undefined} />;
+  }
+  const control = () => screen.getByRole('combobox', { name: /modelGroups.settings.tierAria/ });
+  try {
+    const rendered = render(<Harness />);
+    const choose = async (label: string) => {
+      fireEvent.click(control());
+      fireEvent.click(await screen.findByRole('option', { name: label }));
+      rendered.rerender(<Harness />);
+    };
+    expect(control().textContent).toContain('modelGroups.settings.tierFollowSource');
+    expect(source().tier).toBeUndefined();
+    for (const tier of ['primary', 'fallback', 'secondary', 'primary'] as const) {
+      await choose('modelGroups.settings.tierOptions.' + tier);
+      expect(source().tier).toBe(tier);
+    }
+
+    h.providers = [{ ...mixed, routing: { 'claude-code': coding, pi: coding } }];
+    rendered.rerender(<Harness />);
+    expect(source().tier).toBe('primary');
+    await choose('modelGroups.settings.tierFollowSource');
+    expect(source().tier).toBeUndefined();
+    expect(control().textContent).toContain('modelGroups.settings.tierOptions.primary');
+
+    h.providers = [mixed];
+    rendered.rerender(<Harness />);
+    expect(control().textContent).toContain('modelGroups.settings.tierFollowSource');
+  } finally {
+    h.providers = previousProviders;
+  }
+});

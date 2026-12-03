@@ -229,7 +229,7 @@ export function WeightInput({ value, label, onCommit }: { value: number; label: 
 
 /**
  * 「自动」选法下每个来源的优先级档位(主力 / 备用 / 兜底)：合并供应商与自定义路由共用同一个控件(DESIGN.md §4)。
- * 单个来源选回静态默认档位时清除覆盖；合并行没有静态默认档位，只有选回跟随来源时才清除覆盖。
+ * 单一且与当前覆盖不同的默认档可以直接选回；不同引擎有不同默认档，或默认值追上已存覆盖时，单独提供「跟随来源」。
  */
 export function TierSelect({
   value,
@@ -244,14 +244,15 @@ export function TierSelect({
 }) {
   const { t } = useTranslation();
   const effective = value ?? defaultTier ?? 'follow';
+  const showFollow = defaultTier === undefined || value === defaultTier;
   const options = useMemo(() => {
     const fixed = MODEL_GROUP_TIERS.map((tier) => ({
       value: tier,
       label: t(`modelGroups.settings.tierOptions.${tier}`),
-      ...(tier === defaultTier ? { description: t('modelGroups.settings.tierDefault') } : {}),
+      ...(!showFollow && tier === defaultTier ? { description: t('modelGroups.settings.tierDefault') } : {}),
     }));
-    return defaultTier ? fixed : [{ value: 'follow', label: t('modelGroups.settings.tierFollowSource') }, ...fixed];
-  }, [defaultTier, t]);
+    return showFollow ? [{ value: 'follow', label: t('modelGroups.settings.tierFollowSource') }, ...fixed] : fixed;
+  }, [defaultTier, showFollow, t]);
   return (
     <Select
       data-setting-id={modelGroupsSettings.routes.id}
@@ -261,7 +262,7 @@ export function TierSelect({
       width="xs"
       onValueChange={(next) => {
         if (next === effective) return;
-        onChange(next === 'follow' || next === defaultTier ? undefined : next as ModelGroupTier);
+        onChange(next === 'follow' || (!showFollow && next === defaultTier) ? undefined : next as ModelGroupTier);
       }}
     />
   );

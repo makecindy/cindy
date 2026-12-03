@@ -837,13 +837,21 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
-                const defaultTier = defaultModelGroupSourceTier({
-                  agentKind: option?.pluginEngine ? 'acp' : undefined,
+                const tierSource = {
+                  agentKind: option?.pluginEngine ? 'acp' as const : undefined,
                   providerId: source.providerId,
                   agentDeviceId: source.agentDeviceId,
                   provider: option?.provider,
                   accountPayAsYouGo: option?.accountPayAsYouGo,
-                });
+                };
+                const engineTiers = option?.provider?.agents.map((agent) => defaultModelGroupSourceTier({
+                  ...tierSource,
+                  agentKind: agent === 'claude-code' ? 'cc' : agent,
+                })) ?? [];
+                const firstTier = engineTiers[0];
+                const defaultTier = engineTiers.every((tier) => tier === firstTier)
+                  ? firstTier ?? defaultModelGroupSourceTier(tierSource)
+                  : undefined;
                 // 只并同名模型的来源(别家的插件引擎，如 Antigravity)：写明这条路由只用它的哪几个模型，多了只写个数。
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
@@ -878,7 +886,7 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                     trailing={
                       <span className="flex shrink-0 items-center gap-1">
                         {route.strategy === 'expiring' && (
-                          <span className="mr-2 flex items-center" data-model-group-source-tier={source.tier ?? defaultTier}>
+                          <span className="mr-2 flex items-center" data-model-group-source-tier={source.tier ?? defaultTier ?? 'follow'}>
                             <TierSelect
                               value={source.tier}
                               defaultTier={defaultTier}
