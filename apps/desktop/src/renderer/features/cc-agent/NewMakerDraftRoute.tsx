@@ -3674,8 +3674,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       // 恢复只作用于草稿自己拥有选择权的目标(本机 / SSH)。device-link 与「Agent 在另一台
       // 电脑」的显示/提交读 dlSel / recallAgentDeviceSelection 等远程 holder,本机偏好写入
       // 既到不了读源又会污染本机默认 —— 那些目标保持当前选择,由各自的跟随/镜像语义负责。
+      // Agent 归属按**切换后**判定:设备变更或落 SSH 时 store 会清 agentDeviceId,
+      // 用渲染中的旧值会把「device-link(Agent 在 B) 回本机」误判成远程目标而跳过恢复。
+      const agentDeviceAfterSwitch = req.remoteHostId != null
+        ? null
+        : (req.deviceId !== (effectiveDeviceLinkDeviceId ?? null) ? null : (effectiveAgentDeviceId ?? null));
       const remoteOwnedTarget = req.deviceId != null
-        || (req.remoteHostId == null && effectiveAgentDeviceId != null);
+        || (req.remoteHostId == null && agentDeviceAfterSwitch != null);
       const engineRestore = !remoteOwnedTarget && req.workingDir != null
         ? projectEngineRestorePatch(
             {
@@ -3731,26 +3736,37 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ?? (req.remoteHostId != null ? sshCodexDraft.providers : localProviders),
           dbToMakerAgentKind(engineRestore.vendor),
         );
-        patchVendorPrefs(
-          engineRestore.vendor,
-          { model: engineRestore.model, effort: engineRestore.effort, providerId: restoredSource },
-          { selectVendor: true },
-        );
-        setEffortForModel(engineRestore.model, engineRestore.effort);
-        setFastModeForModel(engineRestore.model, engineRestore.fastMode);
-        // pill/发送参数的权威读源是 per-(agent,来源,模型) 预设(getProviderModelEffort/Fast
-        // 优先 per-agent 全局槽);只写旧版逐模型 map 不会生效。
-        const presetSource = restoredSource ?? currentPrefs.providerId ?? engineRestore.providerId;
-        if (presetSource) {
-          const presetAgent = dbToMakerAgentKind(engineRestore.vendor);
-          setProviderModelEffort(presetAgent, presetSource, engineRestore.model, engineRestore.effort);
-          setProviderModelFast(presetAgent, presetSource, engineRestore.model, engineRestore.fastMode);
+        const sshCodexTarget = req.remoteHostId != null && engineRestore.vendor === 'codex';
+        // 内置恢复与普通模型选择同口径:清插件模型/模型组/插件引擎的互斥残留,
+        // 否则 activePluginEngine / handleSend 仍走旧项目的插件引擎,遮住这次恢复。
+        if (getDraft().pluginModel || getDraft().modelGroup || getDraft().pluginEngine || !getDraft().sourcePinned) {
+          patchDraft({ pluginModel: null, modelGroup: null, pluginEngine: null, sourcePinned: true });
         }
-        // SSH Codex 的显示/提交读组件内 hook(useSshCodexDraftSelection),这里只登记待播种组合,
-        // 等主机切换传播、目录 ready 后由 seeding effect 校准播种。
-        if (req.remoteHostId && engineRestore.vendor === 'codex') {
+        if (sshCodexTarget) {
+          // SSH Codex 的显示/提交读 useSshCodexDraftSelection;ChatInput 也禁止 SSH Codex
+          // 读写本机预设。这里只切引擎,模型/档位/Fast 留给主机专用 seeding,不污染控制端。
+          patchVendorPrefs(engineRestore.vendor, {}, { selectVendor: true });
+        } else {
+          patchVendorPrefs(
+            engineRestore.vendor,
+            { model: engineRestore.model, effort: engineRestore.effort, providerId: restoredSource },
+            { selectVendor: true },
+          );
+          setEffortForModel(engineRestore.model, engineRestore.effort);
+          setFastModeForModel(engineRestore.model, engineRestore.fastMode);
+          // pill/发送参数的权威读源是 per-(agent,来源,模型) 预设(getProviderModelEffort/Fast
+          // 优先 per-agent 全局槽);只写旧版逐模型 map 不会生效。
+          const presetSource = restoredSource ?? currentPrefs.providerId ?? engineRestore.providerId;
+          if (presetSource) {
+            const presetAgent = dbToMakerAgentKind(engineRestore.vendor);
+            setProviderModelEffort(presetAgent, presetSource, engineRestore.model, engineRestore.effort);
+            setProviderModelFast(presetAgent, presetSource, engineRestore.model, engineRestore.fastMode);
+          }
+        }
+        // SSH Codex 的选择在组件内 hook,主机切换传播、目录 ready 后由 seeding effect 校准播种。
+        if (sshCodexTarget) {
           pendingSshRestoreRef.current = {
-            hostId: req.remoteHostId,
+            hostId: req.remoteHostId!,
             model: engineRestore.model,
             effort: engineRestore.effort,
             fastMode: engineRestore.fastMode,

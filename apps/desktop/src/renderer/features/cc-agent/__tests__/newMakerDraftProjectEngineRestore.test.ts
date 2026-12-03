@@ -89,9 +89,10 @@ function run(rows: unknown[], req: Record<string, unknown>, catalog: unknown[] =
     projectEngineRestorePatch,
     sessionsStore: { getByFilter: (filter: string) => (filter === 'active' ? rows : []) },
     // 真实 store 写入
-    patchDraft, patchVendorPrefs, setEffortForModel, setFastModeForModel, getFastModeForModel,
+    patchDraft, patchVendorPrefs, setEffortForModel, setFastModeForModel, getFastModeForModel, getDraft,
     resolveDraftProviderForModel, setProviderModelEffort, setProviderModelFast, dbToMakerAgentKind,
     suppressRemoteFollowRef: { current: false },
+    pendingSshRestoreRef: { current: null },
     stripProjectRelativeMentions: noop,
     recordRecentDeviceUsage: noop, rememberDeviceTaskWorkspace: noop, rememberRemoteDraftDefaults: noop,
     setRemoteDraftState: noop, setDlSel: noop,
@@ -311,5 +312,42 @@ describe('#14669 恢复的作用域与目标侧目录裁决', () => {
     const draft = getDraft();
     expect(draft.vendor).toBe('cc');
     expect(draft.lastByVendor.cc.model).toBe('claude-opus-5-5');
+  });
+});
+
+describe('#14669 互斥清理 / SSH 不污染控制端 / 切换后 Agent 归属', () => {
+  beforeEach(() => {
+    clearDraft();
+    patchDraft({ vendor: 'cc', workingDir: '/Users/me/local', remoteHostId: null, deviceLinkDeviceId: null });
+    patchVendorPrefs('cc', { model: 'claude-opus-5-5', effort: 'medium', providerId: 'source-a' });
+  });
+
+  it('内置恢复清掉插件引擎/插件模型/模型组互斥残留(否则发送仍走旧插件引擎)', () => {
+    patchDraft({ pluginEngine: 'acp-x', pluginModel: { pluginId: 'p', modelId: 'm' } });
+    run([historyRow()], TO_SSH);
+    const draft = getDraft();
+    expect(draft.pluginEngine).toBeNull();
+    expect(draft.pluginModel).toBeNull();
+    expect(draft.vendor).toBe('pi');
+  });
+
+  it('SSH Codex 恢复只切引擎+播种主机状态,不写控制端模型预设与 lastByVendor 模型', () => {
+    patchDraft({ vendor: 'codex' });
+    patchVendorPrefs('codex', { model: 'local-codex-model', effort: 'low' });
+    const pending = { current: null as unknown };
+    run([historyRow({ agentKind: 'codex', model: 'ssh-codex-model', effort: 'high', fastMode: true })], TO_SSH);
+    expect(getProviderModelEffort('codex', 'openai', 'ssh-codex-model')).toBeUndefined();
+    expect(getDraft().lastByVendor.codex.model).toBe('local-codex-model');
+    expect(getDraft().vendor).toBe('codex');
+  });
+
+  it('device-link(Agent 在 B) 回本机项目时按切换后归属判定,恢复不被误跳过', () => {
+    patchDraft({ deviceLinkDeviceId: 'device-a', agentDeviceId: 'agent-b' });
+    run(
+      [historyRow({ workingDir: '/Users/me/other', remoteHostId: null, deviceLinkDeviceId: null, agentDeviceId: null })],
+      { deviceId: null, deviceName: null, workingDir: '/Users/me/other', remoteHostId: null },
+    );
+    expect(getDraft().vendor).toBe('pi');
+    expect(getDraft().lastByVendor.pi.model).toBe(MODEL);
   });
 });
