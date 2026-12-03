@@ -15,11 +15,9 @@ import {
   recordInboxOrigin,
   resetInboxClearCelebrationForTest,
   settleInboxDisposition,
-  settleMobileOutboxReplyDisposition,
   subscribeInboxDispositions,
   subscribeMobileSessionReplyStarts,
   takeInboxClear,
-  trackMobileOutboxReplyDisposition,
   watchMobileInboxReplyClear,
 } from '@/session/inboxClearCelebration';
 import { INBOX_PENDING_DISPOSITION_TTL_MS } from '@cindy/maker-shared/inbox-clear-celebration';
@@ -225,26 +223,10 @@ describe('inboxClearCelebration state machine', () => {
     expect(takeInboxClear(['inbox:d:1'], 1_100)).toEqual({ status: 'invalid' });
   });
 
-  it('keeps the original Send button location until the durable outbox reply settles once', () => {
-    const rowKey = inboxCelebrationRowKey({ id: 'task-reply', deviceLinkDeviceId: 'mac-1' });
+  it('stays quiet when sending a chat message clears Pending without a disposition', () => {
+    const rowKey = inboxCelebrationRowKey({ id: 'task-send', deviceLinkDeviceId: 'mac-1' });
     const departures = new Map();
-    const attempt = markInboxDisposition(rowKey, { x: 350, y: 780 }, 1_000);
-    trackMobileOutboxReplyDisposition('client-1', rowKey, attempt, 1_000);
-
-    expect(observeInboxClear(departures, [rowKey], [], 1_050)).toEqual({ status: 'waiting' });
-    settleMobileOutboxReplyDisposition('client-1', true, 1_100);
-    // Duplicate confirmation from accepted fallback is a no-op.
-    settleMobileOutboxReplyDisposition('client-1', true, 1_150);
-    expect(observeInboxClear(departures, [], [], 1_100)).toEqual({
-      status: 'success',
-      origin: { x: 350, y: 780 },
-    });
-
-    // Cancelled / failed outbox delivery invalidates celebration.
-    const failed = markInboxDisposition(rowKey, { x: 360, y: 520 }, 2_000);
-    trackMobileOutboxReplyDisposition('client-2', rowKey, failed, 2_000);
-    settleMobileOutboxReplyDisposition('client-2', false, 2_050);
-    expect(observeInboxClear(departures, [rowKey], [], 2_100)).toEqual({ status: 'invalid' });
+    expect(observeInboxClear(departures, [rowKey], [], 1_000)).toEqual({ status: 'invalid' });
   });
 
   it('prefers visibly observing HomeSurface context over blurred background Home and scopes by account', () => {
@@ -297,7 +279,6 @@ describe('inboxClearCelebration state machine', () => {
       };
       try {
         const attempt = markInboxDisposition(rowKey, origin);
-        trackMobileOutboxReplyDisposition('queued', rowKey, attempt);
         const stop = watchMobileInboxReplyClear(rowKey, attempt, () => pendingKeys, (listener) => {
           listeners.add(listener);
           return () => { listeners.delete(listener); };
@@ -311,11 +292,11 @@ describe('inboxClearCelebration state machine', () => {
 
         if (scenario === 'no receipt') {
           vi.advanceTimersByTime(INBOX_PENDING_DISPOSITION_TTL_MS);
-          settleMobileOutboxReplyDisposition('queued', true);
+          settleInboxDisposition(rowKey, attempt, true);
           updatePendingKeys([]);
           expect(takeInboxClear([rowKey])).toEqual({ status: 'invalid' });
         } else {
-          settleMobileOutboxReplyDisposition('queued', scenario !== 'failure');
+          settleInboxDisposition(rowKey, attempt, scenario !== 'failure');
           if (scenario !== 'clear before receipt') {
             vi.advanceTimersByTime(INBOX_DISPOSITION_TTL_MS + (scenario === 'late clear' ? 1 : -1));
             updatePendingKeys([]);

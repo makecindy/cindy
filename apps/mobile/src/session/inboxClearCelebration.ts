@@ -4,7 +4,6 @@
  */
 import {
   INBOX_DISPOSITION_TTL_MS,
-  INBOX_PENDING_DISPOSITION_TTL_MS,
   createInboxClearTracker,
   type InboxClearOrigin,
   type InboxClearResult,
@@ -30,10 +29,6 @@ export interface MobileInboxCelebrationContext {
 }
 
 const inboxSurfaceContexts = new Map<symbol, MobileInboxCelebrationContext>();
-const outboxReplyDispositions = new Map<
-  string,
-  { rowKey: string; attempt: InboxDisposition }
->();
 const sessionReplyStartListeners = new Set<(rowKey: string, attempt: InboxDisposition) => void>();
 
 export function inboxCelebrationRowKey(session: {
@@ -148,37 +143,6 @@ export function watchMobileInboxReplyClear(
   return stop;
 }
 
-export function trackMobileOutboxReplyDisposition(
-  clientId: string,
-  rowKey: string,
-  attempt: InboxDisposition,
-  now = Date.now(),
-): void {
-  for (const [id, entry] of outboxReplyDispositions) {
-    if (now - entry.attempt.at > INBOX_PENDING_DISPOSITION_TTL_MS) {
-      outboxReplyDispositions.delete(id);
-    }
-  }
-  outboxReplyDispositions.set(clientId, { rowKey, attempt });
-}
-
-export function settleMobileOutboxReplyDisposition(
-  clientId: string,
-  succeeded: boolean,
-  now = Date.now(),
-): void {
-  const entry = outboxReplyDispositions.get(clientId);
-  if (!entry) return;
-  outboxReplyDispositions.delete(clientId);
-  settleInboxDisposition(
-    entry.rowKey,
-    entry.attempt,
-    succeeded,
-    undefined,
-    now,
-  );
-}
-
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
 export function markInboxDisposition(
   rowKey: string,
@@ -234,6 +198,5 @@ export function resetInboxClearCelebrationForTest(): void {
   tracker.reset();
   nextTouchOrigin = null;
   inboxSurfaceContexts.clear();
-  outboxReplyDispositions.clear();
   sessionReplyStartListeners.clear();
 }

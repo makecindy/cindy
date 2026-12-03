@@ -139,33 +139,36 @@ describe('createInboxClearTracker', () => {
     expect(tracker.observe(departures, ['a'], [], 1_100)).toEqual({ status: 'invalid' });
   });
 
-  it('celebrates reply-to-clear from Send button origin regardless of settle/departure order and stays quiet on failure', () => {
+  it('celebrates explicit prompt responses regardless of settle/departure order and stays quiet on unmarked message sends or failure', () => {
     const tracker = createInboxClearTracker();
     const departures = new Map<string, InboxDisposition | null>();
-    const sendOrigin = { x: 840, y: 760 };
+    const promptOrigin = { x: 840, y: 760 };
 
-    // Order A: reply settles before running signal empties Pending (e.g. remote / mobile enqueue).
-    const first = tracker.mark('a', sendOrigin, 1_000);
+    // Order A: explicit prompt response settles before running signal empties Pending.
+    const first = tracker.mark('a', promptOrigin, 1_000);
     tracker.settle('a', first, true, { now: 1_050 });
     expect(tracker.observe(departures, ['a'], ['a'], 1_050)).toBeNull();
     expect(tracker.observe(departures, ['a'], [], 1_200)).toEqual({
       status: 'success',
-      origin: sendOrigin,
+      origin: promptOrigin,
     });
 
-    // Order B: optimistic running empties Pending while send is still in flight.
-    const second = tracker.mark('b', sendOrigin, 2_000);
+    // Order B: optimistic running empties Pending while prompt response is still in flight.
+    const second = tracker.mark('b', promptOrigin, 2_000);
     expect(tracker.observe(departures, ['b'], [], 2_010)).toEqual({ status: 'waiting' });
     tracker.settle('b', second, true, { now: 2_120 });
     expect(tracker.observe(departures, [], [], 2_120)).toEqual({
       status: 'success',
-      origin: sendOrigin,
+      origin: promptOrigin,
     });
 
-    // Order C: failed send must never celebrate.
-    const failed = tracker.mark('c', sendOrigin, 3_000);
+    // Order C: failed response must never celebrate.
+    const failed = tracker.mark('c', promptOrigin, 3_000);
     expect(tracker.observe(departures, ['c'], [], 3_010)).toEqual({ status: 'waiting' });
     tracker.settle('c', failed, false, { now: 3_080 });
     expect(tracker.observe(departures, [], [], 3_080)).toEqual({ status: 'invalid' });
+
+    // Order D: sending a chat message clears Pending without a disposition and must stay quiet.
+    expect(tracker.observe(departures, ['d'], [], 4_000)).toEqual({ status: 'invalid' });
   });
 });

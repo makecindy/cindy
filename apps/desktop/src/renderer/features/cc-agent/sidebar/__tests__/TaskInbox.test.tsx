@@ -744,17 +744,30 @@ describe('clearing Pending', () => {
     expect(screen.queryByTestId('confetti')).toBeNull();
   });
 
-  it('celebrates from the pinned Send button origin when a keyboard or mouse reply empties Pending', async () => {
+  it('stays quiet when sending a message moves the last Pending task to Working, while still celebrating explicit prompt confirmations', async () => {
     const a = task('a');
     const rowKey = sessionRowKey(a);
     const props = base([a]);
-    const view = render(<TaskInbox {...props} />);
+    const sendView = render(<TaskInbox {...props} />);
 
-    // User submits with Enter: window keydown clears lastInputOrigin, but pinned sendOrigin survives.
+    // Sending a message moves the last Pending task into Working without registering a disposition.
     fireEvent.keyDown(document.body, { key: 'Enter' });
-    const attempt = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
-    // Optimistic running moves the task from Pending -> Working before IPC resolves.
-    view.rerender(
+    sendView.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(sendView.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
+    expect(screen.queryByTestId('confetti')).toBeNull();
+    sendView.unmount();
+
+    // Explicit interactive prompt confirmation still celebrates from the clicked button once accepted.
+    const promptView = render(<TaskInbox {...props} />);
+    fireEvent.pointerDown(document.body, { clientX: 640, clientY: 520 });
+    const attempt = markInboxDisposition(rowKey);
+    promptView.rerender(
       <TaskInbox
         {...props}
         priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
@@ -763,17 +776,15 @@ describe('clearing Pending', () => {
     );
     expect(screen.queryByTestId('confetti')).toBeNull();
 
-    // Even if user moves pointer or presses another key before sendMessage resolves, origin stays on Send button.
-    fireEvent.pointerDown(document.body, { clientX: 50, clientY: 60 });
     await act(async () => {
       settleInboxDisposition(rowKey, attempt, true);
     });
-    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('812,694');
-    view.unmount();
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('640,520');
+    promptView.unmount();
 
-    // Failed reply does not celebrate when the task later leaves in the background.
+    // Failed prompt confirmation does not celebrate when the task later leaves in the background.
     const failedView = render(<TaskInbox {...props} />);
-    const failed = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    const failed = markInboxDisposition(rowKey);
     await act(async () => {
       settleInboxDisposition(rowKey, failed, false);
     });

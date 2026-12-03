@@ -2,10 +2,11 @@
  * Shared inbox clear celebration state machine for Desktop and Mobile.
  *
  * Rules (docs/product-rules/task-inbox.md):
- * - Fire only when explicit user actions — Done / archive, Snooze, or replying
- *   (sending a message or responding to a pending prompt) — settle as succeeded
- *   and account for the transition that empties Pending (plus any rapid-fire
- *   in-flight explicit dispositions carried into that transition).
+ * - Fire only when explicit user actions — Done / archive, Snooze, or
+ *   responding to a pending prompt — settle as succeeded and account for the
+ *   transition that empties Pending (plus any rapid-fire in-flight explicit
+ *   dispositions carried into that transition). Sending a chat message from
+ *   the composer does not register a disposition and never celebrates.
  * - Earlier departures while Pending remained non-empty — whether background
  *   moves or already-confirmed explicit dispositions from >30s earlier — must
  *   not block a subsequent clear.
