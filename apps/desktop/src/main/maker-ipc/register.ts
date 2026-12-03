@@ -1386,6 +1386,7 @@ import {
   registerMakerSessionAgentSwitchHandler,
   relocateForFreshStart,
   insertStartFailureHint,
+  pickStartFailureSource,
   settleSystemRouteSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps,
 } from './sessionAgentSwitchHandler.js';
@@ -9899,7 +9900,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     // 供应商组换机后那一台没启动成功：记下没起来的那台，等这一轮真的跑起来再补分隔条。
-    let startFailureHint: { agentDeviceId: string | null; providerId: string | null } | null = null;
+    let startFailureRoutes: { agentDeviceId: string | null; providerId: string | null }[] = [];
     while (!session) {
       assertAccess?.();
       startTimer.attempt();
@@ -10064,7 +10065,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         } else if (next && o.id) {
           // 不带 resume id 重新启动：没有交接也就没有分隔条，界面上仍显示换机前那台，
           // 而这一轮实际跑在下一台。等真的跑起来再补一条去向说明(issue #12182)。
-          startFailureHint = failedRoute;
+          // 每次失败都记下来：组里同一台电脑上的多个账号会连着失败，别让后一次把前一次覆盖。
+          startFailureRoutes.push(failedRoute);
         }
         if (reconnect) reconnect = undefined;
         if (!next) continue;
@@ -10079,16 +10081,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     // 组里换机后那一台没启动成功：这一轮真的跑起来了，把去向写进对话，让界面显示的位置
     // 和用量归属一致(issue #12182)。下一台也没起来时不会走到这里，不会提前写「已在运行」。
-    if (startFailureHint && o.id) {
-      const failed = startFailureHint;
-      startFailureHint = null;
-      await insertStartFailureHint(agentSwitchDeps, {
-        sessionId: o.id,
-        agentKind: o.agentKind,
-        model: o.model ?? null,
-        from: failed,
-        to: { agentDeviceId: o.agentDeviceId ?? null, providerId: o.providerId ?? null },
-      });
+    if (startFailureRoutes.length > 0 && o.id) {
+      const to = { agentDeviceId: o.agentDeviceId ?? null, providerId: o.providerId ?? null };
+      const failed = pickStartFailureSource(startFailureRoutes, to);
+      startFailureRoutes = [];
+      if (failed) {
+        await insertStartFailureHint(agentSwitchDeps, {
+          sessionId: o.id,
+          agentKind: o.agentKind,
+          model: o.model ?? null,
+          from: failed,
+          to,
+        });
+      }
     }
     startTimer.lap('agentStart');
     await markProjectContextIfNeeded(session.id, didInjectProjectContext);

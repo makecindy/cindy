@@ -31,6 +31,7 @@ import { getDbClient } from '../localDb/client/current';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
+import { isPositionHintContent, NOT_POSITION_HINT_SQL } from '../localDb/agentSwitchBoundary.js';
 import { getMaker } from '../maker-host/index.js';
 import { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { inferProviderIdForModel } from '../maker-host/provider-route.js';
@@ -464,6 +465,7 @@ async function resolveForkNativeSource(
         AND role = 'agent_switch'
         AND rewind_at IS NULL
         AND (created_at > ? OR (created_at = ? AND rowid > ?))
+        AND ${NOT_POSITION_HINT_SQL}
       ORDER BY created_at ASC, rowid ASC
       LIMIT 1`,
     positionParams,
@@ -519,6 +521,7 @@ async function resolveForkNativeSource(
               AND role = 'agent_switch'
               AND rewind_at IS NULL
               AND (created_at < ? OR (created_at = ? AND rowid < ?))
+              AND ${NOT_POSITION_HINT_SQL}
             ORDER BY created_at DESC, rowid DESC
             LIMIT 1`,
           positionParams,
@@ -561,6 +564,7 @@ async function resolveForkNativeSource(
             AND role = 'agent_switch'
             AND rewind_at IS NULL
             AND (created_at < ? OR (created_at = ? AND rowid < ?))
+            AND ${NOT_POSITION_HINT_SQL}
           ORDER BY created_at DESC, rowid DESC
           LIMIT 1`,
         positionParams,
@@ -683,6 +687,8 @@ function findFirstUserAfterSwitchBoundary(
   let boundaryIndex = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
     if (rows[i].role === 'agent_switch') {
+      // 位置提示行不是切换边界,不据此认定「切走后的第一条 user」。
+      if (isPositionHintContent(rows[i].content)) continue;
       boundaryIndex = i;
       break;
     }
@@ -709,6 +715,8 @@ function resolveClaudeAssistantAnchor(
       continue;
     }
     if (row.role === 'agent_switch') {
+      // 位置提示行只说明去向,不是引擎切换边界:不重置原生线程归属。
+      if (isPositionHintContent(row.content)) continue;
       timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
       continue;
     }
@@ -734,6 +742,8 @@ export function resolveCodexTurnAnchor(
       return undefined;
     }
     if (row.role === 'agent_switch') {
+      // 位置提示行只说明去向,不是引擎切换边界:不重置原生线程归属。
+      if (isPositionHintContent(row.content)) continue;
       timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
       continue;
     }
@@ -755,7 +765,12 @@ export function resolveCodexForkEventTimestamp(rows: CodexNativeBoundaryRow[]): 
     const row = rows[i]!;
     // A new native segment has no event to anchor yet. Never borrow time from
     // an earlier engine or the host's handoff marker.
-    if (row.role === 'agent_switch' || row.role === 'context_rebuild' || row.role === 'user') return undefined;
+    if (row.role === 'agent_switch') {
+      // 位置提示行只说明去向,不是切换边界:继续往前找这一段的真实起点。
+      if (isPositionHintContent(row.content)) continue;
+      return undefined;
+    }
+    if (row.role === 'context_rebuild' || row.role === 'user') return undefined;
     // Error rows can be backdated to user.createdAt + 1; user persistence may
     // precede turn/start. Only actual model/tool output proves the turn began.
     if (['assistant', 'tool_use', 'tool_result', 'thinking'].includes(row.role)) {
@@ -787,6 +802,8 @@ export function isCodexNativeThreadStart(
       break;
     }
     if (row.role === 'agent_switch') {
+      // 位置提示行只说明去向,不是引擎切换边界:不重置原生线程归属。
+      if (isPositionHintContent(row.content)) continue;
       const owner = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId;
       if (!owner) return false;
       timelineSdkSessionId = owner;
@@ -831,6 +848,8 @@ async function countCodexTailTurns(
     if (row.role === 'context_rebuild') {
       timelineSdkSessionId = null;
     } else if (row.role === 'agent_switch') {
+      // 位置提示行只说明去向,不是引擎切换边界:不重置原生线程归属。
+      if (isPositionHintContent(row.content)) continue;
       timelineSdkSessionId = parseAgentSwitchBoundary(row.content)?.fromSdkSessionId ?? null;
     } else if (timelineSdkSessionId === forkSourceSdkSessionId) {
       count += 1;
@@ -852,6 +871,7 @@ async function assertForkRangeDoesNotCrossAgentSwitch(
         AND rewind_at IS NULL
         AND created_at < ?
         AND (? IS NULL OR created_at > ?)
+        AND ${NOT_POSITION_HINT_SQL}
       ORDER BY created_at DESC, rowid DESC
       LIMIT 1`,
     [sourceSessionId, boundaryCreatedAt, clearedAt, clearedAt],

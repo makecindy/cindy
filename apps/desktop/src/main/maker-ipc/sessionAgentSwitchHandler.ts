@@ -959,6 +959,25 @@ export async function relocateForFreshStart(
 }
 
 /**
+ * 组里换机后那一台没启动成功、要写位置提示时,挑「要说明的那台」。
+ *
+ * 组内可以有多台电脑，也可以有同一台电脑上的多个账号：B 起不来 → C 的账号一也起不来
+ * → C 的账号二跑起来了这时来源要留第一次跨电脑的那台（B），否则来源和目标都在 C，
+ * 同位置写不出分隔条，界面仍停在换机前那台。
+ * 所以取最后一次「换到别的电脑」的失败那台；全都在同一台电脑上失败就没有换机要说明。
+ */
+export function pickStartFailureSource(
+  failedRoutes: Array<{ agentDeviceId: string | null; providerId: string | null }>,
+  to: { agentDeviceId: string | null; providerId: string | null },
+): { agentDeviceId: string | null; providerId: string | null } | null {
+  for (let i = failedRoutes.length - 1; i >= 0; i -= 1) {
+    const route = failedRoutes[i]!;
+    if (route.agentDeviceId !== to.agentDeviceId) return route;
+  }
+  return null;
+}
+
+/**
  * 供应商组按配额把任务换到另一台电脑后，那台没能启动 Agent：组自动换到下一台再试。
  * 不带 resume id 重新启动时没有交接，也就没有分隔条，界面上仍停在换机前那台，
  * 而这一轮其实跑在别处(issue #12182)。这里在**这一轮真的跑起来之后**补一条只说明去向的
