@@ -45,6 +45,7 @@ export interface WorkOrderInput {
 export function buildWorkOrder(input: WorkOrderInput): RouteRequest {
   const taskType = input.taskType ?? inferTaskType(input.request);
   const customAcceptance = input.acceptance?.trim();
+  const usesDefaultAcceptance = !customAcceptance;
   const acceptance = customAcceptance || defaultAcceptance(taskType);
   return {
     frontDesk: input.frontDesk,
@@ -57,7 +58,7 @@ export function buildWorkOrder(input: WorkOrderInput): RouteRequest {
     // 机器验收只对宿主自己生成的验收语成立；调用方给了自己的验收（常见是人工复核）
     // 时按人工算，别把人工验收的成本抹掉。
     acceptanceMachineCheckable: input.acceptanceMachineCheckable
-      ?? (customAcceptance === undefined && taskType === 'code'),
+      ?? (usesDefaultAcceptance && taskType === 'code'),
     ...(input.preferredRoute ? { preferredRoute: input.preferredRoute } : {}),
     ...(input.remainingSeconds !== undefined ? { remainingSeconds: input.remainingSeconds } : {}),
   };

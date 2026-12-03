@@ -187,5 +187,6 @@ describe('任务分类', () => {
     expect(inferTaskType('Why trust is hard to rebuild')).toBe('qa');
     expect(inferTaskType('An essay about classical music')).toBe('qa');
     expect(inferTaskType('How does a group of neurons communicate')).toBe('qa');
+    expect(inferTaskType('Write a project report from these notes')).toBe('document');
   });
 });
