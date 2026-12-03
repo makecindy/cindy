@@ -14,7 +14,7 @@ import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNo
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
-import { assertHostTaskExecutionSupported as assertSupported, prepareHostUserMessage } from './send-preflight.ts';
+import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
@@ -89,9 +89,17 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
-  const assertHostTaskExecutionSupported = (facts, id = facts.id) =>
+  const assertHostTaskExecutionSupported = (facts, stored = facts) => {
+    const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+    if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
+      throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
     assertSupported(facts, Boolean(deps.getOrca?.()),
-      facts.companionReady === true || deps.assertGroupLaneAdmission?.(id, facts) === true);
+      facts.companionReady === true || deps.assertGroupLaneAdmission?.(stored.id, facts) === true,
+      scheduledDeviceAgent);
+  };
+  const assertLocalProvider = (id, facts) => {
+    if (!facts.agentDeviceId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+  };
   // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
   // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
@@ -794,10 +802,10 @@ export function createTurnExecutor(deps) {
     deps.assertCurrent();
     const row = await deps.readSession(id);
     deps.assertCurrent();
-    assertHostTaskExecutionSupported(row, id);
+    assertHostTaskExecutionSupported({ ...row, id });
     await deps.getOrca?.()?.assertLocalExecution(id, row);
     deps.assertCurrent();
-    deps.assertProviderExecutionSupported?.(id, row.providerId, row.sdkSessionId);
+    assertLocalProvider(id, row);
     return row;
   }
 
@@ -811,7 +819,7 @@ export function createTurnExecutor(deps) {
       throwIpcError('PRECONDITION_FAILED', maySwitchHarness ? 'The selected Pi route is not ready' : 'Pi session is unavailable');
     }
     assertHostTaskExecutionSupported(row);
-    deps.assertProviderExecutionSupported?.(id, row.providerId, row.sdkSessionId);
+    assertLocalProvider(id, row);
   }
 
   // As the desktop's bootstrapSession (register.ts) once the runtime has started: the task row takes the
@@ -933,8 +941,10 @@ export function createTurnExecutor(deps) {
     preflightBotRuntimeResources: async opts => { await readExecutionSession(opts.id); },
     getSessionMeta: id => deps.getMaker().getSessionMeta(id),
     ensureRemoteReadyForSessionStart: async ({ session, createOpts }) => {
-      if (session) assertHostTaskExecutionSupported(session);
-      if (createOpts) assertHostTaskExecutionSupported(createOpts);
+      const deviceId = session?.agentDeviceId ?? createOpts?.agentDeviceId;
+      const stored = deviceId ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
+      if (session) assertHostTaskExecutionSupported(session, stored ?? session);
+      if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
     },
     checkWorkDirExists: async (id, ...args) => {
       await readExecutionSession(id);
@@ -949,8 +959,8 @@ export function createTurnExecutor(deps) {
     readSessionWorkingDirState: async id => ({ exists: true, workingDir: (await readExecutionSession(id)).workingDir ?? null }),
     isOrcaMcpHydrated: id => deps.getOrca?.()?.isHydrated(id) ?? true,
     synthesizeOrcaVendorOptionsFromDb: async (id, opts) => {
-      assertHostTaskExecutionSupported(opts);
       const row = await readExecutionSession(id);
+      assertHostTaskExecutionSupported(opts, row);
       return deps.getOrca?.()?.synthesize(id, opts, row) ?? false;
     },
     // The shared send transaction can rebuild a persisted role; only the
@@ -975,7 +985,7 @@ export function createTurnExecutor(deps) {
       if (nativeHistoryResume) opts.vendorOptions = { ...opts.vendorOptions, _cindyRequireNativeResume: true };
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
-        assertHostTaskExecutionSupported(opts);
+        assertHostTaskExecutionSupported(opts, stored);
         await prepareDirectoryGrantsForBootstrap(opts, {
           // Recovery must never persist unavailable grants as revocations.
           preservePersistedGrants: true,
@@ -998,7 +1008,7 @@ export function createTurnExecutor(deps) {
         // before the start admission, through the desktop's own step. The Host refuses provider-group
         // tasks at admission (send-preflight.ts), so a provider group never decides the source.
         const runtimeOverride = applySessionRuntimeOverrideForStart(opts, false);
-        await deps.admitLocalRoute(opts);
+        if (!opts.agentDeviceId) await deps.admitLocalRoute(opts);
         assertAccess?.();
         turn?.check();
         const turnSignal = turn?.sendOpts.signal;
@@ -1010,7 +1020,8 @@ export function createTurnExecutor(deps) {
           : deps.getMaker().createSession({ ...opts }, signal));
         deps.assertCurrent();
         turn?.check();
-        await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
+        if (opts.requireRemoteRuntimeSelection) assertAccess?.();
+        else await persistStartedSessionProvider(session, opts, assertAccess, runtimeOverride);
         if (typeof opts.modelGroupStartToken === 'string' && opts.modelGroupStartToken) {
           deps.onModelGroupSessionAttached?.(opts.id, opts.modelGroupStartToken);
         }
@@ -1069,7 +1080,7 @@ export function createTurnExecutor(deps) {
       turn.check();
       await turn.sendOpts.beforeProviderStart?.();
       await readExecutionSession(id);
-      deps.assertProviderExecutionSupported?.(id, turn.createOpts.providerId);
+      assertLocalProvider(id, turn.createOpts);
       turn.check();
       historyFor(id).noteTurnStarted(id);
       await deps.markStarted?.(id);
@@ -1078,7 +1089,7 @@ export function createTurnExecutor(deps) {
     assertBeforeVendorDispatch: id => {
       const turn = turns.get(id);
       turn.check();
-      deps.assertProviderExecutionSupported?.(id, turn.createOpts.providerId);
+      assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     // The pending handoff summary (handoff-pending.ts): sent once with the next accepted send, as
@@ -1267,7 +1278,7 @@ export function createTurnExecutor(deps) {
   }
 
   async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
-    createOpts = { ...createOpts };
+    createOpts = { ...createOpts, id: sessionId };
     sendOpts = sendOpts ?? {};
     if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
     const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
@@ -1286,8 +1297,8 @@ export function createTurnExecutor(deps) {
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
       check();
-      assertHostTaskExecutionSupported(createOpts);
-      deps.assertProviderExecutionSupported?.(sessionId, createOpts.providerId);
+      assertHostTaskExecutionSupported(createOpts, stored);
+      assertLocalProvider(sessionId, createOpts);
       check();
       let session = deps.getMaker().getSession(sessionId);
       if (session?.agentKind && session.agentKind !== createOpts.agentKind) {
@@ -1333,12 +1344,12 @@ export function createTurnExecutor(deps) {
   // message's stream on a terminal of its own client id); no user row is written for it.
   async function replay(sessionId, message, createOpts, sendOpts = {}) {
     if (turns.get(sessionId)?.running || deps.getMaker().getSession(sessionId)) return { accepted: false };
-    createOpts = { ...createOpts };
+    createOpts = { ...createOpts, id: sessionId };
     const turn = openTurn(sessionId, createOpts, sendOpts, recovery?.replayClientId(sessionId));
     turn.preparing = (async () => {
-      await readExecutionSession(sessionId);
-      assertHostTaskExecutionSupported(createOpts);
-      deps.assertProviderExecutionSupported?.(sessionId, createOpts.providerId);
+      const stored = await readExecutionSession(sessionId);
+      assertHostTaskExecutionSupported(createOpts, stored);
+      assertLocalProvider(sessionId, createOpts);
       turn.check();
     })();
     const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args));
@@ -1481,9 +1492,9 @@ export function createTurnExecutor(deps) {
     },
     async restoreSession(id, options, assertCurrent) {
       deps.assertCurrent(); await assertCurrent();
-      await readExecutionSession(id);
-      assertHostTaskExecutionSupported(options);
-      deps.assertProviderExecutionSupported?.(id, options.providerId);
+      const stored = await readExecutionSession(id);
+      assertHostTaskExecutionSupported(options, stored);
+      assertLocalProvider(id, options);
       await assertCurrent();
       const maker = deps.getMaker();
       let session = maker.getSession(id);
@@ -1493,7 +1504,7 @@ export function createTurnExecutor(deps) {
         const start = { ...options, id };
         // As the bootstrap above (the desktop restores through bootstrapSession too).
         const runtimeOverride = applySessionRuntimeOverrideForStart(start, false);
-        await deps.admitLocalRoute(start);
+        if (!start.agentDeviceId) await deps.admitLocalRoute(start);
         deps.assertCurrent(); await assertCurrent();
         session = await maker.createSession({ ...start });
         await persistStartedSessionProvider(session, start, undefined, runtimeOverride);

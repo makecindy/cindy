@@ -54,6 +54,36 @@
       "lastSeen": "Última vez online",
       "deviceId": "ID do dispositivo"
     },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Computador cloud",
+      "unknown": "Computador"
+    },
+    "connection": {
+      "direct": "E2EE direto",
+      "relay": "E2EE por retransmissor",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Percurso desconhecido"
+    },
+    "signal": {
+      "excellent": "Excelente",
+      "good": "Boa",
+      "fair": "Média",
+      "slow": "Lenta",
+      "unavailable": "Latência indisponível",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Remoto · {{transport}}",
+      "turn": "WebRTC (TURN)"
+    },
     "quickActionsSection": "Ações rápidas",
     "infoSection": "Informações do dispositivo",
     "manageSection": "Gerir",

@@ -102,6 +102,10 @@ function landingSelectionAdapter(): string {
   return adapter;
 }
 applySelectionAdapter = landingSelectionAdapter();
+// The agent-device branch runs in the shared Desktop/Host picker before the local branch.
+source = ts.createSourceFile('agentDeviceRuntimeSelection.ts',
+  readFileSync(new URL('../agentDeviceRuntimeSelection.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+visit(source);
 // handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts. Walking it after register.ts
 // collects its branches in the order they had there (everything else stays before its old place).
 source = ts.createSourceFile('sessionRuntimeSelectionApply.ts',

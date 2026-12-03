@@ -33,7 +33,7 @@ import { isPreservingUnreadableSettingsFilesByDefault } from '../maker-host/over
 import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsObject, validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
 
 export interface DeviceLinkSettings {
-  /** Device-local V2 preference; absent in existing files means V1. */
+  /** Device-local Agent-Net preference; defaults to true when absent. */
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
   /** 同账号另一台电脑最近一次远程打开 / 关闭 Agent-Net(开关下面写「由谁在几点」);本机再改后清除。 */
@@ -91,7 +91,7 @@ function inspectDeviceLinkSettings() {
 }
 
 const DEFAULTS: DeviceLinkSettings = {
-  agentNetEnabled: false,
+  agentNetEnabled: true,
   agentNetOnlyEncrypted: false,
   remoteDesktopEnabled: false,
   remoteControlEnabled: false,
@@ -109,7 +109,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
   return {
-    agentNetEnabled: r.agentNetEnabled === true,
+    agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
     // 远程切换的两条记录只在发生过时出现，旧文件与默认值的形状不变。
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),

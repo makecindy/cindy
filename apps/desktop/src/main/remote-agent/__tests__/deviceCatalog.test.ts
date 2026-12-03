@@ -5,7 +5,8 @@ import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { parseDeviceProviderViews, readDeviceProviderViews, readRemoteProviderRoute } from '../controller/deviceCatalog';
+import { parseDeviceProviderViews, readDeviceProviderViews } from '../controller/deviceCatalog';
+import { readRemoteProviderRoute } from '../controller/deviceCatalog.desktop.js';
 
 const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledProviders: disabled.providers }) }));
