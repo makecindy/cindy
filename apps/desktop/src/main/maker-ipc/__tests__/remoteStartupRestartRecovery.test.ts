@@ -1,353 +1,320 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { createHostSendFailure } from '../../maker-host/send-outcome.js';
+import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 import {
-  createRemoteStartupRestartRecovery,
   REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS,
   REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS,
+  REMOTE_STARTUP_WINDOW_MS,
+  remoteStartupRestartBackoffMs,
 } from '../remoteStartupRestartRecovery.js';
-import { REMOTE_STARTUP_RESTART_RECOVERY_REASON } from '../botCandidateRecovery.js';
 
-// Unit: universal queue-head startup retry fallback for remote providers (built-in & plugin engines).
-// Covers: restart-noticed vs no-notice attempt caps, instant peer-recovery wakeup, fail-fast on
-// terminal errors (denials/quota/share-paused/history), eligibility recheck abandonment, and timer cleanup.
-// Minimal failing input: `LAZY_CREATE_FAILED: [DEVICE_OFFLINE]` on a remote session without notice.
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+// Unit integration (engineering-conventions §3.2): drives the real shared
+// `AgentInputCoordinator` queue-head startup recovery lease (Contract 1) plus
+// pure backoff helpers. Verifies:
+// - 5 silent retries without notice & 6 with `providerRestarting: true` + instant wakeup;
+// - terminal errors & non-replayable `allocate` / post-allocate failures fail fast;
+// - local/SSH sessions skip startup takeover;
+// - fixed 3-minute deadline enforced across slow probes, 1h sleep wake, boundary clamp, and slow `isEligible`;
+// - parent remaining deadline propagated to `createOpts` on retry;
+// - Stop / remove / reorder / dispatch success / dispose cleanly end lease & unsubscribe listeners;
+// - stale async `isEligible` cannot delete or corrupt a newer generation's lease.
+// Tier: unit with fake timers and synthetic `sendToAgent` outcomes (no network, DB, or model).
 
-describe('remoteStartupRestartRecovery', () => {
+interface HarnessOptions {
+  remoteAgentDeviceId?: string | null;
+  restarting?: () => boolean;
+  isTurnRunning?: () => boolean;
+  onPeerRecovered?: (deviceId: string, wake: () => void) => () => void;
+  isEligible?: (sessionId: string, signal: AbortSignal) => Promise<boolean>;
+  now?: () => number;
+  delayMs?: (attempt: number) => number;
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
+  sendToAgent?: AgentInputCoordinatorDeps['sendToAgent'];
+}
+
+function createHarness(opts: HarnessOptions = {}) {
+  const defaultSend = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () =>
+    createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] remote restarting', {
+      ...(opts.remoteAgentDeviceId ? { remoteAgentDeviceId: opts.remoteAgentDeviceId } : {}),
+    }),
+  );
+  const sendToAgent = opts.sendToAgent ?? defaultSend;
+  const coordinator = new AgentInputCoordinator({
+    sendToAgent,
+    steerToAgent: vi.fn(async () => {}),
+    abortSession: vi.fn(async () => {}),
+    isTurnRunning: opts.isTurnRunning ?? (() => false),
+    hasPendingInteraction: () => false,
+    getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined,
+    createUserMessage: vi.fn(async () => ({}) as never),
+    touchUserSend: vi.fn(async () => {}),
+    emitProjection: vi.fn(),
+    remoteStartupRecovery: {
+      isPeerRestarting: opts.restarting ?? (() => false),
+      onPeerRecovered: opts.onPeerRecovered ?? (() => () => {}),
+      isEligible: opts.isEligible ?? (async () => true),
+      ...(opts.now ? { now: opts.now } : {}),
+      ...(opts.delayMs ? { delayMs: opts.delayMs } : {}),
+      ...(opts.setTimer ? { setTimer: opts.setTimer } : {}),
+      ...(opts.clearTimer ? { clearTimer: opts.clearTimer } : {}),
+    },
+  });
+  return { coordinator, sendToAgent };
+}
+
+function remoteItem(clientId: string, agentDeviceId: string | null = 'share:s1') {
+  const text = `prompt-${clientId}`;
+  return {
+    clientId,
+    text,
+    persistedContent: text,
+    model: 'gpt-5.4',
+    effort: 'medium',
+    permissionMode: 'default',
+    workingDir: '/repo',
+    chatMessage: {
+      clientId,
+      role: 'user' as const,
+      content: text,
+      isStreaming: false,
+      createdAt: '2026-06-07T00:00:00.000Z',
+    },
+    createOpts: {
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/repo',
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+    },
+  };
+}
+
+async function flushMicrotasks(turns = 6): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('clamps pure backoff delay to the remaining deadline budget', () => {
+    expect(remoteStartupRestartBackoffMs(1, 1_000, () => 5_000)).toBe(1_000);
+    expect(remoteStartupRestartBackoffMs(1, 0, () => 5_000)).toBe(0);
+    expect(remoteStartupRestartBackoffMs(1, 10_000, () => 5_000)).toBe(5_000);
+  });
+
   it('schedules silent retry without notice (up to 5 attempts) and wakes immediately when peer recovers', async () => {
     vi.useFakeTimers();
     let wakeCb: (() => void) | null = null;
-    const retry = vi.fn(async () => ({ outcome: 'retried' }));
-    const abandon = vi.fn();
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
+    const unsubSpy = vi.fn();
+    let calls = 0;
+    const observedRemaining: Array<number | undefined> = [];
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'dev-remote',
+      restarting: () => false,
+      delayMs: () => 5_000,
       onPeerRecovered: (_id, wake) => {
         wakeCb = wake;
-        return () => { if (wakeCb === wake) wakeCb = null; };
+        return () => {
+          unsubSpy();
+          if (wakeCb === wake) wakeCb = null;
+        };
       },
-      isEligible: async () => true,
-      retry,
-      abandon,
-      delayMs: () => 20_000,
+      sendToAgent: async (_sid, _msg, createOpts) => {
+        calls += 1;
+        observedRemaining.push(readStartupRecoveryRemainingMs(createOpts));
+        if (calls <= REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS) {
+          return createHostSendFailure('LAZY_CREATE_FAILED', '[DEVICE_OFFLINE] peer offline', {
+            remoteAgentDeviceId: 'dev-remote',
+          });
+        }
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[DEVICE_OFFLINE] still offline', {
+          remoteAgentDeviceId: 'dev-remote',
+        });
+      },
     });
 
-    const info = recovery.schedule('sess-1', 'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_offline] [SHARED_TASK_STAGE_owner]');
-    expect(info).toMatchObject({
-      reason: REMOTE_STARTUP_RESTART_RECOVERY_REASON,
+    coordinator.enqueue('sess-1', remoteItem('c1', 'dev-remote'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    const firstProj = coordinator.getProjection('sess-1');
+    expect(firstProj.autoResumePending).toMatchObject({
+      reason: 'remote-startup-restart-recovery',
       attempt: 1,
       maxAttempts: REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS,
     });
-    expect(info?.providerRestarting).toBeUndefined();
-    expect(retry).not.toHaveBeenCalled();
-
-    // Peer comes back online after 100ms — must wake immediately without waiting 20s.
+    expect(firstProj.autoResumePending?.providerRestarting).toBeUndefined();
+    expect(firstProj.error).toBeNull();
     expect(wakeCb).toBeTypeOf('function');
+
+    // Wake immediately via peer recovery before the 5s timer fires.
     wakeCb!();
     await vi.advanceTimersByTimeAsync(0);
-    expect(retry).toHaveBeenCalledExactlyOnceWith('sess-1', info!.sessionTotal);
-    expect(abandon).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(calls).toBe(2);
+    expect(observedRemaining[1]).toBeTypeOf('number');
+    expect(observedRemaining[1]!).toBeLessThanOrEqual(REMOTE_STARTUP_WINDOW_MS);
+    expect(coordinator.getProjection('sess-1').autoResumePending).toMatchObject({ attempt: 2, maxAttempts: 5 });
+
+    // Exhaust remaining attempts (3, 4, 5 -> 6th failure surfaces error).
+    for (let next = 3; next <= REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS + 1; next += 1) {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls).toBe(next);
+    }
+    expect(coordinator.getProjection('sess-1').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-1').error).toContain('still offline');
+    expect(unsubSpy).toHaveBeenCalledTimes(REMOTE_STARTUP_DEFAULT_MAX_ATTEMPTS);
+    coordinator.disposeRemoteStartupRecoveries();
   });
 
-  it('sets providerRestarting=true and allows 6 attempts when a restart notice was received', () => {
+  it('sets providerRestarting=true and allows 6 attempts when a restart notice was received', async () => {
     vi.useFakeTimers();
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'dev-remote',
-      isPeerRestarting: () => true,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => true,
-      retry: async () => {},
-      abandon: () => {},
-      delayMs: () => 5_000,
+    let calls = 0;
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      restarting: () => true,
+      delayMs: () => 1_000,
+      sendToAgent: async () => {
+        calls += 1;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[LINK_CLOSED] restarting', {
+          remoteAgentDeviceId: 'share:s1',
+        });
+      },
     });
 
-    for (let i = 1; i <= REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS; i += 1) {
-      const info = recovery.schedule('sess-2', 'LAZY_CREATE_FAILED: [DEVICE_OFFLINE] peer restarting');
-      expect(info).toMatchObject({
+    coordinator.enqueue('sess-r', remoteItem('c-r', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-r').autoResumePending).toMatchObject({
+      attempt: 1,
+      maxAttempts: REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS,
+      providerRestarting: true,
+    });
+
+    for (let i = 2; i <= REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS; i += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(coordinator.getProjection('sess-r').autoResumePending).toMatchObject({
         attempt: i,
         maxAttempts: REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS,
         providerRestarting: true,
       });
     }
-    expect(recovery.schedule('sess-2', 'LAZY_CREATE_FAILED: [DEVICE_OFFLINE] peer restarting')).toBeNull();
-    recovery.dispose();
-    expect(vi.getTimerCount()).toBe(0);
+    // 7th failure exceeds 6 attempts -> surfaces error.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(calls).toBe(REMOTE_STARTUP_RESTARTING_MAX_ATTEMPTS + 1);
+    expect(coordinator.getProjection('sess-r').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-r').error).toContain('[LINK_CLOSED]');
+    coordinator.disposeRemoteStartupRecoveries();
   });
 
   it.each([
-    'LAZY_CREATE_FAILED: [ACCESS_REVOKED] access revoked',
-    'LAZY_CREATE_FAILED: [REMOTE_DISABLED] remote disabled',
-    'LAZY_CREATE_FAILED: [REMOTE_AGENT_SHARE_PAUSED] share paused',
-    'LAZY_CREATE_FAILED: [REMOTE_AGENT_SHARE_REMOVED] share removed',
-    'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_denied] [SHARED_TASK_STAGE_authorization]',
-    'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_history] [SHARED_TASK_STAGE_allocation]',
-    'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_budget] [SHARED_TASK_STAGE_allocation]',
-    'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation]',
-    'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE] unavailable',
-  ])('fails fast without retrying terminal error: %s', (message) => {
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => true,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => true,
-      retry: async () => {},
-      abandon: () => {},
-    });
-    expect(recovery.schedule('sess-3', message)).toBeNull();
-  });
-
-  it('skips local sessions (no agentDeviceId) and abandons cleanly when eligibility fails at wakeup', async () => {
+    ['[ACCESS_REVOKED] access revoked', undefined],
+    ['[REMOTE_DISABLED] remote disabled', undefined],
+    ['[REMOTE_AGENT_SHARE_PAUSED] share paused', undefined],
+    ['[REMOTE_AGENT_SHARE_REMOVED] share removed', undefined],
+    ['[SHARED_TASK_RECOVERY_denied] [SHARED_TASK_STAGE_authorization]', undefined],
+    ['[SHARED_TASK_RECOVERY_history] [SHARED_TASK_STAGE_allocation]', undefined],
+    ['[SHARED_TASK_RECOVERY_budget] [SHARED_TASK_STAGE_allocation]', undefined],
+    ['[SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation]', undefined],
+    ['[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] unavailable', undefined],
+    ['[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_allocation] allocate timed out', undefined],
+    ['[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_executor] post-allocate timeout', undefined],
+    ['[TIMEOUT] non-replayable write', 'none' as const],
+  ])('fails fast without retrying terminal or non-replayable error: %s', async (errorText, replayScope) => {
     vi.useFakeTimers();
-    const retry = vi.fn(async () => {});
-    const abandon = vi.fn();
-    let eligible = false;
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: (sid) => (sid === 'local' ? null : 'dev-1'),
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => eligible,
-      retry,
-      abandon,
-      delayMs: () => 1_000,
-    });
-
-    expect(recovery.schedule('local', 'LAZY_CREATE_FAILED: [DEVICE_OFFLINE]')).toBeNull();
-
-    const info = recovery.schedule('remote', 'LAZY_CREATE_FAILED: [LINK_CLOSED]');
-    expect(info).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(retry).not.toHaveBeenCalled();
-    expect(abandon).toHaveBeenCalledExactlyOnceWith('remote', 'LAZY_CREATE_FAILED: [LINK_CLOSED]', info!.sessionTotal);
-
-    // Reset before timer fires cancels cleanly with zero timers left.
-    eligible = true;
-    const second = recovery.schedule('remote', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(second).not.toBeNull();
-    recovery.reset('remote');
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(retry).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  // Unit: when a user reorders the failed item away from queue head while waiting,
-  // `autoRetryLastError` returns `no-progress` leaving `autoResumePending` set;
-  // recovery must abandon the pending takeover instead of stalling forever.
-  // When `superseded` is returned, state is cleared without double-abandoning.
-  it('abandons cleanly on no-progress retry outcome and clears state on superseded', async () => {
-    vi.useFakeTimers();
-    const retry = vi.fn()
-      .mockResolvedValueOnce('no-progress')
-      .mockResolvedValueOnce('superseded');
-    const abandon = vi.fn();
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => true,
-      retry,
-      abandon,
-      delayMs: () => 500,
-    });
-
-    const first = recovery.schedule('sess-reorder', 'LAZY_CREATE_FAILED: [DEVICE_OFFLINE]');
-    expect(first).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(500);
-    expect(retry).toHaveBeenCalledTimes(1);
-    expect(abandon).toHaveBeenCalledExactlyOnceWith(
-      'sess-reorder',
-      'LAZY_CREATE_FAILED: [DEVICE_OFFLINE]',
-      first!.sessionTotal,
-    );
-
-    const second = recovery.schedule('sess-superseded', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(second).not.toBeNull();
-    await vi.advanceTimersByTimeAsync(500);
-    expect(retry).toHaveBeenCalledTimes(2);
-    expect(abandon).toHaveBeenCalledTimes(1);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  // Regression: when a slow startup probe (e.g. shared-task recovery up to 826s) fails after
-  // exceeding the 3-minute outer window without hitting a reset boundary (dispatch/enqueue/Stop),
-  // `schedule()` must give up (`null`) rather than resetting `used` back to 0 and looping at
-  // attempt 1 forever. A fresh budget only opens after an explicit reset or after giving up.
-  it('bounds slow startup failures to a fixed 3-minute deadline instead of resetting attempt to 1', () => {
-    vi.useFakeTimers();
-    let clock = 10_000;
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => true,
-      retry: async () => 'resumed',
-      abandon: () => {},
-      now: () => clock,
-      delayMs: () => 5_000,
-    });
-
-    // Case A: a single slow probe takes > 3 minutes (181s) between attempts — must stop instead of returning attempt 1 again.
-    expect(recovery.schedule('sess-slow', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
-    clock += 181_000;
-    expect(recovery.schedule('sess-slow', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toBeNull();
-
-    // Case B: failures within 3 minutes accumulate attempts against the fixed initial deadline (no sliding extension).
-    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
-    clock += 60_000;
-    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 2 });
-    clock += 60_000;
-    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 3 });
-    clock += 61_000; // 181s after first failure of `sess-fixed`
-    expect(recovery.schedule('sess-fixed', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toBeNull();
-
-    // Explicit reset boundary (e.g. new user input / dispatch / Stop) opens a fresh budget.
-    expect(recovery.schedule('sess-reset', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
-    recovery.reset('sess-reset');
-    clock += 181_000;
-    expect(recovery.schedule('sess-reset', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
-
-    recovery.dispose();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  // Regression (P1 #7): when an older generation's async `isEligible()` (or `retry()`) settles
-  // AFTER `reset()` + a fresh `schedule()` (new token, attempt also starts at 1), the stale
-  // callback must NOT delete the newer generation's state, leak its `onPeerRecovered` listener,
-  // or dispatch/abandon with the old token.
-  it.each([false, true] as const)('isolates newer generation state and listeners when stale isEligible settles (%s) across reset + reschedule', async (staleEligible) => {
-    vi.useFakeTimers();
-    let activeRecoveredListeners = 0;
-    const eligibleGates: Array<(ok: boolean) => void> = [];
-    const retry = vi.fn(async () => 'resumed');
-    const abandon = vi.fn();
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => {
-        activeRecoveredListeners += 1;
-        let active = true;
-        return () => {
-          if (!active) return;
-          active = false;
-          activeRecoveredListeners -= 1;
-        };
-      },
-      isEligible: () => new Promise<boolean>((resolve) => {
-        eligibleGates.push(resolve);
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      restarting: () => true,
+      sendToAgent: async () => createHostSendFailure('LAZY_CREATE_FAILED', errorText, {
+        remoteAgentDeviceId: 'share:s1',
+        ...(replayScope ? { startupReplayScope: replayScope } : {}),
       }),
-      retry,
-      abandon,
-      delayMs: () => 500,
     });
 
-    // Generation 1 (token 1, attempt 1) fires and blocks inside async `isEligible`.
-    const gen1 = recovery.schedule('sess-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(gen1).toMatchObject({ attempt: 1 });
-    await vi.advanceTimersByTimeAsync(500);
-    expect(eligibleGates).toHaveLength(1);
-
-    // User resets (Stop / new enqueue) and a new queue head enters Generation 2 (token 2, attempt 1).
-    recovery.reset('sess-race');
-    const gen2 = recovery.schedule('sess-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(gen2).toMatchObject({ attempt: 1 });
-    expect(gen2!.sessionTotal).not.toBe(gen1!.sessionTotal);
-    expect(activeRecoveredListeners).toBe(1);
-
-    // Stale Generation 1 `isEligible` resolves (false or true): must be completely ignored.
-    eligibleGates[0]!(staleEligible);
+    coordinator.enqueue('sess-term', remoteItem('c-term', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(retry).not.toHaveBeenCalled();
-    expect(abandon).not.toHaveBeenCalled();
-
-    // Generation 2's timer must still fire, run `isEligible`, and call `retry` with token 2.
-    await vi.advanceTimersByTimeAsync(500);
-    expect(eligibleGates).toHaveLength(2);
-    eligibleGates[1]!(true);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(retry).toHaveBeenCalledExactlyOnceWith('sess-race', gen2!.sessionTotal);
-    expect(abandon).not.toHaveBeenCalled();
-
-    recovery.dispose();
-    expect(activeRecoveredListeners).toBe(0);
+    expect(coordinator.getProjection('sess-term').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-term').error).toContain(errorText);
     expect(vi.getTimerCount()).toBe(0);
+    coordinator.disposeRemoteStartupRecoveries();
   });
 
-  // Regression (P1 #7): stale retry settlement (`no-progress`, `superseded`, or thrown error)
-  // after `reset()` + new `schedule()` must also leave the newer generation state and listeners intact.
-  it.each(['no-progress', 'superseded', 'throw'] as const)('ignores stale retry settlement (%s) after reset + reschedule', async (staleResult) => {
+  it('retries read-only owner stage failures and skips local sessions', async () => {
     vi.useFakeTimers();
-    let activeRecoveredListeners = 0;
-    const retryGates: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
-    const retry = vi.fn(() => new Promise((resolve, reject) => {
-      retryGates.push({ resolve, reject });
-    }));
-    const abandon = vi.fn();
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => {
-        activeRecoveredListeners += 1;
-        let active = true;
-        return () => {
-          if (!active) return;
-          active = false;
-          activeRecoveredListeners -= 1;
-        };
+    const { coordinator: localCoord } = createHarness({
+      remoteAgentDeviceId: null,
+      sendToAgent: async () => createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] local fail'),
+    });
+    localCoord.enqueue('sess-local', remoteItem('c-local', null));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localCoord.getProjection('sess-local').autoResumePending).toBeUndefined();
+    expect(localCoord.getProjection('sess-local').error).toContain('[TIMEOUT]');
+
+    const { coordinator: ownerCoord } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      restarting: () => true,
+      sendToAgent: async () => createHostSendFailure(
+        'LAZY_CREATE_FAILED',
+        '[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner] owner restarting',
+        { remoteAgentDeviceId: 'share:s1', startupReplayScope: 'full-bootstrap' },
+      ),
+    });
+    ownerCoord.enqueue('sess-owner', remoteItem('c-owner', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ownerCoord.getProjection('sess-owner').autoResumePending).toMatchObject({
+      attempt: 1,
+      providerRestarting: true,
+    });
+    ownerCoord.disposeRemoteStartupRecoveries();
+  });
+
+  it('bounds slow startup failures to a fixed 3-minute deadline instead of resetting attempt to 1', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    let calls = 0;
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      restarting: () => true,
+      now: () => clock,
+      delayMs: () => 500,
+      sendToAgent: async () => {
+        calls += 1;
+        // Simulate a slow startup probe taking 4 minutes (> 3m deadline) on the 2nd attempt.
+        if (calls === 2) clock += 240_000;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner]', {
+          remoteAgentDeviceId: 'share:s1',
+        });
       },
-      isEligible: async () => true,
-      retry,
-      abandon,
-      delayMs: () => 500,
     });
 
-    const gen1 = recovery.schedule('sess-retry-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(gen1).toMatchObject({ attempt: 1 });
-    await vi.advanceTimersByTimeAsync(500);
-    expect(retryGates).toHaveLength(1);
-
-    recovery.reset('sess-retry-race');
-    const gen2 = recovery.schedule('sess-retry-race', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(gen2).toMatchObject({ attempt: 1 });
-    expect(activeRecoveredListeners).toBe(1);
-
-    if (staleResult === 'throw') retryGates[0]!.reject(new Error('stale retry boom'));
-    else retryGates[0]!.resolve(staleResult);
+    coordinator.enqueue('sess-slow', remoteItem('c-slow', 'share:s1'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(abandon).not.toHaveBeenCalled();
+    expect(coordinator.getProjection('sess-slow').autoResumePending).toMatchObject({ attempt: 1 });
 
-    // Generation 2 still fires cleanly and dispatches retry with token 2.
+    clock += 500;
     await vi.advanceTimersByTimeAsync(500);
-    expect(retry).toHaveBeenCalledTimes(2);
-    expect(retry).toHaveBeenLastCalledWith('sess-retry-race', gen2!.sessionTotal);
-    retryGates[1]!.resolve('resumed');
-    await vi.advanceTimersByTimeAsync(0);
-
-    recovery.dispose();
-    expect(activeRecoveredListeners).toBe(0);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(calls).toBe(2);
+    // 2nd failure landed past the fixed 3-minute deadline -> must give up, NOT reset to attempt 1.
+    expect(coordinator.getProjection('sess-slow').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-slow').error).toContain('SHARED_TASK_RECOVERY_timeout');
+    coordinator.disposeRemoteStartupRecoveries();
   });
 
-  // Regression (P1 #8): a pending retry timer or recovery callback must never execute `retry()`
-  // after the 3-minute deadline — whether the host slept for an hour before timer fire, a
-  // near-deadline backoff crossed the deadline, or `isEligible()` resolved after the deadline.
-  it('abandons without retrying when wake/timer/isEligible crosses the 3-minute deadline', async () => {
+  it('abandons without retrying when 1h sleep, boundary clamp, or slow isEligible crosses the 3-minute deadline', async () => {
     vi.useFakeTimers();
 
-    // Case A: laptop sleeps 1 hour while backoff timer is pending, then wakes and timer fires.
+    // Case A: laptop sleeps for 1h before timer callback fires -> abandon immediately without calling isEligible/send.
     let clockA = 0;
     let timerCbA: (() => void) | null = null;
-    const retryA = vi.fn(async () => 'resumed');
-    const abandonA = vi.fn();
     const isEligibleA = vi.fn(async () => true);
-    const recoveryA = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => () => {},
-      isEligible: isEligibleA,
-      retry: retryA,
-      abandon: abandonA,
+    let callsA = 0;
+    const { coordinator: coordA } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
       now: () => clockA,
       delayMs: () => 5_000,
       setTimer: (fn) => {
@@ -355,105 +322,204 @@ describe('remoteStartupRestartRecovery', () => {
         return 1 as unknown as ReturnType<typeof setTimeout>;
       },
       clearTimer: () => {},
+      isEligible: isEligibleA,
+      sendToAgent: async () => {
+        callsA += 1;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] sleep', { remoteAgentDeviceId: 'share:s1' });
+      },
     });
-    const firstA = recoveryA.schedule('sess-sleep', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(firstA).toMatchObject({ attempt: 1 });
+    coordA.enqueue('sess-sleep', remoteItem('c-sleep', 'share:s1'));
+    await flushMicrotasks();
+    expect(callsA).toBe(1);
     clockA = 3_600_000;
     timerCbA!();
-    await vi.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
     expect(isEligibleA).not.toHaveBeenCalled();
-    expect(retryA).not.toHaveBeenCalled();
-    expect(abandonA).toHaveBeenCalledExactlyOnceWith('sess-sleep', 'LAZY_CREATE_FAILED: [TIMEOUT]', firstA!.sessionTotal);
+    expect(callsA).toBe(1);
+    expect(coordA.getProjection('sess-sleep').autoResumePending).toBeUndefined();
+    expect(coordA.getProjection('sess-sleep').error).toContain('[TIMEOUT] sleep');
 
-    // Case B: failure 1s before the 3-minute deadline with 5s backoff clamps timer to remaining 1s
-    // and abandons cleanly at the deadline instead of retrying past 3 minutes.
+    // Case B: failure 1s before 3m deadline with 5s backoff clamps timer to 1s and abandons cleanly.
     let clockB = 0;
-    const retryB = vi.fn(async () => 'resumed');
-    const abandonB = vi.fn();
-    const recoveryB = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => true,
-      retry: retryB,
-      abandon: abandonB,
+    let callsB = 0;
+    const { coordinator: coordB } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
       now: () => clockB,
       delayMs: () => 5_000,
+      sendToAgent: async () => {
+        callsB += 1;
+        if (callsB === 2) clockB = 179_000;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] boundary', { remoteAgentDeviceId: 'share:s1' });
+      },
     });
-    expect(recoveryB.schedule('sess-boundary', 'LAZY_CREATE_FAILED: [TIMEOUT]')).toMatchObject({ attempt: 1 });
-    clockB = 179_000;
-    const secondB = recoveryB.schedule('sess-boundary', 'LAZY_CREATE_FAILED: [TIMEOUT]');
-    expect(secondB).toMatchObject({ attempt: 2 });
+    coordB.enqueue('sess-boundary', remoteItem('c-boundary', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callsB).toBe(1);
+    clockB = 5_000;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(callsB).toBe(2);
+    expect(coordB.getProjection('sess-boundary').autoResumePending).toMatchObject({ attempt: 2 });
     clockB = 180_000;
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(retryB).not.toHaveBeenCalled();
-    expect(abandonB).toHaveBeenCalledExactlyOnceWith('sess-boundary', 'LAZY_CREATE_FAILED: [TIMEOUT]', secondB!.sessionTotal);
+    expect(callsB).toBe(2);
+    expect(coordB.getProjection('sess-boundary').autoResumePending).toBeUndefined();
+    expect(coordB.getProjection('sess-boundary').error).toContain('[TIMEOUT] boundary');
 
-    // Case C: `isEligible()` starts before deadline but resolves after deadline -> abandon, no retry.
+    // Case C: `isEligible()` starts before deadline but settles after 3m deadline -> abandon, no retry.
     let clockC = 0;
     let resolveEligibleC: ((ok: boolean) => void) | null = null;
-    const retryC = vi.fn(async () => 'resumed');
-    const abandonC = vi.fn();
-    const recoveryC = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => false,
-      onPeerRecovered: () => () => {},
-      isEligible: () => new Promise<boolean>((resolve) => { resolveEligibleC = resolve; }),
-      retry: retryC,
-      abandon: abandonC,
+    let callsC = 0;
+    const { coordinator: coordC } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
       now: () => clockC,
       delayMs: () => 500,
+      isEligible: () => new Promise<boolean>((resolve) => { resolveEligibleC = resolve; }),
+      sendToAgent: async () => {
+        callsC += 1;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] slow-elig', { remoteAgentDeviceId: 'share:s1' });
+      },
     });
-    const firstC = recoveryC.schedule('sess-slow-elig', 'LAZY_CREATE_FAILED: [TIMEOUT]');
+    coordC.enqueue('sess-slow-elig', remoteItem('c-slow-elig', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
     clockC = 179_500;
     await vi.advanceTimersByTimeAsync(500);
     expect(resolveEligibleC).toBeTypeOf('function');
     clockC = 180_100;
     resolveEligibleC!(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(retryC).not.toHaveBeenCalled();
-    expect(abandonC).toHaveBeenCalledExactlyOnceWith('sess-slow-elig', 'LAZY_CREATE_FAILED: [TIMEOUT]', firstC!.sessionTotal);
+    expect(callsC).toBe(1);
+    expect(coordC.getProjection('sess-slow-elig').autoResumePending).toBeUndefined();
+    expect(coordC.getProjection('sess-slow-elig').error).toContain('[TIMEOUT] slow-elig');
 
-    recoveryA.dispose();
-    recoveryB.dispose();
-    recoveryC.dispose();
+    coordA.disposeRemoteStartupRecoveries();
+    coordB.disposeRemoteStartupRecoveries();
+    coordC.disposeRemoteStartupRecoveries();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Regression (Contract 3): non-idempotent shared-task `allocation` or post-allocate
-  // (`executor` / `capability`) transient failures must NEVER cause outer queue-head recovery
-  // to re-enter full bootstrap and replay `op: 'allocate'`, whereas read-only `owner` stage
-  // transient failures remain safely retryable.
-  it('refuses outer full-bootstrap replay on uncertain allocation or post-allocate failures, while retrying read-only owner stage', () => {
-    const recovery = createRemoteStartupRestartRecovery({
-      getRemoteAgentDeviceId: () => 'share:s1',
-      isPeerRestarting: () => true,
-      onPeerRecovered: () => () => {},
-      isEligible: async () => true,
-      retry: async () => 'resumed',
-      abandon: () => {},
+  it('isolates newer generation lease & listeners when stale isEligible settles after Stop + new enqueue', async () => {
+    vi.useFakeTimers();
+    const eligibleResolvers: Array<(ok: boolean) => void> = [];
+    const eligibleSignals: AbortSignal[] = [];
+    const unsubs: Array<ReturnType<typeof vi.fn>> = [];
+    let calls = 0;
+
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      delayMs: () => 500,
+      onPeerRecovered: () => {
+        const unsub = vi.fn();
+        unsubs.push(unsub);
+        return unsub;
+      },
+      isEligible: (_sid, signal) => {
+        eligibleSignals.push(signal);
+        return new Promise<boolean>((resolve) => {
+          eligibleResolvers.push(resolve);
+        });
+      },
+      sendToAgent: async () => {
+        calls += 1;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] race', { remoteAgentDeviceId: 'share:s1' });
+      },
     });
 
-    // Non-idempotent allocate timeout/relay and post-allocate failures: MUST NOT replay full bootstrap.
-    expect(recovery.schedule(
-      'sess-alloc',
-      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_allocation] timed out',
-    )).toBeNull();
-    expect(recovery.schedule(
-      'sess-alloc-relay',
-      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_allocation] link closed',
-    )).toBeNull();
-    expect(recovery.schedule(
-      'sess-post-alloc',
-      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_executor] link open timed out',
-    )).toBeNull();
+    // Generation 1 fails and fires timer -> enters async `isEligible`.
+    coordinator.enqueue('sess-gen', remoteItem('c-gen1', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(eligibleResolvers).toHaveLength(1);
+    expect(eligibleSignals[0]!.aborted).toBe(false);
 
-    // Read-only owner stage (locate / pre-allocate caps) transient failure: safe to retry.
-    const ownerRetry = recovery.schedule(
-      'sess-owner',
-      'LAZY_CREATE_FAILED: [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner] owner restarting',
-    );
-    expect(ownerRetry).toMatchObject({ attempt: 1, providerRestarting: true });
-    recovery.dispose();
+    // User stops and enqueues a fresh message (Generation 2) while Gen 1 `isEligible` is still in flight.
+    coordinator.stop('sess-gen');
+    expect(eligibleSignals[0]!.aborted).toBe(true);
+    expect(unsubs[0]).toHaveBeenCalledOnce();
+
+    coordinator.enqueue('sess-gen', remoteItem('c-gen2', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    expect(coordinator.getProjection('sess-gen').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(unsubs).toHaveLength(2);
+    expect(unsubs[1]).not.toHaveBeenCalled();
+
+    // Stale Gen 1 `isEligible` resolves (false or true): MUST NOT cancel Gen 2 or unsubscribe Gen 2's listener!
+    eligibleResolvers[0]!(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-gen').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(unsubs[1]).not.toHaveBeenCalled();
+
+    // Gen 2 still wakes and retries normally.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(eligibleResolvers).toHaveLength(2);
+    eligibleResolvers[1]!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(3);
+
+    coordinator.disposeRemoteStartupRecoveries();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels lease and unsubscribes listener cleanly on head removal, reorder, or dispatch acceptance', async () => {
+    vi.useFakeTimers();
+    const unsubs: Array<ReturnType<typeof vi.fn>> = [];
+    let shouldSucceed = false;
+    let running = false;
+
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      isTurnRunning: () => running,
+      delayMs: () => 5_000,
+      onPeerRecovered: () => {
+        const unsub = vi.fn();
+        unsubs.push(unsub);
+        return unsub;
+      },
+      sendToAgent: async () => {
+        if (shouldSucceed) {
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        }
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] transient', { remoteAgentDeviceId: 'share:s1' });
+      },
+    });
+
+    // 1) Head removal cancels lease & listener immediately.
+    coordinator.enqueue('sess-clean', remoteItem('c-rem', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-clean').autoResumePending).toMatchObject({ attempt: 1 });
+    coordinator.remove('sess-clean', 'c-rem');
+    expect(unsubs[0]).toHaveBeenCalledOnce();
+    expect(coordinator.getProjection('sess-clean').autoResumePending).toBeUndefined();
+
+    // 2) Reordering a queued item ahead of the retrying head cancels the old head's lease immediately.
+    running = true;
+    coordinator.enqueue('sess-move', remoteItem('c-head', 'share:s1'));
+    coordinator.enqueue('sess-move', remoteItem('c-second', 'share:s1'));
+    running = false;
+    coordinator.wakeSession('sess-move', 'idle');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-move').autoResumePending).toMatchObject({ attempt: 1 });
+    expect(unsubs).toHaveLength(2);
+    expect(unsubs[1]).not.toHaveBeenCalled();
+    shouldSucceed = true;
+    coordinator.move('sess-move', 'c-second', 0);
+    expect(unsubs[1]).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-move').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-move').pendingQueue.map((item) => item.clientId)).toEqual(['c-head']);
+    coordinator.clearSession('sess-move');
+
+    // 3) Dispatch acceptance on retry cancels lease cleanly.
+    shouldSucceed = false;
+    coordinator.enqueue('sess-ok', remoteItem('c-ok', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-ok').autoResumePending).toMatchObject({ attempt: 1 });
+    shouldSucceed = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(unsubs[2]).toHaveBeenCalledOnce();
+    expect(coordinator.getProjection('sess-ok').autoResumePending).toBeUndefined();
+    expect(coordinator.getProjection('sess-ok').error).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    coordinator.disposeRemoteStartupRecoveries();
   });
 });

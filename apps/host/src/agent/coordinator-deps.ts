@@ -11,7 +11,6 @@ import { notifyRecordedTaskActionDispatchRejected, settleTaskActionInput } from 
 import type { HostAutoResume } from './auto-resume.ts';
 import { explicitPorts } from './explicit-ports.ts';
 import { isScheduledDeviceAgentTask } from './send-preflight.ts';
-import type { RemoteStartupRestartRecovery } from '../../../desktop/src/main/maker-ipc/remoteStartupRestartRecovery.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -113,10 +112,8 @@ export interface HostCoordinatorContext {
   markModelGroupInput?(createOpts: object, mode: 'enabled' | 'disabled' | null): void;
   /** Host-verified Worker inputs shared with auto-resume hooks (unexpected stream EOF recovery). */
   workerInputs?: WeakSet<object>;
-  /** Shared queue-head startup recovery for scheduled tasks running on another same-account computer. */
-  remoteStartupRestartRecovery?: RemoteStartupRestartRecovery | null;
-  /** Records the scheduled remote agentDeviceId attempted for `sessionId` (or clears when local). */
-  rememberScheduledRemoteDevice?(id: string, agentDeviceId: string | null): void;
+  /** Slim platform port for queue-head cold-start retry on scheduled remote device tasks. */
+  remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
 }
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
@@ -150,15 +147,16 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
         ctx.assertCurrent();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+        let scheduledRemoteDeviceId: string | null = null;
         if (createOpts && typeof createOpts === 'object') {
-          if (ctx.workerInputs || ctx.rememberScheduledRemoteDevice) {
+          if (ctx.workerInputs || ctx.remoteStartupRecovery) {
             const row = await deps.readSession(id).catch(() => null);
             if (ctx.workerInputs) {
               if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
               else ctx.workerInputs.delete(createOpts);
             }
-            if (ctx.rememberScheduledRemoteDevice) {
-              ctx.rememberScheduledRemoteDevice(id, row && isScheduledDeviceAgentTask(row) ? (row.agentDeviceId ?? null) : null);
+            if (ctx.remoteStartupRecovery && row && isScheduledDeviceAgentTask(row) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
+              scheduledRemoteDeviceId = row.agentDeviceId;
             }
           }
           if (deps.readModelGroupAutoSwitchMode) {
@@ -167,7 +165,15 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
           }
         }
         const send = () => executor.send(id, message, createOpts, sendOpts);
-        const result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
+        let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
+        if (
+          scheduledRemoteDeviceId
+          && result.kind === 'host-send'
+          && result.code === 'LAZY_CREATE_FAILED'
+          && !result.remoteAgentDeviceId
+        ) {
+          result = { ...result, remoteAgentDeviceId: scheduledRemoteDeviceId };
+        }
         await ctx.acceptedCallbacks.settle(id, sendOpts, result);
         await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
         return result;
@@ -180,7 +186,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     steerToAgent: executor.steer,
     abortSession: id => {
       // As register.ts: an explicit stop withdraws both automatic resumes and their backoff first.
-      ctx.remoteStartupRestartRecovery?.reset(id);
       ctx.autoResume.resetForExplicitStop(id);
       const promise = executor.abort(id);
       ctx.noteAborting(id, promise);
@@ -308,16 +313,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onResumableTurnErrorDiscarded: ctx.autoResume.onResumableTurnErrorDiscarded,
     onResumableTurnError: ctx.autoResume.onResumableTurnError,
     // Scheduled tasks running on another same-account computer (`supportsScheduledDeviceAgent`)
-    // share the desktop's queue-head cold-start retry fallback for transient remote restarts.
-    onRemoteStartupTransientFailure: ctx.remoteStartupRestartRecovery
-      ? (id, message) => ctx.remoteStartupRestartRecovery!.schedule(id, message)
-      : undefined,
+    // share the coordinator's internal queue-head cold-start retry lease for transient remote restarts.
+    remoteStartupRecovery: ctx.remoteStartupRecovery,
     onUnconfirmedAutoResumeTurn: ctx.autoResume.onUnconfirmedAutoResumeTurn,
     // The desktop also settles Teammate group, plugin-task and welcome receipts and the Agent Island
     // here; the Host has none of them.
     onRejectedUserTurn: ctx.autoResume.onRejectedUserTurn,
     onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
-      ctx.remoteStartupRestartRecovery?.reset(id);
       if (!item.autoResume && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
@@ -336,7 +338,6 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       if (source === 'auto' && attemptToken !== undefined) bookkeeping.bindSuppressedErrorToClient(id, attemptToken, clientId);
       if (source === 'manual') {
         ctx.rollover()?.cancelRecovery(id);
-        ctx.remoteStartupRestartRecovery?.reset(id);
         // The click itself is the person's intervention: a fresh budget, before any await.
         ctx.autoResume.silentStopAutoResumeGuard.noteUserSend(id);
         ctx.autoResume.interruptedTurnAutoResumeGuard.noteUserSend(id);
@@ -347,13 +348,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     // A new message takes the task over: a context recovery in flight and an unclaimed held error give way.
     onUserEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
-      ctx.remoteStartupRestartRecovery?.reset(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
     },
     // An automatic input moves the task on too, without charging the person's budgets.
     onAutomaticEnqueue: id => {
       ctx.rollover()?.cancelRecovery(id);
-      ctx.remoteStartupRestartRecovery?.reset(id);
       ctx.autoResume.autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(id);
     },
     getLastAssistantTranscriptUuid: id => executor.autoResumeHistory(id).getLastAssistantTranscriptUuid(id),

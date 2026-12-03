@@ -1189,13 +1189,21 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         };
       }
       const replayScope = readStartupReplayScope(startupError);
+      const remoteAgentDeviceId = !createOpts.remoteHostId && typeof createOpts.agentDeviceId === 'string' && createOpts.agentDeviceId.length > 0
+        ? createOpts.agentDeviceId
+        : undefined;
       return {
         kind: 'failure',
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
             err instanceof Error ? err.message : 'lazy create failed',
-            replayScope ? { startupReplayScope: replayScope } : undefined,
+            replayScope || remoteAgentDeviceId
+              ? {
+                  ...(replayScope ? { startupReplayScope: replayScope } : {}),
+                  ...(remoteAgentDeviceId ? { remoteAgentDeviceId } : {}),
+                }
+              : undefined,
           ),
         ),
       };

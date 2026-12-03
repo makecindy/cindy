@@ -125,6 +125,27 @@ export function canRetrySharedTaskRecovery(error: unknown): boolean {
 export type StartupBootstrapReplayScope = 'full-bootstrap' | 'none';
 
 const STARTUP_REPLAY_SCOPE_KEY = Symbol.for('cindy.startupBootstrapReplayScope');
+const STARTUP_RECOVERY_REMAINING_MS_KEY = Symbol.for('cindy.startupRecoveryRemainingMs');
+
+/**
+ * Attach remaining parent startup-recovery budget (ms) onto an in-memory startup
+ * options object (non-wire Symbol) so nested probes respect the parent deadline
+ * before initiating any new request.
+ */
+export function attachStartupRecoveryRemainingMs(target: object, remainingMs: number): void {
+  (target as Record<symbol, unknown>)[STARTUP_RECOVERY_REMAINING_MS_KEY] = Math.max(0, remainingMs);
+}
+
+export function readStartupRecoveryRemainingMs(target: unknown): number | undefined {
+  if (!target || typeof target !== 'object') return undefined;
+  const value = (target as Record<symbol, unknown>)[STARTUP_RECOVERY_REMAINING_MS_KEY];
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function clearStartupRecoveryRemainingMs(target: unknown): void {
+  if (!target || typeof target !== 'object') return;
+  delete (target as Record<symbol, unknown>)[STARTUP_RECOVERY_REMAINING_MS_KEY];
+}
 
 /**
  * Attach a structured replayability verdict to a startup/bootstrap error so outer

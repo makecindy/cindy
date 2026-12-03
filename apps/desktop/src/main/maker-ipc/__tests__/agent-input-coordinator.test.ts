@@ -15802,7 +15802,7 @@ describe('Orca report durable recovery', () => {
     h.isResumableTurnErrorCandidate.mockImplementation(host.canRecoverTurn);
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const deps = {
-      autoResumeBookkeeping: book, contextOverflowRolloverHolder: undefined, remoteStartupRestartRecoveryHolder: undefined, providerGroupService: undefined,
+      autoResumeBookkeeping: book, contextOverflowRolloverHolder: undefined, providerGroupService: undefined,
       failPendingSchedulerAutoResume: vi.fn(), publishUiSessionIntervention: vi.fn(),
     };
     const automaticStart = source.indexOf('    onAutomaticEnqueue: (');

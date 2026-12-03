@@ -10,7 +10,17 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
-import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import {
+  attachStartupRecoveryRemainingMs,
+  clearStartupRecoveryRemainingMs,
+  isRemoteStartupRestartRecoverableError,
+} from '../../shared/sharedTaskRecovery.js';
+import {
+  REMOTE_STARTUP_WINDOW_MS,
+  remoteStartupRestartBackoffMs,
+  remoteStartupRestartMaxAttempts,
+} from './remoteStartupRestartRecovery.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from './botCompactRuntimeRefresh.js';
 import { RemoteAccountReadUnavailable } from '../subscription-accounts/remotePreflight.js';
@@ -616,16 +626,26 @@ export interface AgentInputCoordinatorDeps {
     signal?: AbortSignal,
   ) => void | Promise<void>;
   /**
-   * Universal fallback for pre-dispatch `LAZY_CREATE_FAILED` transient errors on
-   * remote sessions (when no model-group took over): returns a queue-head
-   * `AutoResumeInfo` takeover to silently wait and retry while showing a subtle
-   * status strip, or null to surface the error immediately.
+   * Platform differences injected by Desktop / Node Host for queue-head remote
+   * startup restart recovery. All lease ownership (`clientId`, attempt token,
+   * fixed 3m deadline, timer, wakeup subscription, cancellation, projection)
+   * lives directly inside `AgentInputCoordinator`.
    */
-  onRemoteStartupTransientFailure?: (
-    sessionId: string,
-    message: string,
-    item: AgentInputQueuedMessage,
-  ) => AutoResumeInfo | null;
+  remoteStartupRecovery?: {
+    /** Optional peer refinement (e.g. Desktop resolves pinned direct executor `ps:S:M`). */
+    resolvePeer?(sessionId: string, agentDeviceId: string | null | undefined): string | null;
+    /** Optional restart notice hint (Desktop wires `isPeerRestarting`). */
+    isPeerRestarting?(agentDeviceId: string): boolean;
+    /** Optional peer recovery wakeup subscription (Desktop wires `onPeerRestartRecovered`). */
+    onPeerRecovered?(agentDeviceId: string, wake: () => void): () => void;
+    /** Re-verify platform session eligibility before retrying. */
+    isEligible(sessionId: string, signal: AbortSignal): Promise<boolean>;
+    /** Optional test hooks for deterministic clock & timer control. */
+    now?(): number;
+    delayMs?(attempt: number): number;
+    setTimer?(fn: () => void, ms: number): ReturnType<typeof setTimeout>;
+    clearTimer?(timer: ReturnType<typeof setTimeout>): void;
+  };
   /** Release completed preparation before an internally proven undispatched retry; keep its receipt pending. */
   onRetryUndispatchedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   /**
@@ -978,6 +998,25 @@ interface SessionInputState {
     /** 投影里的进行中行：换电脑时「正在换一台电脑继续」，先等原电脑恢复时「重新连接中 n/5」。 */
     info: AutoResumeInfo;
   } | null;
+  /**
+   * Queue-head remote startup restart recovery lease owned directly by this
+   * coordinator: binds retry budget, fixed 3-minute deadline, wakeup listeners,
+   * cancellation signal, and waiting projection to the exact undispatched
+   * queue-head `clientId`.
+   */
+  remoteStartupLease: {
+    clientId: string;
+    agentDeviceId: string;
+    deadlineAt: number;
+    used: number;
+    attemptToken: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    offRecovered: (() => void) | null;
+    abortController: AbortController;
+    errorMessage: string;
+    info: AutoResumeInfo;
+    awaitingWake: boolean;
+  } | null;
   recovery: AgentInputRecovery;
   drainScheduled: boolean;
   drainWakeupGeneration: number;
@@ -1103,6 +1142,7 @@ function createInitialInputState(
     workerRecoveryAbandonment: 0,
     usageLimitWait: null,
     providerGroupSwitchHold: null,
+    remoteStartupLease: null,
     recovery: null,
     drainScheduled: false,
     drainWakeupGeneration: 0,
@@ -1570,6 +1610,7 @@ export class AgentInputCoordinator {
   /** 账号限额等待计划的单调令牌（跨会话唯一，迟到的 host 定时器据此失效）。 */
   private usageLimitWaitSeq = 0;
   private providerGroupSwitchHoldSeq = 0;
+  private remoteStartupAttemptSeq = 0;
   private readonly steerAbortControllers = new Map<string, Map<string, AbortController>>();
   /**
    * Stop clears visible steer markers before the provider promise necessarily settles. Retain
@@ -2546,9 +2587,14 @@ export class AgentInputCoordinator {
       && state.recovery?.kind === 'queue-head'
       && state.pendingQueue[0]?.clientId === state.recovery.clientId
       && Boolean(this.pendingStartupAdmissionInput(state));
+    const preservesRemoteStartupRecovery = automaticOrigin
+      && state.recovery?.kind === 'queue-head'
+      && state.remoteStartupLease !== null
+      && state.pendingQueue[0]?.clientId === state.remoteStartupLease.clientId;
     // Accepted automatic tails do not intervene in the recovering head. Keep
     // both the coordinator lease and the host timer that owns its delivery receipt.
-    const preservesAutoResume = schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery;
+    const preservesAutoResume =
+      schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery || preservesRemoteStartupRecovery;
     if (!preservesAutoResume) {
       // 自动续跑可能已经从 pendingQueue 进入 activeTurn、但仍卡在持久化或其它
       // pre-vendor await。用户此时接管不能只作废 host waiter：那会让隐藏 Continue
@@ -2697,6 +2743,7 @@ export class AgentInputCoordinator {
 
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     this.rememberEnqueuedClientId(state, item.clientId);
+    this.cancelRemoteStartupLease(state, { clearProjection: true });
     this.cancelPreparedAutoResume(sessionId, state);
     this.deps.onAutomaticEnqueue?.(sessionId, item);
     state.autoResumePending = null;
@@ -3885,6 +3932,7 @@ export class AgentInputCoordinator {
     // user Stop against reports the next runtime may revalidate.
     if (lifecycle !== 'service-shutdown') this.blockAutomaticOrcaReports(state);
     this.supersedePendingAutoResumeRecoveries(sessionId);
+    this.cancelRemoteStartupLease(state, { clearProjection: true });
     if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
     this.cancelPreparedAutoResume(sessionId, state);
     if (state.activeTurn?.reconnectRecovery) state.activeTurn.stopped = true;
@@ -4517,6 +4565,7 @@ export class AgentInputCoordinator {
     // autoResume 行(渲染成「已重新连接」活动行,详情同样可展开)。
     state.autoResumePending = null;
     if (!opts?.auto) {
+      this.cancelRemoteStartupLease(state);
       state.autoResumeAttemptToken = null;
       if (recovery.kind === 'active-turn') state.workerRecoveryAbandonment += 1;
     }
@@ -4664,6 +4713,7 @@ export class AgentInputCoordinator {
     }
     this.revokeOwnerManualCompanionFailover(state);
     if (state.autoResumePending) this.deps.onUserEnqueue?.(sessionId);
+    this.cancelRemoteStartupLease(state, { clearProjection: true });
     this.cancelPreparedAutoResume(sessionId, state);
     const shouldDrainTail = state.recovery?.kind === 'active-turn';
     if (shouldDrainTail) state.workerRecoveryAbandonment += 1;
@@ -4816,6 +4866,12 @@ export class AgentInputCoordinator {
     }
     if (removed) this.removePendingCompactWaitClientId(state, removed.clientId);
     state.queueEditLocks = state.queueEditLocks.filter((id) => id !== clientId);
+    if (
+      state.remoteStartupLease &&
+      (state.remoteStartupLease.clientId === clientId || state.pendingQueue[0]?.clientId !== state.remoteStartupLease.clientId)
+    ) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+    }
     if (state.recovery?.kind === 'queue-head' && state.recovery.clientId === clientId) {
       if (isStartupTakeoverReason(state.autoResumePending?.reason)) {
         this.deps.onUserEnqueue?.(sessionId);
@@ -5166,6 +5222,17 @@ export class AgentInputCoordinator {
     if (this.clearDisplacedAccountWait(state)) {
       this.scheduleDrain(sessionId, 'account-wait-head-moved');
     }
+    if (
+      state.remoteStartupLease &&
+      state.pendingQueue[0]?.clientId !== state.remoteStartupLease.clientId
+    ) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+      if (state.recovery?.kind === 'queue-head' && state.pendingQueue[0]?.clientId !== state.recovery.clientId) {
+        state.recovery = null;
+        state.error = null;
+        clearErrorProjectionSignals(state);
+      }
+    }
     // 换队首就得重新判一次闸门:旧队首的等待/重试都绑在它身上(能力刷新等待、
     // 停点被挪走后的空闲队首),而重排本身不会触发任何 drain —— 不在这里补,
     // 新队首可能一直没人派发。停点域的等待类型不在上游的两个已知集合里,
@@ -5287,6 +5354,7 @@ export class AgentInputCoordinator {
     this.clearAbortReconcileRetry(prev);
     this.clearSessionRunningRetry(prev);
     this.clearCredentialSwitchWait(prev);
+    this.cancelRemoteStartupLease(prev, { clearProjection: true });
     this.clearPendingExternalTerminalDone(prev);
     this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
@@ -5926,6 +5994,7 @@ export class AgentInputCoordinator {
     if (!opts?.preserveAutoResumeIntent) {
       const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
       this.supersedePendingAutoResumeRecoveries(sessionId);
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
       if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
       if (startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
       // 任务被关闭：限额等待也一并撤销，到点不能把已关闭的任务重新拉起来。
@@ -6161,6 +6230,9 @@ export class AgentInputCoordinator {
         ? state.providerGroupSwitchHold!.info
         : state.activeTurn && state.activeTurn.dispatchLifecycle !== 'dispatched'
           ? state.activeTurn.providerGroupReconnect ??
+            (state.remoteStartupLease && state.activeTurn.item?.clientId === state.remoteStartupLease.clientId
+              ? state.remoteStartupLease.info
+              : undefined) ??
             (state.activeTurn.item?.autoResume ? state.activeTurn.item.autoResumeInfo : undefined)
           : undefined
     );
@@ -6956,7 +7028,19 @@ export class AgentInputCoordinator {
         ? this.deps.getSchedulerRunSignal?.(sessionId, head)
         : undefined;
       const routeAtSend = state.queuedRoute;
-      const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+      let attachedStartupRemainingMs = false;
+      if (state.remoteStartupLease) {
+        if (state.remoteStartupLease.clientId !== head.clientId) {
+          this.cancelRemoteStartupLease(state);
+        } else if (head.createOpts && typeof head.createOpts === 'object') {
+          const remainingMs = Math.max(0, state.remoteStartupLease.deadlineAt - this.remoteStartupNow());
+          attachStartupRecoveryRemainingMs(head.createOpts, remainingMs);
+          attachedStartupRemainingMs = true;
+        }
+      }
+      let result: AgentInputSendResult;
+      try {
+        result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
         ...(appMessageGuard || taskActionGuard || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
@@ -7116,6 +7200,11 @@ export class AgentInputCoordinator {
           },
         },
       });
+      } finally {
+        if (attachedStartupRemainingMs && head.createOpts) {
+          clearStartupRecoveryRemainingMs(head.createOpts);
+        }
+      }
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
       active.persisting = false;
       if (!isSendDispatched(result)) {
@@ -7132,8 +7221,10 @@ export class AgentInputCoordinator {
         return;
       }
       this.markActiveTurnDispatched(sessionId, active);
-      // 派发成功 = 凭证切换等待(若有)结束。
-      this.clearCredentialSwitchWait(this.getState(sessionId));
+      // 派发成功 = 凭证切换等待与启动重启恢复租约(若有)统一结束。
+      const dispatchedState = this.getState(sessionId);
+      this.clearCredentialSwitchWait(dispatchedState);
+      this.cancelRemoteStartupLease(dispatchedState);
       // vendor dispatch 已不可逆：此时再 durable-ack 旧中断。onAccepted 仍可能
       // cancelled-before-dispatch，过早 ack 会在无新 started 时抹掉中断提示。
       try {
@@ -7513,8 +7604,12 @@ export class AgentInputCoordinator {
       const remoteStartupTakeover = !cancelledByUserBoundary && !latest.queueAbortPending && !latest.autoResumePending
         && !startupAdmission && !startupModelGroupRecoverable && !item.orcaReportDelivery
         && result.kind === 'host-send' && result.code === 'LAZY_CREATE_FAILED'
-        ? (this.deps.onRemoteStartupTransientFailure?.(sessionId, message, item) ?? null)
+        && latest.pendingQueue[0] === item
+        ? this.scheduleRemoteStartupRecovery(sessionId, latest, item, message, result)
         : null;
+      if (!remoteStartupTakeover && latest.remoteStartupLease) {
+        this.cancelRemoteStartupLease(latest);
+      }
       if (!cancelledByUserBoundary && !startupAdmission && !startupModelGroupRecoverable && !remoteStartupTakeover) {
         this.notifyRejectedUserTurn(sessionId, item);
       }
@@ -7842,6 +7937,199 @@ export class AgentInputCoordinator {
   private clearCredentialSwitchWait(state: SessionInputState): void {
     state.credentialSwitchWait = null;
     this.clearCredentialSwitchRetry(state);
+  }
+
+  private remoteStartupNow(): number {
+    return this.deps.remoteStartupRecovery?.now?.() ?? Date.now();
+  }
+
+  private clearRemoteStartupLeaseWait(
+    lease: NonNullable<SessionInputState['remoteStartupLease']>,
+  ): void {
+    if (lease.timer !== null) {
+      const clearTimer = this.deps.remoteStartupRecovery?.clearTimer ?? ((t) => clearTimeout(t));
+      clearTimer(lease.timer);
+      lease.timer = null;
+    }
+    if (lease.offRecovered) {
+      lease.offRecovered();
+      lease.offRecovered = null;
+    }
+    lease.awaitingWake = false;
+  }
+
+  private cancelRemoteStartupLease(
+    state: SessionInputState,
+    opts?: { clearProjection?: boolean },
+  ): void {
+    const lease = state.remoteStartupLease;
+    if (lease) {
+      this.clearRemoteStartupLeaseWait(lease);
+      if (!lease.abortController.signal.aborted) {
+        lease.abortController.abort();
+      }
+      state.remoteStartupLease = null;
+    }
+    if (opts?.clearProjection && state.autoResumePending?.reason === REMOTE_STARTUP_RESTART_RECOVERY_REASON) {
+      state.autoResumePending = null;
+      state.autoResumeAttemptToken = null;
+    }
+  }
+
+  /** Cancel every active queue-head remote startup recovery lease (on owner switch / shutdown / dispose). */
+  disposeRemoteStartupRecoveries(): void {
+    for (const state of this.states.values()) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+    }
+  }
+
+  private scheduleRemoteStartupRecovery(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    message: string,
+    result: HostSendOutcome,
+  ): AutoResumeInfo | null {
+    const port = this.deps.remoteStartupRecovery;
+    if (!port) return null;
+    if (!isRemoteStartupRestartRecoverableError(message, result.startupReplayScope)) {
+      this.cancelRemoteStartupLease(state);
+      return null;
+    }
+    const rawRemoteDeviceId = result.remoteAgentDeviceId
+      ?? (!item.createOpts?.remoteHostId && typeof item.createOpts?.agentDeviceId === 'string' && item.createOpts.agentDeviceId.length > 0
+        ? item.createOpts.agentDeviceId
+        : null);
+    const agentDeviceId = port.resolvePeer
+      ? port.resolvePeer(sessionId, rawRemoteDeviceId)
+      : rawRemoteDeviceId;
+    if (!agentDeviceId) {
+      this.cancelRemoteStartupLease(state);
+      return null;
+    }
+
+    const current = this.remoteStartupNow();
+    const existing = state.remoteStartupLease;
+    let used = 0;
+    let deadlineAt = current + REMOTE_STARTUP_WINDOW_MS;
+    if (existing) {
+      // Same undispatched queue-head clientId keeps its fixed 3-minute deadline and attempt counter;
+      // a different clientId starts a fresh lease after cleanly cancelling the previous one.
+      const sameClient = existing.clientId === item.clientId;
+      used = sameClient ? existing.used : 0;
+      deadlineAt = sameClient ? existing.deadlineAt : current + REMOTE_STARTUP_WINDOW_MS;
+      this.cancelRemoteStartupLease(state);
+      if (sameClient && current >= deadlineAt) {
+        return null;
+      }
+    }
+
+    const restarting = port.isPeerRestarting?.(agentDeviceId) === true;
+    const maxAttempts = remoteStartupRestartMaxAttempts(restarting);
+    if (used >= maxAttempts || current >= deadlineAt) {
+      return null;
+    }
+
+    const attempt = used + 1;
+    const attemptToken = ++this.remoteStartupAttemptSeq;
+    const abortController = new AbortController();
+    const info: AutoResumeInfo = {
+      reason: REMOTE_STARTUP_RESTART_RECOVERY_REASON,
+      attempt,
+      maxAttempts,
+      sessionTotal: attemptToken,
+      error: message,
+      ...(restarting ? { providerRestarting: true as const } : {}),
+    };
+    const lease: NonNullable<SessionInputState['remoteStartupLease']> = {
+      clientId: item.clientId,
+      agentDeviceId,
+      deadlineAt,
+      used: attempt,
+      attemptToken,
+      timer: null,
+      offRecovered: null,
+      abortController,
+      errorMessage: message,
+      info,
+      awaitingWake: true,
+    };
+    state.remoteStartupLease = lease;
+
+    const isLeaseCurrent = (): boolean => {
+      const live = this.states.get(sessionId);
+      return live === state && live.remoteStartupLease === lease && !abortController.signal.aborted;
+    };
+
+    const abandonLease = (): void => {
+      if (!isLeaseCurrent()) return;
+      this.cancelRemoteStartupLease(state);
+      this.abandonAutoResume(sessionId, message, attemptToken);
+    };
+
+    const fire = (): void => {
+      if (!isLeaseCurrent() || !lease.awaitingWake) return;
+      this.clearRemoteStartupLeaseWait(lease);
+      if (state.queueAbortPending || state.pendingQueue[0]?.clientId !== lease.clientId) {
+        abandonLease();
+        return;
+      }
+      if (this.remoteStartupNow() >= lease.deadlineAt) {
+        abandonLease();
+        return;
+      }
+      void Promise.resolve()
+        .then(() => port.isEligible(sessionId, abortController.signal))
+        .then(async (eligible) => {
+          if (!isLeaseCurrent()) return;
+          if (
+            !eligible
+            || state.queueAbortPending
+            || state.pendingQueue[0]?.clientId !== lease.clientId
+            || this.remoteStartupNow() >= lease.deadlineAt
+          ) {
+            abandonLease();
+            return;
+          }
+          const outcome = await this.autoRetryLastError(sessionId, attemptToken);
+          if (!isLeaseCurrent()) return;
+          if (outcome === 'no-progress') {
+            abandonLease();
+          } else if (outcome === 'superseded') {
+            this.cancelRemoteStartupLease(state);
+          }
+        })
+        .catch((error: unknown) => {
+          if (!isLeaseCurrent()) return;
+          log.warn('remote startup restart recovery retry failed', {
+            sessionId,
+            attempt,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          abandonLease();
+        });
+    };
+
+    const setTimer = port.setTimer ?? ((fn, ms) => {
+      const t = setTimeout(fn, ms);
+      (t as { unref?: () => void }).unref?.();
+      return t;
+    });
+    const remainingMs = Math.max(0, deadlineAt - current);
+    const delay = remoteStartupRestartBackoffMs(attempt, remainingMs, port.delayMs);
+    lease.timer = setTimer(fire, delay);
+    if (port.onPeerRecovered) {
+      lease.offRecovered = port.onPeerRecovered(agentDeviceId, fire);
+    }
+
+    log.info('remote startup transient failure; scheduling silent retry', {
+      sessionId,
+      clientId: item.clientId,
+      attempt,
+      maxAttempts,
+      restarting,
+    });
+    return info;
   }
 
   private deferQueueHeadAfterSessionRunning(
@@ -8370,6 +8658,7 @@ export class AgentInputCoordinator {
    * suppressed error 与 guard pending 状态。
    */
   private cancelPreparedAutoResume(sessionId: string, state: SessionInputState): boolean {
+    this.cancelRemoteStartupLease(state);
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (startupAdmissionInput) {
       // Startup recovery owns the original non-autoResume queue item. Cancelling
@@ -9628,6 +9917,9 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
+    }
+    if (attemptToken === undefined || state.remoteStartupLease?.attemptToken === attemptToken) {
+      this.cancelRemoteStartupLease(state);
     }
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     const hadPendingTakeover = state.autoResumePending !== null;

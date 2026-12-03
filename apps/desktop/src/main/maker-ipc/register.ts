@@ -164,7 +164,6 @@ import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
 import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
-import { createRemoteStartupRestartRecovery, type RemoteStartupRestartRecovery } from './remoteStartupRestartRecovery.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -2626,29 +2625,12 @@ async function withPreSendAutoResumeRebuild<T>(
  * 这个边界必须早于 live Session 查询：owner 切换期间可能暂时拿不到 Session，
  * 但已经排期的 timer / scheduler takeover 仍然存在，不能因此漏清后原地复活。
  */
-const lastRemoteAgentDeviceBySession = new Map<string, string>();
-let remoteStartupRestartRecoveryHolder: RemoteStartupRestartRecovery | null = null;
-
-function rememberAttemptedRemoteAgentDevice(sessionId: string, agentDeviceId: string | null | undefined, remoteHostId?: string | null): void {
-  if (!remoteHostId && typeof agentDeviceId === 'string' && agentDeviceId.length > 0) {
-    lastRemoteAgentDeviceBySession.delete(sessionId);
-    lastRemoteAgentDeviceBySession.set(sessionId, agentDeviceId);
-    if (lastRemoteAgentDeviceBySession.size > 512) {
-      const oldest = lastRemoteAgentDeviceBySession.keys().next().value;
-      if (oldest !== undefined) lastRemoteAgentDeviceBySession.delete(oldest);
-    }
-  } else {
-    lastRemoteAgentDeviceBySession.delete(sessionId);
-  }
-}
-
 function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
   mcpSetupBridge.cleanupForSession(sessionId);
   silentStopAutoResumeGuard.noteSessionReset(sessionId);
   interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);
   autoResumeBookkeeping.teardown(sessionId);
   deferredProductTurnFailureGate.clearSession(sessionId);
-  remoteStartupRestartRecoveryHolder?.reset(sessionId);
 }
 
 /**
@@ -21211,7 +21193,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrentInputClearBoundary(sessionId, precondition.expected);
       }
       assertCurrentInputGeneration(sessionId, readExpectedInputGeneration(sendOpts));
-      remoteStartupRestartRecoveryHolder?.reset(sessionId);
     },
     onUndispatchedDirectUserTurn: (sessionId) => gitSnapshotCoordinator?.onTurnAbort(sessionId),
     onSharedReconnectClaimed: (sessionId, clientId) =>
@@ -21259,10 +21240,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isSessionRunningError,
     // session-agent-switch:lazy-create 前以 DB 行为真源校正 createOpts(定义见
     // reconcileCreateOptsAgainstDb;GET_CONTEXT_USAGE 的 lazy 分支共用)。
-    reconcileCreateOptsWithDb: async (sessionId, createOpts) => {
-      await reconcileCreateOptsAgainstDb(sessionId, createOpts);
-      rememberAttemptedRemoteAgentDevice(sessionId, createOpts.agentDeviceId, createOpts.remoteHostId);
-    },
+    reconcileCreateOptsWithDb: reconcileCreateOptsAgainstDb,
     peekPendingHandoff: (sessionId, retryClientId) => agentHandoffPending.peek(sessionId, retryClientId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     peekPlanReconcileNote: async (sessionId) => {
@@ -22829,11 +22807,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onResumableTurnErrorDiscarded: interruptedTurnAutoResumeHooks.onResumableTurnErrorDiscarded,
     onResumableTurnError: interruptedTurnAutoResumeHooks.onResumableTurnError,
-    onRemoteStartupTransientFailure: (sessionId, message, item) => {
-      if (!lastRemoteAgentDeviceBySession.has(sessionId) && !item.createOpts?.remoteHostId && item.createOpts?.agentDeviceId) {
-        rememberAttemptedRemoteAgentDevice(sessionId, item.createOpts.agentDeviceId, item.createOpts.remoteHostId);
-      }
-      return remoteStartupRestartRecoveryHolder?.schedule(sessionId, message) ?? null;
+    remoteStartupRecovery: {
+      resolvePeer: (sessionId, agentDeviceId) => {
+        if (!agentDeviceId) return null;
+        return liveDirectGuestSession(sessionId)?.target ?? agentDeviceId;
+      },
+      isPeerRestarting,
+      onPeerRecovered: onPeerRestartRecovered,
+      isEligible: async (sessionId, signal) => {
+        if (signal.aborted) return false;
+        const row = await readRemoteRestartSessionRow(sessionId).catch(() => null);
+        if (signal.aborted || !row?.agentDeviceId || row.remoteHostId) return false;
+        return isProviderGroupFailoverEligible(sessionId, { kind: 'reconnect' });
+      },
     },
     steerToAgent: (sessionId, message, sendOpts) => {
       const expectedText = trustedDesktopSteerText.getStore();
@@ -23055,7 +23041,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 而它走 unshift 不经这里, 于是不会把自己的回流作废掉。
     onUserEnqueue: (sessionId) => {
       contextOverflowRolloverHolder?.cancelRecovery(sessionId);
-      remoteStartupRestartRecoveryHolder?.reset(sessionId);
       autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(sessionId);
       // The user turn can dispatch before the backoff callback observes that its
       // recovery was superseded. Fail the scheduler waiter synchronously so it
@@ -23084,7 +23069,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onAutomaticEnqueue: (sessionId, item) => {
       contextOverflowRolloverHolder?.cancelRecovery(sessionId);
-      remoteStartupRestartRecoveryHolder?.reset(sessionId);
       // 协同消息(Lead 给 Worker 派活、Worker 的回报到达 Lead)：供应商组按「有人接手」处理——这一趟换电脑停下，
       // 那条消息开始新的一轮(provider-groups.md §6.1「协同任务」)。不重置中断自愈的预算。
       if (item?.origin?.kind === 'orca') providerGroupService?.noteUserAction(sessionId);
@@ -23286,25 +23270,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (id) queuedAttachmentOwnership.activateCurrentOwner(sid, cid, id);
     },
   });
+  agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
-  remoteStartupRestartRecoveryHolder?.dispose();
-  lastRemoteAgentDeviceBySession.clear();
-  remoteStartupRestartRecoveryHolder = createRemoteStartupRestartRecovery({
-    getRemoteAgentDeviceId: (sessionId) => lastRemoteAgentDeviceBySession.get(sessionId) ?? null,
-    isPeerRestarting,
-    onPeerRecovered: onPeerRestartRecovered,
-    isEligible: async (sessionId) => {
-      const row = await readRemoteRestartSessionRow(sessionId).catch(() => null);
-      if (!row?.agentDeviceId || row.remoteHostId) return false;
-      rememberAttemptedRemoteAgentDevice(sessionId, row.agentDeviceId, row.remoteHostId);
-      return isProviderGroupFailoverEligible(sessionId, { kind: 'reconnect' });
-    },
-    retry: (sessionId, attemptToken) =>
-      inputCoordinator.autoRetryLastError(sessionId, attemptToken),
-    abandon: (sessionId, message, attemptToken) =>
-      inputCoordinator.abandonAutoResume(sessionId, message, attemptToken),
-    log,
-  });
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,

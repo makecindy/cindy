@@ -168,6 +168,7 @@ export async function authorizeSharedTaskExecutor(
   ownerRoute: string, sessionId: string, agentKind: RemoteAgentKind, model: string,
   deviceId: string, releaseOnFailure = false, signal?: AbortSignal,
   retainedHistory?: SharedTaskAuthorization,
+  deadlineAt?: number,
 ): Promise<SharedTaskAuthorization> {
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(ownerRoute);
@@ -203,6 +204,7 @@ export async function authorizeSharedTaskExecutor(
       {
         isRestarting: () => isPeerRestarting(ownerRoute),
         onRecovered: (wake) => onPeerRestartRecovered(ownerRoute, wake),
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
         shouldRetryError: (err) => !isShareStateError(err),
       },
     ).catch(error => {
@@ -262,6 +264,7 @@ export async function authorizeSharedTaskExecutor(
     const targetProbeOptions = {
       isRestarting: () => isPeerRestarting(target),
       onRecovered: (wake: () => void) => onPeerRestartRecovered(target, wake),
+      ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     };
     let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
     try {
@@ -321,6 +324,7 @@ export async function authorizeSharedTaskExecutor(
 export async function authorizeSharedTaskHistory(
   agentDeviceId: string, sessionId: string, agentKind: RemoteAgentKind, model: string, signal?: AbortSignal,
   knownPlacement?: AgentNetStandbyPlacement | null,
+  deadlineAt?: number,
 ): Promise<SharedTaskAuthorization> {
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
@@ -358,7 +362,7 @@ export async function authorizeSharedTaskHistory(
         if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
         throw sharedTaskRecoveryError('capability', sharedTaskFailureReason(error), error);
       }
-      return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, peer.deviceId, false, signal, retained);
+      return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, peer.deviceId, false, signal, retained, deadlineAt);
     }
   }
   const placement = knownPlacement === undefined ? await readAgentNetStandbyPlacement(shareId, sessionId) : knownPlacement;
@@ -367,7 +371,7 @@ export async function authorizeSharedTaskHistory(
     const share = findReceivedShare(shareId), target = parseProviderSharePeer(placement.target);
     if (share?.status !== 'active' || share.memberId !== placement.memberId || share.hostDeviceId !== placement.ownerDeviceId
       || target?.role !== 'host' || target.shareId !== shareId) throw sharedTaskRecoveryError('authorization', 'denied');
-    return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal);
+    return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal, undefined, deadlineAt);
   }
   let location: unknown;
   try {
@@ -401,6 +405,7 @@ export async function authorizeSharedTaskHistory(
             {
               isRestarting: () => isPeerRestarting(agentDeviceId),
               onRecovered: (wake) => onPeerRestartRecovered(agentDeviceId, wake),
+              ...(deadlineAt !== undefined ? { deadlineAt } : {}),
               shouldRetryError: (err) => !isShareStateError(err),
             },
           )
@@ -421,13 +426,13 @@ export async function authorizeSharedTaskHistory(
     if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_PEER_TOO_OLD' || code === 'PEER_TOO_OLD') {
       return { target: agentDeviceId, direct: false };
     }
-    throw sharedTaskRecoveryError('owner', sharedTaskFailureReason(error), error);
+    throw attachStartupReplayScope(sharedTaskRecoveryError('owner', sharedTaskFailureReason(error), error), 'full-bootstrap');
   }
   if (location === null) return { target: agentDeviceId, direct: false };
   const deviceId = location && typeof location === 'object' ? (location as { deviceId?: unknown }).deviceId : undefined;
   if (typeof deviceId !== 'string') throw new Error('[REMOTE_AGENT_INVALID] invalid shared task location');
   assertHistoryCurrent();
-  return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, deviceId, false, signal);
+  return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, deviceId, false, signal, undefined, deadlineAt);
 }
 
 const liveTargets = new Map<string, { target: string; authorized(): boolean }>();

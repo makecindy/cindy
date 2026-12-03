@@ -70,6 +70,7 @@ import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
   trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
+import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 
 export interface DeviceAgentServiceDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
@@ -425,11 +426,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (!sessionId) throw new Error('[REMOTE_AGENT_INVALID] shared history requires its task identity');
       const allocationStartedAt = Date.now();
       const allocationStartedMonotonic = performance.now();
+      const parentRemainingMs = readStartupRecoveryRemainingMs(input.options);
+      const parentDeadlineAt = parentRemainingMs !== undefined
+        ? allocationStartedMonotonic + parentRemainingMs
+        : undefined;
       requireCurrent();
       let history: Awaited<ReturnType<typeof authorizeSharedTaskHistory>>;
       try {
         history = await authorizeSharedTaskHistory(input.deviceId, sessionId, agentKind, opts.model,
-          attempt.signal, standbyPlacement ?? null);
+          attempt.signal, standbyPlacement ?? null, parentDeadlineAt);
       } catch (error) {
         registerHistoricalRestoreSwitchRecovery(error);
         throw error;
