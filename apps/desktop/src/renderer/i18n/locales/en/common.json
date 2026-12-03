@@ -17842,7 +17842,9 @@
         "label": "Reconnecting",
         "continuingWithProgress": "Continuing automatically ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnecting {{attempt}}/{{total}}",
-        "groupSwitch": "Switching to another computer"
+        "groupSwitch": "Switching to another computer",
+        "providerRestarting": "Provider is restarting — waiting to reconnect…",
+        "providerRestartingWithProgress": "Provider is restarting — waiting to reconnect ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Switched from {{from}} to {{to}}",

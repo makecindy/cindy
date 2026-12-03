@@ -17807,7 +17807,9 @@
         "label": "Verbindung wird wiederhergestellt",
         "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
         "labelWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}",
-        "groupSwitch": "Wechsel zu einem anderen Computer"
+        "groupSwitch": "Wechsel zu einem anderen Computer",
+        "providerRestarting": "Anbieter wird neu gestartet – warte auf Wiederverbindung…",
+        "providerRestartingWithProgress": "Anbieter wird neu gestartet – warte auf Wiederverbindung ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Von {{from}} zu {{to}} gewechselt",

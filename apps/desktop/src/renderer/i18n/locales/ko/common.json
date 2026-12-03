@@ -17769,7 +17769,9 @@
         "label": "다시 연결하는 중",
         "continuingWithProgress": "자동으로 계속하는 중({{attempt}}/{{total}})…",
         "labelWithProgress": "다시 연결하는 중 {{attempt}}/{{total}}",
-        "groupSwitch": "다른 컴퓨터로 전환하는 중"
+        "groupSwitch": "다른 컴퓨터로 전환하는 중",
+        "providerRestarting": "제공자가 다시 시작 중입니다 — 다시 연결되기를 기다리는 중…",
+        "providerRestartingWithProgress": "제공자가 다시 시작 중입니다 — 다시 연결 후 자동 재시도 중 ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "{{from}}에서 {{to}}(으)로 전환됨",

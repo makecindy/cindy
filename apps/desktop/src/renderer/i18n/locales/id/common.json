@@ -17842,7 +17842,9 @@
         "label": "Menyambung ulang",
         "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
         "labelWithProgress": "Menyambung ulang {{attempt}}/{{total}}",
-        "groupSwitch": "Beralih ke komputer lain"
+        "groupSwitch": "Beralih ke komputer lain",
+        "providerRestarting": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali…",
+        "providerRestartingWithProgress": "Penyedia sedang memulai ulang — menunggu untuk menyambung kembali ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Beralih dari {{from}} ke {{to}}",

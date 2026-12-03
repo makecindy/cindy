@@ -17768,7 +17768,9 @@
         "label": "重新連線中",
         "continuingWithProgress": "正在自動繼續（{{attempt}}/{{total}}）…",
         "labelWithProgress": "重新連線中 {{attempt}}/{{total}}",
-        "groupSwitch": "正在換一台電腦繼續"
+        "groupSwitch": "正在換一台電腦繼續",
+        "providerRestarting": "供應商正在重新啟動，正在等待恢復…",
+        "providerRestartingWithProgress": "供應商正在重新啟動，等待恢復並自動重試（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已從 {{from}} 切換到 {{to}}",
