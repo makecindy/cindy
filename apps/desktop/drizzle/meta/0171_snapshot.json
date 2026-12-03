@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "927de76f-92a6-4ee8-8800-871faadfd211",
+  "id": "1bf97a74-ec1d-4b4a-a5f0-c35f7f92262a",
   "prevId": "cbc50c67-10bb-4bd2-947e-26c7064bda64",
   "tables": {
     "account_usage_snapshots": {
@@ -5485,13 +5485,6 @@
           "autoincrement": false,
           "default": 0
         },
-        "claimed_revision": {
-          "name": "claimed_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "last_fired_at": {
           "name": "last_fired_at",
           "type": "integer",
@@ -5515,6 +5508,20 @@
         },
         "expire_at": {
           "name": "expire_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "claimed_revision": {
+          "name": "claimed_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "claimed_at": {
+          "name": "claimed_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

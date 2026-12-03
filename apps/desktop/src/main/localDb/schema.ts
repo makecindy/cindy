@@ -1641,6 +1641,7 @@ export const schedules = sqliteTable(
     nextFireAt: integer('next_fire_at'),
     expireAt: integer('expire_at'),
     claimedRevision: integer('claimed_revision'),
+    claimedAt: integer('claimed_at'),
   },
   (t) => ({
     idxActiveNext: index('idx_schedules_active_next').on(t.status, t.nextFireAt),

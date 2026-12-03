@@ -578,15 +578,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       ...schedulePatchToRow(patch),
       ...(changesScheduling ? (
         mode === 'replan'
-          ? { claimedRevision: null }
+          ? { claimedRevision: null, claimedAt: null }
           : preservesClaim
             ? {
                 scheduleRevision: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.scheduleRevision} ELSE ${schedules.scheduleRevision} + 1 END`,
                 claimedRevision: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.claimedRevision} ELSE NULL END`,
+                claimedAt: sql`CASE WHEN ${schedules.status} = 'active' AND ${schedules.manual} = 0 AND ${schedules.nextFireAt} IS NULL AND ${schedules.claimedRevision} = ${schedules.scheduleRevision} THEN ${schedules.claimedAt} ELSE NULL END`,
               }
             : {
                 scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
                 claimedRevision: null,
+                claimedAt: null,
               }
       ) : {}),
       // Completion time is a watermark, including ordinary writes after a
@@ -666,7 +668,12 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * 两个进程同时到点只会有一个 UPDATE 命中行;另一个 RETURNING 为空 → 返回 null。
    * 在直连 better-sqlite3 与主进程 drizzleProxy (worker RPC) 下形状一致。
    */
-  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+  async claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    claimedAt = Date.now(),
+  ): Promise<Schedule | null> {
     const db = this.getDb();
     const [claimed] = await db
       .update(schedules)
@@ -674,6 +681,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         nextFireAt: null,
         scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
         claimedRevision: sql`${schedules.scheduleRevision} + 1`,
+        claimedAt,
       })
       .where(
         and(
@@ -1684,6 +1692,30 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .set({ heartbeatAt })
       .where(and(inArray(scheduleRuns.id, [...runIds]), eq(scheduleRuns.status, 'running')))
       .run();
+  }
+
+  async touchClaimLeases(
+    leases: readonly { scheduleId: string; claimedRevision: number }[],
+    heartbeatAt: number,
+  ): Promise<void> {
+    if (leases.length === 0) return;
+    const db = this.getDb();
+    for (const lease of leases) {
+      await db
+        .update(schedules)
+        .set({ claimedAt: heartbeatAt })
+        .where(
+          and(
+            eq(schedules.id, lease.scheduleId),
+            eq(schedules.status, 'active'),
+            eq(schedules.manual, false),
+            isNull(schedules.nextFireAt),
+            eq(schedules.claimedRevision, lease.claimedRevision),
+            eq(schedules.scheduleRevision, lease.claimedRevision),
+          ),
+        )
+        .run();
+    }
   }
 
   // ---------- 未读 run 统计 / 标记（sidebar badge 用） ----------

@@ -706,6 +706,19 @@ function hasPersistedActiveAutomaticClaim(row: Schedule): boolean {
 }
 
 /**
+ * True when a persisted automatic claim carries a still-fresh lease timestamp (`claimedAt`),
+ * proving its owning instance is actively handling the claim (including pre-`insertRun` and
+ * post-`updateRun` settlement gaps where no `schedule_runs` row is `'running'`).
+ */
+function hasFreshClaimLease(row: Schedule, now: number): boolean {
+  return (
+    hasPersistedActiveAutomaticClaim(row) &&
+    row.claimedAt !== undefined &&
+    now - row.claimedAt < RUN_HEARTBEAT_STALE_MS
+  );
+}
+
+/**
  * An automatic `claimDueFire` atomically clears `nextFireAt`, advances `scheduleRevision`,
  * and sets `claimedRevision = scheduleRevision` on the persisted row. That claim owns the
  * schedule's next firing slot (and one-shot consumption) iff the row remains active,
@@ -754,6 +767,8 @@ export class Scheduler extends EventEmitter {
   private readonly generateId: () => string;
 
   private readonly activeSchedules = new Map<string, Schedule>();
+  /** In-flight automatic claim leases owned by this instance (runId -> scheduleId + claimedRevision). */
+  private readonly activeAutomaticClaimLeases = new Map<string, { scheduleId: string; claimedRevision: number }>();
   /** Tracks consecutive deferred fires per schedule to apply bounded backoff and warn on stuck loops. */
   private readonly consecutiveDeferrals = new Map<string, { count: number; firstAt: number; lastReason?: string }>();
   /**
@@ -1118,7 +1133,12 @@ export class Scheduler extends EventEmitter {
       // and original lastFiredAt ownership used by recovery completion.
       const unfinishedOnce = await this.hasUnfinishedOnceClaim(current);
       // A second instance must not turn another owner's in-flight claim into a
-      // fresh periodic slot merely because claimDueFire cleared nextFireAt.
+      // fresh slot or revoke its claimedRevision while the claim lease is fresh
+      // (covering pre-insertRun, running, and post-updateRun settlement gaps).
+      if (hasFreshClaimLease(current, now)) {
+        this.activeSchedules.set(current.id, current);
+        continue;
+      }
       if (current.recurring && current.nextFireAt === undefined &&
         await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
         this.activeSchedules.set(current.id, current);
@@ -1220,6 +1240,7 @@ export class Scheduler extends EventEmitter {
       });
     }
     this.inflightAttempts.clear();
+    this.activeAutomaticClaimLeases.clear();
     this.waitingSchedules.clear();
     this.inflightControllers.clear();
     this.inflightByschedule.clear();
@@ -2107,7 +2128,12 @@ export class Scheduler extends EventEmitter {
       try {
         // An edit can change the required capabilities while retaining this slot.
         const expectedUpdatedAt = this.canManageAutomaticSchedule ? schedule.updatedAt : undefined;
-        claimed = await this.storage.claimDueFire(schedule.id, schedule.nextFireAt, expectedUpdatedAt);
+        claimed = await this.storage.claimDueFire(
+          schedule.id,
+          schedule.nextFireAt,
+          expectedUpdatedAt,
+          this.clock.now(),
+        );
       } catch (err) {
         // DB 竞争(如另一进程持写锁)拿不到结论 → 原样放回内存,下个 tick 重试。
         this.logger?.warn?.('scheduler: claimDueFire errored, retry next tick', {
@@ -2126,6 +2152,12 @@ export class Scheduler extends EventEmitter {
           scheduleId: schedule.id,
         });
         return;
+      }
+      if (claimed.claimedRevision !== undefined && this.inflightAttempts.has(runId)) {
+        this.activeAutomaticClaimLeases.set(runId, {
+          scheduleId: claimed.id,
+          claimedRevision: claimed.claimedRevision,
+        });
       }
       if (this.automaticDispatchSchedules.get(runId) === schedule) {
         this.automaticDispatchSchedules.set(runId, claimed);
@@ -2278,6 +2310,19 @@ export class Scheduler extends EventEmitter {
     // Mark the run row (schedule_runs table). The schedule row update below is a SEPARATE
     // table — do not collapse the two storage.update calls.
     const finishedAt = this.clock.now();
+    // Refresh the claim lease before transitioning the run row out of 'running' (defer deleteRun
+    // or terminal updateRun) so a long healthy run enters the post-updateRun settlement gap with
+    // a fresh claimedAt lease and cannot be revoked by another instance's start() or sweep.
+    const claimLease = this.activeAutomaticClaimLeases.get(runId);
+    if (claimLease && (!wasAborted || stallAborted || (queueInterrupted && !controller.signal.aborted))) {
+      await this.storage.touchClaimLeases?.([claimLease], finishedAt).catch((err) => {
+        this.logger?.warn?.('scheduler: pre-finalizing touchClaimLeases failed', {
+          scheduleId: schedule.id,
+          runId,
+          error: String(err),
+        });
+      });
+    }
 
     // 顺延(目标 session 正忙 / 活跃礼让):本轮没真跑。撤销预插的 running run
     // (不留可见记录)、不 emit completed/failed(不亮红点不通知)、不写 lastFiredAt
@@ -3352,6 +3397,13 @@ export class Scheduler extends EventEmitter {
       patch.manual !== undefined ||
       intervalKeyPresent ||
       shouldReactivateExpired;
+    const hasLivePersistedClaim =
+      tracksClaimedRevision &&
+      hasPersistedActiveAutomaticClaim(existing) &&
+      (existing.claimedAt === undefined ||
+        now - existing.claimedAt < RUN_HEARTBEAT_STALE_MS ||
+        this.hasInflightAutomaticAttempt(id) ||
+        (await this.storage.hasRunningRuns(id)));
     const hasActiveAutomaticClaim =
       !explicitRecompute &&
       expiryChanged &&
@@ -3359,7 +3411,7 @@ export class Scheduler extends EventEmitter {
       !existing.manual &&
       existing.nextFireAt === undefined &&
       (tracksClaimedRevision
-        ? hasPersistedActiveAutomaticClaim(existing)
+        ? hasLivePersistedClaim
         : this.hasInflightAutomaticAttempt(id));
     const needsRecompute =
       explicitRecompute ||
@@ -3418,7 +3470,7 @@ export class Scheduler extends EventEmitter {
       existing.status === 'active' &&
       !existing.manual &&
       existing.nextFireAt === undefined &&
-      (!tracksClaimedRevision || hasPersistedActiveAutomaticClaim(existing)) &&
+      (!tracksClaimedRevision || hasLivePersistedClaim) &&
       !needsRecompute &&
       !pauseOnUpdate &&
       updates.status === undefined &&
@@ -3897,6 +3949,8 @@ export class Scheduler extends EventEmitter {
       if (await this.expireSchedule(schedule, now)) return;
       // nextFireAt 仍在 = 悬置的不是认领(如 runNow 僵尸),排期没坏,不动。
       if (schedule.nextFireAt !== undefined) return;
+      // 另一实例刚认领(或正在收口)且租约仍新鲜:不得因清扫该任务名下的旧僵尸 run 而撤销新认领。
+      if (hasFreshClaimLease(schedule, now)) return;
       // 该 schedule 仍有 running 行(如清的是 runNow 僵尸、cron 认领正被另一活
       // 实例执行)→ 不抢排,等执行方 fireOne 收口时按 recurring 语义重排。
       // 必须用无上限的状态查询:listRuns 带展示上限,活跃 claim run 被更新的
@@ -3936,6 +3990,7 @@ export class Scheduler extends EventEmitter {
     this.lastHeartbeatAt = this.clock.now();
     this.heartbeatHandle = setInterval(() => {
       const runIds = [...this.inflightControllers.keys()];
+      const claimLeases = [...this.activeAutomaticClaimLeases.values()];
       const now = this.clock.now();
       this.absorbSuspendGap(now);
       this.logLongRunningAttempts(now);
@@ -3943,6 +3998,11 @@ export class Scheduler extends EventEmitter {
       if (runIds.length > 0) {
         void this.storage.touchRunHeartbeats(runIds, now).catch((err) => {
           this.logger?.warn?.('scheduler: touchRunHeartbeats failed', err);
+        });
+      }
+      if (claimLeases.length > 0) {
+        void this.storage.touchClaimLeases?.(claimLeases, now)?.catch((err) => {
+          this.logger?.warn?.('scheduler: touchClaimLeases failed', err);
         });
       }
     }, RUN_HEARTBEAT_INTERVAL_MS);
@@ -4134,6 +4194,7 @@ export class Scheduler extends EventEmitter {
     }
     const before = this.inflightAttempts.size;
     this.inflightAttempts.delete(runId);
+    this.activeAutomaticClaimLeases.delete(runId);
     this.reapAttemptResiduals(runId, attempt.scheduleId);
     const now = this.clock.now();
     this.logger?.info?.('scheduler: in-flight run released', {
@@ -4880,6 +4941,7 @@ export class Scheduler extends EventEmitter {
     // 就此从槽位记账和守卫视野里消失,落库若卡住,run 行停在 'running'、自动认领清空的
     // nextFireAt 也没人补,而新任务照常放行(review #944 第十三轮 P1)。
     attempt.forceReleaseOwnsCleanup = true;
+    this.activeAutomaticClaimLeases.delete(runId);
     try {
       await this.finishForceReleasedRun(attempt, now, noProgressMs, sessionId);
     } finally {

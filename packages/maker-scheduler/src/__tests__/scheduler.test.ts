@@ -10097,10 +10097,10 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
           ...patch,
           ...(changesScheduling
             ? mode === 'replan'
-              ? { claimedRevision: undefined }
+              ? { claimedRevision: undefined, claimedAt: undefined }
               : preservesClaim
                 ? {}
-                : { scheduleRevision: (ex.scheduleRevision ?? 0) + 1, claimedRevision: undefined }
+                : { scheduleRevision: (ex.scheduleRevision ?? 0) + 1, claimedRevision: undefined, claimedAt: undefined }
             : {}),
         };
         if (patch.lastFinishedAt !== undefined) {
@@ -10109,7 +10109,12 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         this.schedules.set(id, merged);
         return { ...merged };
       }
-      override async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+      override async claimDueFire(
+        id: string,
+        expectedNextFireAt: number,
+        expectedUpdatedAt?: number,
+        claimedAt = Date.now(),
+      ): Promise<Schedule | null> {
         const ex = this.schedules.get(id);
         if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
           || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
@@ -10117,7 +10122,26 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
         const nextRev = (ex.scheduleRevision ?? 0) + 1;
         ex.scheduleRevision = nextRev;
         ex.claimedRevision = nextRev;
+        ex.claimedAt = claimedAt;
         return { ...ex };
+      }
+      async touchClaimLeases(
+        leases: readonly { scheduleId: string; claimedRevision: number }[],
+        heartbeatAt: number,
+      ): Promise<void> {
+        for (const lease of leases) {
+          const ex = this.schedules.get(lease.scheduleId);
+          if (
+            ex &&
+            ex.status === 'active' &&
+            !ex.manual &&
+            ex.nextFireAt === undefined &&
+            ex.claimedRevision === lease.claimedRevision &&
+            ex.scheduleRevision === lease.claimedRevision
+          ) {
+            ex.claimedAt = heartbeatAt;
+          }
+        }
       }
     }
 

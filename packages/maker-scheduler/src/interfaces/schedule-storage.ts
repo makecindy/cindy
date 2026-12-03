@@ -38,7 +38,21 @@ export interface ScheduleStorage {
    * 留下的空 nextFireAt 由任一实例下次 start() 的归一逻辑重新排期。
    */
   /** Match the definition timestamp too when the launcher validated its execution capabilities. */
-  claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null>;
+  claimDueFire(
+    id: string,
+    expectedNextFireAt: number,
+    expectedUpdatedAt?: number,
+    claimedAt?: number,
+  ): Promise<Schedule | null>;
+
+  /** Refresh `claimedAt` for still-owned automatic claims (`status='active'`, `manual=false`,
+   * `nextFireAt=undefined`, `claimedRevision=scheduleRevision`) so other instances' startup
+   * normalization and stale-run sweeps do not revoke an in-flight claim during pre-insertRun
+   * or post-updateRun settlement gaps. */
+  touchClaimLeases?(
+    leases: readonly { scheduleId: string; claimedRevision: number }[],
+    heartbeatAt: number,
+  ): Promise<void>;
 
   insertRun(run: ScheduleRun): Promise<ScheduleRun>;
   updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null>;

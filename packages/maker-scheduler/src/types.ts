@@ -431,6 +431,8 @@ export interface Schedule {
   scheduleRevision?: number;
   /** Persistent claim ownership marker; equals `scheduleRevision` iff an automatic claim holds this row. */
   claimedRevision?: number;
+  /** Heartbeat lease timestamp (ms) for an active automatic claim; refreshed while the owner is alive. */
+  claimedAt?: number;
   /** 上一次终态完成（success/failed/aborted）的时间戳。从未跑完过 = undefined。 */
   lastFinishedAt?: number;
   nextFireAt?: number;
