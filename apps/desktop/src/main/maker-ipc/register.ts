@@ -10001,9 +10001,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 同样会被预检横跨 —— 同一最终边界重读并绑定启动代数，发布点栅栏
     // 对托管启动同样成立；读取失败保留快照，由保存即退役在下次发送收敛。
     if (getInstanceConfig()) {
+      // 早读正文基线：applyProjectContextInjection 等后续注入都挂在它上面；
+      // 终读只替换个性化正文、保留注入尾段（项目知识入口等），同本地终读分支口径。
+      const hostedPromptBase = o.userPrompt;
+      const injectedSuffix = hostedPromptBase !== undefined && o.userPrompt?.startsWith(hostedPromptBase)
+        ? o.userPrompt.slice(hostedPromptBase.length)
+        : '';
       try {
         const hosted = await maker.readLatestStartupUserPrompt(async () => {
           await captureHostPersonalization(o);
+          if (injectedSuffix && typeof o.userPrompt === 'string') o.userPrompt += injectedSuffix;
           return o.userPrompt;
         });
         if (typeof hosted.userPrompt === 'string') {
