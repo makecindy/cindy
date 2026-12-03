@@ -186,8 +186,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
       '        {',
       '          “name”: “Monday digest”,',
       '          “instruction”: “Compile competitor launches”,',
-      '          “trigger”: “schedule”,',
-      '          “schedule_cron”: “0 9 * * 1”,',
+      '          “scheduleCron”: “0 9 * * 1”,',
       '          “timezone”: “Asia/Shanghai”,',
       '          “context_notes”: “Previously used Grok Bot Gmail + Slack connectors”,',
       '          “dependencies”: [“gmail”, “slack”],',
@@ -226,6 +225,9 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(byCategory('memory').every(item => item.view.selected === false)).toBe(true);
     expect(byCategory('automations')).toHaveLength(2);
     expect(byCategory('automations').every(item => item.view.selected === false && item.view.enabled === false)).toBe(true);
+    expect(byCategory('automations')[0]?.automation?.input?.triggers).toEqual([
+      { id: 'time', kind: 'cron', expression: '0 9 * * 1', timezone: 'Asia/Shanghai' },
+    ]);
     expect(byCategory('automations')[1]?.view.issues).toContain('AUTOMATION_TRIGGER_NEEDS_ADAPTER');
     expect(byCategory('connections')).toHaveLength(1);
     expect(byCategory('connections')[0]?.view.selected).toBe(false);
@@ -243,6 +245,7 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
     expect(review!.pendingApps).toBe(2);
     expect(review!.markdown).toContain('Previously used Grok Bot Gmail + Slack connectors');
     expect(review!.markdown).toContain('DM the user in buddy chat');
+    expect(review!.markdown).toContain('0 9 * * 1 (Asia/Shanghai)');
     expect(review!.markdown).toContain('PR watcher');
     expect(review!.markdown).toContain('Gmail');
   });
@@ -307,6 +310,20 @@ describe('Grok Bot export parser, discovery and AI review draft', () => {
       view: { selected: false, issues: ['SKILL_ATTACHMENT_UNSUPPORTED'] }, filesComplete: false, captureIssue: 'IMPORT_ITEM_FAILED',
     });
   });
+
+  // Unit, PR #14873: tool auth files are not skill assets. The public ZIP
+  // entry point must reject them even when no credential key is parsed.
+  it.each(['.npmrc', '.pypirc', '_netrc', '.git-credentials', '.docker/config.json'])(
+    'rejects tool authorization file %s before importing skill attachments',
+    async filename => {
+      const zip = new JSZip();
+      zip.file('openbot-import.json', JSON.stringify({ agents: [{ name: 'Ops', skills: ['report'] }] }));
+      zip.file('report/SKILL.md', '# Report');
+      zip.file(`report/${filename}`, 'fixture-only');
+      await expect(parseGrokBotExportBuffer('export.zip', await zip.generateAsync({ type: 'nodebuffer' })))
+        .rejects.toMatchObject({ code: 'SOURCE_EXPORT_CONTAINS_SECRETS' });
+    },
+  );
 
   it('blocks exports containing secret keys, .env files, or ZIP path traversal', async () => {
     await expect(parseGrokBotExportFromText(JSON.stringify({

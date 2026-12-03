@@ -40,7 +40,9 @@ const DOWNLOAD_EXPORT_PATTERNS = [
   /^bot-ai-export.*\.zip$/i,
 ];
 
-const FORBIDDEN_ZIP_ENTRY_RE = /(?:^|\/)(?:\.git|node_modules)(?:\/|$)|(?:^|\/)\.env(?:\.[^/]+)?$|(?:^|\/)[^/]*private[^/]*key[^/]*$|(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|cookies?)(?:\.[^/]+)?$|\.(?:zip|tar|gz|tgz|7z|rar|pem|p12|pfx|key)$/i;
+// Tool auth stores are machine-local configuration, not portable skill assets.
+const ZIP_CREDENTIAL_FILE_RE = /(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]*private[^/]*key[^/]*|(?:id_rsa|id_ed25519|id_ecdsa|cookies?)(?:\.[^/]+)?|\.npmrc|\.pypirc|[._]netrc|\.git-credentials|\.docker\/config\.json|\.aws\/credentials|\.cargo\/credentials(?:\.toml)?)$|\.(?:pem|p12|pfx|key)$/i;
+const UNSUPPORTED_ZIP_ENTRY_RE = /(?:^|\/)(?:\.git|node_modules)(?:\/|$)|\.(?:zip|tar|gz|tgz|7z|rar)$/i;
 
 const PLACEHOLDER_VALUE_RE = /^(?:<[^>]{1,64}>|\[redacted\]|redacted|todo|changeme|placeholder|none|null|n\/a|your[_-][a-z0-9_-]+|\$\{[A-Z0-9_]+\}|x{4,}|\*{4,})$/i;
 
@@ -518,8 +520,8 @@ function normalizeRoutines(raw: Record<string, unknown>): NormalizedGrokRoutine[
     const name = sanitizeGrokBotText(string(rec.name) || string(rec.title)).trim() || `Routine ${index + 1}`;
     const instruction = sanitizeGrokBotText(string(rec.instruction) || string(rec.prompt) || string(rec.description)).trim();
     if (!instruction && !string(rec.name).trim()) continue;
-    const trigger = (string(rec.trigger) || (rec.schedule || rec.schedule_cron || rec.cron ? 'schedule' : 'other')).trim().toLowerCase();
     const scheduleCron = sanitizeGrokBotText(string(rec.schedule_cron) || string(rec.cron) || string(rec.scheduleCron)).trim() || undefined;
+    const trigger = string(rec.trigger).trim().toLowerCase() || (rec.schedule || scheduleCron ? 'schedule' : 'other');
     const scheduleObject = rec.schedule && typeof rec.schedule === 'object' && !Array.isArray(rec.schedule)
       ? rec.schedule as Record<string, unknown>
       : undefined;
@@ -869,10 +871,8 @@ async function readZipExport(buffer: Buffer, budget: ImportReadBudget): Promise<
     const rel = stripPrefix ? item.path.slice(stripPrefix.length) : item.path;
     if (!rel) continue;
     if (zipFiles.has(rel)) throw new CompanionImportError('SOURCE_EXPORT_INVALID');
-    if (FORBIDDEN_ZIP_ENTRY_RE.test(rel)) {
-      if (/(?:^|\/)\.env(?:\.[^/]+)?$|(?:^|\/)[^/]*private[^/]*key[^/]*$|(?:^|\/)(?:id_rsa|id_ed25519|id_ecdsa|cookies?)(?:\.[^/]+)?$|\.(?:pem|p12|pfx|key)$/i.test(rel)) {
-        throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
-      }
+    if (ZIP_CREDENTIAL_FILE_RE.test(rel)) throw new CompanionImportError('SOURCE_EXPORT_CONTAINS_SECRETS');
+    if (UNSUPPORTED_ZIP_ENTRY_RE.test(rel)) {
       zipFiles.set(rel, null);
       continue;
     }
