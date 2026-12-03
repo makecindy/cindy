@@ -178,8 +178,8 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     b.usedPercent - a.usedPercent
     || (a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity),
   )[0];
-  const percent = (window: MenubarWindowInput | undefined) =>
-    window ? Math.max(0, Math.min(100, Math.round(100 - window.usedPercent))) : null;
+  const remainingOf = (window: MenubarWindowInput | undefined) =>
+    window ? Math.max(0, Math.min(100, 100 - window.usedPercent)) : null;
 
   return baseItems.map((item) => {
     const cell = cellsById.get(item.id);
@@ -202,9 +202,9 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
     );
     const shortLimit = tightest(short);
     const weeklyLimit = tightest(weekly);
-    const fiveHours = percent(shortLimit);
-    const week = percent(weeklyLimit);
-    if (fiveHours === null && week === null) {
+    const fiveHoursRaw = remainingOf(shortLimit);
+    const weekRaw = remainingOf(weeklyLimit);
+    if (fiveHoursRaw === null && weekRaw === null) {
       if (!staleLabel) return item;
       return {
         ...item,
@@ -214,6 +214,8 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
       };
     }
 
+    const fiveHours = fiveHoursRaw === null ? null : Math.round(fiveHoursRaw);
+    const week = weekRaw === null ? null : Math.round(weekRaw);
     const text = `${fiveHours ?? '–'}/${week ?? '–'}%`;
     const labels = [input.t('window.session', { hours: 5 }), input.t('window.week')];
     const detailText = [fiveHours, week].map((value, index) =>
@@ -235,12 +237,12 @@ export function buildAgentIslandQuotaForOverview(view: MenubarView, input: Menub
       };
     }
 
-    const periodLevels = { fiveHours: periodLevel(fiveHours), week: periodLevel(week) };
+    const periodLevels = { fiveHours: periodLevel(fiveHoursRaw), week: periodLevel(weekRaw) };
 
     return {
       ...item,
       text,
-      level: item.lowest && item.compactText ? item.level : level(Math.min(fiveHours ?? 100, week ?? 100)),
+      level: item.lowest && item.compactText ? item.level : level(Math.min(fiveHoursRaw ?? 100, weekRaw ?? 100)),
       periodLevels,
       accountLabel: cell.name,
       ...(resetLabel ? { resetLabel } : {}),

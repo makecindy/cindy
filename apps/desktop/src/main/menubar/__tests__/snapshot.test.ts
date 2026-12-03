@@ -2207,8 +2207,8 @@ it('retains shared windows alongside scoped models and keeps stale age when all 
 });
 
 it.each([
-  [51, 'white'], [50, 'normal'], [31, 'normal'], [30, 'warn'], [11, 'warn'], [10, 'error'],
-] as const)('uses the four island colors at %d%% remaining', (remaining, level) => {
+  [51, 'white'], [50.4, 'white'], [50, 'normal'], [31, 'normal'], [30.4, 'normal'], [30, 'warn'], [11, 'warn'], [10.4, 'warn'], [10, 'error'],
+] as const)('uses the four island colors at %s%% remaining', (remaining, level) => {
   const data = input([codex('codex', 100 - remaining)]);
   const [item] = buildAgentIslandQuotaForOverview(buildMenubarView(data), data);
   expect(item?.periodLevels?.week).toBe(level);
