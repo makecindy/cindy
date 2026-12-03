@@ -225,6 +225,27 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each([["*", "_"], ["_", "*"]])("keeps the crossed %s and %s markers literal", async (outer, inner) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `${outer}${"a".repeat(2000)} ${inner}${"b".repeat(2000)}${outer} c${inner}`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toHaveLength(2);
+      expect(chunks.every((chunk) => chunk.length <= 3500)).toBe(true);
+      expect(chunks[0].endsWith(outer)).toBe(true);
+      expect(chunks[1].startsWith(outer)).toBe(true);
+      expect(chunks[0].slice(0, -1) + chunks[1].slice(1)).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([false, true])("does not pair emphasis across paragraphs with a heading %s", async (heading) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

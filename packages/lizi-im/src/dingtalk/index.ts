@@ -1276,6 +1276,11 @@ function findMarkdownChunkSpans(text: string): {
         if (openerIndex < 0) break;
         const opener = openers[openerIndex];
         openers.splice(openerIndex + 1);
+        for (const [otherMarker, otherOpeners] of active) {
+          if (otherMarker !== marker) {
+            active.set(otherMarker, otherOpeners.filter((candidate) => candidate.start < opener.start));
+          }
+        }
         // Consume the opening run from the inside out. A triple run can
         // close as ** then *, or as * then **, depending on the nesting.
         const width = Math.min(opener.remaining, runEnd - index - consumed, 2);
