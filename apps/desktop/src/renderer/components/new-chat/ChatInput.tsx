@@ -5573,15 +5573,35 @@ export function ChatInput({
     if (!query) return { from, to };
 
     // Use the same exact-suffix and inline-boundary rule as slash selection;
-    // fuzzy results do not own any draft text.
+    // fuzzy results do not own any draft text. Resource names may also end
+    // before punctuation, which must remain outside the replacement range.
+    const sortedNames = [...names].sort((a, b) => b.length - a.length);
+    let runEnd = resolveSlashCommandRunEnd(editor.state.doc, from, query, sortedNames);
+    if (runEnd === to) {
+      const $cursor = editor.state.doc.resolve(to);
+      const parent = $cursor.parent;
+      for (const rawName of sortedNames) {
+        const name = rawName.trim();
+        if (!name.toLowerCase().startsWith(query.toLowerCase())) continue;
+        const suffix = name.slice(query.length);
+        if (!suffix) continue;
+        const suffixEnd = $cursor.parentOffset + suffix.length;
+        if (suffixEnd > parent.content.size) continue;
+        const actualSuffix = parent.textBetween($cursor.parentOffset, suffixEnd, '\n', '\0');
+        if (actualSuffix.toLowerCase() !== suffix.toLowerCase()) continue;
+        const next = parent.childAfter(suffixEnd);
+        const nextCharacter = next.node?.isText && next.offset !== undefined
+          ? (next.node.text ?? '')[suffixEnd - next.offset]
+          : undefined;
+        if (nextCharacter && /\p{P}/u.test(nextCharacter)) {
+          runEnd = to + suffix.length;
+          break;
+        }
+      }
+    }
     return {
       from,
-      to: resolveSlashCommandRunEnd(
-        editor.state.doc,
-        from,
-        query,
-        [...names].sort((a, b) => b.length - a.length),
-      ),
+      to: runEnd,
     };
   }, [editor, effectiveAt]);
 
@@ -5678,8 +5698,11 @@ export function ChatInput({
         .focus()
         .command(({ tr }) => {
           const node = editor.schema.nodes.mentionChip.create(attrs);
-          // Replace `@query` run with chip + a single space after
-          tr.replaceWith(from, to, [node, editor.schema.text(' ')]);
+          // Keep punctuation adjacent to the chip; otherwise leave the usual
+          // separator so the next typed word does not join the resource.
+          const next = tr.doc.resolve(to).nodeAfter;
+          const punctuationFollows = next?.isText && /^\p{P}/u.test(next.text ?? '');
+          tr.replaceWith(from, to, punctuationFollows ? [node] : [node, editor.schema.text(' ')]);
           return true;
         })
         .run();
