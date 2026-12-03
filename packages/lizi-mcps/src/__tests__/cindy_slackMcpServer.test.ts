@@ -299,13 +299,20 @@ describe('cindy_slack MCP server', () => {
 // exercise JSON forwarding. A binary bill, a DM and one parent message prove
 // which bytes reached which upload, and that a replay cannot post it twice.
 describe('Slack personal file delivery', () => {
-  it.each(['grant', 'ready', 'decline', 'account_changed', 'no_thread', 'unknown', 'access_only', 'legacy', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path'] as const)(
+  const uncertainReceipts = {
+    repeated: 'File upload completed successfully!\nFile ID: F1\nFile ID: F1',
+    mismatch: 'File upload completed successfully!\nFile ID: F2',
+    badLink: 'File upload completed successfully!\nFile ID: F1\nLink: https://example.org/files/F1',
+    badHeading: 'Upload pending\nFile ID: F1',
+  };
+  it.each(['grant', 'ready', 'decline', 'account_changed', 'no_thread', 'unknown', 'access_only', 'legacy', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path', 'repeated', 'mismatch', 'badLink', 'badHeading'] as const)(
     '%s through MCP discovery and call', async scenario => {
       const dir = tmpWorkdir();
       const bytes = Buffer.from([0, 255, 128, 13, 10]);
       writeFileSync(path.join(dir, 'bill.pdf'), bytes);
       const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
-      let authorized = ['ready', 'no_thread', 'unknown', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path'].includes(scenario);
+      const uncertain = Object.hasOwn(uncertainReceipts, scenario);
+      let authorized = uncertain || ['ready', 'no_thread', 'unknown', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path'].includes(scenario);
       let user = 'U1';
       const shares: unknown[] = [];
       const signedUrl = 'https://files.slack.com/upload/v1/private-test-Aa%2fb%2FC';
@@ -348,6 +355,10 @@ describe('Slack personal file delivery', () => {
             : { result: lines.join('\n') };
         } else {
           shares.push(args);
+          if (scenario === 'ready' || scenario === 'ssh_ready') {
+            body = { result: 'File upload completed successfully!\n\nFile ID: F1\nTitle: bill.pdf\nLink: https://example.slack.com/files/U1/F1/bill.pdf\n' };
+          }
+          if (uncertain) body = { result: uncertainReceipts[scenario as keyof typeof uncertainReceipts] };
           if (scenario === 'unknown') return { ok: false, error: { code: 'TIMEOUT', message: 'private-test' } };
         }
         return ok({ content: [{ type: 'text', text: JSON.stringify(body) }] });
@@ -385,12 +396,12 @@ describe('Slack personal file delivery', () => {
         } });
         const result = firstText(await call());
         expect(JSON.stringify(result)).not.toContain('private-test');
-        if (scenario === 'ready' || scenario === 'grant' || scenario === 'unknown' || scenario === 'ssh_ready') {
+        if (uncertain || scenario === 'ready' || scenario === 'grant' || scenario === 'unknown' || scenario === 'ssh_ready') {
           expect(post).toHaveBeenCalledTimes(1);
           expect(post.mock.calls[0][0]).toBe(signedUrl);
           expect(post.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', body: bytes, headers: { 'Content-Length': String(bytes.length), 'Content-Type': 'application/pdf' } });
           expect(shares).toEqual([{ name: 'slack_complete_file_upload', arguments: { file_id: 'F1', channel_id: 'D1', thread_ts: '123.456' } }]);
-          expect(result).toMatchObject(scenario === 'unknown' ? { errorCode: 'SHARE_RESULT_UNKNOWN' } :
+          expect(result).toMatchObject(uncertain || scenario === 'unknown' ? { errorCode: 'SHARE_RESULT_UNKNOWN' } :
             { ok: true, data: { status: 'shared', file_id: 'F1' } });
           expect(firstText(await call())).toEqual(result);
           expect(shares).toHaveLength(1);

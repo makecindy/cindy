@@ -162,6 +162,34 @@ function readReservation(value: unknown) {
   return { file_id: fileId, upload_url: address };
 }
 
+function confirmsFile(receipt: Record<string, unknown>, fileId: string): boolean {
+  if (['ok', 'file_id', 'files'].some((key) => Object.hasOwn(receipt, key))) {
+    return (
+      receipt.ok === true &&
+      (receipt.file_id === fileId ||
+        (Array.isArray(receipt.files) && receipt.files.some((file) => object(file).id === fileId)))
+    );
+  }
+  if (typeof receipt.result !== 'string') return false;
+  const lines = receipt.result.split(/\r?\n/);
+  if (lines[0] !== 'File upload completed successfully!') return false;
+  const ids = lines.filter((line) => line.startsWith('File ID:'));
+  if (ids.length !== 1 || ids[0] !== `File ID: ${fileId}`) return false;
+  const links = lines.filter((line) => line.startsWith('Link:'));
+  if (!links.length) return true;
+  if (links.length !== 1) return false;
+  const address = /^Link: (https:\/\/\S+)$/.exec(links[0])?.[1];
+  if (!address || !URL.canParse(address)) return false;
+  const link = new URL(address);
+  return (
+    link.hostname.endsWith('.slack.com') &&
+    !link.username &&
+    !link.password &&
+    !link.port &&
+    link.pathname.startsWith('/files/')
+  );
+}
+
 // Only use field names attested by this workspace's actual MCP catalog. A
 // different schema (especially missing thread support) requires integration.
 function supports(tool: unknown, fields: Record<string, string>) {
@@ -318,16 +346,7 @@ export async function slackFileAction(input: {
   if (!(await journal.claim(shareKey))) return (await replay()) ?? fail('SHARE_RESULT_UNKNOWN');
   try {
     const receipt = mcpPayload(await upstream(COMPLETE, args));
-    if (
-      receipt.ok !== true ||
-      !(
-        receipt.file_id === reserved.file_id ||
-        (Array.isArray(receipt.files) && receipt.files.some((f) => object(f).id === reserved.file_id))
-      ) ||
-      (receipt.channel_id !== undefined && receipt.channel_id !== send.channel_id) ||
-      (receipt.thread_ts !== undefined && receipt.thread_ts !== send.thread_ts)
-    )
-      fail('SHARE_RESULT_UNKNOWN');
+    if (!confirmsFile(receipt, reserved.file_id)) fail('SHARE_RESULT_UNKNOWN');
     await journal.confirm(shareKey, reserved.file_id);
   } catch {
     fail('SHARE_RESULT_UNKNOWN');
