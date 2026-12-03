@@ -1243,10 +1243,15 @@ import {
   popUpWindowsTrayMenu,
   requestWindowsTrayQuit,
 } from './windowsTrayLifecycle.js';
-import { createLinuxTrayController } from './linuxTrayLifecycle.js';
+import {
+  createLinuxQuotaPanelLifecycle,
+  createLinuxTrayController,
+} from './linuxTrayLifecycle.js';
 import {
   isLinuxStatusNotifierAvailable,
+  isLinuxStatusNotifierTrayAllowed,
   linuxSessionHasXEmbedTrayFallback,
+  probeLinuxStatusNotifierState,
   probeLinuxStatusNotifierWatcher,
 } from './linuxStatusNotifier.js';
 import {
@@ -3169,10 +3174,14 @@ registerAccessibilitySupportIpc();
 registerLoginItemIpc();
 registerMenubarIpc(async () => {
   if (process.platform === 'linux') {
-    if (!linuxQuotaPanel && !isQuitting && (await probeLinuxStatusNotifierWatcher())) {
+    if (
+      !linuxQuotaPanelLifecycle.get() &&
+      !isQuitting &&
+      (await probeLinuxStatusNotifierWatcher())
+    ) {
       if (linuxTray.ensure()) ensureLinuxQuotaPanel();
     }
-    return linuxQuotaPanel;
+    return linuxQuotaPanelLifecycle.get();
   }
   return windowsQuotaPanel;
 });
@@ -4069,7 +4078,6 @@ const authCredentialRecovery = createAuthCredentialRecovery({
 
 let windowsTray: Tray | null = null;
 let windowsQuotaPanel: WindowsQuotaPanel | null = null;
-let linuxQuotaPanel: WindowsQuotaPanel | null = null;
 // 当前的托盘菜单。语言切换时置 null,下一次右键按新语言重建。
 let windowsTrayMenu: Menu | null = null;
 // 已弹出的菜单在 native callback 前必须保留,即使语言切换清掉了当前缓存。
@@ -4087,19 +4095,20 @@ const CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS = 2_000;
 const MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS = 5_000;
 
 function buildDesktopTrayMenu(): Menu {
+  const linuxPanel = linuxQuotaPanelLifecycle.get();
   return Menu.buildFromTemplate([
-    ...(process.platform === 'linux' && linuxQuotaPanel?.state.enabled
+    ...(process.platform === 'linux' && linuxPanel?.state.enabled
       ? [
           {
             label: t('settings.windowBehavior.trayMenu.quota'),
-            click: () => linuxQuotaPanel?.toggle(),
+            click: () => linuxQuotaPanelLifecycle.get()?.toggle(),
           },
         ]
       : []),
     {
       label: t('settings.windowBehavior.trayMenu.show'),
       click: () => {
-        linuxQuotaPanel?.dismiss();
+        linuxQuotaPanelLifecycle.get()?.dismiss();
         focusMainWindow();
       },
     },
@@ -4183,26 +4192,32 @@ function destroyWindowsTray(): void {
   windowsTrayMenu = null;
 }
 
+const linuxQuotaPanelLifecycle = createLinuxQuotaPanelLifecycle<WindowsQuotaPanel>({
+  isSupported: () => process.platform === 'linux',
+  isQuitting: () => isQuitting,
+  isTrayActive: () => linuxTray.isActive(),
+  // The quota card and its settings switch exist only with a confirmed StatusNotifierWatcher host.
+  hasStatusNotifierHost: () => isLinuxStatusNotifierAvailable(),
+  hasLiveMainWindow: () => Boolean(mainWindowRef && !mainWindowRef.isDestroyed()),
+  createPanel: () =>
+    new WindowsQuotaPanel(
+      () => mainWindowRef,
+      () => {
+        const win = mainWindowRef;
+        if (win && !win.isDestroyed())
+          dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
+      },
+      () => linuxTray.refreshMenu(),
+    ),
+  onPanelCreated: () => linuxTray.refreshMenu(),
+});
+
 function disposeLinuxQuotaPanel(): void {
-  linuxQuotaPanel?.dispose();
-  linuxQuotaPanel = null;
+  linuxQuotaPanelLifecycle.dispose();
 }
 
 function ensureLinuxQuotaPanel(): void {
-  if (process.platform !== 'linux' || isQuitting || !linuxTray.isActive()) return;
-  // The quota card and its settings switch exist only with a StatusNotifierWatcher host.
-  if (!isLinuxStatusNotifierAvailable()) return;
-  if (linuxQuotaPanel) return;
-  linuxQuotaPanel = new WindowsQuotaPanel(
-    () => mainWindowRef,
-    () => {
-      const win = mainWindowRef;
-      if (win && !win.isDestroyed())
-        dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
-    },
-    () => linuxTray.refreshMenu(),
-  );
-  linuxTray.refreshMenu();
+  linuxQuotaPanelLifecycle.ensure();
 }
 
 const linuxTrayLog = createLogger('linux-tray');
@@ -4219,9 +4234,10 @@ const linuxTray = createLinuxTrayController<Menu>({
   buildMenu: buildDesktopTrayMenu,
   tooltip: BRAND_NAME,
   showWindow: () => focusMainWindow(),
-  hasTrayHost: () => linuxSessionHasXEmbedTrayFallback() || isLinuxStatusNotifierAvailable(),
+  hasTrayHost: () => linuxSessionHasXEmbedTrayFallback() || isLinuxStatusNotifierTrayAllowed(),
   onClick: () => {
-    if (linuxQuotaPanel?.state.enabled) linuxQuotaPanel.toggle();
+    const linuxPanel = linuxQuotaPanelLifecycle.get();
+    if (linuxPanel?.state.enabled) linuxPanel.toggle();
     else focusMainWindow();
   },
   onError: (error) => {
@@ -4335,7 +4351,12 @@ function minimizeWindow(window: BrowserWindow): void {
     ensureTray: () => {
       const ready = linuxTray.ensure();
       if (ready) ensureLinuxQuotaPanel();
-      else void probeLinuxStatusNotifierWatcher({ forceRefresh: true });
+      else {
+        void probeLinuxStatusNotifierState({ forceRefresh: true }).then((state) => {
+          if (state === 'absent' || isQuitting) return;
+          if (linuxTray.ensure()) ensureLinuxQuotaPanel();
+        });
+      }
       return ready;
     },
     onTrayError: () => {
@@ -5030,7 +5051,7 @@ const createWindow = () => {
     }
     resourceUsageWindowController.destroyWindow();
     windowsQuotaPanel?.destroyWindow();
-    linuxQuotaPanel?.destroyWindow();
+    linuxQuotaPanelLifecycle.onMainWindowClosed();
     remoteDesktopViewerWindows.reset();
     cloudLoginWindowLifecycle.destroy();
     rsbWindowController.destroyWindow();
@@ -5103,8 +5124,8 @@ const createWindow = () => {
   // StatusNotifierWatcher); Wayland needs a watcher host, so it waits for the probe.
   if (process.platform === 'linux') {
     if (linuxSessionHasXEmbedTrayFallback()) linuxTray.ensure();
-    void probeLinuxStatusNotifierWatcher().then((available) => {
-      if (!available || isQuitting) return;
+    void probeLinuxStatusNotifierState().then((state) => {
+      if (state === 'absent' || isQuitting) return;
       if (linuxTray.ensure()) ensureLinuxQuotaPanel();
     });
   }
@@ -5238,7 +5259,7 @@ const createWindow = () => {
       );
       resourceUsageWindowController.prewarm();
       windowsQuotaPanel?.prewarm();
-      linuxQuotaPanel?.prewarm();
+      linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );

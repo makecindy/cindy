@@ -67,3 +67,64 @@ export function createLinuxTrayController<TMenu>(deps: LinuxTrayDependencies<TMe
     dispose,
   };
 }
+
+export interface LinuxQuotaPanelLike {
+  prewarm(): void;
+  destroyWindow(): void;
+  dispose(): void;
+}
+
+export interface LinuxQuotaPanelLifecycleDependencies<TPanel extends LinuxQuotaPanelLike> {
+  isSupported(): boolean;
+  isQuitting(): boolean;
+  isTrayActive(): boolean;
+  hasStatusNotifierHost(): boolean;
+  hasLiveMainWindow(): boolean;
+  createPanel(): TPanel;
+  onPanelCreated(): void;
+}
+
+/**
+ * Own the Linux quota overview panel alongside the main window's auxiliary
+ * prewarm phase: panels created during startup wait for the post-reveal
+ * prewarm signal, while panels created lazily after the tray host appears
+ * prewarm immediately once the main window is ready.
+ */
+export function createLinuxQuotaPanelLifecycle<TPanel extends LinuxQuotaPanelLike>(
+  deps: LinuxQuotaPanelLifecycleDependencies<TPanel>,
+) {
+  let panel: TPanel | null = null;
+  let prewarmReady = false;
+
+  return {
+    get(): TPanel | null {
+      return panel;
+    },
+    ensure(): TPanel | null {
+      if (!deps.isSupported() || deps.isQuitting() || !deps.isTrayActive()) return null;
+      if (!deps.hasStatusNotifierHost()) return null;
+      if (panel) return panel;
+      panel = deps.createPanel();
+      deps.onPanelCreated();
+      if (prewarmReady && deps.hasLiveMainWindow()) {
+        panel.prewarm();
+      }
+      return panel;
+    },
+    markMainWindowPrewarmReady(): void {
+      if (deps.isQuitting() || !deps.hasLiveMainWindow()) return;
+      prewarmReady = true;
+      panel?.prewarm();
+    },
+    onMainWindowClosed(): void {
+      prewarmReady = false;
+      panel?.destroyWindow();
+    },
+    dispose(): void {
+      prewarmReady = false;
+      const previous = panel;
+      panel = null;
+      previous?.dispose();
+    },
+  };
+}

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createLinuxTrayController } from '../linuxTrayLifecycle';
+import {
+  createLinuxQuotaPanelLifecycle,
+  createLinuxTrayController,
+} from '../linuxTrayLifecycle';
 
 function harness() {
   let destroyed = false;
@@ -125,5 +128,99 @@ describe('Linux tray lifetime', () => {
     expect(controller.ensure()).toBe(false);
     expect(controller.isActive()).toBe(false);
     expect(tray.destroy).toHaveBeenCalledOnce();
+  });
+});
+
+// 依据：评审 #14381 (PRRT_kwDOTgdRUs696cTF) 指出托盘宿主晚于 Cindy 启动、经设置 IPC 迟创建 Linux 额度面板时，
+// 主窗口一次性 prewarm 定时器已触发，必须补调 prewarm() 以启动 QuotaPanelController 与隐藏预热窗口。
+// 覆盖缺口：此前无 Linux 额度面板生命周期管理与迟创建预热测试。
+// 最小失败输入：先 markMainWindowPrewarmReady() 再 ensure() 创建面板，验证 prewarm() 立刻被调用。
+// tier: unit。
+describe('Linux quota panel lifecycle', () => {
+  function panelHarness() {
+    let trayActive = false;
+    let snwAvailable = false;
+    let mainWindowLive = true;
+    let quitting = false;
+    const panels: Array<{
+      prewarm: ReturnType<typeof vi.fn>;
+      destroyWindow: ReturnType<typeof vi.fn>;
+      dispose: ReturnType<typeof vi.fn>;
+    }> = [];
+    const onPanelCreated = vi.fn();
+    const lifecycle = createLinuxQuotaPanelLifecycle({
+      isSupported: () => true,
+      isQuitting: () => quitting,
+      isTrayActive: () => trayActive,
+      hasStatusNotifierHost: () => snwAvailable,
+      hasLiveMainWindow: () => mainWindowLive,
+      createPanel: () => {
+        const panel = {
+          prewarm: vi.fn(),
+          destroyWindow: vi.fn(),
+          dispose: vi.fn(),
+        };
+        panels.push(panel);
+        return panel;
+      },
+      onPanelCreated,
+    });
+    return {
+      lifecycle,
+      panels,
+      onPanelCreated,
+      setTrayActive: (v: boolean) => {
+        trayActive = v;
+      },
+      setSnwAvailable: (v: boolean) => {
+        snwAvailable = v;
+      },
+      setMainWindowLive: (v: boolean) => {
+        mainWindowLive = v;
+      },
+      setQuitting: (v: boolean) => {
+        quitting = v;
+      },
+    };
+  }
+
+  it('defers prewarm during startup until main window prewarm fires, then prewarms immediately on late creation', () => {
+    const early = panelHarness();
+    early.setTrayActive(true);
+    early.setSnwAvailable(true);
+
+    const earlyPanel = early.lifecycle.ensure();
+    expect(earlyPanel).not.toBeNull();
+    expect(early.onPanelCreated).toHaveBeenCalledOnce();
+    expect(earlyPanel?.prewarm).not.toHaveBeenCalled();
+
+    early.lifecycle.markMainWindowPrewarmReady();
+    expect(earlyPanel?.prewarm).toHaveBeenCalledOnce();
+
+    // Late creation: tray host appears after main window prewarm already ran.
+    const late = panelHarness();
+    late.lifecycle.markMainWindowPrewarmReady();
+    expect(late.lifecycle.get()).toBeNull();
+
+    late.setTrayActive(true);
+    late.setSnwAvailable(true);
+    const latePanel = late.lifecycle.ensure();
+    expect(latePanel).not.toBeNull();
+    expect(late.onPanelCreated).toHaveBeenCalledOnce();
+    expect(latePanel?.prewarm).toHaveBeenCalledOnce();
+
+    // Repeated ensure() reuses the panel without calling prewarm again.
+    expect(late.lifecycle.ensure()).toBe(latePanel);
+    expect(latePanel?.prewarm).toHaveBeenCalledOnce();
+
+    // Closing the main window clears prewarm readiness and destroys the hidden panel window.
+    late.setMainWindowLive(false);
+    late.lifecycle.onMainWindowClosed();
+    expect(latePanel?.destroyWindow).toHaveBeenCalledOnce();
+
+    // After main window recreates and marks prewarm ready again, the panel prewarms once more.
+    late.setMainWindowLive(true);
+    late.lifecycle.markMainWindowPrewarmReady();
+    expect(latePanel?.prewarm).toHaveBeenCalledTimes(2);
   });
 });

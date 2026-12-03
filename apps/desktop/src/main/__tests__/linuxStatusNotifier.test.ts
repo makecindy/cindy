@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  getLinuxStatusNotifierState,
   isLinuxStatusNotifierAvailable,
+  isLinuxStatusNotifierTrayAllowed,
+  linuxSessionHasXEmbedTrayFallback,
+  probeLinuxStatusNotifierState,
   probeLinuxStatusNotifierWatcher,
-  resetLinuxStatusNotifierCacheForTest, linuxSessionHasXEmbedTrayFallback } from '../linuxStatusNotifier';
+  resetLinuxStatusNotifierCacheForTest,
+} from '../linuxStatusNotifier';
 
 // 依据：B6 要求仅在检测到 org.kde.StatusNotifierWatcher 时启用 Linux 托盘与额度卡片，
 // 且外部命令只能走固定绝对路径（禁止 PATH 查找）。覆盖缺口：此前无任何 SNW 探测实现与测试。
@@ -184,6 +189,62 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
         forceRefresh: true,
       }),
     ).resolves.toBe(true);
+  });
+
+  // 依据：评审 #14381 (PRRT_kwDOTgdRUs696cTA) 指出仅查 /usr/bin 且将全工具 ENOENT 等同于无宿主会导致 NixOS 等
+  // Wayland 环境丢失原有托盘与最小化入口。覆盖缺口：此前只测了 /usr/bin/* 路径，未测其他可信系统目录及全工具缺失状态。
+  // 最小失败输入：/usr/bin/* 全部 ENOENT 且 /run/current-system/sw/bin/gdbus 可用，或所有可信路径均 ENOENT。
+  // tier: unit。
+  it('finds D-Bus tools in other trusted system directories such as NixOS /run/current-system/sw/bin', async () => {
+    const enoent = Object.assign(new Error('not found'), { code: 'ENOENT' });
+    const run = vi.fn(async (executable: string, args: string[]) => {
+      if (executable !== '/run/current-system/sw/bin/gdbus') throw enoent;
+      if (args.includes('org.freedesktop.DBus.NameHasOwner')) return '(true,)\n';
+      return '(<true>,)\n';
+    });
+
+    await expect(
+      probeLinuxStatusNotifierState({
+        platform: 'linux',
+        env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
+        run,
+        forceRefresh: true,
+      }),
+    ).resolves.toBe('available');
+    expect(getLinuxStatusNotifierState()).toBe('available');
+    expect(isLinuxStatusNotifierAvailable()).toBe(true);
+    expect(isLinuxStatusNotifierTrayAllowed()).toBe(true);
+  });
+
+  it('distinguishes missing probe tools (unknown) from confirmed absent tray host', async () => {
+    const enoent = Object.assign(new Error('not found'), { code: 'ENOENT' });
+    const allMissing = vi.fn().mockRejectedValue(enoent);
+
+    await expect(
+      probeLinuxStatusNotifierState({
+        platform: 'linux',
+        env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
+        run: allMissing,
+        forceRefresh: true,
+      }),
+    ).resolves.toBe('unknown');
+    expect(getLinuxStatusNotifierState()).toBe('unknown');
+    expect(isLinuxStatusNotifierAvailable()).toBe(false);
+    expect(isLinuxStatusNotifierTrayAllowed()).toBe(true);
+
+    // Confirmed absence via an executable probe tool still blocks ghost Wayland trays.
+    const confirmedAbsent = vi.fn().mockResolvedValueOnce('(false,)\n');
+    await expect(
+      probeLinuxStatusNotifierState({
+        platform: 'linux',
+        env: { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' },
+        run: confirmedAbsent,
+        forceRefresh: true,
+      }),
+    ).resolves.toBe('absent');
+    expect(getLinuxStatusNotifierState()).toBe('absent');
+    expect(isLinuxStatusNotifierAvailable()).toBe(false);
+    expect(isLinuxStatusNotifierTrayAllowed()).toBe(false);
   });
 });
 

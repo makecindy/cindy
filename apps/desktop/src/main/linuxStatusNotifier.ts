@@ -11,11 +11,17 @@ const PROBE_TIMEOUT_MS = 1_500;
 const PROBE_MAX_BUFFER = 4_096;
 const CACHE_TTL_MS = 30_000;
 
-// Fixed system absolute paths only; never resolve via PATH.
-const GDBUS_PATH = '/usr/bin/gdbus';
-const BUSCTL_PATH = '/usr/bin/busctl';
-const DBUS_SEND_PATH = '/usr/bin/dbus-send';
+// Fixed trusted system directories only; never resolve via PATH.
+const TRUSTED_SYSTEM_BIN_DIRS = [
+  '/usr/bin',
+  '/bin',
+  '/usr/local/bin',
+  '/run/current-system/sw/bin',
+  '/nix/var/nix/profiles/default/bin',
+  '/run/current-system/profile/bin',
+] as const;
 
+export type LinuxStatusNotifierProbeState = 'available' | 'absent' | 'unknown';
 export type DbusProbeRunner = (executable: string, args: string[]) => Promise<string>;
 
 export interface StatusNotifierProbeOptions {
@@ -26,9 +32,9 @@ export interface StatusNotifierProbeOptions {
   now?: () => number;
 }
 
-let cachedAvailable = false;
+let cachedState: LinuxStatusNotifierProbeState | null = null;
 let cachedAt = 0;
-let inFlight: Promise<boolean> | null = null;
+let inFlight: Promise<LinuxStatusNotifierProbeState> | null = null;
 
 function isMissingBinaryError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -47,10 +53,13 @@ function defaultRunner(env: NodeJS.ProcessEnv): DbusProbeRunner {
   };
 }
 
-async function probeWithGdbus(run: DbusProbeRunner): Promise<boolean | 'missing'> {
+async function probeWithGdbus(
+  executable: string,
+  run: DbusProbeRunner,
+): Promise<boolean | 'missing'> {
   let ownedOut: string;
   try {
-    ownedOut = await run(GDBUS_PATH, [
+    ownedOut = await run(executable, [
       'call',
       '--session',
       '--dest',
@@ -66,7 +75,7 @@ async function probeWithGdbus(run: DbusProbeRunner): Promise<boolean | 'missing'
   }
   if (!/\(\s*true\s*,?\s*\)/.test(ownedOut)) return false;
   try {
-    const hostOut = await run(GDBUS_PATH, [
+    const hostOut = await run(executable, [
       'call',
       '--session',
       '--dest',
@@ -87,10 +96,13 @@ async function probeWithGdbus(run: DbusProbeRunner): Promise<boolean | 'missing'
   }
 }
 
-async function probeWithBusctl(run: DbusProbeRunner): Promise<boolean | 'missing'> {
+async function probeWithBusctl(
+  executable: string,
+  run: DbusProbeRunner,
+): Promise<boolean | 'missing'> {
   let ownedOut: string;
   try {
-    ownedOut = await run(BUSCTL_PATH, [
+    ownedOut = await run(executable, [
       '--user',
       'call',
       'org.freedesktop.DBus',
@@ -105,7 +117,7 @@ async function probeWithBusctl(run: DbusProbeRunner): Promise<boolean | 'missing
   }
   if (!/\bb\s+true\b/.test(ownedOut)) return false;
   try {
-    const hostOut = await run(BUSCTL_PATH, [
+    const hostOut = await run(executable, [
       '--user',
       'get-property',
       STATUS_NOTIFIER_BUS_NAME,
@@ -120,10 +132,13 @@ async function probeWithBusctl(run: DbusProbeRunner): Promise<boolean | 'missing
   }
 }
 
-async function probeWithDbusSend(run: DbusProbeRunner): Promise<boolean> {
+async function probeWithDbusSend(
+  executable: string,
+  run: DbusProbeRunner,
+): Promise<boolean | 'missing'> {
   let ownedOut: string;
   try {
-    ownedOut = await run(DBUS_SEND_PATH, [
+    ownedOut = await run(executable, [
       '--session',
       '--print-reply=literal',
       '--dest=org.freedesktop.DBus',
@@ -131,12 +146,12 @@ async function probeWithDbusSend(run: DbusProbeRunner): Promise<boolean> {
       'org.freedesktop.DBus.NameHasOwner',
       `string:${STATUS_NOTIFIER_BUS_NAME}`,
     ]);
-  } catch {
-    return false;
+  } catch (error) {
+    return isMissingBinaryError(error) ? 'missing' : false;
   }
   if (!/\bboolean\s+true\b/.test(ownedOut)) return false;
   try {
-    const hostOut = await run(DBUS_SEND_PATH, [
+    const hostOut = await run(executable, [
       '--session',
       '--print-reply=literal',
       `--dest=${STATUS_NOTIFIER_BUS_NAME}`,
@@ -156,40 +171,46 @@ async function probeWithDbusSend(run: DbusProbeRunner): Promise<boolean> {
 
 /**
  * Asynchronously probe whether the Linux session D-Bus has an active
- * `org.kde.StatusNotifierWatcher` tray host.
+ * `org.kde.StatusNotifierWatcher` tray host, distinguishing confirmed absence
+ * (`absent`) from an environment where no fixed-path D-Bus CLI probe binary
+ * is installed (`unknown`).
  *
- * Uses only fixed system binary paths and never performs synchronous I/O.
+ * Uses only fixed trusted system binary paths and never performs synchronous I/O.
  */
-export async function probeLinuxStatusNotifierWatcher(
+export async function probeLinuxStatusNotifierState(
   options: StatusNotifierProbeOptions = {},
-): Promise<boolean> {
+): Promise<LinuxStatusNotifierProbeState> {
   const platform = options.platform ?? process.platform;
   const now = options.now ?? Date.now;
   if (platform !== 'linux') {
-    cachedAvailable = false;
+    cachedState = 'absent';
     cachedAt = now();
-    return false;
+    return 'absent';
   }
 
   const useCache = !options.forceRefresh && !options.run;
-  if (useCache && cachedAt > 0 && now() - cachedAt < CACHE_TTL_MS) {
-    return cachedAvailable;
+  if (useCache && cachedState !== null && cachedAt > 0 && now() - cachedAt < CACHE_TTL_MS) {
+    return cachedState;
   }
   if (useCache && inFlight) {
     return inFlight;
   }
 
   const run = options.run ?? defaultRunner(options.env ?? process.env);
-  const execute = (async () => {
-    const gdbusResult = await probeWithGdbus(run);
-    if (gdbusResult !== 'missing') return gdbusResult;
-    const busctlResult = await probeWithBusctl(run);
-    if (busctlResult !== 'missing') return busctlResult;
-    return probeWithDbusSend(run);
-  })().then((available) => {
-    cachedAvailable = available;
+  const execute = (async (): Promise<LinuxStatusNotifierProbeState> => {
+    for (const dir of TRUSTED_SYSTEM_BIN_DIRS) {
+      const gdbusResult = await probeWithGdbus(`${dir}/gdbus`, run);
+      if (gdbusResult !== 'missing') return gdbusResult ? 'available' : 'absent';
+      const busctlResult = await probeWithBusctl(`${dir}/busctl`, run);
+      if (busctlResult !== 'missing') return busctlResult ? 'available' : 'absent';
+      const dbusSendResult = await probeWithDbusSend(`${dir}/dbus-send`, run);
+      if (dbusSendResult !== 'missing') return dbusSendResult ? 'available' : 'absent';
+    }
+    return 'unknown';
+  })().then((state) => {
+    cachedState = state;
     cachedAt = now();
-    return available;
+    return state;
   });
 
   if (!useCache) return execute;
@@ -200,14 +221,38 @@ export async function probeLinuxStatusNotifierWatcher(
   return inFlight;
 }
 
-/** Synchronous view of the latest async `org.kde.StatusNotifierWatcher` probe. */
+/**
+ * Asynchronously probe whether the Linux session D-Bus has a confirmed active
+ * `org.kde.StatusNotifierWatcher` tray host.
+ */
+export async function probeLinuxStatusNotifierWatcher(
+  options: StatusNotifierProbeOptions = {},
+): Promise<boolean> {
+  return (await probeLinuxStatusNotifierState(options)) === 'available';
+}
+
+/** Synchronous view of the latest async `org.kde.StatusNotifierWatcher` probe state. */
+export function getLinuxStatusNotifierState(): LinuxStatusNotifierProbeState | null {
+  return cachedState;
+}
+
+/** Synchronous view of whether a `StatusNotifierWatcher` host was confirmed active. */
 export function isLinuxStatusNotifierAvailable(): boolean {
-  return cachedAvailable;
+  return cachedState === 'available';
+}
+
+/**
+ * Synchronous gate for creating the Linux tray icon on Wayland: allowed when a
+ * StatusNotifierWatcher host is confirmed active OR when probe tools are absent
+ * (`unknown`), so missing CLI utilities never suppress a working Electron tray.
+ */
+export function isLinuxStatusNotifierTrayAllowed(): boolean {
+  return cachedState === 'available' || cachedState === 'unknown';
 }
 
 /** @internal Unit-test helper to clear cached probe state. */
 export function resetLinuxStatusNotifierCacheForTest(): void {
-  cachedAvailable = false;
+  cachedState = null;
   cachedAt = 0;
   inFlight = null;
 }
