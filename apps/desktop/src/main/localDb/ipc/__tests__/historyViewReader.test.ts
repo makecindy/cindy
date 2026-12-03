@@ -1,8 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { throwIpcError } from '../../../utils/ipcValidate';
 import { createHistoryViewReader } from '../historyViewReader';
 import { withHistoryArtifacts } from '../historyViewOutline';
 import { historyViewLeaves, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
+// Every settled page starts an unref expiry timer, even in non-TTL cases.
+// Own those timers per test so finished readers cannot retain page fixtures
+// across cases. Real-clock GC acceptance remains a separate resource probe.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+});
+afterEach(() => {
+  try {
+    vi.clearAllTimers();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function row(n: number, role = 'thinking'): HistoryMessageSource {
   return { id: String(n), clientId: `c${n}`, rowid: n, role, content: 'body '.repeat(200), createdAt: new Date(1700000000000 + n).toISOString() };
 }
@@ -82,7 +97,6 @@ describe('host history view', () => {
   // reader's expiry lifecycle without DB polling; GC reachability is checked in
   // a separate resource probe, not through a test-only cache export.
   it('expires idle pages on one unref timer without refreshing or extending cache hits', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const timers = vi.spyOn(globalThis, 'setTimeout');
     try {
       const source = [row(0, 'user'), row(1, 'assistant')];
@@ -105,71 +119,60 @@ describe('host history view', () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       timers.mockRestore();
-      vi.useRealTimers();
     }
   });
   it('expires superseded revisions independently of LRU hits and wall-clock changes', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
-    try {
-      const source = [row(0, 'user'), row(1, 'assistant')];
-      const base = reader(source);
-      let revision = 'owner:1';
-      const api = createHistoryViewReader({ list: base.list, outline: base.list,
-        hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
-        revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
-      await api.page('s', undefined, true);
-      vi.advanceTimersByTime(10_000);
-      revision = 'owner:2';
-      const second = await api.page('s', undefined, true);
-      vi.setSystemTime(Date.now() - 86_400_000);
-      vi.advanceTimersByTime(20_000);
-      expect(base.list).toHaveBeenCalledTimes(2);
-      expect(await api.page('s', undefined, true)).toBe(second);
-      expect(vi.getTimerCount()).toBe(1); // revision 1 expired; revision 2 still valid
-      vi.setSystemTime(Date.now() + 172_800_000);
-      expect(await api.page('s', undefined, true)).toBe(second);
-      vi.advanceTimersByTime(10_000);
-      expect(vi.getTimerCount()).toBe(0); // old keys cannot leave a timer behind
-      expect(base.list).toHaveBeenCalledTimes(2);
-      expect(await api.page('s', undefined, true)).not.toBe(second);
-      expect(base.list).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
-    }
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    let revision = 'owner:1';
+    const api = createHistoryViewReader({ list: base.list, outline: base.list,
+      hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false });
+    await api.page('s', undefined, true);
+    vi.advanceTimersByTime(10_000);
+    revision = 'owner:2';
+    const second = await api.page('s', undefined, true);
+    vi.setSystemTime(Date.now() - 86_400_000);
+    vi.advanceTimersByTime(20_000);
+    expect(base.list).toHaveBeenCalledTimes(2);
+    expect(await api.page('s', undefined, true)).toBe(second);
+    expect(vi.getTimerCount()).toBe(1); // revision 1 expired; revision 2 still valid
+    vi.setSystemTime(Date.now() + 172_800_000);
+    expect(await api.page('s', undefined, true)).toBe(second);
+    vi.advanceTimersByTime(10_000);
+    expect(vi.getTimerCount()).toBe(0); // old keys cannot leave a timer behind
+    expect(base.list).toHaveBeenCalledTimes(2);
+    expect(await api.page('s', undefined, true)).not.toBe(second);
+    expect(base.list).toHaveBeenCalledTimes(3);
   });
   it('keeps LRU capacity and cancels only the reader whose live invalidation empties its cache', async () => {
-    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
-    try {
-      const source = [row(0, 'user'), row(1, 'assistant')];
-      const base = reader(source);
-      let live: HistoryMessageSource[] = [];
-      const makeReader = () => createHistoryViewReader({ list: base.list, outline: base.list,
-        hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
-        revision: async () => 'owner:1', anchor: async (_sid, id) => source.find(r => r.id === id)!,
-        running: () => false, live: () => live });
-      const a = makeReader(), b = makeReader();
-      for (let i = 0; i < 9; i++) await a.page(`s${i}`, undefined, true);
-      expect(vi.getTimerCount()).toBe(1);
-      await a.page('s8', undefined, true);
-      expect(base.list).toHaveBeenCalledTimes(9);
-      await a.page('s0', undefined, true); // oldest of nine was evicted
-      expect(base.list).toHaveBeenCalledTimes(10);
-      await b.page('s0', undefined, true);
-      expect(vi.getTimerCount()).toBe(2);
-      live = [{ ...row(2, 'assistant'), id: 'history-live:a' }];
-      await b.page('s0', undefined, true);
-      expect(base.list).toHaveBeenCalledTimes(12);
-      expect(vi.getTimerCount()).toBe(1); // b no longer has a settled page
-      vi.advanceTimersByTime(30_000);
-      expect(vi.getTimerCount()).toBe(0);
-      expect(base.list).toHaveBeenCalledTimes(12);
-      live = [];
-      await a.page('s8', undefined, true);
-      expect(base.list).toHaveBeenCalledTimes(13);
-      expect(vi.getTimerCount()).toBe(1); // expiry permits a new bounded cache
-    } finally {
-      vi.useRealTimers();
-    }
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    let live: HistoryMessageSource[] = [];
+    const makeReader = () => createHistoryViewReader({ list: base.list, outline: base.list,
+      hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => 'owner:1', anchor: async (_sid, id) => source.find(r => r.id === id)!,
+      running: () => false, live: () => live });
+    const a = makeReader(), b = makeReader();
+    for (let i = 0; i < 9; i++) await a.page(`s${i}`, undefined, true);
+    expect(vi.getTimerCount()).toBe(1);
+    await a.page('s8', undefined, true);
+    expect(base.list).toHaveBeenCalledTimes(9);
+    await a.page('s0', undefined, true); // oldest of nine was evicted
+    expect(base.list).toHaveBeenCalledTimes(10);
+    await b.page('s0', undefined, true);
+    expect(vi.getTimerCount()).toBe(2);
+    live = [{ ...row(2, 'assistant'), id: 'history-live:a' }];
+    await b.page('s0', undefined, true);
+    expect(base.list).toHaveBeenCalledTimes(12);
+    expect(vi.getTimerCount()).toBe(1); // b no longer has a settled page
+    vi.advanceTimersByTime(30_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(base.list).toHaveBeenCalledTimes(12);
+    live = [];
+    await a.page('s8', undefined, true);
+    expect(base.list).toHaveBeenCalledTimes(13);
+    expect(vi.getTimerCount()).toBe(1); // expiry permits a new bounded cache
   });
   // A folded live row hides its id inside the work summary, not in `messages`.
   // Such a page must not be cached either: the run can be cancelled and the
@@ -249,41 +252,35 @@ describe('host history view', () => {
   // than the TTL rereads so transient degradation (e.g. image restore failures)
   // self-heals instead of being pinned forever.
   it('never caches pages with live-projected rows or a moved revision, and expires settled pages by TTL', async () => {
-    // Install the elapsed clock before insertion so all deadlines share it.
-    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
-    try {
-      const source = [row(0, 'user'), row(1, 'assistant')];
-      const base = reader(source);
-      const list = vi.fn(base.list);
-      let revision = 'owner-a:1';
-      const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
-        revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
-        isVolatileItemId: id => id.startsWith('history-live:') });
-      // Live row projected into the page: settle it, then reread — never cached.
-      const liveBase = reader([...source, { ...row(2, 'user'), id: 'history-live:x' }]);
-      list.mockImplementationOnce((...args: Parameters<typeof base.list>) => liveBase.list(...args)).mockImplementationOnce(base.list);
-      await api.page('s', undefined, true);
-      await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(2); // volatile page not cached
-      // Revision moves while the read is in flight: the settled key is dead on arrival.
-      revision = 'owner-a:3';
-      list.mockImplementationOnce(async (...args: Parameters<typeof base.list>) => {
-        const result = await base.list(...args);
-        revision = 'owner-a:4';
-        return result;
-      });
-      await api.page('s', undefined, true);
-      await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(4); // stale key not cached
-      // A clean page caches, but only for the TTL window.
-      await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(4); // clean page from the segment above still cached
-      vi.advanceTimersByTime(31_000);
-      await api.page('s', undefined, true);
-      expect(list).toHaveBeenCalledTimes(5); // TTL expiry rereads
-    } finally {
-      vi.useRealTimers();
-    }
+    const source = [row(0, 'user'), row(1, 'assistant')];
+    const base = reader(source);
+    const list = vi.fn(base.list);
+    let revision = 'owner-a:1';
+    const api = createHistoryViewReader({ list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => revision, anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+      isVolatileItemId: id => id.startsWith('history-live:') });
+    // Live row projected into the page: settle it, then reread — never cached.
+    const liveBase = reader([...source, { ...row(2, 'user'), id: 'history-live:x' }]);
+    list.mockImplementationOnce((...args: Parameters<typeof base.list>) => liveBase.list(...args)).mockImplementationOnce(base.list);
+    await api.page('s', undefined, true);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(2); // volatile page not cached
+    // Revision moves while the read is in flight: the settled key is dead on arrival.
+    revision = 'owner-a:3';
+    list.mockImplementationOnce(async (...args: Parameters<typeof base.list>) => {
+      const result = await base.list(...args);
+      revision = 'owner-a:4';
+      return result;
+    });
+    await api.page('s', undefined, true);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(4); // stale key not cached
+    // A clean page caches, but only for the TTL window.
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(4); // clean page from the segment above still cached
+    vi.advanceTimersByTime(31_000);
+    await api.page('s', undefined, true);
+    expect(list).toHaveBeenCalledTimes(5); // TTL expiry rereads
   });
   // Unit: the cache must not serve a running task (live rows change without
   // writes) and must not pin a failed read.
