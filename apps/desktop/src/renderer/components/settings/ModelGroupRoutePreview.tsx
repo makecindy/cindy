@@ -60,8 +60,12 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
     if (target?.strategy !== 'expiring') return shown.trace;
     const rank = (entry: (typeof shown.trace)[number]) => {
       if (entry.state === 'picked') return 0;
-      if (entry.state === 'standby') return entry.why === 'paygReserve' ? 2 : 1;
-      return 3;
+      if (entry.state === 'standby') {
+        if (entry.why === 'paygReserve' || entry.why === 'tierReserve') return 3;
+        if (entry.why === 'secondaryReserve') return 2;
+        return 1;
+      }
+      return 4;
     };
     return shown.trace
       .map((entry, index) => ({ entry, index }))

@@ -1673,6 +1673,7 @@ export function useControlledRemotePluginEngines(input: {
   pushRefreshActive: boolean;
   /** True when the model picker is open and should discover all remote/shared sources. */
   discoverAll?: boolean;
+  refreshOnDiscoveryOpen?: boolean;
   invoke: RemoteInvoke | null;
   remoteCatalogs?: readonly RemoteAgentCatalog[];
   keepDeviceIds?: readonly string[];
@@ -1750,11 +1751,15 @@ export function useControlledRemotePluginEngines(input: {
   }, [active, controlledDeviceId, discoverAll, input.invoke, keepKey]);
 
   const lastInvalidationVersionRef = useRef(currentInvalidationVersion);
+  const openDiscoveryDevice = useRef<string | null>(null);
   useEffect(() => {
+    const openingDevice = visible && discoverAll && input.refreshOnDiscoveryOpen ? controlledDeviceId : null;
+    const force = openingDevice !== null && openingDevice !== openDiscoveryDevice.current;
+    openDiscoveryDevice.current = openingDevice;
     if (!visible) return;
-    fetchAll(false, () => hasActiveControlledReader(controlledDeviceId), false);
+    fetchAll(force, () => hasActiveControlledReader(controlledDeviceId), false);
     lastInvalidationVersionRef.current = currentInvalidationVersion;
-  }, [visible, controlledDeviceId, fetchAll, input.connectionEpoch]);
+  }, [visible, controlledDeviceId, fetchAll, input.connectionEpoch, discoverAll, input.refreshOnDiscoveryOpen]);
 
   useEffect(() => {
     if (!visible) return;
@@ -1822,6 +1827,14 @@ export function usePluginEngineFor(
   agentDeviceId?: string | null,
 ): MobilePluginEngine | null {
   useSyncExternalStore(subscribe, getVersion, getVersion);
+  return resolveCachedPluginEngine(deviceId, providerId, agentDeviceId);
+}
+
+export function resolveCachedPluginEngine(
+  deviceId: string | null | undefined,
+  providerId: string | null | undefined,
+  agentDeviceId?: string | null,
+): MobilePluginEngine | null {
   if (agentDeviceId && deviceId && agentDeviceId !== deviceId) {
     const controlled = findPluginEngine(
       getCachedControlledPluginEngines(deviceId, agentDeviceId),

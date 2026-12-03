@@ -8,19 +8,8 @@
  */
 import { quotaLevelFromRemaining, type QuotaLevel } from '@cindy/maker-shared/quota-level';
 
-const percent = (value: number): number => Math.round(Math.max(0, Math.min(100, value)));
-
-/** 几个窗口各自的剩余百分比里最紧的那个；一个可用的读数都没有时为 null。调用方先去掉已过重置时刻的窗口。 */
-export function tightestRemainingPercent(remaining: readonly (number | null | undefined)[]): number | null {
-  const values = remaining.filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  return values.length > 0 ? percent(Math.min(...values)) : null;
-}
-
-/** 几个成员各自余额的平均；读不到的成员不算，全都读不到时为 null。 */
-export function averageRemainingPercent(members: readonly (number | null | undefined)[]): number | null {
-  const values = members.filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  return values.length > 0 ? percent(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
-}
+// 算法在各端共用的模块里(Mobile 的选择器与任务菜单用同一份)，这里只转出来给 Desktop 的界面用。
+export { averageRemainingPercent, tightestRemainingPercent } from '@cindy/maker-shared/mixed-balance';
 
 /** 这个剩余百分比该按哪一档着色。 */
 export function remainingQuotaLevel(remainingPercent: number): QuotaLevel {

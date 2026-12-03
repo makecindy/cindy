@@ -19,6 +19,7 @@ export interface ScheduleSidebarIndexRun {
   canSwitchPluginEngine?: true;
   failureKind?: 'precheck' | 'rate-limit' | 'execution';
   preRunBlocked?: true;
+  preRunTransientQuiet?: true;
   errorMsg?: string;
   failureRecovered?: boolean;
   missingPlugin?: ScheduleMissingPlugin;

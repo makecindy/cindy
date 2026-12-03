@@ -54,7 +54,7 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   // 接受的存在性披露，只读元数据不因此回退为逐次审批或统一成 NOT_FOUND。
   'cindy::ghost_info',
   'cindy::ghost_manual',
-  // Query stays local; market discovery fetches catalog metadata without reconciliation.
+  // Market discovery fetches catalog metadata without reconciliation.
   'cindy::ghost_market_search',
   'cindy::ghost_forge_guide',
   'cindy_browser::list_tools',
@@ -303,7 +303,18 @@ export function getDesktopMcpToolApprovalPolicy(
       return typeof action !== 'string' || ['recipe', 'upload', 'setBackend', 'batch'].includes(action);
     }))) return 'prompt-each-time';
   }
-  if (serverName === 'cindy' && toolName === 'ghost_market_install') return 'prompt-each-time';
+  if (serverName === 'cindy' && (toolName === 'ghost_market_install' || toolName === 'ghost_market_update')) return 'prompt-each-time';
+  if (serverName === 'cindy' && !toolName) {
+    const input = readJsonObject(toolParams);
+    if (input && (('plugin_id' in input && 'release_id' in input) ||
+        ('ghost_id' in input && 'operation' in input))) return 'prompt-each-time';
+  }
+  if (serverName === 'cindy' && (toolName === 'ghost_plugin_settings' || toolName === 'ghost_automation_host')) {
+    const operation = readJsonObject(readJsonObject(toolParams)?.operation);
+    if ((toolName === 'ghost_automation_host' && operation?.action === 'read') ||
+        (toolName === 'ghost_plugin_settings' && operation?.action === 'list')) return 'auto-approve';
+    return 'prompt-each-time';
+  }
   // This bridge multiplexes independent imported connections and commands with
   // their credentials. A server-wide grant for one tool must not authorize other
   // tools/connections. Use the existing per-call policy, including when Codex

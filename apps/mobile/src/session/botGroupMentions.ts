@@ -1,5 +1,5 @@
 import type { BotGroupMemberView, BotGroupMention } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupHumanDisplayName, chatGroupMentionRoster } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupHumanDisplayName, chatGroupMentionRoster, chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
 import { botGroupMentionRanges, resolveBotGroupMentions, splitBotGroupMentionSegments, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 
 // Sent text keeps its original locale and wording across product renames.
@@ -31,7 +31,7 @@ export interface BotGroupMentionContext {
 }
 
 function memberMentionLabels(member: BotGroupMemberView) {
-  return [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name];
+  return [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)];
 }
 
 type MentionRange = { start: number; end: number };
@@ -73,7 +73,7 @@ function confirmedMobileMentionRanges(text: string, context: BotGroupMentionCont
   // member even without a pick. Check all labels, including unaddressed names,
   // so a longer match cannot explain away this occurrence.
   const roster = groups.some(ranges => ranges.length > 1) ? chatGroupMentionRoster(members) : [];
-  const typedLabels = roster.flatMap(member => [member.name, member.nickname || member.displayName || member.name]);
+  const typedLabels = roster.flatMap(member => [member.name, member.nickname || member.displayName || member.name, ...(member.aliases ?? [])]);
   const possibleRanges = roster.length ? rangesFor([...context.labels, ...typedLabels, ...allLabels, ...allBotsLabels]) : [];
   const personal = groups.flatMap((ranges, index) => ranges.length === 1 ? ranges : ranges.filter(range => {
     if (possibleRanges.some(other => overlaps(other, range) && (other.start !== range.start || other.end > range.end))) return false;

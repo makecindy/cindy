@@ -215,7 +215,12 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             rootDir: dialogueWorkspaceRootDir, rootDirs: dialogueWorkspaceRoots,
             async allocateDir(id) { assertCurrent(); return ensureDialogueWorkspaceDir(id, Date.now()); },
           },
-          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload, false); },
+          buildContextPrefix: payload => {
+            assertCurrent();
+            return buildGroupContextPrefix(payload, false, {
+              ownerName: connection.ownerDisplayName(payload.externalKey),
+            });
+          },
           collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
             warn: log.warn,
             resolveGroupHistoryImageFile: request => resolveGroupHistoryImageFile({
@@ -223,6 +228,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             }, request),
           }, ...args),
           telegramCommandMenus: () => buildOfficialBotCommandMenus((key, locale) => i18n.t(key, locale)),
+          resolveOwnerDisplayName: (_connectionId, externalKey) => connection.ownerDisplayName(externalKey),
+          getLocale: i18n.getResolvedMainLocale,
           abortSession: async id => { await ports.input.stop(id, { keepQueue: true, pauseQueue: true }); },
           stopSessionExplicitly: async id => {
             assertCurrent();

@@ -43,6 +43,7 @@ import {
 import {
   findSecondaryWindowForGroupChat,
   findSecondaryWindowForSession,
+  isPrewarmedSecondaryWindow,
   isSecondaryAppWindow,
   queueSecondaryWindowBootGroupNavigation,
   updateSecondaryWindowVisibleSessions,
@@ -161,6 +162,7 @@ import {
   patchAgentIslandMetadata,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
   rollbackAgentIslandUserPrompt,
   requestAgentIslandSessionFocus,
   setAgentIslandAppFocused,
@@ -214,6 +216,8 @@ import {
   type ProtectedFolderKind,
 } from '../file-access/permissions.js';
 import { SessionActivityRelay } from './sessionActivityRelay.js';
+import { SilencedRelayHoldRegistry } from './silencedRelayHold.js';
+import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
 import {
   isLocalSessionHiddenByFallbackRules,
   readAgentIslandSessionSidebarFacts,
@@ -502,6 +506,7 @@ export class AgentIslandService {
     request: Extract<InteractionRequest, { kind: 'permission' }>;
   }>();
   private readonly sessionActivityRelay: SessionActivityRelay;
+  private readonly silencedRelayHolds: SilencedRelayHoldRegistry;
   private permissionResolver: ((requestId: string, decision: AgentIslandPermissionDecision) => boolean) | null = null;
   private shouldDeferCompletion: ((sessionId: string) => boolean) | null = null;
   private layoutPreferenceWriteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -512,6 +517,9 @@ export class AgentIslandService {
   constructor(private readonly deps: AgentIslandServiceDeps) {
     this.sessionActivityRelay = new SessionActivityRelay((payload) => {
       tapWindowBroadcast(SESSION_ACTIVITY_CHANNEL, payload);
+    });
+    this.silencedRelayHolds = new SilencedRelayHoldRegistry(() => {
+      this.publish();
     });
     // lazy t() 闭包跟随 locale 运行时切换,注入一次即可; strings 按当前 locale 缓存并在
     // 初始化和 refreshLocalization() / locale 变更时重建，避免每条流式事件重复构造 26 条文案。
@@ -1153,6 +1161,7 @@ export class AgentIslandService {
     this.clearStreamingPreviewPublishTimer();
     this.flushLayoutPreferenceWrites();
     this.sessionActivityRelay.reset();
+    this.silencedRelayHolds.clear();
     for (const runId of Array.from(this.silencedRunClearTimers.keys())) {
       this.clearSilencedRunTimer(runId);
     }
@@ -1322,9 +1331,13 @@ export class AgentIslandService {
       this.publish();
       return;
     }
+    let releasedRelayHold = false;
     if (!isCompletionDoneEvent(event)) {
       this.clearCompletedSilencedRunForNewActivity(hydrated.sessionId);
       this.deferredCompletions.delete(hydrated.sessionId);
+      if (isRunningStatusEvent(event) || event.type === 'tool_use' || isTerminalAgentErrorEvent(event)) {
+        releasedRelayHold = this.silencedRelayHolds.release(hydrated.sessionId);
+      }
     }
     if (process.platform === 'darwin' && event.type === 'tool_result_full') {
       const data = event.data as { fullText?: string; isError?: boolean } | undefined;
@@ -1340,15 +1353,25 @@ export class AgentIslandService {
       }
     }
     const suppressCompletionAttention = this.isCompletionEventSilenced(hydrated.sessionId, event);
+    const preserveCompletionAttention = suppressCompletionAttention && !this.isGroupLaneEvent(hydrated.sessionId, event) && (
+      event.turnOrigin?.surface === 'im'
+        ? hasAgentIslandSessionAttention(this.state, hydrated.sessionId)
+        : this.hadAttentionBeforeSilencedCompletion(hydrated.sessionId)
+    );
+    const inflightSilencedRunId = suppressCompletionAttention && !preserveCompletionAttention
+      ? this.getInflightSilencedRunId(hydrated.sessionId, event)
+      : null;
+    const preDoneRunningActivity = inflightSilencedRunId
+      ? this.findRunningActivitySnapshot(hydrated.sessionId)
+      : null;
+    if (inflightSilencedRunId && preDoneRunningActivity) {
+      this.silencedRelayHolds.hold(hydrated.sessionId, inflightSilencedRunId, preDoneRunningActivity);
+    }
     const changed = applyAgentIslandEvent(this.state, hydrated, event, now, {
       suppressCompletionAttention,
       // Direct IM sends bypass handleUserPrompt. Running preserves unread in the
       // live state/ledger, so use that state (including any intervening read ack).
-      preserveCompletionAttention: suppressCompletionAttention && !this.isGroupLaneEvent(hydrated.sessionId, event) && (
-        event.turnOrigin?.surface === 'im'
-          ? hasAgentIslandSessionAttention(this.state, hydrated.sessionId)
-          : this.hadAttentionBeforeSilencedCompletion(hydrated.sessionId)
-      ),
+      preserveCompletionAttention,
       allowCompletionAfterTerminalError:
         isRemoteDaemonClosedErrorEvent(event) &&
         this.deps.isPlannedRemoteDaemonClose?.(hydrated.sessionId) === true,
@@ -1356,7 +1379,10 @@ export class AgentIslandService {
     if (suppressCompletionAttention) {
       this.mutedCompletionSoundSessionIds.add(hydrated.sessionId);
     }
-    if (!changed) return;
+    if (!changed) {
+      if (releasedRelayHold) this.publish();
+      return;
+    }
     this.ensureMetadata(hydrated.sessionId);
     if (!suppressCompletionAttention) {
       this.syncSessionAttention(hydrated.sessionId);
@@ -1378,10 +1404,13 @@ export class AgentIslandService {
       return;
     }
     if (event.type === 'notified') {
+      const releasedHold = this.silencedRelayHolds.releaseByRun(event.runId, event.sessionId);
       this.clearSilencedScheduleRun(event.runId);
+      if (releasedHold) this.publish();
       return;
     }
     if (event.type === 'completed' && event.silenced) {
+      const releasedHold = this.silencedRelayHolds.releaseByRun(event.runId, event.sessionId);
       const hadPreviousAttention = event.sessionId ? this.hadAttentionBeforeSilencedCompletion(event.sessionId) : false;
       if (event.sessionId) this.markSilencedScheduleRun(event.runId, event.sessionId);
       const changed = event.sessionId
@@ -1398,11 +1427,14 @@ export class AgentIslandService {
         this.deferredCompletions.suppressAttention(event.sessionId);
       }
       this.scheduleSilencedRunClear(event.runId, SILENCED_COMPLETION_CLEAR_MS);
-      if (changed) this.publish();
+      if (changed || releasedHold) this.publish();
       return;
     }
     if (event.type === 'completed' || event.type === 'failed' || event.type === 'deferred' || event.type === 'skipped') {
+      const sid = 'sessionId' in event ? event.sessionId : undefined;
+      const releasedHold = this.silencedRelayHolds.releaseByRun(event.runId, sid);
       this.clearSilencedScheduleRun(event.runId);
+      if (releasedHold) this.publish();
     }
   }
 
@@ -1471,6 +1503,7 @@ export class AgentIslandService {
       this.restoreInteractionEpoch(hydrated.sessionId, previousInteractionEpoch);
       return false;
     }
+    this.silencedRelayHolds.release(hydrated.sessionId);
     this.ensureMetadata(hydrated.sessionId);
     this.syncSessionAttention(hydrated.sessionId);
     this.publish();
@@ -1560,6 +1593,7 @@ export class AgentIslandService {
       hydrated.sessionId,
       this.isLocalSessionSidebarHidden(hydrated.sessionId),
     );
+    this.silencedRelayHolds.release(hydrated.sessionId);
     applyAgentIslandInteractionRequest(this.state, hydrated, request, Date.now());
     this.ensureMetadata(hydrated.sessionId);
     this.syncSessionAttention(hydrated.sessionId);
@@ -1597,6 +1631,7 @@ export class AgentIslandService {
       hydrated.sessionId,
       this.isLocalSessionSidebarHidden(hydrated.sessionId),
     );
+    this.silencedRelayHolds.release(hydrated.sessionId);
     applyAgentIslandInteractionRequest(
       this.state,
       hydrated,
@@ -1716,6 +1751,7 @@ export class AgentIslandService {
     if (options.reason === 'process-closed') {
       closeAgentIslandSessionPreservingUnread(this.state, sessionId, Date.now());
     } else {
+      this.silencedRelayHolds.release(sessionId);
       this.unreadAttentionGenerationBySession.delete(sessionId);
       this.sidebarFacts.delete(sessionId);
       this.sidebarFactsLoading.delete(sessionId);
@@ -1750,10 +1786,11 @@ export class AgentIslandService {
     this.deferredCompletions.delete(sessionId);
     this.clearDeferredRemoteAuthError(sessionId);
     this.deletePermissionRequestsForSession(sessionId);
+    const hadRelayHold = this.silencedRelayHolds.release(sessionId);
     const hadSession = this.state.sessions.has(sessionId);
     const hadUnread = this.state.remoteUnreadTerminals.has(sessionId);
     removeAgentIslandSession(this.state, sessionId);
-    if (hadSession || hadUnread) this.publish();
+    if (hadSession || hadUnread || hadRelayHold) this.publish();
   }
 
   private advanceInteractionEpoch(sessionId: string): number {
@@ -1914,7 +1951,11 @@ export class AgentIslandService {
    * 快照只投给刚完成列表或共享任务订阅的控制端;不传则沿默认广播通道扇出。
    */
   replaySessionActivity(emit?: (payload: SessionActivityPayload) => void, sessionId?: string): void {
-    this.sessionActivityRelay.replay(this.notificationActivity(this.buildSessionActivityPayload()), emit, sessionId);
+    this.sessionActivityRelay.replay(
+      this.notificationActivity(this.silencedRelayHolds.apply(this.buildSessionActivityPayload())),
+      emit,
+      sessionId,
+    );
   }
 
   /**
@@ -2116,7 +2157,24 @@ export class AgentIslandService {
     return event.agentMeta?.botTaskCoordination === true
       || event.agentMeta?.botPrivateReply === true
       || this.isGroupLaneEvent(sessionId, event)
-      || event.turnOrigin?.surface === 'im' || this.silencedSessionRunIds.has(sessionId);
+      || event.turnOrigin?.surface === 'im'
+      || this.silencedSessionRunIds.has(sessionId)
+      || isSilencedSchedulerTurn(event.turnOrigin);
+  }
+
+  private getInflightSilencedRunId(sessionId: string, event: AgentEvent): string | null {
+    const tracked = this.silencedSessionRunIds.get(sessionId);
+    if (tracked && !this.silencedRunClearTimers.has(tracked)) return tracked;
+    if (isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
+      return event.turnOrigin.runId;
+    }
+    return null;
+  }
+
+  private findRunningActivitySnapshot(sessionId: string): AgentIslandSessionActivity | null {
+    const snapshot = buildAllSessionActivitySnapshots(this.state).find((item) => item.sessionId === sessionId);
+    if (!snapshot || snapshot.phase !== 'running') return null;
+    return toSessionActivity(snapshot);
   }
 
   private isGroupLaneEvent(sessionId: string, event: AgentEvent): boolean {
@@ -2446,12 +2504,14 @@ export class AgentIslandService {
 
   private emitSessionActivityToRenderer(): void {
     const payload = this.buildSessionActivityPayload();
-    this.sessionActivityRelay.publish(this.notificationActivity(payload));
+    this.sessionActivityRelay.publish(this.notificationActivity(this.silencedRelayHolds.apply(payload)));
     this.emitSessionActivityTransitions(payload, Date.now());
     this.notifySessionActivityConsumer(this.buildProcessLocalActivityPayload(payload));
-    // 广播给所有 app content window(含「在新窗口打开」的副窗),不只主窗 —— 副窗也有侧栏、
-    // 也订阅同一频道,只发主窗会让副窗卡片预览停在陈旧 summary(PR #246 review)。
-    const windows = BrowserWindow.getAllWindows().filter(isAppContentWindow);
+    // 广播给所有已指派的 app content window(含「在新窗口打开」的副窗,排除未指派的预热 spare),
+    // 不只主窗 —— 副窗也有侧栏、也订阅同一频道,只发主窗会让副窗卡片预览停在陈旧 summary(PR #246 review)。
+    const windows = BrowserWindow.getAllWindows().filter(
+      (win) => isAppContentWindow(win) && !isPrewarmedSecondaryWindow(win),
+    );
     if (windows.length === 0) return;
     for (const win of windows) {
       const wc = win.webContents;
@@ -2579,6 +2639,13 @@ export class AgentIslandService {
   }
 
   private publish(): void {
+    this.publishState();
+    // A plugin engine's background work held back by a turn or an interaction takes over
+    // once they end. Published as a second frame: the turn's completion has gone out first.
+    if (resumeAgentIslandBackgroundWork(this.state, Date.now())) this.publishState();
+  }
+
+  private publishState(): void {
     this.syncDisplaySuppression();
     const now = Date.now();
     if (!this.enabledSynced) {

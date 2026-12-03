@@ -47,6 +47,16 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  // PR #14952: the key-sync title was missing from the searchable catalog and
+  // failed CI. Unit tier: real translations + production search, no host reads.
+  it('finds connection key replacement by its localized sync title before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
@@ -517,6 +527,18 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  // Regression (#14483): Windows users search the symptom ("托盘弹窗"), not the
+  // setting name ("托盘悬浮卡片"), and found no switch to turn the hover card off.
+  it('finds the Windows tray hover card switch by the wording users search for', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
+      expect(
+        searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label'),
+        query,
+      ).toBe(true);
+    }
+  });
+
   it('keeps the declaration catalog complete and unique', () => {
     expect(validateSettingsSearchCatalog()).toEqual([]);
     expect(new Set(SETTINGS_SEARCH_MODULES.map(({ id }) => id)).size).toBe(
@@ -570,7 +592,15 @@ describe('settings search catalog', () => {
         region: 'global',
         mode: 'cloud',
         membershipKind: 'personal',
+        canAccessCloudInstances: true,
       });
+      // #14342 unit regression: title matches alone missed the old claim subtitle.
+      // A claim query must not lead an admitted user to a page without that action.
+      for (const query of ['领取', 'claim']) {
+        expect(searchSettings(documents, query).some(
+          ({ entry }) => entry.id === 'remoteControl.cloudInstances',
+        ), language + ': ' + query).toBe(false);
+      }
       for (const document of documents) {
         expect(
           searchSettings(documents, document.title).some(

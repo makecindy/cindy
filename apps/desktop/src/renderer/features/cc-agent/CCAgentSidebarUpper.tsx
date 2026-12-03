@@ -69,8 +69,8 @@ import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useModifierHold } from '@/hooks/useModifierHold';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { getAppShortcutCombos, getAppShortcutPlatform } from '@/lib/appShortcutStore';
@@ -120,9 +120,10 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
 import { cleanupSessionLayoutPrefs } from '@/lib/sessionLayoutPrefs';
 import {
-  countDirtyWorktreesForRemoval,
-  isDirtyWorktree,
+  deleteWorktreeWarningKey,
   resolveWorktreeRemovalPreflight,
+  summarizeWorktreesForRemoval,
+  type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
 import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
@@ -137,7 +138,6 @@ import {
 import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  clearSessionAttentionMany,
   clearSystemSessionAttention,
   useSessionAttentionSnapshot,
   useViewedSessionSource,
@@ -166,9 +166,10 @@ import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
-import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
-import { readRemoteScheduleIndex } from '../device-link/refreshRemoteSessions';
+import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
+import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
@@ -284,6 +285,8 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
+import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
+import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -352,6 +355,8 @@ import {
   queueOfflineInboxComplete,
   removeOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
+import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
 import {
   selectRemoteSessionBootstrapFailures,
   selectRemoteSessionBootstrapLoadingDevices,
@@ -372,7 +377,6 @@ import {
   type DeletedScheduleGeneratedSessionResult,
 } from '@/features/scheduler/hooks/useDeleteScheduleWithSessions';
 import {
-  loadActiveBoundScheduleNames,
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
@@ -1037,8 +1041,8 @@ interface ConfirmState {
   open: boolean;
   sessionId: string;
   action: 'delete';
-  /** P1: 会话 worktree 有未提交更改 → 确认文案追加警告(打开前预检)。 */
-  dirtyWorktree: boolean;
+  /** P1: 删除前预检对应的警告文案键（区分文件改动、进行中 Git 操作、未确认状态）。 */
+  worktreeWarningKey: DeleteWorktreeWarningKey | null;
   /** Owned shared task to close before the confirmed delete. */
   sharedTaskId?: string;
   /** Fallback session snapshot for search results outside the loaded sidebar buckets. */
@@ -1049,7 +1053,7 @@ const CONFIRM_INITIAL: ConfirmState = {
   open: false,
   sessionId: '',
   action: 'delete',
-  dirtyWorktree: false,
+  worktreeWarningKey: null,
   sharedTaskId: undefined,
   session: undefined,
 };
@@ -1150,51 +1154,7 @@ function ExpandedView({
     };
   }, []);
 
-  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
-  // automation runs read on the computer that owns them. `announce` shows the read count.
-  const markSessionsRead = useCallback(
-    async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
-      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
-      clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
-      if (!deviceId) {
-        try {
-          const { processed, failed } =
-            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
-          clearSessionAttentionMany(processed, { intent: 'explicit' });
-          if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
-        } catch (e) {
-          log.warn('dismiss pending alerts failed', e);
-        }
-        void refreshPendingAlerts();
-      }
-      let index = scheduleSessionIndex;
-      if (deviceId) {
-        try {
-          index = await readRemoteScheduleIndex(deviceId);
-        } catch (error) {
-          toast.error(t('ccAgent.layout.markAllReadFailed', { error: String(error) }));
-          return false;
-        }
-      }
-      const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      if (!deviceId && unreadRunIds.length === 0) return true;
-      // Refresh the remote mirror even on a no-op: another device may already have read the run.
-      const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
-      if (announce && processed.length > 0 && firstError === undefined) {
-        toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
-      }
-      if (failed.length > 0 || firstError !== undefined) {
-        toast.error(
-          t('ccAgent.layout.markAllReadFailed', {
-            error: firstError ?? String(failed.length),
-          }),
-        );
-      }
-      return failed.length === 0 && firstError === undefined;
-    },
-    [scheduleSessionIndex, t],
-  );
+  const markSessionsRead = useMarkSessionsRead();
 
   const handleAutomationScheduleAction = useCallback(
     async (group: AutomationSessionGroup, action: Exclude<AutomationScheduleAction, 'archive-all'>) => {
@@ -1206,6 +1166,7 @@ function ExpandedView({
           : localCall();
 
       if (action === 'mark-read') {
+        // The shared read action owns this success announcement: t('ccAgent.layout.markedAsRead', { count: processed.length }).
         await markSessionsRead(group.sessions.map((session) => session.id), deviceId, { announce: true });
         return;
       }
@@ -3410,7 +3371,7 @@ function ExpandedView({
    */
   // includeArchived 跟随当前列表桶（filter.status）—— archived / all 桶里
   // 删除后要刷对应桶，否则已删行残留（见 hook 文件头注释）。
-  const { runSessionAction, unarchiveSession, archiveBlockedByRunning } = useSessionLifecycleActions({
+  const { runSessionAction, unarchiveSession, archiveBlockedByRunning, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: filter.status,
   });
 
@@ -3449,7 +3410,7 @@ function ExpandedView({
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
       if (action === 'unarchive' && canHandleOfflineInbox && offlineDeviceId) {
-        if (getOfflineInboxIntent(offlineDeviceId, sessionId)?.kind === 'complete') {
+        if (isOfflineArchiveIntent(getOfflineInboxIntent(offlineDeviceId, sessionId))) {
           try {
             await removeOfflineInboxIntent(offlineDeviceId, sessionId);
           } catch {
@@ -3458,7 +3419,11 @@ function ExpandedView({
           return;
         }
       }
-      if (isRemoteSessionWriteBlocked(session) && !(action === 'complete' && canHandleOfflineInbox)) {
+      const isArchiveAction = action === 'archive' || action === 'archive-now';
+      if (
+        isRemoteSessionWriteBlocked(session) &&
+        !((action === 'complete' || isArchiveAction) && canHandleOfflineInbox)
+      ) {
         toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
         return;
       }
@@ -3497,6 +3462,15 @@ function ExpandedView({
         }
         return;
       }
+      // Explicit archive while the task's computer is offline: queue it and replay on reconnect.
+      if (isArchiveAction && canHandleOfflineInbox && session) {
+        if (attachedSessionIdsRef.current.has(sessionId)) {
+          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+          return;
+        }
+        const queued = await queueOfflineArchive(session, viewedSessionIdRef.current);
+        return queued ? 'handled' as const : undefined;
+      }
       const isArchiveLike = action === 'archive' || action === 'archive-now' || action === 'complete';
       // 执行中的 session 不允许归档 —— 让用户先停下当前任务
       if (isArchiveLike && archiveBlockedByRunning(sessionId, session?.deviceLinkDeviceId)) return;
@@ -3526,9 +3500,7 @@ function ExpandedView({
       };
       // For a pinned task or an active automation, Done settles this round without archiving.
       if (action === 'complete') {
-        const keepActive = session?.pinnedAt || await loadActiveBoundScheduleNames([
-          { id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole },
-        ]).then(names => !!names.get(sessionId)?.length, () => false);
+        const keepActive = await shouldKeepCompletedTaskActive(sessionId, session);
         if (keepActive) {
           if (await blockedByAttachment()) return;
           const read = await markSessionsRead([sessionId], session?.deviceLinkDeviceId ?? undefined, { announce: false });
@@ -3598,14 +3570,12 @@ function ExpandedView({
         return archived ? 'handled' as const : undefined;
       }
       if (action === 'delete') {
-        // 删除不可逆,始终弹确认框 —— 所以这里用不到三态:预检失败时少一行警告文案,
-        // 不会变成静默放行。
-        // P1 预检:worktree 有未提交更改时确认文案追加警告(查询失败降级为不提示)
-        const dirtyWorktree =
-          isDirtyWorktree(await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId));
+        const worktreeWarningKey = deleteWorktreeWarningKey(
+          await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId),
+        );
         // Keep the existing confirm-state shape for the normal delete flow, then attach
         // optional shared-task or out-of-window session scope in a functional update.
-        setConfirm({ open: true, sessionId, action, dirtyWorktree });
+        setConfirm({ open: true, sessionId, action, worktreeWarningKey });
         if (sharedTaskId || sessionOverride) {
           setConfirm((previous) => ({
             ...previous,
@@ -3624,6 +3594,7 @@ function ExpandedView({
       handleSessionClick,
       navigate,
       markSessionsRead,
+      queueOfflineArchive,
       runSessionAction,
       unarchiveSession,
       t,
@@ -3635,6 +3606,82 @@ function ExpandedView({
       handleActionClick(id, action, undefined, session),
     [handleActionClick],
   );
+
+  const taskListModeRef = useRef(taskListMode);
+  taskListModeRef.current = taskListMode;
+  useEffect(() => {
+    if (isSecondaryWindow()) return;
+    return subscribeDesktopShortcutCommand(
+      (command) => {
+        if (command.type === 'archive-or-complete-task') {
+          const sessionId = viewedSessionIdRef.current ?? activeSessionIdRef.current;
+          if (!sessionId) return false;
+          const session = sessionsByIdRef.current.get(sessionId);
+          if (session?.status === 'archived') return false;
+          const isInbox = taskListModeRef.current === 'inbox';
+          const rowKey = sessionRowKey(session ?? { id: sessionId });
+          if (isInbox && (!session || getInboxWorkingRow(rowKey) !== false)) return false;
+          const action = isInbox ? 'complete' : 'archive';
+          const queuesOfflineArchive = !isInbox && canQueueOfflineSessionArchive(session);
+          void handleActionClick(sessionId, action, undefined, session).then((result) => {
+            if (result === 'handled' && !queuesOfflineArchive) {
+              toast.info(
+                t(
+                  isInbox
+                    ? 'shortcuts.toast.taskCompleted'
+                    : 'shortcuts.toast.taskArchived',
+                ),
+                {
+                  duration: 5000,
+                  action: {
+                    label: t('shortcuts.toast.undo'),
+                    onClick: () => {
+                      void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                        () => {
+                          void handleSessionClick(sessionId);
+                        },
+                      );
+                    },
+                  },
+                },
+              );
+            } else if (result === 'marked-read') {
+              toast.info(t('shortcuts.toast.taskMarkedDone'));
+            }
+          });
+          return true;
+        }
+        if (command.type === 'session-next-attention') {
+          const hasAttention = (session: Session) =>
+            urgentSetRef.current.has(session.id) ||
+            sidebarNotificationsRef.current.has(session.id) ||
+            remoteWaitingRowsRef.current.has(sessionRowKey(session));
+          const sessionsById = sessionsByIdRef.current;
+          const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
+          let candidates = visibleIds.filter((id) => {
+            const session = sessionsById.get(id);
+            return session && hasAttention(session);
+          });
+          if (candidates.length === 0) {
+            candidates = [...sessionsById.values()]
+              .filter((session) => session.status !== 'archived' && hasAttention(session))
+              .map((session) => session.id);
+          }
+          if (candidates.length === 0) {
+            toast.info(t('shortcuts.toast.noAttentionTasks'));
+            return true;
+          }
+          const activeId = activeSessionIdRef.current;
+          const currentIdx = activeId ? candidates.indexOf(activeId) : -1;
+          const nextId = candidates[(currentIdx + 1) % candidates.length];
+          if (nextId) void handleSessionClick(nextId);
+          return true;
+        }
+        return false;
+      },
+      { priority: 'primary' },
+    );
+  }, [handleActionClick, handleSessionClick, t]);
 
   useLayoutEffect(() => {
     const pinIfRemote = (session?: Session) => {
@@ -3714,21 +3761,33 @@ function ExpandedView({
       return;
     }
 
-    // P1 预检:统计有未提交更改 worktree 的会话数,确认文案追加警告
-    const dirtyCount = await countDirtyWorktreesForRemoval(candidates);
+    // P1 预检:汇总有未提交更改、进行中 Git 操作与未确认状态的 worktree 数
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
-      description:
+      description: [
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
           count: candidates.length,
-        }) +
-        (dirtyCount > 0
-          ? ' ' +
-            t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
+        }),
+        dirtyCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
               count: dirtyCount,
             })
-          : ''),
+          : '',
+        gitOperationCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.gitOperationWorktreeWarning', {
+              count: gitOperationCount,
+            })
+          : '',
+        unverifiedCount > 0
+          ? t('ccAgent.sidebar.bulkSelection.confirmDelete.unverifiedWorktreeWarning', {
+              count: unverifiedCount,
+            })
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
       confirmText: t('ccAgent.sidebar.bulkSelection.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
       confirmVariant: 'destructive',
@@ -4347,8 +4406,8 @@ function ExpandedView({
         title={t('ccAgent.sidebar.confirmDelete.title')}
         description={
           t('ccAgent.sidebar.confirmDelete.description') +
-            (confirm.dirtyWorktree
-              ? ' ' + t('ccAgent.sidebar.confirmDelete.dirtyWorktreeWarning')
+            (confirm.worktreeWarningKey
+              ? ' ' + t(confirm.worktreeWarningKey)
               : '')
         }
         confirmText={t('ccAgent.sidebar.confirmDelete.confirm')}

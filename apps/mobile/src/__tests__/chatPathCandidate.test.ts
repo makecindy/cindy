@@ -183,6 +183,22 @@ describe('splitChatPathLineSuffix', () => {
   it('http URL 不拆(端口冒号不是行号)', () => {
     expect(splitChatPathLineSuffix('http://x.com:8080')).toEqual({ href: 'http://x.com:8080' });
   });
+
+  // 与桌面端 markdownTarget.splitLocalLineSuffix 同形:覆盖列号(`#L2699C5`/`#L2699:5`)、
+  // 省略第二个 L 的区间(`#L90-150`)及带列号区间(`#L90C5-L150C20`),拒绝反向区间。
+  // 生产入口：splitChatPathLineSuffix / classifyChatPathLinkTarget。最小失败输入：'file:///C:/repo/server.ts#L2699C5'。tier：unit。
+  it.each([
+    ['file:///C:/repo/server.ts#L90-150', { href: 'file:///C:/repo/server.ts', line: 90 }],
+    ['file:///C:/repo/server.ts#L2699C5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L2699:5', { href: 'file:///C:/repo/server.ts', line: 2699, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-L150C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///C:/repo/server.ts#L90C5-90C20', { href: 'file:///C:/repo/server.ts', line: 90, column: 5 }],
+    ['file:///C:/repo/server.ts#L36-25', { href: 'file:///C:/repo/server.ts#L36-25' }],
+    ['file:///C:/repo/server.ts#L12C10-L12C5', { href: 'file:///C:/repo/server.ts#L12C10-L12C5' }],
+    ['file:///C:/repo/server.ts#L12:5-L10:1', { href: 'file:///C:/repo/server.ts#L12:5-L10:1' }],
+  ])('拆 #L 列号与区间变体 %s', (input, expected) => {
+    expect(splitChatPathLineSuffix(input)).toEqual(expected);
+  });
 });
 
 describe('looksLikeFilePath / looksLikeBareFileReference', () => {
@@ -370,6 +386,14 @@ describe('resolveChatAbsPath', () => {
     ['file://localhost//nas/share/x.pdf', 'C:\\proj', '/nas/share/x.pdf'],
     ['file://localhost/\\nas\\share\\x.pdf', 'C:\\proj', '/nas\\share\\x.pdf'],
     ['file://C:/x/a.ts', 'C:\\proj', 'C:/x/a.ts'],
+    // 与桌面端 localPathResolver 同形:Windows 盘符带多余前导斜杠绝非 UNC 主机名,
+    // 需还原为本机盘符路径以免被 isUncPathOutsideWorkdir 误拦。
+    ['file:////C:/x/a.ts', 'C:\\proj', 'C:/x/a.ts'],
+    ['file://///d:/x/a.ts', 'C:\\proj', 'd:/x/a.ts'],
+    ['file:////C:', 'C:\\proj', 'C:/'],
+    // POSIX 宿主下保留 `//C:/...` 绝对路径身份,不退化成相对路径。
+    ['file:////C:/x/a.ts', '/w', '//C:/x/a.ts'],
+    ['file:////C:', '/w', '//C:'],
     ['file://./docs/a.md', 'C:\\proj', './docs/a.md'],
     ['file://%2E%2E/a.md', '/w', '../a.md'],
     ['file://?/C:/x', 'C:\\proj', '?/C:/x'],

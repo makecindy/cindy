@@ -83,6 +83,10 @@ interface UserMessageEditBoxProps {
   /** 会话是否有 in-flight turn(renderer 视角)。发送时若为 true,先经
    *  onRequestStop 中断,再挂起等它翻 false 后提交。 */
   sessionRunning?: boolean;
+  /** 目标消息是否仍处于乐观未落库态(任务/worktree 创建中、agent 启动中、
+   *  远端发件箱在途等)。为 true 时点发送先挂起等落库确认,不得提前 stop 或
+   *  rewind,避免把未落库消息误报为「已有更新的消息」或退回队列丢失编辑。 */
+  isPendingPersist?: boolean;
   /** 发送时中断运行中 turn 的回调(UserMessage 注入,Stop 按钮同款语义,
    *  含"有队列则暂停队列"分支)。 */
   onRequestStop: () => void;
@@ -117,6 +121,7 @@ export function UserMessageEditBox({
   pastedTextRanges,
   slashCommandRanges,
   sessionRunning,
+  isPendingPersist,
   onRequestStop,
   onCancel,
   onSent,
@@ -129,9 +134,12 @@ export function UserMessageEditBox({
   // state 版本驱动 UI(按钮 disable / spinner);ref 版本是同步防重入守卫——
   // rewindCommit 不幂等(第二次会打在已软删的消息上),不能赌 state 更新时序。
   const submittingRef = useRef(false);
-  // 运行中发送的挂起标记:等 sessionRunning 翻 false 后由 effect 接力提交。
+  // 未落库 / 运行中发送的挂起标记:先等 isPendingPersist 翻 false,再等
+  // sessionRunning 翻 false,随后由 effect 接力提交。
   const pendingSendRef = useRef(false);
   const pendingCommitTextRef = useRef<string | null>(null);
+  const pendingStopRequestedRef = useRef(false);
+  const pendingWaitKindRef = useRef<'persist' | 'stop' | null>(null);
   const waitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // null = preview 未返回/失败(不显示提示)。
   const [rollbackHint, setRollbackHint] = useState<
@@ -148,11 +156,10 @@ export function UserMessageEditBox({
   });
 
   // 静默 preview 文件回滚影响。失败/软拒绝都归 null(不提示、不阻塞)。
-  // 依赖里带 sessionRunning:用户可以在 turn 运行中先进编辑态(发送才被拦),
-  // 此时 preview 会被 SESSION_RUNNING 拒绝——等暂停(sessionRunning 翻 false)
-  // 后重跑一次,提示才不会在"运行中进编辑→暂停→发送"的路径上缺失。
+  // 依赖里带 sessionRunning / isPendingPersist:未落库或运行中先跳过,
+  // 等落库且停稳后重跑一次补齐提示。
   useEffect(() => {
-    if (sessionRunning) return;
+    if (sessionRunning || isPendingPersist) return;
     let cancelled = false;
     rewindPreview(sessionId, messageClientId)
       .then((result) => {
@@ -170,7 +177,7 @@ export function UserMessageEditBox({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, messageClientId, sessionRunning]);
+  }, [sessionId, messageClientId, sessionRunning, isPendingPersist]);
 
   // autofocus + 光标置尾(Codex 同款),只在 mount 时跑一次。
   useEffect(() => {
@@ -192,9 +199,31 @@ export function UserMessageEditBox({
   const busy = submitting || stoppingVoice;
   const canSend = (voice.displayText.trim().length > 0 || hasAttachments) && !busy;
 
-  // 真正执行 rewind + 重发。前提:renderer 已观察到会话 idle(main 侧守卫的
-  // 毫秒级尾差由 WithRunningRetry 内部有限重试消化)。
-  const doCommit = useCallback(async (overrideText?: string) => {
+  const startWaitTimeout = useCallback((kind: 'persist' | 'stop') => {
+    if (waitTimeoutRef.current) clearTimeout(waitTimeoutRef.current);
+    pendingWaitKindRef.current = kind;
+    waitTimeoutRef.current = setTimeout(() => {
+      if (!pendingSendRef.current) return;
+      pendingSendRef.current = false;
+      pendingCommitTextRef.current = null;
+      pendingStopRequestedRef.current = false;
+      const waitKind = pendingWaitKindRef.current;
+      pendingWaitKindRef.current = null;
+      waitTimeoutRef.current = null;
+      submittingRef.current = false;
+      setSubmitting(false);
+      toast.error(
+        waitKind === 'persist'
+          ? t('chat.userMessage.editPendingPersist')
+          : t('chat.userMessage.editStopTimeout'),
+      );
+    }, STOP_WAIT_TIMEOUT_MS);
+  }, [t]);
+
+  // 真正执行 rewind + 重发。前提:renderer 已观察到消息落库且会话 idle(main 侧
+  // 守卫的毫秒级尾差由 WithRunningRetry 内部有限重试消化;若 renderer 尚未观察到
+  // running 但 main 正在跑,首次 SESSION_RUNNING 会补发一次 onRequestStop)。
+  const doCommit = useCallback(async (overrideText?: string, stopAlreadyRequested = false) => {
     const commitText = overrideText ?? text;
     try {
       const visibleTextUnchanged = commitText === initialText;
@@ -253,6 +282,7 @@ export function UserMessageEditBox({
           ...(preservedPastedTextRanges ? { pastedTextRanges: preservedPastedTextRanges } : {}),
           ...(preservedSlashCommandRanges !== undefined ? { slashCommandRanges: preservedSlashCommandRanges } : {}),
           ...(rollbackHint?.kind === 'conversation-only' ? { allowFileRestore: false } : {}),
+          ...(!stopAlreadyRequested ? { onSessionRunning: onRequestStop } : {}),
         });
       }
       submittingRef.current = false;
@@ -263,21 +293,23 @@ export function UserMessageEditBox({
       const msg =
         code === 'SESSION_RUNNING'
           ? t('chat.userMessage.editStopTimeout')
-          : code === 'EDIT_QUEUE_NOT_EMPTY'
-            ? t('chat.userMessage.editQueueNotEmpty')
-            : code === 'EDIT_NOT_LAST_MESSAGE' || code === 'REWIND_TARGET_NOT_LATEST'
-              ? t('chat.userMessage.editNotLast')
-              : code === 'NO_LIVE_QUERY'
-              ? t('chat.rewind.errors.noLiveQuery')
-              : code === 'NO_PRIOR_ASSISTANT'
-                ? t('chat.rewind.errors.noPriorAssistantCommit')
-                : t('chat.userMessage.editFailed');
+          : code === 'EDIT_MESSAGE_NOT_PERSISTED'
+            ? t('chat.userMessage.editPendingPersist')
+            : code === 'EDIT_QUEUE_NOT_EMPTY'
+              ? t('chat.userMessage.editQueueNotEmpty')
+              : code === 'EDIT_NOT_LAST_MESSAGE' || code === 'REWIND_TARGET_NOT_LATEST'
+                ? t('chat.userMessage.editNotLast')
+                : code === 'NO_LIVE_QUERY'
+                  ? t('chat.rewind.errors.noLiveQuery')
+                  : code === 'NO_PRIOR_ASSISTANT'
+                    ? t('chat.rewind.errors.noPriorAssistantCommit')
+                    : t('chat.userMessage.editFailed');
       toast.error(msg);
       // 保持编辑态(文本不丢),用户可重试或取消。
       submittingRef.current = false;
       setSubmitting(false);
     }
-  }, [sessionId, messageClientId, text, initialText, initialSubmitText, images, files, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onSent, onCommitOverride, t]);
+  }, [sessionId, messageClientId, text, initialText, initialSubmitText, images, files, workingDir, quotesEncoded, agentReferences, pastedTextRanges, slashCommandRanges, rollbackHint, onRequestStop, onSent, onCommitOverride, t]);
 
   const handleSend = useCallback(async () => {
     if (!canSend || submittingRef.current) return;
@@ -301,6 +333,16 @@ export function UserMessageEditBox({
       }
     }
     setSubmitting(true);
+    if (isPendingPersist && !onCommitOverride) {
+      // 目标消息尚未落库(刚发任务、worktree 创建中、agent 启动中或远端发件箱在途):
+      // 先等落库确认(isPendingPersist 翻 false),不提前 stop(否则 pre-persist turn
+      // 会退回 pendingQueue 并撤掉气泡导致编辑内容丢失),也不提前查库误报「已有新消息」。
+      pendingCommitTextRef.current = finalText;
+      pendingSendRef.current = true;
+      pendingStopRequestedRef.current = false;
+      startWaitTimeout('persist');
+      return;
+    }
     if (sessionRunning) {
       // 运行中发送:此刻才中断当前 turn(点铅笔不中断),挂起等 renderer
       // 观察到 idle(sessionRunning 翻 false → 下方 effect 接力提交)。15s 兜底:
@@ -308,31 +350,38 @@ export function UserMessageEditBox({
       onRequestStop();
       pendingCommitTextRef.current = finalText;
       pendingSendRef.current = true;
-      waitTimeoutRef.current = setTimeout(() => {
-        if (!pendingSendRef.current) return;
-        pendingSendRef.current = false;
-        pendingCommitTextRef.current = null;
-        submittingRef.current = false;
-        setSubmitting(false);
-        toast.error(t('chat.userMessage.editStopTimeout'));
-      }, STOP_WAIT_TIMEOUT_MS);
+      pendingStopRequestedRef.current = true;
+      startWaitTimeout('stop');
       return;
     }
-    void doCommit(finalText);
-  }, [canSend, text, voice.isBusy, voice.stop, hasAttachments, sessionRunning, onRequestStop, doCommit, t]);
+    void doCommit(finalText, false);
+  }, [canSend, text, voice.isBusy, voice.stop, hasAttachments, isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
 
-  // 等待停止的接力:sessionRunning 翻 false 且有挂起发送 → 提交。
+  // 等待落库与停止的接力:先等 isPendingPersist 翻 false,若此时会话正在跑则发一次
+  // stop 并等 sessionRunning 翻 false,随后提交。
   useEffect(() => {
-    if (sessionRunning || !pendingSendRef.current) return;
+    if (!pendingSendRef.current) return;
+    if (isPendingPersist && !onCommitOverride) return;
+    if (sessionRunning) {
+      if (!pendingStopRequestedRef.current) {
+        pendingStopRequestedRef.current = true;
+        onRequestStop();
+        startWaitTimeout('stop');
+      }
+      return;
+    }
+    const stopAlreadyRequested = pendingStopRequestedRef.current;
     pendingSendRef.current = false;
+    pendingStopRequestedRef.current = false;
+    pendingWaitKindRef.current = null;
     const queuedText = pendingCommitTextRef.current ?? undefined;
     pendingCommitTextRef.current = null;
     if (waitTimeoutRef.current) {
       clearTimeout(waitTimeoutRef.current);
       waitTimeoutRef.current = null;
     }
-    void doCommit(queuedText);
-  }, [sessionRunning, doCommit]);
+    void doCommit(queuedText, stopAlreadyRequested);
+  }, [isPendingPersist, onCommitOverride, sessionRunning, onRequestStop, startWaitTimeout, doCommit]);
 
   // 卸载时清理等待定时器(挂起的发送随组件一起消亡,不落孤儿 toast)。
   useEffect(

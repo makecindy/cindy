@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { PluginEngineUsage, PluginTag } from './PluginEngineProviders';
+import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection } from './ReadOnlyProviderModels';
 
 export interface OwnRemotePluginEngine {
@@ -190,7 +191,7 @@ export function OwnRemotePluginEngineDetail({
   );
   return (
     <div data-testid="own-remote-plugin-engine-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
+      <div className={PROVIDER_PANE_HEADER_CLASS}>
         <div className="flex flex-wrap items-center gap-3 gap-y-2">
           <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>

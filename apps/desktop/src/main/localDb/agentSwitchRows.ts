@@ -1,4 +1,4 @@
-import { assertModelChoiceCurrent, landedModelChoice, sessionChoicePredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
+import { assertModelChoiceCurrent, landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from './sessionModelChoice.js';
 import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
@@ -90,9 +90,9 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   }
   // RETURNING keeps the projection tied to this committed write, including axes
   // omitted by the caller. A later SELECT could observe a newer selection.
-  if (modelChoiceCommit) setObj.pendingModelChoice = landedModelChoice(modelChoiceCommit);
+  if (modelChoiceCommit) Object.assign(setObj, landedModelChoiceFields(modelChoiceCommit));
   const [committed] = await db.update(sessions).set(setObj)
-    .where(modelChoiceCommit ? sessionChoicePredicate(sessionId, modelChoiceCommit.expected) : eq(sessions.id, sessionId))
+    .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId))
     .returning({
       id: sessions.id, agentKind: sessions.agentKind, model: sessions.model,
       agentDeviceId: sessions.agentDeviceId,

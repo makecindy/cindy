@@ -53,7 +53,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         requests.push(body);
         expect(body).toMatchObject({ model: 'gemini-4-carbon', stream: true });
         expect(body).not.toHaveProperty('store');
-        expect(body).not.toHaveProperty('reasoning_effort');
+        expect(body.reasoning_effort).toBe('high');
         expect(body.messages.some((message: { role: string }) => message.role === 'developer')).toBe(false);
         return new Response(requests.length === 1 ? frames : reply, { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -422,6 +422,55 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
 });
 
+it('routes native Gemini probes and harness turns through the selected outbound transport', async () => {
+  const { createServer, request } = await import('node:http');
+  const { once } = await import('node:events');
+  const { createOutboundTransport } = await import('../outbound-fetch.js');
+  const upstreamPaths: string[] = [];
+  const destinations: string[] = [];
+  const upstream = createServer((req, res) => {
+    upstreamPaths.push(req.url!);
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+    res.end('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"fixture reply"}]},"finishReason":"STOP"}]}\n\n');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const port = (upstream.address() as import('node:net').AddressInfo).port;
+  const proxy = createServer((req, res) => {
+    const target = new URL(req.url!);
+    destinations.push(target.host);
+    const forwarded = request({ hostname: '127.0.0.1', port, method: req.method,
+      path: target.pathname + target.search, headers: req.headers }, response => {
+      res.writeHead(response.statusCode!, response.headers);
+      response.pipe(res);
+    });
+    req.pipe(forwarded);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const proxyPort = (proxy.address() as import('node:net').AddressInfo).port;
+  const transport = createOutboundTransport(() => `http://127.0.0.1:${proxyPort}`, { warn: vi.fn(), debug: vi.fn() });
+  const row = PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!;
+  const options = { row, upstream: 'http://gemini.invalid/v1beta', providerId: 'google', apiKey: 'fixture-key', fetchImpl: transport.outboundFetch };
+  try {
+    const probe = await probePiProvider(options, AbortSignal.timeout(3000));
+    const result = await createPiProviderFetch(options)('http://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: 'ping', stream: true }), signal: AbortSignal.timeout(3000),
+    });
+    const turn = await result.text();
+    expect({ probe: probe.content, turn, destinations, upstreamPaths }).toMatchObject({
+      probe: [{ type: 'text', text: 'fixture reply' }], turn: expect.stringContaining('fixture reply'),
+      destinations: ['gemini.invalid', 'gemini.invalid'],
+      upstreamPaths: Array(2).fill(`/v1beta/models/${row.id}:streamGenerateContent?alt=sse`),
+    });
+  } finally {
+    transport.resetOutboundFetchStateForTest();
+    proxy.close();
+    upstream.close();
+  }
+});
+
 it('keeps native Gemini tool signatures across two turns through Responses history', async () => {
   const { createServer } = await import('node:http');
   const { once } = await import('node:events');
@@ -444,7 +493,7 @@ it('keeps native Gemini tool signatures across two turns through Responses histo
     const row = { ...PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!,
       upstream: `http://127.0.0.1:${address.port}/v1beta` };
     const send = createPiProviderFetch({ row, providerId: 'user-google-connection', apiKey: 'fixture-key',
-      fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+      fetchImpl: globalThis.fetch });
     const firstInput = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the weather?' }] }];
     const tools = [{ type: 'function', name: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }];
     const first = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, input: firstInput, tools, stream: true }) })).text();
@@ -592,7 +641,7 @@ describe('imported Gemini native image capability', () => {
     });
     try {
       const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key',
-        fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+        fetchImpl: globalThis.fetch });
       const response = await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: [{ role: 'user', content: [
         { type: 'input_text', text: 'describe the image' },
         // Existing bridge fixture bytes; this checks serialization, not real recognition.
@@ -666,25 +715,30 @@ it.each(['individual', 'business', 'enterprise'])('sends Copilot Responses edito
 // #11326, unit: the bundled-model tests cannot catch missing defaults for a newly
 // discovered Responses model. Observe the transparent route and the SDK's fetch input.
 it.each([
-  ['official account', 'https://api.business.githubcopilot.com', true],
-  ['edited endpoint', 'https://api.business.githubcopilot.com.example.org', false],
-] as const)('scopes discovered Copilot Responses headers to the %s', async (_label, upstream, applies) => {
-  const discoveryBase = 'https://api.individual.githubcopilot.com';
-  const id = 'gpt-6.2-sol';
+  ['individual', '/chat/completions', true],
+  ['business', '/responses', true],
+  ['enterprise', '/v1/messages', true],
+  ['business', '/responses', false],
+  ['enterprise', '/v1/messages', false],
+  ['individual', '/chat/completions', false],
+] as const)('routes discovered Copilot %s %s (official destination=%s)', async (account, path, applies) => {
+  const discoveryBase = `https://api.${account}.githubcopilot.com`;
+  const upstream = applies ? discoveryBase : discoveryBase + '.example.org';
+  const id = 'future-unlisted-model';
   const discovered = parseModelsListResponse(
-    { data: [{ id, supported_endpoints: ['/responses'] }] }, discoveryBase + '/models',
+    { data: [{ id, supported_endpoints: [path] }] }, discoveryBase + '/models',
   );
   const models = mergeDiscoveredRuntimeModels([], discovered!);
   const config = {
     id: 'discovered-copilot',
     name: 'Copilot',
-    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'anthropic-messages' as const, catalogPresetId: 'github-copilot', models } },
+    runtimes: { pi: { baseUrl: discoveryBase, wireProtocol: 'openai-responses' as const, catalogPresetId: 'github-copilot', models } },
   };
   const provider = buildUserProvider(config, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
   const defaults = providerPresetModelRecord('github-copilot', 'gpt-6.1-sol', 'openai-responses')!.execution.pi.headers!;
-  const route = { upstreamOverride: upstream, pathOverride: '/v1/responses' };
+  const route = { upstreamOverride: upstream, pathOverride: path };
   const forward = withCopilotForwardHeaders(route, true, {
-    reqId: 1, method: 'POST', url: '/responses', headers: { 'editor-version': 'custom-editor' },
+    reqId: 1, method: 'POST', url: path, headers: { 'editor-version': 'custom-editor' },
   });
   expect(forward?.pathOverride).toBe(route.pathOverride);
   const forwardHeaders = new Headers(forward?.headerOverride);
@@ -702,7 +756,7 @@ it.each([
   });
   await (await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: 'ping', max_output_tokens: 16 }) })).text();
   const [url, init] = outbound.mock.calls[0];
-  expect(String(url)).toBe(upstream + '/responses');
+  expect(String(url)).toBe(upstream + path + (path === '/v1/messages' ? '?beta=true' : ''));
   const requestHeaders = new Headers(init?.headers);
   expect(requestHeaders.get('editor-version')).toBe('custom-editor');
   expect(requestHeaders.get('editor-plugin-version')).toBe(applies ? defaults['Editor-Plugin-Version'] : null);

@@ -72,6 +72,7 @@ import { useVoiceSpeakerFilterStatus } from '@/hooks/useVoiceSpeakerFilterStatus
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { getAgentIslandEnabled, getAgentIslandLiveActivity, getAgentIslandSoundSettings, isAgentIslandSupported, loadAgentIslandLiveActivitySupport, subscribeAgentIslandSettings } from '@/hooks/useAgentIslandSettings';
 import { useCloudInstanceAccess } from '@/features/cloud-settings/CloudInstanceAccess';
+import { hasCachedSmartRoutes } from '@/features/model-groups/modelGroupsClient';
 
 // Keep General available with the route; load other sections only when opened.
 const VoiceInputSection = lazy(() => import('./VoiceInputSection').then(module => ({ default: module.VoiceInputSection })));
@@ -258,6 +259,10 @@ function SettingsViewContent() {
   const handleSelectTab = useCallback(
     (tab: SettingsTab) => {
       if (tab === activeTab && !piExtensionsPanelOpen && !isTabPending && !searchParams.has('plugin')) return;
+      const targetTab: SettingsTab =
+        tab === 'providers' && activeTab !== 'providers' && activeTab !== 'model-groups' && hasCachedSmartRoutes()
+          ? 'model-groups'
+          : tab;
       const next = new URLSearchParams(searchParams);
       next.delete('openPanel');
       next.delete('ghost');
@@ -271,10 +276,10 @@ function SettingsViewContent() {
       next.delete('connect');
       next.delete('wizard');
       next.delete('intent');
-      if (tab === 'general') {
+      if (targetTab === 'general') {
         next.delete('tab');
       } else {
-        next.set('tab', tab);
+        next.set('tab', targetTab);
       }
       startTransition(() => setSearchParams(next, { replace: true }));
     },
@@ -691,7 +696,10 @@ function SettingsViewContent() {
               >
                 {/* 应用级快捷键改绑; registry 见 shared/appShortcuts.ts。 */}
                 <section aria-label={t(keyboardShortcutsSettings.shortcuts.sectionKey)}>
-                  <KeyboardShortcutsSection scrollRef={contentScrollRef} />
+                  <KeyboardShortcutsSection
+                    scrollRef={contentScrollRef}
+                    onSelectTab={(tab) => handleSelectTab(tab)}
+                  />
                 </section>
               </div>
             )}

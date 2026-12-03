@@ -1,6 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { isDarkBackground } from '../../../shared/theme-import/color';
-import { themeService } from '@/themes/theme-service';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useProviderShareWeeklyQuota } from '@/features/provider-share/useProviderShareWeeklyQuota';
 import { History, LayoutGrid, Share2, Sparkles, Star } from 'lucide-react';
@@ -133,7 +132,7 @@ export function UnifiedModelRail({
           (candidate.kind === 'model-groups' && !candidate.deviceId)
           || (candidate.kind === 'provider' && isSourceRouteProviderId(candidate.providerId)));
         const separatorBefore =
-          item.kind === 'all' ||
+          (item.kind === 'all' && previous !== undefined) ||
           (itemDeviceId !== null && (!previous || railItemDeviceId(previous) !== itemDeviceId)) ||
           (itemDeviceId === null && routeItem(previous) && !routeItem(item));
         const engineTab = item.kind === 'plugin-engine'
@@ -522,45 +521,7 @@ function RailButtonView({
   mixed?: RouteBalance;
 }) {
   const { t } = useTranslation();
-  const mark = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const el = mark.current;
-    if (!el || !selectedUpload) return;
-    const applyPalette = () => {
-      // Read the destination token, not an intermediate frame of the button transition.
-      // Chromium resolves CSS color expressions and composites translucent theme colors.
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 1;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      canvas.hidden = true;
-      canvas.style.backgroundColor = 'var(--accent-cta-bg)';
-      const button = el.parentElement!;
-      button.append(canvas);
-      const layers = [getComputedStyle(canvas).backgroundColor];
-      // A translucent button shows the rail and panel surfaces underneath.
-      for (let parent = button.parentElement; parent && !layers[0].startsWith('rgb('); parent = parent.parentElement) {
-        layers.unshift(getComputedStyle(parent).backgroundColor);
-      }
-      if (!layers[0].startsWith('rgb(')) {
-        canvas.style.backgroundColor = 'Canvas';
-        layers.unshift(getComputedStyle(canvas).backgroundColor);
-      }
-      canvas.remove();
-      for (const color of layers) {
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, 1, 1);
-      }
-      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-      el.style.colorScheme = isDarkBackground({ r, g, b }) ? 'dark' : 'light';
-    };
-    applyPalette();
-    const unsubscribe = themeService.onDidChangeTheme(applyPalette);
-    return () => {
-      unsubscribe();
-      el.style.removeProperty('color-scheme');
-    };
-  }, [selectedUpload]);
+  const mark = useSelectedSourceIconScheme(selectedUpload);
   const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
   const quotaLabel = pool?.hasAccountDetails
@@ -586,7 +547,7 @@ function RailButtonView({
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快到期还没用完：一个与提示点一样大的小饼图
+  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快过期还没用完：一个与提示点一样大的小饼图
   // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
   const mixedExpiringLeft = mixed ? expiringLeft(mixed.resetSoon) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;

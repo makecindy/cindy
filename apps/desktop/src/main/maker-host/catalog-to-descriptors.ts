@@ -54,6 +54,7 @@ function toDescriptor(m: CatalogModel, isPiGateway = false): ModelDescriptor {
     efforts: m.efforts,
     defaultEffort: m.defaultEffort,
   };
+  if (m.contextWindowMax !== undefined) d.contextWindowMax = m.contextWindowMax;
   // 刻意**不**透传 contextWindowVerified:availableModels 是跨 provider 去重后的扁平表,
   // provider 归属已丢,按 id 回查可能命中另一条路由的元数据。窗口能否作为上限必须按会话
   // 实际路由解析 —— 见下方 resolveVerifiedContextWindow(provenance 只活在 host 侧,

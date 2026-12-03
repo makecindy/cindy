@@ -418,7 +418,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     // admission observer so the actual handleLinkOpen can reach its replay callback.
     noteControllerAccessAllowed: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
-    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Set(),
+    topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
@@ -718,11 +718,16 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
     const presenceHandler = deviceLinkHost.indexOf('client.onPresenceChanged');
     const applyPresenceName = deviceLinkHost.indexOf(
-      'applyControllerDisplayNamePresence({',
+      'noteControllerDisplayName(snap.deviceId, snap.deviceName,',
       presenceHandler,
     );
     expect(presenceHandler).toBeGreaterThanOrEqual(0);
     expect(applyPresenceName).toBeGreaterThan(presenceHandler);
+    const nameUpdater = deviceLinkHost.slice(
+      deviceLinkHost.indexOf('export function noteControllerDisplayName('),
+      deviceLinkHost.indexOf('async function readSshAccessDeviceDirectory('),
+    );
+    expect(nameUpdater).toContain('applyControllerDisplayNamePresence({');
 
     // guard 不写缓存时，dispatch 继续按「数据库名 → 自报名 → 短 ID」回退。
     expect(dispatch).toContain(

@@ -1,3 +1,4 @@
+import { conversationShareRows } from "./conversationShareSequence";
 import {
   conversationShareReadableBody,
   conversationShareVideoSources,
@@ -14,6 +15,7 @@ import type {
 } from "@/session/conversationShareWebViewHtml";
 
 export interface ConversationShareImageContext {
+  allShareableIds?: readonly string[];
   workdir?: string;
   remoteHostId?: string;
   sessionId?: string;
@@ -49,7 +51,7 @@ export async function prepareConversationShareImages(
   let remainingCharacters = 32 * 1024 * 1024;
   let remainingPixels = MAX_EXPORT_IMAGE_PIXELS;
   const videoUrls = new Set<string>();
-  for (const message of messages) {
+  for (const { message, showAuthor } of conversationShareRows(messages, context.allShareableIds)) {
     if (!isActive()) return [];
     const sources = new Map<string, { url: string; occurrences: number }>();
     const addSource = (source: string, url: string) => {
@@ -58,6 +60,9 @@ export async function prepareConversationShareImages(
         occurrences: (sources.get(source)?.occurrences ?? 0) + 1,
       });
     };
+    if (showAuthor && message.author?.avatarUri) {
+      addSource(message.author.avatarUri, message.author.avatarUri);
+    }
     for (const attachment of message.attachments ?? []) {
       if (attachment.kind === "image" && attachment.uri) {
         addSource(attachment.uri, attachment.uri);

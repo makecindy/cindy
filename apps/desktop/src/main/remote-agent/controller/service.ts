@@ -12,7 +12,6 @@ import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabi
  */
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
 import { createHash, randomUUID } from 'node:crypto';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 import type {
@@ -33,9 +32,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
   isolatedBotProfile,
-  readProjectCoreMemoryIndex,
   resolveAllowedManagedSkills,
-  resolveMemoryScopeKey,
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
 import { isProviderSharePeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
@@ -65,7 +62,7 @@ import {
   collectProjectInstructionFiles,
   type LocalManagedSkill,
 } from './projectFiles';
-import type { LocalMcpTarget } from './router';
+import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -95,9 +92,9 @@ export interface DeviceAgentServiceDeps {
   /** 本机按真实工作目录生成的插件花名册段(与本机任务同一份 formatter 与过滤)。 */
   ghostRosterPrompt?(workingDir: string): string;
   /** 本机的 Cindy 托管 Skill(内置与插件带的，与本机任务同一来源)：对方 Agent 用它们，不用对方自己的。 */
-  managedSkills?: AgentDeps['getManagedSkills'];
+  managedSkills?(sessionId?: string): ReturnType<NonNullable<AgentDeps['getManagedSkills']>>;
   /** 本机停用的 Skill(与本机任务同一份偏好)。 */
-  disabledSkillPaths?(): readonly string[];
+  disabledSkillPaths?(kind: EngineKind): readonly string[] | Promise<readonly string[]>;
   captureKnownFileBefore(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string; targetPath: string }): Promise<void>;
   noteOpaqueTurnChange(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string }): void;
   /** 改写来自对方的事件(如 Claude Code 的 Cindy 工具名换回自带工具名)。 */
@@ -129,6 +126,8 @@ export interface DeviceAgentServiceDeps {
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   /** 远程执行器（cindy_exec）工作类后台命令自然退出时的自动续跑通道（动态读取，兼容延迟注册）。 */
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
+  /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
+  backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   logger: Logger;
 }
 
@@ -138,41 +137,6 @@ const SHARED_PROVIDER_CREDENTIAL_NOTICE =
   + 'This may involve credentials, so it needs your confirmation. '
   + 'Always allow for this session skips further shared-provider credential confirmations in this task. '
   + 'Changing its permission mode or Plan mode, or quitting Cindy, requires confirmation again.';
-
-function mcpTargets(extra: PiExtraSpawnConfig | null): Map<string, LocalMcpTarget> {
-  const targets = new Map<string, LocalMcpTarget>();
-  const bridge = extra?.mcpBridge;
-  if (!bridge) return targets;
-  for (const server of bridge.servers) {
-    if (server.remote) {
-      // 外部 HTTP MCP：请求头真值从本机 env 映射取(与本机 Pi 的 bridge 扩展同一口径)。
-      const headers: Record<string, string> = {};
-      for (const [name, envName] of Object.entries(server.remote.headerEnvVars)) {
-        const value = extra?.mcpEnv?.[envName];
-        if (typeof value === 'string') headers[name] = value;
-      }
-      targets.set(server.name, { url: server.url, headers });
-    } else {
-      targets.set(server.name, { url: server.url, headers: bridge.token ? { authorization: `Bearer ${bridge.token}` } : {} });
-    }
-  }
-  return targets;
-}
-
-async function isGitRepo(workingDir: string): Promise<boolean> {
-  let dir = path.resolve(workingDir);
-  for (let i = 0; i < 64; i += 1) {
-    try {
-      await fsp.stat(path.join(dir, '.git'));
-      return true;
-    } catch {
-      const parent = path.dirname(dir);
-      if (parent === dir) return false;
-      dir = parent;
-    }
-  }
-  return false;
-}
 
 /**
  * 每台电脑一个拉取器：那台上的全部任务共用一个 poll，不挤占设备互联的其它请求。本机作为控制端的任务
@@ -251,7 +215,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
   // 闲置多久可以让出按那台主人设置的闲置收回时长(打开前与主动让出前从 caps 读)。
   const pools = new Map<string, RemoteConnectionPool>();
   const directTasks = new Map<string, { target: string; agentKind: AgentKind; model: string; reused?: boolean;
-    availability?: boolean; standby?: boolean; directStatusBatch?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
+    availability?: boolean; standby?: boolean; directStatusBatch?: boolean; linkedShareExecutor?: boolean; linkedShareExecutorRequested?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
   type StandbySource = Omit<AgentNetStandbyPlacement, 'admissionId'> & { scope: string; accessEpoch: number; closeEpoch: number;
     ownerCloseEpoch: number; sourceSessionId: string; agentKind: AgentKind; model: string; wallDeadline: number; leaseDeadline: number };
   const standbySources = new Map<string, StandbySource>();
@@ -302,30 +266,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     };
     requireCurrent();
     const opts: StartSessionOptions = { ...input.options };
-    // 记忆在本机：对方只用这里给的索引快照，工具读写也回到本机记忆库。
-    if (opts.makerMemoryEnabled === true) {
-      const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
-      requireCurrent();
-      opts.makerMemoryScopeKey = scopeKey;
-      if (opts.makerMemoryIndexSnapshot === undefined) {
-        try {
-          const manager = deps.makerMemory();
-          opts.makerMemoryProjectDir = manager?.getProjectMemoryDirectory(scopeKey);
-          if (opts.makerMemoryProjectDir) {
-            opts.makerMemoryIndexSnapshot = await readProjectCoreMemoryIndex(opts.makerMemoryProjectDir);
-            requireCurrent();
-          } else {
-            const store = await manager?.getStore(scopeKey);
-            requireCurrent();
-            opts.makerMemoryIndexSnapshot = await store?.getIndex() ?? '';
-          }
-        } catch (error) {
-          requireCurrent();
-          log.warn('remote agent: memory index unavailable; starting without it', { error: String(error) });
-          opts.makerMemoryIndexSnapshot = '';
-        }
-      }
-    }
+    await prepareRemoteMemorySnapshot(opts, deps.makerMemory, requireCurrent, log);
     // 插件工具同样经隧道回到本机：花名册也按本机真实工作目录现算一次(会话内恒定)。
     // 与本机引擎同一判断：隔离运行的伙伴另有发现规则，带空花名册(不带时对方会回退到它自己的插件)；
     // V2 伙伴在自己项目里的对话按普通任务，照常带。外部应用只开放它自己的工具，不带。
@@ -341,20 +282,21 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     requireCurrent();
     const sessionId = opts.sessionId;
-    // 插件引擎不参与供应商组分配与组内换机：即使任务此前归属过供应商组且残留绑定或换机凭证，
-    // 打开插件引擎时也不携带 groupAssigned / groupSwitch，避免被远端宿主按协议拒绝。
-    const groupSwitch = !pluginEngine && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
-    const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
-    if (switchToken && sessionId) {
-      directTasks.delete(`${parseProviderShareAgentDeviceId(input.deviceId) ?? ''}:${sessionId}`);
-      forgetSharedTaskAuthorization(input.deviceId, sessionId);
-    }
     // 受邀者任务(分享来的供应商)：可直连组内执行电脑；不可达时由分享者的电脑中转。
     //  - Agent 自带的 WebFetch 在分享者电脑上已关闭，改由本机抓取；
     //  - 凭证类文件不随启动同步，任务中读写凭证类文件、执行读取凭证的命令不论权限档都要本机确认。
     // 同账号任务都不提供。
     const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
     const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
+    // 插件引擎不参与供应商组分配与组内换机：打开自有电脑的插件引擎时不携带 groupAssigned / groupSwitch，
+    // 避免被远端宿主按协议拒绝；直连分享的插件引擎仍不携带 groupAssigned，但保留 groupSwitch 以便对方
+    // 账号移除/变更导致旧会话无法恢复时，受控交接上下文并重开新会话。
+    const groupSwitch = (!pluginEngine || !!shareId) && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
+    const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
+    if (switchToken && sessionId) {
+      directTasks.delete(`${parseProviderShareAgentDeviceId(input.deviceId) ?? ''}:${sessionId}`);
+      forgetSharedTaskAuthorization(input.deviceId, sessionId);
+    }
     let target = input.deviceId;
     let grantRenewable = true;
     let selectedDirectRoute: ReturnType<typeof directTasks.get>;
@@ -511,7 +453,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       && findReceivedShareForExecution(shareId)?.status === 'active') {
       const taskKey = `${shareId}:${sessionId}`;
       const cached = directTasks.get(taskKey);
-      if (cached && cached.accessEpoch === providerShareAccessEpoch(shareId) && cached.until > Date.now()
+      const cachedOwner = cached && !cached.linkedShareExecutor && !cached.linkedShareExecutorRequested && !cached.availability
+        && hasLinkedProviderShareGuest(shareId) ? findReceivedShare(shareId) : null;
+      const shouldUpgradeCached = Boolean(cachedOwner?.status === 'active' && (cachedOwner.hostDeviceOnline ?? cachedOwner.hostOnline));
+      if (cached && !shouldUpgradeCached && cached.accessEpoch === providerShareAccessEpoch(shareId) && cached.until > Date.now()
         && cached.wallDeadline > Date.now() && cached.leaseDeadline > performance.now() && cached.agentKind === agentKind && cached.model === opts.model) {
         try {
           // M's grant is memory-only. A process restart can invalidate it even
@@ -649,11 +594,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           const allocationStartedAt = Date.now();
           const allocationStartedMonotonic = performance.now();
           const availability = cloudAllocation;
+          const requestedLinkedExecutor = !availability && hasLinkedProviderShareGuest(shareId);
           const allocation = availability
             ? await allocateShareAvailability(shareId, sessionId, agentKind, opts.model)
             : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
               op: 'allocate', agentKind: agentKind, model: opts.model, sessionId, prepareStandby: true,
-              ...(hasLinkedProviderShareGuest(shareId) ? { linkedShareExecutor: true as const } : {}),
+              ...(requestedLinkedExecutor ? { linkedShareExecutor: true as const } : {}),
             }]);
           let row = allocation && typeof allocation === 'object'
             ? allocation as { deviceId?: unknown; generation?: unknown; directStatusBatch?: unknown; standby?: unknown;
@@ -749,6 +695,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             if (directTasks.size >= 512) directTasks.delete(directTasks.keys().next().value!);
             directTasks.set(taskKey, { target, agentKind: agentKind, model: opts.model, availability,
               directStatusBatch: row?.directStatusBatch === true,
+              ...(row.linkedShareExecutor === true ? { linkedShareExecutor: true } : {}),
+              ...(requestedLinkedExecutor ? { linkedShareExecutorRequested: true } : {}),
               accessEpoch: providerShareAccessEpoch(shareId),
               until: allocationStartedAt + 25 * 60_000,
               authorizedUntil: allocationStartedAt + 29 * 60_000,
@@ -860,6 +808,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               },
               cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
             },
+            ...(deps.backgroundCommandWork
+              ? {
+                  backgroundCommandWork: (sid: string, reporterId: string, working: boolean) =>
+                    deps.backgroundCommandWork?.(sid, reporterId, working),
+                }
+              : {}),
           }
         : {}),
       invoke: poller.invoke,
@@ -940,12 +894,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       collectPersonal: async (kind, projectFiles, agent) => {
         // 与本机引擎同一规则：隔离运行的伙伴按授权挑托管 Skill；V2 伙伴在自己项目里的对话按普通任务，
         // 不套伙伴授权。停用的都不带；个人 Skill 只按停用过滤。
-        const disabledSkillPaths = [...(deps.disabledSkillPaths?.() ?? [])];
+        const disabledSkillPaths = [...(await deps.disabledSkillPaths?.(kind) ?? [])];
         let managedSkills: LocalManagedSkill[] | undefined;
         if (deps.managedSkills) {
           try {
+            const taskId = opts.botRuntimeProfile || opts.remoteHostId || opts.reviewMode || opts[LOCAL_AGENT_CLIENT] ? undefined : sessionId;
             managedSkills = resolveAllowedManagedSkills(
-              await deps.managedSkills(),
+              await deps.managedSkills(taskId),
               snapshotManagedSkillGrants(isolatedBot?.skillPolicy),
               disabledSkillPaths,
             ).flatMap((skill) => skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []);
@@ -1191,12 +1146,13 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         const allocationStartedAt = Date.now();
         const allocationStartedMonotonic = performance.now();
         const allocationAccessEpoch = providerShareAccessEpoch(shareId);
+        const requestedLinkedExecutor = !selectedDirectRoute?.availability && hasLinkedProviderShareGuest(shareId);
         const value = selectedDirectRoute?.availability
           ? await allocateShareAvailability(shareId, sessionId, agentKind, model)
           : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
             op: 'allocate', agentKind: agentKind, model, sessionId,
             preferredExecutorDeviceId: targetDeviceId,
-            ...(hasLinkedProviderShareGuest(shareId) ? { linkedShareExecutor: true as const } : {}),
+            ...(requestedLinkedExecutor ? { linkedShareExecutor: true as const } : {}),
           }]);
         const row = value && typeof value === 'object'
           ? value as { deviceId?: unknown; generation?: unknown; standby?: unknown; directStatusBatch?: unknown; linkedShareExecutor?: unknown } : null;
@@ -1227,6 +1183,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         updateStatusGrant(generation, row.directStatusBatch === true);
         directTasks.set(taskKey, { target, agentKind: agentKind, model, availability: selectedDirectRoute?.availability, standby: false,
           directStatusBatch: row.directStatusBatch === true,
+          ...(row.linkedShareExecutor === true ? { linkedShareExecutor: true } : {}),
+          ...(requestedLinkedExecutor ? { linkedShareExecutorRequested: true } : {}),
           accessEpoch: allocationAccessEpoch,
           until: allocationStartedAt + 25 * 60_000,
           authorizedUntil: allocationStartedAt + 29 * 60_000,
