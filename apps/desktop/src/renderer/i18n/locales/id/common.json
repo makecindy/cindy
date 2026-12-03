@@ -2225,6 +2225,18 @@
         "trust": "Percayai kunci baru dan sambungkan lagi",
         "updateFailed": "Gagal memperbarui catatan kepercayaan host. Detail koneksi atau kunci yang tersimpan mungkin sudah berubah, atau berkas catatan tidak dapat ditulis. Sambungkan ulang untuk menyegarkan fingerprint dan periksa izin berkas."
       },
+      "authFailure": {
+        "identitySeparator": ", ",
+        "identitySet": " (IdentityFile: {{identities}})",
+        "cause": "ssh: {{cause}}",
+        "agentNotLoaded": "Autentikasi untuk {{target}} gagal: tidak ada identitas yang dikonfigurasi{{identitySet}} yang sedang dimuat di ssh-agent, jadi tidak ada kunci yang ditawarkan. Muat dengan `ssh-add`, atau tambahkan ulang host ini dengan identitas yang sudah dimuat.",
+        "agentSignFailed": "Autentikasi untuk {{target}} gagal: ssh-agent tidak dapat menandatangani dengan identitas yang dikonfigurasi{{identitySet}} (agen terkunci, konfirmasi kunci perangkat keras ditolak, atau penanda tangan error). Buka kunci agen atau konfirmasi ulang kuncinya, lalu coba lagi.",
+        "agentSignedNotAccepted": "Autentikasi untuk {{target}} gagal: remote bersedia menerima kunci dari kumpulan identitas yang dikonfigurasi{{identitySet}} dan ssh-agent sudah menandatanganinya, tetapi autentikasi tetap tidak selesai. Server mungkin meminta metode autentikasi tambahan atau menolak tanda tangannya; periksa log sshd di server.",
+        "agentPinned": "Autentikasi untuk {{target}} gagal dengan kumpulan identitas yang dikonfigurasi{{identitySet}}. Pastikan kunci publik identitas itu sudah terpasang di remote, tambahkan ulang host ini dengan identitas yang benar, atau muat kunci yang cocok dengan `ssh-add` jika belum ada di agen.",
+        "agentUnpinned": "ssh-agent tidak punya kunci yang diterima remote. Jalankan `{{command}}` di terminal untuk memasang kunci publik Anda, atau tambahkan ulang host ini dengan autentikasi “Berkas kunci privat”.",
+        "keyRejected": "Berkas kunci privat yang dikonfigurasi{{identitySet}} ditolak oleh remote. Pastikan itu kunci yang benar untuk {{target}}, atau jalankan `{{command}}` dengan kunci publik yang cocok.",
+        "generic": "Autentikasi gagal saat terhubung sebagai {{target}}."
+      },
       "fromMyDevice": "Dari perangkat saya",
       "fromMyDeviceKeyPinned": "Dari perangkat saya · Sidik jari terverifikasi",
       "deviceUnavailable": "Tidak tersedia"
@@ -2486,6 +2498,10 @@
         "label": "Kartu saat kursor di ikon tray",
         "hint": "Arahkan kursor ke ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
       },
+      "linuxTrayCard": {
+        "label": "Kartu kuota di tray",
+        "hint": "Klik ikon tray Cindy untuk melihat sisa kuota dan tugas yang belum dibaca."
+      },
       "menubar": {
         "label": "Tampilkan sisa penggunaan di menu bar",
         "hint": "Menambahkan ikon Cindy ke menu bar macOS. Klik untuk melihat sisa langganan, saldo Cindy, dan penggunaan hari ini."
@@ -2516,6 +2532,7 @@
         "linuxDetail": "Tugas tetap berjalan ketika jendela disembunyikan; buka Cindy lagi untuk memunculkan jendela, atau ubah pilihan ini nanti di Pengaturan."
       },
       "trayMenu": {
+        "quota": "Kuota & tugas",
         "show": "Buka Cindy",
         "quit": "Keluar dari Cindy"
       },
@@ -11628,7 +11645,9 @@
     "historyBackUnavailable": "Tidak ada tugas sebelumnya",
     "historyForwardUnavailable": "Tidak ada tugas berikutnya",
     "minimize": "Perkecil",
-    "maximizeOrRestore": "Perbesar atau kembalikan jendela",
+    "maximize": "Perbesar",
+
+    "restore": "Kembalikan",
     "close": "Tutup",
     "menuItems": {
       "settings": "Pengaturan",
@@ -22057,6 +22076,7 @@
       "registrationFailed": "Gagal membuat. Coba lagi nanti.",
       "silentStopExhausted": "Model beberapa kali berturut-turut mengembalikan respons kosong, jadi kelanjutan otomatis dijeda. Klik “Lanjutkan” untuk melanjutkan tugas.",
       "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
+      "malformedToolMarkup": "Model mengembalikan panggilan alat yang formatnya salah, jadi tidak ada alat yang dijalankan pada giliran ini. Kirim ulang pesan Anda untuk mencoba lagi.",
       "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
       "outputLimit": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
       "outputLimitReasoning": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",
