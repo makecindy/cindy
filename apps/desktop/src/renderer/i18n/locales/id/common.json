@@ -88,6 +88,8 @@
   "localAgent": {
     "createVisibleSessions": "Buat sesi yang terlihat di Cindy",
     "createVisibleSessionsHint": "Hanya berlaku untuk sesi yang dibuka aplikasi ini mulai sekarang. Pesan disimpan di Cindy; sesi yang sudah ada tetap disimpan saat dimatikan.",
+    "observeLocalTasks": "Izinkan melihat dan berpindah sesi di komputer ini",
+    "observeLocalTasksHint": "Saat aktif, aplikasi ini bisa membaca judul dan status sesi di komputer ini serta membuka sesi di Cindy. Aplikasi tidak bisa melihat isi pesan atau mengendalikan sesi.",
     "saveFailed": "Gagal menyimpan pengaturan ini. Coba lagi.",
     "messageSource": "Dikirim oleh aplikasi lokal “{{name}}”",
     "title": "Koneksi aplikasi lokal",
@@ -124,6 +126,8 @@
     "storageUnavailable": "Data koneksi aplikasi lokal tidak bisa dibaca atau disimpan. Catatan otorisasi yang ada tetap dipertahankan.",
     "stopUnconfirmed": "Pesan lanjutan ke eksekusi ini diblokir, tetapi prosesnya belum terkonfirmasi berhenti.",
     "interactionUnavailable": "Engine memerlukan interaksi yang tidak bisa diterima aplikasi ini.",
+    "observeLocalTasksRequired": "Izinkan dulu aplikasi ini melihat dan berpindah sesi di komputer ini lewat pengaturan Cindy.",
+    "taskUnavailable": "Sesi tersebut tidak ada atau tidak bisa dilihat aplikasi ini.",
     "interrupted": "Pengiriman ini terputus.",
     "toolTimeout": "Pemanggilan alat aplikasi melewati batas waktu dan tidak dicoba ulang otomatis.",
     "connectResult": "Kembali ke aplikasi peminta untuk melihat hasil koneksinya. Otorisasi ditentukan di jendela konfirmasi Cindy.",
