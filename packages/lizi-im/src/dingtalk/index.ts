@@ -1399,7 +1399,7 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
       /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content) ||
       Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
   };
-  let previous: { content: string; quoteDepth: number } | undefined;
+  let previous: { content: string; quoteDepth: number; indentedCode: boolean } | undefined;
   let listIndents: number[] = [];
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
     if (!line[0]) continue;
@@ -1435,7 +1435,7 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
       if (!item) break;
       // Only an ordered item numbered 1 can interrupt a paragraph. Other
       // numbers can still start a list after a block or continue an old list.
-      if (!startsList && previous?.content.trim() && previous.quoteDepth === quoteDepth &&
+      if (!startsList && previous?.content.trim() && !previous.indentedCode && previous.quoteDepth === quoteDepth &&
         !startsBlock(previous.content) && (listIndents.at(-1) ?? 0) <= containerIndent &&
         /^ {0,3}\d/.test(item[0]) && !/^ {0,3}1[.)]/.test(item[0])) break;
       containerIndent += item[0].length;
@@ -1445,12 +1445,15 @@ function markdownInlineBlockBoundaries(text: string): Set<number> {
       startsList = true;
     }
     if (previous && quoteDepth !== previous.quoteDepth && !startsList) listIndents = [];
+    const indentedCode = /^ {4}/.test(content) && (!previous || previous.indentedCode ||
+      !previous.content.trim() || startsBlock(previous.content) || quoteDepth !== previous.quoteDepth);
     if (previous && (!previous.content.trim() || !content.trim() || startsList ||
+      previous.indentedCode || indentedCode ||
       (quoteDepth > 0 && quoteDepth !== previous.quoteDepth) ||
       startsBlock(previous.content) || startsBlock(content))) {
       boundaries.add(line.index - 1);
     }
-    previous = { content, quoteDepth };
+    previous = { content, quoteDepth, indentedCode };
   }
   return boundaries;
 }

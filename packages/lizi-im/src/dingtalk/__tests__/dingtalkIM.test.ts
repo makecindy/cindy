@@ -225,6 +225,24 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["    code", "\tcode", ">     code"])("starts an ordered fence after indented block %s", async (code) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const quote = code.startsWith(">") ? "> " : "";
+    const text = `# Result\n\n${code}\n${quote}2. ~~~\n${quote}   ![alt](url)\n${quote}   ~~~`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each(["\n", "\r\n"])("keeps hard-break escapes with %j line endings", async (newline) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
