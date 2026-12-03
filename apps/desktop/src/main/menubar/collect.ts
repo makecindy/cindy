@@ -1032,6 +1032,11 @@ async function collectTasks(
     if (row.agentKind === 'auxiliary') continue;
     if (row.day !== today) continue;
     if (row.agentKind === 'acp') {
+      // 缺价回合按协议不计入估值:账本这一行只累加了有价回合的金额,token 却是全部回合的,
+      // 折不出「每 token 多少钱」—— 硬折会让缺价回合也分到钱、把有价回合摊薄。这种行
+      // 当天不给插件引擎任务折算金额。acpHasEstimate 为 false 的行同样不用:那不是账本
+      // 币种里的值估算,跟顶部「今日金额」不是同一口径。
+      if (row.acpMissingPrice || row.acpHasEstimate === false) continue;
       const acpRate = acpRates.get(row.model) ?? { money: 0, tokens: 0 };
       acpRate.money += finite(row.money?.amount);
       acpRate.tokens += finite(row.tokens);

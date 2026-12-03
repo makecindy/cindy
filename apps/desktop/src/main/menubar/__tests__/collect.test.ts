@@ -391,7 +391,7 @@ describe('collectMenubarInputs', () => {
     const estimate = { ...base.money, amount: 2, kind: 'value-estimate' } as const;
     input.modelDaily = [
       { ...base, agentKind: 'codex', money: base.money, apiMoney: base.money },
-      { ...base, agentKind: 'acp', money: estimate, apiMoney: { ...estimate, amount: 0 } },
+      { ...base, agentKind: 'acp', money: estimate, apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true },
     ];
     const collected = await collectMenubarInputs(deps({
       readUsage: async () => input,
@@ -408,6 +408,23 @@ describe('collectMenubarInputs', () => {
     // plugin engine — each task keeps its own engine's rate.
     expect(bySession.get('builtin-task')?.valueToday).toBeCloseTo(0.1);
     expect(bySession.get('acp-task')?.valueToday).toBeCloseTo(0.198);
+  });
+
+  // #14802, unit: a plugin engine turn without a valid quote keeps its tokens but
+  // contributes no estimate, so the model row ends up with priced money and the
+  // tokens of every turn. That row has no per-token price: using it would hand
+  // money to the unpriced task and dilute the priced one.
+  it('leaves a plugin engine task unpriced when the model row has unpriced usage', async () => {
+    const input = usage([task('acp-task')]);
+    const estimate = { ...input.modelDaily[0].money, amount: 2, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...input.modelDaily[0], agentKind: 'acp', money: estimate,
+      apiMoney: { ...estimate, amount: 0 }, acpHasEstimate: true, acpMissingPrice: true }];
+    const collected = await collectMenubarInputs(deps({
+      readUsage: async () => input,
+      sessionRow: async () => ({ title: 'ACP task', model: 'gpt-5.5', agentKind: 'acp' }),
+    }));
+    expect(collected.tasks[0].harness).toBe('acp');
+    expect(collected.tasks[0].valueToday).toBe(0);
   });
 
   it('keeps the other sources when one reader fails', async () => {
