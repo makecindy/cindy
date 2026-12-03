@@ -454,6 +454,8 @@ interface RegisteredProjectsRead {
   epoch: number;
   /** 这次读已作废(电脑掉线):重试链在下一次退避前停下,结果也不再进缓存。 */
   cancelled: boolean;
+  /** 这次读还在路上时有人要刷新:等它结束后再补发一次,别两条同时打被控端。 */
+  dirty?: boolean;
 }
 
 /** 设备链路读取(与 DeviceLinkContextValue.invoke 同签名)。 */
@@ -536,12 +538,14 @@ export function useRegisteredProjects(
   const [refreshToken, setRefreshToken] = useState(0);
   const refresh = useCallback(() => {
     if (!deviceId) return;
-    const stale = readsRef.current.get(deviceId);
-    if (stale) {
-      // 在途的那次也作废:留着的话这次读回来会跟新发的那份打被控端两次。
-      stale.cancelled = true;
-      readsRef.current.delete(deviceId);
+    const current = readsRef.current.get(deviceId);
+    if (current && !current.done) {
+      // 这次读还在路上(被控端在扫会话表、还 stat 每条登记路径):记一个「要重来」,
+      // 等它结束后再补发一次。两条同时打被控端,那些活儿要跑两遍。
+      current.dirty = true;
+      return;
     }
+    readsRef.current.delete(deviceId);
     setRefreshToken((token) => token + 1);
   }, [deviceId]);
   // 页面真的卸载了才停读:依赖变化引起的重跑不算(重跑要接上在途读)。
@@ -612,11 +616,22 @@ export function useRegisteredProjects(
       readsRef.current.set(deviceId, created);
       read = created;
     }
+    // 这次读结束了:期间有人要刷新(电脑上刚建了项目),这时再补发一次,
+    // 不与刚才那次并行(被控端那份读要扫会话表、还 stat 每条登记路径)。
+    const followUpIfDirty = () => {
+      if (disposed) return;
+      const current = readsRef.current.get(deviceId);
+      if (!current?.dirty) return;
+      current.dirty = false;
+      readsRef.current.delete(deviceId);
+      setRefreshToken((token) => token + 1);
+    };
     read.promise.then(
       (result) => {
         if (!disposed) {
           setState({ deviceId, rows: parseRegisteredProjects(result), settled: true });
         }
+        followUpIfDirty();
       },
       (error) => {
         if (disposed) return;
@@ -624,11 +639,13 @@ export function useRegisteredProjects(
         // 其它失败是临时故障:保留上一次读到的行,等恢复后补读。
         if (isHostProjectOrderChannelMissing(error)) {
           setState({ deviceId, rows: [], settled: true });
+          followUpIfDirty();
           return;
         }
         setState((previous) => previous?.deviceId === deviceId
           ? { ...previous, settled: true }
           : { deviceId, rows: [], settled: true });
+        followUpIfDirty();
       },
     );
     return () => {

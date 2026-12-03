@@ -2197,6 +2197,23 @@ describe('new session model', () => {
     expect(initialWorkspaceBlock).toContain('registeredProjectsSettled: registeredProjects.settled,');
   });
 
+  it('keeps the initial-workspace fallback from replacing an open selection sheet (#13362)', () => {
+    // 兜底不能把用户正在用的面板(选设备/选工作区/浏览目录/建项目)换成目录浏览器。
+    // 建项目那段还有个交接空档:onBrowse 先关掉工作区选择器,onClosed 才开建项目弹层,
+    // 中间这段时间只有 createProjectPending 为真,也得算「正在显式选择」。
+    const source = newSessionPageSource;
+    const guardStart = source.indexOf('const explicitSelectionOpen =');
+    expect(guardStart).toBeGreaterThan(-1);
+    const guard = source.slice(guardStart, source.indexOf(';', guardStart));
+    expect(guard).toContain('devicePickerOpen');
+    expect(guard).toContain('workspacePickerOpen');
+    expect(guard).toContain('browseOpen');
+    expect(guard).toContain('createProjectOpen');
+    expect(guard).toContain('createProjectPending.current');
+    // 这个状态要传给初始工作区那个 hook。
+    expect(source).toContain('explicitSelectionOpen,');
+  });
+
   it('normalizes create results and can synthesize a fallback session row', () => {
     const result = normalizeCreateSessionResult({
       sessionId: 's-new',

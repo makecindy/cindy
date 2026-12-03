@@ -4361,7 +4361,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
 
   // 用户正在显式选设备/工作区/目录(或在建项目):这时初始工作区的兜底先别动,
   // 否则清单一空,3s 后就把用户正在用的面板换成目录浏览器。
-  const explicitSelectionOpen = devicePickerOpen || workspacePickerOpen || browseOpen || createProjectOpen;
+  // 建项目那段有个交接空档:onBrowse 先关掉工作区选择器,onClosed 才开建项目弹层,
+  // 中间这段时间 createProjectPending 为真,也得算「正在显式选择」。
+  const explicitSelectionOpen = devicePickerOpen || workspacePickerOpen || browseOpen
+    || createProjectOpen || createProjectPending.current;
 
   useNewSessionInitialWorkspace({
     selectedDeviceId,

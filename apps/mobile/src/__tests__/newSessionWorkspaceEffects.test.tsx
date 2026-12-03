@@ -768,6 +768,25 @@ describe('new task page reads the host project catalog', () => {
     }
   });
 
+  it('waits for the running catalog read before refreshing', async () => {
+    // 建项目时重读:如果这次读还在路上(被控端在扫会话表、还 stat 每条登记路径),
+    // 就别再发一份——两条同时打被控端,那些活儿要跑两遍。
+    let resolveCatalog!: (rows: unknown) => void;
+    const invoke = vi.fn(() => new Promise<unknown>((resolve) => { resolveCatalog = resolve; }));
+    const page = await mountRegisteredProjects(invoke);
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // 读还在路上就要刷新:先记下,等这次读完再补一次。
+    await page.refresh();
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolveCatalog([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]); });
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.rows).toEqual([{ path: '/projects/archived', lastUsedAt: '2026-09-01T00:00:00Z' }]);
+  });
+
   it('does not fall back into the browser after the user leaves project mode', async () => {
     // 等待期间切到对话模式:那次兜底已经没有意义,不能在几百毫秒后把用户推进
     // 目录浏览器。
