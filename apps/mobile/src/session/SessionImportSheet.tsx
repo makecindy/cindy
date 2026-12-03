@@ -17,13 +17,12 @@ import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { MobileAgentMark } from '@/components/MobileAgentMark';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
-import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
+import { invokeRemoteResourceAction, SESSION_IMPORT_REMOTE_COLLECTION, SESSION_IMPORT_REMOTE_PRIMITIVES } from '@/device-link/remoteResources';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
 
-const COLLECTION = 'session-import';
-const PRIMITIVE = 'session-import';
-const EXTENDED_SOURCES_PRIMITIVE = 'session-import-sources-v2';
+const COLLECTION = SESSION_IMPORT_REMOTE_COLLECTION;
+const [PRIMITIVE] = SESSION_IMPORT_REMOTE_PRIMITIVES;
 const CONFIRM_COUNT = 50;
 const CONFIRM_BYTES = 1024 * 1024 * 1024;
 const MAX_KEYS = 400;
@@ -74,7 +73,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     await openLink(deviceId);
     const raw = await invoke(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{
       ref: { collectionId: COLLECTION, kind: 'import', id },
-      client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [PRIMITIVE, EXTENDED_SOURCES_PRIMITIVE], locale: i18n.language },
+      client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: SESSION_IMPORT_REMOTE_PRIMITIVES, locale: i18n.language },
     }]);
     return blockData(raw);
   }, [deviceId, invoke, openLink, i18n.language]);

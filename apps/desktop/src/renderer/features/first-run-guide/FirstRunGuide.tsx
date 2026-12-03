@@ -582,7 +582,8 @@ function FirstRunGuideBody({
       </Stagger>
     );
   } else if (step === 'import') {
-    const nothing = sourceTasks.length === 0 && (companions?.length ?? 0) === 0;
+    const hasTaskImport = sourceTasks.length > 0 || importState === 'started';
+    const nothing = !hasTaskImport && (companions?.length ?? 0) === 0;
     settled = nothing || importState === 'started' || importedCompanions.length > 0;
     const controlsLocked = importState === 'starting' || importState === 'started';
     body = (
@@ -592,7 +593,7 @@ function FirstRunGuideBody({
           title={t('firstRunGuide.import.title')}
           body={t(nothing ? 'firstRunGuide.import.empty' : 'firstRunGuide.import.body')}
         />
-        {sourceTasks.length > 0 ? (
+        {hasTaskImport ? (
           <section className="rounded-xl border border-[var(--border-default)] px-4 py-3" aria-label={t('firstRunGuide.import.tasksHeading')}>
             {/* Actions sit beside the heading so the scrollable task picker and the buddies card stay on one screen. */}
             <SectionHeading
@@ -618,7 +619,7 @@ function FirstRunGuideBody({
                 </>
               )}
             />
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            {sourceTasks.length > 0 && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <div
                 role="tablist"
                 aria-label={t('firstRunGuide.import.viewModeAria')}
@@ -667,9 +668,9 @@ function FirstRunGuideBody({
                   {t('firstRunGuide.import.clearSelection')}
                 </button>
               ) : null}
-            </div>
+            </div>}
 
-            {importTab === 'recent' ? (
+            {sourceTasks.length === 0 ? null : importTab === 'recent' ? (
               <ul className="mt-2 flex max-h-[228px] flex-col overflow-y-auto [scrollbar-gutter:stable]">
                 {recentTasks.map((candidate) => {
                   const id = `first-run-recent-${candidate.key}`;

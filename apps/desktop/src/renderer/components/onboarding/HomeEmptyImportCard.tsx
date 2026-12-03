@@ -15,6 +15,7 @@ import { IMPORT_SOURCE_NAMES, ImportSourceMark } from '@/components/icons/Import
 import { Button } from '@/components/ui/button';
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
+import { list as listLocalSessions } from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { ImportCandidate } from '../../../shared/sessionImport';
@@ -34,9 +35,9 @@ function readDismissed(ownerId: string | null): boolean {
   }
 }
 
-function persistDismissed(ownerId: string | null): void {
+export function dismissHomeEmptyImport(ownerId: string | null): void {
   try {
-    window.localStorage.setItem(dismissStorageKey(ownerId), '1');
+    if (!readDismissed(ownerId)) window.localStorage.setItem(dismissStorageKey(ownerId), '1');
   } catch {
     // Ignore storage restrictions; dismissal still holds in memory for this session.
   }
@@ -50,10 +51,12 @@ export function HomeEmptyImportCard({
   ownerId,
   narrow,
   enabled,
+  hasLocalTasks,
 }: {
   ownerId: string | null;
   narrow: boolean;
   enabled: boolean;
+  hasLocalTasks?: boolean;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -70,20 +73,34 @@ export function HomeEmptyImportCard({
     scannedOwnerRef.current = undefined;
   }, [ownerId]);
 
-  const active = enabled && !firstRunGuideOpen && !dismissed;
+  const active = enabled && !hasLocalTasks && !firstRunGuideOpen && !dismissed;
+
+  useEffect(() => {
+    if (!hasLocalTasks) return;
+    dismissHomeEmptyImport(ownerId);
+    setDismissed(true);
+  }, [hasLocalTasks, ownerId]);
 
   useEffect(() => {
     if (!active) return;
     if (scannedOwnerRef.current === ownerId) return;
     const api = window.electronAPI?.localDb?.sessionImport;
     if (!api?.scan) return;
-    scannedOwnerRef.current = ownerId;
     let cancelled = false;
-    void api
-      .scan({ force: false })
+    void listLocalSessions(1, 'archived', { includePinned: false })
+      .then((archived) => {
+        if (cancelled) return null;
+        if (archived.length > 0) {
+          dismissHomeEmptyImport(ownerId);
+          setDismissed(true);
+          return null;
+        }
+        return api.scan({ force: false });
+      })
       .then((result) => {
-        if (cancelled) return;
-        const items = (result?.candidates ?? [])
+        if (cancelled || !result) return;
+        scannedOwnerRef.current = ownerId;
+        const items = result.candidates
           .filter((c) => !c.hidden && !c.missingDir && !c.unsupportedVersion)
           .sort((a, b) => b.updatedAt - a.updatedAt)
           .slice(0, PREVIEW_LIMIT);
@@ -98,7 +115,7 @@ export function HomeEmptyImportCard({
   }, [active, ownerId]);
 
   const dismiss = useCallback(() => {
-    persistDismissed(ownerId);
+    dismissHomeEmptyImport(ownerId);
     setDismissed(true);
   }, [ownerId]);
 
@@ -109,7 +126,7 @@ export function HomeEmptyImportCard({
     setStarting(true);
     try {
       await api.start(recent.map((item) => item.key));
-      persistDismissed(ownerId);
+      dismissHomeEmptyImport(ownerId);
       setDismissed(true);
       toast.success(t('onboarding.homeEmptyImport.started', { count: recent.length }));
     } catch {

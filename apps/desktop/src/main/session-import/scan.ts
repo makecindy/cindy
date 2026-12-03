@@ -229,8 +229,10 @@ export function mergeScannedSessions(params: {
 }): {
   result: ImportScanResult;
   sessions: Map<string, SourceSession>;
+  imported: Set<string>;
 } {
   const { settled, existing, env, resolveWorktree } = params;
+  const imported = new Set(existing.imported);
   const sessions = new Map<string, SourceSession>();
   const candidatesByKey = new Map<string, ImportCandidate>();
   const hiddenCounts = { cindy: 0, temp: 0, internal: 0, imported: 0 };
@@ -240,7 +242,7 @@ export function mergeScannedSessions(params: {
 
   const registerCandidate = (s: SourceSession, key: string) => {
     sessions.set(key, s);
-    if (existing.imported.has(key)) {
+    if (imported.has(key)) {
       hiddenCounts.imported += 1;
       return;
     }
@@ -273,19 +275,29 @@ export function mergeScannedSessions(params: {
     }
     hiddenCounts.internal += result.internalCount;
     for (const s of result.sessions) {
-      if (s.underlyingNativeKey) {
-        wrappers.push(s);
-        continue;
-      }
-      registerCandidate(s, candidateKey(s.source, s.sourceSessionId));
+      if (s.underlyingNativeKey) wrappers.push(s);
     }
   }
 
+  for (const source of wrappers) {
+    if (existing.imported.has(candidateKey(source.source, source.sourceSessionId)) && source.underlyingNativeKey) {
+      imported.add(source.underlyingNativeKey);
+    }
+  }
+  for (const { result, error } of settled) {
+    if (error || !result) continue;
+    for (const source of result.sessions) {
+      if (!source.underlyingNativeKey) registerCandidate(source, candidateKey(source.source, source.sourceSessionId));
+    }
+  }
+
+  const fallbackWrappers = new Map<string, SourceSession>();
   for (const s of wrappers) {
     const key = candidateKey(s.source, s.sourceSessionId);
     const nativeKey = s.underlyingNativeKey!;
-    if (existing.imported.has(key) || existing.imported.has(nativeKey)) {
+    if (imported.has(key) || imported.has(nativeKey)) {
       sessions.set(key, s);
+      imported.add(key);
       hiddenCounts.imported += 1;
       continue;
     }
@@ -300,11 +312,14 @@ export function mergeScannedSessions(params: {
       continue;
     }
     if (s.unsupportedVersion === 'metadata-only') continue;
-    if (existing.nativeDeleted.has(nativeKey)) {
-      registerCandidate({ ...s, ranByCindy: true }, key);
-      continue;
+    const candidate = existing.nativeDeleted.has(nativeKey) ? { ...s, ranByCindy: true } : s;
+    const previous = fallbackWrappers.get(nativeKey);
+    if (!previous || (previous.unsupportedVersion && !candidate.unsupportedVersion)) {
+      fallbackWrappers.set(nativeKey, candidate);
     }
-    registerCandidate(s, key);
+  }
+  for (const source of fallbackWrappers.values()) {
+    registerCandidate(source, candidateKey(source.source, source.sourceSessionId));
   }
 
   const candidates = [...candidatesByKey.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -318,7 +333,7 @@ export function mergeScannedSessions(params: {
     sourceErrors,
     scannedAt: Date.now(),
   };
-  return { result, sessions };
+  return { result, sessions, imported };
 }
 
 async function runScan(scopeKey: string): Promise<ScanSnapshot> {
@@ -336,14 +351,14 @@ async function runScan(scopeKey: string): Promise<ScanSnapshot> {
     })),
     readExistingKeys(scopeKey),
   ]);
-  const { result, sessions } = mergeScannedSessions({ settled, existing, env, resolveWorktree });
+  const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env, resolveWorktree });
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,
     hidden: result.hiddenCounts,
     errors: result.sourceErrors.map((e) => e.id),
   });
-  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported: existing.imported };
+  return { scope: scopeKey, expiresAt: Date.now() + CACHE_TTL_MS, result, sessions, imported };
 }
 
 function safeUserData(): string | null {

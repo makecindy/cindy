@@ -140,7 +140,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { HomeZeroModelAction } from './HomeZeroModelAction';
-import { HomeEmptyImportCard } from '@/components/onboarding/HomeEmptyImportCard';
+import { HomeEmptyImportCard, dismissHomeEmptyImport } from '@/components/onboarding/HomeEmptyImportCard';
 import { resolveDeviceLinkSubmission } from './deviceLinkCreateArgs';
 import { hasAcknowledgedRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import {
@@ -916,8 +916,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // Icon-only mode is reserved for the tighter toolbar state, not merely a
   // moderately narrow content rail (for example, when attachments are present).
   const isDraftToolbarNarrow = inputWidthBand <= 1;
-  const { createSession: createSessionRow, sessions: localSessions, isLoading: localSessionsLoading } = useCCSessions();
-  const hasZeroLocalSessions = Array.isArray(localSessions) && localSessions.length === 0 && localSessionsLoading === false;
+  const { createSession: createSessionRow, sessions: localSessions, isLoading: localSessionsLoading, error: localSessionsError } = useCCSessions();
+  const hasLocalTasks = Array.isArray(localSessions) && localSessions.length > 0;
   const createSessionErrorRef = useRef<unknown>(null);
   const createSessionErrorHandledRef = useRef(false);
   const directoryRecoveryRef = useRef<DraftDirectoryRecovery | null>(null);
@@ -936,13 +936,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       try {
         const provisional = await takeProvisionalDraftTask({ ...args } as ProvisionalDraftCreateArgs);
         if (worktreeOwner && !isDataOwnerGenerationCurrent(worktreeOwner)) return null;
-        return provisional ?? createSessionRow(args, (error) => {
+        const session = provisional ?? await createSessionRow(args, (error) => {
           createSessionErrorRef.current = error;
           if (context && args.id === context.scopeId && !args.remoteHostId
             && JSON.stringify(args.writableDirs ?? []) === JSON.stringify(context.writableDirs)) {
             createSessionErrorHandledRef.current = directoryRecoveryRef.current?.capture(error, context) ?? false;
           }
         });
+        if (session) dismissHomeEmptyImport(dataOwnerId);
+        return session;
       } catch (error) {
         createSessionErrorRef.current = error;
         // 旧的未发送任务删不掉：与建任务失败同样处理(提示失败、保留草稿，可再发一次)。
@@ -950,7 +952,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         return null;
       }
     },
-    [createSessionRow],
+    [createSessionRow, dataOwnerId],
   );
   const vendorAuthGate = useVendorAuthGate();
   const refreshWorktreeForSession = useRefreshWorktreeForSession();
@@ -1988,6 +1990,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }),
     [localProviders, localProvidersLoading, availableVendors, availableAgentsLoaded, defaultVisibilityVersion],
   );
+  const hasLocalImportModel = !localProvidersLoading && !localProvidersLoadFailed && localProviders.some((provider) =>
+    provider.connected && !provider.suspended && !provider.modelDiscoveryFailure && provider.agents.some((agent) =>
+      (provider.models[agent] ?? []).some((model) => isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })),
+    ),
+  );
+  const canScanHomeImports = localSessionsLoading === false && !localSessionsError &&
+    (hasLocalImportModel || pluginEngineList.some((engine) => engine.availability.state === 'available')) &&
+    !showProviderOnboardingCard && !isDeviceLinkDraft && !isAgentDeviceDraft && !effectiveRemoteHostId &&
+    !rememberedPluginEngineDeviceId;
   useEffect(() => {
     // 远程主机 / device-link 的可用 Harness 与来源属于执行端，不能拿控制端本机登录态替它选。
     if (
@@ -9051,13 +9062,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   />
                 )}
                 {/* 0-task local empty state fallback: lightweight dismissible import card for recent external tasks. */}
-                {!showProviderOnboardingCard && !isRemoteProjectDraft && !isDeviceLinkDraft && hasZeroLocalSessions && (
-                  <HomeEmptyImportCard
-                    ownerId={dataOwnerId}
-                    narrow={isDraftNarrow}
-                    enabled={hasZeroLocalSessions}
-                  />
-                )}
+                <HomeEmptyImportCard
+                  key={dataOwnerId ?? 'local'}
+                  ownerId={dataOwnerId}
+                  narrow={isDraftNarrow}
+                  enabled={canScanHomeImports}
+                  hasLocalTasks={hasLocalTasks}
+                />
                 {/* 首页「新建目标」弹窗:无 sessionId → onCreate 建会话并 setGoal(见 handleCreateGoal)。
                 initialObjective = 点「新建目标」时输入框里已有的文字。 */}
                 <NewGoalDialog

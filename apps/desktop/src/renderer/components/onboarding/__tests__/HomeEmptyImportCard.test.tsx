@@ -16,6 +16,8 @@ import { HomeEmptyImportCard } from '../HomeEmptyImportCard';
 import { closeFirstRunGuide, openFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 
 const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const list = vi.hoisted(() => vi.fn<() => Promise<unknown[]>>());
+vi.mock('@/lib/sessionService', () => ({ list }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/lib/toast', () => ({ toast: toastMock }));
 
@@ -31,6 +33,43 @@ beforeEach(() => {
   closeFirstRunGuide();
   toastMock.success.mockReset();
   toastMock.error.mockReset();
+  list.mockReset().mockResolvedValue([]);
+});
+
+it('does not scan for archived-only users or return after their local tasks are gone', async () => {
+  const scan = vi.fn(async () => ({ candidates }));
+  Object.assign(window, { electronAPI: { localDb: { sessionImport: { scan } } } });
+  list.mockResolvedValueOnce([{ id: 'archived-task' }]);
+  const renderHome = (hasLocalTasks = false) => <MemoryRouter><HomeEmptyImportCard ownerId="u1" narrow={false} enabled hasLocalTasks={hasLocalTasks} /></MemoryRouter>;
+  const archived = render(renderHome());
+  await act(async () => {});
+  expect(list).toHaveBeenCalledExactlyOnceWith(1, 'archived', { includePinned: false });
+  expect(scan).not.toHaveBeenCalled();
+  archived.unmount();
+
+  window.localStorage.clear();
+  const active = render(renderHome(true));
+  await act(async () => {});
+  active.unmount();
+  render(renderHome());
+  await act(async () => {});
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(scan).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('home-empty-import-card')).toBeNull();
+});
+
+it('accepts a scan result after the guide interrupts the initial read', async () => {
+  const pending = Promise.withResolvers<{ candidates: typeof candidates }>();
+  const scan = vi.fn(async () => ({ candidates })).mockReturnValueOnce(pending.promise);
+  Object.assign(window, { electronAPI: { localDb: { sessionImport: { scan } } } });
+  render(<MemoryRouter><HomeEmptyImportCard ownerId="u1" narrow={false} enabled /></MemoryRouter>);
+  await act(async () => {});
+  expect(scan).toHaveBeenCalledTimes(1);
+  await act(async () => { openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false }); });
+  await act(async () => { pending.resolve({ candidates }); });
+  expect(screen.queryByTestId('home-empty-import-card')).toBeNull();
+  await act(async () => { closeFirstRunGuide(); });
+  expect(await screen.findByTestId('home-empty-import-card')).toBeTruthy();
 });
 
 afterEach(() => {

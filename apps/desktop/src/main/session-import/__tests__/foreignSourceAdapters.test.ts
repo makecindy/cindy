@@ -708,19 +708,32 @@ describe('foreign source adapters', () => {
         locator: 'claude-u1.jsonl',
       };
       const env = { ...defaultClassifyEnv({ appDataDir: null, dialogueRoots: [] }), homeDir: home };
+      const wrappers = [
+        { adapter: { id: 't3', label: 'T3 Code' }, result: t3.listed, error: null },
+        { adapter: { id: 'paseo', label: 'Paseo' }, result: paseo.listed, error: null },
+      ] as const;
+      const mergeOptions = { env, resolveWorktree: (cwd: string) => cwd };
       const merged = mergeScannedSessions({
+        ...mergeOptions,
         settled: [
           { adapter: { id: 'claude', label: 'Claude Code' }, result: { sessions: [nativeSession], internalCount: 0 }, error: null },
-          { adapter: { id: 't3', label: 'T3 Code' }, result: t3.listed, error: null },
-          { adapter: { id: 'paseo', label: 'Paseo' }, result: paseo.listed, error: null },
+          ...wrappers,
         ],
         existing: { imported: new Set(), nativeDeleted: new Set() },
-        env,
-        resolveWorktree: (cwd) => cwd,
       });
       const keys = merged.result.candidates.map((c) => c.key).sort();
       expect(keys).toEqual(['claude:claude-u1', 't3:th-unique']);
       expect(merged.result.candidates.find((c) => c.key === 'claude:claude-u1')?.title).toBe('Clean T3 Title');
+      const withoutNative = mergeScannedSessions({
+        ...mergeOptions, settled: [...wrappers], existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      expect(withoutNative.result.candidates.map((item) => item.key).sort()).toEqual(['t3:th-native', 't3:th-unique']);
+      expect(withoutNative.sessions.has('paseo:paseo-1')).toBe(false);
+      const alreadyImported = mergeScannedSessions({
+        ...mergeOptions, settled: [...wrappers], existing: { imported: new Set(['paseo:paseo-1']), nativeDeleted: new Set() },
+      });
+      expect(alreadyImported.result.candidates.map((item) => item.key)).toEqual(['t3:th-unique']);
+      expect(alreadyImported.imported).toEqual(new Set(['paseo:paseo-1', 't3:th-native', 'claude:claude-u1']));
     } finally {
       if (prevT3 === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = prevT3;
       if (prevOrca === undefined) delete process.env.ORCA_DATA_DIR; else process.env.ORCA_DATA_DIR = prevOrca;

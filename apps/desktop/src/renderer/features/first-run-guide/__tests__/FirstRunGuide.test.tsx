@@ -159,6 +159,7 @@ function LocationProbe() {
 it('shows scrollable recent active tasks default unchecked, opens ready imported task on finish, and deep-links companion rows', async () => {
   mock.balance.mockResolvedValue(null);
   let progressListener: ((view: unknown) => void) | undefined;
+  let candidatesExhausted = false;
   const startMock = vi.fn(async (keys: string[]) => ({
     requestId: 'req-1',
     status: 'completed' as const,
@@ -199,7 +200,7 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
       localDb: {
         sessionImport: {
           scan: async () => ({
-            candidates,
+            candidates: candidatesExhausted ? [] : candidates,
             hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
             sources: [{ id: 'claude', label: 'Claude Code', count: 12 }],
             sourceErrors: [],
@@ -248,6 +249,12 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
   });
   expect(startMock).toHaveBeenCalledWith(['claude:task-1']);
   expect(progressListener).toBeTypeOf('function');
+
+  act(() => parkFirstRunGuide());
+  candidatesExhausted = true;
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' })); });
+  expect(screen.getByText('firstRunGuide.import.readySummary')).toBeTruthy();
+  expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
 
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
   expect(screen.getByRole('button', { name: 'firstRunGuide.finish.newBlank' })).toBeTruthy();
