@@ -781,9 +781,10 @@ describe('RemoteVoiceCallBridge', () => {
     expect(speak.mock.calls.slice(5).map((args) => args[3])).toEqual(['新的回复。']);
   });
 
-  // Guard the mobile recovery path at the bridge boundary: both an empty failed
-  // reply and a failed streaming reply must leave thinking/playback without ending the call.
-  it.each([false, true])('settles a failed speech reply with partial audio=%s', async (withAudio) => {
+  // Unit regression: both forms of terminal failure must release mobile thinking
+  // or playback, and a later snapshot must not interrupt a new turn.
+  it.each(['empty reply', 'streaming reply', 'task handoff'] as const)('settles a failed speech turn (%s)', async (failure) => {
+    const withAudio = failure === 'streaming reply';
     const speechModel: VoiceConversationModel = {
       id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS', providerId: 'xd', providerName: 'Cindy AI',
       protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy',
@@ -819,8 +820,9 @@ describe('RemoteVoiceCallBridge', () => {
       (_channel, payload) => { events.push(payload.event); });
     const emit = (event: VoiceConversationEvent['event']) =>
       bridge.handleServiceEvent('remote:mobile-1', { callId, event });
-    const publish = (turns: Extract<VoiceConversationEvent['event'], { type: 'call-record' }>['record']['turns']) =>
-      emit({ type: 'call-record', record: { version: 1, callId, startedAt: 1, turns, handoffs: [] } });
+    type CallRecord = Extract<VoiceConversationEvent['event'], { type: 'call-record' }>['record'];
+    const publish = (turns: CallRecord['turns'], handoffs: CallRecord['handoffs'] = []) =>
+      emit({ type: 'call-record', record: { version: 1, callId, startedAt: 1, turns, handoffs } });
 
     emit({ type: 'utterance', id: 'failed', text: 'First question' });
     expect(events.at(-1)?.type).toBe('realtime-thinking');
@@ -831,9 +833,23 @@ describe('RemoteVoiceCallBridge', () => {
       publish([{ ...partial, text: 'Partial answer. Queued sentence. More' }]);
     }
 
-    const failed = { ...partial, text: withAudio ? partial.text : '', failed: true, complete: true };
-    publish([failed]);
+    const rejectedInput: CallRecord['turns'][number] = {
+      id: 'failed', role: 'user', text: 'First question', createdAt: 1, complete: true,
+    };
+    const handoff = { id: 'task', inputId: rejectedInput.id, text: rejectedInput.text };
+    if (failure === 'task handoff') {
+      publish([rejectedInput], [{ ...handoff, state: 'sending' }]);
+      expect(events.at(-1)?.type).toBe('call-record');
+    }
+    const failedTurns = failure === 'task handoff'
+      ? [{ ...rejectedInput, failed: true }]
+      : [{ ...partial, text: withAudio ? partial.text : '', failed: true, complete: true }];
+    const failedHandoffs: CallRecord['handoffs'] = failure === 'task handoff'
+      ? [{ ...handoff, state: 'failed' }]
+      : [];
+    publish(failedTurns, failedHandoffs);
     expect(events.at(-1)).toMatchObject({ type: 'realtime-interrupt' });
+    expect(events.at(-2)).toMatchObject({ type: 'call-record', record: { turns: failedTurns, handoffs: failedHandoffs } });
     expect(interrupt).toHaveBeenCalledTimes(2);
     const firstAudio = events.find((event) => event.type === 'realtime-audio-chunk');
     releaseAudio();
@@ -841,7 +857,7 @@ describe('RemoteVoiceCallBridge', () => {
 
     emit({ type: 'utterance', id: 'next', text: 'Next question' });
     const stopCount = events.filter((event) => event.type === 'realtime-interrupt').length;
-    publish([failed, { ...partial, id: 'next:reply', text: 'Recovered answer.', complete: true }]);
+    publish([...failedTurns, { ...partial, id: 'next:reply', text: 'Recovered answer.', complete: true }], failedHandoffs);
     await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
       'remote:mobile-1', callId, expect.any(String), 'Recovered answer.', false,
     ));

@@ -585,27 +585,22 @@ export class RemoteVoiceCallBridge {
   private scheduleSpeechFromRecord(call: ActiveRemoteCall, record: VoiceCallRecord): void {
     const speech = call.speech;
     if (!speech || this.active !== call) return;
-    const replyId = speech.activeInputId ? `${speech.activeInputId}:reply` : null;
+    const inputId = speech.activeInputId;
+    const replyId = inputId ? `${inputId}:reply` : null;
     const reply = replyId
       ? record.turns.find((turn) => turn.id === replyId && turn.role === 'assistant')
       : undefined;
-    if (reply?.failed && reply.complete !== false) {
-      // The input was accepted, so generation failure arrives only in the record.
-      // End the current playback cycle even if it never produced audio.
-      this.interruptSpeech(call, 'always');
-    }
-    speech.latestRecord = record;
+    const handoffState = inputId
+      ? record.handoffs.find((task) => task.inputId === inputId)?.state
+      : undefined;
 
-    if (
-      speech.activeInputId &&
-      record.handoffs.some(
-        (task) =>
-          task.inputId === speech.activeInputId &&
-          (task.state === 'accepted' || task.state === 'completed'),
-      )
-    ) {
+    if (handoffState === 'failed' || (reply?.failed && reply.complete !== false)) {
+      // Either failure can be the only terminal record for an admitted input.
+      this.interruptSpeech(call, 'always');
+    } else if (handoffState === 'accepted' || handoffState === 'completed') {
       speech.activeInputId = null;
     }
+    speech.latestRecord = record;
 
     const candidates: Array<{ id: string; text: string; complete: boolean }> = [];
     if (speech.activeInputId && reply && !reply.failed) {
