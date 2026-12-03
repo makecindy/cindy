@@ -28,6 +28,8 @@ export interface ProviderModelEntry {
   disabled?: boolean;
   /** 目录与发现元数据都没声明过档位：不补默认档，直接不进候选。 */
   effortsUnknown?: boolean;
+  /** 需要另行付费开通的条目只用于只读展示，不能当作可执行路线。 */
+  availability?: 'available' | 'requires_payment';
 }
 
 export interface ProviderDirectoryEntry {
@@ -79,7 +81,7 @@ export function candidatesFromProviders(
     for (const [engine, models] of Object.entries(provider.models ?? {})) {
       if (provider.routing?.[engine]?.disabled === true) continue;
       for (const model of models ?? []) {
-        if (model.disabled === true) continue;
+        if (model.disabled === true || model.availability === 'requires_payment') continue;
         const declared = [...new Set(model.efforts ?? [])];
         // 没有声明档位 → 没有可承诺的路线；留给调用方去补目录，不在这里编一个。
         if (model.effortsUnknown === true || declared.length === 0) continue;
@@ -119,7 +121,8 @@ function catalogFrom(
   return { get: (key) => map.get(key) };
 }
 
-const CODE_HINTS = /代码|函数|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|bug|debug|python|javascript|typescript|rust|golang|java\b|class|def |function /i;
+// 英文关键词一律加词边界：`rust` 不能匹配 `trust`，`class` 不能匹配 `classical`。
+const CODE_HINTS = /代码|函数|脚本|测试|报错|异常|编译|重构|正则|接口|修\s*bug|\bbug\b|\bdebug\b|\bpython\b|\bjavascript\b|\btypescript\b|\brust\b|\bgolang\b|\bjava\b|\bclass\b|\bdef\b|\bfunction\b/i;
 const DOCUMENT_HINTS = /总结|整理|提取|归类|分组|待办|会议记录|摘要|纪要|文档|表格|报告|公告|合同|邮件|字段|summary|summarize|extract|group|document|todo|minutes|spreadsheet|report/i;
 
 /**
