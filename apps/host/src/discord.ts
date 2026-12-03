@@ -46,7 +46,7 @@ function requestDiscord(
   url: Parameters<MakeRequest>[0],
   init: Parameters<MakeRequest>[1],
   assertCurrent: () => void,
-  onProxyFetchFailure: () => void,
+  onProxyConnectRefused: (status: number) => void,
 ): ReturnType<MakeRequest> {
   const target = new URL(url);
   if (target.origin !== 'https://discord.com' || target.username || target.password)
@@ -54,7 +54,7 @@ function requestDiscord(
   const response = hostOutbound.outboundFetch(target, {
     method: init.method, headers: new Headers(init.headers as HeadersInit), body: init.body as RequestInit['body'],
     signal: init.signal, redirect: 'error',
-  }, assertCurrent, onProxyFetchFailure);
+  }, assertCurrent, onProxyConnectRefused);
   // The SDK uses the response's fetch-standard methods across undici versions.
   return response as ReturnType<MakeRequest>;
 }
@@ -124,7 +124,7 @@ export function createHostDiscord(ports: HostDiscordPorts) {
         assertRunning();
         if (ports.makeRequest) return ports.makeRequest(url, init);
         return requestDiscord(url, init, assertRunning,
-          () => log.warn('Discord REST request failed on the selected proxy route'));
+          status => log.warn(`Discord REST proxy refused CONNECT (HTTP ${status})`));
       },
       createWebSocket: (url, options, isCurrent) => {
         const expected = connectionId;

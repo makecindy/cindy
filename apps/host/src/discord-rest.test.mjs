@@ -13,7 +13,7 @@ import { createDiscordPlatformFixture } from './test-support/discord-platform.mj
 // Host integration: the existing gateway loopback injects makeRequest. A rejected
 // CONNECT on this real REST path must fail the write without a direct retry and
 // leave a safe diagnostic that identifies the proxy failure (engineering §3.2).
-test('Host Discord reports a refused REST tunnel without retrying the write directly', { timeout: 10_000 }, async t => {
+test('Host Discord distinguishes REST redirects from CONNECT refusals without replaying writes', { timeout: 10_000 }, async t => {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'cindy-discord-rest-'));
   const ownerRoot = path.join(profileDir, 'owner');
   await mkdir(ownerRoot);
@@ -81,6 +81,18 @@ test('Host Discord reports a refused REST tunnel without retrying the write dire
     }), { connects: 1, direct: 0, rest: 0, messages: 0 });
 
     proxy.refuse(undefined);
+    platform.setMessagePostStatus(302);
+    assert.deepEqual(await measure('platform redirect', async () => {
+      await assert.rejects(send('redirected fixture message'), error =>
+        error instanceof TypeError && error.cause?.message === 'unexpected redirect');
+    }), { connects: 1, direct: 0, rest: 1, messages: 1 });
+
+    platform.setMessagePostStatus(400);
+    assert.deepEqual(await measure('platform error', async () => {
+      await assert.rejects(send('invalid fixture message'), { status: 400, code: 50035 });
+    }), { connects: 1, direct: 0, rest: 1, messages: 1 });
+    platform.setMessagePostStatus(undefined);
+
     assert.deepEqual(await measure('recovered', async () => {
       assert.ok((await send('recovered fixture message')).messageId);
     }), { connects: 1, direct: 0, rest: 1, messages: 1 });
@@ -108,7 +120,10 @@ test('Host Discord reports a refused REST tunnel without retrying the write dire
     for (const line of warnings) t.diagnostic(line);
     assert.equal(warnings.filter(line => /unsupported-proxy-scheme — using direct connection/.test(line)).length, 1);
     assert.equal(warnings.filter(line => /system proxy resolution failed — using direct connection/.test(line)).length, 1);
-    assert.equal(warnings.filter(line => /Discord REST request failed on the selected proxy route/.test(line)).length, 2);
+    const proxyWarnings = warnings.filter(line => line.includes('[host:discord] Discord REST'));
+    assert.equal(proxyWarnings.length, 2);
+    assert.ok(proxyWarnings[0].includes('Discord REST proxy refused CONNECT (HTTP 502)'));
+    assert.ok(proxyWarnings[1].includes('Discord REST proxy refused CONNECT (HTTP 407)'));
   } finally {
     useHostChromiumProxySession(null);
     await host.close();

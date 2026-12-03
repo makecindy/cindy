@@ -129,6 +129,7 @@ export async function createDiscordPlatformFixture() {
   let proxy;
   let restProxy;
   let nextGuildCreate;
+  let messagePostStatus;
   let previousSerial = 0;
   let nextId = 444444444444444444n;
 
@@ -165,6 +166,15 @@ export async function createDiscordPlatformFixture() {
         let raw = '';
         for await (const chunk of req) raw += chunk;
         const post = JSON.parse(raw);
+        if (messagePostStatus === 302) {
+          res.writeHead(302, { location: '/api/v10/fixture-redirect-target' }).end();
+          return;
+        }
+        if (messagePostStatus === 400) {
+          res.writeHead(400, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ message: `Invalid fixture message ${rejectedToken}`, code: 50035 }));
+          return;
+        }
         if (post.enforce_nonce) terminal.push(post.content);
         body = message(String(nextId++), bot, post.content ?? '', channel);
         posted.set(body.id, body);
@@ -229,6 +239,7 @@ export async function createDiscordPlatformFixture() {
     get opens() { return opens; },
     get resumes() { return resumes; },
     get connected() { return sockets.size; },
+    setMessagePostStatus(status) { messagePostStatus = status; },
     async useProxiedGateway(t) {
       proxy = await startGatewayProxy(t, acceptUpgrade);
       gatewayUrl = 'wss://' + proxy.initial + '/gateway';
