@@ -1,3 +1,7 @@
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { runMigrationReplay } from '../migrationRunner';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
@@ -160,4 +164,51 @@ describe('0085 daily_spend rebuild from message ledger', () => {
       { day: '2026-07-26', cost_currency: 'USD', cost_amount: 42 },
     ]);
   });
+});
+
+// Migration tier. Only the runner executes the frozen SQL and companion together.
+// A pre-0085 daily payment can be smaller than the subscription estimate alone.
+it('preserves paid spend across an interrupted upgrade and excludes only subscription value', () => {
+  const db = new Database(':memory:');
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-0085-'));
+  try {
+    const name = '0085_skinny_iron_man';
+    const source = path.resolve(__dirname, '../../../../drizzle');
+    mkdirSync(path.join(dir, 'scripts'));
+    for (const file of [name + '.sql', 'scripts/' + name + '.ts']) {
+      copyFileSync(path.join(source, file), path.join(dir, file));
+    }
+    db.exec(`
+      CREATE TABLE migration_meta(key TEXT PRIMARY KEY, value TEXT);
+      INSERT INTO migration_meta VALUES ('schema_version', '84');
+      CREATE TABLE daily_spend(day TEXT PRIMARY KEY, cost_usd REAL DEFAULT 0,
+        cost_amount REAL DEFAULT 0, cost_currency TEXT, cost_is_approximate INTEGER DEFAULT 0,
+        updated_at INTEGER);
+      INSERT INTO daily_spend VALUES ('2026-07-31', 0, 8, 'CNY', 1, 1);
+      CREATE TABLE messages(id TEXT PRIMARY KEY, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
+    `);
+    const ts = dayTs('2026-07-31', 12);
+    insertMessage(db, 'subscription', ts, { ...cny(10), approximate: true, kind: 'value-estimate' });
+    insertMessage(db, 'only-estimate', dayTs('2026-07-30', 12), {
+      ...cny(10), approximate: true, kind: 'value-estimate',
+    });
+    insertMessage(db, 'api', ts, { ...usd(3), approximate: true });
+    insertMessage(db, 'legacy', ts, { amount: 2, currency: 'USD' });
+    const replay = () => runMigrationReplay(db, { drizzleDir: dir, scriptLoader: () => migration0085 });
+    db.exec(`CREATE TEMP TRIGGER interrupt BEFORE UPDATE ON migration_meta
+      BEGIN SELECT RAISE(ABORT, 'interrupt upgrade'); END`);
+    expect(replay).toThrow('interrupt upgrade');
+    expect(spendRows(db)).toEqual([{ day: '2026-07-31', cost_currency: 'CNY', cost_amount: 8 }]);
+    db.exec('DROP TRIGGER interrupt');
+    expect(replay().finalVersion).toBe(85);
+    expect(replay().applied).toHaveLength(0);
+    expect(spendRows(db)).toEqual([
+      { day: '2026-07-31', cost_currency: 'CNY', cost_amount: 8 },
+      { day: '2026-07-31', cost_currency: 'USD', cost_amount: 5 },
+    ]);
+    expect(db.prepare('SELECT COUNT(*) FROM messages').pluck().get()).toBe(4);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
