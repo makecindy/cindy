@@ -220,6 +220,7 @@ import {
   findReceivedShare,
   findReceivedShareForExecution,
   getReceivedShares,
+  onProviderSharePeerRestart,
   onProviderShareReceivedChanged,
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
@@ -228,7 +229,7 @@ import {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
-import { createPeerRestartNoticeTracker } from './peerRestartNotice.js';
+import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from './peerRestartNotice.js';
 import { crossRegionInvoke, isCrossRegionProviderShareTarget } from './providerShareCrossRegion.js';
 import { sharedTaskApi } from './sharedTaskApi.js';
 import {
@@ -798,29 +799,21 @@ const peerRestartTracker = createPeerRestartNoticeTracker();
 const lastObservedShareOnline = new Map<string, boolean>();
 
 onProviderShareReceivedChanged(() => {
-  const seen = new Set<string>();
-  for (const share of getReceivedShares()) {
-    seen.add(share.shareId);
-    const shareKey = `share:${share.shareId}`;
-    const hostPeer = share.hostDeviceId ? providerShareHostPeer(share.shareId, share.hostDeviceId) : undefined;
-    const aliases = hostPeer ? [hostPeer] : undefined;
-    if (share.status !== 'active') {
-      lastObservedShareOnline.delete(share.shareId);
-      peerRestartTracker.noteTerminallyClosed(shareKey, aliases);
-      continue;
-    }
-    const online = (share.hostDeviceOnline ?? share.hostOnline) === true;
-    const prev = lastObservedShareOnline.get(share.shareId);
-    lastObservedShareOnline.set(share.shareId, online);
-    if (prev === false && online) {
-      peerRestartTracker.noteRecovered(shareKey, aliases);
-    }
-  }
-  for (const shareId of [...lastObservedShareOnline.keys()]) {
-    if (!seen.has(shareId)) {
-      lastObservedShareOnline.delete(shareId);
-      peerRestartTracker.noteTerminallyClosed(`share:${shareId}`);
-    }
+  reconcileReceivedShareRestartState(
+    peerRestartTracker,
+    lastObservedShareOnline,
+    getReceivedShares(),
+    getReceivedShares({ retainUnavailable: true }),
+  );
+});
+
+onProviderSharePeerRestart((event) => {
+  if (event.type === 'restarting') {
+    peerRestartTracker.noteRestarting(event.peer);
+  } else if (event.type === 'recovered') {
+    peerRestartTracker.noteRecovered(event.peer);
+  } else if (event.type === 'terminally-closed') {
+    peerRestartTracker.noteTerminallyClosed(event.peer);
   }
 });
 

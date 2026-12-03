@@ -1090,6 +1090,7 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       turn.check();
       assertLocalProvider(id, turn.createOpts);
+      deps.onBeforeVendorDispatch?.(id);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
     // The pending handoff summary (handoff-pending.ts): sent once with the next accepted send, as

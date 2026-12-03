@@ -11,6 +11,7 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
+import { createRemoteStartupRestartRecovery } from '../../../desktop/src/main/maker-ipc/remoteStartupRestartRecovery.ts';
 import { createHostProductTurn } from './product-turn.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createHostIdleRelease } from './idle-release.ts';
@@ -379,6 +380,20 @@ export function createInputQueue(deps) {
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
     const workerInputs = new WeakSet();
+    const remoteStartupAgentDevices = new Map();
+    const rememberScheduledRemoteDevice = (id, agentDeviceId) => {
+      if (typeof agentDeviceId === 'string' && agentDeviceId.length > 0) {
+        remoteStartupAgentDevices.delete(id);
+        remoteStartupAgentDevices.set(id, agentDeviceId);
+        if (remoteStartupAgentDevices.size > 512) {
+          const oldest = remoteStartupAgentDevices.keys().next().value;
+          if (oldest !== undefined) remoteStartupAgentDevices.delete(oldest);
+        }
+      } else {
+        remoteStartupAgentDevices.delete(id);
+      }
+    };
+    let remoteStartupRestartRecovery = null;
     // The desktop's auto-resume (auto-resume.ts), one per owner runtime with its coordinator.
     const autoResume = createHostAutoResume({
       productTurn: () => productTurn,
@@ -451,6 +466,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
+      onBeforeVendorDispatch: id => remoteStartupRestartRecovery?.reset(id),
       prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
         assertCurrent();
         const rebuilt = await rollover.prepareUnhealthySession(id);
@@ -492,6 +508,34 @@ export function createInputQueue(deps) {
         retryTurnSettlement(id, true);
       },
     });
+    const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
+      && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false;
+    if (deps.supportsScheduledDeviceAgent === true) {
+      remoteStartupRestartRecovery = createRemoteStartupRestartRecovery({
+        getRemoteAgentDeviceId: id => remoteStartupAgentDevices.get(id) ?? null,
+        isPeerRestarting: () => false,
+        onPeerRecovered: () => () => {},
+        isEligible: async id => {
+          if (closing || ownerStopping || profileHold || !isCurrent()) return false;
+          const st = states.get(id);
+          if (st?.closed || st?.deleted) return false;
+          if (coordinator.isExecutionPaused(id) || !mayStartQueuedDispatch(id)) return false;
+          const row = await deps.readSession(id).catch(() => null);
+          if (closing || ownerStopping || profileHold || !isCurrent()) return false;
+          const liveState = states.get(id);
+          if (liveState?.closed || liveState?.deleted) return false;
+          if (!row || row.status === 'archived' || !isScheduledDeviceAgentTask(row)) return false;
+          rememberScheduledRemoteDevice(id, row.agentDeviceId);
+          return true;
+        },
+        retry: (id, attemptToken) => coordinator.autoRetryLastError(id, attemptToken),
+        abandon: (id, message, attemptToken) => coordinator.abandonAutoResume(id, message, attemptToken),
+        log,
+        ...(deps.remoteStartupRecoveryDelayMs ? { delayMs: deps.remoteStartupRecoveryDelayMs } : {}),
+        ...(deps.remoteStartupRecoverySetTimer ? { setTimer: deps.remoteStartupRecoverySetTimer } : {}),
+        ...(deps.remoteStartupRecoveryClearTimer ? { clearTimer: deps.remoteStartupRecoveryClearTimer } : {}),
+      });
+    }
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
@@ -503,8 +547,7 @@ export function createInputQueue(deps) {
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
-      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold
-        && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false,
+      mayStartQueuedDispatch,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
@@ -514,6 +557,8 @@ export function createInputQueue(deps) {
         else modelGroupInputs.delete(createOpts);
       },
       workerInputs,
+      remoteStartupRestartRecovery,
+      rememberScheduledRemoteDevice: remoteStartupRestartRecovery ? rememberScheduledRemoteDevice : undefined,
     }));
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -1504,6 +1549,8 @@ export function createInputQueue(deps) {
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
       async disposeSession(id, options) {
         assertCurrent();
+        remoteStartupRestartRecovery?.reset(id);
+        remoteStartupAgentDevices.delete(id);
         const state = stateFor(id);
         state.closed = true;
         if (options?.deleted) {
@@ -1532,6 +1579,7 @@ export function createInputQueue(deps) {
       /** Hold every task this runtime knows (the profile hold started; later tasks are held as they are read). */
       holdKnownTasks() {
         routeStartup.abort(holdError(profileHold.reason));
+        remoteStartupRestartRecovery?.dispose();
         for (const id of states.keys()) holdTaskForProfile(coordinator, id);
         deps.holdTurnSettlements?.(states.keys());
       },
@@ -1549,6 +1597,7 @@ export function createInputQueue(deps) {
        */
       beginStop() {
         closing = true;
+        remoteStartupRestartRecovery?.dispose();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));
       },
       settleAndWake, retryTurnSettlement,
@@ -1558,6 +1607,8 @@ export function createInputQueue(deps) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
+        remoteStartupRestartRecovery?.dispose();
+        remoteStartupAgentDevices.clear();
         // No runtime is released while this owner's runtime drains and stops.
         idleRelease?.stop();
         // Recoveries in flight end as failures and write their error rows first (bounded),

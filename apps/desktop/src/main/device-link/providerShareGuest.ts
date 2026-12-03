@@ -335,6 +335,30 @@ export function onReceivedShareCatalogChanged(listener: (agentDeviceId: string) 
   };
 }
 
+export interface ProviderSharePeerRestartEvent {
+  type: 'restarting' | 'recovered' | 'terminally-closed';
+  peer: string;
+}
+
+const peerRestartListeners = new Set<(event: ProviderSharePeerRestartEvent) => void>();
+
+function notifyProviderSharePeerRestart(event: ProviderSharePeerRestartEvent): void {
+  for (const listener of peerRestartListeners) {
+    try {
+      listener(event);
+    } catch (error) {
+      log.warn('provider share peer restart listener failed', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+}
+
+export function onProviderSharePeerRestart(listener: (event: ProviderSharePeerRestartEvent) => void): () => void {
+  peerRestartListeners.add(listener);
+  return () => {
+    peerRestartListeners.delete(listener);
+  };
+}
+
 /** The group can prune missing members only after both regions confirm membership. */
 export function getConfirmedReceivedShareIds(): ReadonlySet<string> | null {
   const rt = runtime;
@@ -591,6 +615,7 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
   void refreshReceivedShares('start');
   if (options.userDataDir) startProviderShareCrossRegion({ changed: () => emitChanged(rt),
     catalogChanged: device => { if (current(rt)) rt.events.catalogChanged?.(device); },
+    peerRestart: event => { if (current(rt)) notifyProviderSharePeerRestart(event); },
   }, { userDataDir: options.userDataDir });
 }
 

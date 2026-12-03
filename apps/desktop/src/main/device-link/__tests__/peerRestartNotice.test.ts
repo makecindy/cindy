@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { providerShareHostPeer } from '@cindy/device-link';
-import { createPeerRestartNoticeTracker } from '../peerRestartNotice.js';
+import { createPeerRestartNoticeTracker, reconcileReceivedShareRestartState } from '../peerRestartNotice.js';
 
 // Unit: peer restart notice tracker (controller-side handling of `link-close('shutdown')`).
 // Covers: scoped share peer aliasing (`ps:<share>:<device>` -> `share:<share>`), TTL expiry,
@@ -85,5 +85,100 @@ describe('peerRestartNotice', () => {
     expect(tracker.isRestarting('dev-3')).toBe(false);
     expect(tracker.isRestarting('dev-4')).toBe(true);
     expect(tracker.isRestarting('dev-19')).toBe(true);
+  });
+
+  // Regression (P1 #2): with two delegated executors M1 and M2 serving the same share S,
+  // a healthy poll/caps authorization on M2 (or peer-to-peer terminal close from M2) must
+  // NOT clear M1's restarting/recently-restarted grace. Only M1's own authorization or an
+  // authoritative share-level close (`share:S`) may clear M1.
+  it('isolates sibling executors under the same share when a healthy peer authorizes or closes', () => {
+    const tracker = createPeerRestartNoticeTracker({ now: () => 0 });
+    const m1 = providerShareHostPeer('share-multi', 'exec-m1');
+    const m2 = providerShareHostPeer('share-multi', 'exec-m2');
+
+    tracker.noteRestarting(m1);
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.isRestarting(m2)).toBe(false);
+    expect(tracker.isRestarting('share:share-multi')).toBe(true);
+
+    // Healthy sibling M2 succeeds a poll -> noteAuthorized(m2) must NOT wipe M1.
+    tracker.noteAuthorized(m2);
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+    expect(tracker.isRestarting('share:share-multi')).toBe(true);
+
+    // Peer-to-peer terminal close from M2 must NOT wipe M1 either.
+    tracker.noteTerminallyClosed(m2);
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+
+    // M1 reconnects -> wakes M1 and share:S, keeps M1's post-restart grant grace intact.
+    const wakeM1 = vi.fn();
+    const wakeShare = vi.fn();
+    tracker.onRecovered(m1, wakeM1);
+    tracker.onRecovered('share:share-multi', wakeShare);
+    tracker.noteRecovered(m1);
+    expect(wakeM1).toHaveBeenCalledOnce();
+    expect(wakeShare).toHaveBeenCalledOnce();
+    expect(tracker.isRestarting(m1)).toBe(false);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+
+    // Another healthy M2 poll after M1 reconnected still must NOT wipe M1 before M1 re-authorizes.
+    tracker.noteAuthorized(m2);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+
+    // Only M1's own authorization clears M1.
+    tracker.noteAuthorized(m1);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
+    expect(tracker.wasRecentlyRestarted('share:share-multi')).toBe(false);
+
+    // Authoritative share-level pause/removal (`share:S`) clears all executors under share S.
+    tracker.noteRestarting(m1);
+    tracker.noteRestarting(m2);
+    tracker.noteTerminallyClosed('share:share-multi');
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
+    expect(tracker.wasRecentlyRestarted(m2)).toBe(false);
+    expect(tracker.wasRecentlyRestarted('share:share-multi')).toBe(false);
+  });
+
+  // Regression (P1 #4): when directory REST polling fails temporarily (`listUnavailable`),
+  // `getReceivedShares()` filters the share out while `getReceivedShares({ retainUnavailable: true })`
+  // retains it as active. Reconciliation must preserve M1's restart recovery grace across the
+  // transient outage, and clear it only on authoritative pause (`status !== 'active'`) or removal.
+  it('preserves restart grace during transient directory REST unavailability and clears on authoritative pause/removal', () => {
+    const tracker = createPeerRestartNoticeTracker({ now: () => 0 });
+    const lastObserved = new Map<string, boolean>();
+    const activeShare = { shareId: 'share-rest', status: 'active', hostDeviceId: 'owner-pc', hostDeviceOnline: true };
+    const m1 = providerShareHostPeer('share-rest', 'exec-m1');
+
+    // Initial confirmed active share observation + M1 shutdown notice.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [activeShare], [activeShare]);
+    tracker.noteRestarting(m1);
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+
+    // Transient REST outage: usable view is empty, retained view still holds the active share.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [], [activeShare]);
+    expect(tracker.isRestarting(m1)).toBe(true);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+    expect(lastObserved.get('share-rest')).toBe(true);
+
+    // Directory REST recovers (still active): M1's grace remains intact.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [activeShare], [activeShare]);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+
+    // Authoritative pause clears the share and M1.
+    const pausedShare = { ...activeShare, status: 'paused' };
+    reconcileReceivedShareRestartState(tracker, lastObserved, [pausedShare], [pausedShare]);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
+    expect(lastObserved.has('share-rest')).toBe(false);
+
+    // Re-observe active + M1 shutdown, then authoritative removal (absent from retained view) clears M1.
+    reconcileReceivedShareRestartState(tracker, lastObserved, [activeShare], [activeShare]);
+    tracker.noteRestarting(m1);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(true);
+    reconcileReceivedShareRestartState(tracker, lastObserved, [], []);
+    expect(tracker.wasRecentlyRestarted(m1)).toBe(false);
+    expect(lastObserved.has('share-rest')).toBe(false);
   });
 });

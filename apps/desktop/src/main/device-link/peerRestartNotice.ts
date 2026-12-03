@@ -1,4 +1,4 @@
-import { parseProviderSharePeer } from '@cindy/device-link';
+import { parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 
 /**
  * In-memory tracker for peers that recently sent a graceful shutdown notice
@@ -48,13 +48,9 @@ export interface PeerRestartNoticeTracker {
   reset(): void;
 }
 
-function keysForPeer(peerId: string, aliases?: readonly string[]): string[] {
+function directKeys(peerId: string, aliases?: readonly string[]): string[] {
   const keys = new Set<string>();
   if (peerId) keys.add(peerId);
-  const parsed = parseProviderSharePeer(peerId);
-  if (parsed?.role === 'host') {
-    keys.add(`share:${parsed.shareId}`);
-  }
   if (aliases) {
     for (const alias of aliases) {
       if (alias) keys.add(alias);
@@ -159,52 +155,78 @@ export function createPeerRestartNoticeTracker(options?: {
       const current = now();
       pruneExpired(current);
       const expiresAt = current + ttlMs;
-      for (const key of keysForPeer(peerId, aliases)) {
+      for (const key of directKeys(peerId, aliases)) {
         setRestartingKey(key, expiresAt);
       }
     },
 
     noteRecovered(peerId, aliases) {
       const current = now();
-      const keys = keysForPeer(peerId, aliases);
+      const keys = directKeys(peerId, aliases);
+      const fired = new Set<string>();
       for (const key of keys) {
         markRecoveredKey(key, current);
+        fired.add(key);
         fireRecoveredKey(key);
+        const parsed = parseProviderSharePeer(key);
+        if (parsed?.role === 'host') {
+          const shareKey = `share:${parsed.shareId}`;
+          if (!fired.has(shareKey)) {
+            fired.add(shareKey);
+            fireRecoveredKey(shareKey);
+          }
+        }
       }
       // If a raw deviceId recovered, also mark/wake any scoped share-host peer
-      // whose underlying host deviceId matches, plus its `share:<shareId>` alias.
+      // whose underlying host deviceId matches, plus notify listeners on `share:<shareId>`.
       if (peerId && !parseProviderSharePeer(peerId) && !peerId.startsWith('share:')) {
-        const extraKeys = new Set<string>();
+        const matchedPeers = new Set<string>();
+        const shareListeners = new Set<string>();
         for (const existing of restarting.keys()) {
           const parsed = parseProviderSharePeer(existing);
           if (parsed?.role === 'host' && parsed.deviceId === peerId) {
-            extraKeys.add(existing);
-            extraKeys.add(`share:${parsed.shareId}`);
+            matchedPeers.add(existing);
+            shareListeners.add(`share:${parsed.shareId}`);
           }
         }
         for (const listened of recoveryListeners.keys()) {
           const parsed = parseProviderSharePeer(listened);
           if (parsed?.role === 'host' && parsed.deviceId === peerId) {
-            extraKeys.add(listened);
-            extraKeys.add(`share:${parsed.shareId}`);
+            matchedPeers.add(listened);
+            shareListeners.add(`share:${parsed.shareId}`);
           }
         }
-        for (const key of extraKeys) {
+        for (const key of matchedPeers) {
           markRecoveredKey(key, current);
-          fireRecoveredKey(key);
+          if (!fired.has(key)) {
+            fired.add(key);
+            fireRecoveredKey(key);
+          }
+        }
+        for (const shareKey of shareListeners) {
+          if (!fired.has(shareKey)) {
+            fired.add(shareKey);
+            fireRecoveredKey(shareKey);
+          }
         }
       }
     },
 
     noteAuthorized(peerId, aliases) {
-      for (const key of keysForPeer(peerId, aliases)) {
-        deleteKeyAndSharePeers(key);
+      // Clear only the concrete peer(s) that succeeded poll/caps; sibling
+      // executors serving the same logical share keep their own restart state.
+      for (const key of directKeys(peerId, aliases)) {
+        restarting.delete(key);
       }
     },
 
     noteTerminallyClosed(peerId, aliases) {
-      for (const key of keysForPeer(peerId, aliases)) {
-        deleteKeyAndSharePeers(key);
+      for (const key of directKeys(peerId, aliases)) {
+        if (key.startsWith('share:')) {
+          deleteKeyAndSharePeers(key);
+        } else {
+          restarting.delete(key);
+        }
       }
     },
 
@@ -237,4 +259,59 @@ export function createPeerRestartNoticeTracker(options?: {
       recoveryListeners.clear();
     },
   };
+}
+
+export interface ReceivedShareRestartRow {
+  shareId: string;
+  status: string;
+  hostDeviceId?: string | null;
+  hostDeviceOnline?: boolean;
+  hostOnline?: boolean;
+}
+
+/**
+ * Reconcile received-share online/removal observations into `PeerRestartNoticeTracker`.
+ *
+ * Uses both the usable view (`getReceivedShares()`) and the retained view
+ * (`getReceivedShares({ retainUnavailable: true })`) so a transient directory REST
+ * outage (`listUnavailable`) never mimics an authoritative share removal and clears
+ * an active executor's restart recovery grace.
+ */
+export function reconcileReceivedShareRestartState(
+  tracker: Pick<PeerRestartNoticeTracker, 'noteRecovered' | 'noteTerminallyClosed'>,
+  lastObservedShareOnline: Map<string, boolean>,
+  usableShares: readonly ReceivedShareRestartRow[],
+  retainedShares: readonly ReceivedShareRestartRow[],
+): void {
+  const retainedIds = new Set<string>();
+  const usableIds = new Set<string>();
+  for (const share of usableShares) usableIds.add(share.shareId);
+
+  for (const share of retainedShares) {
+    retainedIds.add(share.shareId);
+    const shareKey = `share:${share.shareId}`;
+    const hostPeer = share.hostDeviceId ? providerShareHostPeer(share.shareId, share.hostDeviceId) : undefined;
+    const aliases = hostPeer ? [hostPeer] : undefined;
+    if (share.status !== 'active') {
+      lastObservedShareOnline.delete(share.shareId);
+      tracker.noteTerminallyClosed(shareKey, aliases);
+      continue;
+    }
+    // Retained active share currently masked by transient REST list unavailability:
+    // keep existing restart/recovery state intact until an authoritative list returns.
+    if (!usableIds.has(share.shareId)) continue;
+    const online = (share.hostDeviceOnline ?? share.hostOnline) === true;
+    const prev = lastObservedShareOnline.get(share.shareId);
+    lastObservedShareOnline.set(share.shareId, online);
+    if (prev === false && online) {
+      tracker.noteRecovered(shareKey, aliases);
+    }
+  }
+
+  for (const shareId of [...lastObservedShareOnline.keys()]) {
+    if (!retainedIds.has(shareId)) {
+      lastObservedShareOnline.delete(shareId);
+      tracker.noteTerminallyClosed(`share:${shareId}`);
+    }
+  }
 }
