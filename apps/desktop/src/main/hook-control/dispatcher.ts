@@ -2729,7 +2729,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const info = await inspectForMessage(bound, inRequestedProject);
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       // 查得到 = 已落库, 此后一律走映射校验
-      if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
+      /**
+       * 绑定指向伙伴私有任务(这条连接曾交给伙伴、之后收回时留下的旧绑定): 普通渠道
+       * 不能进那个任务, 但也不能拒单 —— 绑定不会自己消失, 拒单会让这条会话线此后每条
+       * 消息都被拒。按「绑定失效」处理: 断开绑定, 下面在点名的项目里静默新建; 既不
+       * 复用伙伴任务, 也不把它当交接来源去读它的历史。显式接管(payload.sessionId)
+       * 仍在上面拒绝。
+       */
+      const boundToCompanion = info?.companionOwned === true;
       if (info !== null) awaitingPersist.delete(bound);
       /**
        * 免检窗口里那个会话建在哪 —— 必须拿它跟**当前**映射再比一次: 会话还没
@@ -2798,7 +2805,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
        * 映射 = 断开绑定, 静默换新对话。
        * 在映射**内**换目录仍然无感跟随, 因为那本就在边界内。
        */
-      if (usable && inAllowedRoot) {
+      if (usable && inAllowedRoot && !boundToCompanion) {
         const workingDir = info!.workingDir!;
         migrateLegacyBinding();
         return {
@@ -2825,14 +2832,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!forceNew) {
         // 当前 lane 自己的失效绑定可以作为交接来源。legacy namespace 可能来自
         // 另一账号，只允许迁移可用且仍在映射内的任务，绝不从失效 legacy 读历史。
-        if (!info?.usable && bound === namespacedBound) {
+        if (!info?.usable && !boundToCompanion && bound === namespacedBound) {
           replacementOfSessionId = bound;
           replacementPrompt = latestPromptBySession.get(bound) ?? null;
         }
       }
       log.info(
         `hook binding for ${payload.externalKey} dropped: session ${bound} ${
-          info?.usable ? 'is not in the requested project' : 'is gone or archived'
+          boundToCompanion
+            ? 'belongs to a teammate'
+            : info?.usable
+              ? 'is not in the requested project'
+              : 'is gone or archived'
         }`,
       );
     }
