@@ -89,7 +89,7 @@ const mentionHintKeys = {
 } as const;
 
 export interface BotGroupComposerHandle {
-  mentionBot(botId: string): void;
+  mentionMember(memberId: string): void;
   replyToAuthor(authorId: string | null): void;
 }
 
@@ -278,9 +278,9 @@ export function BotGroupComposer({
       }
       focusFromTimeline(inputRef.current);
     },
-    mentionBot(botId) {
-      if (!online) return;
-      const member = mentionCandidates.find(candidate => candidate.botId === botId && candidate.actorKind !== 'human');
+    mentionMember(memberId) {
+      if (!online || conversationKind === 'direct') return;
+      const member = mentionCandidates.find(candidate => candidate.botId === memberId && !candidate.isSelf);
       if (!member?.name.trim()) return;
       onParticipate?.();
       const current = textRef.current;

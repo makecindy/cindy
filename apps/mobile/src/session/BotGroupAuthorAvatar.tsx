@@ -13,12 +13,12 @@ export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member
   online: boolean;
   style: StyleProp<ViewStyle>;
   member?: BotGroupMemberView;
-  onMention?: (botId: string) => void;
+  onMention?: (memberId: string) => void;
 }) {
   const { t } = useTranslation();
   const screenReader = useScreenReaderEnabled();
   const avatar = <BotGroupAvatar deviceId={deviceId} identity={identity} size={BOT_GROUP_MESSAGE_AVATAR_SIZE} online={online} />;
-  if (!onMention || !member || !isActiveBotGroupMember(member) || member.actorKind === 'human' || !member.name.trim()) {
+  if (!onMention || !member || member.isSelf || !isActiveBotGroupMember(member) || !member.name.trim()) {
     return <View style={style}>{avatar}</View>;
   }
   const mention = () => onMention(member.botId);
