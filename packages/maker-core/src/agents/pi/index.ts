@@ -6387,7 +6387,21 @@ export class PiAgent extends BaseAgent {
                 const live = this.subagentRunners.has(runId);
                 if (action === 'status') {
                   const message = this.subagentRunnerExitErrors.get(runId);
-                  if (message) throw new PiSubagentRunnerHostExitedError(message);
+                  if (message) {
+                    // A runner exits as soon as its terminal status is on disk. A caller that read
+                    // status.json just before that publication must re-read the real result, not be
+                    // told the run died: the exit notice only stands while no terminal record exists.
+                    const exited = (await listPiSubagentRuns(subagentRunRoot))
+                      .find((candidate) => candidate.runId === runId);
+                    if (
+                      exited
+                      && exited.runtimeOwnerId === subagentRuntimeOwnerId
+                      && isPiSubagentTerminal(exited.state)
+                    ) {
+                      return true;
+                    }
+                    throw new PiSubagentRunnerHostExitedError(message);
+                  }
                   if (live) return true;
                 }
                 if (action === 'terminate' && live) {
@@ -6535,7 +6549,7 @@ export class PiAgent extends BaseAgent {
             });
           });
         },
-        onExit: ({ code, signal }) => {
+        onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
           piProcessExited = true;
@@ -6558,7 +6572,8 @@ export class PiAgent extends BaseAgent {
             } : {
               type: 'error',
               data: {
-                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`,
+                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`
+                  + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
                 isTerminal: true,
                 usage,
               },

@@ -16,6 +16,8 @@ function isTree(value: unknown): value is HostTree {
 }
 
 function view(target: HostTree, path: string): HostTree {
+  // A preload namespace keeps its identity across React renders and host registrations.
+  const children = new Map<string, { source: HostTree; proxy: HostTree }>();
   return new Proxy(target, {
     get(tree, key) {
       if (typeof key === 'symbol') return Reflect.get(tree, key);
@@ -26,7 +28,12 @@ function view(target: HostTree, path: string): HostTree {
         return undefined;
       }
       const value = tree[key];
-      return isTree(value) ? view(value, name) : value;
+      if (!isTree(value)) return value;
+      const child = children.get(key);
+      if (child?.source === value) return child.proxy;
+      const proxy = view(value, name);
+      children.set(key, { source: value, proxy });
+      return proxy;
     },
     has: (tree, key) => Reflect.has(tree, key),
   });

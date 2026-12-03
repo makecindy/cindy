@@ -1,4 +1,5 @@
 import type { HookProvider, TaskDispatchPayload } from '@cindy/slack-hook-protocol';
+import { groupLaneOf } from './groupWindow.js';
 
 /** Shared lane classification for dispatch, archive and background results. */
 export function providerForExternalKey(externalKey: string): HookProvider | null {
@@ -64,4 +65,56 @@ export function providerForTaskDispatch(
   const source = payload.source?.im;
   if (source === undefined) return provider === 'slack' ? provider : null;
   return source === provider ? provider : null;
+}
+
+export interface OfficialBindingSummary {
+  state: string;
+  principalId: string | null;
+  principalName: string | null;
+  scopeId?: string | null;
+}
+
+export interface OfficialBindingsSnapshot {
+  telegram?: { binding?: OfficialBindingSummary | null };
+  feishu?: {
+    binding?: OfficialBindingSummary | null;
+    bindings?: ReadonlyArray<OfficialBindingSummary>;
+  };
+}
+
+/**
+ * 按当前官方绑定快照与 externalKey 精确解析已确认绑定的主人显示名。
+ * 只在已确认且主体匹配该 lane 时返回，避免旧绑定或跨账号串台；匹配不到时安全返回 null。
+ */
+export function resolveOfficialOwnerDisplayName(
+  snapshot: OfficialBindingsSnapshot | null | undefined,
+  externalKey: string,
+): string | null {
+  if (!snapshot) return null;
+  const provider = providerForExternalKey(externalKey);
+  if (provider === 'telegram') {
+    const binding = snapshot.telegram?.binding;
+    if (binding?.state !== 'confirmed' || !binding.principalName) return null;
+    const lane = groupLaneOf(externalKey);
+    if (lane && binding.principalId !== lane.principalId) return null;
+    return binding.principalName;
+  }
+  if (provider === 'feishu') {
+    const lane = feishuLaneIdentityOf(externalKey);
+    if (!lane) return null;
+    const candidates =
+      snapshot.feishu?.bindings && snapshot.feishu.bindings.length > 0
+        ? snapshot.feishu.bindings
+        : snapshot.feishu?.binding
+          ? [snapshot.feishu.binding]
+          : [];
+    const matched = candidates.find(
+      (row) =>
+        row.state === 'confirmed' &&
+        row.scopeId === lane.appId &&
+        row.principalId === lane.openId,
+    );
+    return matched?.principalName ?? null;
+  }
+  return null;
 }

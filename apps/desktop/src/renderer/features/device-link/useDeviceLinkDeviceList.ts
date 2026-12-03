@@ -61,6 +61,7 @@ let initialRequestSettled = false;
  * offline unless their data path is verified), so it cannot settle connectivity.
  */
 let directoryAuthoritative = false;
+let accountDirectory = false;
 /**
  * 加载代次:**每次 refresh 发起**与**每次清空(登出 / relay stop)**都自增,作废所有更早的在途
  * listDevices 响应 —— 只有"最新一次操作"的响应能落地(同 remoteProjectsStore 的 snapshotEpoch 思路)。
@@ -220,6 +221,7 @@ function setDevices(
   next: DeviceLinkDeviceView[],
   budget: { requestedAt: { wall: number; mono: number }; remainingMs: number } | undefined,
   source: 'complete' | 'partial' | 'stale',
+  coversAccount: boolean,
 ): boolean {
   const authoritative = source === 'complete';
   // 按 deviceId 稳定排序,避免服务端返回顺序抖动触发无谓重渲染。
@@ -244,8 +246,9 @@ function setDevices(
   }
   const settledChanged = !initialRequestSettled;
   const requestChanged = setRequestState('ready', null);
-  const authorityChanged = directoryAuthoritative !== authoritative;
+  const authorityChanged = directoryAuthoritative !== authoritative || accountDirectory !== coversAccount;
   directoryAuthoritative = authoritative;
+  accountDirectory = coversAccount;
   if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
@@ -272,6 +275,7 @@ function clearDevices(): void {
     || directoryAuthoritative;
   registeredDeviceIds = null;
   directoryAuthoritative = false;
+  accountDirectory = false;
   if (!changed) return;
   devices = null;
   initialRequestSettled = true;
@@ -383,6 +387,10 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
  * snapshot may not otherwise trigger a directory refresh. */
 export function removeDeviceLinkDevice(deviceId: string): void {
   loadGeneration += 1;
+  // A delete receipt is scoped to the selected relay. Wait for the already
+  // scheduled directory refresh before using absence for account-wide consumers.
+  const hadAccountDirectory = accountDirectory;
+  accountDirectory = false;
   removalSubs.forEach(fn => fn(deviceId));
   const membershipChanged = registeredDeviceIds?.has(deviceId);
   if (membershipChanged) {
@@ -394,7 +402,7 @@ export function removeDeviceLinkDevice(deviceId: string): void {
   if (devices?.some(device => device.deviceId === deviceId)) {
     devices = devices.filter(device => device.deviceId !== deviceId);
   }
-  if (devices !== previous || membershipChanged) subs.forEach(fn => fn());
+  if (devices !== previous || membershipChanged || hadAccountDirectory) subs.forEach(fn => fn());
   refreshImpl?.();
 }
 
@@ -557,6 +565,7 @@ function ensureStarted(): void {
         list,
         result.displayBudget ? { requestedAt, remainingMs: result.displayBudget.remainingMs } : undefined,
         source,
+        result.accountDirectory === true,
       );
       // A source already retired cannot be refreshed into validity by another
       // stale answer. Keep the normal retry cadence instead of a tight loop.
@@ -738,6 +747,15 @@ export function useDeviceLinkDeviceIconInputs(
 /** Null until the first complete directory. Partial reads can confirm presence only. */
 export function useRegisteredDeviceIds(): ReadonlySet<string> | null {
   return useSyncExternalStore(subscribe, () => registeredDeviceIds);
+}
+
+/** Only a fresh, complete account directory can prove a device left the account. */
+export function useAccountRegisteredDeviceIds(): ReadonlySet<string> | null {
+  return useSyncExternalStore(subscribe, () =>
+    accountDirectory && requestState.status === 'ready' && getAuthoritativeSnapshot()
+      ? registeredDeviceIds
+      : null,
+  );
 }
 
 function getInitialRequestSettledSnapshot(): boolean {

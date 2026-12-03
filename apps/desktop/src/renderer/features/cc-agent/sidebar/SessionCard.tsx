@@ -1095,7 +1095,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
         <div className="relative flex h-full flex-col px-2.5 pt-2 pb-2">
           {/* 右上角 hover 操作钮(More + Archive/Undo);archivePending 时换成红色确认胶囊。
             时间在右下角(见下),操作钮放右上角空位、不和时间挤在一起。
-            收件箱模式下不显示 More / 归档；置顶区进一步隐藏稍后处理和完成，仅已归档项保留取消归档。 */}
+            收件箱模式下不显示 More / 归档；置顶区与进行中分区进一步隐藏稍后处理和完成，仅已归档项保留取消归档。 */}
           {showCardHoverActions && (
             <div
               className={cn(
