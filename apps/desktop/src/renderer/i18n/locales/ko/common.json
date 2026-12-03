@@ -14249,6 +14249,7 @@
         "manageByok": "자체 API 키"
       },
       "openConversation": "대화 열기",
+      "dragFloatingBar": "드래그하여 이동, 더블클릭하여 위치 초기화",
       "inCallWith": "{{name}}와(과) 통화 중",
       "showDetails": "통화 기록 펼치기",
       "hideDetails": "통화 기록 접기",

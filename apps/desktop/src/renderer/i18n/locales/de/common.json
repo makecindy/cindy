@@ -14300,6 +14300,7 @@
         "manageByok": "Eigener API-Schlüssel"
       },
       "openConversation": "Gespräch öffnen",
+      "dragFloatingBar": "Zum Verschieben ziehen, zum Zurücksetzen doppelklicken",
       "inCallWith": "Im Anruf mit {{name}}",
       "showDetails": "Anruftranskript anzeigen",
       "hideDetails": "Anruftranskript ausblenden",

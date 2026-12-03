@@ -14411,6 +14411,7 @@
         "manageByok": "Clé API personnelle"
       },
       "openConversation": "Ouvrir la conversation",
+      "dragFloatingBar": "Glisser pour déplacer, double-cliquer pour réinitialiser",
       "inCallWith": "En appel avec {{name}}",
       "showDetails": "Afficher la transcription de l'appel",
       "hideDetails": "Masquer la transcription de l'appel",

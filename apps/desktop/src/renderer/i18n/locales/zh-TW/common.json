@@ -14249,6 +14249,7 @@
         "manageByok": "自備 API Key"
       },
       "openConversation": "開啟對話",
+      "dragFloatingBar": "拖曳調整位置，連按兩下重設",
       "inCallWith": "正在與 {{name}} 通話",
       "showDetails": "展開通話記錄",
       "hideDetails": "收起通話記錄",

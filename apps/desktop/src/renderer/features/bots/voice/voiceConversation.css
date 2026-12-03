@@ -19,10 +19,84 @@
 }
 
 .companion-voice-floating-slot {
-  display: flex;
-  flex-shrink: 0;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-float);
+  width: min(520px, calc(100vw - 24px));
+  pointer-events: auto;
+  touch-action: none;
+  /* Pre-measurement / fixture fallback: out-of-flow below the 46px titlebar. */
+  transform: translate3d(
+    max(12px, calc((100vw - min(520px, calc(100vw - 24px))) / 2)),
+    54px,
+    0
+  );
+}
+
+.companion-voice-floating-slot[data-floating-transition='true'] {
+  transition: transform var(--motion-base) var(--motion-ease-move);
+}
+
+.companion-voice-floating-slot[data-dragging='true'] {
+  transition: none;
+  user-select: none;
+  cursor: grabbing;
+}
+
+.companion-voice-floating-slot[data-dragging='true'] .companion-voice-bar,
+.companion-voice-floating-slot[data-dragging='true'] .companion-voice-identity,
+.companion-voice-floating-slot[data-dragging='true'] .companion-voice-drag-handle {
+  cursor: grabbing;
+}
+
+.companion-voice-floating-slot .companion-voice-presence {
+  max-width: none;
+  margin-bottom: 0;
+}
+
+.companion-voice-floating-slot .companion-voice-presence .companion-voice-toolbar {
+  max-width: none;
+  margin-bottom: 0;
+}
+
+.companion-voice-floating-slot
+  .companion-voice-presence-content:not([data-sidebar-section-collapsed='true']) {
+  overflow: visible;
+}
+
+.companion-voice-floating-slot .companion-voice-bar,
+.companion-voice-floating-slot .companion-voice-error {
+  box-shadow: var(--shadow-menu);
+}
+
+.companion-voice-drag-handle {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  padding: var(--space-2) var(--space-4) 0;
+  flex-shrink: 0;
+  width: 20px;
+  height: 32px;
+  margin-left: calc(var(--space-1) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: grab;
+  transition:
+    color var(--motion-fast) var(--motion-ease-move),
+    background-color var(--motion-fast) var(--motion-ease-move);
+}
+
+.companion-voice-drag-handle:hover {
+  color: var(--text-secondary);
+  background: var(--surface-hover-soft);
+}
+
+.companion-voice-drag-handle:active {
+  color: var(--text-primary);
+  cursor: grabbing;
 }
 
 .companion-voice-toolbar {
@@ -320,6 +394,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .companion-voice-floating-slot[data-floating-transition='true'],
+  .companion-voice-drag-handle,
   .companion-voice-presence,
   .companion-voice-presence-content,
   .companion-voice-identity,

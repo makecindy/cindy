@@ -14411,6 +14411,7 @@
         "manageByok": "Usar clave propia"
       },
       "openConversation": "Abrir conversación",
+      "dragFloatingBar": "Arrastra para mover, haz doble clic para restablecer",
       "inCallWith": "En llamada con {{name}}",
       "showDetails": "Mostrar transcripción de la llamada",
       "hideDetails": "Ocultar transcripción de la llamada",

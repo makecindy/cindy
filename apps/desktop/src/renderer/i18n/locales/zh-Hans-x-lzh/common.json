@@ -14249,6 +14249,7 @@
         "manageByok": "自备密钥"
       },
       "openConversation": "启言谈",
+      "dragFloatingBar": "曳以移位，再击复原",
       "inCallWith": "正与 {{name}} 通话",
       "showDetails": "展通话录",
       "hideDetails": "收通话录",

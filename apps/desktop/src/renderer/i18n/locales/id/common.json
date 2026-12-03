@@ -14299,6 +14299,7 @@
         "manageByok": "Bawa API key sendiri"
       },
       "openConversation": "Buka obrolan",
+      "dragFloatingBar": "Seret untuk memindahkan, klik ganda untuk mengatur ulang",
       "inCallWith": "Dalam panggilan dengan {{name}}",
       "showDetails": "Bentangkan transkrip panggilan",
       "hideDetails": "Ciutkan transkrip panggilan",

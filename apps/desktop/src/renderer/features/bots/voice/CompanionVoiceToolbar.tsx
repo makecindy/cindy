@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   CircleAlert,
+  GripVertical,
   Mic,
   MicOff,
   PhoneOff,
@@ -22,6 +23,7 @@ import type { VoiceCallBot } from '@/../shared/voiceConversation';
 import type { VoiceSnapshot } from './VoiceConversationController';
 import './voiceConversation.css';
 import { VoiceCallDuration, VoiceCallTranscript } from './VoiceCallTranscript';
+import { useFloatingVoiceSurfaceState } from './voiceCallStore';
 
 type Props = {
   callOpen?: boolean;
@@ -186,7 +188,20 @@ export function CompanionVoiceToolbar(props: Props) {
   const compactSend = !expanded && !canInterrupt ? send(true) : null;
   const detailsSend = expanded ? send() : null;
   const isFloating = Boolean(props.onOpenConversation);
-  const ExpandChevron = isFloating ? ChevronDown : ChevronUp;
+  const floatingSurface = useFloatingVoiceSurfaceState();
+  const lastDragSeq = useRef(floatingSurface.dragStartSeq);
+  useEffect(() => {
+    if (!isFloating) {
+      lastDragSeq.current = floatingSurface.dragStartSeq;
+      return;
+    }
+    if (floatingSurface.dragStartSeq !== lastDragSeq.current) {
+      lastDragSeq.current = floatingSurface.dragStartSeq;
+      setExpanded(false);
+    }
+  }, [isFloating, floatingSurface.dragStartSeq]);
+  const popoverSide = isFloating ? floatingSurface.popoverSide : 'top';
+  const ExpandChevron = popoverSide === 'bottom' ? ChevronDown : ChevronUp;
 
   const meterBars = (compact: boolean) => (
     <div className={compact ? 'companion-voice-meter companion-voice-meter-mini' : 'companion-voice-meter'}>
@@ -223,7 +238,7 @@ export function CompanionVoiceToolbar(props: Props) {
         <PopoverContent
           id={detailsId}
           inert={!expanded || !callOpen}
-          side={isFloating ? 'bottom' : 'top'}
+          side={popoverSide}
           sideOffset={8}
           collisionPadding={12}
           className="companion-voice-details"
@@ -316,6 +331,18 @@ export function CompanionVoiceToolbar(props: Props) {
               controlPointerDown.current = event.nativeEvent;
             }}
           >
+            {isFloating ? (
+              <Tip text={t('bots.voiceMode.dragFloatingBar')}>
+                <button
+                  type="button"
+                  data-voice-drag-handle
+                  aria-label={t('bots.voiceMode.dragFloatingBar')}
+                  className="companion-voice-drag-handle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <GripVertical size={14} aria-hidden="true" />
+                </button>
+              </Tip>
+            ) : null}
             <PopoverTrigger asChild>
               <button
                 ref={detailsButton}
