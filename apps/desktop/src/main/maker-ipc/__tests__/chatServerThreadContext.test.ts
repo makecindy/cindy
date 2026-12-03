@@ -214,11 +214,11 @@ describe('Chat Server Thread context reaches the Agent input', () => {
       const participants = payload(input.message).participants;
       const { rows, columns } = participants as { rows: unknown[][]; columns: string[] };
       expect(rows).toHaveLength(175);
-      expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member =>
-        'ownerActorId' in member ? `${member.name} (Alex)` : member.name));
+      // This computer's own companions read without the owner suffix (bot-group-chat.md「群里显示什么」).
+      expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member => member.name));
       const specialist = rows.find(row => row[columns.indexOf('description')] === specialty);
       const name = specialist?.[columns.indexOf('name')];
-      expect(name).toBe('Pico (Alex)');
+      expect(name).toBe('Pico');
       await settle('nova', turn ? `@${name} 请协助` : '我来看看');
       if (turn) expect(completed.at(-1)?.body.mentions).toEqual([bots[1].id]);
     }
@@ -252,6 +252,33 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')).toHaveLength(3);
     expect(payload(inputs('nova').at(-1)!.message).peerExecutionFailures.failures).toEqual([]);
     expect(inputs('nova').at(-1)!.message).not.toContain('AUTH_REQUIRED');
+  });
+
+  // bot-group-chat.md「群里显示什么」/ unit: alone in a group the owner's screen shows its own Pico
+  // plainly, but a teammate reads the participants with namesakes apart. Its failure snapshot must
+  // name the failed companion the same way, not as the other Pico.
+  it('names a failed own companion as the participants do when a namesake shares the group', async () => {
+    const members = [{ id: ownerId, kind: 'human', name: 'Alex', state: 'joined' },
+      ...bots.map(bot => ({ id: bot.id, kind: 'bot', name: bot.name, ownerActorId: ownerId, state: 'joined' })),
+      { id: uuid(990), kind: 'bot', name: 'Pico', ownerActorId: uuid(991), ownerName: 'Bob', state: 'joined' }];
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { groupTeammateMentions: 1 } } };
+      const result = handle(route, method, body, actor);
+      return route.endsWith('/snapshot') ? { body: { ...result.body, members } } : result;
+    });
+    trigger(post('@Nova 安排工作', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle('nova', '@Pico (Alex) 完成工作');
+    const assignment = post('@Pico (Alex) 完成工作', { by: 0, mentions: [bots[1].id] });
+    trigger(assignment);
+    await vi.advanceTimersByTimeAsync(30000);
+    await service.settleLaneTurn({ sessionId: 'lane-pico', activeInputClientId: null, outcome: 'error', resultText: '', failureCode: 'AUTH_REQUIRED' });
+    trigger(post('@Nova 进展如何', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(30000);
+    const data = payload(inputs('nova').at(-1)!.message);
+    const { rows, columns } = data.participants as { rows: unknown[][]; columns: string[] };
+    expect(rows.map(row => row[columns.indexOf('name')])).toEqual(expect.arrayContaining(['Pico (Alex)', 'Pico (Bob)']));
+    expect(data.peerExecutionFailures.failures).toEqual([expect.objectContaining({ sourceMessageId: assignment.id, botName: 'Pico (Alex)' })]);
   });
 
   it.each([false, true])('only queries failures for visible sources in this lane (Thread=%s)', async inThread => {

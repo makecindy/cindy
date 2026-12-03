@@ -65,6 +65,7 @@
     "label": "Mencionar um amigo",
     "avatarHint": "Menciona este amigo no fim do rascunho.",
     "allBots": "Todos os amigos",
+    "groupBuddyTag": "Amigo do grupo",
     "allBotsHint": "Apenas amigos"
   },
   "composer": {

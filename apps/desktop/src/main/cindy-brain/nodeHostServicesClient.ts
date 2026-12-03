@@ -18,9 +18,11 @@ export class NodeHostServicesClient {
     private readonly scopes: NodeRequestScopes,
     private readonly send: (value: unknown) => void,
   ) {}
-  /** Autonomous Host tools are tied to the worker installation, not an Agent RPC. */
+  /** Autonomous Host tools are tied to the worker installation; call-bound RPCs carry rpcId for Host verification. */
   hostCall(server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> {
-    return this.request('host-tool-request', { server, tool, args });
+    let rpcId: string | undefined;
+    try { rpcId = this.scopes.currentRpcId(); } catch { rpcId = undefined; }
+    return this.request('host-tool-request', { server, tool, args, ...(rpcId ? { rpcId } : {}) });
   }
   network(request: Record<string, unknown>): Promise<unknown> {
     try {

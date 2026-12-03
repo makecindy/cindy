@@ -16,9 +16,16 @@ import { expect, it, vi } from 'vitest';
 
 import type { RouteBalance } from '../relationGraph';
 
-const calls = vi.hoisted(() => ({ list: [] as Array<{ routeId: string | null; providerId: string | null; refreshKey: unknown }>, next: null as unknown }));
+const calls = vi.hoisted(() => ({
+  list: [] as Array<{ routeId: string | null; providerId: string | null; modelId?: string | null; modelName?: string | null; refreshKey: unknown }>,
+  next: null as unknown,
+}));
 vi.mock('../relationGraph', () => ({
-  useSelectionBalance: (_config: unknown, selection: { routeId: string | null; providerId: string | null }, options: { refreshKey?: unknown }) => {
+  useSelectionBalance: (
+    _config: unknown,
+    selection: { routeId: string | null; providerId: string | null; modelId?: string | null; modelName?: string | null },
+    options: { refreshKey?: unknown },
+  ) => {
     calls.list.push({ ...selection, refreshKey: options.refreshKey });
     // 与真实实现一样，每次都是新的对象。
     return calls.next ? structuredClone(calls.next) : null;
@@ -29,7 +36,14 @@ vi.mock('../relationGraph', () => ({
 import { TaskMixedBalanceScope, type TaskMixedBalanceSource } from '../TaskMixedBalance';
 
 const balance: RouteBalance = { name: 'Main', left: 42, usageCard: { title: 'Main', windows: [] }, resetSoon: [] };
-const source: TaskMixedBalanceSource = { config: null, routeId: 'main', providerId: 'anthropic', running: false };
+const source: TaskMixedBalanceSource = {
+  config: null,
+  routeId: 'main',
+  providerId: 'anthropic',
+  modelId: 'claude-fable-5-2',
+  modelName: 'Fable 5.2',
+  running: false,
+};
 
 it('reads only when the task runs here, hands over what was read, and reads again after a turn ends', () => {
   const seen: Array<number | null> = [];
@@ -42,7 +56,13 @@ it('reads only when the task runs here, hands over what was read, and reads agai
   expect(seen.at(-1)).toBeNull();
 
   view.rerender(<TaskMixedBalanceScope source={source}>{show}</TaskMixedBalanceScope>);
-  expect(calls.list.at(-1)).toMatchObject({ routeId: 'main', providerId: 'anthropic', refreshKey: 0 });
+  expect(calls.list.at(-1)).toMatchObject({
+    routeId: 'main',
+    providerId: 'anthropic',
+    modelId: 'claude-fable-5-2',
+    modelName: 'Fable 5.2',
+    refreshKey: 0,
+  });
   expect(seen.at(-1)).toBe(42);
   // 同一份内容每次都是新对象：交出去一次就停，不会一直重画。
   const settled = seen.length;

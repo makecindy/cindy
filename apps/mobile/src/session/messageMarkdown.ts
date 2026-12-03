@@ -1132,7 +1132,7 @@ function cloneTextRunBlockChunk(
   };
 }
 
-function safeUtf16SliceEnd(text: string, start: number, maxLength: number): number {
+export function safeUtf16SliceEnd(text: string, start: number, maxLength: number): number {
   const length = Math.max(1, maxLength);
   if (length === 1 && startsWithSurrogatePair(text, start)) {
     return start + 2;

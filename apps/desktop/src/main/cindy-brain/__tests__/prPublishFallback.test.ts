@@ -30,18 +30,57 @@ describe('isGhPrCreateCommand', () => {
     ['gh pr create --base main --head fix/a --title "fix"', true],
     ['git push -u origin fix/a && gh pr create --fill', true],
     ['PR_URL=$(gh pr create --base main --head fix/a)', true],
+    ['PR_URL="$(gh pr create --base main --head fix/a)"', true],
     ['$pr = gh pr create --fill', true],
     ["/bin/zsh -lc \"cat > /tmp/pr.md <<'EOF'\nbody\nEOF\ngh pr create --base main --body-file /tmp/pr.md\"", true],
     ['/bin/zsh -lc \'GH_HOST=github.com gh pr create --base main\'', true],
     ['pwsh -Command "gh pr create --fill"', true],
+    [
+      "bash -euo pipefail <<'BASH'\nPR_URL=\"$(gh pr create --repo octo/app --base main --head fix/a --title \"fix(a): b\" --body \"$(cat <<'EOF'\nTested --dry-run locally\nEOF\n)\")\"\necho \"$PR_URL\"\nBASH",
+      true,
+    ],
+    ["bash -euo pipefail <<-'BASH'\n\tgh pr create --fill\n\tBASH", true],
+    ['cd /repo && /opt/homebrew/bin/zsh -e -o pipefail <<EOF\ngh pr create --fill\nEOF', true],
+    ["env FOO=1 bash -s -- arg1 <<'BASH'\ngh pr create --fill\nBASH", true],
+    ["bash -euo pipefail 0<<'BASH'\ngh pr create --fill\nBASH", true],
+    ['bash <<BASH\nPR_URL="\\$(gh pr create --fill)"\nBASH', true],
+    ['bash <<\'BASH\'\nPR_URL="\\$(gh pr create --fill)"\nBASH', false],
+    ["bash </dev/null <<'BASH' 3</dev/null\ngh pr create --fill\nBASH", true],
+    ["bash <<'BASH' </dev/null\ngh pr create --fill\nBASH\ngh pr view 42 --json url", false],
+    ["bash <<'BASH' 0<&-\ngh pr create --fill\nBASH", false],
+    ["bash <<'BASH' <<<':'\ngh pr create --fill\nBASH", false],
+    ["bash <<BASH\ncat <<'DATA'\n# continued \\\nBASH\ngh pr create --fill\nDATA\nBASH", false],
+    ["/bin/zsh -lc \"bash -euo pipefail <<'BASH'\ngh pr create --fill\nBASH\"", true],
+    ["cd /repo && bash -lc 'gh pr create --fill'", true],
+    ['(cd /repo && gh pr create --repo octo/app --fill)', true],
+    ['gh pr create --title "fix --dry-run handling" --body "supports -h and --help"', true],
+    ['GH_TOKEN="my token" gh pr create --fill', true],
+    ['FOO="a b" bash -e <<\'BASH\'\ngh pr create --fill\nBASH', true],
+    ['C:\\Tools\\gh.exe pr create --fill', true],
     ['gh pr view https://github.com/makecindy/cindy/pull/12736', false],
     ['gh pr checks https://github.com/makecindy/cindy/pull/12736', false],
     ['gh pr create --help', false],
     ['gh pr create --dry-run --title "test"', false],
     ['echo "gh pr create --base main"', false],
     ['echo "line1\ngh pr create --fill"', false],
+    ["echo '$(gh pr create --fill)'", false],
+    ['echo "\\$(gh pr create --fill)"', false],
+    ['arr=(gh pr create --fill)', false],
+    ['echo "$(gh pr create --fill"', false],
     ["cat <<'EOF'\nExample:\ngh pr create --fill\nhttps://github.com/makecindy/cindy/pull/12736\nEOF", false],
     ['cat <<-EOF\n\tgh pr create --fill\n\tEOF', false],
+    ["bash -n <<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash -o noexec <<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash --noexec <<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash --help <<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash -c 'echo ok' <<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash script.sh <<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash -euo pipefail 3<<'BASH'\ngh pr create --fill\nBASH", false],
+    ["bash -euo pipefail <<'BASH'\ncat <<'EOF'\ngh pr create --fill\nEOF\nBASH", false],
+    ["bash -euo pipefail <<'BASH'\n# gh pr create --fill\necho \"gh pr create --fill\"\nBASH", false],
+    ["bash -euo pipefail <<'BASH'\ngh pr create --dry-run --fill\nBASH", false],
+    ["python3 <<'EOF'\n# gh pr create --fill\nEOF", false],
+    ["tee script.sh <<'EOF'\ngh pr create --fill\nEOF", false],
     ['# gh pr create --fill', false],
     ['git grep "gh pr create"', false],
   ])('command %j -> %s', (command, expected) => {
@@ -873,6 +912,97 @@ describe('TurnPrPublishTracker', () => {
         repo: 'cindy',
         prNumber: 14192,
         url: 'https://github.com/makecindy/cindy/pull/14192',
+      },
+    ]);
+  });
+
+  // 回归依据：ACP 会话中以 `bash -euo pipefail <<'BASH'` 包裹 `PR_URL="$(gh pr create --repo ... --body "$(cat <<'EOF'...)")"`
+  // 建 PR 后未调 `pr_card`，旧解析器把 shell stdin heredoc 整段跳过且未剥离双引号赋值 `VAR="$(`，导致漏卡兜底静默失效。
+  // 最小失败输入：execute 工具运行 `bash -euo pipefail <<'BASH'` 内嵌 `PR_URL="$(gh pr create ...)"` 并直接结束轮次（tier: unit）。
+  it('tracks gh pr create inside executable shell heredocs and double-quoted command substitutions with targetRepo', () => {
+    const cmd = [
+      "bash -euo pipefail <<'BASH'",
+      'WT="/repo/worktree"',
+      'cd "$WT"',
+      'PR_URL="$(gh pr create \\',
+      '  --repo octo/app \\',
+      '  --base release/demo \\',
+      '  --head fix/bundle-id \\',
+      '  --title "fix(demo): set standalone bundle id" \\',
+      '  --body "$(cat <<\'EOF\'',
+      '- Verified --dry-run and -h flags locally',
+      'EOF',
+      ')")"',
+      'echo "PR_URL=$PR_URL"',
+      'gh pr view "$PR_URL" --repo octo/app --json number,url',
+      'BASH',
+    ].join('\n');
+
+    const tracker = new TurnPrPublishTracker();
+    tracker.beginTurn();
+    tracker.handleEvent({
+      type: 'tool_use',
+      source: 'acp',
+      data: {
+        toolUseId: 'heredoc-create-1',
+        toolName: cmd,
+        acpKind: 'execute',
+        input: { CommandLine: cmd },
+      },
+    });
+    tracker.handleEvent({
+      type: 'tool_result_full',
+      source: 'acp',
+      data: {
+        toolUseId: 'heredoc-create-1',
+        fullText: 'PR_URL=https://github.com/octo/app/pull/605\n{"number":605,"url":"https://github.com/octo/app/pull/605"}\n',
+        isError: false,
+      },
+    });
+    expect(tracker.finishTurn(true)).toEqual([
+      {
+        owner: 'octo',
+        repo: 'app',
+        prNumber: 605,
+        url: 'https://github.com/octo/app/pull/605',
+      },
+    ]);
+
+    // Truncated stdout falls back cleanly using targetRepo extracted from inside heredoc + "$(...)"
+    tracker.beginTurn();
+    tracker.handleEvent({
+      type: 'tool_use',
+      source: 'acp',
+      data: {
+        toolUseId: 'heredoc-create-trunc',
+        toolName: cmd,
+        acpKind: 'execute',
+        input: { CommandLine: cmd },
+      },
+    });
+    tracker.handleEvent({
+      type: 'tool_result_full',
+      source: 'acp',
+      data: {
+        toolUseId: 'heredoc-create-trunc',
+        fullText: 'The tool output was truncated...',
+        isError: false,
+      },
+    });
+    tracker.handleEvent({
+      type: 'text',
+      source: 'acp',
+      data: {
+        text: 'Published https://github.com/octo/app/pull/605 (related: https://github.com/octo/other/pull/99)',
+        isFinal: true,
+      },
+    });
+    expect(tracker.finishTurn(true)).toEqual([
+      {
+        owner: 'octo',
+        repo: 'app',
+        prNumber: 605,
+        url: 'https://github.com/octo/app/pull/605',
       },
     ]);
   });

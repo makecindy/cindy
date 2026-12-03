@@ -401,12 +401,14 @@ function isUnsupportedResponsesImageFeature(feature: string): boolean {
     || contentPartType.startsWith('input_image.');
 }
 
-function isUnsupportedResponsesImageErrorObject(value: unknown): boolean {
+function isUnsupportedResponsesImageErrorObject(value: unknown, includeAnthropicFeature: boolean): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const error = (value as Record<string, unknown>).error;
   if (typeof error !== 'object' || error === null || Array.isArray(error)) return false;
-  const { code, message } = error as Record<string, unknown>;
+  const { code, message, type, feature: reportedFeature } = error as Record<string, unknown>;
   if (code !== 'unsupported_feature' || typeof message !== 'string') return false;
+  if (includeAnthropicFeature && (value as Record<string, unknown>).type === 'error' && type === 'invalid_request_error'
+    && typeof reportedFeature === 'string') return isUnsupportedResponsesImageFeature(reportedFeature);
   const feature = unsupportedResponsesFeatureFromMessage(message);
   return feature !== null && isUnsupportedResponsesImageFeature(feature);
 }
@@ -449,14 +451,16 @@ function stripCodexErrorMetadata(value: string): string {
  * extracts `error.message`, while older/future runtimes may retain the serialized body. Both the
  * current content-part feature and the legacy direct `input_image` feature remain recoverable.
  */
-export function isUnsupportedResponsesImageErrorPayload(payload: string | null): boolean {
+export function isUnsupportedResponsesImageErrorPayload(
+  payload: string | null, options: { includeAnthropicFeature?: boolean } = {},
+): boolean {
   if (!payload) return false;
-  if (isUnsupportedResponsesImageErrorObject(parseJson(payload))) return true;
+  if (isUnsupportedResponsesImageErrorObject(parseJson(payload), options.includeAnthropicFeature !== false)) return true;
 
   const codexPrefix = CODEX_UNEXPECTED_BAD_REQUEST_PREFIX.exec(payload);
   if (!codexPrefix) return false;
   const renderedBody = payload.slice(codexPrefix[0].length);
-  if (isUnsupportedResponsesImageErrorObject(parseCodexWrappedJson(renderedBody))) return true;
+  if (isUnsupportedResponsesImageErrorObject(parseCodexWrappedJson(renderedBody), false)) return true;
 
   const message = stripCodexErrorMetadata(renderedBody);
   const feature = unsupportedResponsesFeatureFromMessage(message);

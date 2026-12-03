@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createElement } from 'react';
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +9,11 @@ import type { RemoteSession } from "@/session/types";
 import type { useSessionMenuUsage } from "@/session/useSessionMenuUsage";
 
 const theme = vi.hoisted(() => ({ mode: "light" }));
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");
   const view =
@@ -131,6 +137,34 @@ describe("task menu usage summary", () => {
       expect(onPress).toHaveBeenCalledOnce();
     },
   );
+  it("writes one mixed balance for a routed task, and lists the account in use, expiring quota and sources in details", () => {
+    // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」(手机，2026-12-01)：外面只写这条路由一共剩多少和
+    // 「快过期」，不再写任务此刻落在的那个账号；详情里才有正在用的账号、快过期的额度、全部来源。
+    const mixed = {
+      name: "Anthropic",
+      left: 24,
+      members: [
+        { key: "a", name: "Claude Max", left: 8, off: false },
+        { key: "b", name: "Team", left: 40, off: false },
+        { key: "c", name: "Old", left: null, off: true },
+      ],
+      expiring: [{ key: "x", name: "me@example.test", remaining: 65, resetsAt: Date.now() / 1000 + 5 * 3600, level: "crit" as const }],
+    };
+    act(() => root.render(<SessionUsageSummary session={session} usage={usage} mixed={mixed} contextUsage={null} onPress={() => {}} />));
+    expect(host.textContent).toContain("Anthropic");
+    expect(host.textContent).toContain("剩余 24%");
+    expect(host.textContent).toContain("快过期");
+    expect(host.textContent).not.toContain("剩余 72%");
+    expect(host.textContent).not.toContain("全部来源");
+    act(() => root.render(<SessionUsageSummary session={session} usage={usage} mixed={mixed} contextUsage={null} detail />));
+    expect(host.textContent).toContain("1 份配额快过期，还没用完");
+    expect(host.textContent).toContain("me@example.test");
+    expect(host.textContent).toContain("正在用");
+    expect(host.textContent).toContain("剩余 72%");
+    expect(host.textContent).toContain("全部来源");
+    expect(host.textContent).toContain("Claude Max8%");
+    expect(host.textContent).toContain("Old：没在用");
+  });
   it("omits the legacy quota disclaimer without attributing its plan to the task", () => {
     act(() =>
       root.render(

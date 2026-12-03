@@ -63,6 +63,7 @@
     "label": "點名同伴",
     "avatarHint": "於草稿末點名此同伴。",
     "allBots": "諸同伴",
+    "groupBuddyTag": "群中同伴",
     "allBotsHint": "僅同伴"
   },
   "composer": {

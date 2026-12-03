@@ -88,7 +88,9 @@ import {
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
+import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { isPluginEngineKind } from '../../../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId } from '../../../../shared/providerShare';
 import { TemplateGallery } from './TemplateGallery';
 import { TemplateParamForm } from './TemplateParamForm';
 import {
@@ -369,12 +371,34 @@ export function ScheduleFormDialog({
     controlledDeviceId: null,
     leadAgentDeviceId: pluginEngineChoice?.deviceId ?? selectedAgentDeviceId,
   });
-  const remotePluginSources = useMemo<readonly PluginEngineSource[]>(
-    () => (!pluginEnginesAllowed || form.primaryHostKey
-      ? []
-      : (pluginRouteDevices.devices ?? []).map(({ deviceId, name }) => ({ deviceId, name }))),
-    [pluginEnginesAllowed, form.primaryHostKey, pluginRouteDevices.devices],
-  );
+  // 收到的插件引擎分享不在 pluginRouteDevices 里(那里只有内置供应商的分享)，与新建任务一样单独并入；
+  // 内置供应商的分享提供不了插件引擎，不作为来源读取。
+  const rememberedPluginEngineDeviceId = pluginEngineChoice?.deviceId ?? null;
+  const {
+    pluginEngineDevices: sharedPluginEngineDevices,
+    nameFor: providerShareDeviceName,
+  } = useProviderShareAgentDevices(pluginEnginesAllowed ? [rememberedPluginEngineDeviceId] : []);
+  const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
+    if (!open || !pluginEnginesAllowed || form.primaryHostKey) return [];
+    const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
+      .filter(({ deviceId }) => !isProviderShareAgentDeviceId(deviceId))
+      .map(({ deviceId, name }) => ({ deviceId, name }));
+    for (const { deviceId, name } of sharedPluginEngineDevices) sources.push({ deviceId, name: name || null });
+    // 已选的分享已暂停或已不在时仍保留一行，让用户看得到、换得走。
+    if (isProviderShareAgentDeviceId(rememberedPluginEngineDeviceId)
+      && !sources.some(({ deviceId }) => deviceId === rememberedPluginEngineDeviceId)) {
+      sources.push({ deviceId: rememberedPluginEngineDeviceId!, name: providerShareDeviceName(rememberedPluginEngineDeviceId) });
+    }
+    return sources;
+  }, [
+    open,
+    pluginEnginesAllowed,
+    form.primaryHostKey,
+    pluginRouteDevices.devices,
+    sharedPluginEngineDevices,
+    rememberedPluginEngineDeviceId,
+    providerShareDeviceName,
+  ]);
   const remotePluginDeviceIds = useMemo(
     () => remotePluginSources.map((device) => device.deviceId),
     [remotePluginSources],

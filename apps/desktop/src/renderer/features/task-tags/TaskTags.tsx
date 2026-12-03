@@ -77,7 +77,15 @@ async function execute(session: Session, request: TaskTagRequest): Promise<TaskT
       }
     : result;
 }
-export function TaskTagMenuSection({ session, onMore }: { session: Session; onMore: () => void }) {
+export function TaskTagMenuSection({
+  session,
+  onMore,
+  shortcut,
+}: {
+  session: Session;
+  onMore: () => void;
+  shortcut?: string;
+}) {
   const { t } = useTranslation();
   const target = JSON.stringify([session.deviceLinkDeviceId, session.id]);
   const currentTarget = useRef(target);
@@ -149,20 +157,30 @@ export function TaskTagMenuSection({ session, onMore }: { session: Session; onMo
   const highlightedTag = tags.find((tag) => tag.id === highlightedId);
   return (
     <div
-      className="border-t border-[var(--border-default)] px-2 py-2 my-1"
+      className="-mx-1 my-1 border-t border-[var(--cmd-palette-border)] px-3 py-2"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="mb-1 max-w-60 truncate text-xs text-[var(--text-secondary)]">
-        {highlightedTag
-          ? t(
-              selected.some((tag) => tag.id === highlightedTag.id)
-                ? 'taskTags.removeLabel'
-                : 'taskTags.addLabel',
-              {
-                name: tagName(highlightedTag, t),
-              },
-            )
-          : t('taskTags.title')}
+      <div className="mb-1 flex max-w-60 items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+        <span className="min-w-0 truncate">
+          {highlightedTag
+            ? t(
+                selected.some((tag) => tag.id === highlightedTag.id)
+                  ? 'taskTags.removeLabel'
+                  : 'taskTags.addLabel',
+                {
+                  name: tagName(highlightedTag, t),
+                },
+              )
+            : t('taskTags.title')}
+        </span>
+        {shortcut && !highlightedTag ? (
+          <span
+            aria-hidden="true"
+            className="shrink-0 font-normal tracking-widest text-[var(--cmd-palette-item-meta)]"
+          >
+            {shortcut}
+          </span>
+        ) : null}
       </div>
       {error !== 'unavailable' && (
         <div className="flex items-center" role="group" aria-label={t('taskTags.title')}>

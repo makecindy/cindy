@@ -21,7 +21,10 @@ export type MobileChatErrorExplainKind =
 const CINDY_GATEWAY_NAME_RE = /^cindy(?:\s+ai)?(?:\s*·.*)?$/i;
 const UPSTREAM_STATUS_5XX_RE = /\b(5\d{2})\s+status code\b/i;
 const OVERLOAD_TEXT_RE = /\bat capacity\b|\bcurrently overloaded\b|\boverloaded_error\b|\b529\b/i;
-const STREAM_INTERRUPTED_RE = /Response API in-stream error/i;
+// 与 packages/maker-core/src/agents/shared/stream-interrupt-error.ts 同源；
+// Codex 提前闭流分支行首锚定，避免误命中 `Reconnecting... N/M (...)` 进行中重连提示。
+const STREAM_INTERRUPTED_RE =
+  /Response API in-stream error|^\s*stream disconnected before completion:\s*stream closed before response\.completed\s*$/i;
 // 与桌面 utils/networkError.ts、maker-core network-error.ts 同一组网络类特征。
 const RECONNECT_ATTEMPT_RE = /\bReconnecting(?:\.{3}|…)\s*\d+\s*\/\s*\d+\b/i;
 const NETWORKISH_RE =

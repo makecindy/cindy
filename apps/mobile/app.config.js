@@ -434,5 +434,11 @@ module.exports = (context = {}) => {
     next = { ...next, plugins: [...next.plugins, ['./plugins/with-carplay', { enabled: true }]] };
   }
 
+  // Keep the watchOS companion app target plugin out of ordinary builds until
+  // Watch App IDs and provisioning profiles are enabled for the build line.
+  if (process.env.CINDY_MOBILE_WATCH === '1') {
+    next = { ...next, plugins: [...next.plugins, ['./plugins/with-watch-voice', { enabled: true }]] };
+  }
+
   return next;
 };

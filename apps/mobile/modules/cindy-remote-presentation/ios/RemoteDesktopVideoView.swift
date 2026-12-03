@@ -105,6 +105,7 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     inactiveObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
       guard let self else { return }
+      self.receiver?.resetStats()
       self.reportPresentationState("willResignActive")
       // The source scene has already resigned active by this notification,
       // even when UIApplication still reports .active. A manual start here is
@@ -171,8 +172,11 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     switch type {
     case "stop": stop()
     case "pipPolicy":
+      let couldProject = projectionPossible
       automaticPresentation = message["enabled"] as? Bool == true
       if let preparing = message["preparing"] as? Bool { wantsPresentation = preparing }
+      // Arming PiP while a still desktop sends no new frames: crop the current one now.
+      if projectionPossible && !couldProject, let latestFrame { render(latestFrame) }
       if let authorized = message["authorized"] as? Bool { presentationAuthorized = authorized }
       else if !automaticPresentation { presentationAuthorized = false }
       pip?.canStartPictureInPictureAutomaticallyFromInline = automaticPresentation
@@ -188,6 +192,8 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       configuration?.merge(message) { _, new in new }
       retries = 0
       connect()
+    case "displayGeometry":
+      receiver?.resetStats()
     case "nativeViewport":
       guard let x = message["x"] as? Double, let y = message["y"] as? Double,
             let width = message["width"] as? Double, let height = message["height"] as? Double,
@@ -339,12 +345,21 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     backdropTime = 0
     latestFrame = nil
     pool = nil
+    inlineFormat = nil
+    projectedFormat = nil
     presentationCropper.reset()
   }
-  private func sampleBuffer(_ buffer: CVPixelBuffer) -> CMSampleBuffer? {
-    var format: CMVideoFormatDescription?
-    guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &format) == noErr,
-          let format else { return nil }
+  /// Decoded frames keep one size and format for long stretches; reuse the description
+  /// instead of allocating one per frame. Inline and cropped projection keep separate ones.
+  private var inlineFormat: CMVideoFormatDescription?
+  private var projectedFormat: CMVideoFormatDescription?
+  private func sampleBuffer(_ buffer: CVPixelBuffer, format cache: inout CMVideoFormatDescription?) -> CMSampleBuffer? {
+    if cache.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: buffer) }) ?? true {
+      cache = nil
+      guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &cache) == noErr
+      else { return nil }
+    }
+    guard let format = cache else { return nil }
     var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
     var sample: CMSampleBuffer?
     guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
@@ -357,17 +372,25 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
     }
     return sample
   }
+  /// Whether AVKit may show the system projection now or is about to (armed automatic
+  /// entry, an explicit start, or an active window). PiP is off by default.
+  private var projectionPossible: Bool {
+    pip != nil && (automaticPresentation || wantsPresentation || startingPresentation || presenting
+      || pip?.isPictureInPictureActive == true)
+  }
   /// The system projection follows the inline zoom: when the viewer is zoomed
-  /// in, PiP receives only the desktop region that was visible on screen.
+  /// in, PiP receives only the desktop region that was visible on screen. The
+  /// region copy runs per frame, so it is skipped while PiP cannot be presented;
+  /// the hidden source layer then shares the inline sample.
   private func presentationSample(_ buffer: CVPixelBuffer, inline sample: CMSampleBuffer) -> CMSampleBuffer {
-    guard pip != nil,
+    guard projectionPossible,
           let region = RemoteDesktopPresentationCrop.visibleRegion(viewport: display.frame, bounds: bounds),
           let cropped = presentationCropper.crop(buffer, region: region),
-          let projected = sampleBuffer(cropped) else { return sample }
+          let projected = sampleBuffer(cropped, format: &projectedFormat) else { return sample }
     return projected
   }
   @discardableResult private func render(_ frame: RTCVideoFrame, liveFrame: Bool = false) -> Bool {
-    guard let buffer = pixelBuffer(frame), let sample = sampleBuffer(buffer) else { return false }
+    guard let buffer = pixelBuffer(frame), let sample = sampleBuffer(buffer, format: &inlineFormat) else { return false }
     if presentationDisplay.status == .failed {
       playbackReady = false
       presentationDisplay.flush()
@@ -482,8 +505,11 @@ final class RemoteDesktopVideoView: ExpoView, AVPictureInPictureControllerDelega
       reportPresentationFailure("scene-not-active")
       return
     }
+    let couldProject = projectionPossible
     startingPresentation = true
     wantsPresentation = true
+    // A still desktop may send no new frame; give AVKit the zoomed region at once.
+    if !couldProject, let latestFrame { render(latestFrame) }
     reportPresentationState("explicitStart")
     pip.startPictureInPicture()
   }

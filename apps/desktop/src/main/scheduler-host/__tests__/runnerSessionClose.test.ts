@@ -118,6 +118,9 @@ function createSessionHarness(opts?: { sendImpl?: SendImpl }): FakeSessionHarnes
     },
     abort: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
   } as unknown as Session;
 
   return {
@@ -170,6 +173,7 @@ function createRunnerHarness(session: Session, extraDeps: Partial<MakerScheduleR
   const closeSession = vi.fn(async () => undefined);
   const maker = {
     createSession: vi.fn(async () => session),
+    getSession: vi.fn(() => session),
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession,
@@ -621,11 +625,10 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
   // Regression: idle pending async questions in ephemeral scheduler runs previously polled at 1Hz
   // forever and leaked the CLI subprocess. After a 5s fast grace window, polling must back off to 30s
   // and release the idle session once the 120m cap elapses (while answer_in_flight stays protected).
-  // Entry: ScheduleRunner.fire -> closeEphemeralAfterInputs; tier: unit.
-  it('backs off ephemeral async-question polling and releases after the 120m cap', async () => {
+  // Entry: ScheduleRunner.fire -> deferEphemeralClose; tier: unit.
+  it('keeps a pending async question after an ephemeral run with no queued input, then releases at the cap', async () => {
     vi.useFakeTimers();
     const h = createSessionHarness();
-    let pending = true;
     let questionStatus: 'pending' | 'answer_in_flight' = 'pending';
     const manageAsyncUserQuestions = vi.fn(() => ({
       questions: [{ request_id: 'q-sched', question: 'Confirm?', status: questionStatus }],
@@ -639,7 +642,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       hasLiveBackgroundWork: async () => false,
     });
     const retire = vi.fn(async () => 'closed' as const);
-    const { runner } = createRunnerHarness(h.session, {
+    const { runner, closeSession } = createRunnerHarness(h.session, {
       maker: {
         createSession: async () => h.session,
         getSession: () => h.session,
@@ -649,18 +652,10 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
         closeSessionIfCurrent: retire,
         recyclePiRuntimeIfResourcesDrifted: async () => false,
       } as unknown as Maker,
-      schedulerQueue: {
-        isSessionBusy: () => false,
-        hasPendingInput: () => pending,
-        hasQueuedPrompt: () => false,
-        isPromptTracked: () => false,
-        removeQueuedPrompt: () => {},
-        enqueuePrompt: async () => { throw new Error('initial dispatch failed'); },
-      },
     });
     try {
-      await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow('initial dispatch failed');
-      pending = false;
+      await fireToCompletion(runner, baseSchedule(), h);
+      expect(closeSession).not.toHaveBeenCalled();
       expect(retire).not.toHaveBeenCalled();
 
       // First 5s stays responsive, then backs off to 30s intervals instead of 1Hz.

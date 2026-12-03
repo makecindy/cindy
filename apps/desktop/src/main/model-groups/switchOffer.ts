@@ -172,14 +172,19 @@ export async function computeModelGroupSwitchOffer(
   if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
 
   // 供应商路由下的任务：接替到另一个成员时沿用任务此刻的思考深度与 Fast(那个成员支持时)，不退回模型默认档。
+  // 自定义路由手动覆盖过思考强度时：沿用记住的目标档位(taskEffortLevel)并在目标模型不支持时就近钳位。
   const wanted = recovery?.current;
+  const preferredTaskEffort = storedBinding?.taskEffort
+    ? (storedBinding.taskEffortLevel ?? wanted?.effort ?? undefined)
+    : undefined;
+  const effectiveEffort = preferredTaskEffort ?? wanted?.effort ?? undefined;
   const facts = await deps.candidateFacts(
     eligible,
-    wanted ? {
+    wanted || preferredTaskEffort ? {
       ...(recovery?.scheduled ? { scheduled: true } : {}),
-      ...(wanted.effort ? { effort: wanted.effort } : {}),
-      ...(wanted.fastMode ? { fastMode: wanted.fastMode } : {}),
-      ...(storedBinding?.taskEffort && wanted.effort ? { taskEffort: true as const } : {}),
+      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+      ...(wanted?.fastMode ? { fastMode: wanted.fastMode } : {}),
+      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
     } : undefined,
     sshHostId ? { sshHostId } : undefined,
   );

@@ -1331,8 +1331,32 @@ function main() {
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));
     flushTerminalStatus();
     fail(String(error));
+  }).then(exitRunner, function (error) {
+    fail('terminal publication failed: ' + String(error));
+    exitRunner();
   });
 }
 
-try { main(); } catch (error) { fail(error && error.stack ? error.stack : String(error)); }
+// The terminal status is the handover, and nothing of this run is left to do
+// once it is published. Exit explicitly instead of waiting for the event loop
+// to drain: Desktop runs this file in an Electron utilityProcess, which does
+// not end when its loop goes idle, so every finished run used to stay resident
+// (~50 MB each) until Cindy quit. A Node fork (Host) would exit either way.
+function exitRunner() {
+  const exit = function () { process.exit(); };
+  let pendingStderr = 0;
+  try { pendingStderr = process.stderr.writableLength || 0; } catch (_) {}
+  if (pendingStderr > 0) {
+    // Let the last diagnostic line reach a piped stderr, bounded.
+    process.stderr.once('drain', exit);
+    setTimeout(exit, 1000);
+    return;
+  }
+  exit();
+}
+
+try { main(); } catch (error) {
+  fail(error && error.stack ? error.stack : String(error));
+  exitRunner();
+}
 `;

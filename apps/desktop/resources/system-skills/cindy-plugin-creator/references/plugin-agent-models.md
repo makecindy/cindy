@@ -33,8 +33,10 @@ button.addEventListener('click', async () => {
     anchor: { x, y, width, height },
     // initial: savedRoute,
     // allowRemote: false, // 默认 true；只能消费本机配置的调用方须显式关闭。
+    // ...(window.cindyUI.supportsClearOption ? { clearOption: { label: '跟随当前任务', selected: !savedRoute } } : {}),
   });
-  if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId。
+  if (result.ok && result.cleared) savedRoute = null;
+  else if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId / modelGroup。
 });
 ```
 
@@ -115,7 +117,7 @@ const selected = await response.json();
 此接口可选择 Agent 运行来源，任务文件仍在任务电脑上；不选择 SSH 工作区，也不提供凭证、endpoint 或完整 ProviderView。
 依赖此接口的插件仍须保留运行时能力检查。
 
-## 4.0.3c 模型收藏与最近使用（新增接口，尚未发布）
+## 4.0.3c 模型收藏与最近使用
 
 想在自己的页面里画一份与 Cindy 一致的模型选择器（搜索、收藏、最近使用）时使用；能嵌入 Host 选择器的
 桌面页面优先用 §4.0.3b，不需要本权限。身份卡需声明：
