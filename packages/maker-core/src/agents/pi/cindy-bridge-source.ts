@@ -5198,6 +5198,17 @@ export default async function cindyBridge(piApi: any) {
     const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
       if (typeof entry?.content === 'string') return { text: entry.content };
       if (typeof entry?.output === 'string') return { text: entry.output };
+      if (Array.isArray(entry?.output)) {
+        // openai-responses 的 output 数组形态(convertToolResultOutput 的带图分支
+        // 产出 input_text/input_image parts)只可能来自真实工具结果：校验器错误
+        // 是纯文本、恒走上面的 string 分支。按成功字段处理(永不构成证据)，避免
+        // 复用 ID 的带图成功结果因形态未分类被按锁死侧整对误删(codex review)。
+        const text = entry.output
+          .filter((part: any) => typeof part?.text === 'string')
+          .map((part: any) => part.text)
+          .join('\n');
+        return { text, evidenceField: false };
+      }
       const response = entry?.functionResponse?.response;
       if (typeof response === 'string') return { text: response };
       if (response && typeof response === 'object') {

@@ -2154,6 +2154,52 @@ describe('cindy-bridge extension source', () => {
     expect(out.messages[2].content).toBe(quoted);
   });
 
+  it('keeps a reused id on the Responses wire when the output is an array with an image part (codex P2)', () => {
+    // 测试价值：纯过滤函数的可观察结果——openai-responses 的 function_call_output
+    // 在「结果带图 + 模型支持图像」时 output 是数组(convertToolResultOutput 产出
+    // input_text/input_image parts)，此前未分类该形态而按锁死安全侧整对删除，
+    // 复用 ID 的带图成功结果会被误删。Bug 依据：数组 output 只可能来自真实工具
+    // 结果，校验器错误恒为纯文本 string 分支。最小失败输入：rejected 含该 ID，
+    // output 为含 input_image 的 parts 数组。tier: unit。
+    const filter = loadRejectedToolCallFilter();
+    const rejected = new Set(['call_img']);
+    const output = [
+      { type: 'input_text', text: 'captured region' },
+      { type: 'input_image', detail: 'auto', image_url: 'data:image/png;base64,AAAA' },
+    ];
+    const chat = {
+      messages: [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_img', type: 'function', function: { name: 'screenshot' } }] },
+        { role: 'tool', tool_call_id: 'call_img', content: null, output },
+      ],
+    };
+    const out = filter(chat, rejected);
+    expect(out.messages).toHaveLength(3);
+    expect(out.messages[2].output).toEqual(output);
+  });
+
+  it('never reads rejection evidence from a Responses array output (codex P2)', () => {
+    // 测试价值：纯过滤函数的可观察结果——数组 output 属成功字段：校验器错误
+    // 恒走 string 分支，即使 input_text part 里逐字出现完整校验文案也不构成
+    // 证据。Bug 依据：把数组形态按文本证据搜索会把带图成功结果误删。最小失败
+    // 输入：数组 output 的 text part 携带完整校验文案。tier: unit。
+    const filter = loadRejectedToolCallFilter();
+    const rejected = new Set(['call_quoted']);
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const output = [{ type: 'input_text', text: validation }];
+    const chat = {
+      messages: [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_quoted', type: 'function', function: { name: 'codemode' } }] },
+        { role: 'tool', tool_call_id: 'call_quoted', content: null, output },
+      ],
+    };
+    const out = filter(chat, rejected);
+    expect(out.messages).toHaveLength(3);
+    expect(out.messages[2].output).toBe(output);
+  });
+
   it('excludes a persisted native tool rejection from the first request after restart (pi#12150)', async () => {
     // 测试价值：生产入口为生成的 cindy-bridge 的 tool_result / session_start /
     // before_provider_request 原生 hook；可观察结果是发给 provider 的 payload 不再含
