@@ -225,7 +225,7 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
-  it.each(["    ```\n", ">     ```\n> "])("escapes an outside image after over-indented fence %s", async (prefix) => {
+  it.each(["    ```\n", ">     ```\n> ", "~~~\n- ~~~\ncode\n~~~\n", "~~~\n1. ~~~\ncode\n~~~\n", "~~~\n- - ~~~\ncode\n~~~\n"])("escapes an outside image after code block %s", async (prefix) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });

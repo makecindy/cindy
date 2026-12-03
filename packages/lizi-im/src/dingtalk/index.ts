@@ -1122,7 +1122,7 @@ function formatMarkdownChunk(
   );
 }
 
-function markdownContainerPrefix(text: string): { length: number; quoteDepth: number; listIndents: number[] } {
+function markdownContainerPrefix(text: string, allowLists = true): { length: number; quoteDepth: number; listIndents: number[] } {
   let length = 0;
   let quoteDepth = 0;
   const listIndents: number[] = [];
@@ -1134,7 +1134,7 @@ function markdownContainerPrefix(text: string): { length: number; quoteDepth: nu
       continue;
     }
     const item = text.slice(length).match(/^ {0,3}(?:[-+*]|\d{1,9}[.)])([ \t]+)(?=\S)/);
-    if (!item) break;
+    if (!item || !allowLists) break;
     // Five or more spaces after a list marker leave indented code, rather
     // than extending the list's content column by all of that whitespace.
     length += item[0].length - (item[1].length > 4 ? item[1].length - 1 : 0);
@@ -1466,7 +1466,8 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
         else high = middle;
       }
       const base = Math.max(quote.length, listIndents[low - 1] ?? 0);
-      const containers = markdownContainerPrefix(line[0].slice(base));
+      // Inside a fence, list-looking code cannot introduce a new container.
+      const containers = markdownContainerPrefix(line[0].slice(base), !fence);
       return {
         content: line[0].slice(base + containers.length).replace(/\r?\n$/, ""),
         quoteDepth: quote.replace(/[^>]/g, "").length + containers.quoteDepth,
