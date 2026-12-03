@@ -323,18 +323,26 @@ describe('prepareGhostPanelsForDetach (SC1)', () => {
     expect(hasGhostPanelsForDetach(['tab-mivo'], { reason: 'merge-back' })).toBe(true);
   });
 
-  it('matches full-page GhostMainViewHost via mainViewInstanceIds without touching tabbed panels of the same plugin', async () => {
+  it('matches full-page GhostMainViewHost via mainViewInstanceIds without touching tabbed or non-mainView panels of the same plugin', async () => {
     const mainView = createMockWebview();
     const taskTab = createMockWebview();
+    const legacyPagePanel = createMockWebview();
     registerGhostPanelForDetach({
       webview: mainView.webview,
       instanceId: 'mivo',
+      isMainView: true,
       supportsDetachHandshake: true,
     });
     registerGhostPanelForDetach({
       webview: taskTab.webview,
       instanceId: 'mivo',
       tabId: 'task-tab-1',
+      supportsDetachHandshake: true,
+    });
+    registerGhostPanelForDetach({
+      webview: legacyPagePanel.webview,
+      instanceId: 'mivo',
+      isMainView: false,
       supportsDetachHandshake: true,
     });
 
@@ -347,6 +355,7 @@ describe('prepareGhostPanelsForDetach (SC1)', () => {
     });
     expect(mainView.sent).toHaveLength(1);
     expect(taskTab.sent).toHaveLength(0);
+    expect(legacyPagePanel.sent).toHaveLength(0);
 
     const reqId = (mainView.sent[0].payload as GhostPanelLifecycleMessage).requestId;
     mainView.emitIpc(GHOST_PANEL_DETACH_READY_CHANNEL, {

@@ -23,6 +23,8 @@ export interface RegisterGhostPanelForDetachInput {
   webview: GhostPanelWebviewHandle;
   instanceId: string;
   tabId?: string;
+  /** True only for full-page `/apps/<id>` (`GhostMainViewHost`) mounts without a tabId. */
+  isMainView?: boolean;
   supportsDetachHandshake: boolean;
   /** Dynamic accessors allow metadata updates without remounting the `<webview>`. */
   getTabId?: () => string | undefined;
@@ -68,6 +70,7 @@ const MERGE_BACK_DEDUP_WINDOW_MS = 5_000;
 interface RegisteredGhostPanelEntry {
   webview: GhostPanelWebviewHandle;
   instanceId: string;
+  isMainView: boolean;
   getTabId: () => string | undefined;
   getSupportsDetachHandshake: () => boolean;
   isAlive: () => boolean;
@@ -126,6 +129,7 @@ function findMatchingEntries(
     const matchedByTab = tabId !== undefined && tabIdSet.has(tabId);
     const matchedByElement = isWebviewWithinElements(entry.webview, withinElements);
     const matchedByMainView =
+      entry.isMainView &&
       tabId === undefined &&
       mainViewInstanceIdSet !== null &&
       mainViewInstanceIdSet.has(entry.instanceId);
@@ -156,6 +160,7 @@ export function registerGhostPanelForDetach(
   const entry: RegisteredGhostPanelEntry = {
     webview: input.webview,
     instanceId: input.instanceId,
+    isMainView: input.isMainView === true,
     getTabId: input.getTabId ?? (() => input.tabId),
     getSupportsDetachHandshake:
       input.getSupportsDetachHandshake ?? (() => input.supportsDetachHandshake),

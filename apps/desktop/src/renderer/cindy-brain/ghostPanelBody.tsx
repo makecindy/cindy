@@ -214,6 +214,7 @@ export function GhostWebviewBody({
   wallpaperCanvas = false,
   allowMultiple = false,
   tabId,
+  isMainView = false,
   supportsDetachHandshake = false,
   onHostNode,
 }: {
@@ -230,6 +231,8 @@ export function GhostWebviewBody({
   allowMultiple?: boolean;
   /** 右侧栏页签 id（用于移动 / 弹出 / 合并 / 拆卸前定点握手）。 */
   tabId?: string;
+  /** 标记整页主视图（`/apps/<id>`），用于与旧页签形态面板区隔。 */
+  isMainView?: boolean;
   /** 当前承载的视图是否在 manifest 显式声明了 `detachHandshake: true`。 */
   supportsDetachHandshake?: boolean;
   onHostNode?: (node: HTMLDivElement | null) => void;
@@ -361,6 +364,7 @@ export function GhostWebviewBody({
       unregisterDetach = registerGhostPanelForDetach({
         webview,
         instanceId,
+        isMainView,
         supportsDetachHandshake: detachMetaRef.current.supportsDetachHandshake,
         getTabId: () => detachMetaRef.current.tabId,
         getSupportsDetachHandshake: () => detachMetaRef.current.supportsDetachHandshake,

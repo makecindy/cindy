@@ -551,11 +551,12 @@ describe('moveTabToGroup, openPluginInWindow, detachRightSidebarTab & mergeSideb
       sidebarTabWindow: { open, focus: vi.fn(), returnTab: vi.fn() },
     } as unknown as Window['electronAPI'];
     const ghost = makeOptInGhost('mivo', true);
-    // 模拟整页视图(/apps/mivo)：无 tabId。
+    // 模拟整页视图(/apps/mivo)：无 tabId，显式标记 isMainView。
     const { container } = render(
       createElement(GhostWebviewBody, {
         ghost,
         html: 'main-view.html',
+        isMainView: true,
         supportsDetachHandshake: true,
       }),
     );
