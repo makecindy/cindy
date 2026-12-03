@@ -552,6 +552,7 @@ async function submit(options: {
       if (state.status === 'failed') finishWorktree();
     } },
     saveComposerDraft: vi.fn(),
+    setDraftPermissionOverride: vi.fn(),
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     rememberDeferredUiAssignment: () => {}, getCurrentRoutePath: () => '/elsewhere',
     dispatchDeferredUiAssignment: async () => {},
@@ -1769,7 +1770,7 @@ describe('local plugin engine worktree submission', () => {
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
   });
 
-  it('retains the composer text and attachments when checkout fails', async () => {
+  it('retains the composer text, attachments and permission when checkout fails', async () => {
     const file: AttachedFile = { id: 'fixture-file', name: 'notes.txt', path: '/fixture/notes.txt',
       ext: 'txt', size: 4, category: 'text', mimeType: 'text/plain' };
     const result = await submit({
@@ -1788,6 +1789,9 @@ describe('local plugin engine worktree submission', () => {
     await failure.editAfterFailure();
     expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith('remote-create-draft-remote-created',
       expect.objectContaining({ text: plainTextToTiptapDoc('Read marker.txt'), attachments: [file] }));
+    expect(result.environment.setDraftPermissionOverride).toHaveBeenCalledExactlyOnceWith(
+      'remote-create-draft-remote-created', preview.row.permissionMode,
+    );
     expect(result.environment.patchDraft).toHaveBeenCalledWith(expect.objectContaining({
       pluginEngine: expect.objectContaining({ providerId: syntheticPluginEngine.engine.providerId }),
     }));

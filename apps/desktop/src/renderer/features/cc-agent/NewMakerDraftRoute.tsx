@@ -219,6 +219,8 @@ import {
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
   saveDraft as saveComposerDraft,
+  setDraftPermissionOverride,
+  subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
 import {
@@ -1479,7 +1481,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readDevicePluginEngines();
   }, [controlledPluginEnginesAllowed, controlledPluginRefresh, readDevicePluginEngines]);
-  const draftPermissionPreference = getDraftPermissionPreference(draft);
+  const subscribePermissionOverride = useCallback(
+    (listener: () => void) => subscribeDraftContent(NEW_MAKER_DRAFT_KEY, listener),
+    [NEW_MAKER_DRAFT_KEY, dataOwnerId],
+  );
+  const getPermissionOverride = useCallback(
+    () => getComposerDraft(NEW_MAKER_DRAFT_KEY)?.permissionModeOverride,
+    [NEW_MAKER_DRAFT_KEY],
+  );
+  const permissionOverride = useSyncExternalStore(subscribePermissionOverride, getPermissionOverride);
+  const draftPermissionPreference = permissionOverride ?? getDraftPermissionPreference(draft);
   const activePluginEngine = useMemo(() => {
     if (controlledPluginEnginesAllowed) {
       return resolveActivePluginEngine(pluginEngineChoices, dlPluginEngine, remoteDraftPermissionForDevice);
@@ -1668,11 +1679,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       .map((device) => device.deviceId).sort().join('\n')
     : '';
   const modelGroupDeviceIds = useMemo(() => (modelGroupDeviceIdsKey ? modelGroupDeviceIdsKey.split('\n') : []), [modelGroupDeviceIdsKey]);
-  const { groups: devicesModelGroups, read: readDevicesModelGroups } = useDevicesModelGroups(modelGroupDeviceIds);
-  // 草稿记住了另一台电脑的模式：进来就读一次，免得发送时还不知道那台的模式在不在。
+  const { groups: devicesModelGroups, read: readDevicesModelGroups, readDeviceOnce: readDeviceModelGroupsOnce } = useDevicesModelGroups(modelGroupDeviceIds);
+  const hasRememberedModelGroupDevice = Boolean(
+    rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
+  );
+  // 草稿记住了另一台电脑的模式：进来只按记住的那台单次读取，免得选择器未打开就激活所有在线设备的后台推送补读。
   useEffect(() => {
-    if (rememberedModelGroupDeviceId) readDevicesModelGroups();
-  }, [rememberedModelGroupDeviceId, readDevicesModelGroups]);
+    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice) {
+      readDeviceModelGroupsOnce(rememberedModelGroupDeviceId);
+    }
+  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, readDeviceModelGroupsOnce]);
   const modelGroupDevices = useMemo(
     () => modelGroupDeviceIds.flatMap((deviceId) => {
       const routes = userDefinedModelGroupRoutes(devicesModelGroups.get(deviceId)?.config);
@@ -4324,9 +4340,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       // 新建任务的权限选择跨内置 Harness 与插件引擎统一记住：
       // 无论当前选着内置模型还是插件引擎，切换其他 Harness / 插件模型时都沿用这次选择。
+      setDraftPermissionOverride(NEW_MAKER_DRAFT_KEY, newMode);
       setDraftPermissionMode(newMode);
     },
-    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId],
+    [isDeviceLinkDraft, activePluginEngine, dlPluginEngine, effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY],
   );
   // 计划模式草稿开关:写当前 vendor prefs(发送建会话时经 planModeEnabled 落库)。
   // 远程草稿随创建参数提交，不修改被控端的新建默认值。
@@ -5553,6 +5570,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const followup = getComposerDraft(presetSessionId);
                 if (followup) saveComposerDraft(recoveredKey, followup);
                 restoreRemoteOptimisticDraft(recoveredKey, recoveryFragment());
+                if (!remoteDeviceId) setDraftPermissionOverride(recoveredKey, enginePermissionMode);
                 clearComposerDraftAndNotify(presetSessionId);
                 patchDraft({
                   workingDir: targetDraft.workingDir,
@@ -8861,9 +8879,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onRecoveryKeyDiscardSupportChange={handleWtRecoveryKeyDiscardSupportChange}
                   onConfirmedIneligibleChange={handleWtConfirmedIneligibleChange}
                   onSuggestedNameChange={handleWtNameChange}
-                  // SSH 远程仍禁用 worktree(远端 git 探测未落地);device-link 远程可用:
-                  // 探测/建议名/创建全部经隧道在被控端执行(与 488cb33 前口径一致)。
+                  // SSH only reads the selected project's HEAD. Device Link keeps
+                  // using the controlled computer for detection and worktree actions.
                   worktreeDisabled={isRemoteProjectDraft}
+                  sshHostId={effectiveRemoteHostId}
+                  sshOwnerGeneration={dataOwnerGeneration}
                   deviceLinkDeviceId={effectiveDeviceLinkDeviceId ?? null}
                   deviceLinkReconnectEpoch={remoteDraftRefreshEpoch}
                   disabled={wtCreating || sendInFlight || directoryRecoverySelecting}

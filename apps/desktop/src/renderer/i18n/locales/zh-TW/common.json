@@ -1349,6 +1349,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
+    "DEVICE_LINK_NOT_CONNECTED": "遠端連線尚未就緒，請檢查網路後重試。",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
@@ -1826,6 +1827,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "沿用上次選擇",
       "title": "新任務預設權限"
     },
     "imConnection": {
@@ -9558,8 +9560,8 @@
         "subscribeStartTask": "可為新任務選模型",
         "subscribeStartTaskDetail": "新任務選了它提供的模型時，它會看第一則訊息，從你已連接的模型裡選一個。這個節點只在第一則訊息送出前執行一次。",
         "card": "渲染訊息卡片",
-        "cardExternalLink": "卡片內可宣告外鏈，經你確認後開啟瀏覽器",
-        "cardExternalLinkDetail": "卡片中的連結點選後會彈出確認框，你同意後才會在系統瀏覽器中開啟；僅限 http/https 網址。",
+        "cardExternalLink": "點選卡片內的外部連結會直接開啟瀏覽器",
+        "cardExternalLinkDetail": "卡片中的連結點選後會直接在系統瀏覽器中開啟；僅限 http/https 網址。",
         "notify": "可彈出系統提示（螢幕頂部的輕提示）",
         "notifyDetail": "提示內容由這個插件提供，提示上會標註它的名字；自動消失，不會打斷你的操作。",
         "badge": "可在插件入口點亮未讀提醒",
