@@ -20852,6 +20852,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle('maker:companion-payload-plugins', createCompanionPayloadPluginHandler({
     assertCaller: assertTrustedAppRendererEvent,
     captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, resolveGhostControlPointPlugin,
+    capturePluginTarget: ghostInstallMutationTargetFor,
   }));
   ipcMain.handle('maker:runtime-plugins', createRuntimePluginSettingsHandler({
     assertCaller: (event: unknown) => assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]),

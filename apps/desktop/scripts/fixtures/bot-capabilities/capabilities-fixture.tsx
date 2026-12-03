@@ -43,7 +43,10 @@ mountPage({
     let payloadPluginEnabled = false;
     return {
       ghosts: {
-        listControlPointCandidates: async () => [{ pluginId: 'folder', name: 'Context Folder' }],
+        listControlPointCandidates: async () => [
+          ...Array.from({ length: 5 }, (_, i) => ({ pluginId: `example-${i}`, name: `Example plugin ${i}` })),
+          { pluginId: 'folder', name: 'Context Folder' },
+        ],
         companionPayloadPlugins: async (_botId: string, _pluginId?: string, enabled?: boolean) => {
           if (enabled !== undefined) payloadPluginEnabled = enabled;
           return payloadPluginEnabled ? ['folder'] : [];

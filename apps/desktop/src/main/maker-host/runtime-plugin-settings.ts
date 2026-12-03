@@ -4,14 +4,17 @@ import { activeDataOwnerId, ownerScopedPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 
+type ArchivedCompanionGrants = { pluginId: string; botIds: string[] };
+
 interface RuntimePluginPreferences {
   tasks: Record<string, RuntimePluginSettings>;
   companionPayloadPlugins: Record<string, Record<string, string>>;
+  archivedCompanionPayloadPlugins: Record<string, ArchivedCompanionGrants>;
 }
 
 const store = createOverrideSettingsFile<RuntimePluginPreferences>({
   filePath: () => ownerScopedPath('runtime-plugin-prefs.json'),
-  defaults: { tasks: {}, companionPayloadPlugins: {} },
+  defaults: { tasks: {}, companionPayloadPlugins: {}, archivedCompanionPayloadPlugins: {} },
   normalize: raw => {
     const tasks: Record<string, RuntimePluginSettings> = {};
     const source = raw && typeof raw === 'object' ? (raw as { tasks?: unknown }).tasks : undefined;
@@ -35,7 +38,19 @@ const store = createOverrideSettingsFile<RuntimePluginPreferences>({
         if (valid.length) companionPayloadPlugins[botId] = Object.fromEntries(valid);
       }
     }
-    return { tasks, companionPayloadPlugins };
+    const archives: RuntimePluginPreferences['archivedCompanionPayloadPlugins'] = Object.create(null);
+    const archiveSource = raw && typeof raw === 'object'
+      ? (raw as { archivedCompanionPayloadPlugins?: unknown }).archivedCompanionPayloadPlugins : undefined;
+    if (archiveSource && typeof archiveSource === 'object' && !Array.isArray(archiveSource)) {
+      for (const [archiveId, entry] of Object.entries(archiveSource)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const { pluginId, botIds } = entry as Partial<ArchivedCompanionGrants>;
+        if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 256 || !Array.isArray(botIds)) continue;
+        const validBotIds = botIds.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256);
+        if (validBotIds.length) archives[archiveId] = { pluginId, botIds: [...new Set(validBotIds)] };
+      }
+    }
+    return { tasks, companionPayloadPlugins, archivedCompanionPayloadPlugins: archives };
   },
   log: desktopMakerLogger.child('runtime-plugins'),
   label: 'runtime-plugins',
@@ -115,5 +130,46 @@ export async function setCompanionPayloadPlugin(
     const companionPayloadPlugins = { ...existing, [botId]: next };
     if (!Object.keys(next).length) delete companionPayloadPlugins[botId];
     return { companionPayloadPlugins };
+  });
+}
+
+/** Join the install journal's forward archive and inverse rollback. */
+export async function relocateCompanionPayloadPlugins(
+  pluginId: string,
+  archiveId: string,
+  restore: boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  await store.updateAtomic(({ value }) => {
+    assertCurrent();
+    const companionPayloadPlugins: RuntimePluginPreferences['companionPayloadPlugins'] =
+      Object.assign(Object.create(null), value.companionPayloadPlugins);
+    const archives = value.archivedCompanionPayloadPlugins;
+    const archive = Object.hasOwn(archives, archiveId) ? archives[archiveId] : undefined;
+    const archivedCompanionPayloadPlugins = { ...archives };
+    if (restore) {
+      if (!archive) return null;
+      if (archive.pluginId !== pluginId) throw new Error('Companion plugin archive source mismatch');
+      for (const botId of archive.botIds) {
+        const grants = Object.hasOwn(companionPayloadPlugins, botId) ? companionPayloadPlugins[botId]! : {};
+        if (Object.hasOwn(grants, pluginId)) throw new Error('Companion plugin grant already exists at restore destination');
+        // Restoring a grant issues a new generation, so in-flight work and old handles stay invalid.
+        companionPayloadPlugins[botId] = { ...grants, [pluginId]: randomUUID() };
+      }
+      delete archivedCompanionPayloadPlugins[archiveId];
+    } else {
+      const botIds = Object.keys(companionPayloadPlugins)
+        .filter(botId => Object.hasOwn(companionPayloadPlugins[botId]!, pluginId));
+      if (!botIds.length) return null;
+      if (archive) throw new Error('Companion plugin archive already exists');
+      for (const botId of botIds) {
+        const grants = { ...companionPayloadPlugins[botId] };
+        delete grants[pluginId];
+        if (Object.keys(grants).length) companionPayloadPlugins[botId] = grants;
+        else delete companionPayloadPlugins[botId];
+      }
+      archivedCompanionPayloadPlugins[archiveId] = { pluginId, botIds };
+    }
+    return { companionPayloadPlugins, archivedCompanionPayloadPlugins };
   });
 }
