@@ -523,6 +523,40 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  // 用户点发送时 RPC 链被别的宿主操作占着:状态条要立刻有反应,不能等准备阶段排队结束。
+  it('shows the turn-start status before the RPC chain frees', async () => {
+    const handle = await start('bypassPermissions', undefined, true);
+    const events: Array<{ type: string; source?: string; data?: unknown }> = [];
+    let release!: () => void;
+    captured.holdSetModel = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    void (async () => {
+      for await (const ev of handle.events()) events.push(ev);
+    })();
+    const prompts = () => captured.requests.filter((r) => r.type === 'prompt').length;
+    try {
+      const switching = handle.setModel('m-next');
+      await vi.waitFor(() => {
+        expect(captured.requests.map((r) => r.type)).toContain('set_model');
+      });
+      const before = prompts();
+      const sending = handle.send({ type: 'user', content: 'Hello.' }, { userName: '我是来买贵司股票' });
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'status')).toBe(true));
+      const status = events.find((e) => e.type === 'status')!.data as { status: string; isRunning: boolean };
+      expect(status).toMatchObject({ isRunning: true });
+      expect(status.status).toContain('我是来买贵司股票');
+      // 链还占着:文案已经出来,prompt 一个字节都还没写。
+      expect(prompts()).toBe(before);
+      release();
+      await Promise.all([switching, sending]);
+    } finally {
+      captured.holdSetModel = null;
+      release?.();
+      await handle.close();
+    }
+  });
+
   it.each(['missing', 'closed'] as const)('rejects only welcome input when the policy boundary is %s', async (state) => {
     const handle = await start('bypassPermissions');
     const token = captured.env.CINDY_PI_TURN_TOOL_POLICY;
