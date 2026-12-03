@@ -19,7 +19,7 @@
     "ko": "locales/ko.json"
   },
   "version": "1.0.0",
-  "releaseNotes": "新增图片编辑工具。", // 可选；更新说明要求见 §7.3
+  "releaseNotes": "新增图片编辑工具。", // 单一语言的原文；更新提审要求见 §7.3
   "minCindyVersion": "1.2.3", // 示例；v3 必填，填写规则见下文(SemVer)
   "entry": "main.js",          // 电子脑入口(kind 字段已无需填写:插件只有芯片一种形态,缺省即 chip;写了也只认 "chip")
   "launch": "on-demand",       // 可选:电子脑启动模式。on-demand(缺省)=被需要才拉起;resident=唤醒即常驻(详情页会如实标注"常驻运行",绝大多数插件不需要,仅订阅型/需秒响应的场景用)
@@ -75,7 +75,11 @@ Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` �
 
 `mcpApps.ui` 声明页面资源与工具可见性，完整写法见[§4.23](plugin-interactive-pages.md)。
 
-`agent.hostTools: string[]` 声明插件直接调用的宿主工具组：`history`、`control`、`handoff`、`settings`、`scheduler`、`terminal`、`files`、`storage`、`browser`、`computer`、`ssh`、`docs`、`discovery`、`usage`（只读本机订阅配额，以及本机/同账号已授权电脑的已记录用量、供应商组状态和可见成员信息）。安装/更新确认整体授予该版本的全部已知声明能力，不另存分项批准；未知组保留但当前宿主不支持。UI 与 Node 均使用 `cindy.host.call`，详见[宿主工具调用](plugin-host-tools.md)。
+`agent.hostTools: string[]` 声明插件直接调用的宿主工具组，包括 `history`、`control`、`handoff`、`settings`、`scheduler`、`terminal`、`files`、`storage`、`browser`、`computer`、`ssh`、`docs`、`discovery`、`usage` 和 `github`。
+`usage` 只读本机订阅配额，以及本机和同账号已授权电脑的已记录用量、供应商组状态和可见成员信息。
+`github` 在 Desktop 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联。
+安装/更新确认整体授予该版本的全部已知声明能力，不另存分项批准。未知组会被保留，是否支持取决于执行宿主。
+UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具调用](plugin-host-tools.md)。
 
 可选 `mcpApps.host` 声明具名视图、原生位置、命令、补全与附件处理提供者、普通设置字段和宿主能力，见[插件界面扩展](plugin-host-ui.md)。
 已安装版本批准有效且插件已启用时，宿主支持的声明直接生效；未知扩展保留为数据，不另存 Host UI 分项批准。
@@ -112,6 +116,15 @@ Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` �
 ```json
 "whenToUse": "需要查询、创建或更新项目、任务、成员、迭代与发布状态时找我"
 ```
+
+### 更新说明（releaseNotes）
+
+`ghost.json` 顶层的 `releaseNotes` 写一份单一语言的纯文本原文。可以用换行列出多项变化。
+市场不会按语言标签拆分这段文字，也不接受把这个字段写成语言映射对象。不要把几种语言拼在原文里。
+
+市场的多语言更新说明由平台按版本和语言维护。市场读取时优先使用请求语言的译文，其次使用
+市场默认语言的译文，最后回退包内原文。当前桌面 Forge 会拒绝插件包 `locales/*.json` 内的
+`releaseNotes`，作者通过 Forge 出包时只在清单顶层保留原文。
 
 ### 详细介绍(readme)
 

@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Os hooks de ferramentas são compatíveis apenas com Claude Code e Pi locais.",
     "title": "Plugins da tarefa",
     "description": "Selecione os plugins desta tarefa. As alterações valem a partir da próxima mensagem.",
-    "unsupported": "O processamento de cada solicitação só está disponível com Pi local. O mecanismo desta tarefa não oferece suporte.",
+    "unsupported": "O processamento de cada solicitação é compatível com Pi, Claude Code e Codex locais. O mecanismo ou o local desta tarefa não oferece suporte.",
     "failed": "Não foi possível carregar ou salvar as configurações. Reabra este painel para tentar novamente."
   },
   "sharedTaskRecovery": {
@@ -1748,7 +1748,10 @@
       "resetAtLimit": "Disponível ao atingir um limite de uso",
       "device": "Computador",
       "deviceSub": "Um dos seus outros computadores",
-      "resetCount_many": "{{n}} renovações"
+      "resetCount_many": "{{n}} renovações",
+      "full": "Cheio",
+      "notStarted": "Inicia ao usar",
+      "fromDevice": "De {{name}}"
     },
     "action": {
       "newTask": "Iniciar uma tarefa com {{name}}",
@@ -2690,6 +2693,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -3136,7 +3140,13 @@
         "installFailed": "A instalação do Pi falhou. A versão anterior continua selecionada. Verifique sua conexão e o espaço disponível em disco e tente novamente.",
         "openFailed": "Não foi possível abrir as notas de versão.",
         "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Janela de atualização automática",
+      "autoUpdateWindowDescription": "Reinicia para aplicar atualizações apenas nesta janela quando o computador estiver ocioso e sem tarefas em execução.",
+      "autoUpdateWindowDescriptionWithTimezone": "Usa o horário local ({{timeZone}}). Aplicado apenas nesta janela quando ocioso e sem tarefas em execução.",
+      "autoUpdateWindowAnytime": "A qualquer hora ociosa",
+      "autoUpdateWindowDailyRange": "Todos os dias {{range}}",
+      "autoUpdateWindowSavedToast": "Janela de atualização automática salva"
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -4062,6 +4072,12 @@
           "editTitle": "Editar configurações da conexão",
           "desc": "Configure um provedor compatível com OpenAI / Anthropic."
         },
+        "keySync": {
+          "title": "Atualizar também os outros mecanismos desta conexão",
+          "sameKey": "Usava a mesma chave",
+          "differentKey": "Atualmente usa outra chave",
+          "help": "Ao salvar, apenas a chave de API é substituída. Os endereços e as configurações dos modelos são mantidos."
+        },
         "imageGenerationReload": {
           "title": "Recarregar Codex",
           "description": "Aplicar esta alteração exige recarregar o Codex e interromperá as tarefas do Codex em andamento.",
@@ -4489,7 +4505,8 @@
           },
           "codexContextUnknown": "Configuração da CLI indisponível",
           "codexContextValues": "Total {{total}} · Utilizável {{usable}} · Compactação automática {{compact}} tokens",
-          "contextLimitGptHint": "O GPT usa no máximo 272K por padrão; você pode definir 1M aqui. O Codex aplica a janela e o limite de compactação automática juntos, mantendo uma margem de 5%. A capacidade real depende do serviço do modelo."
+          "contextLimitGptHint": "O GPT usa no máximo 272K por padrão; você pode definir 1M aqui. O Codex aplica a janela e o limite de compactação automática juntos, mantendo uma margem de 5%. A capacidade real depende do serviço do modelo.",
+          "contextLimitClaudeHint": "Os modelos Claude de 1M usam no máximo 400K de contexto por padrão para economizar uso; você pode ajustar até 1M aqui. Aplica-se a todos os motores disponíveis para este modelo nas próximas execuções. A capacidade real depende do serviço do modelo."
         },
         "kindFilter": {
           "all": "Todos",
@@ -5883,7 +5900,45 @@
       "title": "Animação de resposta",
       "label": "Exibir texto gradualmente",
       "hint": "Quando ativado, o texto das novas respostas aparece gradualmente; quando desativado, aparece imediatamente. Este efeito permanece desativado quando o sistema reduz animações.",
-      "toggleAria": "Alternar exibição gradual do texto das respostas"
+      "toggleAria": "Alternar exibição gradual do texto das respostas",
+      "runningIndicator": {
+        "label": "Animação de status",
+        "hint": "A animação ao lado do status, acima da caixa de entrada, enquanto a Cindy responde. Ela muda a cada etapa. Uma imagem estática aparece quando o sistema reduz animações.",
+        "aria": "Escolher a animação de status",
+        "options": {
+          "sparkle": "Brilho",
+          "orb": "Orbe",
+          "cat": "Gato pixelado"
+        }
+      },
+      "sparkleColor": {
+        "label": "Cor do brilho",
+        "presets": {
+          "orange": "Laranja quente",
+          "crimson": "Carmesim",
+          "ocean": "Oceano",
+          "aurora": "Aurora",
+          "violet": "Violeta",
+          "silver": "Prata"
+        }
+      },
+      "orbColor": {
+        "label": "Cor do orbe",
+        "presets": {
+          "crimson": "Carmesim",
+          "aurora": "Aurora",
+          "ocean": "Oceano",
+          "sunset": "Pôr do sol",
+          "mint": "Menta",
+          "silver": "Prata"
+        }
+      },
+      "colorPicker": {
+        "hue": "Matiz",
+        "hex": "Código da cor",
+        "custom": "Cor personalizada",
+        "customSelected": "Cor personalizada: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {
@@ -6534,7 +6589,7 @@
           "generating": "Criando link…",
           "scanHint": "Se escanearem pelo celular, a pessoa será orientada a abrir primeiro no computador. Depois que o computador dela entrar, os celulares dela verão este retransmissor automaticamente.",
           "scanHintOwn": "Seu celular pode entrar escaneando o código com a câmera.",
-          "ownAccountOnly": "Por enquanto, este retransmissor só funciona para seus próprios dispositivos. Para compartilhá-lo com outras contas, ative primeiro o Agent-Net (Beta) em “Conexão remota”; um retransmissor no seu servidor também precisa da versão mais recente.",
+          "ownAccountOnly": "Por enquanto, este retransmissor só funciona para seus próprios dispositivos. Para compartilhá-lo com outras contas, ative primeiro o Agent-Net em “Conexão remota”; um retransmissor no seu servidor também precisa da versão mais recente.",
           "qrAlt": "Código QR para compartilhar o retransmissor",
           "calloutIsolation": "A outra pessoa só alcança os próprios dispositivos e não vê os seus. Para que ela use seus Agents ou modelos, compartilhe-os separadamente.",
           "calloutPrivacy": "As conexões têm criptografia de ponta a ponta, então você não vê o conteúdo. Como dono do retransmissor, você vê quando os dispositivos dela se comunicam e quantos dados usam.",
@@ -6652,7 +6707,7 @@
           "OWNER_UNAVAILABLE": "“{{device}}” não respondeu. Verifique se o Cindy está aberto e online lá ou peça um link de compartilhamento.",
           "RELAY_UNAVAILABLE": "“{{device}}” não usa mais este retransmissor.",
           "ACCOUNT_DIRECTORY_UNAVAILABLE": "Não foi possível acessar o serviço de contas do Cindy, então os retransmissores da sua conta não foram carregados. Você pode pedir um link de compartilhamento.",
-          "SHARE_UNSUPPORTED": "Este retransmissor pertence a outra conta e ainda não pode ser compartilhado com outras contas. Peça que ativem o Agent-Net (Beta) (um retransmissor no servidor também precisa da versão mais recente) e compartilhem de novo."
+          "SHARE_UNSUPPORTED": "Este retransmissor pertence a outra conta e ainda não pode ser compartilhado com outras contas. Peça que ativem o Agent-Net (um retransmissor no servidor também precisa da versão mais recente) e compartilhem de novo."
         },
         "deploy": {
           "title": "Implantar no meu servidor",
@@ -7183,10 +7238,10 @@
         "confirm": "Revogar acesso"
       },
       "v2": {
-        "sectionTitle": "Rede experimental de Agent",
+        "sectionTitle": "Rede de agentes",
         "switch": {
-          "title": "Agent-Net (Beta)",
-          "hint": "Recurso experimental. O uso não é recomendado no momento. Mostra a topologia das conexões e a atividade recente. A conexão é criptografada quando os dois dispositivos ativam o Agent-Net e foram pareados pelo Agent-Net. Os demais dispositivos usam a conexão habitual. Aplica-se apenas a este computador."
+          "title": "Protocolo de conexão",
+          "hint": "Usa Agent-Net por padrão. Aplica-se apenas a este computador; dispositivos em protocolos diferentes continuam compatíveis."
         },
         "empty": "Ainda não há outros dispositivos. Entre com a mesma conta em outro computador ou celular e ele aparecerá aqui.",
         "stats": {
@@ -7509,6 +7564,13 @@
             "busy": "Ponto laranja: tarefa em execução / ocupado",
             "error": "Pontilhado vermelho: sem resposta ou pausado"
           }
+        },
+        "protocolInfo": {
+          "title": "Diferenças entre protocolos de rede",
+          "defaultTag": "Padrão",
+          "agentNet": "Oferece criptografia de ponta a ponta (E2EE) e conexões diretas LAN/P2P com menor latência, além de topologia ao vivo, latência e atividade recente.",
+          "deviceLink": "Encaminha todo o tráfego pelo servidor de retransmissão sem criptografia de ponta a ponta. Útil para diagnóstico de rede ou dispositivos antigos; sem visualização de topologia.",
+          "interopNote": "Aplica-se apenas a este computador. Quando dois dispositivos usam protocolos diferentes, eles negociam automaticamente um protocolo em comum."
         }
       },
       "sshAccess": {
@@ -7731,6 +7793,47 @@
         "deniedHint": "Sem esta permissão, computadores e celulares na mesma rede não conseguem se conectar diretamente a este computador. Eles passam pelo relay, que é mais lento.",
         "promptedHint": "Clique em Permitir no aviso do macOS. Se nenhum aviso aparecer, abra os Ajustes do Sistema para ativar manualmente.",
         "settingsHint": "Em Privacidade e Segurança, abra Rede Local e ative o Cindy. Se ele não aparecer na lista, clique em + para adicionar este app — vale assim que você voltar."
+      },
+      "actions": {
+        "settings": "Configurações remotas",
+        "settingsAria": "Abrir configurações remotas de {{name}}",
+        "update": "Atualizações",
+        "updateAria": "Verificar e gerenciar atualizações de {{name}}",
+        "offlineReason": "Dispositivo offline",
+        "controlOffReason": "O controle remoto deste dispositivo está desativado",
+        "notReadyReason": "Indisponível no estado atual"
+      },
+      "updateDialog": {
+        "title": "Atualizações · {{name}}",
+        "currentVersionSubtitle": "Versão atual {{version}}",
+        "subtitleFallback": "Atualizações do dispositivo remoto",
+        "versionSectionTitle": "Versão e atualizações",
+        "statusChecking": "Verificando",
+        "statusHostManaged": "Serviço em segundo plano do Cindy",
+        "statusAvailable": "Nova versão {{version}}",
+        "statusDownloading": "Baixando",
+        "statusRelaunching": "Reiniciando",
+        "statusUpToDate": "Atualizado",
+        "statusUnsupported": "Não suportado",
+        "statusUnavailable": "Indisponível",
+        "recheck": "Verificar novamente",
+        "hostNote": "Atualize o serviço em segundo plano do Cindy pelo gerenciador de pacotes ou pela linha de comando do computador. Para atualizar o kernel Pi, abra as configurações remotas.",
+        "openRemoteSettings": "Abrir configurações remotas",
+        "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora baixa a versão neste dispositivo e reinicia o Cindy.",
+        "busyHint": "Este dispositivo tem tarefas em execução ou trabalho em segundo plano. Atualizar agora irá interrompê-los.",
+        "downloadingNote": "Baixando {{version}} neste dispositivo. O Cindy reiniciará automaticamente ao concluir. Você pode fechar esta janela.",
+        "relaunchingNote": "Reiniciando para aplicar {{version}}. A conexão será brevemente interrompida.",
+        "upToDateNote": "A versão {{version}} já é a mais recente no canal deste dispositivo.",
+        "unsupportedNote": "Este dispositivo executa uma compilação de desenvolvimento ou antiga sem suporte a atualizações remotas.",
+        "unavailableNote": "Não foi possível verificar o status de atualização deste dispositivo. Confirme que está online e tente novamente.",
+        "policySectionTitle": "Política de atualização automática",
+        "loadingPolicy": "Carregando política de atualização automática…",
+        "windowTimezoneHint": "Usa o horário local do dispositivo ({{timeZone}}). Aplicado apenas quando ocioso e sem tarefas em execução.",
+        "windowLocalHint": "Usa o horário local do dispositivo. Aplicado apenas quando ocioso e sem tarefas em execução.",
+        "legacyPolicyNote": "Atualize o Cindy neste dispositivo para uma versão mais recente para gerenciar atualizações automáticas e janelas remotamente.",
+        "policySaveFailed": "Não foi possível salvar as configurações de atualização automática",
+        "installNow": "Atualizar agora para {{version}}",
+        "done": "Concluído"
       }
     },
     "imBot": {
@@ -9354,7 +9457,15 @@
         "localOidcUnavailable": "Esta cópia de desenvolvimento não pode usar a identidade da organização. Para testar, instale-a explicitamente na sua organização atual pelo Forge.",
         "personalTarget": "Pessoal",
         "sourceChanged": "Esta atualização muda para uma fonte local. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar.",
-        "otherCopies": "Há {{count}} outras cópias deste plugin. Elas permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada precisa de suas próprias conexões de conta."
+        "otherCopies": "Há {{count}} outras cópias deste plugin. Elas permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada precisa de suas próprias conexões de conta.",
+        "originRepository": "Repositório {{repository}}",
+        "originRepositoryRef": "Repositório {{repository}} ({{ref}})",
+        "originLocalFolder": "Pasta local",
+        "originSourceChanged": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar. Continue apenas se você confiar no repositório mostrado acima.",
+        "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar.",
+        "marketSourceChanged": "Esta atualização muda para a versão do marketplace de plugins. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar.",
+        "runningEngineTasksWarning": "Tarefas ativas usando o mecanismo deste plugin: {{count}}. A atualização reinicia o mecanismo e interrompe essas tarefas.",
+        "confirmUpdateRunningEngine": "Interromper e atualizar"
       },
       "trust": {
         "official": "Plugin oficial do Cindy",
@@ -9435,6 +9546,8 @@
         "hostTools_handoffDetail": "Usar as ferramentas da Cindy para enviar mensagens para tarefas existentes. Operações que precisam da tarefa atual exigem um destino explícito.",
         "hostTools_usage": "Ler o uso e o status dos grupos de fornecedores",
         "hostTools_usageDetail": "Lê os identificadores, planos, períodos de cota e horários de atualização das contas locais de Claude/Codex conectadas à sua conta Cindy. Lê o uso registrado por dia e modelo, os custos estimados, a configuração e o status dos grupos de fornecedores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou em outros computadores autorizados da mesma conta. Não permite ler e-mails de login das assinaturas, diretórios de contas, impressões de identidade internas, credenciais ou arquivos, nem alterar contas ou configurações. Também lê a cota de tarefas acessíveis, inclusive em outro computador autorizado da mesma conta ou em um provedor compartilhado que permita ver a cota.",
+        "hostTools_github": "PRs do GitHub e vínculos com tarefas",
+        "hostTools_githubDetail": "Neste computador ou em outros computadores conectados à mesma conta Cindy, lê o status, as alterações e os detalhes dos pull requests do GitHub e busca ou gerencia os vínculos com tarefas.",
         "hostTools_settings": "Configurações do aplicativo",
         "hostTools_settingsDetail": "Usar as ferramentas da Cindy para ler e alterar a configuração. Os segredos não são retornados e os dados confidenciais são preenchidos por você.",
         "hostTools_scheduler": "Gerenciamento de automações",
@@ -9466,6 +9579,8 @@
         "agentModelPreferencesDetail": "Pode ler os modelos favoritos e os usados recentemente neste computador, incluindo o esforço de raciocínio e Fast, e adicionar, alterar ou remover favoritos. As alterações também aparecem no seletor de modelo do Cindy. Os modelos escolhidos no plugin não são adicionados aos recentes. Não inclui modelos dos seus outros computadores nem compartilhados com você, e nenhuma credencial é compartilhada.",
         "harnesses": "Fornece mecanismos de execução: {{names}}",
         "harnessesDetail": "Nas suas tarefas, pode ler e gravar no diretório de trabalho, executar comandos e usar as mesmas ferramentas da Cindy que o Pi integrado.",
+        "runtimeDefaultOn": "Ativado por padrão em todas as tarefas deste computador",
+        "runtimeDefaultOnDetail": "Em todas as tarefas deste computador, pode ler e ajustar o que é enviado ao modelo, incluindo o prompt do sistema e o histórico da conversa. Em caso de erro ou tempo esgotado, a solicitação é enviada sem alterações. Ele deixa de ser aplicado quando você desativa ou desinstala o plugin.",
         "agentErrand": "Criar tarefas, executar trabalho e ler resultados",
         "agentErrandDetail": "As tarefas criadas aparecem na lista de tarefas da Cindy, onde você pode acompanhar o progresso e continuar a conversa.",
         "agentSchedule": "Pode pedir que você crie uma automação",
@@ -9521,11 +9636,11 @@
         "subscribeStartTurn": "Pode escolher um modelo antes de cada resposta nas tarefas selecionadas",
         "subscribeStartTurnDetail": "Somente as tarefas em que você seleciona este plugin compartilham a mensagem atual com ele. Ele pode escolher um modelo conectado, o esforço de raciocínio e Fast. Os erros seguem a configuração da tarefa; ele não pode aprovar ações por você.",
         "subscribeModelRequest": "Pode processar cada solicitação ao modelo nas tarefas selecionadas",
-        "subscribeModelRequestDetail": "Somente as tarefas em que você seleciona este plugin compartilham com ele as solicitações ao modelo. Ele pode ajustar modelos, parâmetros e conteúdo. Atualmente, apenas o Pi local é compatível; os erros seguem a configuração da tarefa. As credenciais de conexão não são incluídas.",
+        "subscribeModelRequestDetail": "Somente as tarefas em que você seleciona este plugin compartilham com ele as solicitações ao modelo. Ele pode ler e reescrever o contexto completo da conversa, saídas de ferramentas e parâmetros enviados ao modelo (incluindo grandes volumes de dados) no Pi, Claude Code e Codex locais. Os erros seguem a configuração da tarefa. As credenciais de conexão não são incluídas.",
         "subscribeToolCall": "Pode processar chamadas de ferramentas nas tarefas selecionadas",
         "subscribeToolCallDetail": "Pode ler, alterar ou rejeitar parâmetros conforme os recursos do motor. Não pode aprovar operações por você.",
         "subscribeToolResult": "Pode processar resultados de ferramentas nas tarefas selecionadas",
-        "subscribeToolResultDetail": "Pode ler resultados e adicionar contexto ou substituir resultados se o motor permitir. Não desfaz operações já executadas.",
+        "subscribeToolResultDetail": "Pode ler resultados completos de ferramentas (incluindo saídas grandes) e adicionar contexto ou substituir resultados se o motor permitir. Não desfaz operações já executadas.",
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo oferecido por ele, ele lê a primeira mensagem e escolhe um dos seus modelos conectados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Renderiza cartões de mensagens",
@@ -9918,12 +10033,12 @@
         "cancel": "Cancelar"
       },
       "library": {
-        "title": "Biblioteca persistente",
+        "title": "Armazenamento do plugin",
         "loading": "Carregando informações da biblioteca…",
         "loadFailed": "Falha ao carregar informações da biblioteca",
         "refresh": "Atualizar",
         "locationLabel": "Local de armazenamento",
-        "locationDefault": "Local gerenciado pelo Cindy (pasta de dados do sistema)",
+        "locationDefault": "Local padrão do Cindy",
         "locationCustomPrefix": "Personalizado:",
         "usageLabel": "Uso",
         "filesUnit": "arquivos",
@@ -9950,7 +10065,7 @@
         "cloudWarningTitle": "Lembrete sobre pasta sincronizada na nuvem",
         "cloudWarningProceed": "Usar este local mesmo assim",
         "cloudWarningToast": "Uma pasta sincronizada na nuvem está em uso; a sincronização pode corromper os arquivos de banco de dados. Considere alterar o local em breve.",
-        "deleteData": "Excluir dados de trabalho…",
+        "deleteData": "Excluir dados armazenados…",
         "deleteBusy": "Excluindo…",
         "deleteConfirmTitle": "Excluir todos os dados de trabalho deste plugin?",
         "deleteConfirmDescription": "Isso é independente da desinstalação do plugin. Os dados excluídos são movidos para uma pasta de lixeira e mantidos por 30 dias, depois são removidos permanentemente. Desinstalar ou reinstalar o plugin não afeta esses dados.",
@@ -10307,7 +10422,7 @@
           "CONTRIBUTION_TARGET_MISMATCH": "O pacote não corresponde ao destino do envio. Confira o ID e a versão do plugin.",
           "PUBLISH_STORAGE_UNAVAILABLE": "O armazenamento de arquivos está temporariamente indisponível. Tente novamente mais tarde.",
           "PUBLISH_INTERNAL_ERROR": "O servidor não conseguiu processar a solicitação. Tente novamente mais tarde.",
-          "RELEASE_NOTES_REQUIRED": "Não enviado para análise: preencha ghost.json.releaseNotes no código-fonte do plugin, instale o plugin atualizado e envie-o para análise.",
+          "RELEASE_NOTES_REQUIRED": "Não enviado para análise: preencha ghost.json.releaseNotes com as notas da versão em um único idioma no código-fonte do plugin, instale o plugin atualizado e envie-o para análise. Insira as traduções separadamente na plataforma do marketplace.",
           "VERSION_ALREADY_SUBMITTED": "Esta versão já foi enviada. Altere o número da versão e instale o plugin atualizado antes de enviar para análise novamente.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Outra versão está em análise. Visualize ou cancele essa análise primeiro.",
           "CONTRIBUTION_PACKAGE_CHANGED": "O plugin instalado mudou após a exibição do resumo. Atualize e confira novamente.",
@@ -10758,7 +10873,88 @@
     "viewControllers": "Ver",
     "collapseControlledNotice": "Recolher aviso de controle remoto",
     "expandControlledNotice": "Expandir aviso de controle remoto: {{label}}",
-    "versionMismatch": "Versão incompatível com o outro dispositivo; alguns recursos podem estar limitados"
+    "versionMismatch": "Versão incompatível com o outro dispositivo; alguns recursos podem estar limitados",
+    "schedules": {
+      "title": "Tarefas agendadas",
+      "description": "Veja e gerencie as tarefas agendadas neste dispositivo, pause ou execute agora.",
+      "empty": "Ainda não há tarefas agendadas neste dispositivo.",
+      "loadFailedTitle": "Não foi possível carregar as tarefas agendadas",
+      "loadFailed": "Verifique se o dispositivo está online com o controle remoto ativado e tente novamente.",
+      "actionFailed": "A ação falhou. Tente novamente.",
+      "triggered": "“{{name}}” iniciado neste dispositivo",
+      "runNow": "Executar agora",
+      "runNowAria": "Executar “{{name}}” agora",
+      "toggleAria": "Ativar ou pausar “{{name}}”",
+      "everyMinutes": "A cada {{minutes}} min",
+      "manualOnly": "Apenas manual",
+      "nextRun": "Próxima execução {{time}}",
+      "lastRun": "Última execução {{time}}",
+      "expired": "Expirada",
+      "resumed": "“{{name}}” retomada",
+      "paused": "“{{name}}” pausada"
+    },
+    "menu": {
+      "devicesStatus": "Devices & Status"
+    },
+    "indicator": {
+      "tooltipOnline": "Devices · {{count}} online",
+      "tooltipNone": "Devices · No other devices online",
+      "tooltipControllingOne": "{{name}} is connected to this computer",
+      "tooltipControllingMany": "{{name}} and {{count}} devices are connected to this computer",
+      "tooltipManage": "Click to manage linked devices"
+    },
+    "newDeviceNotice": {
+      "title": "New device connected",
+      "onceBadge": "Shown once",
+      "bodySingle": "“{{name}}” joined your Cindy device network.",
+      "bodyControlling": "“{{name}}” connected to this computer. Review its access anytime.",
+      "bodyMultiple": "“{{name}}” and {{count}} new devices connected.",
+      "dismiss": "Got it",
+      "view": "View devices"
+    },
+    "statusModal": {
+      "title": "Status",
+      "description": "View online devices, connection topology, recent activity, and device permissions.",
+      "nav": {
+        "devices": "Devices",
+        "topology": "Topology",
+        "topologyLive": "Live",
+        "activity": "Activity",
+        "thisDevice": "Este dispositivo",
+        "thisDeviceOn": "Ativo",
+        "thisDeviceOff": "Inativo"
+      },
+      "e2eeBadge": "Agent-Net E2EE",
+      "selfBadge": "This device · {{name}}",
+      "advancedSettings": "Network & SSH settings",
+      "connectNewDevice": "Connect device",
+      "noOnlinePeers": "No other devices are online right now.",
+      "offlineGroup": "Offline",
+      "collapseOffline": "Show fewer offline devices",
+      "expandOffline": "Show {{count}} more offline devices",
+      "card": {
+        "connected": "Connected",
+        "revoked": "Access revoked",
+        "remoteControlOff": "Remote off",
+        "controllingThisMac": "Connected here",
+        "newBadge": "New",
+        "controllingBadge": "Connected here"
+      },
+      "drawer": {
+        "ariaLabel": "Device details: {{name}}",
+        "close": "Close details",
+        "status": "Status",
+        "permissions": "Permissions"
+      },
+      "thisDeviceTitle": "Este dispositivo",
+      "thisDeviceDisabledHint": "Ative o controle remoto acima para configurar a Área de Trabalho Remota e o acesso SSH.",
+      "selfStrip": {
+        "allowControlShort": "Permitir controle",
+        "configure": "Configurações",
+        "openAria": "Abrir configurações detalhadas deste dispositivo (Área de Trabalho Remota, SSH e rota)",
+        "controlOff": "Controle desativado"
+      }
+    }
   },
   "accountDeletion": {
     "entryButton": "Excluir conta",
@@ -12593,7 +12789,7 @@
       "pinFailed": "Não foi possível alterar a fixação do amigo.",
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
-      "viewIcons": "Ícones",
+      "viewIcons": "Avatares",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -12971,6 +13167,7 @@
         "allHint": "Apenas pessoas",
         "label": "Mencionar um amigo",
         "allBots": "Todos os amigos",
+        "groupBuddyTag": "Amigo do grupo",
         "allBotsHint": "Apenas amigos"
       },
       "composer": {
@@ -15376,6 +15573,7 @@
         "stepHint": "Só quem fez o pedido pode responder. Toque em uma opção ou envie {{code}} seguido da resposta.",
         "stepSubmitHint": "Só quem fez o pedido pode responder. Escolha e toque em “{{action}}”; ou envie {{code}} seguido da resposta e depois {{code}} OK.",
         "stepTextHint": "Só quem fez o pedido pode responder. Envie {{code}} seguido da resposta.",
+        "fallbackTitle": "Precisa da sua resposta",
         "unanswered": "⚠️ Ainda sem resposta: pergunta {{numbers}}. Responda a todas as perguntas e depois envie.",
         "unansweredSingle": "⚠️ Ainda sem resposta. Escolha uma opção ou digite uma resposta primeiro.",
         "numberSeparator": ", "
@@ -15997,7 +16195,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Criando worktree · entrada desativada",
       "subtitle": "Branch de destino {{branch}} · a entrada será desbloqueada automaticamente",
-      "elapsed": "Aguardando há {{duration}}"
+      "elapsed": "Aguardando há {{duration}}",
+      "progressCloningFiles": "Clonando {{count}} arquivos",
+      "progressCloning": "Clonando arquivos",
+      "progressCheckout": "Fazendo checkout",
+      "progressRefreshingIndex": "Atualizando o índice"
     },
     "worktree": {
       "detecting": "Detectando ambiente…",
@@ -16093,7 +16295,11 @@
       "editCancelAria": "Cancelar edição (Esc)",
       "syntheticContinueLabel": "Continuar a tarefa inacabada (instrução do sistema)",
       "syntheticTriggerLabel": "Instrução do sistema",
-      "showMore_many": "mais {{count}}"
+      "showMore_many": "mais {{count}}",
+      "holdAction": "Pausar envio",
+      "releaseHoldAction": "Retomar envio",
+      "heldRowLabel": "Pausado a partir desta mensagem",
+      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente."
     },
     "newChatView": {
       "missing": {
@@ -16222,6 +16428,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Mecanismo alterado, mas o novo mecanismo não iniciou; haverá uma nova tentativa quando você enviar uma mensagem",
+        "waitingForCompaction": "Aguardando o fim da compactação do contexto para trocar de modelo…",
         "failed": "Falha ao trocar o mecanismo; troca não aplicada",
         "deferred": "Troca agendada: mudará para {{agent}} · {{model}} quando sua próxima mensagem for enviada"
       }
@@ -17749,6 +17956,7 @@
       "editStopTimeout": "O tempo de espera para a tarefa parar esgotou — tente novamente",
       "editQueueNotEmpty": "Esta sessão tem mensagens na fila — envie ou remova essas mensagens antes de editar",
       "editNotLast": "Há uma mensagem mais recente nesta sessão — esta não é mais a última e não pode ser editada",
+      "editPendingPersist": "Esta mensagem ainda não foi enviada e não pode ser editada",
       "editFailed": "Falha ao editar e reenviar. Tente novamente",
       "editCancel": "Cancelar",
       "editSend": "Enviar",
@@ -18184,6 +18392,7 @@
       "limitedUntil": "A conta de assinatura desta tarefa atingiu o limite de uso. Redefinição prevista: {{resetAt}}. Aguarde até lá ou escolha outra origem de modelos.",
       "loginRequired": "A conta de assinatura desta tarefa exige um novo login. Entre novamente no computador que executa a tarefa e tente de novo.",
       "verificationRequired": "A conta do Google desta tarefa precisa ser verificada. Entre no Google com essa conta em um navegador, conclua a verificação e tente de novo. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
+      "licenseRequired": "A conta do Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, peça ao administrador para atribuir uma licença. Se for uma conta pessoal, atualize o Antigravity para a versão mais recente, entre de novo e tente outra vez. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
       "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
       "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
@@ -19375,6 +19584,7 @@
           }
         },
         "unresolved": "Discussões de revisão não resolvidas: {{count}}",
+        "checksFailed": "Verificações com falha: {{count}}",
         "summaryAria": "Ver resumo do PR #{{number}}",
         "unresolvedLabel": "Discussões de revisão não resolvidas",
         "checks": "Verificações",
@@ -20098,7 +20308,8 @@
         "onFailure": {
           "allow": "Executar normalmente",
           "skip": "Pular esta execução",
-          "block": "Parar e marcar como falha"
+          "block": "Parar e marcar como falha",
+          "skip-optimization": "Pular otimização e continuar"
         }
       },
       "validation": {
@@ -22062,6 +22273,19 @@
     },
     "rolePill": {
       "unread": "Atualização não lida",
+      "identifier": "ID do Worker",
+      "copyIdentifier": "Copiar ID do Worker",
+      "identifierCopied": "ID do Worker copiado",
+      "identifierCopyFailed": "Não foi possível copiar o ID do Worker.",
+      "deviceLabel": "Dispositivo de execução",
+      "modelLabel": "Modelo",
+      "statusAwaiting": "Requer ação",
+      "status": {
+        "idle": "Inativo",
+        "running": "Em execução",
+        "done": "Concluído",
+        "error": "Erro"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} em execução",
@@ -22080,9 +22304,8 @@
       "scrollWorkersRight": "Rolar para mais Workers",
       "scrollWorkersLeftEdge": "Já está no primeiro Worker",
       "scrollWorkersRightEdge": "Já está no último Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Um Worker está com erro",
-      "awaitingBadgeAria": "Um Worker está aguardando sua resposta",
+      "awaitingBadgeAria": "Um Worker requer uma ação",
       "executionDevice": "Executa em {{device}}",
       "deviceUnreachable": "Status indisponível",
       "unknownDevice": "Outro computador",
@@ -22937,7 +23160,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24908,7 +25133,7 @@
       },
       "order": {
         "title": "Em ordem",
-        "hint": "Só passa para a próxima fonte quando a de cima não pode ser usada."
+        "hint": "Usa sempre a primeira fonte primeiro; passa para a próxima só quando não pode ser usada e volta assim que ela se recuperar."
       },
       "rotate": {
         "title": "Em rodízio",
@@ -24919,7 +25144,7 @@
         "hint": "Usa primeiro as assinaturas com cota disponível, sem custo adicional; o restante segue do menor para o maior preço de tabela, e as fontes sem preço ficam por último."
       },
       "drain": {
-        "title": "Usar até esgotar",
+        "title": "Usar uma até esgotar",
         "hint": "Continua usando a última fonte até ela ficar sem cota ou indisponível e só então passa para a próxima; não volta quando as anteriores se recuperam."
       },
       "headroom": {
@@ -24927,8 +25152,8 @@
         "hint": "Usa a fonte com a maior proporção de cota restante (a cota semanal, se houver); fontes sem cota legível ficam por último."
       },
       "weighted": {
-        "title": "Por peso",
-        "hint": "Distribui as novas tarefas entre as fontes na proporção dos pesos, de forma intercalada; fontes indisponíveis ficam de fora desta vez."
+        "title": "Dividir por proporção",
+        "hint": "Distribui novas tarefas de forma intercalada conforme a proporção de cada fonte; fontes indisponíveis ficam de fora desta vez."
       }
     },
     "picker": {
@@ -24937,6 +25162,7 @@
       "deviceTitle": "Roteamento inteligente · {{device}}",
       "switched": "“{{name}}” trocou esta tarefa para {{model}}",
       "switchUnavailable": "“{{name}}” não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "selectedRouteUnavailable": "A rota selecionada não tem fontes disponíveis no momento. A mensagem não foi enviada.",
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionada.",
       "mergedLabel_many": "{{name}} · rota ({{count}} fontes)",
       "mergedLabel_one": "{{name}} · rota ({{count}} fonte)",
@@ -24945,7 +25171,11 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",
@@ -24968,7 +25198,7 @@
       "drainNext": "A fonte anterior se esgotou ou ficou indisponível, então passou para esta",
       "headroom": "Mais cota restante",
       "headroomQuota": "Restam {{left}}% da cota, mais do que em qualquer outra fonte",
-      "weighted": "É a vez dela pelo peso",
+      "weighted": "É a vez dela pela proporção",
       "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "exceptionImage": "A mensagem tem imagens, então só foram consideradas as fontes que conseguem vê-las",
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
@@ -25010,7 +25240,7 @@
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
       "weight": "Peso",
       "weightAria": "Peso de “{{name}}”",
-      "weightHint": "Com “Por peso”, um peso maior recebe mais tarefas novas. 1–1000.",
+      "weightHint": "Com “Dividir por proporção”, um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que ela pode usar",
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",
@@ -25369,6 +25599,114 @@
       "noAttentionTasks": "Nenhuma tarefa aguardando sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Computador na nuvem",
+    "defaultNameWithPlace": "Computador na nuvem · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB disco",
+      "bandwidth": "{{mbps}} Mbps largura de banda",
+      "transfer": "{{gb}} GB/mês tráfego"
+    },
+    "status": {
+      "running": "Em execução",
+      "stopped": "Desligado",
+      "starting": "Ligando…",
+      "stopping": "Desligando…",
+      "rebooting": "Reiniciando…",
+      "preparing": "Preparando…",
+      "reinstalling": "Reinstalando…",
+      "deleting": "Excluindo…",
+      "blocked": "Ação necessária",
+      "reconnecting": "Aguardando reconexão…",
+      "offline": "Offline",
+      "unknown": "Desconhecido"
+    },
+    "menu": {
+      "aria": "Ações do computador na nuvem",
+      "start": "Ligar",
+      "stop": "Desligar",
+      "reboot": "Reiniciar",
+      "reconnect": "Reconectar",
+      "billing": "Faturamento e renovação",
+      "resize": "Alterar configuração",
+      "reinstall": "Reinstalar sistema…",
+      "delete": "Excluir computador na nuvem"
+    },
+    "banner": {
+      "stopped": "Este computador na nuvem está desligado. Ligue-o para retomar o controle remoto e as tarefas agendadas.",
+      "reconnecting": "Uma janela de reconexão de 15 minutos está aberta. Aguardando resposta do computador na nuvem (geralmente 1–5 minutos)…",
+      "viewProgress": "Ver progresso",
+      "likelyLostAuth": "Este computador na nuvem está ligado mas offline (o login pode ter expirado). Suas tarefas e arquivos continuam intactos.",
+      "powerFailed": "A última operação de energia não foi concluída. Atualize o status e tente novamente."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mês",
+      "companyFunded": "Pago pela empresa",
+      "autoRenewWithDate": "Renovação automática · vence em {{date}}",
+      "autoRenewOn": "Renovação automática ativada",
+      "manualRenewWithDate": "Sem renovação automática · vence em {{date}}",
+      "autoRenewOff": "Não renova automaticamente",
+      "monthly": "Cobrança mensal"
+    },
+    "details": {
+      "expand": "Detalhes",
+      "collapse": "Recolher",
+      "systemLabel": "Sistema",
+      "specsLabel": "Configuração",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu (sem área de trabalho)",
+      "sshReady": "Pronto",
+      "sshPending": "Configurando",
+      "sshUnavailable": "Indisponível",
+      "sshNotConfigured": "Não configurado"
+    },
+    "power": {
+      "requested": {
+        "start": "Inicialização solicitada; geralmente online em 1–2 minutos",
+        "stop": "Desligamento solicitado",
+        "reboot": "Reinicialização solicitada"
+      },
+      "stateChanged": "O status do computador na nuvem mudou. Status atualizado — tente novamente.",
+      "permissionDenied": "Sua conta não tem permissão para gerenciar este computador na nuvem.",
+      "failed": "A operação de energia falhou. Tente novamente."
+    },
+    "confirm": {
+      "stopTitle": "Desligar “{{name}}”?",
+      "stopDescription": "Área de trabalho remota, controle remoto, tarefas agendadas e bots de IM ficam pausados enquanto estiver desligado. Os arquivos do disco são mantidos.",
+      "rebootTitle": "Reiniciar “{{name}}”?",
+      "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e conexões remotas. O computador na nuvem reconectará automaticamente.",
+      "reinstallTitle": "Reinstalar o sistema em “{{name}}”?",
+      "reinstallDescription": "Reinstalar apaga o disco do sistema e restaura a imagem inicial. Continue para confirmar no console web.",
+      "reinstallAction": "Abrir console para reinstalar"
+    },
+    "reconnect": {
+      "title": "Reconectar · {{name}}",
+      "readyIntro": "Não é preciso reinstalar: arquivos, ambiente e tarefas agendadas permanecem intactos. Será aberta uma janela única de 15 minutos para o computador na nuvem entrar novamente.",
+      "waitingIntro": "A janela de reconexão está aberta. O computador na nuvem costuma voltar a ficar online em 1–5 minutos. Você pode continuar em segundo plano.",
+      "doneIntro": "O computador na nuvem foi reconectado e está online. Área de trabalho remota, bots de IM e tarefas agendadas estão prontos.",
+      "startAction": "Iniciar reconexão",
+      "runInBackground": "Continuar em segundo plano",
+      "doneAction": "Concluído",
+      "errorUnavailable": "Este computador na nuvem não pode reconectar agora (pode estar desligado ou expirado). Atualize e tente novamente.",
+      "errorPermission": "Sua conta não tem permissão para reconectar este computador na nuvem.",
+      "errorFailed": "Não foi possível iniciar a reconexão. Tente novamente.",
+      "steps": {
+        "windowTitle": "Abrir janela de reconexão de 15 minutos",
+        "windowDetail": "De uso único, expira automaticamente e válida apenas para este computador na nuvem.",
+        "checkinTitle": "Aguardar contato do computador na nuvem",
+        "checkinDetail": "O computador na nuvem consulta o servidor a cada poucos minutos (normalmente 1–5 minutos).",
+        "checkinRemaining": "Aguardando contato (~{{minutes}} min restantes)…",
+        "verifyTitle": "Verificar identidade da instância e emitir novas credenciais",
+        "verifyDetail": "Valida a chave de inicialização e renova as credenciais do dispositivo sem afetar arquivos ou tarefas.",
+        "restoreTitle": "Restaurar área de trabalho remota, bots de IM e tarefas agendadas",
+        "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
+      }
     }
   }
 }

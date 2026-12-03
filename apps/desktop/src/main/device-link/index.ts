@@ -6,6 +6,7 @@ import { isShareAvailabilityRead, projectShareAvailabilityRead } from './provide
 import { pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY } from '../../shared/githubReadInvoke.js';
 /**
  * device-link host —— 跨设备远程控制的 main 进程接线层。
  *
@@ -156,6 +157,7 @@ import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
+  clearControllerPlatformsExcept,
   getControllerPlatform,
   getControllerApp,
   isDesktopPlatform,
@@ -220,6 +222,7 @@ import {
   parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   noteProviderShareAccessFailure,
+  notifyReceivedShareCatalogChanged,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
@@ -784,6 +787,7 @@ const CONTROLLER_CAPABILITIES = [
   // 供应商分享：受邀者连分享者电脑时声明，分享者只接受声明了它的控制端。
   PROVIDER_SHARE_RELAY_CAPABILITY,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  GITHUB_PLUGIN_ORIGIN_CAPABILITY,
 ] as const;
 
 const presenceOnlineByDevice = new Map<string, boolean>();
@@ -1560,7 +1564,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       for (const id of presenceRemoteDesktopByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceRemoteDesktopByDevice.delete(id);
       resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
       resetControllerPresenceFreshness(controllerPresenceFreshness);
-      clearControllerPlatforms();
+      clearControllerPlatformsExcept(id => client?.connectionFor(id) !== client || hasOfflineDirectPath(id));
       presenceNameByDevice.clear();
     }
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status, directDataDeviceIds: getDirectDataDeviceIds() });
@@ -1847,7 +1851,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (typeof p?.channel === 'string' && !isDeviceRevoked(env.src)) notifyRemotePushChannel(env.src, p.channel, p.payload);
     if (sharePeer && p?.channel === 'maker:provider:changed') {
       if (!activeShareHost) return;
-      broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: `share:${sharePeer.shareId}`, channel: p.channel, payload: {} });
+      const shareDeviceId = `share:${sharePeer.shareId}`;
+      broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
+      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;

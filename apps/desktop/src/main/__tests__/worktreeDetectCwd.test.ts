@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import {
@@ -689,5 +690,169 @@ describe('detectCwd → isInsideWorktree (I-1 fix)', () => {
     { platform: 'win32' as const, value: 'C:Windows\\System32', expected: false },
   ])('classifies PATH cwd-independence ($platform, $value) => $expected', ({ platform, value, expected }) => {
     expect(isPathEnvCwdIndependent(value, platform)).toBe(expected);
+  });
+
+  // Regression (unit tier): Windows perf reports CN-FFWA-VSGT / CN-7DQH-VAEY —
+  // when git IS installed, a non-git directory previously fell through from
+  // combined rev-parse (exitCode 128) to `git --version` AND `rev-parse
+  // --show-toplevel`, causing 3 synchronous Windows spawns per probe.
+  it('returns non-git in a single spawn without redundant git --version or rev-parse', async () => {
+    gitExecMock.mockRejectedValueOnce(
+      new GitExecError({
+        args: ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD', '--git-dir', '--git-common-dir'],
+        exitCode: 128,
+        stdout: '',
+        stderr: 'fatal: not a git repository (or any of the parent directories): .git\n',
+      }),
+    );
+
+    const out = await detectCwd('/non-git-dir');
+    expect(out).toEqual({
+      isGitRepo: false,
+      isInsideWorktree: false,
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      supportsCheckout: true,
+    });
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
+    expect(gitExecMock.mock.calls[0][2]?.extraEnv).toEqual({ LC_ALL: 'C' });
+  });
+
+  // Regression (unit tier): unborn HEAD should skip redundant `git --version`
+  // and resolve in 2 spawns via the 3-flag rev-parse fallback.
+  it('resolves unborn HEAD without spawning git --version', async () => {
+    const cwd = path.resolve('/unborn-repo');
+    gitExecMock
+      .mockRejectedValueOnce(
+        new GitExecError({
+          args: ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD', '--git-dir', '--git-common-dir'],
+          exitCode: 128,
+          stdout: '',
+          stderr: "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.\n",
+        }),
+      )
+      .mockResolvedValueOnce({ stdout: `${cwd}\n.git\n.git\n`, stderr: '' });
+
+    const out = await detectCwd(cwd);
+    expect(out).toEqual({
+      isGitRepo: true,
+      isInsideWorktree: false,
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      supportsCheckout: true,
+      repoRoot: cwd,
+    });
+    expect(gitExecMock).toHaveBeenCalledTimes(2);
+    expect(gitExecMock.mock.calls.some(([args]) => args[0] === '--version')).toBe(false);
+  });
+
+  // Regression (unit tier): stat-validated short-TTL cache eliminates repeated
+  // git spawns across rapid focus/switch/tool bursts on real disk paths while
+  // invalidating immediately on HEAD change, nested git init, or TTL expiry.
+  it('reuses stat-validated repo and non-git probes within TTL and invalidates immediately on fs changes', async () => {
+    vi.useFakeTimers();
+    const originalPath = process.env.PATH;
+    const absPath = process.platform === 'win32'
+      ? 'C:\\Windows\\System32;C:\\Program Files\\Git\\cmd'
+      : '/usr/local/bin:/usr/bin:/bin';
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-detect-cwd-cache-'));
+    const repoDir = path.join(tmpRoot, 'repo');
+    const subDir = path.join(repoDir, 'sub');
+    const nonGitDir = path.join(tmpRoot, 'plain');
+    await fs.mkdir(path.join(repoDir, '.git'), { recursive: true });
+    await fs.writeFile(path.join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await fs.mkdir(subDir, { recursive: true });
+    await fs.mkdir(nonGitDir, { recursive: true });
+
+    try {
+      process.env.PATH = absPath;
+
+      // 1. Repo probe: first call spawns git, second call hits stat-validated cache (0 spawns).
+      const repoGitDir = path.join(repoDir, '.git');
+      gitExecMock.mockResolvedValueOnce({ stdout: `${repoDir}\nmain\n${repoGitDir}\n${repoGitDir}\n`, stderr: '' });
+      const first = await detectCwd(subDir);
+      expect(first).toMatchObject({ isGitRepo: true, currentBranch: 'main', repoRoot: repoDir });
+      expect(gitExecMock).toHaveBeenCalledTimes(1);
+
+      const cached = await detectCwd(subDir);
+      expect(cached).toEqual(first);
+      expect(gitExecMock).toHaveBeenCalledTimes(1);
+
+      // HEAD change (e.g. git checkout --detach) invalidates immediately (0ms staleness).
+      await fs.writeFile(path.join(repoDir, '.git', 'HEAD'), `${'a'.repeat(40)}\n`);
+      gitExecMock.mockResolvedValueOnce({ stdout: `${repoDir}\nHEAD\n${repoGitDir}\n${repoGitDir}\n`, stderr: '' });
+      const detached = await detectCwd(subDir);
+      expect(detached.currentBranch).toBeUndefined();
+      expect(gitExecMock).toHaveBeenCalledTimes(2);
+
+      // Nested `git init` inside subDir invalidates immediately.
+      await fs.mkdir(path.join(subDir, '.git'));
+      gitExecMock.mockResolvedValueOnce({ stdout: `${subDir}\nmain\n.git\n.git\n`, stderr: '' });
+      const nested = await detectCwd(subDir);
+      expect(nested.repoRoot).toBe(subDir);
+      expect(gitExecMock).toHaveBeenCalledTimes(3);
+
+      // Replacing a cached subdirectory with a regular file invalidates immediately
+      // (even on Windows where lstat('file\\.git') returns ENOENT).
+      const replaceableSub = path.join(repoDir, 'replaceable');
+      await fs.mkdir(replaceableSub);
+      await fs.writeFile(path.join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      gitExecMock.mockResolvedValueOnce({ stdout: `${repoDir}\nmain\n${repoGitDir}\n${repoGitDir}\n`, stderr: '' });
+      expect(await detectCwd(replaceableSub)).toMatchObject({ isGitRepo: true, currentBranch: 'main' });
+      const callsBeforeReplace = gitExecMock.mock.calls.length;
+      await fs.rm(replaceableSub, { recursive: true, force: true });
+      await fs.writeFile(replaceableSub, 'not-a-directory');
+      gitExecMock.mockRejectedValueOnce(
+        new GitExecError({ args: ['rev-parse'], exitCode: 128, stdout: '', stderr: 'fatal: not a git repository\n' }),
+      );
+      expect(await detectCwd(replaceableSub)).toMatchObject({ isGitRepo: false });
+      expect(gitExecMock.mock.calls.length).toBe(callsBeforeReplace + 1);
+
+      // TOCTOU guard: if HEAD on disk disagrees with git's returned branch, do not cache.
+      const toctouDir = path.join(repoDir, 'toctou');
+      await fs.mkdir(toctouDir);
+      await fs.writeFile(path.join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/feat\n');
+      gitExecMock.mockResolvedValueOnce({ stdout: `${repoDir}\nmain\n${repoGitDir}\n${repoGitDir}\n`, stderr: '' });
+      expect(await detectCwd(toctouDir)).toMatchObject({ isGitRepo: true, currentBranch: 'main' });
+      const callsAfterToctou = gitExecMock.mock.calls.length;
+      gitExecMock.mockResolvedValueOnce({ stdout: `${repoDir}\nfeat\n${repoGitDir}\n${repoGitDir}\n`, stderr: '' });
+      expect(await detectCwd(toctouDir)).toMatchObject({ isGitRepo: true, currentBranch: 'feat' });
+      expect(gitExecMock.mock.calls.length).toBe(callsAfterToctou + 1);
+
+      // 2. Non-git dir: first call spawns git once, second call hits cache (0 spawns).
+      const callsBeforeNonGit = gitExecMock.mock.calls.length;
+      gitExecMock.mockRejectedValueOnce(
+        new GitExecError({
+          args: ['rev-parse'],
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: not a git repository (or any of the parent directories): .git\n',
+        }),
+      );
+      expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: false, gitInstalled: true });
+      expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 1);
+
+      expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: false, gitInstalled: true });
+      expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 1);
+
+      // Creating `.git` inside nonGitDir (`git init`) invalidates immediately.
+      await fs.mkdir(path.join(nonGitDir, '.git'));
+      await fs.writeFile(path.join(nonGitDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      gitExecMock.mockResolvedValueOnce({ stdout: `${nonGitDir}\nmain\n.git\n.git\n`, stderr: '' });
+      expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: true, repoRoot: nonGitDir });
+      expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 2);
+
+      // Within TTL: hits cache (0 spawns); after TTL (5s) expires, probe refreshes.
+      expect(await detectCwd(nonGitDir)).toMatchObject({ isGitRepo: true, repoRoot: nonGitDir });
+      expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 2);
+      await vi.advanceTimersByTimeAsync(5_001);
+      gitExecMock.mockResolvedValueOnce({ stdout: `${nonGitDir}\nmain\n.git\n.git\n`, stderr: '' });
+      await detectCwd(nonGitDir);
+      expect(gitExecMock).toHaveBeenCalledTimes(callsBeforeNonGit + 3);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

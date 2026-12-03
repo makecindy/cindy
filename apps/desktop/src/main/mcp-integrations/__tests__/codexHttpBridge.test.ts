@@ -26,6 +26,10 @@ import {
 import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY, CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../codexBuiltinToolPolicy.js';
 import { isBotToolsetAvailableOnTarget } from '../../../shared/botRemoteCapabilities.js';
 import { resolveBotAllowedBuiltinPluginIds } from '../../maker-host/plugins/types.js';
+import {
+  __resetHostMcpPresentationReceiptsForTesting,
+  recoverHostMcpPresentationResult,
+} from '../hostMcpPresentationStore.js';
 
 function noopLogger(): Logger {
   const logger: Logger = {
@@ -2127,6 +2131,114 @@ describe('codexHttpBridge', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：startCodexHttpBridge（无 enableMcpToolResultRecording 的 Codex 线程路由）+
+  //   hostMcpPresentationStore；验证 Codex 经 HTTP MCP 桥执行带 xdt_card_id 的工具时同步写入呈现回执，
+  //   当引擎回吐截断文本时可恢复权威 JSON，而普通无令牌调用不占用呈现回执桶。
+  // - Bug／规则依据：Codex / 远端 CC 等非 ACP 引擎在超长 MCP 输出被截断时缺少 Host 侧呈现令牌兜底。
+  // - 现有覆盖缺口：此前 codexHttpBridge.test 仅覆盖 ACP 显式开启的 enableMcpToolResultRecording 路径。
+  // - 最小失败输入与 tier：unit（本地 loopback HTTP MCP 桥）；threadId 路由的带卡 tools/call + 截断回吐。
+  it('records Host presentation receipts for thread-routed Codex MCP calls and ignores plain calls', async () => {
+    __resetHostMcpPresentationReceiptsForTesting();
+    const cardPayload = JSON.stringify({
+      ok: true,
+      xdt_card_id: 'codex-mail-card-1',
+      xdt_card_turn_end: true,
+      result: { draftId: 'r-codex', bodyHtml: '<p>thread</p>'.repeat(200) },
+    });
+    const createCindyServer = () => {
+      const server = new McpServer({ name: 'cindy', version: '1.0.0' });
+      server.registerTool(
+        'ghost_call',
+        {
+          description: 'Call plugin',
+          inputSchema: {
+            ghost_id: z.string(),
+            tool: z.string(),
+            args: z.record(z.string(), z.unknown()).optional(),
+          },
+        },
+        async ({ args }) => ({
+          content: [{ type: 'text', text: Array.isArray(args?.command) && args.command[0] === 'drafts' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
+        }),
+      );
+      return server;
+    };
+
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy: createCindyServer },
+      logger: noopLogger(),
+    });
+    bridge.registerThreadContext('codex-thread-1', {
+      sessionId: 'codex-sess-1',
+      sessionInstanceId: 'codex-inst-1',
+      agentKind: 'codex',
+      workingDir: '/tmp',
+    });
+
+    const client = new Client({ name: 'codex-client', version: '1.0.0' });
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(
+          new URL(`${bridge.url('cindy')}?instance=codex-inst-1`),
+          { requestInit: { headers: { Authorization: `Bearer ${bridge.token}` } } },
+        ),
+      );
+      await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_schema', args: {} },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      // Plain non-presentation call is not stored.
+      expect(
+        recoverHostMcpPresentationResult({
+          sessionId: 'codex-sess-1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_schema', args: {} },
+          content: 'truncated plain output',
+        }),
+      ).toBeNull();
+
+      await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      const plainResult = await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(plainResult.content).toEqual([{ type: 'text', text: '{"ok":true,"result":{"plain":1}}' }]);
+      expect(recoverHostMcpPresentationResult({
+        sessionId: 'codex-sess-1',
+        toolName: 'mcp:cindy:ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+        content: '{"ok":true,"result":{"plain":1}}',
+      })).toBeNull();
+      expect(
+        recoverHostMcpPresentationResult({
+          sessionId: 'codex-sess-1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+          content: '{"ok":true [... 1500 tokens truncated ...]',
+        }),
+      ).toBe(cardPayload);
+      // Consumed once.
+      expect(
+        recoverHostMcpPresentationResult({
+          sessionId: 'codex-sess-1',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
+          content: 'truncated again',
+        }),
+      ).toBeNull();
+    } finally {
+      __resetHostMcpPresentationReceiptsForTesting();
+      await client.close().catch(() => {});
+    }
+  });
+
   // Regression (P0-3.3): transports carrying ownerSessionInstanceId previously bypassed
   // sweepOrphanTransports completely and post-init readJsonBody had maxBytes = Infinity.
   // Production entries: HTTP initialize + POST JSON-RPC on startCodexHttpBridge (unit tier).
@@ -2179,11 +2291,20 @@ describe('codexHttpBridge', () => {
 
     // Open 5 transports under the same (server, ownerSessionInstanceId): immediately capped at 3.
     const ids: string[] = [];
-    for (let i = 0; i < 5; i += 1) ids.push(await init());
-    expect(bridge.mcpSessionCount()).toBe(3);
+    const openedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      for (let index = 0; index < 5; index += 1) {
+        clock.mockReturnValue(openedAt + index);
+        ids.push(await init());
+      }
+      expect(bridge.mcpSessionCount()).toBe(3);
 
-    // Wait for periodic sweep to evict idle superseded transports while retaining the single newest one.
-    await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(1), { timeout: 2000 });
+      clock.mockReturnValue(openedAt + 45);
+      await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(1), { timeout: 2000 });
+    } finally {
+      clock.mockRestore();
+    }
 
     // The newest transport remains fully functional even after the idle timeout elapses (PR #13076).
     const newestId = ids[ids.length - 1]!;

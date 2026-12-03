@@ -24,6 +24,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   isLive?(message: T): boolean;
   /** Already displayed assistant identities in observation order, awaiting history. */
   pendingHandoff?: ReadonlySet<string>;
+  /** A message overlay at the end of the actual source order, before UI grouping. */
+  onOrderedOverlayTail?(row: T): void;
   /** Local send-time evidence for assistant rows still missing from history. */
   precedingAssistantIds?(message: T): readonly string[] | undefined;
   /** Durable rows newer than a stale snapshot (`HistoryViewHandoff` tail), awaiting history. */
@@ -58,8 +60,9 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   const placeholders = new Set<string>();
   const references = new Map<string, HistoryWorkSummary>();
   const isPendingHandoff = (row: T) => row.role === 'assistant' && options.pendingHandoff?.has(row.clientId) === true;
+  const isEphemeral = (row: T) => options.isLocalMessage?.(row) === true;
   const isLocal = (row: T) => (row.role === 'user' && options.isLocalUser?.(row) === true)
-    || options.isLocalMessage?.(row) === true;
+    || isEphemeral(row);
   const isStaleTail = (row: T) => options.staleTail?.has(row.clientId) === true && !isLocal(row);
   const isLive = (row: T) => options.isLive?.(row) || isPendingHandoff(row) || isStaleTail(row);
   const live = new Map(options.liveMessages.filter(isLive).map((row) => [row.clientId, row]));
@@ -172,11 +175,19 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     const row = orderedLiveMessages[index];
     if (renderedIds.has(row.clientId)) {
       beforeClientId = row.clientId;
-    } else if ((row.role === 'user' && options.isLocalUser?.(row)) || options.isLocalMessage?.(row)) {
+    } else if (isLocal(row)) {
       const before = beforeClientId === undefined ? -1 : rows.findIndex((item) => item.clientId === beforeClientId);
       rows.splice(before < 0 ? rows.length : before, 0, row);
       renderedIds.add(row.clientId);
       beforeClientId = row.clientId;
+    }
+  }
+  if (options.onOrderedOverlayTail) {
+    let index = rows.length - 1;
+    while (index >= 0 && isEphemeral(rows[index])) index--;
+    const tail = rows[index];
+    if (tail && !seen.has(tail.clientId) && !placeholders.has(tail.clientId)) {
+      options.onOrderedOverlayTail(tail);
     }
   }
   const bind = (item: TItem): TItem => {

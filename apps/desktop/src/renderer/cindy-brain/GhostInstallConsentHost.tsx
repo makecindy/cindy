@@ -17,21 +17,29 @@ import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermi
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
 import type { GhostPermissionItem } from '../../shared/ghost';
 import {
+  ghostInstallConsentOriginSourceText,
+  ghostInstallSourceChangedNoticeKey,
   ghostInstallSourceNoticeKey,
+  validRunningEngineTurnCount,
   type GhostInstallConsentFacts,
   type GhostInstallConsentRequest,
   type GhostInstallConsentRisk,
   type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent';
 
+export { validRunningEngineTurnCount } from '../../shared/ghostInstallConsent';
+
 type Translate = ReturnType<typeof useTranslation>['t'];
+
+/** 安装确认的标题与来源行：插件名、仓库标识可能是无空格长串，任意处可断行。 */
+export const GHOST_INSTALL_CONSENT_TEXT_CLASS = '[overflow-wrap:anywhere]';
 
 /** 来源说明与 Main 侧任务确认卡同口径（ghostInstallConsentInteraction.ts）。 */
 export function ghostInstallConsentSourceLabel(
   t: Translate,
-  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel'>,
+  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel' | 'originSource'>,
 ): string {
-  const origin =
+  const market =
     request.origin === 'market'
       ? t('settings.ghosts.installConsent.originMarket')
       : request.origin === 'custom-market'
@@ -41,6 +49,9 @@ export function ghostInstallConsentSourceLabel(
         : request.origin === 'local-file'
           ? t('settings.ghosts.installConsent.originLocalFile')
           : t('settings.ghosts.installConsent.originForge');
+  // 自定义市场再写明包来自哪个仓库；电脑作远程端时这份请求来自另一台 Host，形状不对就不展示。
+  const repository = ghostInstallConsentOriginSourceText(request, (key, args) => t(`settings.ghosts.installConsent.${key}`, args));
+  const origin = repository ? `${market} · ${repository}` : market;
   return request.initiator === 'agent'
     ? t('settings.ghosts.installConsent.initiatedByAgent', { origin })
     : origin;
@@ -195,7 +206,7 @@ function ConsentRisks({ risks, updating }: { risks: readonly GhostInstallConsent
   );
 }
 
-function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
+function ConsentOverview({ facts, hideEmptyUpdate = false }: { facts: GhostInstallConsentFacts; hideEmptyUpdate?: boolean }) {
   const { t, i18n } = useTranslation();
   const updating = facts.kind === 'update';
   const authorSummary = facts.summary?.trim();
@@ -221,6 +232,9 @@ function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
   const additionsText = summarize(additions);
   const removalsText = summarize(removals);
   const accountChanged = updating && facts.builtinOauthClientChanged;
+  if (updating && hideEmptyUpdate && !authorSummary && !additionsText && !removalsText && !accountChanged) {
+    return null;
+  }
   const compactSummary = authorSummary?.replace(/\s+/g, ' ');
   const expandSummary = compactSummary && compactSummary.length > 220;
   return (
@@ -267,12 +281,25 @@ function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
   );
 }
 
-export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false }: {
+export function GhostInstallConsentContent({ facts, origin, communityMarket, capabilityOnly = false, replacement = false, sourceChanged = false, originSourceChanged = false, originSource, runningEngineTurnCount }: {
   facts: GhostInstallConsentFacts; origin?: GhostInstallConsentRequest['origin'];
   communityMarket?: GhostInstallConsentRequest['communityMarket'];
   capabilityOnly?: boolean; replacement?: boolean; sourceChanged?: boolean;
+  /**
+   * 自定义市场更新的实际来源与已装的不同（确认后旧账号与数据隔离保存）。本机确认、电脑作远程端的确认与
+   * 分享替换共用这段内容，调用方必须原样传入请求里的 `originSourceChanged`，否则远程用户看不到在换源。
+   */
+  originSourceChanged?: boolean;
+  /** 确认里的来源身份：只有展示了仓库时，换源提示才提「上面显示的仓库」。 */
+  originSource?: GhostInstallConsentRequest['originSource'];
+  /** 当前使用此插件执行引擎的运行中任务数（宿主统计，> 0 时提示更新将重启引擎并中断任务）。 */
+  runningEngineTurnCount?: number;
 }) {
   const { t } = useTranslation();
+  const activeEngineTurns = validRunningEngineTurnCount(runningEngineTurnCount);
+  const sourceChangedNotice = ghostInstallSourceChangedNoticeKey({
+    origin, originSource, ...(originSourceChanged ? { originSourceChanged: true } : {}),
+  });
   const [expanded, setExpanded] = useState(capabilityOnly);
   const updating = facts.kind === 'update';
   const items = updating ? facts.added : facts.permissions;
@@ -286,7 +313,15 @@ export function GhostInstallConsentContent({ facts, origin, communityMarket, cap
   const hasPermissionChanges = items.length > 0 || (updating && facts.removed.length > 0);
   return (
     <div className="space-y-4">
-      {!capabilityOnly ? <ConsentOverview facts={facts} /> : null}
+      {activeEngineTurns > 0 ? (
+        <p className="text-13 font-medium text-[var(--warning-fg)]">
+          {t('settings.ghosts.installConsent.runningEngineTasksWarning', { count: activeEngineTurns })}
+        </p>
+      ) : null}
+      {sourceChangedNotice ? (
+        <p className="text-13 font-medium text-[var(--warning-fg)]">{t(sourceChangedNotice)}</p>
+      ) : null}
+      {!capabilityOnly ? <ConsentOverview facts={facts} hideEmptyUpdate={activeEngineTurns > 0} /> : null}
       {!capabilityOnly && facts.risks?.length ? <ConsentRisks risks={facts.risks} updating={updating} /> : null}
       {notices.length ? (
         <div className="space-y-2">
@@ -367,6 +402,7 @@ export function GhostInstallConsentHost() {
             const { facts } = request;
             const capabilityOnly = request.purpose === 'task-capability' || request.purpose === 'ui-capability';
             const replacement = request.purpose === 'share-replace' && facts.kind === 'update';
+            const activeEngineTurns = validRunningEngineTurnCount(request.runningEngineTurnCount);
             const source = ghostInstallConsentSourceLabel(t, request);
             confirmed = await confirm(
               {
@@ -396,13 +432,18 @@ export function GhostInstallConsentHost() {
                     {request.target.otherCopies > 0 && <p>{t('settings.ghosts.installConsent.otherCopies', { count: request.target.otherCopies })}</p>}
                   </div>}
                   <GhostInstallConsentContent key={request.requestId} facts={facts} origin={request.origin} communityMarket={request.communityMarket} capabilityOnly={capabilityOnly}
-                    replacement={replacement} sourceChanged={request.target?.sourceChanged} />
+                    replacement={replacement} sourceChanged={request.target?.sourceChanged}
+                    originSourceChanged={request.originSourceChanged === true} originSource={request.originSource}
+                    runningEngineTurnCount={activeEngineTurns || undefined} />
                 </>,
                 maxWidth: 440,
+                // 来源行可能带最长 256 字符、无空格的仓库标识，必须可断行，不能撑宽弹窗。
+                textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,
                 contentSelectable: true,
                 describeContent: true,
                 confirmText:
-                  capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : replacement
+                  capabilityOnly ? t('settings.ghosts.connections.confirmAllow') : activeEngineTurns > 0
+                    ? t('settings.ghosts.installConsent.confirmUpdateRunningEngine') : replacement
                     ? t('sharing.localReplaceButton') : facts.kind === 'install'
                     ? t('settings.ghosts.installConsent.confirmInstall')
                     : t('settings.ghosts.installConsent.confirmUpdate'),

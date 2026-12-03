@@ -72,7 +72,7 @@ export function useMixedBalanceLookup(): Lookup {
   return useContext(Context);
 }
 
-/** 一句话写完这份混合余额(读屏用)：一共剩多少、逐个来源、有几份快到期。 */
+/** 一句话写完这份混合余额(读屏用)：一共剩多少、逐个来源、有几份快过期。 */
 export function mixedBalanceDescription(balance: RouteBalance, t: ReturnType<typeof useTranslation>['t']): string {
   const card = balance.usageCard;
   return [
@@ -83,7 +83,7 @@ export function mixedBalanceDescription(balance: RouteBalance, t: ReturnType<typ
 }
 
 /**
- * 悬停时展开的内容：名字和一共剩多少、快到期还没用完的额度、逐个来源各剩多少(平均会盖住个别用完的)、没在用或读不到的来源。
+ * 悬停时展开的内容：名字和一共剩多少、快过期还没用完的额度、逐个来源各剩多少(平均会盖住个别用完的)、没在用或读不到的来源。
  * `title`：这一格的名字(路由或供应商)，与数字写在同一行。
  */
 export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance; title?: string }) {
@@ -112,8 +112,8 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
   );
 }
 
-/** 分组标题右边那一个数：一共剩多少；有额度快到期还没用完时跟一个小饼图(还没用完的那部分)。点开或悬停看来源。 */
-export function MixedBalanceSummary({ balance }: { balance: RouteBalance }) {
+/** 分组标题右边那一个数：一共剩多少；有额度快过期还没用完时跟一个小饼图(还没用完的那部分)。点开或悬停看来源。 */
+export function MixedBalanceSummary({ balance, sourceName }: { balance: RouteBalance; sourceName?: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const soon = expiringLeft(balance.resetSoon);
@@ -130,10 +130,11 @@ export function MixedBalanceSummary({ balance }: { balance: RouteBalance }) {
         data-pool-quota-summary
         data-mixed-balance-summary
         aria-expanded={open}
-        aria-label={mixedBalanceDescription(balance, t)}
+        aria-label={[sourceName, mixedBalanceDescription(balance, t)].filter(Boolean).join(' · ')}
         onClick={() => setOpen((value) => !value)}
         className="ml-auto flex min-w-0 items-center justify-end gap-x-1.5 rounded-full text-12 font-normal text-[var(--text-secondary)]"
       >
+        {sourceName && <span className="truncate" data-quota-source-name>{sourceName}</span>}
         <span className="tabular-nums">{balance.left}%</span>
         {soon !== null && <span data-pool-reset-soon className="inline-flex"><QuotaLeftPie percent={soon} size={QUOTA_PIE_SIZE.inline} /></span>}
       </button>

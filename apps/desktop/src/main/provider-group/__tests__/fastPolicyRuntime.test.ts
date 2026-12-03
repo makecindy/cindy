@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   offline: new Set<string>(),
   broken: new Set<string>(),
   beforeCaps: undefined as undefined | (() => Promise<void>),
+  invokeRefusal: undefined as undefined | 'caps' | 'fast-policy',
   calls: [] as Array<{ device: string; command: Record<string, any> }>,
   notify: vi.fn(async () => {}),
   self: 'self',
@@ -45,6 +46,7 @@ const state = vi.hoisted(() => ({
   grants: 0,
   warnings: [] as unknown[][],
   failGrantError: undefined as Error | undefined,
+  failRevokeError: undefined as Error | undefined,
   supportsDirect: true,
   agentNetStandby: false,
   supportsFastCache: false,
@@ -82,6 +84,7 @@ vi.mock('../../device-link/providerShareApi.js', () => ({
   },
   // The server contract is one generation per G/M pair, not one per task.
   revokeProviderShareDelegation: async ({ generation }: { generation: string }) => {
+    if (state.failRevokeError) throw state.failRevokeError;
     if (state.pair?.generation === generation) state.pair = null;
   },
 }));
@@ -96,6 +99,7 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
 vi.mock('../../device-link/agentNetSharing.js', () => ({
   agentNetSharingRoute: () => state.agentNetStandby ? { resourceId: 'share' } : null,
   agentNetProviderExecutorProof: () => state.agentNetStandby && state.pair ? { ...state.pair, delegation: { id: 'test-signed' } } : null,
+  waitAgentNetProviderExecutorProof: () => null,
 }));
 vi.mock('../../device-link/providerShareHost.js', () => ({
   // This fixture replaces common guest access; keep the service's synchronous phase callback live.
@@ -211,6 +215,9 @@ vi.mock('../../device-link/index.js', () => ({
   ) => {
     const command = args[0];
     state.calls.push({ device, command });
+    if (state.invokeRefusal && command.op === state.invokeRefusal) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_ACCESS_DENIED] request denied' } };
+    }
     if (command.action === 'session') {
       await state.beforeAccount?.();
       return { ok: true, result: state.accountView };
@@ -263,6 +270,7 @@ beforeEach(() => {
   state.grants = 0;
   state.warnings = [];
   state.failGrantError = undefined;
+  state.failRevokeError = undefined;
   state.supportsDirect = true;
   state.agentNetStandby = false;
   state.supportsFastCache = false;
@@ -284,6 +292,7 @@ beforeEach(() => {
   state.offline.clear();
   state.broken.clear();
   state.beforeCaps = undefined;
+  state.invokeRefusal = undefined;
   state.accountView = undefined;
   state.beforeAccount = undefined;
   state.switchToken.mockReset().mockImplementation(() => randomUUID());
@@ -1393,6 +1402,41 @@ it('restores standby authority after one failed same-model renewal commit', asyn
 // Verifies immediate expired-route purge before capacity check, rate-limited
 // redacted WARN on real saturation, and default headroom > 512 active routes.
 describe('directRoutes capacity governance and observability', () => {
+  // Unit: conflict integration between #14319 fallback and upstream standby caps.
+  // Real allocate() + ledger: one failed executor followed by a healthy one must
+  // release the failed attempt's reservation so a later task can use its capacity.
+  // Existing tests cover failure without fallback, not reservation ownership across attempts.
+  it('releases standby headroom on a failed attempt before switching executors', async () => {
+    state.agentNetStandby = true;
+    state.direct = true;
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxStandbyRoutesPerExecutor: 1 },
+    });
+    state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+      const member = state.config!.members.find(m => m.kind === 'device' && !exclude?.has(m.key));
+      return member ? { kind: 'member', agentDeviceId: member.agentDeviceId,
+        providerId: member.providerId, memberKey: member.key, sameAccount: true } : { kind: 'unavailable' };
+    });
+    let failOne = true;
+    state.check.mockImplementation(async () => {
+      if (failOne && state.pair?.executorDeviceId === 'one') {
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+      }
+      return state.pair ? { active: true, ...state.pair, proofId: 'test-signed' } : { active: false };
+    });
+    const prepare = () => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
+      { op: 'standby-prepare', sessionId: randomUUID(), agentKind: 'codex', model: 'gpt-5' });
+    expect(await prepare()).toMatchObject({ deviceId: 'two', standby: true });
+    failOne = false;
+    expect(await prepare(), JSON.stringify(state.warnings)).toMatchObject({ deviceId: 'one', standby: true });
+    // Both executors now hold their single standby slot: a third cannot bypass the cap.
+    expect(await prepare()).toBeNull();
+  });
+
   it('purges expired routes before rejecting and emits rate-limited redacted WARN only when truly full', async () => {
     const baseTime = Date.now();
     let clock = baseTime;
@@ -1685,4 +1729,155 @@ describe('directRoutes capacity governance and observability', () => {
     }
     expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(0);
   });
+});
+
+// Production 2026-11-30 (`cooker02` 161× REMOTE_AGENT_UNAVAILABLE), unit:
+// unpinned direct allocation previously failed on the first broken executor with
+// no same-allocation fallback, while transport failures must stay scoped to one
+// allocation (no cross-guest cooldown), honor `autoSwitch`, and never fan out on
+// server/executor/rollback rate limits or owner-local errors.
+it('falls back across physical computers within one allocation without imposing cross-allocation cooldown', async () => {
+  // Computer `one` has two provider members; failing on `one` must skip both
+  // members on `one` and fall back directly to healthy computer `two`.
+  state.config = {
+    strategy: 'expiring',
+    autoSwitch: true,
+    allowFast: false,
+    members: [
+      { key: 'device:one:openai', kind: 'device', agentDeviceId: 'one', providerId: 'openai', limit: 10, weight: 1, paused: false },
+      { key: 'device:one:openai-2', kind: 'device', agentDeviceId: 'one', providerId: 'openai-2', limit: 10, weight: 1, paused: false },
+      { key: 'device:two:openai', kind: 'device', agentDeviceId: 'two', providerId: 'openai', limit: 10, weight: 1, paused: false },
+    ],
+  };
+  await installDirectHost();
+  const plannedMembers: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const member = state.config!.members.find((m) => m.kind === 'device' && !exclude?.has(m.key));
+    if (!member) return { kind: 'unavailable' };
+    plannedMembers.push(member.key);
+    return { kind: 'member', agentDeviceId: member.agentDeviceId, providerId: member.providerId,
+      memberKey: member.key, sameAccount: true };
+  });
+  let failOne = true;
+  state.check.mockImplementation(async () => {
+    if (failOne && state.pair?.executorDeviceId === 'one') {
+      throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+    }
+    return state.pair ? { active: true, ...state.pair } : { active: false };
+  });
+
+  const first = await allocate('fallback-task-1');
+  expect(first).toMatchObject({ deviceId: 'two' });
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai']);
+
+  // Once `one` recovers, an independent allocation can immediately use `one` again
+  // (transport/start failures stay scoped to one allocation per guestRelay failurePolicy).
+  failOne = false;
+  const second = await allocate('fallback-task-2');
+  expect(second).toMatchObject({ deviceId: 'one' });
+  expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai', 'device:one:openai']);
+});
+
+it('honors disabled autoSwitch and rechecks autoSwitch between fallback attempts', async () => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+  state.check.mockRejectedValue(new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed'));
+
+  // 1. autoSwitch disabled up front: never falls back to `two`.
+  state.config!.autoSwitch = false;
+  expect(await allocate('autoswitch-off-1')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+
+  // 2. autoSwitch turned off mid-attempt: stops before trying `two`.
+  state.config!.autoSwitch = true;
+  state.check.mockImplementationOnce(async () => {
+    state.config!.autoSwitch = false;
+    throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+  });
+  expect(await allocate('autoswitch-off-2')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one']);
+});
+
+// Unit / real direct allocator: O must stop after the bounded denial sent by M,
+// even with a healthy second executor. Older tests covered rate limits only.
+it.each(['binding-check', 'caps', 'fast-policy'] as const)(
+  'does not grant another executor after %s reports access denied', async (phase) => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = ['one', 'two'].find(device => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+  if (phase === 'binding-check') {
+    state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'));
+  } else {
+    state.invokeRefusal = phase;
+  }
+  expect(await allocate('owner-denied')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+  expect(state.grants).toBe(1);
+});
+
+it('does not suppress an explicit binding denial on a cache-capable executor', async () => {
+  state.supportsFastCache = true;
+  state.invokeRefusal = 'fast-policy';
+  await expect(runtime.bindGroupFastPolicy({ group: 'openai', deviceId: 'one', sessionId: 'denied-binding',
+    providerShareGuest: { shareId: 'share', memberId: 'member', guestDeviceId: 'laptop' },
+  })).rejects.toThrow('[REMOTE_AGENT_ACCESS_DENIED]');
+});
+
+it('does not retry another executor on server/executor/rollback rate-limit, owner storage failure, or pinned failure', async () => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+
+  // 1. Owner-side server 429 during grantProviderShareDelegation must stop immediately.
+  state.failGrantError = Object.assign(new Error('rate limited'), { status: 429 });
+  expect(await allocate('server-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+  expect(state.grants).toBe(1);
+  state.failGrantError = undefined;
+
+  // 2. Executor-side 429 (`[REMOTE_AGENT_RATE_LIMITED]`) during delegation check must NOT fan out.
+  state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'));
+  expect(await allocate('executor-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one']);
+  expect(state.grants).toBe(2);
+
+  // 3. Rate-limited rollback (`revokeProviderShareDelegation` returning status 429) must stop fallback immediately.
+  state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed'));
+  state.failRevokeError = Object.assign(new Error('rate limited'), { status: 429 });
+  expect(await allocate('rollback-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one', 'one']);
+  expect(state.grants).toBe(3);
+  state.failRevokeError = undefined;
+
+  // 4. Owner-local `groupFastPolicyStore.prepare()` error during bind-fast-policy must NOT fan out.
+  vi.spyOn(groupFastPolicyStore, 'prepare').mockRejectedValueOnce(new Error('disk full'));
+  expect(await allocate('owner-store-error-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one', 'one', 'one', 'one']);
+  expect(state.grants).toBe(4);
+
+  // 5. Pinned executor failure must NOT fall back to `two`.
+  state.offline.add('one');
+  await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
+    op: 'allocate', sessionId: 'pinned-task', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
+  })).rejects.toThrow();
+  expect(plannedDevices).toEqual(['one', 'one', 'one', 'one', 'one']);
 });

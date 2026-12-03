@@ -1,12 +1,13 @@
 import type Database from 'better-sqlite3';
-import type { TaskTag, TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
+import type { TaskTag, TaskTagResult } from '@cindy/maker-shared';
+import type { DbTxArgsByName } from '../../client/tx/types.js';
 
 /** Self-contained so the legacy inline worker can embed the same implementation. */
 export function runTaskTagsTransaction(db: Database.Database, raw: unknown): TaskTagResult {
   const fail = (code: string): never => {
     throw new Error(`[${code}] Task tag operation failed`);
   };
-  const body = raw as TaskTagRequest & { newId?: string; callerSessionId?: string };
+  const body = raw as DbTxArgsByName['taskTags.execute'];
   const text = (value: unknown, max = 128): string => {
     if (typeof value !== 'string' || !value.trim() || value.trim().length > max)
       return fail('INVALID_PARAMS');
@@ -76,9 +77,11 @@ export function runTaskTagsTransaction(db: Database.Database, raw: unknown): Tas
     }));
   return db.transaction(() => {
     if (!body || typeof body !== 'object') return fail('INVALID_PARAMS');
-    if (body.callerSessionId && !db.prepare(
+    const callerSessionId = body.toolCaller?.sessionId;
+    const toolCall = body.toolCaller !== undefined;
+    if (callerSessionId && !db.prepare(
       "SELECT id FROM sessions WHERE id=? AND status <> 'deleted'",
-    ).get(body.callerSessionId)) return fail('NOT_FOUND');
+    ).get(callerSessionId)) return fail('NOT_FOUND');
     let affected: string[] = [];
     let deletion: TaskTagResult['deletion'];
     let hasMore: boolean | undefined;
@@ -193,7 +196,7 @@ export function runTaskTagsTransaction(db: Database.Database, raw: unknown): Tas
           if (!db.prepare("SELECT id FROM sessions WHERE id=? AND status <> 'deleted'").get(id))
             return fail('NOT_FOUND');
           if (
-            body.callerSessionId &&
+            toolCall &&
             db
               .prepare(
                 "SELECT id FROM sessions WHERE id=? AND (source='bot' OR EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id=sessions.id))",
@@ -240,9 +243,9 @@ export function runTaskTagsTransaction(db: Database.Database, raw: unknown): Tas
           return fail('INVALID_PARAMS');
         const rows = db
           .prepare(
-            "SELECT s.session_id AS id FROM session_task_tags s JOIN sessions ON sessions.id=s.session_id WHERE s.tag_id=? AND sessions.status <> 'deleted' AND (? IS NULL OR (coalesce(sessions.source,'') <> 'bot' AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id=sessions.id))) ORDER BY sessions.updated_at DESC,s.session_id LIMIT ? OFFSET ?",
+            "SELECT s.session_id AS id FROM session_task_tags s JOIN sessions ON sessions.id=s.session_id WHERE s.tag_id=? AND sessions.status <> 'deleted' AND (? = 0 OR (coalesce(sessions.source,'') <> 'bot' AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id=sessions.id))) ORDER BY sessions.updated_at DESC,s.session_id LIMIT ? OFFSET ?",
           )
-          .all(id, body.callerSessionId ?? null, limit + 1, offset) as { id: string }[];
+          .all(id, Number(toolCall), limit + 1, offset) as { id: string }[];
         hasMore = rows.length > limit;
         affected = rows.slice(0, limit).map((r) => r.id);
         break;

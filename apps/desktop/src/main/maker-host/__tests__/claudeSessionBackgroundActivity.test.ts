@@ -6,6 +6,7 @@
  *  4. 重复 not-running 状态不得推后 turn 结束时刻(否则后台活动被永久掩盖)。
  *  5. 插件引擎回合外工作(回合外输出、回合结束仍未完成的工具调用)点亮同一份状态并通知
  *     Agent Island;没有回合外工作的插件不触发。
+ *  6. 后台命令仍在工作:Claude Code 的任务快照与本机执行器(cindy_exec)的上报各记各的,任一为真即点亮。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ import {
   listClaudeBackgroundCommandWorkSessions,
   noteClaudeSessionBackgroundCommandWork,
   noteClaudeSessionTurnState,
+  noteExecutorBackgroundCommandWork,
   observePluginEngineEvent,
   recordClaudeApiActivity,
   resetClaudeBackgroundActivityForTests,
@@ -26,6 +28,7 @@ import {
   setClaudeBackgroundCommandWorkBroadcaster,
   setPluginEngineBackgroundWorkListener,
 } from '../claude-session-background-activity.js';
+import { syncBackgroundCommandWork } from '../claude-background-command-work-sync.js';
 
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -402,6 +405,74 @@ describe('claude-session-background-activity', () => {
       noteClaudeSessionBackgroundCommandWork(sid, true);
       expect(listClaudeBackgroundCommandWorkSessions()).toEqual([sid]);
       clearClaudeSessionBackgroundActivity(sid);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
+      expect(workBroadcasts.at(-1)).toEqual({ sessionId: sid, active: false });
+    });
+
+    // 2026-12-02 回归(Antigravity 插件引擎经 cindy_exec 后台跑测试,回合先结束):Agent 在另一台电脑上
+    // 运行的任务,后台命令在本机执行器里跑,工具调用立即返回、Agent 的任务表里没有它,修复前回合一结束
+    // 任务就显示空闲。执行器的上报与 Claude Code 快照分开记:远程任务不读快照,本机快照报「没有」
+    // 也盖不掉它。最小失败输入:回合内执行器报有 → 回合结束。
+    it.each([
+      ['插件引擎会话', 'acp'],
+      ['远程 Claude Code 会话', 'claude-code'],
+    ] as const)('%s:执行器上报的后台命令点亮,快照盖不掉,唤醒那一轮接上后让位', (_label, kind) => {
+      const sid = `exec-${kind}`;
+      noteClaudeSessionTurnState(sid, true);
+      if (kind === 'acp') {
+        // 插件引擎在回合内调用 cindy_exec 的 Bash:后台启动立即返回结果,没有未完成的工具调用。
+        observePluginEngineEvent(sid, {
+          type: 'tool_use',
+          data: { toolUseId: 'bash', toolName: 'mcp__cindy_exec__Bash', input: { command: 'pnpm test', run_in_background: true } },
+        });
+        observePluginEngineEvent(sid, { type: 'tool_result', data: { toolUseIds: ['bash'] } });
+      }
+      noteExecutorBackgroundCommandWork(sid, 'executor-1', true);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
+      noteClaudeSessionTurnState(sid, false);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([sid]);
+      expect(workBroadcasts).toEqual([{ sessionId: sid, active: true }]);
+      // 不是「仍在调模型」的后台子任务。
+      expect(getClaudeSessionBackgroundActivity(sid)).toBe(false);
+
+      syncBackgroundCommandWork({ id: sid, agentDeviceId: 'other-computer', listBackgroundTasks: () => [] });
+      noteClaudeSessionBackgroundCommandWork(sid, false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS * 2);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([sid]);
+
+      // 命令退出:保持到唤醒那一轮开始,随后让位给运行态;那一轮结束后不再亮。
+      noteExecutorBackgroundCommandWork(sid, 'executor-1', false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS - 1);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([sid]);
+      noteClaudeSessionTurnState(sid, true);
+      noteClaudeSessionTurnState(sid, false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
+      expect(workBroadcasts).toEqual([
+        { sessionId: sid, active: true },
+        { sessionId: sid, active: false },
+      ]);
+    });
+
+    it('同一任务先后两个执行器:旧执行器的熄灭不盖掉新执行器;都没有了到点熄灭,关闭任务立即清账', () => {
+      const sid = 'exec-two';
+      noteClaudeSessionTurnState(sid, true);
+      noteClaudeSessionTurnState(sid, false);
+      noteExecutorBackgroundCommandWork(sid, 'old', true);
+      noteExecutorBackgroundCommandWork(sid, 'new', true);
+      noteExecutorBackgroundCommandWork(sid, 'old', false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([sid]);
+      noteExecutorBackgroundCommandWork(sid, 'new', false);
+      vi.advanceTimersByTime(COMMAND_WORK_END_GRACE_MS);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
+
+      noteExecutorBackgroundCommandWork(sid, 'new', true);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([sid]);
+      clearClaudeSessionBackgroundActivity(sid);
+      expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
+      // 执行器随任务关闭补来的熄灭不重建状态。
+      noteExecutorBackgroundCommandWork(sid, 'new', false);
       expect(listClaudeBackgroundCommandWorkSessions()).toEqual([]);
       expect(workBroadcasts.at(-1)).toEqual({ sessionId: sid, active: false });
     });

@@ -5,17 +5,17 @@ import { controlErrorPayload, errorPayload, okPayload } from "./_payload.js";
 
 export interface ProjectManagementCallbacks {
   readInfo?(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     device?: string;
     projectKey: string;
   }): Promise<ControlResult<{ project: unknown }, string>>;
   inspectIcon?(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     device?: string;
     projectKey: string;
   }): Promise<ControlResult<{ icon: unknown }, string>>;
   updateInfo?(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     device?: string;
     projectKey: string;
     field: "name" | "icon" | "profile";
@@ -29,7 +29,7 @@ export interface ProjectManagementCallbacks {
         };
   }): Promise<ControlResult<{ saved: boolean }, string>>;
   list(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     device?: string;
     includeHidden: boolean;
     offset: number;
@@ -57,14 +57,14 @@ export interface ProjectManagementCallbacks {
     >
   >;
   rename(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     workingDir: string;
     name: string;
   }): Promise<
     ControlResult<{ workingDir: string; alias: string | null }, string>
   >;
   remove(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     workingDir: string;
   }): Promise<ControlResult<{ workingDir: string; removed: boolean }, string>>;
 }
@@ -83,11 +83,12 @@ export function registerProjectManagementTools(
     .max(4096)
     .describe("Exact working_dir returned by list_projects.");
   async function call<T extends object>(
-    run: (callerSessionId: string) => Promise<ControlResult<T, string>>,
+    run: (callerSessionId: string | undefined) => Promise<ControlResult<T, string>>,
     format: (data: T) => Record<string, unknown>,
   ) {
     const context = deps.getSessionContext();
-    if (!context.sessionId)
+    // A plugin acts on the current account without borrowing a task.
+    if (!context.sessionId && context.hostCaller?.kind !== "plugin")
       return errorPayload(
         "NO_SESSION_CONTEXT",
         "No Cindy task is bound to this call.",
