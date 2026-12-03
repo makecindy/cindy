@@ -1354,16 +1354,48 @@ export interface PluginEngineEffortExpectedRouting {
 }
 
 /**
- * 仅调整当前生效插件引擎模型的思考深度：先合入跨窗口最新持久化状态，再按
+ * 单次读取当前持久化草稿并同时收敛 worktree 与默认模型组合，避免条件写路径在校验与落盘之间
+ * 重复读取 localStorage 或提前触发订阅回调。返回内存草稿是否发生变化。
+ */
+function rebaseFromSingleStoredSnapshot(): boolean {
+  const record = readStoredDraftRecord();
+  if (!record) return false;
+  const sanitized = sanitize(record);
+  let changed = false;
+  if (
+    ('worktreeEnabled' in record || 'worktreePreferenceCustomized' in record)
+    && (
+      sanitized.worktreeEnabled !== currentDraft.worktreeEnabled
+      || sanitized.worktreePreferenceCustomized !== currentDraft.worktreePreferenceCustomized
+    )
+  ) {
+    currentDraft = {
+      ...currentDraft,
+      worktreeEnabled: sanitized.worktreeEnabled,
+      worktreePreferenceCustomized: sanitized.worktreePreferenceCustomized,
+    };
+    changed = true;
+  }
+  const storedTuple = defaultTuplePreferenceOf(sanitized);
+  if (!hasSameDefaultTuplePreference(storedTuple, defaultTuplePreferenceOf(currentDraft))) {
+    currentDraft = mergeStoredTuple(storedTuple);
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * 仅调整当前生效插件引擎模型的思考深度：单次读取并合入跨窗口最新持久化状态，再就地按
  * (deviceId, providerId, modelId) 以及调用窗口预期的路由/固定状态核对当前选择是否未被其他窗口改走。
- * 仍匹配时只更新 effort，保留既有 modelGroup 与固定标记；若另一窗口已切走来源、模型、路由或固定状态，
- * 则保留新选择并同步内存视图，不做覆写，并返回 false 阻止旧视图后续挂回旧路由。
+ * 仍匹配时只更新 effort 并直接落盘，保留既有 modelGroup 与固定标记且不再二次读盘；
+ * 若另一窗口已切走来源、模型、路由或固定状态，则保留新选择并同步内存视图，不做覆写，
+ * 并返回 false 阻止旧视图后续挂回旧路由。
  */
 export function updatePluginEngineEffortIfCurrent(
   selection: Pick<PluginEngineSelection, 'providerId' | 'deviceId' | 'modelId' | 'effort'>,
   expectedRouting?: PluginEngineEffortExpectedRouting,
 ): boolean {
-  rebaseStoredDefaultTuplePreference();
+  const rebased = rebaseFromSingleStoredSnapshot();
   const previous = currentDraft.pluginEngine;
   const matchesEngine =
     Boolean(previous)
@@ -1378,31 +1410,38 @@ export function updatePluginEngineEffortIfCurrent(
       && isDraftSourcePinned(currentDraft) === expectedRouting.sourcePinned
     );
   if (!matchesEngine || !matchesRouting) {
-    emit();
+    if (rebased) emit();
     return false;
   }
   const effort = selection.effort ?? previous!.effort;
-  patchDraft({
+  currentDraft = {
+    ...currentDraft,
     pluginEngine: {
       ...previous!,
       ...(effort ? { effort } : {}),
     },
+  };
+  scheduleWrite({
+    preserveStoredWorktreePreference: false,
+    preserveStoredDefaultTuplePreference: false,
   });
+  emit();
   return true;
 }
 
 /**
- * 仅在合入跨窗口持久状态后、当前远程内置来源（或非持久远程 Agent 设备）仍属于本次确认失效的设备时才清理并恢复原本机默认。
+ * 仅在单次合入跨窗口持久状态后、当前远程内置来源（或非持久远程 Agent 设备）仍属于本次确认失效的设备时才清理并恢复原本机默认。
  * 若另一窗口已切到其他可用设备或本机模型，只收敛内存视图，不覆写新选择。
  */
 export function clearUnavailableRemoteAgentDevice(expectedDeviceId: string): boolean {
   const targetDeviceId = expectedDeviceId.trim();
   if (!targetDeviceId) return false;
-  rebaseStoredDefaultTuplePreference();
+  const rebased = rebaseFromSingleStoredSnapshot();
   const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
   const matchesRemoteChoice = isLocalTaskDraft && currentDraft.remoteModelChoice?.deviceId === targetDeviceId;
   const matchesAgentDevice = currentDraft.agentDeviceId === targetDeviceId;
   if (!matchesRemoteChoice && !matchesAgentDevice) {
+    if (rebased) emit();
     return false;
   }
   const next: NewMakerDraft = {
@@ -1418,13 +1457,16 @@ export function clearUnavailableRemoteAgentDevice(expectedDeviceId: string): boo
     }
   }
   currentDraft = next;
-  scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false });
+  scheduleWrite({
+    preserveStoredWorktreePreference: false,
+    preserveStoredDefaultTuplePreference: false,
+  });
   emit();
   return true;
 }
 
 /**
- * 仅在合入跨窗口持久状态后、当前远程 ACP 来源仍与本次确认失效的条目一致时才清理并恢复原本机默认。
+ * 仅在单次合入跨窗口持久状态后、当前远程 ACP 来源仍与本次确认失效的条目一致时才清理并恢复原本机默认。
  * 若另一窗口已切到其他可用来源或本机模型，只收敛内存视图，不覆写新选择。
  */
 export function clearUnavailableRemotePluginEngine(expected: {
@@ -1434,7 +1476,7 @@ export function clearUnavailableRemotePluginEngine(expected: {
 }): boolean {
   const targetDeviceId = expected.deviceId.trim();
   if (!targetDeviceId) return false;
-  rebaseStoredDefaultTuplePreference();
+  const rebased = rebaseFromSingleStoredSnapshot();
   const currentPlugin = currentDraft.pluginEngine;
   if (
     !currentPlugin ||
@@ -1442,6 +1484,7 @@ export function clearUnavailableRemotePluginEngine(expected: {
     currentPlugin.providerId !== expected.providerId ||
     currentPlugin.modelId !== expected.modelId
   ) {
+    if (rebased) emit();
     return false;
   }
   const next: NewMakerDraft = {
@@ -1453,7 +1496,10 @@ export function clearUnavailableRemotePluginEngine(expected: {
     next.vendor = next.localBuiltinVendor;
   }
   currentDraft = next;
-  scheduleWrite({ preserveStoredWorktreePreference: true, preserveStoredDefaultTuplePreference: false });
+  scheduleWrite({
+    preserveStoredWorktreePreference: false,
+    preserveStoredDefaultTuplePreference: false,
+  });
   emit();
   return true;
 }

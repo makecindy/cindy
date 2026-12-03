@@ -3456,4 +3456,124 @@ describe('cross-window tuple sync for exclusive model selections', () => {
     expect(winA.getDraft().modelGroup).toBeNull();
     expect(winA.getDraft().sourcePinned).toBe(true);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实双模块实例 newMakerDraft store + 共享 memStorage，直调生产 updatePluginEngineEffortIfCurrent。
+  // - 规则/Bug 依据：Review #14634 (6165635489) P2：此前 updatePluginEngineEffortIfCurrent 第一次读盘校验通过后
+  //   按旧值构造完整 pluginEngine 再调 patchDraft 二次读盘，若窗口 B 在两次读盘间把同一引擎固定到电脑 B，
+  //   第二次读盘会保留 B 的 modelGroup: null / pinned: true 却把 pluginEngine 覆回电脑 A。
+  // - 现有覆盖缺口：此前双 store 测试仅测 B 在第一次读盘前写入，未覆盖单次读盘就地更新、禁止二次读盘合入旧引擎对象与不提前 emit。
+  // - 最小失败输入：窗口 A（R, computer-a, medium）调档，在第二次 getItem 触发窗口 B 固定 computer-b / low（旧代码必写入 computer-a + pinned: true）。
+  // - tier：unit（双模块实例 + 共享内存 localStorage）。
+  it('updates ACP effort from a single storage read without re-reading and overwriting another window’s pinned computer', async () => {
+    const winA = await loadModule();
+    const providerId = 'acp-plugin:agy:agy';
+    const modelId = 'gemini-4-neon';
+    const routeId = 'src:agy-neon';
+
+    winA.patchDraft({
+      pluginEngine: { providerId, deviceId: 'computer-a', modelId, effort: 'medium' },
+      modelGroup: { type: 'route', id: routeId },
+      sourcePinned: false,
+    });
+    secondWindow.__reloadForTest();
+    // 窗口 B 改了无关 worktree 偏好但保留电脑 A / 路由 R：验证单次读盘一并收敛 worktree 且不在写盘前提前 emit。
+    secondWindow.setWorktreePreference(true);
+
+    const originalGetItem = memStorage.getItem.bind(memStorage);
+    const originalSetItem = memStorage.setItem.bind(memStorage);
+    const events: string[] = [];
+    let getItemCount = 0;
+    let secondReadInjected = false;
+    let intercepting = true;
+    const unsub = winA.subscribeDraft(() => {
+      if (intercepting) events.push('emit');
+    });
+    memStorage.getItem = (key: string) => {
+      if (intercepting && key === winA.__STORAGE_KEY) {
+        getItemCount += 1;
+        events.push(`getItem:${getItemCount}`);
+        if (getItemCount === 2) {
+          // 若生产路径仍存在第二次读盘（如再次调 patchDraft），在此刻让窗口 B 固定电脑 B：旧实现会把引擎覆回电脑 A。
+          secondReadInjected = true;
+          intercepting = false;
+          secondWindow.__reloadForTest();
+          secondWindow.patchDraft({
+            pluginEngine: { providerId, deviceId: 'computer-b', modelId, effort: 'low' },
+            modelGroup: null,
+            sourcePinned: true,
+          });
+          intercepting = true;
+        }
+      }
+      return originalGetItem(key);
+    };
+    memStorage.setItem = (key: string, value: string) => {
+      if (intercepting && key === winA.__STORAGE_KEY) {
+        events.push('setItem');
+      }
+      return originalSetItem(key, value);
+    };
+
+    try {
+      const updated = winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'high' },
+        { modelGroupId: routeId, modelGroupDeviceId: null, sourcePinned: false },
+      );
+      expect(updated).toBe(true);
+      expect(getItemCount).toBe(1);
+      expect(secondReadInjected).toBe(false);
+      expect(events).toEqual(['getItem:1', 'setItem', 'emit']);
+
+      // 重载验证：电脑 A 档位更新为 high、路由 R 保留且并发 worktreeEnabled=true 未丢失。
+      intercepting = false;
+      secondWindow.__reloadForTest();
+      const persistedSynced = secondWindow.getDraft();
+      expect(persistedSynced.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-a',
+        modelId,
+        effort: 'high',
+      });
+      expect(persistedSynced.modelGroup).toEqual({ type: 'route', id: routeId });
+      expect(persistedSynced.pluginEngineSourcePinned).toBe(false);
+      expect(persistedSynced.worktreeEnabled).toBe(true);
+
+      // 对照：窗口 B 在窗口 A 读取并应用变更前把同一引擎固定到电脑 B，窗口 A 调档必须返回 false、零 setItem，
+      // 重载后保留电脑 B / low / modelGroup: null / pluginEngineSourcePinned: true。
+      secondWindow.patchDraft({
+        pluginEngine: { providerId, deviceId: 'computer-b', modelId, effort: 'low' },
+        modelGroup: null,
+        sourcePinned: true,
+      });
+      events.length = 0;
+      getItemCount = 0;
+      intercepting = true;
+      const rejected = winA.updatePluginEngineEffortIfCurrent(
+        { providerId, deviceId: 'computer-a', modelId, effort: 'xhigh' },
+        { modelGroupId: routeId, modelGroupDeviceId: null, sourcePinned: false },
+      );
+      expect(rejected).toBe(false);
+      expect(getItemCount).toBe(1);
+      expect(events).toEqual(['getItem:1', 'emit']);
+
+      intercepting = false;
+      secondWindow.__reloadForTest();
+      const persistedPinnedB = secondWindow.getDraft();
+      expect(persistedPinnedB.pluginEngine).toMatchObject({
+        providerId,
+        deviceId: 'computer-b',
+        modelId,
+        effort: 'low',
+      });
+      expect(persistedPinnedB.modelGroup).toBeNull();
+      expect(persistedPinnedB.pluginEngineSourcePinned).toBe(true);
+      expect(secondWindow.isDraftSourcePinned(persistedPinnedB)).toBe(true);
+    } finally {
+      intercepting = false;
+      unsub();
+      memStorage.getItem = originalGetItem;
+      memStorage.setItem = originalSetItem;
+    }
+  });
 });
