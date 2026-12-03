@@ -273,6 +273,24 @@ export function shouldPreservePreSendAutoResumeRebuild(input: {
   );
 }
 
+const ACP_TRANSIENT_ENTITY_NOT_FOUND_RE =
+  /\bNOT_FOUND\s*\(code\s+404\):\s*Requested entity was not found\b/i;
+
+/**
+ * Antigravity / Google Cloud AI Companion 上游在长上下文缓存或服务端实体瞬时失效时会返回
+ * `NOT_FOUND (code 404): Requested entity was not found.`，自动重试（或在会话重建后重发）通常即可恢复。
+ * 仅对 `acp-request-failed` 且无状态码或状态码为 404 时精准放行，避免把普通的 404（如 model_not_found / 错配路径）误判为可重试。
+ */
+export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorSignals): boolean {
+  const status = signals.errorStatus;
+  return (
+    signals.reason === 'acp-request-failed' &&
+    (status == null || status === 404) &&
+    typeof signals.message === 'string' &&
+    ACP_TRANSIENT_ENTITY_NOT_FOUND_RE.test(signals.message)
+  );
+}
+
 export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): boolean {
   // This is a deliberate exception to the broad 503/network allowlist. Check it
   // first so a future stable reason cannot accidentally re-enable auto-resume.
@@ -325,11 +343,13 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     return false;
   }
   const status = signals.errorStatus;
-  if (status !== undefined && status >= 400 && status < 500) return false;
   if ([
     'authentication_failed', 'authentication_error', 'billing_error', 'rate_limit',
     'invalid_request', 'permission_error', 'insufficient_quota', 'context_length_exceeded',
+    'model_not_found',
   ].includes(signals.sdkError ?? '')) return false;
+  if (isAcpTransientEntityNotFoundError(signals)) return true;
+  if (status !== undefined && status >= 400 && status < 500) return false;
   if ([502, 503, 504, 529].includes(status ?? 0)) return true;
   if (isStreamTruncationError(signals)) return true;
   const message = signals.message;
