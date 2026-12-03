@@ -124,9 +124,28 @@ describe('sharedProjectPrefs', () => {
     expect(getWorkspacePref('telegram', null, 'repo').model).toBe('shared-model');
 
     expect(projectSharedOntoChannel('telegram', [null])).toBe(false);
-    // Slack 多 workspace: 每个在用的 team 各一行。
-    expect(projectSharedOntoChannel('slack', ['T1', 'T2'])).toBe(true);
+    // Slack 多 workspace: 每个在用的 team 各一行; 重复 team 不再写同一行。
+    expect(projectSharedOntoChannel('slack', ['T1', 'T2', 'T1'])).toBe(true);
     expect(getWorkspacePref('slack', 'T2', 'repo').model).toBe('shared-model');
+    const projected = JSON.parse(
+      fs.readFileSync(path.join(tmp.dir, 'hook-workspace-prefs.json'), 'utf-8'),
+    ) as { entries: Array<{ channel: string; rev: number }> };
+    expect(projected.entries.filter((row) => row.channel === 'slack').map((row) => row.rev)).toEqual([1, 1]);
+  });
+
+  // 快照索引必须保留完整的 (teamId, workspace) 二元键; 两者均允许含 ::。
+  // 最小输入: T + part::repo 与 T::part + repo, 配置相同时也必须各自落盘。tier: unit。
+  it('Slack team 与项目名含分隔符时仍各自保留完整投影', () => {
+    setSharedProjectPref('part::repo', { model: 'm' });
+    setSharedProjectPref('repo', { model: 'm' });
+
+    expect(projectSharedOntoChannel('slack', ['T', 'T::part'])).toBe(true);
+    const rows = listWorkspacePrefs('slack');
+    expect(rows).toHaveLength(4);
+    for (const teamId of ['T', 'T::part']) {
+      expect(rows.filter((row) => row.teamId === teamId).map((row) => row.workspace)).toEqual(['part::repo', 'repo']);
+    }
+    expect(projectSharedOntoChannel('slack', ['T', 'T::part'])).toBe(false);
   });
 
   // 时序: 在 IM 里用 /model 卡改某个渠道的行, 要并回共用那份(在哪个机器人里改都一样);
@@ -233,15 +252,35 @@ describe('sharedProjectPrefs', () => {
   // 写不下去(那样新配置永远同步不出去)。对齐完成后再对齐一次不得再报告有改动。
   it('渠道写满后清一个再配一个仍能对齐, 对齐后不再产生写入', () => {
     for (let index = 0; index < 256; index += 1) setSharedProjectPref(`p${index}`, { model: 'm' });
-    expect(projectSharedOntoChannel('telegram', [null])).toBe(true);
-    setSharedProjectPref('p0', { model: null });
-    setSharedProjectPref('replacement', { model: 'm' });
+    // #14519 Linux CI: 保留真实持久化, 容量投影只提交一次; 幂等时不写盘。
+    const read = vi.spyOn(fs, 'readFileSync');
+    const write = vi.spyOn(fs, 'writeFileSync');
+    const storeReadCount = (): number => read.mock.calls.filter(
+      ([file]) => file === path.join(tmp.dir, 'hook-workspace-prefs.json'),
+    ).length;
+    try {
+      expect(projectSharedOntoChannel('telegram', [null])).toBe(true);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(storeReadCount()).toBeLessThanOrEqual(3);
+      setSharedProjectPref('p0', { model: null });
+      setSharedProjectPref('replacement', { model: 'm' });
+      read.mockClear();
+      write.mockClear();
 
-    expect(projectSharedOntoChannel('telegram', [null])).toBe(true);
-    expect(getWorkspacePref('telegram', null, 'replacement').model).toBe('m');
-    expect(getWorkspacePref('telegram', null, 'p0').model).toBeNull();
-    expect(projectSharedOntoChannel('telegram', [null])).toBe(false);
-
+      expect(projectSharedOntoChannel('telegram', [null])).toBe(true);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(storeReadCount()).toBeLessThanOrEqual(3);
+      expect(getWorkspacePref('telegram', null, 'replacement').model).toBe('m');
+      expect(getWorkspacePref('telegram', null, 'p0').model).toBeNull();
+      read.mockClear();
+      write.mockClear();
+      expect(projectSharedOntoChannel('telegram', [null])).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+      expect(storeReadCount()).toBeLessThanOrEqual(2);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
   });
 
   // 时序(评审指出): 在 IM 里把一个项目的设置全部清回默认时, 快照里这一行是全空的, 本机不存

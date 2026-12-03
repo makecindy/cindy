@@ -2,6 +2,8 @@ import type { InstalledGhost } from './ghost';
 import type { GhostInstallConsentRequest } from './ghostInstallConsent';
 import type { PluginMarketSnapshot } from './pluginMarket';
 
+export const AGENT_PLUGIN_OPERATION_TIMEOUT_MS = 5 * 60_000;
+
 export interface PluginManagementProject {
   /** Host-owned identity, never a controller filesystem path. */
   id: string;
@@ -37,7 +39,9 @@ export interface PluginManagementReceipt {
   operationId: string;
   phase: 'running' | 'confirmation' | 'succeeded' | 'cancelled' | 'failed';
   consent?: GhostInstallConsentRequest;
+  writeConfirmationId?: string;
   errorCode?: string;
+  value?: Record<string, unknown>;
 }
 
 export type RemotePluginPublicationStatus =

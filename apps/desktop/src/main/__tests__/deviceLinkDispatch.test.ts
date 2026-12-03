@@ -6,6 +6,7 @@ vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvai
  * 与 invoke-registry 的 dispatchLocalInvoke。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clearControllerPlatforms, setControllerPlatform } from '../device-link/controllerPlatform.js';
 
 // This dispatch suite runs without an Electron profile. The dedicated GLM
 // dispatch tests supply the per-provider permission and exercise both verdicts.
@@ -1377,6 +1378,305 @@ describe('被控端控制链路生命周期', () => {
         .toHaveLength(limit);
     });
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke，验证 per-controller (16) 与 global (64)
+  //   执行队列打满时，加入已有 listing 单飞（maker:get-capabilities / maker:provider:list）的同 src 同参请求
+  //   不再被误拒 BACKPRESSURE，而不同 src、不同 args 或非合并请求仍受配额与跨控制端隔离约束。
+  // - Bug／规则依据：2026-11-30 供应商组多机并发击满 16/64 队列时，dispatch.ts 在 joiningExisting 分支前
+  //   先检查执行上限，导致本不新增执行的合并只读请求被无谓打回 BACKPRESSURE。
+  // - 现有覆盖缺口：此前仅测试未满队时 2 条请求合并与单飞 17 条超限，未覆盖满执行队列下的 joiningExisting。
+  // - 最小失败输入：15 条在途非合并调用 + 1 条 maker:get-capabilities 占满 per-controller 16 槽（或 4 控制端×16 占满全局 64 槽），
+  //   再发 1 条同 src 同参 maker:get-capabilities。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('满执行队列下（per-controller 16 与 global 64），加入已有 listing 单飞不再误拒 BACKPRESSURE 且严格按 src 隔离', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    const listActive = vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve([]));
+    }));
+    const getCaps = vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    }));
+    registry.register('maker:list-active', listActive);
+    registry.register('maker:get-capabilities', getCaps);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+
+    const perCtrl = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const globalLimit = dispatchTesting.remoteInvokeInFlightLimit;
+    const controllersToFill = Math.floor(globalLimit / perCtrl);
+
+    // Fill ctrl-0 with 1 maker:get-capabilities leader + (perCtrl - 1) non-coalescible executions (= perCtrl),
+    // and fill the remaining controllers to hit the exact global execution cap (64).
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-leader', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+    for (let i = 1; i < perCtrl; i += 1) {
+      feed({
+        v: 1, kind: 'invoke', id: `ctrl0-active-${i}`, src: 'ctrl-0',
+        payload: { channel: 'maker:list-active', args: [] },
+      });
+    }
+    for (let c = 1; c < controllersToFill; c += 1) {
+      for (let i = 0; i < perCtrl; i += 1) {
+        feed({
+          v: 1, kind: 'invoke', id: `ctrl${c}-active-${i}`, src: `ctrl-${c}`,
+          payload: { channel: 'maker:list-active', args: [] },
+        });
+      }
+    }
+    await vi.waitFor(() => {
+      expect(getCaps).toHaveBeenCalledTimes(1);
+      expect(listActive).toHaveBeenCalledTimes(globalLimit - 1);
+    });
+
+    // Both per-controller (16) and global (64) execution queues are now full.
+    // 1) Same src + same args joining the existing flight must succeed without adding a new execution.
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-join-1', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+    // 2) Same src + DIFFERENT args cannot join existing flight -> still rejected with BACKPRESSURE.
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-other-arg', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['codex'] },
+    });
+    // 3) DIFFERENT src + same args must NOT share ctrl-0's flight -> rejected by global cap.
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl-other-cap', src: 'ctrl-other',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'ctrl0-cap-other-arg', payload: busy });
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-other', requestId: 'ctrl-other-cap', payload: busy });
+    });
+    expect(calls.invokeResult.find((call) => call.requestId === 'ctrl0-cap-join-1')).toBeUndefined();
+    expect(getCaps).toHaveBeenCalledTimes(1);
+
+    capReleases.forEach((release) => release());
+    activeReleases.forEach((release) => release());
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-0',
+        requestId: 'ctrl0-cap-leader',
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-0',
+        requestId: 'ctrl0-cap-join-1',
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    });
+    expect(getCaps).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke，验证合并 waiter 仍受 per-controller (16) /
+  //   global (64) 防 DoS 上限约束，且 waiter 不挤占其它控制端的真实执行名额。
+  // - Bug／规则依据：将 joiningExisting 提前到执行队列检查前，必须确保 waiter 不能无限挂载或挤占执行槽位。
+  // - 现有覆盖缺口：此前无跨多 flight 的 per-controller waiter 上限、全局 waiter 上限及 waiter 不阻塞执行槽位测试。
+  // - 最小失败输入：单控制端跨 2 条单飞挂满 16 个 waiter 后第 17 个被拒；多控制端挂满 64 个全局 waiter 后第 65 个被拒，
+  //   同时新控制端发起非合并执行仍正常放行。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('合并 waiter 受 per-controller 与 global 防 DoS 上限约束，且不挤占其它控制端的执行槽位', async () => {
+    remoteControlEnabled = true;
+    const capReleases: Array<() => void> = [];
+    const providerReleases: Array<() => void> = [];
+    registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => {
+      capReleases.push(() => resolve({ ok: true }));
+    })));
+    registry.register('maker:provider:list', vi.fn(() => new Promise((resolve) => {
+      providerReleases.push(() => resolve({ providers: [] }));
+    })));
+    const listActive = vi.fn(() => Promise.resolve(['s-live']));
+    registry.register('maker:list-active', listActive);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+    const globalWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersGlobalLimit;
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+
+    // 1) Per-controller waiter cap across 2 distinct flights on ctrl-0 (10 + 6 = 16 waiters; 17th rejected).
+    feed({ v: 1, kind: 'invoke', id: 'c0-cap-leader', src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'c0-prov-leader', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    const firstSplit = 10;
+    const secondSplit = perCtrlWaiterLimit - firstSplit;
+    for (let i = 0; i < firstSplit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `c0-cap-w-${i}`, src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    for (let i = 0; i < secondSplit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `c0-prov-w-${i}`, src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    }
+    feed({ v: 1, kind: 'invoke', id: 'c0-prov-w-over', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'c0-prov-w-over', payload: busy });
+    });
+
+    // 2) Fill remaining global waiter budget across additional controllers (total 64 waiters), then 65th is rejected.
+    const extraControllers = Math.floor(globalWaiterLimit / perCtrlWaiterLimit) - 1;
+    for (let c = 1; c <= extraControllers; c += 1) {
+      const src = `ctrl-${c}`;
+      feed({ v: 1, kind: 'invoke', id: `c${c}-cap-leader`, src, payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+      feed({ v: 1, kind: 'invoke', id: `c${c}-prov-leader`, src, payload: { channel: 'maker:provider:list', args: [] } });
+      for (let i = 0; i < firstSplit; i += 1) {
+        feed({ v: 1, kind: 'invoke', id: `c${c}-cap-w-${i}`, src, payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+      }
+      for (let i = 0; i < secondSplit; i += 1) {
+        feed({ v: 1, kind: 'invoke', id: `c${c}-prov-w-${i}`, src, payload: { channel: 'maker:provider:list', args: [] } });
+      }
+    }
+    feed({ v: 1, kind: 'invoke', id: 'c-over-leader', src: 'ctrl-over', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'c-over-w-global', src: 'ctrl-over', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-over', requestId: 'c-over-w-global', payload: busy });
+    });
+
+    // 3) Even with 64 global coalesced waiters active, another controller's real execution is still admitted.
+    feed({ v: 1, kind: 'invoke', id: 'c-fresh-exec', src: 'ctrl-fresh', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-fresh', requestId: 'c-fresh-exec', payload: { ok: true, result: ['s-live'] },
+      });
+    });
+    expect(listActive).toHaveBeenCalledTimes(1);
+
+    capReleases.forEach((release) => release());
+    providerReleases.forEach((release) => release());
+    await vi.waitFor(() => {
+      expect(calls.invokeResult.filter((call) => (call.payload as { ok?: boolean }).ok === true).length)
+        .toBeGreaterThanOrEqual(globalWaiterLimit + 2);
+    });
+
+    // 4) Revoking a controller mid-flight blocks result delivery for both leader and coalesced waiter.
+    let resolveRevoked!: (value: unknown) => void;
+    registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => { resolveRevoked = resolve; })));
+    feed({ v: 1, kind: 'invoke', id: 'rev-leader', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'rev-waiter', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    await vi.waitFor(() => expect(resolveRevoked).toBeTypeOf('function'));
+    revokedControllers = ['ctrl-rev'];
+    dispatchTesting.purgeRevokedController('ctrl-rev');
+    resolveRevoked({ availableModels: [{ id: 'secret' }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-rev')).toEqual([]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke -> sendAuthorizedInvokeResultSafe ->
+  //   enqueueRemoteInvokeResult / flushRemoteInvokeResultOutbox，验证控制端在 16 条普通执行与多条合并等待者同时
+  //   完成后遭遇本地发送背压时，所有已准入合并等待者的回包均能保留在独立的 coalesced-waiter outbox 配额内，
+  //   恢复后完整补发，且不会侵占普通执行配额或突破 per-controller / global 等待者回包上限。
+  // - Bug／规则依据：Greptile PR #14213 P1 指出，合并等待者不再占执行槽后，若回包仍与普通执行共用 16/64
+  //   outbox 条数上限，背压期间已完成的合并等待者回包会被丢弃并迫使控制端干等超时。
+  // - 现有覆盖缺口：此前仅测试了交互类请求在 outbox 满后的预留槽位，未覆盖合并等待者在满执行队列 + 发送背压下
+  //   的 outbox 保留、恢复补发与两池互相隔离。
+  // - 最小失败输入：单控制端 1 条 maker:get-capabilities leader + 15 条 maker:list-active 占满 16 执行槽，
+  //   另加 15 条同参合并等待者，在 sendInvokeResult 抛 BACKPRESSURE 时全部完成。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('发送背压期间，已准入的合并等待者回包拥有对称 outbox 槽位，恢复后完整补发且不挤占普通执行配额', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    registry.register('maker:list-active', vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve(['s-ok']));
+    })));
+    registry.register('maker:get-capabilities', vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    })));
+
+    const { client, calls, feed } = makeFakeClient();
+    const mutableClient = client as unknown as {
+      sendInvokeResult: (dst: string, requestId: string, payload: unknown) => void;
+    };
+    const sendInvokeResult = mutableClient.sendInvokeResult;
+    let blockedForCtrlA = true;
+    mutableClient.sendInvokeResult = (dst, requestId, payload) => {
+      if (dst === 'ctrl-a' && blockedForCtrlA) {
+        throw new DeviceLinkError('BACKPRESSURE', 'socket buffer full');
+      }
+      sendInvokeResult(dst, requestId, payload);
+    };
+    wireInboundDispatch(client);
+
+    const perCtrlExecLimit = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const perFlightWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerFlightLimit;
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+
+    // 1) Fill ctrl-a's 16 execution slots (1 leader + 15 non-coalescible) + 15 coalesced waiters.
+    feed({ v: 1, kind: 'invoke', id: 'cap-leader', src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    for (let i = 1; i < perCtrlExecLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `exec-${i}`, src: 'ctrl-a', payload: { channel: 'maker:list-active', args: [] } });
+    }
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `waiter-${i}`, src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    await vi.waitFor(() => {
+      expect(capReleases).toHaveLength(1);
+      expect(activeReleases).toHaveLength(perCtrlExecLimit - 1);
+    });
+
+    // 2) Complete all 16 executions + 15 coalesced waiters while ctrl-a send path is backpressured.
+    activeReleases.forEach((release) => release());
+    capReleases.forEach((release) => release());
+    const expectedQueued = perCtrlExecLimit + perFlightWaiterLimit;
+    await vi.waitFor(() => {
+      expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(expectedQueued);
+    });
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-a')).toEqual([]);
+
+    // 3) Outbox pools remain strictly bounded and isolated:
+    //    - A 17th normal execution reply for ctrl-a is still rejected.
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'exec-overflow', { ok: true, result: [] }, 'maker:list-active',
+    )).toBe(false);
+    //    - Filling the final (16th) coalesced-waiter outbox slot succeeds, and the 17th is rejected.
+    const remainingWaiterSlots = perCtrlWaiterLimit - perFlightWaiterLimit;
+    for (let i = 0; i < remainingWaiterSlots; i += 1) {
+      expect(dispatchTesting.sendInvokeResultSafe(
+        client, 'ctrl-a', `extra-waiter-${i}`, { ok: true, result: { agent: 'claude-code' } },
+        'maker:get-capabilities', ['claude-code'], undefined, true,
+      )).toBe(true);
+    }
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'waiter-overflow', { ok: true, result: { agent: 'claude-code' } },
+      'maker:get-capabilities', ['claude-code'], undefined, true,
+    )).toBe(false);
+
+    // 4) Another controller's normal execution is unaffected while ctrl-a's outbox holds 16 exec + 16 waiters.
+    feed({ v: 1, kind: 'invoke', id: 'ctrl-b-exec', src: 'ctrl-b', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => expect(activeReleases).toHaveLength(perCtrlExecLimit));
+    activeReleases[perCtrlExecLimit - 1]!();
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-b', requestId: 'ctrl-b-exec', payload: { ok: true, result: ['s-ok'] },
+      });
+    });
+
+    // 5) Lift send backpressure and flush: every admitted execution and coalesced waiter reply is delivered.
+    blockedForCtrlA = false;
+    dispatchTesting.flushRemoteInvokeResultOutbox();
+    expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(0);
+    const ctrlAReplies = calls.invokeResult.filter((call) => call.dst === 'ctrl-a');
+    expect(ctrlAReplies).toHaveLength(perCtrlExecLimit + perCtrlWaiterLimit);
+    expect(ctrlAReplies).toContainEqual({
+      dst: 'ctrl-a',
+      requestId: 'cap-leader',
+      payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+    });
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      expect(ctrlAReplies).toContainEqual({
+        dst: 'ctrl-a',
+        requestId: `waiter-${i}`,
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    }
   });
 
   // 控制端把 16 个名额填满历史 / 列表读取后,用户正在等的发送以前会被 BACKPRESSURE 打回、
@@ -2981,6 +3281,60 @@ describe('被控端订阅 registry + topic 转发', () => {
     });
     expect(JSON.stringify(calls.push[0].payload)).not.toContain('private');
     expect(JSON.stringify(calls.push[0].payload)).not.toContain(`${kind}-1`);
+  });
+
+  // Basis: Same-account controllers must share one ghost-grant-* ID across request and dismissal; desktop/web receive bounded inline previews while mobile and unclassified controllers omit previewDataUrl thumbnails.
+  // Coverage gap: deviceLinkDispatch tests did not assert preview omission across desktop, web, mobile, and unclassified controllers alongside uniform dismissal IDs.
+  // Minimal failing input: tapWindowBroadcast(INTERACTION_REQUEST, { sessionId: 's1', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,...' }] } }) with desktop, web, mobile, and unknown controllers subscribed.
+  // Tier: unit
+  it('device-link keeps uniform ghost_grant_confirm IDs and omits inline previews for mobile and unknown controllers', () => {
+    remoteControlEnabled = true;
+    clearControllerPlatforms();
+    setControllerPlatform('ctrl-desktop', 'darwin');
+    setControllerPlatform('ctrl-web', 'web');
+    setControllerPlatform('ctrl-mobile', 'ios');
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-desktop', SUB, ['session:s1']));
+    feed(subFrame('ctrl-web', SUB, ['session:s1']));
+    feed(subFrame('ctrl-mobile', SUB, ['session:s1']));
+    feed(subFrame('ctrl-unknown', SUB, ['session:s1']));
+
+    const previewDataUrl = 'data:image/png;base64,AAAA';
+    const request = {
+      kind: 'ghost_grant_confirm',
+      remoteConfirmSupported: true,
+      requestId: 'ghost-grant-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments',
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png', previewDataUrl }],
+    };
+    const withoutPreviews = {
+      ...request,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png' }],
+    };
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: 's1', request });
+
+    const byDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    expect(byDst.get('ctrl-desktop')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-web')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-mobile')).toEqual({ sessionId: 's1', request: withoutPreviews });
+    expect(byDst.get('ctrl-unknown')).toEqual({ sessionId: 's1', request: withoutPreviews });
+
+    // Every same-account controller receives the same live dismissal ID regardless of platform.
+    calls.push.length = 0;
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId: 's1',
+      requestId: 'ghost-grant-1',
+      reason: 'resolved',
+      resolvedAs: 'allow',
+    });
+    const dismissedByDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    for (const peer of ['ctrl-desktop', 'ctrl-web', 'ctrl-mobile', 'ctrl-unknown']) {
+      expect(dismissedByDst.get(peer)).toMatchObject({ requestId: 'ghost-grant-1' });
+    }
+    clearControllerPlatforms();
   });
 
   it('device-link dismisses a Desktop-only status with its opaque request id', () => {

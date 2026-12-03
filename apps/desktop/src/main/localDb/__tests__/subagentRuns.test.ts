@@ -1,3 +1,7 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createSubagentReadService } from '../ipc/subagentReadService.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -24,12 +28,16 @@ describe('durable Subagent runs', () => {
         id TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'active',
         cleared_at INTEGER,
+        sdk_session_id TEXT,
+        agent_kind TEXT,
         remote_host_id TEXT
       );
       CREATE TABLE messages (
         id TEXT PRIMARY KEY,
         client_id TEXT NOT NULL,
         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        agent_meta TEXT,
+        agent_kind TEXT,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
         tool_use_id TEXT,
@@ -82,6 +90,7 @@ describe('durable Subagent runs', () => {
       CREATE INDEX subagent_run_aliases_lookup_idx
         ON subagent_run_aliases (session_id, provider, alias, created_at);
     `);
+    rawDb.exec(readFileSync(new URL('../../../../drizzle/0170_subagent_transcript_entries.sql', import.meta.url), 'utf8'));
     const db = drizzle(rawDb, { schema });
     client = {
       query: async <T = unknown>(sql: string, params: unknown[] = []) =>
@@ -103,6 +112,104 @@ describe('durable Subagent runs', () => {
   afterEach(() => {
     clearCurrentDbClient(client);
     rawDb.close();
+  });
+
+  // Unit — real IPC read service and SQLite. A repeated chunk must update its original
+  // position, and an unannounced sibling must not be readable through this parent.
+  it.each(['acp', 'codex'] as const)('reopens, tails and deletes %s child conversations', async provider => {
+    const service = () => createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const input = { sessionId: 'session-1', provider, runIdOrAlias: 'spawn' };
+    insertMessage('parent', 'tool_use', '{}', 'spawn', 1);
+    const base = { provider, taskId: 'spawn', parentToolUseId: 'spawn', status: 'running' };
+    const entry = { id: 'message', role: 'subagent', childId: 'child', content: 'hello', occurredAt: 1 };
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, subagentTranscript: [entry] }, { providerRunIds: ['child'] }));
+    const page = await service().transcript(input);
+    expect(page.entries.map(item => item.content)).toEqual(['hello']);
+    const changes = [{ ...entry, content: 'hello again' }, { ...entry, childId: 'sibling', content: 'private' }];
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, subagentTranscript: changes }, { kind: 'progress' }));
+    const tail = await service().transcript({ ...input, cursor: page.tailCursor });
+    expect(tail.entries).toEqual([{ ...page.entries[0], content: 'hello again' }]);
+    await persistSubagentTaskUpdate('session-1', observed({ ...base, subagentTranscript: changes }, { kind: 'progress' }));
+    expect((await service().transcript({ ...input, cursor: tail.tailCursor })).entries).toEqual([]);
+    expect((await service().transcript(input)).entries).toEqual(tail.entries);
+    rawDb.exec("UPDATE messages SET rewind_at=100 WHERE id='parent'");
+    expect((await service().transcript(input)).supported).toBe(false);
+    rawDb.exec("DELETE FROM sessions WHERE id='session-1'");
+    expect(rawDb.prepare('SELECT count(*) AS count FROM subagent_transcript_entries').get()).toEqual({ count: 0 });
+  });
+
+  // Unit — a late spawn/progress frame must not restore deleted child output. The
+  // existing reload test deletes the whole task and never replays a frame.
+  it.each(['acp', 'codex'] as const)('ignores replayed %s observations after deleting the turn', async provider => {
+    const update = observed({
+      provider, taskId: 'spawn', parentToolUseId: 'spawn', status: 'running',
+      subagentTranscript: [{ id: 'output', childId: 'child', role: 'tool', content: 'result' }],
+    }, { providerRunIds: ['child'] });
+    await persistSubagentTaskUpdate('session-1', update);
+    rawDb.exec('UPDATE subagent_runs SET deleted_at = 100; DELETE FROM subagent_transcript_entries');
+    expect(await persistSubagentTaskUpdate('session-1', update)).toBeNull();
+    expect(rawDb.prepare('SELECT count(*) AS n FROM subagent_transcript_entries').get()).toEqual({ n: 0 });
+    const newLaunch = observed({ provider, taskId: 'next', parentToolUseId: 'next', status: 'running' },
+      { providerRunIds: ['child'] });
+    expect(await persistSubagentTaskUpdate('session-1', newLaunch)).toMatchObject({ created: true });
+  });
+
+  // Unit — use the real Codex history reader behind the detail service. An inherited
+  // parent frame in a child's rollout and a partially written child frame are both common.
+  it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
+    const parent = '00000000-0000-4000-8000-000000000001';
+    const child = '00000000-0000-4000-8000-000000000002';
+    insertMessage('parent', 'tool_use', '{}', 'spawn', 1);
+    rawDb.prepare("UPDATE sessions SET agent_kind='codex', sdk_session_id=?").run(parent);
+    await persistSubagentTaskUpdate('session-1', observed({ provider: 'codex', taskId: 'spawn', parentToolUseId: 'spawn', status: 'running' }, { providerRunIds: [child] }));
+    const dir = mkdtempSync(join(tmpdir(), 'cindy-child-history-'));
+    const file = join(dir, 'rollout.jsonl');
+    const service = createSubagentReadService({ getUserDataDir: () => dir, activeOwnerScopeKey: () => 'owner',
+      locateCodexChild: async (root, id) => root === parent && id === child ? { rolloutPath: file } : undefined });
+    const input = { sessionId: 'session-1', provider: 'codex', runIdOrAlias: 'spawn' };
+    const header = (root: string) => JSON.stringify({ type: 'session_meta', payload: { id: child, source: { subagent: { thread_spawn: { parent_thread_id: root } } } } }) + '\n';
+    const msg = (thread: string, text: string) => JSON.stringify({ type: 'event_msg', payload: { type: 'item_completed', thread_id: thread,
+      item: { type: 'AgentMessage', id: text, content: [{ type: 'Text', text }] } } });
+    try {
+      writeFileSync(file, header(child) + msg(child, 'foreign') + '\n');
+      expect((await service.transcript(input)).supported).toBe(false);
+      writeFileSync(file, header(parent) + msg(parent, 'parent history') + '\n' + msg(child, '进度') + '\n' + msg(child, '结果'));
+      const page = await service.transcript(input);
+      expect(page.entries.map(entry => entry.content)).toEqual(['进度']);
+      appendFileSync(file, '\n');
+      expect((await service.transcript({ ...input, cursor: page.tailCursor })).entries.map(entry => entry.content)).toEqual(['结果']);
+      expect((await service.transcript(input)).entries.map(entry => entry.content)).toEqual(['进度', '结果']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // Unit — the parent tool id in Claude's persisted metadata, not the nearest
+  // message or its timestamp, identifies which child owns an interleaved event.
+  it('paginates only the Claude messages and tool results under the selected spawn', async () => {
+    insertMessage('launch', 'tool_use', '{}', 'spawn', 1);
+    await persistSubagentTaskUpdate('session-1', observed({ provider: 'claude-code', taskId: 'child', parentToolUseId: 'spawn', status: 'running' }));
+    const message = rawDb.prepare("INSERT INTO messages(id,client_id,session_id,role,content,tool_use_id,created_at,agent_meta,agent_kind) VALUES(?,?, 'session-1',?,?,?,2,?,'cc')");
+    const add = (id: string, role: string, content: unknown, tool: string | null, parentUuid: string) =>
+      message.run(id, id, role, JSON.stringify(content), tool, JSON.stringify({ parentUuid }));
+    add('progress', 'assistant', 'checking', null, 'spawn');
+    add('other', 'assistant', 'sibling', null, 'other-spawn');
+    add('call', 'tool_use', { toolName: 'Bash', input: { command: 'expr 17 + 25' } }, 'command', 'spawn');
+    add('output', 'tool_result', '42', 'command', 'spawn');
+    const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
+    const input = { sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'spawn' };
+    const page = await service.transcript({ ...input, limit: 1 });
+    const revision = (await service.detail(input)).run?.transcriptRevision;
+    expect(revision).toEqual(expect.any(String));
+    expect(page.entries.map(entry => entry.content)).toEqual(['checking']);
+    expect((await service.transcript({ ...input, cursor: page.tailCursor })).entries).toMatchObject([
+      { role: 'tool', toolName: 'Bash', toolCallId: 'command', toolPhase: 'start' },
+      { role: 'tool', content: '42', toolCallId: 'command', toolPhase: 'end' },
+    ]);
+    expect((await service.detail(input)).run?.transcriptRevision).toBe(revision);
+    // The writer backfills this same row after the summary has been displayed.
+    const error = '<tool_use_error>Permission denied</tool_use_error>';
+    rawDb.prepare("UPDATE messages SET content = ? WHERE id = 'output'").run(JSON.stringify(error));
+    expect((await service.detail(input)).run?.transcriptRevision).not.toBe(revision);
+    expect((await service.transcript(input)).entries.at(-1)).toMatchObject({ id: 'output', content: error, isError: true });
   });
 
   it('survives reload, merges aliases, and returns the result sent to the parent', async () => {
@@ -513,6 +620,17 @@ describe('durable Subagent runs', () => {
         { providerRunIds: ['codex-thread-1'] },
       ),
     );
+    // Two commands on the same tool used to collapse to one anonymous "exec"
+    // in the detail history. Keep both redacted activity descriptions (DB tier).
+    for (const command of ['pnpm build', 'pnpm test']) {
+      await persistSubagentTaskUpdate('session-1', observed({
+        provider: 'codex', taskId: 'codex-spawn', parentToolUseId: 'codex-spawn',
+        status: 'running', lastToolName: 'exec', lastToolSummary: command,
+        updatedAt: '1970-01-01T00:00:01.500Z',
+      }, { kind: 'progress' }));
+    }
+    const progress = await getSubagentRunDetail('session-1', 'codex', spawned!.runId);
+    expect(progress?.activity.slice(-2).map(entry => entry.summary)).toEqual(['pnpm build', 'pnpm test']);
     await persistSubagentTaskUpdate(
       'session-1',
       {

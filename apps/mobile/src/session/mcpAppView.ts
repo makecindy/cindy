@@ -1,10 +1,11 @@
-import { Keyboard } from 'react-native';
+import { Keyboard, Platform } from 'react-native';
 import { getMobileHeights } from './mcpAppMeasuredHeights';
 import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-crypto';
 import { confirmsMcpAppViewGone, McpAppController, McpAppHeightGuard, McpAppViewSlots, mcpAppFailureKey, type AppRpc } from '@cindy/maker-shared/mcp-app-controller';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { McpAppSdkCache, MCP_APPS_INVOKE, type McpAppDocument } from '@cindy/maker-shared/mcp-apps';
+import { McpAppSdkCache, MCP_APPS_INVOKE, MCP_APP_CINDY_LINKS, type McpAppDocument } from '@cindy/maker-shared/mcp-apps';
 import { prepareMcpAppNativeDocument, type McpAppNativeDocument } from './mcpAppNativeDocument';
+import { isSharedTaskPeer } from '@cindy/device-link';
 
 export interface McpAppViewState {
   loading: boolean;
@@ -50,7 +51,7 @@ export class McpAppView {
     invoke: Invoke, deviceId: string, sessionId: string, clientId: string,
     private readonly changed: () => void,
     private readonly removed: () => void,
-    openLink: (url: string) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
+    openLink: (url: string, isCurrent?: () => boolean) => Promise<void>, _ownerGeneration: number, placeholder = MCP_APP_DEFAULT_HEIGHT,
     private readonly isPlugin = false,
     getUserCloseEpoch?: (device: string) => number,
     onUserClose?: (device: string, listener: () => void) => () => void,
@@ -74,7 +75,11 @@ export class McpAppView {
             if ((request.op === 'open' || request.op === 'open-session') && this.closing) throw new Error('MCP_APP_OPEN_CANCELLED');
           };
           preSend();
-          if (request.op === 'open' || request.op === 'open-session') return invoke(deviceId, MCP_APPS_INVOKE, [id, request], { noResultCache: true, preSend });
+          if (request.op === 'open' || request.op === 'open-session') {
+            const context = { ...request.context as Record<string, unknown>,
+              ...(isSharedTaskPeer(deviceId) ? {} : { [MCP_APP_CINDY_LINKS]: true }) };
+            return invoke(deviceId, MCP_APPS_INVOKE, [id, { ...request, context }], { noResultCache: true, preSend });
+          }
           if (request.op === 'poll') return invoke(deviceId, MCP_APPS_INVOKE, [id, request], { noResultCache: true });
           const result = invoke(deviceId, MCP_APPS_INVOKE, [id, request]);
           if (request.op !== 'teardown') return result;
@@ -138,13 +143,25 @@ export class McpAppView {
             this.heightGuard.reset();
             this.measuringWithKeyboard = keyboardVisible;
           }
-          const height = this.heightGuard.accept(message.params.height);
+          // WebKit rounds the layout width to whole CSS pixels. A 369⅓ pt slot
+          // showing 369 CSS px needs slightly more than one point per CSS px.
+          // Only compensate a short viewport at the current width; an App may
+          // omit width or report a preferred width unrelated to its viewport.
+          const cssWidth = message.params.width;
+          const needsScale = Platform.OS === 'ios' && typeof cssWidth === 'number' &&
+            cssWidth > 0 && cssWidth === Math.round(this.width) && cssWidth < this.width;
+          const height = this.heightGuard.accept(needsScale
+            ? message.params.height * (this.width / cssWidth)
+            : message.params.height);
           this.pendingMeasurement = { height, width: this.width, keyboardVisible };
           if (this.pagePhase === 'ready' && this.resultDelivered) this.adoptMeasurement();
           else this.scheduleMeasurementFallback();
         }
       },
-      (error) => this.fail(error), openLink, isPageSession ? 'session' : undefined,
+      (error) => this.fail(error), (url, isDocumentCurrent) => openLink(url, isDocumentCurrent ? () =>
+        isDocumentCurrent() && !this.disposed && !this.closing && !isSharedTaskPeer(deviceId) &&
+        isMobileAuthOwnerCurrent(sdkOwner) && currentLinkEpoch() === linkEpoch : undefined),
+      isPageSession ? 'session' : undefined,
       isPageSession ? ready => {
         if (this.closing) return;
         if (ready) {

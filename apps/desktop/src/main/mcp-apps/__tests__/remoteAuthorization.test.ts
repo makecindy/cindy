@@ -320,8 +320,16 @@ describe('MCP Apps over the existing remote bridge', () => {
       const premature = await request(call);
       expect(premature.status).toBe(401);
       await premature.text();
+      bridge!.registerThreadContext('local-thread', context);
     });
-    bridge!.registerThreadContext('local-thread', context);
+    // #14411: a second MCP client starts just after the discovery lease ended.
+    const late = await fetch(url, { method: 'POST', headers: localHeaders, body: JSON.stringify(initialize) });
+    expect(late.status).toBe(200);
+    id = late.headers.get('mcp-session-id')!;
+    await late.text();
+    const catalog = await request(list);
+    expect(catalog.status).toBe(200);
+    expect(await catalog.text()).toContain('"name":"context"');
     const called = await request(call);
     expect(called.status).toBe(200);
     expect(await called.text()).toContain('local-instance');

@@ -681,7 +681,34 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    释放该 clientId 排队时登记的 Orca 回调（不运行，理由见 1b）。排序同样遵守编辑锁：
    用户正在编辑的行不可移动（`MESSAGE_CONSUMING`）。
 
-10. **轮次结束后才落地的 accepted 只能用交付级凭证（状态：不变量，2026-10-24）**<br>
+10. **停点(held)是用户独占的队列闸门（状态：不变量，2026-10-31）**<br>
+   用户在会话队列里可以把某一条挂起为停点：`AgentInputQueuedMessage.held === true`，
+   队列里至多一条，由 `AgentInputCoordinator.hold/releaseHold` 原子维护（新停点清旧停点、
+   单次 emit），随队列快照持久化。它和 `queuePaused`（Stop／崩溃恢复）是两个独立闸门：
+   队首被 held 时 `explainDrainBlockGate` 返回 `queue-head-held`，同一队列里的排队
+   `/compact` 也一起停；Stop 不清除停点，恢复停点后队首立即派发。删除停点条目时停点
+   后移到原位置的下一条（删除不等于恢复自动发送），编辑保留停点。FIFO 之下停点之后
+   的条目同样不派发，也不提供第二个停点按钮；停点条目不接受插话
+   （`MESSAGE_HELD`）。协同侧可观测：`get_worker_queue_status` 每条返回 `held` 并在
+   顶层返回 `queue_held`；`send_to_worker` 的排队回执带 `queue_held`（说明本条只是
+   入队、不会自动执行，否则 Lead 会等一个不会到来的回报）；`merge_queued_messages`
+   区间含停点返回 `QUEUE_HAS_HELD`（整次零修改）；合并还会在同步替换回调里按最新条目
+   再判一次，避免异步权限复核期间刚设的停点被合并删除。`move_queued_message` 拒绝把
+   其它条目**跨过**停点（`QUEUE_HELD_BOUNDARY`，前后两侧各自区间内的排序仍可用），
+   停点条目自身可以移动。Agent 侧与插话同地位：`hold_session_queued_message` /
+   `release_session_queue_hold`（cindy_helper，与 steer 共用 `authorizeSessionQueueReorder`，
+   只能挂在自己发的条目上）和 `hold_queued_message` / `release_queue_hold`（Orca，worker
+   队列里只能挂自己发给它的条目）。解除只作用于自己的队列：worker 队列上的停点是用户
+   按下的手，由用户自己抬。桌面队列行以消息气泡渲染（`PendingQueueBubble`），停点入口在行内队列菜单：
+「停在这里 / 恢复自动发送」，停点行显示常驻标签且不可上下移、不提供插话，它和它之后的气泡弱化；
+`clampReorderAcrossStop` 在发起侧把停点之前条目的重排目标钳在停点之前。转插话在 `isControlSteerBlocked`（预检与 provider 前复核共用）
+   里读最新 `held`，而 `hold` 拒绝已在投递中的条目，两侧互斥封住「挂起条目被送进当前轮」。实现指针：
+   `agent-input-coordinator.ts` 的 `hold`／`releaseHold` 与 `explainDrainBlockGate`、
+   `sessionQueueControl.ts` 的 steer/move 校验、`orcaTeamService.ts` 的
+   `listWorkerQueuedMessages` / `mergeWorkerQueuedMessages`、`register.ts` 的
+   `maker:input:set-hold` handler。
+
+11. **轮次结束后才落地的 accepted 只能用交付级凭证（状态：不变量，2026-10-24）**<br>
     排队消息的 accepted 回调要等目标排空队列才跑，此时发起它的那一轮早已结束；因此它只能复核
     交付级不变量（账号 epoch、会话行未 `deleted` 且 `cleared_at` 未变、权限档未被撤销、
     Worker 仍属于该 Lead 的活跃团队），不能复用轮次级凭证（本轮输入来源、`turnOrigin`）。
@@ -771,9 +798,9 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
 13. **出错的 Worker 原地恢复，过期的异常终止回报不再唤醒 Lead（状态：不变量，2026-11-11）**<br>
     起因：五个 Worker 同时撞上用量上限，Lead 把它们全部归档重建（丢了上下文，还撞上名字冲突），
     剩下四条「异常终止」回报又逐条唤醒 Lead，各跑一轮只为确认「旧通知，忽略」。宿主做两件事：
-    - Worker 已接受派活、运行时事件流却在终态前意外结束时，宿主按已有的中断续跑预算退避，在同一任务里发“继续”。
-      直投派活按运行时实例、轮次与输入取消信号识别；队列派活沿用已落库的输入。即使未观察到工具结果也只发续跑指令，
-      避免重投可能已执行的派活。用户停止、已有明确错误和重试预算耗尽仍沿用原有处置。
+    - Worker 已接受派活后遇到可恢复中断（运行时事件流在终态前意外结束、SSE 断流、网络/过载/重连卡死、智能路由或供应商组可切换失败）时，
+      无论队列派活还是空闲直投（含刚插话尚未落库窗口），Desktop 与 Node Host 均按已有的中断续跑 / 路由接替预算退避并原地恢复；
+      意外流 EOF 即使未观察到工具结果也只发续跑指令，避免重投可能已执行的派活。用户停止、明确非可恢复错误（含非路由/非池的账号限额）与重试预算耗尽仍沿用原有处置。
     - **回报里写明可以原地继续**：`bridgeWorkerCompletion` 在异常终止回报正文之后附一段 Host note
       （`buildWorkerFailureRecoveryNote`）：Worker 的对话、工作目录与未提交改动都在，状态为 `error`；
       继续就向同一个 Worker `send_to_worker`，用量上限或模型不可用时先用 `cindy_orca` 的
@@ -908,10 +935,18 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    Worker 有未处理交互（AskUserQuestion / 权限 / 计划审阅 / 插件设置 / 代输入）或任务为
    `awaiting` 时显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
    awaiting 消失；完成未读绿点仍只在未选中时显示。优先级为
-   出错 > 等待确认 > 完成未读。折叠入口也提示被隐藏 Worker 的错误或等待确认，不汇总完成。
-   下拉列表和平铺标签把蓝点、绿点放在行尾，远程供应商的小天线始终显示在左侧 Agent 图标上。
-   鼠标悬停或键盘焦点进入行或标签时，行尾改为显示操作按钮；悬停标签打开的详情仍显示提醒点。
-   见 [`WorkerAttentionDot` 和 `WorkerSummary`](../../apps/desktop/src/renderer/features/cc-agent/RolePillDropdown.tsx)。
+   出错 > 待处理 > 完成未读。折叠入口仅汇总出错和待处理，出错优先，完成未读留在各 Worker 的列表行和标签上。
+   红、蓝、绿圆点分别表示出错、待处理、完成未读，使用读屏标签。列表和平铺标签将圆点放在行尾居中，
+   鼠标悬停或键盘焦点进入时由操作按钮替换。列表选中项用对勾表示。出错项用红色图标和圆点表示，
+   行、平铺标签和下拉触发按钮的底色、边框沿用各自的普通与选中样式。
+   左侧使用与模型选择器同源的模型图标（模型条目 icon 优先，缺省取供应商标；来源未知回退引擎图标），
+   智能路由托管显示星标、远程 Agent 显示天线，两者互斥，保留运行呼吸。标签详情在状态右侧显示圆点，
+   字段依次为项目或执行设备、模型与档位、引擎、必要时的 Worker 标识；
+   同名 Worker 或标识和角色名不同的 Worker 在详情显示完整标识。
+   平铺菜单与下拉列表复用 `WorkerMenuRows`。首行为角色名，次行为「项目或设备 · 模型 [引擎小标] 档位」，
+   同名 Worker 在两行之间额外显示一行 `#标识`。设备失联时，列表和详情显示设备名与状态不可用提示，
+   恢复连接后才显示模型和档位。
+   提醒与详情对应 [`WorkerAttentionDot` 和 `WorkerTab`](../../apps/desktop/src/renderer/features/cc-agent/RolePillDropdown.tsx)。
    「运行设备」Worker、远程 Worker 或远程 Lead 下的 Worker 无法读取本机任务提醒，
    保留运行状态为 `error` 的既有表达；远程供应商不改变任务所在电脑，不属于这一兜底范围。
    `orcaWorkerTaskAttention.ts` 统一为列表、协同 tab、Lead 行及 Dock 派生任务提醒；列表
@@ -919,7 +954,7 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    变化时通知下游，primitive 快照避免流式输出或无关任务打穿渲染隔离。
    不写回任何提醒状态，不改变普通任务的被动清除、Worker 运行状态或系统通知发送规则，
    不改变 main / 灵动岛 / 手机端。列表标题的「运行中」仅按
-   `isRunningWorkerStatus` 计数；创建 Worker 的软、硬上限仍使用未归档的占槽数 `activeWorkerCount`。
+   `isRunningWorkerStatus` 计数并排除失联设备上的 Worker；创建 Worker 的软、硬上限仍使用未归档的占槽数 `activeWorkerCount`。
 
 6. **重启后对 known worker 懒登记（状态：不变量）**
    app 重启后内存里的 known worker / vendorOptions 都会丢。恢复时不能只信内存 cache，必须通过 DB 的 `sessions.orca_role`、`orca_workers`、`orca_teams` 懒合成 Orca vendorOptions / worker link，保证手动 stop、terminal turn、worker 列表仍能识别已存在 worker；手动中断跟踪只能作为运行时优化，不能作为唯一事实源。刚开启协同但 worker 尚未对话时，也必须先写出可恢复的 agent 侧历史；当前通过 ready placeholder 触发 worker 首次 send，避免 Codex worker 因 rollout 缺失在重启后无法 resume。实现指针：`register.ts` 的 `synthesizeOrcaVendorOptionsFromDb`、`sessionCreateHandler.ts` 的 `sendWorkerReadyMessage`、`orcaLifecycleService.ts` 的 `enableTeam` / `sendWorkerReadyPlaceholder` 依赖、`orcaTeamStore.ts` 的 `listWorkersByLead` / `getWorkerLink`、`orcaManualInterrupt.ts` 的 known worker / manual interrupt store。

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
 const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: vi.fn() }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines', 'Brain', 'Camera', 'Clock3', 'FileText', 'Hand', 'History', 'Info', 'Link2', 'MessageCircle', 'Monitor', 'Settings2', 'Sparkles'].map(key => [key, () => null])));
@@ -426,4 +426,18 @@ it('opens the original IM task on its computer after the settings sheet closes',
   await act(async () => h.view.onClosed());
   expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'channel-original', deviceId: 'host' } });
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('opens per-buddy wallpaper settings after dismissing the sheet without requiring the host', async () => {
+  await render();
+  expect(h.view.wallpaperValue).toBe('settings.appearance.wallpaper.followApp');
+  expect(typeof h.view.onOpenWallpaper).toBe('function');
+  await act(async () => h.view.onOpenWallpaper());
+  expect(h.close).toHaveBeenCalledOnce();
+  expect(h.push).not.toHaveBeenCalled();
+  await act(async () => h.view.onClosed());
+  expect(h.push).toHaveBeenCalledWith({
+    pathname: '/settings/wallpaper',
+    params: { companionKey: 'remote:host:bot', companionName: 'Cindy' },
+  });
 });

@@ -15,14 +15,13 @@ import { useNavigate } from 'react-router-dom';
 import {
   ArrowUpCircle,
   Clock3,
-  Cloud,
   ExternalLink,
   Moon,
-  Plus,
   Settings,
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -47,7 +46,7 @@ import {
   upgradeOutcome,
 } from './instanceState';
 import { byShownName, cloudBaseName, cloudDisplayName } from './instanceName';
-import { BlockReadFailure, InlineRetry, useBlockRetry } from './blockRetry';
+import { InlineRetry, useBlockRetry } from './blockRetry';
 import {
   useCloudInstances,
   type CloudInstancesApi,
@@ -189,14 +188,14 @@ export function AdmittedCloudDeviceDirectory({
    * 「刷新」 reads the instances too.
    */
   const statusUnreadable = cloud.error === 'readFailed' && listRetry.exhausted;
-  // What the list's 「刷新」 does, also beside each 「请重试」; also the instance limit.
+  // What the list's 「刷新」 does, also beside each 「请重试」.
   // While that read runs, the retry beside the failure spins, as the list's 「刷新」 does.
   const [listReading, setListReading] = useState(false);
   const [powerRetrying, setPowerRetrying] = useState<string | null>(null);
   const rereadList = () => {
     if (listReading) return;
     setListReading(true);
-    void cloud.load(true).finally(() => {
+    void cloud.load().finally(() => {
       if (mounted.current) setListReading(false);
     });
   };
@@ -348,7 +347,7 @@ export function AdmittedCloudDeviceDirectory({
         busy={cloud.busy}
         listError={!!cloud.error}
         waiting={cloud.waiting === view.deviceId}
-        onLogin={() => void cloud.act(false, view.deviceId)}
+        onLogin={() => void cloud.act(view.deviceId)}
         maintenanceOpen={maintenanceFor === view.deviceId}
         onMaintenanceOpenChange={(open) => setMaintenanceFor(open ? view.deviceId : null)}
         opener={openerOf(view.deviceId)}
@@ -358,11 +357,20 @@ export function AdmittedCloudDeviceDirectory({
       )}
     </>
   );
+  const unlisted = directory === null ? [] : live.filter((view) => !directory.includes(view.deviceId));
   return (
     <>
       {children({
         isManaged: (deviceId) =>
           isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)),
+        hideUniversalActions: (deviceId) =>
+          isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)),
+        titleBadge: (deviceId) =>
+          isCloudDeviceId(deviceId) && (cloud.instances === null || byDevice.has(deviceId)) ? (
+            <Badge size="xs" tone="neutral">
+              {t('cloudSettings.instance.retiredBadge')}
+            </Badge>
+          ) : null,
         remoteDesktopReady: (deviceId) => {
           const view = byDevice.get(deviceId);
           return (
@@ -404,7 +412,7 @@ export function AdmittedCloudDeviceDirectory({
           const view = byDevice.get(device.deviceId);
           return view ? baseName(view, device.name) : null;
         },
-        // CIS-only rows sit among the directory's cards in name order; the claim rows last.
+        // CIS-only rows sit among the directory's cards in name order.
         order: (deviceId) => shownPlace.get(deviceId) ?? Number.MAX_SAFE_INTEGER,
         extras: (device) => {
           const view = byDevice.get(device.deviceId);
@@ -417,9 +425,7 @@ export function AdmittedCloudDeviceDirectory({
         // CIS instances the device directory does not list (login pending, never started,
         // relay unreachable) still get a row, after the directory's own devices.
         extraRows: [
-          ...live
-            .filter((view) => directory !== null && !directory.includes(view.deviceId))
-            .map((view) => ({
+          ...unlisted.map((view) => ({
               deviceId: view.deviceId,
               // Same card as a directory device: header, then the instance rows.
               node: (
@@ -434,9 +440,14 @@ export function AdmittedCloudDeviceDirectory({
                       aria-hidden
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                        {name(view)}
-                      </span>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-13 font-medium text-[var(--text-primary)]">
+                          {name(view)}
+                        </span>
+                        <Badge size="xs" tone="neutral">
+                          {t('cloudSettings.instance.retiredBadge')}
+                        </Badge>
+                      </div>
                       <span className="flex flex-wrap items-center gap-x-1">
                         <span className="break-words text-11 text-[var(--text-tertiary)]">
                           {[
@@ -459,122 +470,25 @@ export function AdmittedCloudDeviceDirectory({
                 </>
               ),
             })),
-          ...(cloud.instances !== null && !live.length
-            ? [
-                {
-                  deviceId: 'cloud-claim',
-                  node: (
-                    <div className="flex flex-col gap-2">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-                          <span className="text-13 font-medium text-[var(--text-primary)]">
-                            {t('cloudSettings.onboarding.emptyTitle')}
-                          </span>
-                          {/* While claiming and while an unknown claim is read back, only the button
-                              spins; the description changes only for what was found. */}
-                          {/* A failure in a card is an 11px red line, as MyDevicesPanel's connectionIssue. */}
-                          <span
-                            className={
-                              cloud.claim === 'notClaimed'
-                                ? 'text-11 leading-[1.5] text-[var(--error-fg)]'
-                                : muted
-                            }
-                            role={cloud.claim ? 'status' : undefined}
-                          >
-                            {t(
-                              `cloudSettings.onboarding.${
-                                cloud.claim === 'notClaimed' ? 'claimNotDone' : 'emptyDescription'
-                              }`,
-                            )}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 flex-wrap gap-2">
-                          <Button
-                            size="sm"
-                            loading={cloud.busy || cloud.claim === 'checking'}
-                            disabled={cloud.claim === 'unreadable' || !!cloud.error}
-                            onClick={() => void cloud.act(true)}
-                          >
-                            <Cloud size={14} />
-                            {t('cloudSettings.onboarding.claim')}
-                          </Button>
-                        </div>
-                      </div>
-                      {cloud.claim === 'unreadable' && (
-                        <BlockReadFailure
-                          bare
-                          title={t('cloudSettings.onboarding.claimUnreadable')}
-                          disabled={cloud.busy}
-                          onReload={() => void cloud.reloadClaim()}
-                        />
-                      )}
-                    </div>
-                  ),
-                },
-              ]
-            : []),
-          // Below the owner's limit another instance can be claimed, after the cards it adds to. An
-          // owner allowed several who has them all sees the count and why there is no button.
-          ...(live.length &&
-          cloud.capacity &&
-          (cloud.capacity.used < cloud.capacity.limit || cloud.capacity.limit > 1)
-            ? [
-                {
-                  deviceId: 'cloud-claim-another',
-                  node: (
-                    <div className="flex flex-col gap-2">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-                          <span className="text-13 font-medium tabular-nums text-[var(--text-primary)]">
-                            {t('cloudSettings.onboarding.capacity', {
-                              used: cloud.capacity.used,
-                              limit: cloud.capacity.limit,
-                            })}
-                          </span>
-                          <span
-                            className={
-                              cloud.claim === 'notClaimed'
-                                ? 'text-11 leading-[1.5] text-[var(--error-fg)]'
-                                : muted
-                            }
-                            role={cloud.claim ? 'status' : undefined}
-                          >
-                            {cloud.claim === 'notClaimed'
-                              ? t('cloudSettings.onboarding.claimNotDone')
-                              : cloud.capacity.used < cloud.capacity.limit
-                                ? t('cloudSettings.onboarding.capacityRemaining', {
-                                    n: cloud.capacity.limit - cloud.capacity.used,
-                                  })
-                                : t('cloudSettings.onboarding.capacityFull')}
-                          </span>
-                        </div>
-                        {cloud.capacity.used < cloud.capacity.limit && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            loading={cloud.busy || cloud.claim === 'checking'}
-                            disabled={cloud.claim === 'unreadable' || !!cloud.error}
-                            onClick={() => void cloud.claimAnother()}
-                          >
-                            <Plus size={14} />
-                            {t('cloudSettings.onboarding.claimAnother')}
-                          </Button>
-                        )}
-                      </div>
-                      {cloud.claim === 'unreadable' && (
-                        <BlockReadFailure
-                          bare
-                          title={t('cloudSettings.onboarding.claimUnreadable')}
-                          disabled={cloud.busy}
-                          onReload={() => void cloud.reloadClaim()}
-                        />
-                      )}
-                    </div>
-                  ),
-                },
-              ]
-            : []),
         ],
+        standaloneCards: unlisted.map((view) => {
+          const displayName = name(view);
+          const unreadable = unreadableFor(view);
+          const status = cardDot(view, true, shownPending(view.deviceId));
+          return {
+            deviceId: view.deviceId,
+            name: displayName,
+            live: !unreadable && status.live,
+            progress: !unreadable && status.progress,
+            statusLabel: unreadable
+              ? t('cloudSettings.instance.statusUnreadable')
+              : instanceStatusText(view, true, t, shownPending(view.deviceId)),
+            systemLabel: view.version ? 'Linux · Cindy ' + view.version : null,
+            badge: <Badge size="xs" tone="neutral">{t('cloudSettings.instance.retiredBadge')}</Badge>,
+            headerActions: headerActions(view, displayName),
+            extras: <>{unreadable && statusRetry}{controls(view, displayName)}</>,
+          };
+        }),
         // A list that failed to read is said on the card (statusUnreadable); with no card, in the
         // device list's own error line.
         notice:

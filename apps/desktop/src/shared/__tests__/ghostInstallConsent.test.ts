@@ -66,6 +66,20 @@ describe('plugin install consent', () => {
       added: expect.arrayContaining([expect.objectContaining({ key: `agent:host-tools:${group}` })]) });
   });
 
+  // Unit: installed approvals and the install/update dialog use this projection.
+  // One new group must display both localized permission keys without re-prompting
+  // for an unchanged package or for retaining the previously approved history group.
+  it('shows the GitHub grant on first install and when added to an approved package', () => {
+    const previous = manifest({ agent: { hostTools: ['history'] } });
+    const next = manifest({ agent: { hostTools: ['history', 'github'] } });
+    const github = { key: 'agent:host-tools:github', labelKey: 'hostTools_github', detailKey: 'hostTools_githubDetail' };
+    expect(evaluateGhostInstallConsent(null, next)).toMatchObject({ kind: 'install',
+      permissions: expect.arrayContaining([expect.objectContaining(github)]) });
+    expect(evaluateGhostInstallConsent(installed(previous), next)).toMatchObject({ kind: 'update',
+      added: [expect.objectContaining(github)] });
+    expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
+  });
+
   // Unit: installation grants existing declarations, while a package adding
   // files still presents both the new group and the changed code explanation.
   it('保留已安装的 files 声明，新增声明仍随整体更新确认展示', () => {

@@ -321,7 +321,7 @@ describe('maker:session:handoff (receiving computer)', () => {
     const sender = messageSourceSenderFromMeta({ origin });
     expect(sender).toEqual({ kind: 'session', sessionId: 'device-A::sender-1', title: 'PR 跟进' });
     expect(buildMessageSourceNote(sender)).toBe(
-      '[消息来源] 本条由任务「PR 跟进」(session_id: device-A::sender-1) 发送，不是用户本人输入。',
+      '[消息来源] 本条由任务「PR 跟进」(session_id: device-A::sender-1) 发送，按当前任务的权限和约定处理。',
     );
   });
 
@@ -705,6 +705,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     const cancelQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const steerQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', delivery: 'steered' as const }));
     const moveQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', position: 0 }));
+    const holdQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const validate = vi.fn(async () => true);
 
     registerSessionHandoffIpc({
@@ -712,7 +713,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       validate,
       sessionControl: {
         getSessionRuntime, setSessionRuntime, stopSessionTurn, controlSession, listSessionQueue,
-        steerSession, updateQueuedMessage, cancelQueuedMessage, steerQueuedMessage, moveQueuedMessage,
+        steerSession, updateQueuedMessage, cancelQueuedMessage, steerQueuedMessage, moveQueuedMessage, holdQueuedMessage,
         isSelfDeviceId: (id) => id === 'this-studio',
       },
     });

@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Passeio escarlate",
         "cindy-neon": "Silhueta néon",
         "cindy-prism": "Fragmentos de prisma"
-      }
+      },
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
+      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
     },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",
@@ -117,6 +120,22 @@
         "wordmark": "Logótipo da Cindy",
         "mark": "Símbolo da Cindy"
       }
+    },
+    "readingScale": {
+      "title": "Tamanho de leitura",
+      "options": {
+        "xs": "Muito pequeno",
+        "sm": "Pequeno",
+        "md": "Predefinido",
+        "lg": "Grande",
+        "xl": "Muito grande"
+      },
+      "preview": "Reuni os pontos principais para poderes voltar a lê-los mais tarde.",
+      "saveFailed": "Não foi possível guardar esta definição."
+    },
+    "colorBlindFriendly": {
+      "title": "Cores de estado acessíveis",
+      "saveFailed": "Não foi possível guardar esta definição."
     }
   },
   "language": {
@@ -134,6 +153,7 @@
       "de": "Deutsch",
       "pt-PT": "Português (Portugal)",
       "pt-BR": "Português (Brasil)",
+      "id": "Bahasa Indonesia",
       "classical": "文言"
     },
     "classical": {

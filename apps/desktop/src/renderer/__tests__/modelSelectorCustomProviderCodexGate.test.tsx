@@ -208,6 +208,7 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
   it('keeps custom-provider codex/ models selectable without a saved gateway key', async () => {
     renderSelector();
     await openDropdown();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
     const popover = screen.getByTestId('model-options-popover');
     const options = within(popover).getAllByRole('option');
     const customRow = options.find((row) =>
@@ -225,6 +226,46 @@ describe('ModelSelector codex/ key gate scope (#1568)', () => {
     const gatewayRow = options.find((row) => within(row).queryByText('GPT-5.5'));
     expect(gatewayRow).toBeTruthy();
     expect(gatewayRow?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  // 回归: 自定义/组织供应商目录里带 codex/ 或 openai-codex/ 前缀的模型不得套用 XD 网关
+  // 折扣路由的七色彩虹渐变(--model-budget-gradient), 仅 XD 网关折扣模型与无来源兼容态保留。
+  // 生产入口: ModelSelector 触发器标签样式; 规则: DESIGN.md Model-budget spectrum; tier: unit (jsdom)。
+  it.each([
+    ['XD gateway codex/ model keeps budget gradient', 'xd', 'codex/gpt-5.5', 'GPT-5.5', true],
+    ['custom user provider codex/ model uses normal text', 'custom-litellm', 'codex/gpt-5.6-sol', 'codex/gpt-5.6-sol', false],
+    ['organization provider openai-codex/ model uses normal text', 'org-relay', 'openai-codex/gpt-6.1-terra', 'GPT-6.1 Terra · ChatGPT', false],
+  ] as const)('%s', (_label, currentProviderId, modelId, expectedText, expectGradient) => {
+    providersRef.providers = [
+      ...providersRef.DEFAULT_PROVIDERS,
+      {
+        id: 'org-relay',
+        name: 'T-Relay',
+        source: 'organization',
+        agents: ['codex'],
+        auth: { method: 'api-key' },
+        routing: { codex: {} },
+        connected: true,
+        models: {
+          codex: [{
+            id: 'openai-codex/gpt-6.1-terra',
+            name: 'GPT-6.1 Terra · ChatGPT',
+            contextWindow: 200000,
+            efforts: ['medium'],
+            defaultEffort: 'medium',
+          }],
+        },
+      },
+    ];
+    try {
+      renderSelector({ currentProviderId, modelId });
+      const trigger = screen.getByRole('button', { name: /Select model/ });
+      const labelSpan = within(trigger).getByText(expectedText);
+      const hasGradient = labelSpan.getAttribute('style')?.includes('--model-budget-gradient') ?? false;
+      expect(hasGradient).toBe(expectGradient);
+    } finally {
+      cleanup();
+    }
   });
 });
 

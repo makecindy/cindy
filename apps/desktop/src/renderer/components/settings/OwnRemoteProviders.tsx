@@ -55,6 +55,7 @@ import {
   type SubscriptionProvider,
 } from '../../../shared/subscriptionAccounts';
 
+import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection, readOnlyProviderModels } from './ReadOnlyProviderModels';
 import { useDeviceProviderSubscriptionCard } from './useProviderSubscriptionCard';
 
@@ -266,7 +267,7 @@ export function OwnRemoteProviderDetail({ entry, pendingShareRequests = 0, onMan
   );
   return (
     <div data-testid="own-remote-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
+      <div className={PROVIDER_PANE_HEADER_CLASS}>
         <div className="flex flex-wrap items-center gap-3 gap-y-2">
           <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
             <div

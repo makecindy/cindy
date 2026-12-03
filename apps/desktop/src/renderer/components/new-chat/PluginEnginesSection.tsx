@@ -38,7 +38,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
-import { requestPluginEnginesRefresh } from '@/hooks/usePluginEngines';
+import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
@@ -130,6 +130,11 @@ export interface PluginEngineSessionPickerProps {
    * (picker stays open). Without a level the engine keeps its own.
    */
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
+  /**
+   * Adjusts only the reasoning effort of the current model without changing model/provider or
+   * detaching an active smart-route binding (marks taskEffort on the binding).
+   */
+  onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
 
 /** A plugin engine chosen for an existing task's next message; the switch applies when it is sent. */
@@ -1421,9 +1426,7 @@ export function PluginEngineSessionPanel({
   useEffect(() => setPending(null), [picker.modelId, picker.effort]);
   const listLabel = t('newChat.modelSelector.modelListAria');
   // Opening the task's model menu refreshes the engine's models like a provider's (cooldown in main).
-  useEffect(() => {
-    (picker.readCatalogue ?? requestPluginEnginesRefresh)();
-  }, [picker.readCatalogue]);
+  useEffect(() => retainActivePluginEnginePicker(picker.readCatalogue ?? requestPluginEnginesRefresh), [picker.readCatalogue]);
   if (!picker.engine) {
     return (
       <div role="status" data-plugin-engine-missing className="w-[280px] max-w-full px-3 py-3 text-13 leading-[1.5] text-[var(--text-secondary)]">

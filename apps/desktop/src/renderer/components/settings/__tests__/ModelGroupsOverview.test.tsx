@@ -3,7 +3,7 @@
 // 2026-11-13 主人试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
 // 余量现在来自打开总览时只看不选的解析(与「试一下」同一份)，从没被选中过的来源也要显示。
 // 真实入口：ModelGroupsOverview 渲染 + window.electronAPI.modelGroups 的 resolve / decisions。Tier: unit。
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -98,6 +98,49 @@ describe('ModelGroupsOverview source quota', () => {
     expect(await screen.findAllByText('90%')).toHaveLength(2);
     expect(screen.queryByText('60%')).toBeNull();
   });
+
+  // #14738 (unit): a successful local read and an empty remote refresh used
+  // to leave the remote's cached 20% in the overview, averaging to 50%.
+  it('drops a remote reading missing from the refreshed route', async () => {
+    const remote = { ...SOL, agentDeviceId: 'my-laptop' };
+    const route = { ...config.routes[0]!, candidates: [SOL, remote] };
+    const entry = (candidate: typeof SOL, used: number) => ({
+      ...candidate, modelName: 'sol', sourceName: 'OpenAI', state: 'picked', why: 'order', quota: quota(used),
+    });
+    let finish!: (result: unknown) => void;
+    const resolve = vi.fn(({ cachedQuota }: { cachedQuota?: boolean }) => cachedQuota
+      ? Promise.resolve({ trace: [entry(remote, 80)] })
+      : new Promise((done) => { finish = done; }));
+    Object.assign(window, { electronAPI: { modelGroups: { resolve, decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={{ ...config, routes: [route] }} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('20%')).toBeNull();
+    finish({ trace: [entry(SOL, 20)] });
+    await waitFor(() => expect(screen.getAllByText('80%')).toHaveLength(2));
+    expect(screen.queryByText('20%')).toBeNull();
+  });
+
+  it('removes a previously live remote trace when its computer goes offline', async () => {
+    const remote = { ...SOL, agentDeviceId: 'laptop' };
+    const route = { ...config.routes[0]!, candidates: [SOL, remote] };
+    const trace = [SOL, remote].map((candidate, index) => ({
+      ...candidate, state: 'standby', why: 'order', quota: quota(index ? 80 : 20),
+    }));
+    let presence!: (event: { deviceId: string; online: boolean }) => void;
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue({ trace }), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { onPresenceChanged: (fn: typeof presence) => { presence = fn; return () => {}; } },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={{ ...config, routes: [route] }} onOpenRoute={vi.fn()} />);
+    expect(await screen.findByText('50%')).toBeTruthy();
+    act(() => presence({ deviceId: 'laptop', online: false }));
+    expect(screen.getAllByText('80%')).toHaveLength(2);
+    expect(screen.queryByText('20%')).toBeNull();
+    act(() => presence({ deviceId: 'laptop', online: true }));
+    expect(await screen.findByText('50%')).toBeTruthy();
+  });
 });
 
 // Unit: the overview quota test does not navigate. Enter a route from a
@@ -175,7 +218,7 @@ describe('ModelGroupsOverview providers split by account', () => {
 // 最小输入：一条路由三个来源——自己的两台电脑(一台两个账号，另一台登着其中同一个)、别人的分享。与本机同一个登录时连到
 // 本机那一格，由界面夹具 model-groups-overview 覆盖。Tier: unit。
 describe('ModelGroupsOverview accounts on another computer of the user', () => {
-  it('draws the accounts read from own computers, shares one cell for the same login on two of them, and never asks a share', async () => {
+  it('draws the accounts read from own computers, shares one cell for the same login on two of them, and never asks a share', async ({ onTestFinished }) => {
     const SHARE = 'share:11111111-1111-4111-8111-111111111111';
     const claude = (agentDeviceId?: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
     const routed = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [claude('mini'), claude('studio'), claude(SHARE)] }] } as unknown as ModelGroupsConfig;
@@ -197,7 +240,20 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     } });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
-    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+    // jsdom 没有布局。给每一格独立的纵坐标，从真实 SVG 的两端识别哪两格相连。
+    const rows = new Map<string, number>();
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const id = this.dataset.modelGroupNode;
+      if (id && !rows.has(id)) rows.set(id, rows.size + 1);
+      return new DOMRect(0, id ? rows.get(id)! : 0, 0, 0);
+    });
+    onTestFinished(() => bounds.mockRestore());
+    const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+    const lineTo = (from: Element, to: Element) => {
+      const start = from.getBoundingClientRect().top;
+      const end = to.getBoundingClientRect().top;
+      return view.container.querySelector(`svg path[d^="M0 ${start} C"][d$=", 0 ${end}"]`);
+    };
 
     const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
     // 两台电脑上一共三个账号槽位，同一个登录只画一格：两格。
@@ -209,6 +265,25 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(onlyThere?.textContent).toMatch(/ops@example\.com.*40%.*mini/);
     // 只问了自己的两台电脑，各一次；别人的分享不问。
     expect(invoke.mock.calls.map((call) => call[0]).sort()).toEqual(['mini', 'studio']);
+    // §3.5 关系图，unit：原用例只核对账号去重。关闭 mini 后，它独有的账号也应读出停用，
+    // 两台机器共用的登录仍能从 studio 到达；再用第二条路由启用 mini，来源和独有账号都恢复。
+    const closed = { ...routed.routes[0]!, candidates: [{ ...claude('mini'), off: true }, claude('studio'), claude(SHARE)] };
+    view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed] }} onOpenRoute={vi.fn()} />);
+    const sourceCells = document.querySelectorAll('[data-model-group-node^="source:"]');
+    const mini = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'mini')!;
+    const studio = [...sourceCells].find((cell) => cell.querySelector('[data-model-group-node-detail]')?.textContent === 'studio')!;
+    const sharedAccount = screen.getByText('same@example.com').closest('button')!;
+    expect(mini.getAttribute('aria-label')).toContain('modelGroups.why.off');
+    expect(onlyThere?.getAttribute('aria-label')).toContain('modelGroups.why.off');
+    expect(sharedAccount.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    // 只关 mini 时，独有账号的进线也要变虚；共用账号从 studio 进来的线仍是实线。
+    expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    expect(lineTo(mini, sharedAccount)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    expect(lineTo(studio, sharedAccount)?.getAttribute('stroke-dasharray')).toBeNull();
+    view.rerender(<ModelGroupsOverview config={{ ...routed, routes: [closed, { ...closed, id: 'r2', candidates: [claude('mini')] }] }} onOpenRoute={vi.fn()} />);
+    expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
+    expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
   });
 });
 

@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildChatExecutionContext } from '../chatExecutionCore.js';
 import { chatExecutionOperationId, createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
+import { createGroupTaskCards } from '../groupTaskCards.js';
+import type { ChatLiveTaskCardRecord } from '../chatServerWorkspaces.js';
 
 describe('chat execution core', () => {
   it('keeps one terminal result for duplicate settlement and late callbacks', () => {
@@ -55,3 +57,63 @@ describe('chat execution core', () => {
   });
 });
 
+
+// Unit regression for #14792: the task-card terminal entry itself starts a refresh. Existing Desktop
+// tests cover success and cadence, but do not throw from the first scope check after saving an outbox item.
+describe('group task card refresh', () => {
+  it.each([
+    { sessionId: 'child', kind: 'reply', threadRootId: 'card' },
+    { sessionId: 'opener', kind: 'result', threadRootId: undefined },
+  ])('keeps a $kind when the terminal-triggered refresh cannot read the owner scope', async ({ sessionId, kind, threadRootId }) => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      card: {
+        taskId: 'child', openerTaskId: 'opener', deviceId: 'desktop',
+        title: 'Review', requesterName: 'Owner', botName: 'Assistant', state: 'running',
+        roomId: 'room', botId: 'bot', threadRootId: null, requesterId: null, revision: 1, createdAt: Date.now(),
+      },
+    };
+    let failOnFirstSave = true;
+    let scopeUnavailable = false;
+    const warn = vi.fn();
+    const post = vi.fn(async () => ({ id: 'posted' }));
+    const cards = createGroupTaskCards({
+      current() {
+        if (scopeUnavailable) {
+          scopeUnavailable = false;
+          throw new Error('Could not read /private/profile.json');
+        }
+        return true;
+      },
+      store: () => ({
+        read: () => ({ ...stored }),
+        save(value) {
+          stored = value;
+          scopeUnavailable = failOnFirstSave;
+          failOnFirstSave = false;
+        },
+      }),
+      deviceId: () => 'desktop', post, edit: async () => ({ revision: 2 }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: 'Review', state: 'idle' }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {}, log: { warn },
+    });
+    const terminal = { sessionId, activeInputClientId: 'input', outcome: 'done' as const, resultText: 'Review complete' };
+
+    await cards.noteTurn(terminal, false);
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Group task cards could not be refreshed', { code: 'UNKNOWN', phase: 'task cards' });
+    const [pending] = stored.card.outbox ?? [];
+    expect(pending).toMatchObject({ kind, text: 'Review complete' });
+    expect(post).not.toHaveBeenCalled();
+
+    await cards.sync();
+    await cards.noteTurn(terminal, false);
+    expect(post).toHaveBeenCalledExactlyOnceWith('room', 'bot', {
+      operationId: pending!.op, content: [{ type: 'text', text: 'Review complete' }], mentions: [],
+      ...(threadRootId ? { threadRootId } : {}),
+    });
+    expect(stored.card.outbox).toEqual([]);
+    expect(stored.card.state).toBe('idle');
+  });
+});

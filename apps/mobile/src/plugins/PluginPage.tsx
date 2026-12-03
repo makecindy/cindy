@@ -614,6 +614,7 @@ export function PluginPage({
           key={nativeIntent.id}
           intent={nativeIntent}
           deviceId={deviceId}
+          pushRefreshActive={focused}
           onClose={() => void closeIntent()}
           readMedia={async (path, offset) => {
             const call = request.current;
@@ -672,7 +673,7 @@ export function PluginPage({
         />
       ) : null}
       {modelPicker && focused && !unavailable ? (
-        <PluginModelPicker key={modelPicker.requestId} request={modelPicker} deviceId={deviceId}
+        <PluginModelPicker key={modelPicker.requestId} request={modelPicker} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
             const call = request.current;
             if (!call || !focusedRef.current || AppState.currentState !== 'active')

@@ -2,9 +2,19 @@ import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { PluginEngineUsageChip } from '../../../src/renderer/components/status/PluginEngineUsageChip';
 import { ContextCapacityRing } from '../../../src/renderer/components/status/ContextCapacityRing';
 
+let sessionBudget: number | null = null;
+
 mountPage({
   route: '/cc-agent/fixture-session',
   host: (ctx) => ({
+    localDb: {
+      sessions: {
+        update: async (_id: string, patch: { contextWindowBudget?: number | null }) => {
+          if ('contextWindowBudget' in patch) sessionBudget = patch.contextWindowBudget ?? null;
+          return { ok: true, data: { id: 'fixture-session' } };
+        },
+      },
+    },
     deviceLink: {
       invoke: async (device: string, channel: string, [key, task]: [string, { sessionId?: string }?]) => {
         if (device !== 'quota-host' || channel !== 'maker:get-plugin-engine-usage' || key !== 'example:acp') return null;
@@ -24,28 +34,47 @@ mountPage({
         ] };
         return null;
       },
-      getSessionContextWindowBounds: async () =>
-        ctx.data.unknown
-          ? null
-          : {
-              providerId: 'xd',
-              defaultWindow: 272_000,
-              maxWindow: 1_050_000,
-              modelLimit: null,
-              budget: null,
-              budgetCustomized: false,
-              defaultEffectiveWindow: 272_000,
-              maxEffectiveWindow: 1_050_000,
-            },
+      getSessionContextWindowBounds: async () => {
+        if (ctx.data.unknown) return null;
+        if (ctx.data.claude) {
+          return {
+            providerId: 'xd',
+            defaultWindow: 400_000,
+            maxWindow: 1_000_000,
+            modelLimit: null,
+            budget: sessionBudget,
+            budgetCustomized: sessionBudget !== null,
+            defaultEffectiveWindow: 400_000,
+            maxEffectiveWindow: 1_000_000,
+          };
+        }
+        return {
+          providerId: 'xd',
+          defaultWindow: 272_000,
+          maxWindow: 1_050_000,
+          modelLimit: null,
+          budget: sessionBudget,
+          budgetCustomized: sessionBudget !== null,
+          defaultEffectiveWindow: 272_000,
+          maxEffectiveWindow: 1_050_000,
+        };
+      },
+      setContextWindowBudget: async (_sessionId: string, budget: number | null) => {
+        sessionBudget = budget;
+      },
       getModelContextLimit: async () => ({
         limit: null,
         isCustomized: false,
-        codexContext: {
-          contextWindow: 272_000,
-          usableContextWindow: 258_400,
-          autoCompactTokenLimit: 244_800,
-          pendingApply: false,
-        },
+        ...(ctx.data.claude
+          ? { compaction: { pct: 90, isCustomized: false } }
+          : {
+              codexContext: {
+                contextWindow: 272_000,
+                usableContextWindow: 258_400,
+                autoCompactTokenLimit: 244_800,
+                pendingApply: false,
+              },
+            }),
       }),
       onProvidersChanged: subscription('providersChanged'),
       usage: {
@@ -63,6 +92,15 @@ mountPage({
                 { minInputTokens: 0, maxInputTokens: 512_000, inputPerMtok: 10 },
                 { minInputTokens: 512_000, inputPerMtok: 20 },
               ],
+            },
+            'claude-opus-4-6': {
+              providerId: 'xd',
+              modelId: 'claude-opus-4-6',
+              currency: 'USD',
+              source: 'gateway',
+              approximate: false,
+              inputPerMtok: 5,
+              outputPerMtok: 25,
             },
           },
         }),
@@ -82,10 +120,10 @@ mountPage({
           reportedOnly={Boolean(ctx.data.usage)}
           sessionId="fixture-session"
           providerId="xd"
-          model={ctx.data.unknown ? 'unknown' : 'fixture-model'}
+          model={ctx.data.unknown ? 'unknown' : ctx.data.claude ? 'claude-opus-4-6' : 'fixture-model'}
           vendorKey={ctx.data.codex ? 'codex' : 'cc'}
-          contextTokens={ctx.data.high ? 250_240 : 32_640}
-          sdkContextWindow={ctx.data.usage === 'missing' ? 0 : 272_000}
+          contextTokens={ctx.data.claude ? 160_000 : ctx.data.high ? 250_240 : 32_640}
+          sdkContextWindow={ctx.data.usage === 'missing' ? 0 : ctx.data.claude ? 400_000 : 272_000}
           disabled={ctx.data.readOnly === true}
           onCompact={!ctx.data.usage && !ctx.data.codex && !ctx.data.readOnly ? forbid('compact') : undefined}
         />

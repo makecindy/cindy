@@ -23,6 +23,7 @@
  */
 
 import type { BotCapabilities, BotProfileUpdatePatch } from './botStore';
+import { modelSelectionPatch } from './botModelChainPatch';
 import { reconcileBotCapabilityList } from '../../../shared/botCapabilitySelection';
 import { extractIpcError } from '../../../shared/ipcError';
 import { readBotProfileSource, BotProfileSourceTooLong } from '../../../shared/botProfileSources';
@@ -177,13 +178,7 @@ export function botSettingsChanges(previous: BotSettingsPayload, next: BotSettin
   // Preserve the route the user picked, even if a concurrent profile read has
   // moved the saved primary while an unchanged selection is awaiting retry.
   if (modelSelection) {
-    for (const key of ['modelChain', 'modelChainOverride', 'modelOverride', 'harness', 'model', 'providerId', 'effort', 'fastMode'] as const)
-      capabilityChanges[key] = capabilities[key];
-    // Retrying the same remote choice must carry its mirror too. Keep ordinary
-    // local saves compatible with hosts that predate the optional location field.
-    if (capabilities.agentDeviceId != null || previous.capabilities.agentDeviceId != null) {
-      capabilityChanges.agentDeviceId = capabilities.agentDeviceId ?? null;
-    }
+    Object.assign(capabilityChanges, modelSelectionPatch(previous.capabilities, capabilities));
   }
   const capabilityBaseline = {
     ...('skills' in changed ? { skills: previous.skills } : {}),

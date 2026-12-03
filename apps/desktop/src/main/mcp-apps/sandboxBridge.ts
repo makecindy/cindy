@@ -49,6 +49,8 @@ window.addEventListener('message',event=>{
   return;
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+ if(message.method==='ui/open-link'&&typeof message.params?.url==='string'&&
+    message.params.url.startsWith('cindy://')&&event.origin!==resourceOrigin)return;
  if(message.method==='ui/initialize'&&initialized){
   generation++;initialized=false;initialToolId=undefined;firstToolStartUntil=undefined;toolActivity(false);
   const current=generation;

@@ -111,6 +111,7 @@ import { mutateAuthorizedPiManagedPackage } from './pi-managed-package-mutation.
 import {
   createPiNativeProviderResolver,
   createPiSubscriptionConnectionReader,
+  readPiBundledModels,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
 } from './piNativeProvidersCore.js';
@@ -181,6 +182,7 @@ const piNativeProviderResolver = createPiNativeProviderResolver({
   readCustomProviderKey: (...args) => readCustomProviderKey(...args),
   ensureSharedGlobalSkills: () => desktopClaudeAuthAdapter.ensureSharedGlobalSkills(),
   ensureManagedOllamaReadyForSession: (input) => ensureManagedOllamaReadyForSession(input),
+  readPiBundledModels: (...args) => readPiBundledModels(...args),
   getUserDataDir: () => app.getPath('userData'),
 });
 

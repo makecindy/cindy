@@ -2,18 +2,25 @@ import { shareAvailabilityRequest as requestAvailability, disableShareAvailabili
 export { disableShareAvailability } from './providerShareAvailabilityTransport.js';
 import {
   classifyStandbySyncFailure,
+  clearStandbyDisabledConvergence,
+  clearStandbyPublishedPolicy,
   expectedErrorsForStandbyProbe,
+  getStandbyPublishedPolicy,
+  isStandbyDisabledConverged,
+  markStandbyDisabledConverged,
+  setStandbyPublishedPolicy,
+  standbyPrepareBackoff,
   standbyPublishBackoff,
 } from './providerShareAvailabilityBackoff.js';
 import { isCrossRegionShare, crossRegionAvailabilityRequest } from './providerShareCrossRegion.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getProviderGroupDirectory } from '../provider-group/runtime.js';
 import { findReceivedShare, providerShareAccessEpoch } from './providerShareGuest.js';
-import { knownStandbyGuests, reconcileStandbyGuest } from './providerShareAvailabilityGuests.js';
+import { pendingCleanupStandbyGuests, reconcileStandbyGuest } from './providerShareAvailabilityGuests.js';
 import { withAvailabilityPolicyLock, rememberAvailabilityShare } from './providerShareAvailabilityPolicy.js';
 import { consistentShareAvailabilityModels, type ShareAvailabilityModel as Model } from './providerShareAvailabilityModels.js';
 /** Offline-owner admission. This contains public identities and grants, never provider credentials. */
-import { createPeerTransferCooldown, parseProviderSharePeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
+import { parseProviderSharePeer, ProviderShareScopeChangedError, type ProviderShareOwned } from '@cindy/device-link';
 import { remoteInvocationModels, supportsSubscriptionFastPolicy, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getDeviceId } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -68,89 +75,148 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
     const key = sharePublishKey(share.shareId);
     const group = readProviderGroup(share.providerId);
     const enabledLocally = !!group && readDeviceLinkSettings().remoteControlEnabled && isRemoteProviderInvocationAllowed(share.providerId);
+    if (enabledLocally) {
+      clearStandbyDisabledConvergence(key);
+    } else if (isStandbyDisabledConverged(key)) {
+      continue;
+    }
     const priorKind = standbyPublishBackoff.kind(key);
-    // Do not delay revoking/emptying an earlier policy because of a prior 400 payload rejection.
-    if (standbyPublishBackoff.remaining(key) > 0 && !(priorKind === 'bad_request' && !enabledLocally)) continue;
+    // Allow a local disable/revocation to break through an earlier enabled-mode
+    // 400/409 window once, while pacing repeated disabled-mode 400/409 failures.
+    const bypassForRevocation = !enabledLocally
+      && (priorKind === 'bad_request' || priorKind === 'conflict')
+      && !standbyPublishBackoff.isDisabledRevocation(key);
+    if (standbyPublishBackoff.remaining(key) > 0 && !bypassForRevocation) continue;
     const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
     let disabling = false;
-    try {
-      const current = await shareAvailabilityRequest<{ revision: number; executors: Executor[] }>(share.shareId, 'policy', {}, false, probeOptions);
-      assertCurrent();
-      const policy: Policy = { revision: 0, executors: [], members: [], allowFast: false, fastRevision: 0, blockedGuestDeviceIds: [...readDeviceLinkSettings().revokedControllers] };
-      if (enabledLocally) {
-        const source = (await getDesktopProviderService().listProviders({ allowSideEffects: false })).find(view => view.id === share.providerId);
+    let previousRevision: number | undefined;
+    let lastEnabled = enabledLocally;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const current = await shareAvailabilityRequest<{ revision: number; executors: Executor[] }>(share.shareId, 'policy', {}, false, probeOptions);
         assertCurrent();
-        if (!source || source.suspended) {
-          disabling = true;
-          await disableShareAvailability(share.shareId);
+        if (attempt > 0 && current.revision === previousRevision) {
+          // Revision did not advance between attempts: deterministic conflict, not a transient CAS race.
+          throw Object.assign(new Error('Standby policy conflict'), { statusCode: 409, code: 'CONFLICT' });
+        }
+        previousRevision = current.revision;
+        const currentGroup = attempt === 0 ? group : readProviderGroup(share.providerId);
+        const currentEnabled = attempt === 0
+          ? enabledLocally
+          : !!currentGroup && readDeviceLinkSettings().remoteControlEnabled && isRemoteProviderInvocationAllowed(share.providerId);
+        lastEnabled = currentEnabled;
+        const policy: Policy = { revision: 0, executors: [], members: [], allowFast: false, fastRevision: 0, blockedGuestDeviceIds: [...readDeviceLinkSettings().revokedControllers] };
+        if (currentEnabled && currentGroup) {
+          const source = (await getDesktopProviderService().listProviders({ allowSideEffects: false })).find(view => view.id === share.providerId);
+          assertCurrent();
+          if (!source || source.suspended) {
+            disabling = true;
+            clearStandbyPublishedPolicy(key);
+            clearStandbyDisabledConvergence(key);
+            await disableShareAvailability(share.shareId);
+            standbyPublishBackoff.success(key);
+            break;
+          }
+          const offered = new Set(Object.values(source.models).flatMap(rows => (rows ?? []).filter(model => !model.disabled).map(model => model.id)));
+          const resolved = await getProviderGroupDirectory().resolveMembers(share.providerId, currentGroup);
+          assertCurrent();
+          for (const row of resolved) {
+            const member = row.member;
+            // Never turn a third-party share or a local-only connection into a standby.
+            if (member.kind !== 'device' || member.paused || !member.agentDeviceId
+              || readDeviceLinkSettings().disabledControlDeviceIds.includes(member.agentDeviceId)) continue;
+            if (row.state === 'offline') {
+              const registered = current.executors.find(target => target.deviceId === member.agentDeviceId && target.providerId === member.providerId);
+              if (registered) policy.executors.push({ ...registered, limit: member.limit });
+              continue;
+            }
+            if (row.state !== 'ok' || !row.view?.connected || row.view.suspended || row.providerContinuity?.stale) continue;
+            const models: Model[] = [];
+            const effectiveView = remoteInvocationModels(row.view);
+            for (const kind of ['claude-code', 'codex', 'pi'] as const) for (const model of effectiveView.models[kind] ?? []) {
+              if (!model.disabled && model.availability !== 'requires_payment'
+                && (!row.view.remoteModelIds || row.view.remoteModelIds.includes(model.id))) {
+                const metadata = Object.fromEntries(['supportsToolCalls', 'reasoningRequired', 'supportsImageInput', 'supportsFastMode', 'supportsUltrafastMode', 'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities'].flatMap(field => {
+                  const value = model[field as keyof CatalogModel]; return value === undefined ? [] : [[field, value]];
+                }));
+                models.push({ kind, id: model.id, name: model.name, ...(Object.keys(metadata).length ? { metadata } : {}), contextWindow: model.contextWindow, efforts: [...model.efforts], defaultEffort: model.defaultEffort });
+              }
+            }
+            if (models.length) policy.executors.push({ deviceId: member.agentDeviceId, providerId: member.providerId, models, limit: member.limit });
+          }
+          const fast = groupFastPolicyStore.outgoing()[share.providerId];
+          policy.fastRevision = fast?.revision ?? 0;
+          policy.allowFast = fast?.allowFast === true && currentGroup.allowFast !== false;
+          // Describe the same effective restriction sent to executors, including
+          // offline registrations. Keep the source catalogs intact so allowing Fast
+          // again cannot hide genuine per-executor capability differences.
+          if (supportsSubscriptionFastPolicy(source) && !policy.allowFast) {
+            policy.executors = policy.executors.map(executor => ({ ...executor,
+              models: executor.models.map(model => ({ ...model,
+                metadata: { ...model.metadata, supportsFastMode: false, supportsUltrafastMode: false },
+              })),
+            }));
+          }
+          policy.executors = consistentShareAvailabilityModels(policy.executors);
+          const ids = [...new Set(policy.executors.flatMap(row => row.models.map(model => model.id)))];
+          policy.members = share.members.flatMap(member => {
+            if (member.status !== 'active') return [];
+            const joinedAt = Date.parse(member.joinedAt);
+            if (!Number.isSafeInteger(joinedAt)) return [];
+            if (!getProviderShareUsageStore()?.memberGenerationReady({ ownerScope: providerShareOwnerKey(),
+              ownerDeviceId: share.hostDeviceId, shareId: share.shareId, memberId: member.memberId }, member.joinedAt)) return [];
+            return [{
+              memberId: member.memberId,
+              joinedAt,
+              models: ids.filter(id => offered.has(id) && remoteModelAccess.allowsDelegatedExecution(share.providerId, id, member.memberId)),
+            }];
+          });
+        }
+        const fingerprint = JSON.stringify(policy);
+        const cached = getStandbyPublishedPolicy(key);
+        if (cached && cached.revision === current.revision && cached.fingerprint === fingerprint) {
           standbyPublishBackoff.success(key);
+          if (!currentEnabled) markStandbyDisabledConverged(key);
+          break;
+        }
+        // CAS prevents a slow catalog read from overwriting a later published revocation.
+        policy.revision = current.revision;
+        if (policy.executors.length > 0 || policy.members.length > 0) {
+          await rememberAvailabilityShare(share.shareId, share.providerId);
+          assertCurrent();
+        }
+        const published = await shareAvailabilityRequest<{ revision?: unknown }>(share.shareId, 'publish', { policy }, false, probeOptions);
+        assertCurrent();
+        if (typeof published?.revision === 'number' && Number.isSafeInteger(published.revision)) {
+          setStandbyPublishedPolicy(key, published.revision, fingerprint);
+        } else {
+          clearStandbyPublishedPolicy(key);
+        }
+        if (!currentEnabled) markStandbyDisabledConverged(key);
+        standbyPublishBackoff.success(key);
+        break;
+      } catch (error) {
+        assertCurrent();
+        if (sharePublishKey(share.shareId) !== key) throw new ProviderShareScopeChangedError();
+        const kind = disabling ? null : classifyStandbySyncFailure(error);
+        if (kind === 'conflict' && attempt === 0 && previousRevision !== undefined) {
+          clearStandbyPublishedPolicy(key);
           continue;
         }
-        const offered = new Set(Object.values(source.models).flatMap(rows => (rows ?? []).filter(model => !model.disabled).map(model => model.id)));
-        const resolved = await getProviderGroupDirectory().resolveMembers(share.providerId, group);
-        assertCurrent();
-        for (const row of resolved) {
-          const member = row.member;
-          // Never turn a third-party share or a local-only connection into a standby.
-          if (member.kind !== 'device' || member.paused || !member.agentDeviceId
-            || readDeviceLinkSettings().disabledControlDeviceIds.includes(member.agentDeviceId)) continue;
-          if (row.state === 'offline') {
-            const registered = current.executors.find(target => target.deviceId === member.agentDeviceId && target.providerId === member.providerId);
-            if (registered) policy.executors.push({ ...registered, limit: member.limit });
-            continue;
-          }
-          if (row.state !== 'ok' || !row.view?.connected || row.view.suspended || row.providerContinuity?.stale) continue;
-          const models: Model[] = [];
-          const effectiveView = remoteInvocationModels(row.view);
-          for (const kind of ['claude-code', 'codex', 'pi'] as const) for (const model of effectiveView.models[kind] ?? []) {
-            if (!model.disabled && model.availability !== 'requires_payment'
-              && (!row.view.remoteModelIds || row.view.remoteModelIds.includes(model.id))) {
-              const metadata = Object.fromEntries(['supportsToolCalls', 'reasoningRequired', 'supportsImageInput', 'supportsFastMode', 'supportsUltrafastMode', 'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities'].flatMap(key => {
-                const value = model[key as keyof CatalogModel]; return value === undefined ? [] : [[key, value]];
-              }));
-              models.push({ kind, id: model.id, name: model.name, ...(Object.keys(metadata).length ? { metadata } : {}), contextWindow: model.contextWindow, efforts: [...model.efforts], defaultEffort: model.defaultEffort });
-            }
-          }
-          if (models.length) policy.executors.push({ deviceId: member.agentDeviceId, providerId: member.providerId, models, limit: member.limit });
+        if (!kind) throw error;
+        clearStandbyPublishedPolicy(key);
+        if (kind === 'not_found' && !lastEnabled) {
+          markStandbyDisabledConverged(key);
+          standbyPublishBackoff.success(key);
+          log.debug('shared standby policy absent while locally disabled', { kind });
+          break;
         }
-        const fast = groupFastPolicyStore.outgoing()[share.providerId];
-        policy.fastRevision = fast?.revision ?? 0;
-        policy.allowFast = fast?.allowFast === true && group.allowFast !== false;
-        // Describe the same effective restriction sent to executors, including
-        // offline registrations. Keep the source catalogs intact so allowing Fast
-        // again cannot hide genuine per-executor capability differences.
-        if (supportsSubscriptionFastPolicy(source) && !policy.allowFast) {
-          policy.executors = policy.executors.map(executor => ({ ...executor,
-            models: executor.models.map(model => ({ ...model,
-              metadata: { ...model.metadata, supportsFastMode: false, supportsUltrafastMode: false },
-            })),
-          }));
-        }
-        policy.executors = consistentShareAvailabilityModels(policy.executors);
-        const ids = [...new Set(policy.executors.flatMap(row => row.models.map(model => model.id)))];
-        policy.members = share.members.filter(member => member.status === 'active'
-          && getProviderShareUsageStore()?.memberGenerationReady({ ownerScope: providerShareOwnerKey(),
-            ownerDeviceId: share.hostDeviceId, shareId: share.shareId, memberId: member.memberId }, member.joinedAt)).map(member => ({
-          memberId: member.memberId, joinedAt: Date.parse(member.joinedAt),
-          models: ids.filter(id => offered.has(id) && remoteModelAccess.allowsDelegatedExecution(share.providerId, id, member.memberId)),
-        }));
+        const state = standbyPublishBackoff.fail(key, kind, { disabledRevocation: !lastEnabled });
+        const details = { kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+        if (state.firstFailure) log.warn('shared standby synchronization unavailable', details);
+        else log.debug('shared standby synchronization still unavailable', details);
+        break;
       }
-      // CAS prevents a slow catalog read from overwriting a later published revocation.
-      policy.revision = current.revision;
-      await rememberAvailabilityShare(share.shareId, share.providerId);
-      assertCurrent();
-      await shareAvailabilityRequest(share.shareId, 'publish', { policy }, false, probeOptions);
-      assertCurrent();
-      standbyPublishBackoff.success(key);
-    } catch (error) {
-      assertCurrent();
-      if (sharePublishKey(share.shareId) !== key) throw new ProviderShareScopeChangedError();
-      const kind = disabling ? null : classifyStandbySyncFailure(error);
-      if (!kind) throw error;
-      const state = standbyPublishBackoff.fail(key, kind);
-      const details = { kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
-      if (state.firstFailure) log.warn('shared standby synchronization unavailable', details);
-      else log.debug('shared standby synchronization still unavailable', details);
     }
   }
 }
@@ -209,13 +275,14 @@ async function readCatalog(shareId: string): Promise<AvailabilityCatalog> {
 }
 
 const preparations = new Map<string, Promise<void>>();
-// Failure pacing only: bounded, in-memory, and never an execution permission.
-const missingStandbyProbes = createPeerTransferCooldown(() => Date.now());
 function standbyProbeKey(controller: string): string {
   return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), controller]);
 }
 /** Called by the executor before admitting the guest. Server response, not guest input, supplies every grant field. */
-export async function prepareShareAvailability(controller: string): Promise<void> {
+export async function prepareShareAvailability(
+  controller: string,
+  options?: { expectedErrors?: readonly { status: number }[] },
+): Promise<void> {
   const peer = parseProviderSharePeer(controller);
   if (peer?.role !== 'guest') return;
   const assertCurrent = captureProviderManagementScope();
@@ -230,7 +297,7 @@ export async function prepareShareAvailability(controller: string): Promise<void
   if (existing) return existing;
   const pending = (async () => {
     let prepared: Preparation;
-    try { prepared = await shareAvailabilityRequest<Preparation>(peer.shareId, 'prepare', { memberId: peer.memberId, guestDeviceId: peer.deviceId }); }
+    try { prepared = await shareAvailabilityRequest<Preparation>(peer.shareId, 'prepare', { memberId: peer.memberId, guestDeviceId: peer.deviceId }, false, options); }
     catch (error) {
       verify();
       if ((error as { code?: unknown })?.code === 'NOT_FOUND') {
@@ -267,7 +334,7 @@ export async function prepareShareAvailability(controller: string): Promise<void
       }, true);
       verify();
     }
-    missingStandbyProbes.success(key);
+    standbyPrepareBackoff.success(key);
   })();
   preparations.set(key, pending);
   try { await pending; } finally { if (preparations.get(key) === pending) preparations.delete(key); }
@@ -312,19 +379,54 @@ export async function beginShareAvailabilityTurn(controller: string, sessionId: 
 
 export async function refreshStandbyGuests(): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
-  for (const controller of knownStandbyGuests()) {
+  // Background refresh only verifies guests holding a live standby lease or an
+  // unfinished cleanup fence (pendingCleanup === true). Dormant historical guests
+  // keep their durable joinedAt fence on disk and are verified synchronously by
+  // foreground prepareShareAvailability before any new admission.
+  const livePeers = new Set<string>();
+  for (const item of delegatedProviderShareLeases()) {
+    if (item.lease.availability) livePeers.add(item.peer);
+  }
+  const pendingCleanupPeers = new Set<string>();
+  let cleanupReadError: unknown;
+  try {
+    for (const controller of pendingCleanupStandbyGuests()) {
+      if (!livePeers.has(controller)) pendingCleanupPeers.add(controller);
+    }
+  } catch (error) {
+    cleanupReadError = error;
+  }
+
+  for (const controller of livePeers) {
     assertCurrent();
     const key = standbyProbeKey(controller);
-    // Live leases keep their existing renewal/revocation checks. A missing
-    // policy without a lease needs only a paced recovery probe, not every event.
-    const live = delegatedProviderShareLeases().some(item => item.peer === controller
-      && item.lease.availability);
-    if (!live && missingStandbyProbes.remaining(key)) continue;
     try { await prepareShareAvailability(controller); }
     catch (error) {
       assertCurrent();
       if (standbyProbeKey(controller) !== key) throw new ProviderShareScopeChangedError();
-      if ((error as { code?: unknown })?.code === 'NOT_FOUND') missingStandbyProbes.fail(key);
+      // A failed read never renews a lease or removes membership history.
+    }
+  }
+
+  if (cleanupReadError) throw cleanupReadError;
+
+  for (const controller of pendingCleanupPeers) {
+    assertCurrent();
+    const key = standbyProbeKey(controller);
+    if (standbyPrepareBackoff.remaining(key) > 0) continue;
+    const priorKind = standbyPrepareBackoff.kind(key);
+    const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
+    try { await prepareShareAvailability(controller, probeOptions); }
+    catch (error) {
+      assertCurrent();
+      if (standbyProbeKey(controller) !== key) throw new ProviderShareScopeChangedError();
+      const kind = classifyStandbySyncFailure(error);
+      if (kind) {
+        const state = standbyPrepareBackoff.fail(key, kind);
+        const details = { action: 'prepare', kind: state.kind, failures: state.failures, backoffMs: state.delayMs, error: String(error) };
+        if (state.firstFailure) log.warn('shared standby guest cleanup unavailable', details);
+        else log.debug('shared standby guest cleanup still unavailable', details);
+      }
       // A failed read never renews a lease or removes membership history.
     }
   }
