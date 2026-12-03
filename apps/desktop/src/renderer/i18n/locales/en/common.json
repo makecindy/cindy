@@ -11241,7 +11241,14 @@
     "confirm": "Continue",
     "migrating": "Migrating data…",
     "failedTitle": "Migration incomplete",
-    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}} — it will retry automatically the next time you sign in."
+    "failedDescription": "The data migration could not be completed this time. You can keep using {{appName}} — it will retry automatically the next time you sign in.",
+    "continueUsing": "Continue Using",
+    "stage": {
+      "db": "Migrating database…",
+      "media": "Migrating media files…",
+      "dialogues": "Migrating chat history…",
+      "browser": "Migrating browser profile…"
+    }
   },
   "splash": {
     "tips": {
@@ -24424,7 +24431,9 @@
       "mcpTokenCopy": "MCP · {{url}} · Credentials can be copied with Keys",
       "checklistDescriptionWithKeys": "Sign-ins and system permissions stay on the original computer; keys are copied only after “{{name}}” allows it. After moving, finish the rest from this list.",
       "partialSections": "Some sections on that computer couldn't be read this time ({{sections}}); only what was read is listed below.",
-      "skillLocalTransfer": "Encrypted transfer from “{{name}}” (confirmed there)"
+      "skillLocalTransfer": "Encrypted transfer from “{{name}}” (confirmed there)",
+      "expandDetails": "Show Details",
+      "collapseDetails": "Hide Details"
     },
     "permissions": {
       "title": "Confirm Plugin Permissions",
@@ -24432,13 +24441,15 @@
       "description_other": "Once installed, the {{count}} plugins below get these permissions. Confirming installs them together.",
       "pluginTitle": "{{name}} · Version {{version}}",
       "confirm_one": "Allow and Install {{count}} Plugin",
-      "confirm_other": "Allow and Install {{count}} Plugins"
+      "confirm_other": "Allow and Install {{count}} Plugins",
+      "skipAll": "Skip Plugins and Continue"
     },
     "running": {
       "progress": "Moving: {{completed}} of {{total}} done",
       "label": "Moving…",
       "confirm": "Select Allow on “{{name}}”.",
-      "confirmCode": "Both computers should show the same code:"
+      "confirmCode": "Both computers should show the same code:",
+      "confirmRemaining": "Expires in {{time}}"
     },
     "done": {
       "summary_one": "Moved {{count}} item from “{{name}}”",
@@ -24451,7 +24462,9 @@
       "checklistDescription": "You can also find this list later in Settings → General.",
       "restartHint": "Some settings take effect after you reopen Cindy.",
       "finish": "Done",
-      "finishReload": "Done and Reload"
+      "finishReload": "Done and Reload",
+      "retryFailed_one": "Retry {{count}} Failed Item",
+      "retryFailed_other": "Retry {{count}} Failed Items"
     },
     "failure": {
       "generic": "Couldn't move it ({{code}})",
@@ -24570,6 +24583,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "{{count}} completed item",
+      "completedGroup_other": "{{count}} completed items",
+      "android-automation": {
+        "title": "Enable Android Device Automation",
+        "detail": "Set up ADB and authorize your Android device on this computer",
+        "action": "Enable"
       }
     },
     "settingsGroups": {
@@ -24709,7 +24729,8 @@
     "legacy": {
       "title": "Your data from the previous version is here",
       "body": "Past sessions, media files and the Agent browser sign-ins have moved to this version and are ready to use.",
-      "note": "Third-party keys and credentials you authorized do not move with the data. Authorize or enter them again in Settings."
+      "note": "Third-party keys and credentials you authorized do not move with the data. Authorize or enter them again in Settings.",
+      "openSettings": "Check Credentials in Settings"
     },
     "intro": {
       "lead": "Cindy is the AI assistant that turns what you have in mind into reality.",
@@ -24734,7 +24755,28 @@
       "manualBody": "If you have used Cindy on another computer, Migration Assistant can copy its plugins, skills, settings and connections to this computer.",
       "done": "Migrated from “{{name}}”",
       "from": "Old computer",
-      "to": "This computer"
+      "to": "This computer",
+      "readyBody": "“{{name}}” is already set up on your account. Migration Assistant can copy its setup to this computer; keys are copied only after you select Allow there.",
+      "unavailableBody": "Other computers on your account are offline or have Remote Connection turned off. Open Cindy on your other computer and check again, or open Migration Assistant.",
+      "startFrom": "Migrate from “{{name}}”",
+      "chooseOther": "Choose Another Computer",
+      "recheck": "Check Again",
+      "finishChecklist_one": "Finish {{count}} Remaining Item",
+      "finishChecklist_other": "Finish {{count}} Remaining Items",
+      "summary": {
+        "plugins_one": "{{count}} plugin",
+        "plugins_other": "{{count}} plugins",
+        "skills_one": "{{count}} skill",
+        "skills_other": "{{count}} skills",
+        "providers_one": "{{count}} provider",
+        "providers_other": "{{count}} providers",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCPs",
+        "sshHosts_one": "{{count}} SSH server",
+        "sshHosts_other": "{{count}} SSH servers",
+        "settings_one": "{{count}} settings group",
+        "settings_other": "{{count}} settings groups"
+      }
     },
     "models": {
       "title": "Give Cindy a model",
@@ -24799,6 +24841,12 @@
       "title": "Get-started guide",
       "description": "See again how to meet Cindy, migrate from another computer, connect a model and bring in existing work.",
       "open": "Open guide"
+    },
+    "offerBanner": {
+      "ready": "“{{name}}” is ready to migrate to this computer.",
+      "generic": "Finish setting up Cindy on this computer.",
+      "migrate": "Migrate Now",
+      "open": "Open Guide"
     }
   },
   "forwardedRequest": {

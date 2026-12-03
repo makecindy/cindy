@@ -11198,7 +11198,14 @@
     "confirm": "续",
     "migrating": "方迁数据，请稍候…",
     "failedTitle": "迁移未毕",
-    "failedDescription": "此番数据迁移未能完成。君仍可续用 {{appName}}，下次登录时将自动再试。"
+    "failedDescription": "此番数据迁移未能完成。君仍可续用 {{appName}}，下次登录时将自动再试。",
+    "continueUsing": "续用",
+    "stage": {
+      "db": "方迁数据库…",
+      "media": "方迁影音卷帙…",
+      "dialogues": "方迁旧日言谈…",
+      "browser": "方迁浏览器登录态…"
+    }
   },
   "splash": {
     "tips": {
@@ -24451,7 +24458,9 @@
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
       "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
       "partialSections": "彼机有部分内容此番未能读取（{{sections}}），下方仅列已读者。",
-      "skillLocalTransfer": "将自「{{name}}」密传至此机（须于彼机允之）"
+      "skillLocalTransfer": "将自「{{name}}」密传至此机（须于彼机允之）",
+      "expandDetails": "展详情",
+      "collapseDetails": "收详情"
     },
     "permissions": {
       "title": "确认法器权限",
@@ -24459,13 +24468,15 @@
       "description_other": "下面 {{count}} 个法器安装后会取得这些权限。确认后会一起安装。",
       "pluginTitle": "{{name}} · 版本 {{version}}",
       "confirm_one": "允许并安装 {{count}} 个法器",
-      "confirm_other": "允许并安装 {{count}} 个法器"
+      "confirm_other": "允许并安装 {{count}} 个法器",
+      "skipAll": "略过法器并续行"
     },
     "running": {
       "progress": "方迁移，已毕 {{completed}} / {{total}} 项",
       "label": "方迁移…",
       "confirm": "请在「{{name}}」上点「允许」。",
-      "confirmCode": "两台电脑显示的校验码应一致："
+      "confirmCode": "两台电脑显示的校验码应一致：",
+      "confirmRemaining": "余 {{time}}"
     },
     "done": {
       "summary_one": "已自「{{name}}」迁入 {{count}} 项",
@@ -24478,7 +24489,9 @@
       "checklistDescription": "此清单日后亦可于「规制 → 通则」中查看。",
       "restartHint": "部分规制须重启 Cindy 后方生效。",
       "finish": "毕",
-      "finishReload": "完成并重载"
+      "finishReload": "完成并重载",
+      "retryFailed_one": "再试未成项（{{count}} 项）",
+      "retryFailed_other": "再试未成项（{{count}} 项）"
     },
     "failure": {
       "generic": "未能迁移（{{code}}）",
@@ -24597,6 +24610,13 @@
         "slack": "Slack",
         "imessage": "iMessage",
         "x": "X"
+      },
+      "completedGroup_one": "已毕 {{count}} 项",
+      "completedGroup_other": "已毕 {{count}} 项",
+      "android-automation": {
+        "title": "开启 Android 设备自动化",
+        "detail": "需要在这台电脑上配置 ADB 并授权 Android 设备",
+        "action": "去开启"
       }
     },
     "settingsGroups": {
@@ -24736,7 +24756,8 @@
     "legacy": {
       "title": "旧版之数据已携至",
       "body": "历史差事、媒体文件与 Agent 浏览器之登录状态已迁至新版，可续用。",
-      "note": "已授权之第三方密钥与凭证不随数据而迁，须于设置中重新授权或填写。"
+      "note": "已授权之第三方密钥与凭证不随数据而迁，须于设置中重新授权或填写。",
+      "openSettings": "赴规制检视凭证"
     },
     "intro": {
       "lead": "Cindy 乃助你心想事成之 AI 助手。",
@@ -24761,7 +24782,28 @@
       "manualBody": "若曾在另一台电脑上用过 Cindy，迁移助理可把它的法器、技艺、设置和连接拷贝到这台电脑。",
       "done": "已自「{{name}}」迁移",
       "from": "旧电脑",
-      "to": "这台电脑"
+      "to": "这台电脑",
+      "readyBody": "察得君名籍下之「{{name}}」已设妥。迁移助理可录其配置至此机；密钥仅于君在彼机点「允许」后方行复制。",
+      "unavailableBody": "君名籍下尚有他机，惟方离线或未启远程连接。可于旧机启 Cindy 后复察，或径启迁移助理。",
+      "startFrom": "自「{{name}}」迁移",
+      "chooseOther": "另择他机",
+      "recheck": "复察",
+      "finishChecklist_one": "依次办理余下 {{count}} 项",
+      "finishChecklist_other": "依次办理余下 {{count}} 项",
+      "summary": {
+        "plugins_one": "{{count}} 法器",
+        "plugins_other": "{{count}} 法器",
+        "skills_one": "{{count}} 技艺",
+        "skills_other": "{{count}} 技艺",
+        "providers_one": "{{count}} 供方",
+        "providers_other": "{{count}} 供方",
+        "mcpServers_one": "{{count}} MCP",
+        "mcpServers_other": "{{count}} MCP",
+        "sshHosts_one": "{{count}} SSH 服务器",
+        "sshHosts_other": "{{count}} SSH 服务器",
+        "settings_one": "{{count}} 组规制",
+        "settings_other": "{{count}} 组规制"
+      }
     },
     "models": {
       "title": "为 Cindy 接上模型",
@@ -24822,6 +24864,12 @@
       "title": "起步引导",
       "description": "重览识 Cindy、自旧电脑迁移、连模型与纳已有之物的引导。",
       "open": "打开引导"
+    },
+    "offerBanner": {
+      "ready": "「{{name}}」已备，可将配置迁至此机。",
+      "generic": "毕此机之初设。",
+      "migrate": "启迁",
+      "open": "启引导"
     }
   },
   "openAiAccountGroup": {
