@@ -294,7 +294,7 @@ function runtimeForActiveOwner(): OwnerRuntime {
       }
       return parseOfferedPluginEngines(reply.result);
     },
-    listReceivedShares: () => getReceivedShares(),
+    listReceivedShares: (options) => getReceivedShares(options?.retainUnavailable ? { retainUnavailable: true } : undefined),
     isMobilePlatform: (platform) => isMobilePlatform(platform),
     captureCandidateScope: () => {
       const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');

@@ -25,6 +25,10 @@ interface HarnessOptions {
   remoteAgentDeviceId?: string | null;
   restarting?: () => boolean;
   isTurnRunning?: () => boolean;
+  getOwnerScope?: () => string | null;
+  onUserEnqueue?: (sessionId: string) => void;
+  emitProjection?: AgentInputCoordinatorDeps['emitProjection'];
+  screenUserMessage?: AgentInputCoordinatorDeps['screenUserMessage'];
   onPeerRecovered?: (deviceId: string, wake: () => void) => () => void;
   isEligible?: (sessionId: string, signal: AbortSignal) => Promise<boolean>;
   now?: () => number;
@@ -41,6 +45,7 @@ function createHarness(opts: HarnessOptions = {}) {
     }),
   );
   const sendToAgent = opts.sendToAgent ?? defaultSend;
+  const emitProjection = opts.emitProjection ?? vi.fn();
   const coordinator = new AgentInputCoordinator({
     sendToAgent,
     steerToAgent: vi.fn(async () => {}),
@@ -51,10 +56,13 @@ function createHarness(opts: HarnessOptions = {}) {
     getSdkSessionId: async () => undefined,
     createUserMessage: vi.fn(async () => ({}) as never),
     touchUserSend: vi.fn(async () => {}),
-    emitProjection: vi.fn(),
+    emitProjection,
+    ...(opts.onUserEnqueue ? { onUserEnqueue: opts.onUserEnqueue } : {}),
+    ...(opts.screenUserMessage ? { screenUserMessage: opts.screenUserMessage } : {}),
     remoteStartupRecovery: {
       isPeerRestarting: opts.restarting ?? (() => false),
       onPeerRecovered: opts.onPeerRecovered ?? (() => () => {}),
+      ...(opts.getOwnerScope ? { getOwnerScope: opts.getOwnerScope } : {}),
       isEligible: opts.isEligible ?? (async () => true),
       ...(opts.now ? { now: opts.now } : {}),
       ...(opts.delayMs ? { delayMs: opts.delayMs } : {}),
@@ -62,7 +70,7 @@ function createHarness(opts: HarnessOptions = {}) {
       ...(opts.clearTimer ? { clearTimer: opts.clearTimer } : {}),
     },
   });
-  return { coordinator, sendToAgent };
+  return { coordinator, sendToAgent, emitProjection };
 }
 
 function remoteItem(clientId: string, agentDeviceId: string | null = 'share:s1') {
@@ -520,6 +528,112 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(coordinator.getProjection('sess-ok').autoResumePending).toBeUndefined();
     expect(coordinator.getProjection('sess-ok').error).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+    coordinator.disposeRemoteStartupRecoveries();
+  });
+
+  // Regression (Carbon P1-2): `autoResumeAttemptToken` must be disjoint (negative), per-session
+  // `sessionTotal` must not bleed across sessions, and token + lease must clear on dispatch
+  // acceptance, thrown `sendToAgent` errors, and `screenUserMessage` blocks.
+  it('clears autoResumeAttemptToken and lease on dispatch acceptance, catch, and screening block without bleeding sessionTotal', async () => {
+    vi.useFakeTimers();
+    let mode: 'fail' | 'dispatch' | 'throw' | 'block' = 'fail';
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      delayMs: () => 1_000,
+      screenUserMessage: async () => (mode === 'block' ? { action: 'block', ghostId: 'g1', ghostName: 'guard', reason: 'blocked' } : { action: 'allow' }),
+      sendToAgent: async () => {
+        if (mode === 'dispatch') return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        if (mode === 'throw') throw new Error('unexpected beforeSend throw');
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] transient', { remoteAgentDeviceId: 'share:s1' });
+      },
+    });
+
+    // Session 1 enters recovery -> negative token, sessionTotal = 1.
+    coordinator.enqueue('sess-tok-1', remoteItem('c-tok-1', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    const token1 = coordinator.getAutoResumeAttemptToken('sess-tok-1');
+    expect(token1).toBeTypeOf('number');
+    expect(token1!).toBeLessThan(0);
+    expect(coordinator.getProjection('sess-tok-1').autoResumePending).toMatchObject({ attempt: 1, sessionTotal: 1 });
+
+    // Dispatch succeeds on retry -> token MUST clear to null (never leaked).
+    mode = 'dispatch';
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(coordinator.getAutoResumeAttemptToken('sess-tok-1')).toBeNull();
+    expect(coordinator.getProjection('sess-tok-1').autoResumePending).toBeUndefined();
+
+    // Session 2 starts fresh -> sessionTotal MUST be 1 (not 2 from Session 1).
+    mode = 'fail';
+    coordinator.enqueue('sess-tok-2', remoteItem('c-tok-2', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection('sess-tok-2').autoResumePending).toMatchObject({ attempt: 1, sessionTotal: 1 });
+    // Retry throws inside sendToAgent -> catch branch clears lease and token cleanly.
+    mode = 'throw';
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(coordinator.getAutoResumeAttemptToken('sess-tok-2')).toBeNull();
+    expect(coordinator.getProjection('sess-tok-2').autoResumePending).toBeUndefined();
+
+    // Session 3 enters recovery then retry is blocked by screenUserMessage -> lease and token clear cleanly.
+    mode = 'fail';
+    coordinator.enqueue('sess-tok-3', remoteItem('c-tok-3', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getAutoResumeAttemptToken('sess-tok-3')).not.toBeNull();
+    mode = 'block';
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(coordinator.getAutoResumeAttemptToken('sess-tok-3')).toBeNull();
+    expect(coordinator.getProjection('sess-tok-3').autoResumePending).toBeUndefined();
+    coordinator.disposeRemoteStartupRecoveries();
+  });
+
+  // Regression (Carbon P1-3): account switch / logout / same-account relogin changes `ownerScope`;
+  // any pending lease must drop silently without calling `emitProjection` or dispatching into the new owner.
+  it('silently drops pending lease across ownerScope change without emitting cross-account projections', async () => {
+    vi.useFakeTimers();
+    let ownerScope: string | null = 'cloud:acct-a:1';
+    let calls = 0;
+    const emitProjection = vi.fn();
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      delayMs: () => 2_000,
+      getOwnerScope: () => ownerScope,
+      emitProjection,
+      sendToAgent: async () => {
+        calls += 1;
+        return createHostSendFailure('LAZY_CREATE_FAILED', '[TIMEOUT] transient', { remoteAgentDeviceId: 'share:s1' });
+      },
+    });
+
+    coordinator.enqueue('sess-owner-a', remoteItem('c-a', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    emitProjection.mockClear();
+
+    // Switch to account B (or logout + relogin same account A with generation 2).
+    ownerScope = 'cloud:acct-a:2';
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toBe(1);
+    expect(emitProjection).not.toHaveBeenCalled();
+    expect(coordinator.getAutoResumeAttemptToken('sess-owner-a')).toBeNull();
+    expect(coordinator.getProjection('sess-owner-a').autoResumePending).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Regression (Carbon P2-2): removing the recovering queue-head must still notify `onUserEnqueue`.
+  it('invokes onUserEnqueue when the user removes a recovering remote startup queue-head', async () => {
+    vi.useFakeTimers();
+    const onUserEnqueue = vi.fn();
+    const { coordinator } = createHarness({
+      remoteAgentDeviceId: 'share:s1',
+      delayMs: () => 5_000,
+      onUserEnqueue,
+    });
+
+    coordinator.enqueue('sess-rm-hook', remoteItem('c-rm-hook', 'share:s1'));
+    await vi.advanceTimersByTimeAsync(0);
+    onUserEnqueue.mockClear();
+    coordinator.remove('sess-rm-hook', 'c-rm-hook');
+    expect(onUserEnqueue).toHaveBeenCalledOnce();
+    expect(onUserEnqueue).toHaveBeenCalledWith('sess-rm-hook');
     coordinator.disposeRemoteStartupRecoveries();
   });
 });

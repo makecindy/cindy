@@ -366,6 +366,12 @@ export function getConfirmedReceivedShareIds(): ReadonlySet<string> | null {
   return new Set(allReceived(rt).map(share => share.shareId));
 }
 
+/** True when this computer explicitly left `shareId` during the current runtime. */
+export function isReceivedShareExplicitlyLeft(shareId: string): boolean {
+  const rt = runtime;
+  return Boolean(rt && current(rt) && rt.leftShareIds.has(shareId));
+}
+
 // ─── 任务绑定 ────────────────────────────────────────────────────
 
 /** 任务记录里表示「Agent 在某个分享者的电脑上」的值。 */
@@ -380,11 +386,16 @@ export function parseProviderShareAgentDeviceId(value: string | null | undefined
   return SHARE_ID.test(shareId) ? shareId : null;
 }
 
-export function findReceivedShare(shareId: string, options?: { existingLease: true }): ProviderShareReceived | null {
+export function findReceivedShare(
+  shareId: string,
+  options?: { existingLease?: true; retainUnavailable?: true },
+): ProviderShareReceived | null {
   if (!runtime || !current(runtime)) return null;
-  if (runtime && isShareLocallyUnavailable(runtime, shareId)) return null;
-  if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
-  if (!options?.existingLease && isCrossRegionShareListUnavailable(shareId)) return null;
+  if (!options?.retainUnavailable) {
+    if (runtime && isShareLocallyUnavailable(runtime, shareId)) return null;
+    if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
+    if (!options?.existingLease && isCrossRegionShareListUnavailable(shareId)) return null;
+  }
   return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
 }
 

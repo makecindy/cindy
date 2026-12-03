@@ -905,8 +905,8 @@ describe('link errors', () => {
 
     let reauthorized = false;
     const sink = collector(randomUUID());
-    const recoverAuthorization = vi.fn(async () => {
-      reauthorized = true;
+    const recoverAuthorization = vi.fn(async (options?: { force?: boolean }) => {
+      if (options?.force) reauthorized = true;
     });
     sink.run.recoverAuthorization = recoverAuthorization;
     const poller = new RemoteAgentPoller(
@@ -920,18 +920,59 @@ describe('link errors', () => {
       () => tracker.wasRecentlyRestarted(peerId),
       (cb) => tracker.onRecovered(peerId, cb),
       () => tracker.noteAuthorized(peerId),
+      () => tracker.noteAuthorized(peerId),
     );
     poller.register(sink.run);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sink.lost).toBeNull();
+    // ACCESS_REVOKED must trigger forced reauthorization (`{ force: true }`) and wake immediately once granted.
     expect(recoverAuthorization).toHaveBeenCalledOnce();
-    expect(tracker.wasRecentlyRestarted(peerId)).toBe(true);
-    // Instant wakeup breaks out of backoff timer immediately and clears grace on poll success.
-    tracker.noteRecovered(peerId);
-    await vi.advanceTimersByTimeAsync(0);
+    expect(recoverAuthorization).toHaveBeenCalledWith({ force: true });
     expect(sink.lost?.reason).toBe('missing');
     expect(poller.size).toBe(0);
     expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
+  });
+
+  // Regression (Carbon P1-1): if forced reauthorization through O returns an authoritative
+  // share revocation (paused/removed/denied), poller must clear restart grace and terminate
+  // immediately instead of looping for 2 minutes.
+  it('terminates immediately and clears restart grace when forced reauthorization returns authoritative revocation', async () => {
+    vi.useFakeTimers();
+    let clock = 1_000;
+    const tracker = createPeerRestartNoticeTracker({ now: () => clock });
+    const peerId = 'ps:share-revoked:exec-1';
+    tracker.noteRestarting(peerId);
+    tracker.noteRecovered(peerId);
+
+    const sink = collector(randomUUID());
+    const recoverAuthorization = vi.fn(async () => {
+      throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
+    });
+    sink.run.recoverAuthorization = recoverAuthorization;
+    sink.run.canRecoverAuthorization = () => true;
+
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('Provider share access is unavailable'), { code: 'ACCESS_REVOKED' });
+    });
+    const poller = new RemoteAgentPoller(
+      invoke,
+      undefined,
+      () => clock,
+      undefined,
+      () => tracker.wasRecentlyRestarted(peerId),
+      (cb) => tracker.onRecovered(peerId, cb),
+      () => tracker.noteAuthorized(peerId),
+      () => tracker.noteAuthorized(peerId),
+    );
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recoverAuthorization).toHaveBeenCalledWith({ force: true });
+    expect(sink.lost?.reason).toBe('read-failed');
+    expect(sink.lost?.error.code).toBe('REMOTE_AGENT_SHARE_PAUSED');
+    expect(poller.size).toBe(0);
+    expect(tracker.wasRecentlyRestarted(peerId)).toBe(false);
+    clock += 60_000;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   // Regression (R6-B #3): after a same-account peer sends `link-close('shutdown')` and

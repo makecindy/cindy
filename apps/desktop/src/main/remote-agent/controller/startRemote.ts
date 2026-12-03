@@ -1110,9 +1110,9 @@ async function prepareAndStartRemoteAgentSession(
       // Codex 经执行环境在本机起的进程还在跑(对方看不到)：拉取时告诉对方，免得被当成闲置收回。
       holdsRemote: () => isCurrent() && relay?.busy() === true,
       canRecoverAuthorization: () => isCurrent() && opened && (deps.canRecoverAuthorization?.() ?? false),
-      recoverAuthorization: async () => {
+      recoverAuthorization: async (options) => {
         const current = () => isCurrent() && opened;
-        if (current()) await deps.reconnectAuthorization?.(current);
+        if (current()) await deps.reconnectAuthorization?.(current, options);
       },
     }, deps.newId, deps.log);
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');

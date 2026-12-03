@@ -110,13 +110,22 @@ vi.mock('../../device-link/providerShareCrossRegion.js', () => ({
   isCrossRegionProviderShareTarget: () => historyCrossRegion(),
   renewCrossRegionProviderShareLink: (...args: unknown[]) => historyOpenLink(...args),
 }));
-const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active',
+const guestPermission = vi.hoisted(() => ({ epoch: 0, status: 'active', unavailable: false, left: false,
+  confirmedIds: null as ReadonlySet<string> | null,
   availabilityOwner: undefined as { hostDeviceId: string; hostOnline: boolean; standbyOnline?: boolean; memberId?: string } | undefined,
   listeners: new Set<() => void>() }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   parseProviderShareAgentDeviceId: (device: string) => device.startsWith('share:') ? device.slice(6) : null,
-  findReceivedShare: () => ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
-  findReceivedShareForExecution: () => ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
+  findReceivedShare: (_shareId: string, opts?: { existingLease?: true; retainUnavailable?: true }) =>
+    (!opts?.retainUnavailable && guestPermission.unavailable) || guestPermission.left
+      ? null
+      : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
+  findReceivedShareForExecution: (_shareId: string, opts?: { existingLease?: true }) =>
+    (!opts?.existingLease && guestPermission.unavailable) || guestPermission.left
+      ? null
+      : ({ status: guestPermission.status, ...guestPermission.availabilityOwner }),
+  getConfirmedReceivedShareIds: () => guestPermission.confirmedIds,
+  isReceivedShareExplicitlyLeft: () => guestPermission.left,
   providerShareAccessEpoch: () => guestPermission.epoch,
   onProviderShareReceivedChanged: (listener: () => void) => { guestPermission.listeners.add(listener); return () => { guestPermission.listeners.delete(listener); }; },
 }));
@@ -5506,6 +5515,64 @@ describe('shared startup lease budget', () => {
     } finally {
       vi.mocked(mockIsPeerRestarting).mockReturnValue(false);
       commitVolatileAppSession(prevSession.mode, prevSession.dataOwnerId);
+    }
+  });
+
+  // Regression (Carbon P1-4): transient list unavailability (`findReceivedShare` returns null while
+  // retained view still has `status === 'active'`) must NOT be misclassified as permanent `'denied'`,
+  // and entering while transiently unavailable must still capture `accessEpoch` so a later bump throws `'denied'`.
+  it('tolerates transient share list unavailability during history locate while unconditionally fencing accessEpoch', async () => {
+    vi.useFakeTimers();
+    let restarting = true;
+    vi.mocked(mockIsPeerRestarting).mockImplementation(() => restarting);
+    const prevUnavailable = guestPermission.unavailable;
+    const prevEpoch = guestPermission.epoch;
+    try {
+      const f = fixture();
+      // Case 1: active at entry, list transiently unavailable mid-retry -> keeps retrying and succeeds when O answers.
+      let calls = 0;
+      historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.op === 'direct-locate') {
+          calls += 1;
+          if (calls <= 2) {
+            guestPermission.unavailable = true;
+            throw Object.assign(new Error('owner restarting'), { code: 'DEVICE_OFFLINE' });
+          }
+          guestPermission.unavailable = false;
+          return { ok: true, result: null };
+        }
+        return { ok: true, result: {} };
+      });
+      const recoveredPromise = authorizeSharedTaskHistory(f.owner, 'sess-transient-list', 'codex', 'm');
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(recoveredPromise).resolves.toMatchObject({ target: f.owner, direct: false });
+      expect(calls).toBeGreaterThanOrEqual(3);
+
+      // Case 2: transiently unavailable at entry -> accessEpoch still captured; bumping epoch aborts with 'denied'.
+      guestPermission.unavailable = true;
+      let calls2 = 0;
+      historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.op === 'direct-locate') {
+          calls2 += 1;
+          throw Object.assign(new Error('owner restarting'), { code: 'INVOKE_TIMEOUT' });
+        }
+        return { ok: true, result: {} };
+      });
+      const pending2 = authorizeSharedTaskHistory(f.owner, 'sess-unavailable-entry', 'codex', 'm')
+        .then(value => ({ value }), error => ({ error }));
+      await vi.advanceTimersByTimeAsync(0);
+      const callsBeforeBump = calls2;
+      guestPermission.epoch += 1;
+      restarting = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const settled2 = await pending2;
+      expect('error' in settled2).toBe(true);
+      expect(String((settled2 as { error: unknown }).error)).toContain('[SHARED_TASK_RECOVERY_denied]');
+      expect(calls2).toBe(callsBeforeBump);
+    } finally {
+      guestPermission.unavailable = prevUnavailable;
+      guestPermission.epoch = prevEpoch;
+      vi.mocked(mockIsPeerRestarting).mockReturnValue(false);
     }
   });
 

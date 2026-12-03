@@ -997,4 +997,22 @@ describe('shared computers that refuse or stay offline', () => {
     remoteControlEnabled = false;
     expect(await directory.probe('mini', '', { agentKind: 'codex', model: 'gpt-5.4' })).toBe('unavailable');
   });
+
+  // Regression (Carbon P2-1): transient received-share list unavailability must yield 'offline'
+  // (keeping bounded waits alive) when the retained view still shows an active share, while
+  // paused or genuinely removed shares remain 'unavailable'.
+  it('treats transiently unavailable retained active shares as offline during live probes', async () => {
+    const retainedActive = share('s-transient', { status: 'active' });
+    const retainedPaused = share('s-paused', { status: 'paused' });
+    const directory = createProviderGroupDirectory(deps({
+      listReceivedShares: (opts) => (opts?.retainUnavailable ? [retainedActive, retainedPaused] : []),
+      readDevicePluginEngines: vi.fn(async () => []),
+    }));
+
+    expect(await directory.probe('share:s-transient', 'openai')).toBe('offline');
+    expect(await directory.probe('share:s-transient', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('offline');
+    expect(await directory.probe('share:s-paused', 'openai')).toBe('unavailable');
+    expect(await directory.probe('share:s-paused', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' })).toBe('unavailable');
+    expect(await directory.probe('share:s-removed', 'openai')).toBe('unavailable');
+  });
 });

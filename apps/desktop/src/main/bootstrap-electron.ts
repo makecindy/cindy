@@ -993,6 +993,7 @@ import {
   flushUsageLimitWaits,
   reconcileScheduledUsageLimitWaits,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
+  disposeRemoteStartupRecoveriesForOwnerBoundary,
   collectAgentInputQueueScanTexts,
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
@@ -2678,6 +2679,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     // 撞上它,先清再关)。
     clearDeferredCodexRestartForOwnerBoundary();
     clearWorkingDirectoryRecoveryForOwnerBoundary();
+    disposeRemoteStartupRecoveriesForOwnerBoundary();
     stopOrcaRemoteWorkersForOwnerBoundary();
     // interrupted-turn-resume:shutdown 批量 close 会话会触发 close teardown 的
     // markSessionTurnEnded,把"边界时还在飞的 turn"伪装成正常收尾 —— 被切换打断的
@@ -11921,6 +11923,7 @@ onQuit(
   'session-active-turn-freeze',
   () => {
     suspendUsageLimitWaits();
+    disposeRemoteStartupRecoveriesForOwnerBoundary();
     freezeSessionActiveTurnMarkers();
     // Fence scheduler completion before process reapers / Maker close emit
     // terminal events. Keep the write alive until the async quit phase drains.

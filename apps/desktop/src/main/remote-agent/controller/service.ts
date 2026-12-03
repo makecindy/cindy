@@ -207,6 +207,7 @@ export function remoteAgentPollerFor(
       canReauthorizeSharedPeerAfterRestart ? () => wasPeerRecentlyRestarted(deviceId) : undefined,
       (listener) => onPeerRestartRecovered(deviceId, listener),
       () => notePeerRestartAuthorized(deviceId),
+      () => notePeerRestartAuthorized(deviceId),
     );
     byDevice.set(deviceId, poller);
   }
@@ -1294,12 +1295,34 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         } } : null;
       };
       if (direct?.identity === directIdentity) direct.probeReconnect = (isCurrent = () => true) => serializeAuthorization(async () => {
+        const isRetryableProbeError = (err: unknown): boolean => {
+          const message = err instanceof Error ? err.message : String(err);
+          return !stopped && (
+            isRetryableLinkError(err)
+            || remoteAgentErrorFrom(err).code === 'REMOTE_AGENT_UNAVAILABLE'
+            || /\[SHARED_TASK_RECOVERY_(?:offline|timeout|relay)\]/.test(message)
+          );
+        };
         try {
           await confirmExistingExecutor(isCurrent);
           return stopped || !isCurrent() ? 'unavailable' : 'ok';
         } catch (error) {
-          return !stopped && (isRetryableLinkError(error) || remoteAgentErrorFrom(error).code === 'REMOTE_AGENT_UNAVAILABLE')
-            ? 'offline' : 'unavailable';
+          const code = (error as { code?: unknown } | null)?.code;
+          const reportedCode = remoteAgentErrorFrom(error).code;
+          const accessRevoked = code === 'ACCESS_REVOKED' || reportedCode === 'ACCESS_REVOKED';
+          if (accessRevoked && canRecoverAuthorization?.() && wasPeerRecentlyRestarted(target)) {
+            // Delegated executor M drops its in-memory grant across restart and rejects
+            // `caps` with ACCESS_REVOKED until O reissues the task grant for M.
+            try {
+              await confirmExistingExecutor(isCurrent, true);
+              return stopped || !isCurrent() ? 'unavailable' : 'ok';
+            } catch (reauthError) {
+              if (isRetryableProbeError(reauthError)) return 'offline';
+              notePeerRestartAuthorized(target);
+              return 'unavailable';
+            }
+          }
+          return isRetryableProbeError(error) ? 'offline' : 'unavailable';
         }
       });
       const canRenew = () => {

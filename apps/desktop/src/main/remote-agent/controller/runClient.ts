@@ -119,7 +119,7 @@ export interface RemoteAgentRunHandlers {
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
   onSend?(): void;
-  recoverAuthorization?(): Promise<void>;
+  recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
 }
 
@@ -197,8 +197,8 @@ export class RemoteAgentRunClient implements PolledRun {
     });
   }
 
-  async recoverAuthorization(): Promise<void> {
-    if (!this.closed) await this.handlers.recoverAuthorization?.();
+  async recoverAuthorization(options?: { force?: boolean }): Promise<void> {
+    if (!this.closed) await this.handlers.recoverAuthorization?.(options);
   }
 
   canRecoverAuthorization(): boolean {

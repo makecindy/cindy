@@ -5519,6 +5519,10 @@ export function clearWorkingDirectoryRecoveryForOwnerBoundary(): void {
   workingDirectoryRecovery.clear();
 }
 
+export function disposeRemoteStartupRecoveriesForOwnerBoundary(): void {
+  agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
+}
+
 /**
  * Goal / IM / scheduler 直发 `Session.send()` 的 deferred agent-switch 锁桥。
  *
@@ -22814,6 +22818,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       isPeerRestarting,
       onPeerRecovered: onPeerRestartRecovered,
+      getOwnerScope: () => (isAppSessionBoundaryPending() ? null : activeOwnerScopeKey()),
       isEligible: async (sessionId, signal) => {
         if (signal.aborted) return false;
         const row = await readRemoteRestartSessionRow(sessionId).catch(() => null);

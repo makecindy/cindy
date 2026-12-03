@@ -7,7 +7,13 @@ import { parseProviderShareAgentDeviceId } from '../../device-link/providerShare
 import { RemoteAgentRunClient, remoteAgentInvoker } from './runClient.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
-import { findReceivedShare, findReceivedShareForExecution, providerShareAccessEpoch } from '../../device-link/providerShareGuest.js';
+import {
+  findReceivedShare,
+  findReceivedShareForExecution,
+  getConfirmedReceivedShareIds,
+  isReceivedShareExplicitlyLeft,
+  providerShareAccessEpoch,
+} from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
 import {
   attachStartupReplayScope,
@@ -61,9 +67,14 @@ function captureShareAuthorizationFence(
   const targetCloseEpoch = options?.targetCloseEpoch;
   const owner = activeOwnerScopeKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
-  const share = findReceivedShare(shareId);
-  const accessEpoch = share?.status === 'active' ? providerShareAccessEpoch(shareId) : undefined;
-  const memberId = share?.status === 'active' ? share.memberId : undefined;
+  // Unconditionally capture `accessEpoch` at entry even if the share list is
+  // transiently unavailable, so any subsequent pause/removal/memberId change
+  // still trips the fence. Check retained shares (not `findReceivedShare`) so
+  // transient list refresh outages or O restarting are never misclassified as
+  // permanent `'denied'`.
+  const accessEpoch = providerShareAccessEpoch(shareId);
+  const initialShare = findReceivedShare(shareId, { retainUnavailable: true });
+  const memberId = initialShare?.status === 'active' ? initialShare.memberId : undefined;
   return () => {
     signal?.throwIfAborted();
     if (retainedWindow && !retainedWindow.current()) {
@@ -73,11 +84,19 @@ function captureShareAuthorizationFence(
       || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
       throw sharedTaskRecoveryError('authorization', 'denied');
     }
-    if (accessEpoch !== undefined) {
-      const currentShare = findReceivedShare(shareId);
-      if (currentShare?.status !== 'active'
-        || providerShareAccessEpoch(shareId) !== accessEpoch
-        || (memberId !== undefined && currentShare.memberId !== memberId)) {
+    if (providerShareAccessEpoch(shareId) !== accessEpoch) {
+      throw sharedTaskRecoveryError('authorization', 'denied');
+    }
+    const retainedShare = findReceivedShare(shareId, { retainUnavailable: true });
+    if (retainedShare) {
+      if (retainedShare.status !== 'active'
+        || (memberId !== undefined && retainedShare.memberId !== memberId)) {
+        throw sharedTaskRecoveryError('authorization', 'denied');
+      }
+    } else {
+      const left = typeof isReceivedShareExplicitlyLeft === 'function' && isReceivedShareExplicitlyLeft(shareId);
+      const confirmed = typeof getConfirmedReceivedShareIds === 'function' ? getConfirmedReceivedShareIds() : null;
+      if (left || (confirmed !== null && !confirmed.has(shareId))) {
         throw sharedTaskRecoveryError('authorization', 'denied');
       }
     }

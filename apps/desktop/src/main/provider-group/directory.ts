@@ -43,7 +43,7 @@ export interface ProviderGroupDirectoryDeps {
     Promise<{ views: ProviderView[]; stale: boolean; remainingMs?: number }>;
   /** Live plugin engine catalog read for probing remote `acp` plugin engines (own computer or share). */
   readDevicePluginEngines?(agentDeviceId: string, options?: { live: true }): Promise<PluginEngineView[]>;
-  listReceivedShares(): readonly ProviderShareReceived[];
+  listReceivedShares(options?: { retainUnavailable?: true }): readonly ProviderShareReceived[];
   isMobilePlatform(platform: string | null): boolean;
   /** Captures the owner and service endpoint for the entire add-computer query. */
   captureCandidateScope?(): () => boolean;
@@ -317,7 +317,16 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     const share = deps.listReceivedShares().find((s) => s.shareId === shareId);
     // 分享来的电脑只用分享者的昵称称呼，不用电脑名(provider-sharing.md §6)：服务端仍存着旧链接的电脑名，
     // 旧版本加入时的快照(member.label)也可能是电脑名，都不再用。
-    if (!share) return { member, label: '', state: 'unavailable', reason: 'share-removed' };
+    if (!share) {
+      if (options?.live) {
+        const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
+        if (retained?.status === 'active') {
+          const ownerName = retained.owner.displayName;
+          return { member, label: ownerName, ownerName, state: 'offline' };
+        }
+      }
+      return { member, label: '', state: 'unavailable', reason: 'share-removed' };
+    }
     const ownerName = share.owner.displayName;
     const label = ownerName;
     if (share.status === 'paused') return { member, label, ownerName, state: 'unavailable', reason: 'share-paused' };
@@ -560,7 +569,11 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
         if (share) {
           const shareId = agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length);
           const received = deps.listReceivedShares().find((s) => s.shareId === shareId);
-          if (!received || received.status === 'paused') return 'unavailable';
+          if (!received) {
+            const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
+            return retained?.status === 'active' ? 'offline' : 'unavailable';
+          }
+          if (received.status === 'paused') return 'unavailable';
           noteShareOnline(shareId, received.hostOnline);
         } else {
           devices = null;

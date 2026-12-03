@@ -62,7 +62,7 @@ export interface PolledRun {
   /** 本机还有这个任务的工作在进行、对方看不到(拉取时报 hold，对方不按闲置收回)。 */
   holdsRemote?(): boolean;
   /** Revalidate a direct-share grant through its owner, only during an existing outage. */
-  recoverAuthorization?(): Promise<void>;
+  recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   /** True only when this run can genuinely reinstall a direct-share grant (active share + same executor + unexpired lease). */
   canRecoverAuthorization?(): boolean;
 }
@@ -108,6 +108,30 @@ export function isSharedTaskAuthorizationDenied(error: unknown): boolean {
   return /\[REMOTE_AGENT_INVALID\] this shared task is not authorized on this computer/i.test(message);
 }
 
+function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
+  const info = remoteAgentErrorFrom(error);
+  const rawCode = (error as { code?: unknown } | null)?.code;
+  const code = typeof rawCode === 'string' && rawCode !== 'IPC_ERROR' ? rawCode : info.code;
+  if (
+    code === 'ACCESS_REVOKED'
+    || code === 'REMOTE_DISABLED'
+    || code === 'REMOTE_AGENT_ACCESS_DENIED'
+    || code === 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED'
+    || code === 'REMOTE_AGENT_SHARE_PAUSED'
+    || code === 'REMOTE_AGENT_SHARE_REMOVED'
+    || code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
+    || code === 'REMOTE_AGENT_EXPIRED'
+    || code === 'SHARED_TASK_RECOVERY_denied'
+  ) {
+    return true;
+  }
+  return /\[(?:ACCESS_REVOKED|REMOTE_DISABLED|REMOTE_AGENT_ACCESS_DENIED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_SHARE_PAUSED|REMOTE_AGENT_SHARE_REMOVED|REMOTE_AGENT_SHARE_LEGACY_DISABLED|REMOTE_AGENT_EXPIRED|SHARED_TASK_RECOVERY_denied)\]/i.test(
+    info.message,
+  );
+}
+
+const MAX_COMPLETED_FORCED_REAUTH_PER_OUTAGE = 2;
+
 export class RemoteAgentPoller {
   private readonly entries = new Map<string, Entry>();
   private inflight = 0;
@@ -117,6 +141,7 @@ export class RemoteAgentPoller {
   private congestedSince: number | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
+  private readonly completedForcedReauth = new WeakMap<PolledRun, number>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private rotation = 0;
   private emptyFastStreak = 0;
@@ -134,6 +159,7 @@ export class RemoteAgentPoller {
     private readonly isPeerRestarting?: () => boolean,
     private readonly onPeerRecovered?: (listener: () => void) => () => void,
     private readonly onPollSucceeded?: () => void,
+    private readonly onAuthoritativeShareRevoked?: () => void,
   ) {}
 
   /** 开始拉取一个任务(游标从 0 开始)。 */
@@ -253,6 +279,10 @@ export class RemoteAgentPoller {
       this.unreachableSince = null;
       this.congestedSince = null;
       this.attempt = 0;
+      for (const { runId } of wanted) {
+        const entry = this.entries.get(runId);
+        if (entry) this.completedForcedReauth.delete(entry.run);
+      }
       this.onPollSucceeded?.();
       const delivered = this.apply(wanted, result);
       if (!delivered && this.now() - startedAt < EMPTY_FAST_MS) this.emptyFastStreak += 1;
@@ -433,12 +463,29 @@ export class RemoteAgentPoller {
       for (const { runId } of wanted) {
         const run = this.entries.get(runId)?.run;
         if (!run?.recoverAuthorization || this.recoveringAuthorization.has(run)) continue;
+        const forceReauth = accessRevoked
+          && (this.completedForcedReauth.get(run) ?? 0) < MAX_COMPLETED_FORCED_REAUTH_PER_OUTAGE;
+        if (accessRevoked && !forceReauth) continue;
         this.recoveringAuthorization.add(run);
         // Do not await authorization: the poll deadline and per-task lease expiry
         // must still fire if O or M never answers. A grant alone is not poll success.
         void Promise.resolve().then(() => {
-          if (this.entries.get(runId)?.run === run) return run.recoverAuthorization!();
-        }).catch(() => undefined).finally(() => this.recoveringAuthorization.delete(run));
+          if (this.entries.get(runId)?.run === run) {
+            return run.recoverAuthorization!(forceReauth ? { force: true } : undefined);
+          }
+        }).then(() => {
+          if (!forceReauth || this.entries.get(runId)?.run !== run) return;
+          this.completedForcedReauth.set(run, (this.completedForcedReauth.get(run) ?? 0) + 1);
+          this.wake();
+        }).catch((authErr: unknown) => {
+          const entry = this.entries.get(runId);
+          if (!entry || entry.run !== run) return;
+          if (isAuthoritativeShareAuthRevocation(authErr) || run.canRecoverAuthorization?.() === false) {
+            this.onAuthoritativeShareRevoked?.();
+            this.lose(entry, 'read-failed', remoteAgentErrorFrom(authErr));
+            this.ensureAfterReturn();
+          }
+        }).finally(() => this.recoveringAuthorization.delete(run));
       }
     }
     this.attempt += 1;
