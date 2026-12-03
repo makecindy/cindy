@@ -40,10 +40,13 @@ const peerSession = vi.hoisted(() => ({ current: null as null | {
 // A native Agent-Net socket for the Provider's main connection (the network-change case below); null keeps the real runtime.
 const agentNetPrimary = vi.hoisted(() => ({ socket: null as null | object }));
 const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
+// What this phone's Agent-Net directory says about a computer (mobileAgentNetPeerState); unset keeps the real runtime.
+const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
 vi.mock('../device-link/agentNetRuntime', async original => {
   const actual = await original<typeof import('../device-link/agentNetRuntime')>();
   return {
     ...actual,
+    mobileAgentNetPeerState: (peer: string) => agentNetPeerStates.get(peer) ?? actual.mobileAgentNetPeerState(peer),
     mobileAgentNetSession: (peer: string) => peer === 'host' ? peerSession.current : null,
     notifyMobileAgentNetNetworkChanged: agentNetNetworkChanged,
     isMobileAgentNetActive: () => agentNetPrimary.socket !== null || actual.isMobileAgentNetActive(),
@@ -2590,5 +2593,100 @@ describe('Provider history handshake lifetime', () => {
     await act(async () => { open.resolve(accepted(supported)); await Promise.all(pending); });
     expect(client.invoke).toHaveBeenCalledTimes(4);
     expect(client.openLink).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Basis: Nara #100 / #88 (2026-12-02 iOS resume logs): an Agent-Net connection to a computer drops while the computer stays
+// online in the directory; the socket reports it offline (`presence(false)` before its path ends) and dials it again. The
+// phone failed every request in that second at once with DEVICE_OFFLINE (SYNC_DEVICE_OFFLINE / the retry loop), although the
+// computer was back right after.
+// Coverage gap: existing Provider tests only use relay presence (no Agent-Net directory), where offline fails fast.
+// Minimal failing input: host online, then offline presence while Agent-Net still has it online, then invoke; presence
+// online 300 ms later. Before the fix the invoke rejects DEVICE_OFFLINE at once and is never sent.
+// Contrast rows keep fast failure: directory offline, control turned off, wait bound, account switch and revocation.
+// Tier: unit/jsdom, real Provider and invoke path, fake transport boundary.
+describe('Provider Agent-Net peer redial window', () => {
+  const hostOnline = {
+    deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+    online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+  } as const;
+  // Production order of a dropped connection: the socket reports offline (remote control masked), then dials again.
+  const dropped = { ...hostOnline, online: false, remoteControlEnabled: false } as const;
+  async function startDropped() {
+    vi.useFakeTimers();
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); });
+    agentNetPeerStates.set('host', 'online');
+    await act(async () => { client.presenceChanged(dropped); });
+    let settled: unknown;
+    let done = false;
+    await act(async () => {
+      void context.invoke('host', 'maker:send', []).then(
+        value => { settled = value; done = true; }, error => { settled = error; done = true; });
+    });
+    return { client, result: () => ({ done, settled }) };
+  }
+  const sends = (client: (typeof transport.clients)[number]) =>
+    client.invoke.mock.calls.filter(([deviceId, payload]) => deviceId === 'host' && payload.channel === 'maker:send');
+  afterEach(() => {
+    agentNetPeerStates.clear();
+    revokedDevicesStore.clearAll();
+    vi.useRealTimers();
+  });
+
+  it('waits for the redial and sends the request once the computer is back', async () => {
+    const { client, result } = await startDropped();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result().done).toBe(false);
+    expect(sends(client)).toHaveLength(0);
+    await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toEqual({ done: true, settled: 'history page' });
+    expect(sends(client)).toHaveLength(1);
+  });
+
+  it.each([
+    ['the directory reports it offline', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
+      agentNetPeerStates.set('host', 'offline');
+      client.presenceChanged(dropped);
+    }],
+    ['its owner turns remote control off', 'REMOTE_DISABLED', (client: (typeof transport.clients)[number]) => {
+      client.presenceChanged({ ...hostOnline, remoteControlEnabled: false });
+    }],
+    ['its access is revoked', 'DEVICE_OFFLINE', (client: (typeof transport.clients)[number]) => {
+      // The production revocation notice reaches the Provider as an ACCESS_REVOKED link-close frame.
+      client.frame({ v: 1, kind: 'link-close', src: 'host', payload: { reason: 'revoked' } } as never);
+    }],
+  ] as const)('stops waiting at once when %s', async (_name, code, change) => {
+    const { client, result } = await startDropped();
+    await act(async () => { change(client); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toMatchObject({ done: true, settled: { code } });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('fails as before after the bounded wait', async () => {
+    const { client, result } = await startDropped();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+    expect(result().done).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'DEVICE_OFFLINE' } });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('never moves a waiting request to the next account', async () => {
+    setMobileAuthOwner('owner-a');
+    const { client, result } = await startDropped();
+    await act(async () => { setMobileAuthOwner('owner-b'); await vi.advanceTimersByTimeAsync(0); });
+    expect(result()).toMatchObject({ done: true, settled: { code: 'NOT_CONNECTED' } });
+    await act(async () => { client.presenceChanged(hostOnline); await vi.advanceTimersByTimeAsync(0); });
+    expect(sends(client)).toHaveLength(0);
+  });
+
+  it('does not wait when Agent-Net never had the computer online', async () => {
+    vi.useFakeTimers();
+    const client = transport.clients[0];
+    await act(async () => { client.presenceChanged(hostOnline); client.presenceChanged(dropped); });
+    let error: unknown;
+    await act(async () => { error = await context.invoke('host', 'maker:send', []).catch(e => e); });
+    expect(error).toMatchObject({ code: 'DEVICE_OFFLINE' });
   });
 });
