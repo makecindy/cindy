@@ -265,10 +265,10 @@ function WorkerAvatar({
         color, running && 'session-status-breathing',
       )} aria-hidden>
         {icon ? (
-          modelGroupRouteName ? <RouteSourceMark markSize={routeMarkSize}>{icon}</RouteSourceMark>
+          modelGroupRouteName ? <RouteSourceMark markSize={routeMarkSize} compact={compact}>{icon}</RouteSourceMark>
             : hasRemoteMark ? <RemoteSourceMark markSize={markSize}>{icon}</RemoteSourceMark> : icon
         ) : modelGroupRouteName ? (
-          <RouteSourceMark markSize={routeMarkSize}>
+          <RouteSourceMark markSize={routeMarkSize} compact={compact}>
             <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
               size={markSize} className={color} iconDataUrl={plugin.iconDataUrl} />
           </RouteSourceMark>
