@@ -836,6 +836,7 @@ import { registerRemoteResourcesIpc } from './device-link/remoteResourcesIpc';
 // worktree-parallel-sessions: IPC 注册 + close-session 内的 fire-and-forget 删除钩子
 import {
   registerWorktreeIpc,
+  runIdleWorktreeAutoCleanupIfEnabled,
   configureWorktreeStoreDbSync,
   WorktreeManager,
   WorktreePool,
@@ -12551,6 +12552,11 @@ function startReadyWorktreeMaintenance(): void {
       await reconcileSavepointRefsForDeletedSessions().catch((error) =>
         dbClientLog.warn('savepoint reconcile postponed', error),
       );
+      if (isReady() && tryGetDbClient() === db) {
+        await runIdleWorktreeAutoCleanupIfEnabled().catch((error) =>
+          dbClientLog.warn('idle worktree auto-cleanup postponed', error),
+        );
+      }
       if (tryGetDbClient() === db) lastWorktreeMaintenanceDb = db;
     },
     recycleCurrentSession: (sessionId, status) =>

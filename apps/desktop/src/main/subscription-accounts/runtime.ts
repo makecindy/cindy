@@ -2620,9 +2620,14 @@ export async function readSubscriptionSessionAccount(
   if (
     !config || index < 0 ||
     (binding.accountId === 'default' && !defaultAccountBound(provider))
-  )
+  ) {
+    const destination = pinnedLegacyAccountId ? accountProviderId(provider, binding.accountId)
+      : options.remote && keys.routeProviderId && keys.model ? requestedRoute : undefined;
+    const replacement = destination && await canReplace(binding.accountId, pinnedLegacyAccountId ? undefined : destination)
+      && resolveBinding()?.accountId === binding.accountId;
     return { providerId: provider, state: 'unavailable', ...routeEcho,
-      ...(pinnedLegacyAccountId && await canReplace(binding.accountId) ? { replacementProviderId: accountProviderId(provider, binding.accountId) } : {}) };
+      ...(replacement ? { replacementProviderId: destination } : {}) };
+  }
   const info = await snapshot(state, provider, config.id);
   assertOwner(state);
   const usage = providerGroupMemberUsageState(
@@ -2691,8 +2696,12 @@ export async function canSwitchHostedSubscriptionAccount(
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
   }, { remote: true });
-  return view.state === 'bound' && view.account.blocked === true && view.account.switchAvailable === true
-    && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  if (view.state === 'bound') {
+    return (view.account.blocked === true || view.account.paused === true)
+      && view.account.switchAvailable === true
+      && (!view.replacementProviderId || view.replacementProviderId === providerId);
+  }
+  return view.state === 'unavailable' && view.replacementProviderId === providerId;
 }
 
 export async function readSubscriptionPoolUsage(
@@ -3733,12 +3742,12 @@ export async function acquireSubscriptionAccount(
       return;
     }
     if (!current || disconnectedFor(current, provider, selected) || !current.accounts.some((a) => a.id === selected))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     if (createdImage && (accountProviderId('openai', selected) !== providerId
       || !resolveSubscriptionPoolProvider(providerId)?.created))
       throw new Error('Subscription image account was moved or disconnected');
     if (selected === 'default' && !defaultAccountBound(provider))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
     const imported = provider === 'openai' ? readLegacyCodexProviderId(selected) : undefined;
     if (imported && (options.remote || modelSwitch || createdImage)
       && !legacyCodexAccountCanRun(imported, createdImage ? subscriptionImageModelId(imported) : targetModel, {
@@ -3758,7 +3767,7 @@ export async function acquireSubscriptionAccount(
       verifyLinkedLogin: async () => {
         assertCurrent();
         const linked = readPool(provider)?.accounts.find(account => account.id === selected)?.linkedLogin;
-        if (!linked) throw new Error('Subscription account was disconnected');
+        if (!linked) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
         const current = await readExistingLogin(provider, linked.directory);
         assertCurrent();
         if (!current || current.login.identity.toLowerCase() !== linked.identity.toLowerCase()
@@ -3774,7 +3783,7 @@ export async function acquireSubscriptionAccount(
       assertCurrent(requestedModel, requestedModel !== undefined && requestedModel !== currentModel);
       const account = api ? apiKeyPoolMember(selected) : readPool(provider)?.accounts.find(a => a.id === selected);
       if (account?.paused)
-        throw new Error('The task subscription account is disabled; retry to switch accounts');
+        throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
       if (api && isOpenAiGroupAccountUnavailable(api.connectionId, agent))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable');
       if ([...state.logins].some(([key, login]) => key.startsWith(provider + ':') && login.accountId === selected))
@@ -3786,6 +3795,25 @@ export async function acquireSubscriptionAccount(
         if (!confirmed?.auth.authenticated
           || confirmed.auth.identity?.trim().toLowerCase() !== expected.toLowerCase())
           throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+      }
+      // Claude Extra Usage / Usage Credits: never dispatch a new turn on a live handle whose
+      // plan window is already exhausted (100% or active overage). Anthropic does not return 429
+      // when Extra Usage is enabled, so pre-dispatch enforcement is required to avoid silent credit burn.
+      if (!control && !api && provider === 'anthropic') {
+        const cached = state.cache.get(keyOf(provider, selected));
+        if (cached && !cached.unavailable) {
+          const usage = providerGroupMemberUsageState(
+            cached.usage ?? {},
+            requestedModel ?? currentModel,
+            Date.now(),
+            'claude-code',
+          );
+          if (usage.limited) {
+            const reset = usage.resetAtMs;
+            throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
+              + (reset && Number.isFinite(reset) && reset > Date.now() ? `\nresetAtMs=${reset}` : ''));
+          }
+        }
       }
     },
     accountId: selected,

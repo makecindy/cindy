@@ -94,6 +94,8 @@ import {
   useOfflineInboxIntent,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
+import { canQueueOfflineSessionArchive } from './lib/offlineSessionArchive';
+import { isOfflineArchiveIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { Tip } from '@/components/ui/tooltip';
 import { Spinner } from '@/components/ui/spinner';
 import { TaskTagDots, TaskTagMenuSection, TaskTagEditor } from '@/features/task-tags/TaskTags';
@@ -180,7 +182,7 @@ export function SessionContentHeader({
   // 或存量半移动行的会话，不能靠 cwd 猜归属。
   const { confirm: confirmDialog } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
-  const { runSessionAction, unarchiveSession } = useSessionLifecycleActions();
+  const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions();
   const { mode: taskListMode } = useTaskListMode();
   const markSessionsRead = useMarkSessionsRead();
 
@@ -198,8 +200,10 @@ export function SessionContentHeader({
     Boolean(session.deviceLinkDeviceId) &&
     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
     isRemoteSessionWriteBlocked(session);
+  // Explicit archive of an offline computer's task is queued and replayed on reconnect.
+  const canQueueOfflineArchive = !readOnly && !sharedGuest && canQueueOfflineSessionArchive(session);
   const canUndoOfflineComplete =
-    isArchived && canOfflineInboxQueue && offlineInboxIntent?.kind === 'complete';
+    isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
   // 「移动到项目」/「导出会话…」可见性与 SessionItem 同条件。
   const canMoveToProject =
     !isEmpty && !session.remoteHostId && !session.deviceLinkDeviceId && !isArchived;
@@ -478,6 +482,10 @@ export function SessionContentHeader({
    * activeSessionId 传 session.id —— archive 后跳 /cc-agent/new、delete 后
    * 优先跳到侧边栏相邻会话，没有相邻项才回新建页。 */
   const handleArchive = useCallback(async (action: 'archive' | 'complete' = 'archive') => {
+    if (remoteWritesBlocked && action === 'archive' && canQueueOfflineArchive) {
+      await queueOfflineArchive(session, session.id);
+      return;
+    }
     if (remoteWritesBlocked) {
       showRemoteWriteBlockedToast();
       return;
@@ -531,8 +539,10 @@ export function SessionContentHeader({
       },
     });
   }, [
+    canQueueOfflineArchive,
     confirmTaskArchive,
     markSessionsRead,
+    queueOfflineArchive,
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
@@ -861,6 +871,7 @@ export function SessionContentHeader({
             snoozeAction={!isArchived && !sharedGuest && !isInboxWorking ? snoozeAction : undefined}
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !isInboxWorking}
             allowUnarchiveWhenWriteBlocked={canUndoOfflineComplete}
+            allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}

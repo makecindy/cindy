@@ -13,6 +13,7 @@ import { resolvePnpmInvocation } from "./shared/pnpm-invocation.mjs";
 import {
 	acquireTestGateLock,
 	shouldUseTestGateLock,
+	TEST_GATE_LOCK_ENV,
 } from "./test-gate-lock.mjs";
 import { createRelatedUnitPlan } from "./test-related.mjs";
 
@@ -922,7 +923,7 @@ export async function runPlannedTests({
 					invocation.args,
 					{
 						cwd,
-						env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+						env: createChildTestEnv(invocation.env),
 						shell: invocation.shell,
 						windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 						stdout: reporter ? null : undefined,
@@ -970,7 +971,7 @@ export async function runPlannedTests({
 				invocation.args,
 				{
 					cwd,
-					env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+					env: createChildTestEnv(invocation.env),
 					shell: invocation.shell,
 					windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 					stdout: reporter ? null : undefined,
@@ -1038,6 +1039,14 @@ export function createRepoGitRunner(root = ROOT) {
 		});
 }
 
+export function createChildTestEnv(extraEnv, baseEnv = process.env) {
+	const env = { ...baseEnv, ...extraEnv };
+	for (const key of Object.keys(env)) {
+		if (key.toUpperCase() === TEST_GATE_LOCK_ENV) delete env[key];
+	}
+	return env;
+}
+
 export async function runRootTestRunner({
 	root = ROOT,
 	runCommandImpl = runCommand,
@@ -1051,7 +1060,7 @@ export async function runRootTestRunner({
 		invocation.args,
 		{
 			cwd: root,
-			env: invocation.env ? { ...process.env, ...invocation.env } : undefined,
+			env: createChildTestEnv(invocation.env),
 			shell: invocation.shell,
 			windowsVerbatimArguments: invocation.windowsVerbatimArguments,
 		},
