@@ -1021,10 +1021,10 @@
     },
     "ai": {
       "ask": "Ask {{appName}}",
-      "attach": "Add to Composer",
+      "attach": "Add to composer",
       "translate": "Translate",
       "explain": "Explain",
-      "extract": "Extract Text"
+      "extract": "Extract text"
     },
     "size": {
       "stroke": {
