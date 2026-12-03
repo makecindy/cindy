@@ -244,6 +244,8 @@ const hostDiagnosticsLogsOptionsSchema = z.object({
 
 export function createSessionHandoffHandler(deps: {
   send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult>;
+  /** Host-only, after authenticating an existing task's inbound message. */
+  sendTaskReturn?(params: SessionHandoffSendParams, assertAccess: () => void): Promise<SessionHandoffSendResult>;
   create?: ReturnType<typeof createRemoteSessionOpener>;
   supportsPluginEngineCreate?: boolean;
   supportsAsyncWorktreeCreate?: boolean;
@@ -286,8 +288,10 @@ export function createSessionHandoffHandler(deps: {
     const receiptId = boundedString(request.taskActionReceipt, 'taskActionReceipt', 128);
     for (const [key, expires] of claimed) if (expires <= Date.now()) claimed.delete(key);
     const claimKey = JSON.stringify([controllerDeviceId, receiptId]);
-    if (claimed.has(claimKey) || claimed.size >= 1024)
-      return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Task action already claimed or pending limit reached; inspect the target before retrying.' };
+    if (claimed.has(claimKey))
+      return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Task action already claimed; inspect the target before retrying.' };
+    if (claimed.size >= 1024)
+      return { ok: false, errorCode: creation ? 'DELIVERY_UNKNOWN' : 'UNSUPPORTED_CAPABILITY', message: 'Pending task action limit reached; inspect the target before retrying.' };
     const assertAccess = deps.captureAccess?.(controllerDeviceId);
     claimed.set(claimKey, Date.now() + 2 * 60 * 60_000);
     const taskActionDeliveryGuard = async (explainSourceControlDisabled = false) => {
@@ -330,7 +334,7 @@ export function createSessionHandoffHandler(deps: {
       }
       created = opened;
     }
-    const result = await deps.send({
+    const sendParams: SessionHandoffSendParams = {
       autoReviewUserText: plugin ? body : { kind: 'agent-request', request: requestSource ?? { userText: null } },
       clientId: `remote-task-action:${receiptId}`,
       forceQueue: true,
@@ -345,9 +349,13 @@ export function createSessionHandoffHandler(deps: {
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
-    });
+    };
+    const result = !creation && !plugin && deps.sendTaskReturn
+      ? await deps.sendTaskReturn(sendParams, () => assertAccess?.())
+      : await deps.send(sendParams);
     if (!result.ok) {
-      await taskActionDeliveryGuard.onSettled().catch(() => undefined);
+      // An uncertain existing-task delivery may still need its receipt at queue dispatch.
+      if (created || result.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);
       return { ok: false, errorCode: created ? 'CREATED_NOT_DELIVERED' : result.errorCode,
         message: created ? `Task ${targetSessionId} was created; inspect its queue/history before sending again. ${result.message}` : result.message };
     }

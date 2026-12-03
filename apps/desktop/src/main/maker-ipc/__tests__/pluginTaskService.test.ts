@@ -1,3 +1,5 @@
+import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
+import { deliverRemotePluginTaskReturn, withRemotePluginTaskCreation } from '../remotePluginTaskReturn.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -965,6 +967,85 @@ it('turns word back from a task an opted-in run opened into a follow-up run, and
   expect(await service.getRun('p', next.runId)).toMatchObject({ status: 'failed' });
   clock = 2 + PLUGIN_TASK_FOLLOW_UP_MS;
   expect(await service.openFollowUp('helper', task.taskId)).toBeUndefined();
+});
+
+// Host-only offline delivery: the same two endpoints used by the remote create and return paths.
+it('delivers one plugin-visible final answer when an authenticated child replies before its create ack', async () => {
+  const f = fixture();
+  const relay = { platform: 'wechat', chatType: 'group' as const, sender: { id: 'fixture', name: 'Fixture', isOwner: true } };
+  const service = createPluginTaskService({ ...f.deps, readInputRelay: async () => relay });
+  const task = await service.create('p', { requestKey: 'create', title: 'Fixture task' });
+  const parent = await service.send('p', { taskId: task.taskId, expectedRevision: task.revision,
+    requestKey: 'question', text: 'fixture question', followUps: true });
+  const accepted = { ok: true, wakeKind: 'queued', agentKind: 'codex', targetTitle: null, targetLastUserSendAt: null } as const;
+  const send = vi.fn(async (_input: SessionHandoffSendParams): Promise<SessionHandoffSendResult> => accepted);
+  const open = vi.fn(service.openFollowUp);
+  const ports = { send, open, name: () => 'Fixture plugin', abandon: service.abandonFollowUp };
+  let entering!: () => void;
+  const lookupRequested = new Promise<void>(resolve => { entering = resolve; });
+  const released: string[] = [];
+  const handle = () => createSessionHandoffHandler({ send,
+    validate: async (_device, receipt) => {
+      if (receipt.release) { released.push(receipt.receiptId); return true; }
+      return receipt.receiptId !== 'denied' && !released.includes(receipt.receiptId);
+    },
+    sendTaskReturn: (input, guard) => {
+      const result = deliverRemotePluginTaskReturn(input, guard, ports);
+      if (input.origin?.kind === 'session' && input.origin.senderSessionId === 'peer::child') entering();
+      return result;
+    },
+  });
+  const request = { sender: { sessionId: 'child' }, sessionId: task.taskId, message: 'fixture result', taskActionReceipt: 'return' };
+  const receiver = handle();
+  // A failed authorization cannot open a run. A valid sender on another device is just an ordinary input.
+  expect((await receiver('peer', { ...request, taskActionReceipt: 'denied' })).ok).toBe(false);
+  await receiver('unrelated', request);
+  expect(send.mock.calls[0][0].origin).not.toHaveProperty('pluginReply');
+  let acknowledge!: () => void;
+  const received = new Promise<void>(resolve => { acknowledge = resolve; });
+  const creation = withRemotePluginTaskCreation('peer::child',
+    child => service.noteOpenedTask(task.taskId, [parent.inputMessageId], child),
+    async () => { await received; return { ...accepted, wakeKind: 'created' }; });
+  // Lose the first queue acknowledgement. A retry must reuse the pending input and its authority.
+  send.mockResolvedValueOnce({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'fixture acknowledgement lost' });
+  const returning = receiver('peer', request);
+  await lookupRequested;
+  expect(open).not.toHaveBeenCalledWith('peer::child', task.taskId, expect.any(String));
+  acknowledge();
+  await creation;
+  expect(await returning).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  expect(released).not.toContain('return');
+  const retried = handle();
+  expect((await retried('peer', request)).ok).toBe(true);
+  const input = send.mock.calls[2][0];
+  expect(input.clientId).toBe(send.mock.calls[1][0].clientId);
+  expect(input).toMatchObject({ clientId: expect.stringMatching(/^plugin-task:/), forceQueue: true,
+    resumeWithStoredPermissionMode: true, taskActionDeliveryGuard: expect.any(Function),
+    origin: { kind: 'session', senderSessionId: 'peer::child', pluginReply: { pluginId: 'p', relay } } });
+  expect(await retried('peer', request)).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+  // No queue action until the transport validates; dispatch-time validation remains on the accepted input.
+  await input.taskActionDeliveryGuard!();
+  const pending = await service.openFollowUp('peer::child', task.taskId, 'remote-task-action:return');
+  expect(pending?.clientId).toBe(input.clientId);
+  expect(pending?.alreadyConsumed).toBeUndefined();
+  await service.accept(task.taskId, { clientId: input.clientId! }, f.execution);
+  await service.settle(task.taskId, f.execution, 'completed', 'fixture-answer');
+  // Even with a fresh in-memory transport claim table, a consumed receipt cannot run the turn twice.
+  expect((await handle()('peer', request)).ok).toBe(false);
+  expect(send).toHaveBeenCalledTimes(3);
+  const replies = (await service.listRuns('p', task.taskId)).items.filter(run => run.followUpOf === parent.runId);
+  expect(replies).toHaveLength(1);
+  expect(replies[0]).toMatchObject({ status: 'completed', outputMessageId: 'fixture-answer' });
+});
+
+it('keeps a lost creation acknowledgement recoverable without registering a proven rejection', async () => {
+  const note = vi.fn(async (_id: string) => {});
+  for (const errorCode of ['REMOTE_UNSUPPORTED', 'DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'] as const) {
+    const result = { ok: false as const, errorCode, message: 'fixture outcome' };
+    expect(await withRemotePluginTaskCreation('peer::child', note, async () => result)).toBe(result);
+    expect(note).toHaveBeenCalledTimes(errorCode === 'REMOTE_UNSUPPORTED' ? 0 : 1);
+    note.mockClear();
+  }
 });
 
 // unit: plugin-agent-tasks.md「消息附件」(2026-11-17). A relayed photo may come without words, and

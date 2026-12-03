@@ -270,6 +270,8 @@ export interface PluginTaskServiceDeps {
 /** What the Host delivers a follow-up input under (openFollowUp). */
 export interface PluginTaskFollowUp {
   runId: string;
+  /** A replay found a run already accepted or settled; never enqueue it again. */
+  alreadyConsumed?: true;
   /** The input's clientId; the coordinator's accept() ties the run to it. */
   clientId: string;
   pluginId: string;
@@ -1177,7 +1179,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
      * word becomes a follow-up run of that plugin: the caller delivers it queued under `clientId`. Only
      * that task's word counts; the owner's own turns and other tasks' messages never do.
      */
-    openFollowUp: (senderTaskId: string, targetTaskId: string) =>
+    openFollowUp: (senderTaskId: string, targetTaskId: string, deliveryId?: string) =>
       exclusive(async (): Promise<PluginTaskFollowUp | undefined> => {
         if (senderTaskId === targetTaskId || !deps.store.followUpLinks) return undefined;
         const links = await deps.store.followUpLinks(senderTaskId);
@@ -1190,8 +1192,21 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           let view: PluginTaskView;
           try { view = await ownTask(link.pluginId, targetTaskId); } catch { continue; }
           if (view.status !== 'active') continue;
-          const runId = id();
           const relay = readMessageSourcePluginRelay(data.relay);
+          // Transport retries for the same authenticated delivery keep the queue's original input id.
+          const deliveryKey = deliveryId && `remote-follow-up:${hash([senderTaskId, deliveryId])}`;
+          if (deliveryKey) {
+            const previous = await deps.store.find(link.pluginId, 'send', targetTaskId, deliveryKey);
+            deps.assertCurrent();
+            deps.assertAuthorized(link.pluginId);
+            if (previous) {
+              const run = JSON.parse(previous.payload) as PluginTaskRun;
+              if (run.followUpOf !== data.runId) return undefined;
+              return { runId: run.runId, clientId: run.inputMessageId, pluginId: link.pluginId,
+                ...(run.execution || terminal(run) ? { alreadyConsumed: true as const } : {}), ...(relay ? { relay } : {}) };
+            }
+          }
+          const runId = id();
           const run: PluginTaskRun = {
             runId,
             taskId: targetTaskId,
@@ -1204,7 +1219,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             followUps: { tasks: 0 },
             followUpOf: data.runId,
           };
-          await deps.store.insert(newReceipt(link.pluginId, 'send', targetTaskId, `follow-up:${runId}`, '', run, runId));
+          await deps.store.insert(newReceipt(link.pluginId, 'send', targetTaskId, deliveryKey || `follow-up:${runId}`, '', run, runId));
           return { runId, clientId: run.inputMessageId, pluginId: link.pluginId, ...(relay ? { relay } : {}) };
         }
         return undefined;

@@ -7,7 +7,7 @@
 `INVALID_REQUEST`，插件须先探测能力，缺失时不传。不带 `followUps` 的请求、回执摘要与派发参数逐字节不变，旧
 requestKey 照常重放。
 
-- 这一轮用 `send_to_session` 新开的本机任务记成 `plugin_task_requests` 里 `operation = 'followUp'` 的回执
+- 这一轮用 `send_to_session` 新开的任务（本机或同账号设备）记成 `plugin_task_requests` 里 `operation = 'followUp'` 的回执
   （`targetId` 为新开的任务，`requestKey` 为开它的 runId；只是 TypeScript 枚举的新值，无数据库迁移）。开它的 run 多出
   `followUps: { tasks, until }`。
 - 那件任务之后发回本任务的消息由宿主强制排队（`clientId = plugin-task:<runId>`），并以 `operation = 'send'` 记一条插件
@@ -15,7 +15,9 @@ requestKey 照常重放。
   `cancel` 对它返回 `INVALID_REQUEST`；`accept` 不因插件的派发检查拦下这条消息。
 - 消息行的 `origin`（session）多一个可选的 `pluginReply`（`pluginId`、`name`、`relay`），随既有消息同步到手机与另一台电脑；
   旧客户端的读取器不认识它，照旧显示「由任务「X」发送」。共享任务访客的 session 来源整体脱敏为 `{ kind: 'session' }`。
-- 只在 `send_to_session` 的本机投递里生效：发送方或接收方经 device-link、SSH 或另一台电脑时不产生后续轮次，照旧是普通来信。
+- 跨电脑新建时，发起宿主用自己分配的目标任务 ID 和目标设备记关联；回信必须通过同账号 device-link 的既有任务动作回执校验，认证设备和发送任务同时匹配，才沿用开任务那一轮的插件来源。
+  同一投递回执复用同一输入与后续轮次。对端先回信时，关联查询等创建请求的结果；明确拒绝不登记，丢失确认不重发创建。未关联任务、插件直接来信与 SSH 沿用原通道。
+  仅发起插件任务的宿主需要此修复；支持既有远程创建协议的对端无需升级。
   不新增 channel、握手能力位或 relay 字段，自建中转透明转发，无需同步适配。
 
 回归入口：`taskSlot.test.ts`、`pluginTaskService.test.ts`、`messageSource.test.ts`。产品规则见
