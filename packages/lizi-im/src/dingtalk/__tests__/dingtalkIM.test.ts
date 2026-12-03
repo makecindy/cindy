@@ -548,7 +548,7 @@ describe("DingTalkIM", () => {
     }
   });
 
-  it.each(["`![alt](url)`", "```\n![alt](url)\n```", "~~~\n![alt](url)\n~~~"])("preserves image-like text inside code %s", async (code) => {
+  it.each(["`![alt](url)`", "```\n![alt](url)\n```", "~~~\n![alt](url)\n~~~", "`lead\n```literal``` ![alt](url)`"])("preserves image-like text inside code %s", async (code) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();
     const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });

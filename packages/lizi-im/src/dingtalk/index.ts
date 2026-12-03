@@ -1354,13 +1354,20 @@ function markdownEscaped(text: string, index: number): boolean {
   return slashes % 2 === 1;
 }
 
+function isMarkdownFenceOpener(marker: string, info: string): boolean {
+  return marker[0] !== "`" || !info.includes("`");
+}
+
 function markdownInlineBlockBoundaries(text: string): Set<number> {
   const boundaries = new Set<number>();
   const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/;
-  const startsBlock = (content: string) => heading.test(content) ||
-    /^ {0,3}(?:=+|-+)[ \t]*$/.test(content) ||
-    /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content) ||
-    /^ {0,3}(?:`{3,}|~{3,})/.test(content);
+  const startsBlock = (content: string) => {
+    const fence = content.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    return heading.test(content) ||
+      /^ {0,3}(?:=+|-+)[ \t]*$/.test(content) ||
+      /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/.test(content) ||
+      Boolean(fence && isMarkdownFenceOpener(fence[1], fence[2]));
+  };
   let previous: { content: string; quoteDepth: number } | undefined;
   let listIndents: number[] = [];
   for (const line of text.matchAll(/[^\n]*(?:\n|$)/g)) {
@@ -1439,7 +1446,7 @@ function markdownCodeRanges(text: string): Array<{ start: number; end: number; b
     const match = line[0].match(fences);
     if (!match) continue;
     if (!fence) {
-      if (match[2][0] === "`" && match[3].includes("`")) continue;
+      if (!isMarkdownFenceOpener(match[2], match[3])) continue;
       fence = { start: line.index, marker: match[2][0], length: match[2].length, quoteDepth, listIndent: list?.indent ?? 0 };
     } else if (quoteDepth === fence.quoteDepth && match[2][0] === fence.marker && match[2].length >= fence.length && !match[3].trim()) {
       ranges.push({ start: fence.start, end: line.index + line[0].length, block: true });
