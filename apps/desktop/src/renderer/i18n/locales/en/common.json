@@ -13418,6 +13418,7 @@
         "threadRecent": "Recent messages in the thread",
         "threadNew": "New messages in the thread",
         "replyingTo": "Replying to “{{name}}”: {{text}}",
+        "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The selected model isn't on this computer, so this reply uses {{model}}.",
         "modelFallbackUnnamed": "The selected model isn't on this computer, so this reply uses a model available here.",
@@ -17333,7 +17334,7 @@
       "piManagerUnavailable": "Remote Pi manager is not ready. Retry shortly; if it keeps failing, reinstall Pi under Settings → Remote Machines.",
       "piBundledNodeMissing": "The remote host is missing its runtime (Node.js). Expand the host under Settings → Remote Machines and click Install on Claude Code or Codex first (they bundle Node.js), then start a Pi task.",
       "remoteCompactEncryptedContent": "Context compaction failed because the model could not read encrypted history. Automatic continuation did not complete. Retry to attempt recovery.",
-      "contextOverflow": "This message itself exceeds the model's context window, so Cindy cannot continue it in a fresh agent session. Shorten the input or remove a large attachment, then try again.",
+      "contextOverflow": "This request exceeds the model’s context limit. Start a new task with your goal and the details you need to continue. If your input or attachments are large, split them into smaller parts.",
       "attachmentAccessDeniedTitle": "Cindy cannot read the source attachment; the message was not sent.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
       "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request and try sending again.",
@@ -17842,7 +17843,9 @@
         "label": "Reconnecting",
         "continuingWithProgress": "Continuing automatically ({{attempt}}/{{total}})…",
         "labelWithProgress": "Reconnecting {{attempt}}/{{total}}",
-        "groupSwitch": "Switching to another computer"
+        "groupSwitch": "Switching to another computer",
+        "providerRestarting": "Provider is restarting — waiting to reconnect…",
+        "providerRestartingWithProgress": "Provider is restarting — waiting to reconnect ({{attempt}}/{{total}})"
       },
       "agentSwitch": {
         "label": "Switched from {{from}} to {{to}}",

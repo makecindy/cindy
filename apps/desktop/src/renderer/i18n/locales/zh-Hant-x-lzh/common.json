@@ -13369,6 +13369,7 @@
         "threadRecent": "話題近言",
         "threadNew": "話題新言",
         "replyingTo": "答「{{name}}」：{{text}}",
+        "filesUnavailable": "部分連結指向目錄、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "所擇之模不在此機，今以 {{model}} 應之。",
         "modelFallbackUnnamed": "所擇之模不在此機，今以本機可用之模應之。",
@@ -17251,7 +17252,7 @@
       "piManagerUnavailable": "遠端 Pi 管理器未就緒，請稍後再試；若屢敗，請至「規制 → 遠端機器」重裝 Pi。",
       "piBundledNodeMissing": "遠端缺執行環境（Node.js）。請至「規制 → 遠端機器」展該主機，先於 Claude Code 或 Codex 列點「安裝」（附帶 Node.js），再立 Pi 差事。",
       "remoteCompactEncryptedContent": "整理上下文未成：模型不能讀舊事中之加密內容。自動接續未竟，可再試以復之。",
-      "contextOverflow": "此訊本身已逾模型上下文之限，不能於今之 Agent 中自動換窗續行。請縮短所輸，或去過大附件，再試。",
+      "contextOverflow": "此請已逾模型上下文之限。可另立任務，述其所求，附所需之要。若輸入或附件過大，可分次發送。",
       "attachmentAccessDeniedTitle": "Cindy 不能讀來源附件，訊未遣出。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲續，請修所請再發",
@@ -17760,7 +17761,9 @@
         "label": "方重連",
         "continuingWithProgress": "自動續行中（{{attempt}}/{{total}}）…",
         "labelWithProgress": "方重連 {{attempt}}/{{total}}",
-        "groupSwitch": "方易一機續之"
+        "groupSwitch": "方易一機續之",
+        "providerRestarting": "供方正重啟，靜候復連…",
+        "providerRestartingWithProgress": "供方正重啟，候復自動重試（{{attempt}}/{{total}}）"
       },
       "agentSwitch": {
         "label": "已自 {{from}} 易為 {{to}}",

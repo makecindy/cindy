@@ -150,4 +150,32 @@ describe('provider group switch presentation', () => {
     expect(readAutoResumeInfo({ reason: 'usage-limit-reset', agentReconnect: 'Mac mini' }))
       .toEqual({ usageLimitReset: true });
   });
+
+  // Unit: providerRestarting flag flows from AutoResumeInfo into both readAutoResumeInfo
+  // and composer reconnect status bar; non-boolean values are ignored safely.
+  it('reads providerRestarting only when explicitly true and forwards it through findActiveReconnect', () => {
+    expect(readAutoResumeInfo({ attempt: 2, maxAttempts: 6, providerRestarting: true })).toEqual({
+      attempt: 2,
+      maxAttempts: 6,
+      providerRestarting: true,
+    });
+    expect(readAutoResumeInfo({ attempt: 1, maxAttempts: 5, providerRestarting: 'yes' })).toEqual({
+      attempt: 1,
+      maxAttempts: 5,
+    });
+    expect(
+      findActiveReconnect({
+        ...base,
+        sessionRunning: false,
+        continuationTurnClientId: null,
+        messages: [
+          row({
+            role: 'assistant',
+            systemCardType: 'auto-resume-pending',
+            systemCardData: { attempt: 1, maxAttempts: 6, providerRestarting: true },
+          }),
+        ],
+      }),
+    ).toMatchObject({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+  });
 });

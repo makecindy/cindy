@@ -37,7 +37,8 @@ import { useContentRecoveryDiagnostics } from '@/debug/useContentRecoveryDiagnos
 import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/sessionModelAtSend';
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
-import { companionProcessItems } from '@/session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionProcessItems } from '@/session/companionConversationPresentation';
+import { SessionOriginBanner } from '@/session/CompanionTaskLinks';
 import { useRunningTokenRateHistory } from '@/session/useRunningTokenRateHistory';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
@@ -5368,8 +5369,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
   [renderWindow.items, optimisticClientIds]);
   const timelineItems = useMemo(
-    () => companionChat ? companionProcessItems(renderWindow.items, isMessageListStreaming) : renderWindow.items,
-    [companionChat, isMessageListStreaming, renderWindow.items],
+    () => companionChat
+      ? companionProcessItems(renderWindow.items, isMessageListStreaming)
+      : isSharedTaskPeer(deviceId)
+        ? renderWindow.items
+        : attachCompanionStartedTasks(renderWindow.items),
+    [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
   );
   const renderItemsStructureKey = useMemo(
     () => ({}),
@@ -11835,6 +11840,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           {/* iOS chat headers sit on the task header's feathered blur; an opaque band left a hard edge. */}
           <View style={[styles.sessionChromeContent, { paddingTop: sessionHeaderTop }, companionChat && Platform.OS !== 'ios' && { backgroundColor: colors.surface }]}>
             {headerNode}
+
+            {!companionChat && !isSharedTaskAccessRevoked && !isSharedTaskPeer(deviceId) && !currentSession?.orcaRemoteLead && currentSession?.createdBySession ? (
+              <SessionOriginBanner
+                origin={currentSession.createdBySession}
+                hostDeviceId={deviceId}
+                onOpenSession={openOriginSession}
+              />
+            ) : null}
 
             {cloudHomeActor && cloudHomeUnreachable ? (
               <CloudHomeUnreachableNotice deviceName={deviceName} onSwitch={() => router.push({
