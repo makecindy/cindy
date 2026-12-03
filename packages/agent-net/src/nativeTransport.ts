@@ -2,11 +2,11 @@ import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
-  formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
+  formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
   type PeerChannel, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
-import { PathRouter } from './pathRouter.js';
+import { PathRouter, type PathRouteEvent } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 
@@ -408,6 +408,10 @@ export class NativeTransport implements Transport {
       directRttMs: info.directRttMs,
       relayRttMs: info.relayRttMs,
     }));
+  }
+  logPeerRouteEvent(remoteId: string, event: PathRouteEvent): void {
+    if (!this.options.onLog) return;
+    this.options.onLog('info', formatPeerRouteEventLog(this.options.relayIdOf?.(remoteId) ?? remoteId, event));
   }
   private computeCandidates(): Address[] {
     const port = this.identity.udpPort;
@@ -1149,6 +1153,8 @@ class NativeChannel implements PeerChannel {
       writeControl: (line) => { this.control.push(utf8(line)); owner.wake(); },
       localRelayVia: () => owner.relayRoute()?.via ?? null,
       onRelayDiagnostics: (info) => owner.logPeerRelayDiagnostics(remoteId, info),
+      wireBytes: () => (this.state ? this.state.sent + this.state.received : null),
+      onRouteEvent: (event) => owner.logPeerRouteEvent(remoteId, event),
     }, NATIVE_REPROBE_MS) : null;
     this.router?.start();
   }
@@ -1447,6 +1453,8 @@ class NativeChannel implements PeerChannel {
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
         const current = this.path();
+        // At once rather than at the next status read: a fall back to the relay gets its quick direct reprobe (pathRouter.ts).
+        this.router?.observePath(current);
         for (const handler of this.pathHandlers) handler(current);
       }
     }

@@ -383,6 +383,42 @@ describe('ModelGroupsSection route type selector', () => {
     expect(within(sourceDetail).getByText('modelGroups.sources.note')).toBeTruthy();
   });
 
+  it('persists any fixed tier for a merged source, including its highest member tier, until follow is selected', async () => {
+    h.useRealSaveQueue = true;
+    h.config = {
+      routes: [{
+        id: 'custom', name: 'Custom', strategy: 'expiring',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5', merged: { id: 'auto:openai', model: 'gpt-5' } }],
+      }],
+      sourceRoutes: [{
+        id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+        sources: [{ providerId: 'openai', tier: 'primary' }, { providerId: 'byok-openai', tier: 'secondary' }],
+      }],
+    };
+    await refreshModelGroups();
+    render(<ModelGroupsSection />);
+    openUserRoute('custom');
+
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const select = within(detail).getByRole('combobox', { name: 'modelGroups.settings.tierAria' });
+    const follow = 'modelGroups.settings.tierFollowSource';
+    const pick = async (label: string) => {
+      fireEvent.click(select);
+      fireEvent.click(await screen.findByRole('option', { name: label }));
+    };
+
+    expect(select.textContent).toContain(follow);
+    for (const tier of ['fallback', 'primary', 'secondary'] as const) {
+      const label = 'modelGroups.settings.tierOptions.' + tier;
+      await pick(label);
+      await waitFor(() => expect(h.config.routes[0]!.candidates[0]!.tier).toBe(tier));
+      expect(select.textContent).toContain(label);
+    }
+    await pick(follow);
+    await waitFor(() => expect(h.config.routes[0]!.candidates[0]).not.toHaveProperty('tier'));
+    expect(select.textContent).toContain(follow);
+  });
+
   it('keeps the converted route when automatic routes fill the visible provider list', async () => {
     // The IPC normalizer truncates before persistence strips generated routes.
     // 63 custom rows plus one automatic row must still leave a custom slot.
