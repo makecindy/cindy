@@ -590,6 +590,76 @@ function CheckoutRow({
     />
   );
 }
+// #14750: the production draft row must display a saved SSH project's HEAD with
+// worktree disabled. Existing checkout tests cover local and Device Link only.
+// Minimal input: SSH host plus a POSIX directory. Tier: unit, preload stub.
+it('shows the SSH branch read-only and drops old results across host and directory switches', async () => {
+  setupCheckout();
+  const detect = vi.mocked(window.electronAPI.worktreeDetectCwd);
+  const pending = Promise.withResolvers<{ kind: 'branch'; branch: string; shortSha: null }>();
+  const getForSshDraft = vi.fn()
+    .mockResolvedValueOnce({ kind: 'branch', branch: 'feature/remote', shortSha: null })
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ kind: 'detached', branch: null, shortSha: '1234abcd' })
+    .mockRejectedValueOnce(new Error('SSH unavailable'));
+  Object.assign(window.electronAPI, { gitContext: { getForSshDraft } });
+  const onEnabledChange = vi.fn();
+  const row = (hostId: string, cwd: string) => {
+    const sshProps = { sshHostId: hostId };
+    return <WorktreeChipsRow {...sshProps} cwd={cwd} worktreeDisabled enabled={false}
+      sourceBranch="" onSourceBranchChange={vi.fn()} onEnabledChange={onEnabledChange}
+      variant="advancedOnly" />;
+  };
+
+  const { rerender } = render(row('host-a', '/repo'));
+  expect(await screen.findByText('feature/remote')).toBeTruthy();
+  expect(getForSshDraft).toHaveBeenCalledWith({ remoteHostId: 'host-a', workingDir: '/repo' });
+  expect(screen.getByTestId('create-agent-branch-chip').getAttribute('aria-disabled')).toBe('true');
+
+  rerender(row('host-b', '/repo'));
+  expect(screen.queryByText('feature/remote')).toBeNull();
+  rerender(row('host-b', '/other-repo'));
+  expect(await screen.findByText('1234abcd')).toBeTruthy();
+  await act(async () => pending.resolve({ kind: 'branch', branch: 'stale', shortSha: null }));
+  expect(branchName()).toBe('1234abcd');
+
+  await act(async () => rerender(row('host-b', '/unavailable')));
+  expect(screen.queryByTestId('create-agent-branch-name')).toBeNull();
+  expect(detect).not.toHaveBeenCalled();
+  expect(onEnabledChange).not.toHaveBeenCalled();
+});
+
+it('refreshes the selected SSH HEAD on a ready edge and keeps the remembered worktree off switch', async () => {
+  const getForSshDraft = vi.fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ kind: 'branch', branch: 'ready-branch', shortSha: null });
+  const onStatusChanged = vi.fn();
+  const unsubscribe = vi.fn();
+  onStatusChanged.mockReturnValue(unsubscribe);
+  Object.assign(window.electronAPI, { gitContext: { getForSshDraft }, remoteSsh: { onStatusChanged } });
+  const onEnabledChange = vi.fn();
+  const { unmount } = render(<WorktreeChipsRow cwd="/repo" sshHostId="host-a" worktreeDisabled
+    enabled sourceBranch="remembered" onSourceBranchChange={vi.fn()} onEnabledChange={onEnabledChange}
+    variant="advancedOnly" />);
+  const push = onStatusChanged.mock.calls[0][0];
+  expect(screen.queryByTestId('create-agent-branch-name')).toBeNull();
+  await act(async () => {
+    push({ config: { id: 'other-host' }, status: 'ready' });
+    push({ config: { id: 'host-a' }, status: 'ready' });
+    push({ config: { id: 'host-a' }, status: 'ready' });
+  });
+  expect(branchName()).toBe('ready-branch');
+  expect(getForSshDraft).toHaveBeenCalledTimes(2);
+  await act(async () => push({ config: { id: 'host-a' }, status: 'disconnected' }));
+  expect(screen.queryByTestId('create-agent-branch-name')).toBeNull();
+  expect(screen.getByTestId('create-agent-worktree-indicator')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.workspaceCapsule.popoverTitle' }));
+  fireEvent.click(screen.getByRole('switch', { name: 'newChat.worktree.toggleAria' }));
+  expect(onEnabledChange).toHaveBeenCalledExactlyOnceWith(false);
+  unmount();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
 // A pending checkout now occupies the former chevron slot. Verify the real row
 // announces pending work and prevents another pick until the IPC completes;
 // the checkout UI fixture measures its width and right-aligned position.

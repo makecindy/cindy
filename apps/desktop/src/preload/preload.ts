@@ -1022,6 +1022,7 @@ const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:contro
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
 const fanOutLocalNetworkChanged = createIpcFanOut(LOCAL_NETWORK_LOCAL.CHANGED);
+const fanOutRemoteDesktopGuideChanged = createIpcFanOut(DESKTOP_LOCAL.GUIDE_CHANGED);
 const fanOutProviderShareOwnedChanged = createIpcFanOut(PROVIDER_SHARE_IPC.OWNED_CHANGED);
 const fanOutProviderGroupChanged = createIpcFanOut(PROVIDER_GROUP_IPC.CHANGED);
 const fanOutSubscriptionAccountsChanged = createIpcFanOut('subscription-accounts:changed');
@@ -5570,6 +5571,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
   remoteDesktop: {
     state: (checkWindowsSupport) => ipcRenderer.invoke(DESKTOP_LOCAL.STATE, checkWindowsSupport),
+    onPermissionGuideChanged: (listener) => fanOutRemoteDesktopGuideChanged(() => listener()),
     permissions: () => ipcRenderer.invoke(DESKTOP_LOCAL.PERMISSIONS),
     openPermission: (permission) => ipcRenderer.invoke(DESKTOP_LOCAL.OPEN_PERMISSION, permission),
     dismissPermissionGuide: () => ipcRenderer.invoke(DESKTOP_LOCAL.DISMISS_GUIDE),
@@ -5703,6 +5705,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
        * absence proves nothing, so nothing may be pruned on it.
        */
       partial?: boolean;
+      accountDirectory?: true;
       displayBudget?: { remainingMs: number };
       /** Server rate-limit deadline (wall-clock ms) for the next directory read. */
       retryAtMs?: number;
@@ -6336,6 +6339,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       worktreePath: string | null;
       remoteHostId?: string | null;
     }): Promise<unknown> => ipcRenderer.invoke('git-context:get-for-session', input),
+    getForSshDraft: (input: { remoteHostId: string; workingDir: string }): Promise<unknown> =>
+      ipcRenderer.invoke('git-context:get-for-ssh-draft', input),
     /** 本机:任务遥测里仍活着的 linked worktree。远程/未找到返回 null。 */
     findLinkedWorktree: (input: { sessionId: string }): Promise<unknown> =>
       ipcRenderer.invoke('git-context:find-linked-worktree', input),
@@ -8425,7 +8430,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     // preserveWorkspace: 软重启语义(/clear、鉴权重连)——close 不触发 worktree
     // 回收 / 临时附件清理等 onClose 重副作用,会话逻辑上还活着。
-    closeSession: (sessionId: string, opts?: { preserveWorkspace?: boolean }): Promise<void> =>
+    // onlyIfIdle: 归档后清理空闲子进程，不得中断归档后立即拉活的新轮次。
+    closeSession: (sessionId: string, opts?: { preserveWorkspace?: boolean; onlyIfIdle?: boolean }): Promise<void> =>
       ipcRenderer.invoke('maker:close-session', sessionId, opts),
 
     /** 删除 user 目标行或 assistant 所属整轮输出，并从剩余本地历史重建 Agent 上下文。 */

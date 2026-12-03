@@ -1362,6 +1362,7 @@
   "ipcError": {
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
+    "DEVICE_LINK_NOT_CONNECTED": "Die Remote-Verbindung ist nicht bereit. Prüfe dein Netzwerk und versuche es erneut.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Bei dieser SSH-Aufgabe lässt sich der Harness nicht wechseln. Wähle ein Modell im aktuellen Harness oder erstelle eine neue SSH-Aufgabe mit dem benötigten Harness.",
@@ -1856,6 +1857,7 @@
   },
   "settings": {
     "newChatDefaults": {
+      "followLast": "Letzte Auswahl verwenden",
       "title": "Standardberechtigung für neue Aufgaben"
     },
     "imConnection": {
@@ -3673,7 +3675,13 @@
         "end": "Alles darüber wurde aus {{source}} importiert",
         "endHandoff": "Alles darüber wurde aus {{source}} importiert. {{harness}} setzt hier fort."
       },
-      "projectMenu": "Aufgaben importieren…"
+      "projectMenu": "Aufgaben importieren…",
+      "timeRangeAria": "Zeitraum",
+      "timeRangeAll": "Gesamter Zeitraum",
+      "timeRange7d": "Letzte 7 Tage",
+      "timeRange30d": "Letzte 30 Tage",
+      "quickSelect7d": "Letzte 7 Tage auswählen ({{count}})",
+      "quickSelectExistingDir": "Nur vorhandene Ordner"
     },
     "connections": {
       "codex": {
@@ -7288,7 +7296,9 @@
             "title": "Regeln für automatische Routenwahl",
             "faster": "Wählt den Weg mit geringerer Latenz und bevorzugt Direktverbindung bei minimalem Unterschied.",
             "thresholds": "Wechselt auf Relay, sobald es 25–50 ms+ schneller ist; kehrt zurück, wenn Direkt innerhalb von 15 ms liegt.",
-            "cooldown": "30 s Abkühlzeit gegen Hin-und-her-Wechsel; bei starker Verschlechterung (≥ 2× langsamer und ≥ 100 ms schlechter) sofortiger Wechsel.",
+            "idle": "Beide Wege werden nach ihrer Latenz im Leerlauf verglichen; bei hoher Auslastung, etwa während einer großen Dateiübertragung, wird nicht wegen der Latenz gewechselt.",
+            "cooldown": "Gewechselt wird erst, wenn zwei Prüfungen nacheinander übereinstimmen; normale Wechsel liegen mindestens 30 s auseinander, bei starker Verschlechterung (≥ 2× langsamer und ≥ 100 ms schlechter) früher.",
+            "returnToRelay": "Ist Relay der gewählte Weg und hat ein kurzer Relay-Ausfall die Verbindung auf Direkt umgestellt, kehrt sie nach etwa 30 s zum Relay zurück; bei wiederholten Ausfällen wird die Wartezeit länger, höchstens 10 Minuten.",
             "peerOverride": "Hat die Gegenseite Direkt/Relay fest gewählt oder nutzt eine ältere Version, gilt deren Einstellung bzw. Fähigkeit."
           }
         },
@@ -9601,8 +9611,8 @@
         "subscribeStartTask": "Kann das Modell für neue Aufgaben wählen",
         "subscribeStartTaskDetail": "Wenn eine neue Aufgabe ein Modell dieses Plugins nutzt, liest es die erste Nachricht und wählt eines deiner verbundenen Modelle. Dieser Einstieg wird nur einmal vor der ersten Nachricht ausgeführt.",
         "card": "Stellt Nachrichtenkarten dar",
-        "cardExternalLink": "Karten können externe Links enthalten, die nach Bestätigung deinen Browser öffnen",
-        "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks erscheint ein Bestätigungsdialog. Die URL öffnet sich erst nach deiner Zustimmung im Systembrowser. Nur http/https-Adressen sind erlaubt.",
+        "cardExternalLink": "Externe Links in Karten öffnen sich beim Anklicken direkt im Browser",
+        "cardExternalLinkDetail": "Beim Anklicken eines Kartenlinks wird die URL direkt im Systembrowser geöffnet. Nur http/https-Adressen sind erlaubt.",
         "notify": "Kann Systemhinweise anzeigen (dezentes Banner am oberen Bildschirmrand)",
         "notifyDetail": "Der Hinweistext stammt von diesem Plugin und ist mit dessen Namen gekennzeichnet. Hinweise werden automatisch ausgeblendet und blockieren nie deine Arbeit.",
         "badge": "Kann am Eintrag „Plugins“ eine Ungelesen-Markierung anzeigen",
@@ -13672,6 +13682,7 @@
           "accessMenu": "Berechtigungen in dieser Gruppe",
           "assistantComputer": "Ausführender Computer",
           "chooseComputer": "Computer auswählen",
+          "thisComputer": "Dieser Computer",
           "notifications": {
             "title": "Nachrichtenbenachrichtigungen",
             "all": "Alle Nachrichten",
@@ -13922,7 +13933,8 @@
       "bots": "Messaging-Bots",
       "botsNote": "Nach dem Import werden diese Bots in {{source}} gestoppt und vom Freund übernommen.",
       "sourceDisabled": "Bereits ausgeschaltet",
-      "botOwner": "Eigentümer-ID {{id}}"
+      "botOwner": "Eigentümer-ID {{id}}",
+      "loading": "Installierte Agents werden gesucht…"
     },
     "learning": {
       "memory": "Gemerkt: {{title}}",
@@ -16757,6 +16769,17 @@
       },
       "detectedLabel": "Erkannt",
       "oauthSub": "Öffnet eine Bestätigungsseite in deinem Browser — verbindet sich automatisch"
+    },
+    "homeEmptyImport": {
+      "title": "Aktuelle Sitzungen aus anderen Tools fortsetzen",
+      "desc": "Cindy hat kürzliche Arbeit auf diesem Computer gefunden. Die Originale bleiben unverändert.",
+      "dismiss": "Schließen",
+      "pick": "In den Einstellungen wählen",
+      "importRecent_one": "Diese aktuelle Sitzung importieren",
+      "importRecent_other": "Diese {{count}} aktuellen Sitzungen importieren",
+      "started_one": "1 Sitzung wird im Hintergrund importiert.",
+      "started_other": "{{count}} Sitzungen werden im Hintergrund importiert.",
+      "startFailed": "Der Import konnte nicht gestartet werden. Versuche es unter Einstellungen → Sitzungsimport erneut."
     }
   },
   "voiceInputOverlay": {
@@ -24626,13 +24649,22 @@
       "body": "Das hat Cindy in anderen KI-Werkzeugen auf diesem Computer gefunden. Cindy liest die Originale nur und verändert sie nicht.",
       "empty": "Auf diesem Computer wurde nichts zum Importieren gefunden.",
       "tasksHeading": "Sitzungen",
-      "tasksHint": "Wähle Werkzeuge aus, um ihre Sitzungen in Cindy zu übernehmen und weiterzuarbeiten.",
+      "tasksHint": "Wähle aktuelle Sitzungen oder Tools aus, um sie in Cindy fortzusetzen.",
       "pick": "Einzeln auswählen",
       "started": "Der Import läuft im Hintergrund. Den Fortschritt findest du unter Einstellungen → Sitzungsimport.",
       "startFailed": "Der Import wurde nicht gestartet. Importiere erneut unter Einstellungen → Sitzungsimport.",
       "teammatesHeading": "Freunde",
       "teammatesHint": "Importiere einen Agent aus einem anderen Werkzeug als Freund, mit seinen Erinnerungen, Skills und Automatisierungen.",
-      "importTeammate": "Als Freund importieren"
+      "importTeammate": "Als Freund importieren",
+      "viewModeAria": "Ansichtsmodus für Sitzungen",
+      "recentTab": "Kürzlich aktiv ({{count}})",
+      "byToolTab": "Nach Tool ({{count}})",
+      "clearSelection": "Auswahl aufheben",
+      "runningProgress": "Import läuft im Hintergrund…",
+      "readySummary_one": "1 Sitzung bereit zum Fortsetzen",
+      "readySummary_other": "{{count}} Sitzungen bereit zum Fortsetzen",
+      "buddyImported_one": "1 Freund importiert",
+      "buddyImported_other": "{{count}} Freunde importiert"
     },
     "finish": {
       "title": "Alles bereit",
@@ -24640,8 +24672,15 @@
       "modelReady": "Ein Modell ist verbunden",
       "modelMissing": "Es ist noch kein Modell verbunden. Du kannst jederzeit eines verbinden, wenn du eine Sitzung startest.",
       "importStarted": "Sitzungen aus anderen Werkzeugen werden im Hintergrund importiert",
-      "native": "Deine Skills und MCP-Server aus Claude Code und Codex funktionieren hier direkt; es gibt nichts zu importieren.",
-      "start": "Erste Sitzung starten"
+      "native": "Deine Skills und MCP-Server aus Claude Code, Codex und Pi funktionieren hier direkt – ein Import ist nicht nötig.",
+      "start": "Erste Sitzung starten",
+      "importReady_one": "1 importierte Sitzung ist bereit zum Fortsetzen",
+      "importReady_other": "{{count}} importierte Sitzungen sind bereit zum Fortsetzen",
+      "importRunning": "Sitzungen werden im Hintergrund importiert ({{done}} / {{total}})",
+      "buddyImported_one": "1 Freund aus einem anderen Tool importiert",
+      "buddyImported_other": "{{count}} Freunde aus anderen Tools importiert",
+      "openImported": "Zuletzt importierte Sitzung öffnen",
+      "newBlank": "Leere Sitzung starten"
     },
     "resume": {
       "label": "Einführung läuft · {{step}}",
@@ -25058,7 +25097,11 @@
       "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
       "paygFallback": "Abos und geteilte Quellen nicht verfügbar – Ausweichen auf nutzungsbasierte Quelle",
       "paygReserve": "Nutzungsbasierte Reserve; wird nur genutzt, wenn andere Quellen ausfallen",
-      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt"
+      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt",
+      "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
+      "secondaryReserve": "Reservestufe; bleibt ungenutzt, solange primäre Quellen verfügbar sind",
+      "tierFallback": "Primäre und Reservequellen nicht verfügbar – Ausweichen auf Notfallquelle",
+      "tierReserve": "Notfallstufe; wird nur genutzt, wenn höhere Stufen ausfallen"
     },
     "settings": {
       "autoSwitch": {
@@ -25143,7 +25186,17 @@
         "needOtherRoute": "Erstelle eine weitere Route, um nach Tageszeit zu ihr zu wechseln."
       },
       "sourceEffortFollow": "Route folgen",
-      "sourceEffort": "Denkaufwand dieser Quelle"
+      "sourceEffort": "Denkaufwand dieser Quelle",
+      "tier": "Prioritätsstufe",
+      "tierAria": "Prioritätsstufe für „{{name}}“",
+      "tierHint": "Nutzt zuerst Primär, dann Reserve, dann Notfall. Innerhalb einer Stufe wird nach Kontingent und Auslastung gewählt.",
+      "tierDefault": "Standard",
+      "tierFollowSource": "Quelle folgen",
+      "tierOptions": {
+        "primary": "Primär",
+        "secondary": "Reserve",
+        "fallback": "Notfall"
+      }
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",

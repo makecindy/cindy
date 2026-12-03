@@ -147,6 +147,10 @@ export default {
       await ui.capture('3-models-parked');
       await page.getByRole('button', { name: await ui.t('firstRunGuide.resume.back'), exact: true }).click();
       await next(page, ui, 'firstRunGuide.skip');
+      // Default tab is scrollable "Recent active", default unchecked; switch to "By tool" to batch-pick Claude Code.
+      await page.getByRole('tab', { name: await ui.t('firstRunGuide.import.recentTab', { count: 50 }) }).waitFor();
+      await ui.capture('4-import-recent');
+      await page.getByRole('tab', { name: await ui.t('firstRunGuide.import.byToolTab', { count: 65 }) }).click();
       await page.getByLabel('Claude Code').check();
       await ui.capture('4-import');
       await page.getByRole('button', { name: await ui.t('settings.sessionImport.importCount', { count: 42 }), exact: true }).click();
@@ -173,6 +177,8 @@ export default {
       return;
     }
     await next(page, ui, 'firstRunGuide.skip');
+    await page.getByRole('tab', { name: await ui.t('firstRunGuide.import.recentTab', { count: 50 }) }).waitFor();
+    await page.getByRole('tab', { name: await ui.t('firstRunGuide.import.byToolTab', { count: 65 }) }).click();
     await page.getByText('Claude Code', { exact: true }).waitFor();
     await page.getByLabel('Claude Code').check();
     await page.getByRole('button', { name: await ui.t('settings.sessionImport.importCount', { count: 42 }), exact: true }).waitFor();
