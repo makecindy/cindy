@@ -1,9 +1,10 @@
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -13,6 +14,7 @@ import type { BotGroupMemberView, ChatInvitePreview } from '../../../shared/botG
 import { BotAvatar } from './BotAvatar';
 import { refreshBotGroups } from './botGroupStore';
 import { chatErrorKey } from './chatError';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
@@ -33,6 +35,8 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   const [link, setLink] = useState(initialLink);
   const [expiresAt, setExpiresAt] = useState<string | null | undefined>();
   const [reusable, setReusable] = useState<boolean | undefined>();
+  // The group's own public address: the same link for every member, managed by Cindy rather than revoked here.
+  const [publicAddress, setPublicAddress] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const [revokeConfirm, setRevokeConfirm] = useState(false);
   const [revokeUnsupported, setRevokeUnsupported] = useState(false);
@@ -68,11 +72,13 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
     return () => clearTimeout(timer);
   }, [expiry, now]);
   const validity = revoked ? t(key('revokedLink'))
+    : groupId && publicAddress ? t(key('publicAddressHint'))
+    : !groupId && preview?.publicAddress ? ''
     : !groupId && expiry === null && preview?.reusable === true ? t(key('reusableLink'))
     : expired ? t(key('expiredLink'))
     : typeof expiry === 'string' && Number.isFinite(Date.parse(expiry))
       ? t(key('singleUseUntil'), { date: new Date(expiry).toLocaleString(i18n.language) }) : '';
-  const canRevoke = reusable !== undefined && typeof api().revokeInvite === 'function' && !revokeUnsupported;
+  const canRevoke = !publicAddress && reusable !== undefined && typeof api().revokeInvite === 'function' && !revokeUnsupported;
   async function run(action: 'main' | 'revoke' | 'copy' = 'main') {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true); setError('');
@@ -103,7 +109,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         const result = await api().createInvite({ groupId, clientId: operation.current });
         if (!current()) return;
         if (!result.ok) { setError(t(chatErrorKey(result.errorCode))); return; }
-        setLink(result.link);
+        setLink(result.link); setPublicAddress(result.publicAddress === true);
         setExpiresAt(result.expiresAt); setReusable(result.reusable); setNow(Date.now());
         setRevoked(false); setRevokeUnsupported(false); revokeOperation.current = crypto.randomUUID();
       } else if (!preview) {
@@ -115,7 +121,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         }
         // Already a member: the invitation's only remaining purpose is to open the group.
         if (result.joined) { onJoined?.(result.groupId); onClose(); return; }
-        const status = await api().status().catch(() => undefined);
+        const status = BOT_GROUP_PERSONAL_REPLIES_ENABLED ? await api().status().catch(() => undefined) : undefined;
         if (!current()) return;
         setMaskSupported(status?.personalMask === true);
         setPreview(result); setNow(Date.now());
@@ -124,7 +130,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         const result = await api().acceptInvite({ link, clientId: operation.current });
         if (!current()) return;
         if (!result.ok) {
-          if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE'].includes(result.errorCode)) { setPreview(null); setUnusable(fromLink); }
+          if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'].includes(result.errorCode)) { setPreview(null); setUnusable(fromLink); }
           setError(t(chatErrorKey(result.errorCode))); return;
         }
         refreshBotGroups();
@@ -149,11 +155,11 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
   // Allow dismissal during link generation, but not acceptance or revocation.
   const locked = () => busyRef.current && (revokeConfirm || (!groupId && !(fromLink && !preview)));
   return <Dialog.Root open onOpenChange={open => !open && !locked() && onClose()}>
-    <Dialog.Portal><Dialog.Overlay className="modal-scrim fixed inset-0 z-[70]" />
+    <Dialog.Portal><Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
       <Dialog.Content ref={contentRef} onPointerDownOutside={e => e.preventDefault()}
         onOpenAutoFocus={e => { if (groupId) { e.preventDefault(); contentRef.current?.focus(); } }}
         onEscapeKeyDown={e => { if (e.isComposing || e.keyCode === 229 || locked()) e.preventDefault(); }}
-        className={cn('modal-panel fixed inset-0 z-[71] m-auto flex h-fit max-h-[85vh] flex-col outline-none',
+        className={cn('modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] flex-col outline-none',
           groupId && created ? 'w-[min(420px,calc(100vw-32px))]' : 'w-[min(460px,calc(100vw-32px))]',
           groupId ? 'gap-5 p-6' : 'gap-4 p-5')}>
         {groupId ? <div className="flex flex-col items-center gap-3 pt-1 text-center">
@@ -180,20 +186,22 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         {!fromLink && (!groupId || link) && <Input aria-label={t(key('inviteLink'))} value={link} readOnly={!!groupId} disabled={busy || revoked}
           size={groupId ? 'md' : 'lg'} inputClassName={groupId ? 'text-12 text-[var(--text-secondary)]' : undefined}
           placeholder={t(key('pasteLink'))} onChange={value => { setLink(value); setPreview(null); setError(''); operation.current = crypto.randomUUID(); }} />}
-        {!groupId && preview && maskSupported && <label className="flex min-h-10 items-center justify-between gap-4 text-13">
-          <span>{t('bots.groupChat.mask.joinSetup')}</span><Switch checked={configureMask} disabled={busy} onCheckedChange={setConfigureMask} aria-label={t('bots.groupChat.mask.joinSetup')} />
+        {!groupId && preview && maskSupported && <label className="flex min-h-10 cursor-pointer items-center gap-2 text-13">
+          {/* Applied only when the user clicks Join: Checkbox, not Switch (DESIGN.md §4). */}
+          <Checkbox checked={configureMask} disabled={busy} onChange={event => setConfigureMask(event.currentTarget.checked)} />
+          <span>{t('bots.groupChat.mask.joinSetup')}</span>
         </label>}
         {fromLink && !preview && !error && <p role="status" className="text-13 leading-normal text-[var(--text-secondary)]">{t(key('loadingInvite'))}</p>}
         {preview && <div className="space-y-1 rounded-lg bg-[var(--surface-elevated)] p-3">
           <p className="text-15 font-medium text-[var(--text-primary)]">{preview.name}</p>
-          <p className="text-13 text-[var(--text-secondary)]">{t(key('invitedBy'), { name: preview.inviterName })}</p>
+          <p className="text-13 text-[var(--text-secondary)]">{preview.publicAddress ? t(key('publicGroup')) : t(key('invitedBy'), { name: preview.inviterName ?? '' })}</p>
         </div>}
         {validity && <p role="status" className="text-13 leading-normal text-[var(--text-secondary)]">{validity}</p>}
-        {!created && groupId && link && !revoked && !expired && !canRevoke && <p className="text-13 leading-normal text-[var(--text-secondary)]">{t(key('revokeUnsupported'))}</p>}
+        {!created && groupId && link && !publicAddress && !revoked && !expired && !canRevoke && <p className="text-13 leading-normal text-[var(--text-secondary)]">{t(key('revokeUnsupported'))}</p>}
         {error && <p role="alert" className="text-13 text-[var(--error-fg)]">{error}</p>}
         <div className={cn('flex flex-wrap justify-end gap-2', groupId && 'pt-1')}>
           <Button variant="secondary" palette="confirmation" size="lg" compact={!!groupId && !created} disabled={locked()} onClick={onClose}>{t('bots.close')}</Button>
-          {!created && groupId && link && !revoked && !expired && <Button variant="secondary" palette="confirmation" size="lg" compact disabled={busy || !canRevoke} onClick={() => setRevokeConfirm(true)}>{t(key('revokeLink'))}</Button>}
+          {!created && groupId && link && !publicAddress && !revoked && !expired && <Button variant="secondary" palette="confirmation" size="lg" compact disabled={busy || !canRevoke} onClick={() => setRevokeConfirm(true)}>{t(key('revokeLink'))}</Button>}
           {groupId && link && !expired && !revoked
             ? <Button ref={copyButtonRef} variant="cta" palette="confirmation" size="lg" compact={!created} loading={busy} onClick={() => void run('copy')}>{t(key(copied ? 'copied' : 'copyLink'))}</Button>
             : (!fromLink || preview || (error && !unusable)) && <Button variant="cta" palette="confirmation" size="lg" loading={busy} disabled={!groupId && (!link.trim() || expired)} onClick={() => void run()}>
@@ -202,7 +210,7 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         </div>
       </Dialog.Content>
     </Dialog.Portal>
-    <ConfirmDialog open={revokeConfirm}
+    <ConfirmDialog open={revokeConfirm} zIndex={Z_INDEX_LAYERS['modal-nested']}
       onOpenChange={open => { if (!busyRef.current) setRevokeConfirm(open); }}
       title={t(key('revokeLink'))} description={t(key('revokeDescription'))}
       confirmText={t(key('revokeLink'))} confirmVariant="destructive" loading={busy}

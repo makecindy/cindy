@@ -10,7 +10,7 @@ void mountPage({
       state: async () => ({
         generation: 1,
         active: true,
-        target: { deviceId: 'fixture', name: 'Linux computer' },
+        target: { deviceId: 'fixture', name: ctx.case === 'saved-unlock' ? 'Mac' : 'Linux computer' },
       }),
       onActive: subscription,
       onLocale: subscription,
@@ -19,7 +19,9 @@ void mountPage({
       onChannelRequest: undefined,
       preferences: async () => ({}),
       resolution: undefined,
-      credential: undefined,
+      credential: ctx.case === 'saved-unlock' ? async () => ({
+        available: true, autoUnlock: true, biometricAvailable: true, biometricVerification: true,
+      }) : undefined,
       ice: async () => [],
       rendererReady: noop,
       presentationReady: noop,
@@ -34,10 +36,12 @@ void mountPage({
           return {
             version: 1,
             enabled: true,
-            canControl: false,
-            platform: 'linux',
+            canControl: ctx.case === 'saved-unlock',
+            platform: ctx.case === 'saved-unlock' ? 'darwin' : 'linux',
             displays: [{ id: 'one', width: 800, height: 600 }],
           };
+        // Hold the lease request so the switches are checked before any frame can arrive.
+        if (ctx.case === 'saved-unlock' && request.op === 'start') return new Promise(() => {});
         if (request.op === 'start')
           return {
             lease: 'fixture',

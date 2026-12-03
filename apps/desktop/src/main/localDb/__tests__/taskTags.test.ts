@@ -160,11 +160,27 @@ describe('task labels transactions', () => {
     ).toThrow('CONFLICT');
   });
   it('rejects missing callers and accepts ordinary and companion callers equally', () => {
-    expect(() => run({ action: 'list', callerSessionId: 'missing' })).toThrow('NOT_FOUND');
+    expect(() => run({ action: 'list', toolCaller: { sessionId: 'missing' } })).toThrow('NOT_FOUND');
     db.exec("INSERT INTO sessions(id,source) VALUES('bot-main','bot'),('bot-lane','bot')");
-    for (const callerSessionId of ['a', 'bot-main', 'bot-lane']) {
-      expect(run({ action: 'list', callerSessionId }).tags.length).toBeGreaterThan(0);
+    for (const sessionId of ['a', 'bot-main', 'bot-lane']) {
+      expect(run({ action: 'list', toolCaller: { sessionId } }).tags.length).toBeGreaterThan(0);
     }
+  });
+  // Task-tag tool scope / db tier: the transaction formerly treated a plugin
+  // without a caller task like the UI. One tagged, linked companion is enough
+  // to expose it. Cover filtering, an atomic write denial and the UI projection.
+  it('limits plugin and Agent label operations to ordinary tasks', () => {
+    db.exec("INSERT INTO sessions(id,source) VALUES('companion','bot'); INSERT INTO bot_session_links VALUES('b')");
+    const tagId = 'default:red';
+    run({ action: 'attach', tagIds: [tagId], sessionIds: ['a', 'b', 'companion'] });
+    const find = { action: 'find', tagId };
+    for (const toolCaller of [{}, { sessionId: 'a' }]) {
+      expect(run({ ...find, toolCaller }).sessions.map(row => row.sessionId)).toEqual(['a']);
+      expect(() => run({ action: 'get', sessionIds: ['b'], toolCaller })).toThrow('NOT_FOUND');
+      expect(() => run({ action: 'detach', tagIds: [tagId], sessionIds: ['a', 'companion'], toolCaller }))
+        .toThrow('NOT_FOUND');
+    }
+    expect(run(find).sessions.map(row => row.sessionId)).toEqual(['a', 'b', 'companion']);
   });
   it('persists order across edits and projects it onto task associations', () => {
     const expectedOrder = run({ action: 'list' }).tags.map((t) => t.id);

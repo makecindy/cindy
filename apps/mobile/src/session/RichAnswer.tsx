@@ -11,10 +11,17 @@ import {
   Image,
   Users,
   Star,
+  Plus,
+  X,
+  Maximize2,
+  ExternalLink,
+  ChevronDown,
 } from "lucide-react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Fragment,
+  Suspense,
+  lazy,
   cloneElement,
   createElement,
   isValidElement,
@@ -32,6 +39,9 @@ import {
   Pressable,
   Switch,
   StyleSheet,
+  Modal,
+  Linking,
+  ScrollView,
   type GestureResponderEvent,
   type ViewStyle,
   type TextStyle,
@@ -69,11 +79,30 @@ import {
   richVector,
   RichAnswerStream,
   RichSubmissionController,
-  richSendText,
+  RichCallController,
+  richSendPreview,
+  richCallPreview,
+  richCallOptions,
+  richTableColumns,
+  richTableRows,
+  richSteps,
+  richDisplay,
+  richAwaitedResults,
+  richReadsAwaited,
+  type RichCallIssue,
+  type RichCallRequest,
+  type RichData,
+  type RichStepStatus,
+  RICH_EXPRESSION_ARGUMENT_LIMIT,
+  type RichSendIssue,
   RichInteractionMemory,
   richAction,
   richChart,
   richLinePlot,
+  richWithWidth,
+  richLaidOut,
+  richShownLayout,
+  richHidden,
   richResolvedValues,
   richCalculationUnavailable,
   richLabel,
@@ -84,9 +113,17 @@ import {
   richString,
   type RichNode,
   type RichPalette,
-  type RichValue,
+  richNumberInput,
+  richRepeat,
+  richRepeatScope,
+  richOpenTarget,
+  richSafeUrl,
+  richMediaSource,
+  richMarksValue,
 } from "@cindy/maker-shared/rich-answer";
+
 import { useSessionQuickSend } from './SessionQuickSendContext';
+import { useSessionPluginCall } from './SessionPluginCallContext';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
 
 /** Answer colors are Cindy theme colors; the model only names a role. */
@@ -141,9 +178,65 @@ export function snapshotRichAnswerValues(
 }
 
 const submissions = new RichSubmissionController(memory);
+const calls = new RichCallController(memory);
 
-function RichSendAction({ node, text, receiptKey, ready, style, buttonTextStyle }: {
-  node: RichNode; text: string | undefined; receiptKey: string; ready: boolean;
+/** Plugin call button: only an explicit tap runs it, on the computer that runs the task. */
+function RichCallAction({ node, request, issue, stateKey, receiptKey, ready, buttonTextStyle }: {
+  node: RichNode; request?: RichCallRequest; issue?: RichCallIssue; stateKey: string; receiptKey: string; ready: boolean;
+  buttonTextStyle: TextStyle;
+}) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const caller = useSessionPluginCall();
+  const state = useSyncExternalStore(calls.subscribe, () => calls.state(receiptKey, request));
+  const { result, once } = richCallOptions(node);
+  const busy = state.status === "calling";
+  const spent = once && state.status === "done";
+  const disabled = !ready || !caller || !request || busy || spent;
+  return <View style={styles.stack}>
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled, busy }} disabled={disabled}
+      style={[styles.button, disabled && styles.disabled]}
+      onPress={() => { if (!disabled && request && caller) void calls.call(receiptKey, { stateKey, result, once }, request, caller); }}>
+      <Text style={buttonTextStyle}>{busy ? t("message.richAnswer.calling") : spent ? t("message.richAnswer.callDone")
+        : richString(node, "label", richString(node, "text")) || t("message.richAnswer.run")}</Text>
+    </Pressable>
+    {ready && caller && issue ? <Text style={styles.caption} accessibilityLiveRegion="polite">
+      {t(`message.richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
+    </Text> : null}
+    {state.status === "failed" || state.errorCode ? <Text accessibilityRole="alert" style={styles.caption}>
+      {state.error || t(`message.richAnswer.${state.errorCode ?? "callFailed"}`)}
+    </Text> : null}
+  </View>;
+}
+function cellOf(row: RichData, key: string): RichData | undefined {
+  return row && typeof row === "object" && !Array.isArray(row) && Object.prototype.hasOwnProperty.call(row, key)
+    ? (row as Record<string, RichData>)[key] : undefined;
+}
+function displayValue(v: RichData | undefined): string {
+  return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+}
+/** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
+ * text stays one tap away, so the user still sees exactly what will be sent. */
+function RichSendPreview({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [open, setOpen] = useState(false);
+  const [foldable, setFoldable] = useState(false);
+  return <View style={styles.sendPreview}>
+    {/* A clamped Text reports its lines differently per platform; an invisible full copy
+        gives the real line count at the current width. */}
+    <Text style={[styles.caption, styles.sendPreviewMeasure]} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      onTextLayout={(event) => setFoldable(event.nativeEvent.lines.length > 4)}>{text}</Text>
+    <Text style={styles.caption} numberOfLines={open ? undefined : 4}>{text}</Text>
+    {foldable || open ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={8}
+      onPress={() => setOpen((value) => !value)} style={styles.sendPreviewToggle}>
+      <Text style={styles.sendPreviewToggleText}>{open ? t("message.richAnswer.showLess") : t("message.richAnswer.showMore")}</Text>
+    </Pressable> : null}
+  </View>;
+}
+
+function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTextStyle }: {
+  node: RichNode; text?: string; issue?: RichSendIssue; receiptKey: string; ready: boolean;
   style?: StyleProp<ViewStyle>; buttonTextStyle: TextStyle;
 }) {
   const { t } = useTranslation();
@@ -152,20 +245,32 @@ function RichSendAction({ node, text, receiptKey, ready, style, buttonTextStyle 
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !sender || !text || status === 'sending' || status === 'sent';
   return <View style={[styles.stack, style]}>
-    {text ? <Text style={styles.caption}>{text}</Text> : null}
+    {text ? <RichSendPreview text={text} /> : null}
     <Pressable accessibilityRole="button" accessibilityState={{ disabled, busy: status === 'sending' }} disabled={disabled}
       style={styles.button}
       onPress={() => { if (!disabled) void submissions.submit(receiptKey, text, sender); }}>
       <Text style={buttonTextStyle}>{status === 'sending' ? t('message.richAnswer.sending') : status === 'sent' ? t('message.richAnswer.sent') : richString(node, 'label', richString(node, 'text')) || t('message.richAnswer.send')}</Text>
     </Pressable>
+    {ready && sender && issue ? <Text style={styles.caption} accessibilityLiveRegion="polite">
+      {t(`message.richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
+    </Text> : null}
     {status === 'failed' ? <Text accessibilityRole="alert" style={styles.caption}>{t('message.richAnswer.sendFailed')}</Text> : null}
   </View>;
 }
+// The canvas (and its gesture library) loads only when an answer actually contains one.
+const SHOWN_LAYOUT_KINDS = new Set(["stack", "row", "grid", "group", "tabs"]);
+const RichAnnotate = lazy(async () => ({ default: (await import("./RichAnnotate")).RichAnnotate }));
+// The select menu needs the native menu module; it loads only when an answer has a select.
+const RichSelectMenu = lazy(async () => ({ default: (await import("./RichSelectMenu")).RichSelectMenu }));
 type Props = {
   source: string;
   complete: boolean;
   stateKey: string;
   renderMedia?: (node: RichNode, visible: boolean) => ReactNode;
+  /** Turns an answer image source into a URL an Image can load (same rules as answer media). */
+  resolveImageUrl?: (raw: string) => string | null;
+  /** Fetches a task file or managed image from the computer; returns a loadable address. */
+  loadImage?: (url: string, signal: AbortSignal) => Promise<string>;
   renderMarkdown: (source: string, id: string, visible: boolean) => ReactNode;
 };
 export function RichAnswer(props: Props) {
@@ -179,6 +284,8 @@ function RichDocumentView({
   stateKey,
   renderMarkdown,
   renderMedia,
+  resolveImageUrl,
+  loadImage,
 }: Props) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -204,16 +311,28 @@ function RichDocumentView({
       void memory.flush();
     };
   }, []);
-  const values = richResolvedValues(doc, edited);
-  const change = (key: string, value: RichValue) => {
+  // Answers read the width they actually have as $width (split view, folded screen, rotation).
+  const rootValues = richResolvedValues(doc, richWithWidth(edited, rootWidth));
+  const awaited = richAwaitedResults(doc, rootValues);
+  const [sheetWidth, setSheetWidth] = useState(0);
+  // Layout props may depend on $width; a node the answer hides at this width is left out.
+  const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
+    const found = doc.nodes.get(id);
+    return found && richLaidOut(found, values);
+  };
+  // The full-screen copy keeps only which part (and which list item) it shows; values are
+  // rebuilt from the live answer state each render, so edits there and inline stay in step.
+  const [expanded, setExpanded] = useState<{ id: string; scope: RichValues; path: string } | null>(null);
+  const change = (key: string, value: RichData) => {
     memory.set(stateKey, { [key]: value });
   };
-  const apply = (node: RichNode) => {
+  const apply = (node: RichNode, values: RichValues) => {
     memory.set(stateKey, richAction(node, values));
   };
-  const render = (id: string, inherited: TextStyle = {}, visible = true): ReactNode => {
-    const node = doc.nodes.get(id);
-    if (!node) return null;
+  // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
+  const render = (id: string, inherited: TextStyle = {}, visible = true, values: RichValues = rootValues, path = ""): ReactNode => {
+    const node = nodeAt(id, values);
+    if (!node || richHidden(node)) return null;
     const visual = richVisualStyle(node, palette);
     const textStyle: TextStyle = { ...inherited };
     const viewStyle: { -readonly [K in keyof ViewStyle]: ViewStyle[K] } = {};
@@ -246,7 +365,17 @@ function RichDocumentView({
       viewStyle.minWidth = rootWidth
         ? Math.min(viewStyle.minWidth, rootWidth)
         : undefined;
-    const result = renderContent(id, textStyle, visible);
+    const content = renderContent(id, textStyle, visible, values, path);
+    const result = node.props.expand === true && isValidElement(content) ? (
+      <View>
+        {content}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("message.richAnswer.expand")} hitSlop={8}
+          onPress={() => setExpanded({ id, path, scope: Object.fromEntries(Object.entries(values).filter(([key, v]) => rootValues[key] !== v)) })} style={styles.expandButton}>
+          <Maximize2 size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+          <Text style={styles.caption}>{t("message.richAnswer.expand")}</Text>
+        </Pressable>
+      </View>
+    ) : content;
     if (!isValidElement(result)) return result;
     const element = result as ReactElement<{
       style?: StyleProp<ViewStyle | TextStyle>;
@@ -255,7 +384,7 @@ function RichDocumentView({
       style: [element.props.style, viewStyle],
     });
   };
-  const renderContent = (id: string, textStyle: TextStyle, visible: boolean): ReactNode => {
+  const renderContent = (id: string, textStyle: TextStyle, visible: boolean, values: RichValues, path: string): ReactNode => {
     const styledText = (base: TextStyle): TextStyle => {
       const size = Number(textStyle.fontSize ?? base.fontSize);
       const line = textStyle.lineHeight;
@@ -290,8 +419,15 @@ function RichDocumentView({
         <Text style={styles.buttonText}>{label}</Text>
       </Pressable>
     );
-    const node = doc.nodes.get(id);
-    if (!node) return null;
+    const found = nodeAt(id, values);
+    if (!found || richHidden(found)) return null;
+    // Hidden children give up their column, tab and width ratio.
+    const node = SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
+      const shown = nodeAt(child, values);
+      return !!shown && richHidden(shown);
+    }) : found;
+    // Parts showing a plugin result appear once the user has run its call.
+    if (richReadsAwaited(node, awaited)) return null;
     if (richCalculationUnavailable(node, values))
       return (
         <Text style={styles.caption}>
@@ -308,17 +444,22 @@ function RichDocumentView({
     const childVisible = (child: string) => visible && (node.kind === "details"
       ? Boolean(values[bind]) : node.kind === "tabs" ? selected === child : true);
     const children = node.children.map((child) => (
-      <Fragment key={child}>{render(child, textStyle, childVisible(child))}</Fragment>
+      <Fragment key={child}>{render(child, textStyle, childVisible(child), values, path)}</Fragment>
     ));
-    if (["image", "video", "audio"].includes(node.kind) && renderMedia)
+    if (["image", "video", "audio"].includes(node.kind) && renderMedia) {
+      // A source read from data (e.g. a plugin's processed image) renders once it resolves.
+      const dynamic = node.props.src !== null && typeof node.props.src === "object";
+      const src = dynamic ? richMediaSource(node, values) : null;
+      if (dynamic && !src) return null;
       return (
         <View style={styles.content}>
-          {renderMedia(node, visible)}
+          {renderMedia(dynamic ? { ...node, props: { ...node.props, src } } : node, visible)}
           {richString(node, "caption") ? (
             <Text style={styles.caption}>{richString(node, "caption")}</Text>
           ) : null}
         </View>
       );
+    }
     const md = richMarkdown(node);
     if (md !== null)
       return (
@@ -375,7 +516,7 @@ function RichDocumentView({
           <AnswerLayout
             node={node}
             palette={palette}
-            renderChild={(child) => render(child, textStyle, childVisible(child))}
+            renderChild={(child) => render(child, textStyle, childVisible(child), values, path)}
           />
         );
       case "stat":
@@ -387,21 +528,25 @@ function RichDocumentView({
             </Text>
           </View>
         );
-      case "input":
+      case "input": {
+        const type = richString(node, "type");
         return (
           <View style={styles.stack}>
             <Text style={styles.text}>{label}</Text>
             <TextInput
               accessibilityLabel={label}
-              value={String(values[bind] ?? "")}
-              onChangeText={(v) => change(bind, v)}
+              value={displayValue(values[bind])}
+              onChangeText={(v) => change(bind, type === "number" ? richNumberInput(v) : v)}
               maxLength={4096}
-              placeholder={richString(node, "placeholder")}
+              multiline={type === "textarea"}
+              keyboardType={type === "number" ? "decimal-pad" : "default"}
+              placeholder={richString(node, "placeholder") || (type === "date" ? "YYYY-MM-DD" : "")}
               placeholderTextColor={colors.textPlaceholder}
-              style={styles.input}
+              style={[styles.input, type === "textarea" && styles.textarea]}
             />
           </View>
         );
+      }
       case "range":
         return (
           <View>
@@ -436,34 +581,54 @@ function RichDocumentView({
             />
           </View>
         );
-      case "select":
-        return (
+      case "select": {
+        const options = richOptions(node);
+        const chips = (
           <View style={styles.stack}>
             <Text style={styles.text}>{label}</Text>
             <View style={styles.row}>
-              {richOptions(node).map((option) => (
+              {options.map((option) => (
                 <Fragment key={option.value}>
-                  {button(
-                    option.label,
-                    () => change(bind, option.value),
-                    values[bind] === option.value,
-                  )}
+                  {button(option.label, () => change(bind, option.value), values[bind] === option.value)}
                 </Fragment>
               ))}
             </View>
           </View>
         );
+        return (
+          <Suspense fallback={null}>
+            <RichSelectMenu label={label} placeholder={richString(node, "placeholder", label)} options={options}
+              value={values[bind]} onChange={(value) => change(bind, value)}
+              textStyle={styles.text} buttonTextStyle={styles.buttonText} fallback={chips} />
+          </Suspense>
+        );
+      }
       case "button":
+        if (Object.prototype.hasOwnProperty.call(node.props, "open")) {
+          const url = richOpenTarget(node, values);
+          return (
+            <Pressable accessibilityRole="link" accessibilityState={{ disabled: !url }} disabled={!url}
+              onPress={() => { if (url) void Linking.openURL(url).catch(() => undefined); }}
+              style={[styles.button, styles.linkButton, !url && styles.disabled]}>
+              <Text style={styles.buttonText}>{label || richString(node, "text") || t("message.richAnswer.open")}</Text>
+              <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+            </Pressable>
+          );
+        }
+        if (Object.prototype.hasOwnProperty.call(node.props, "call"))
+          return <RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
-          return <RichSendAction node={node} text={richSendText(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
-        return button(label || richString(node, "text"), () => apply(node));
+          return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
+        return button(label || richString(node, "text"), () => apply(node, values));
       case "form":
+        if (Object.prototype.hasOwnProperty.call(node.props, "call"))
+          return <View style={styles.stack}>{children}<RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
-          return <View style={styles.stack}>{children}<RichSendAction node={node} text={richSendText(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
+          return <View style={styles.stack}>{children}<RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
         return (
           <View style={styles.stack}>
             {children}
-            {label ? button(label, () => apply(node)) : null}
+            {label ? button(label, () => apply(node, values)) : null}
           </View>
         );
       case "details":
@@ -473,9 +638,12 @@ function RichDocumentView({
               accessibilityRole="button"
               accessibilityState={{ expanded: Boolean(values[bind]) }}
               onPress={() => change(bind, !values[bind])}
-              style={styles.button}
+              style={styles.disclosure}
             >
               <Text style={styles.buttonText}>{label}</Text>
+              <View style={values[bind] ? styles.disclosureOpen : undefined}>
+                <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+              </View>
             </Pressable>
             <View style={!values[bind] ? styles.hidden : undefined}>
               {children}
@@ -504,6 +672,154 @@ function RichDocumentView({
                 {render(child, textStyle, childVisible(child))}
               </View>
             ))}
+          </View>
+        );
+      }
+      case "repeat": {
+        const { items, as } = richRepeat(node, values);
+        if (!items.length) return label ? <Text style={styles.caption}>{richString(node, "empty") || label}</Text> : null;
+        return (
+          <View style={[styles.stack, styles.repeat]}>
+            {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
+            {items.map((item, index) => {
+              const scope = richRepeatScope(values, as, item, index, items.length);
+              return (
+                <View key={index} style={styles.stack}>
+                  {node.children.map((child) => (
+                    <Fragment key={child}>{render(child, textStyle, visible, scope, `${path}#${index}`)}</Fragment>
+                  ))}
+                </View>
+              );
+            })}
+          </View>
+        );
+      }
+      case "annotate": {
+        const raw = richMediaSource(node, values);
+        return <Suspense fallback={null}><RichAnnotate node={node} load={loadImage} url={raw ? (resolveImageUrl ? resolveImageUrl(raw) : /^https?:\/\//i.test(raw) ? raw : null) : null}
+          value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} /></Suspense>;
+      }
+      case "badge":
+        // The row wrapper keeps the pill content-sized while following its container's
+        // alignment (start in a plain stack, end under a right-aligned amount).
+        return (
+          <View style={styles.badgeLine}>
+            <View style={styles.badge}>
+              <Text style={[styles.badgeText, textStyle.color ? { color: textStyle.color } : null]}>{richLabel(node, values)}</Text>
+            </View>
+          </View>
+        );
+      case "steps": {
+        const steps = richSteps(node, values);
+        const mark = (status: RichStepStatus) => status === "done"
+          ? <Check size={iconSize.xs} strokeWidth={iconStroke.medium} color={colors.textSecondary} accessible={false} />
+          : status === "failed" ? <X size={iconSize.xs} strokeWidth={iconStroke.medium} color={colors.statusError} accessible={false} />
+          : status === "current" ? <View style={styles.stepDot} /> : null;
+        if (richString(node, "direction") === "row")
+          return (
+            <View style={styles.steps}>
+              {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
+              <View style={styles.stepsRow}>
+                {steps.map((step, index) => (
+                  <View key={index} style={styles.stepColumn}
+                    accessible accessibilityLabel={`${step.label}, ${t(`message.richAnswer.step.${step.status}`)}${step.detail ? `, ${step.detail}` : ""}`}>
+                    <View style={styles.stepColumnRail}>
+                      <View style={[styles.stepRowLine, index === 0 && styles.transparent]} />
+                      <View style={[styles.stepMark, step.status === "done" && styles.stepDone,
+                        step.status === "current" && styles.stepCurrent, step.status === "failed" && styles.stepFailed]}>
+                        {mark(step.status)}
+                      </View>
+                      <View style={[styles.stepRowLine, index === steps.length - 1 && styles.transparent]} />
+                    </View>
+                    <Text numberOfLines={2} style={[styles.caption, styles.stepColumnLabel,
+                      step.status !== "pending" && { color: colors.textPrimary }]}>{step.label}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          );
+        return (
+          <View style={styles.steps}>
+            {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
+            {steps.map((step, index) => (
+              <View key={index} style={styles.stepRow}
+                accessible accessibilityLabel={`${step.label}, ${t(`message.richAnswer.step.${step.status}`)}${step.detail ? `, ${step.detail}` : ""}`}>
+                <View style={styles.stepRail}>
+                  <View style={[styles.stepMark, step.status === "done" && styles.stepDone,
+                    step.status === "current" && styles.stepCurrent, step.status === "failed" && styles.stepFailed]}>
+                    {mark(step.status)}
+                  </View>
+                  {index < steps.length - 1 ? <View style={styles.stepLine} /> : null}
+                </View>
+                <View style={styles.stepBody}>
+                  <Text style={[styles.text, styles.medium, step.status === "pending" && { color: colors.textSecondary }]}>{step.label}</Text>
+                  {step.detail ? <Text style={styles.caption}>{step.detail}</Text> : null}
+                </View>
+              </View>
+            ))}
+          </View>
+        );
+      }
+      case "table": {
+        // Phones read tables row by row: each row is a labelled block, never a sideways scroll.
+        const columns = richTableColumns(node);
+        const rows = richTableRows(node, values);
+        const editable = typeof node.props.bind === "string";
+        const computed = new Set(columns.filter((column) => column.value !== undefined).map((column) => column.key));
+        const raw = () => rows.map((row) => Object.fromEntries(Object.entries(row as Record<string, RichData>).filter(([key]) => !computed.has(key))));
+        const setCell = (index: number, key: string, v: RichData) =>
+          change(bind, raw().map((row, i) => (i === index ? { ...row, [key]: v } : row)));
+        return (
+          <View style={styles.stack}>
+            {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
+            {rows.map((row, index) => (
+              <View key={index} style={styles.tableRow}>
+                {columns.map((column) => {
+                  const cell = cellOf(row, column.key);
+                  const input = editable && column.input && !computed.has(column.key);
+                  return (
+                    <View key={column.key} style={input ? styles.stack : styles.labelRow}>
+                      <Text style={styles.caption}>{column.label}</Text>
+                      {!input ? (column.link && richSafeUrl(cellOf(row, column.link))
+                        ? <Text accessibilityRole="link" style={[styles.text, styles.cellValue, styles.link]}
+                            onPress={() => void Linking.openURL(richSafeUrl(cellOf(row, column.link!))!).catch(() => undefined)}>
+                            {richDisplay(cell) || richSafeUrl(cellOf(row, column.link))}
+                          </Text>
+                        : <Text selectable style={[styles.text, styles.cellValue]}>{richDisplay(cell)}</Text>)
+                        : column.input === "select" ? (
+                          <View style={styles.row}>
+                            {column.options.map((option) => (
+                              <Fragment key={option.value}>
+                                {button(option.label, () => setCell(index, column.key, option.value), cell === option.value)}
+                              </Fragment>
+                            ))}
+                          </View>
+                        ) : (
+                          <TextInput accessibilityLabel={column.label} value={displayValue(cell)} maxLength={1024}
+                            keyboardType={column.input === "number" ? "decimal-pad" : "default"}
+                            placeholder={column.input === "date" ? "YYYY-MM-DD" : ""}
+                            placeholderTextColor={colors.textPlaceholder}
+                            onChangeText={(v) => setCell(index, column.key, column.input === "number" ? richNumberInput(v) : v)}
+                            style={styles.input} />
+                        )}
+                    </View>
+                  );
+                })}
+                {editable ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel={t("message.richAnswer.removeRow")} hitSlop={8}
+                    onPress={() => change(bind, raw().filter((_, i) => i !== index))} style={styles.removeRow}>
+                    <X size={iconSize.action} strokeWidth={iconStroke.thin} color={colors.textSecondary} accessible={false} />
+                    <Text style={styles.caption}>{t("message.richAnswer.removeRow")}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+            {editable && rows.length < 200 ? (
+              <Pressable accessibilityRole="button" onPress={() => change(bind, [...raw(), {}])} style={[styles.button, styles.addRow]}>
+                <Plus size={iconSize.action} strokeWidth={iconStroke.thin} color={colors.textPrimary} accessible={false} />
+                <Text style={styles.buttonText}>{richString(node, "addLabel") || t("message.richAnswer.addRow")}</Text>
+              </Pressable>
+            ) : null}
           </View>
         );
       }
@@ -566,6 +882,26 @@ function RichDocumentView({
       {doc.issues ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
+      {/* Full-screen view of a part marked `expand`: a sheet with its own close control. */}
+      {expanded ? <Modal visible animationType="slide" presentationStyle="pageSheet"
+        onRequestClose={() => setExpanded(null)}>
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Text style={[styles.text, styles.medium, styles.sheetTitle]} numberOfLines={1}>
+              {richString(doc.nodes.get(expanded.id) ?? { id: "", kind: "stack", props: {}, children: [] }, "label")}
+            </Text>
+            <Pressable accessibilityRole="button" onPress={() => setExpanded(null)} hitSlop={8} style={styles.sheetClose}>
+              <Text style={styles.buttonText}>{t("message.richAnswer.close")}</Text>
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={styles.sheetBody}>
+            {/* The full-screen copy lays itself out for the sheet's width. */}
+            <View onLayout={(e) => setSheetWidth(e.nativeEvent.layout.width)}>
+              {renderContent(expanded.id, {}, true, richWithWidth({ ...rootValues, ...expanded.scope }, sheetWidth), expanded.path)}
+            </View>
+          </ScrollView>
+        </View>
+      </Modal> : null}
     </View>
   );
 }
@@ -675,7 +1011,8 @@ function AnswerLayout({
           key={id}
           style={{
             width:
-              !mobile && columns > 1 && weights.length
+              // Ratios still apply when the answer keeps several columns on a phone.
+              columns > 1 && (mobile ? weights.length === columns : weights.length > 0)
                 ? (usable * weights[i % columns]) /
                   weights.reduce((a, b) => a + b, 0)
                 : usable / columns,
@@ -908,6 +1245,8 @@ const makeStyles = (colors: ThemeColors) =>
       alignSelf: "flex-start",
     },
     selected: { borderWidth: 1, borderColor: colors.borderStrong },
+    disclosure: { minHeight: 44, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: spacing.xs },
+    disclosureOpen: { transform: [{ rotate: "180deg" }] },
     buttonText: {
       ...textStyles.body,
       color: colors.textPrimary,
@@ -922,6 +1261,65 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.lg,
     },
     hidden: { display: "none" },
+    transparent: { opacity: 0 },
+    repeat: { gap: spacing.lg },
+    link: { textDecorationLine: "underline" },
+    linkButton: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
+    sendPreview: { alignItems: "flex-start" },
+    sendPreviewMeasure: { position: "absolute", left: 0, right: 0, opacity: 0 },
+    sendPreviewToggle: { minHeight: 44, justifyContent: "center" },
+    sendPreviewToggleText: { ...textStyles.footnote, color: colors.textPrimary, fontWeight: fontWeight.medium },
+    expandButton: { flexDirection: "row", alignItems: "center", gap: spacing.xs, alignSelf: "flex-end", minHeight: 44 },
+    sheet: { flex: 1, backgroundColor: colors.surface },
+    sheetHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md,
+      paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+    sheetTitle: { flex: 1 },
+    sheetClose: { minHeight: 44, justifyContent: "center" },
+    sheetBody: { padding: spacing.lg, gap: spacing.md },
+    stepsRow: { flexDirection: "row", alignItems: "flex-start" },
+    stepColumn: { flex: 1, minWidth: 0, alignItems: "center", gap: spacing.xs },
+    stepColumnRail: { flexDirection: "row", alignItems: "center", alignSelf: "stretch" },
+    stepRowLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
+    stepColumnLabel: { textAlign: "center" },
+    disabled: { opacity: 0.6 },
+    medium: { fontWeight: fontWeight.medium },
+    textarea: { borderRadius: radius.control, minHeight: 88, paddingVertical: spacing.sm, textAlignVertical: "top" },
+    badgeLine: { flexDirection: "row" },
+    badge: {
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: radius.pill,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 2,
+    },
+    badgeText: { ...textStyles.footnote, color: colors.textSecondary, fontWeight: fontWeight.medium },
+    steps: { gap: spacing.sm },
+    stepRow: { flexDirection: "row", gap: spacing.md },
+    stepRail: { alignItems: "center", width: 20 },
+    stepMark: {
+      width: 20,
+      height: 20,
+      borderRadius: radius.pill,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: "center",
+      justifyContent: "center",
+      marginTop: 2,
+    },
+    stepDone: { borderColor: colors.textSecondary },
+    stepCurrent: { borderColor: colors.textPrimary },
+    stepFailed: { borderColor: colors.statusError },
+    stepDot: { width: 8, height: 8, borderRadius: radius.pill, backgroundColor: colors.textPrimary },
+    stepLine: { flex: 1, width: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginTop: spacing.xs },
+    stepBody: { flex: 1, minWidth: 0, gap: 2, paddingBottom: spacing.sm },
+    tableRow: {
+      gap: spacing.sm,
+      paddingVertical: spacing.md,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border,
+    },
+    cellValue: { textAlign: "right", fontVariant: ["tabular-nums"] },
+    removeRow: { flexDirection: "row", alignItems: "center", gap: spacing.xs, alignSelf: "flex-end", minHeight: 44 },
+    addRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
     track: {
       height: 8,
       backgroundColor: colors.surfaceElevated,

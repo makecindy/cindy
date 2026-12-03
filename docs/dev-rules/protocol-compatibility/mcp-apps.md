@@ -30,6 +30,7 @@ open 结果沿用现有 invokeTransfer gzip 协商，自建中转继续透明转
 原远程操作继续要求真实任务，不扩大 device-link allowlist、relay 或 Mobile 原生能力。
 Host UI 以整版安装/更新批准有效、已启用及当前 manifest 声明为准，不另存分项批准。
 本机位置增量 `composer.header` 复用原生控件与弹层入口；旧端保留该声明但不挂载，既有位置与批准记录不变，无跨端协议变化。
+本机目录菜单位置 `workdir.menu` 随可选贡献声明生效。旧端忽略该位置和状态栏按钮的 `fontSize`，已有入口继续可用；无需迁移回执或同步更新远程端。
 旧 receipt 的 `approvedHostUi` 字段读到即忽略，不迁移、不删数据；旧页面批准与原工具审批保持不变。
 原生入口、具名页面工具及无任务全局工具不套用 Agent MCP 策略或调用时确认，仍校验归属、版本、声明与来源 ticket。
 原生控件订阅/状态沿现有管子与本机用途受限 IPC，消息正文不新增落库前查询。
@@ -41,7 +42,7 @@ Host UI 以整版安装/更新批准有效、已启用及当前 manifest 声明�
 App 卡片是既有 assistant 消息 content 的可选 `mcpApp` 字段，且必须有 Main 写入的
 `agentMeta.mcpApp` 标记；旧客户端不解析该字段，仍可阅读原工具返回的文本。
 新控制端连接旧 Host 时拒绝该 channel 并提示更新执行电脑，不回退到执行任意 HTML。
-完整交互需要执行电脑和查看端都支持 MCP Apps；共享任务访客不开放该入口。
+完整卡片交互需要执行电脑和查看端都支持 MCP Apps。共享任务访客继续使用卡片历史摘要。
 共享访客的消息历史与推送只携带 `content.mcpAppHistory: { version: 1, title, text }`，
 不发送完整 `mcpApp`、调用参数、服务器身份、schema、structuredContent 或 View-only `_meta`；
 `text` 仅来自结果的 text 块。同账号与本机继续读取完整记录，持久化数据不变。
@@ -67,6 +68,15 @@ Desktop 远程卡片复用查看端 Main 验证真实 frame 的通道；本机 I
 目标 View。新查看端 Main 可连接既有 v1 Host，外链仍要求 `authorize-link` 明确回执；
 Mobile 和旧查看端的 wire 保持原样，完整 frame 边界需更新 Desktop 查看端。
 没有新增 channel、allowlist、relay 或原生配置。回归见 `remoteViews.test.ts`。
+
+已安装插件的页面可用原 `ui/open-link` 打开 `cindy://session/…` 与
+`get_settings_link` 生成的 `cindy://settings-link/…`。本机、同账号远程查看与 Mobile
+均由查看端导航。远程 Desktop 和 Mobile 缺设备的任务链接以 View 绑定的执行电脑为目标。
+执行端以实际安装和可信查看者身份判断。共享任务访客与自定义 MCP 无内链授权。
+同账号新查看端只在 `open` / `open-session` 的 `context` 中声明 `cindy/open-link: true`。
+新执行端只在建立 View 时读取这个标记，旧执行端的链接处理不使用它。旧查看端不发标记。两种组合都只失败
+该次内链，保留页面和 HTTP(S)，也不会把未知协议的打开事件交给旧查看端。成功的内链
+沿用 `authorize-link`、poll 和 `link-result`，无需新增网络通道或原生依赖。
 本机与远控 Desktop 的 open IPC 只返回 `viewId`、`transport: "sandbox"` 与 `prefersBorder`，
 用于同版本 Main/Renderer 切换到 Main 验证真实 frame 的直连通道。凭证读取的 HTML、CSP 与
 资源策略只由 Main 供给隔离 frame，不进入顶层 Renderer。该描述符不向远程设备返回；
@@ -76,6 +86,20 @@ HTML 资源模块增加独立 App 资源额度和内联承载视图，
 fingerprint，须遵守 [冷更边界](../mobile-development.md#原生配置与-runtime-fingerprint冷更边界)。
 旧 Mobile binary 保留卡片文本并提示更新手机，不回退到同源或 opaque-origin srcdoc。
 
+
+## 插件页面任务
+
+Session 元数据新增 `source: "plugin-page"` 和可选 `pluginSession: { instanceId, name }`。桌面使用现有插件任务回执按 Session ID 投影来源。来源安装凭证、页面 ID 和业务数据留在原提供端。独立 Host 的共用 Session 读取使用原查询。桌面和手机继续使用现有 Session 列表、详情和变更通路。
+
+`updatePage` 增量接受 `hoverText`、`preview` 和 `phase`。原提供端仍按 Session、插件实例和已绑定页面校验。预览沿 Session 原有 `preview` 字段传输，可选 `pluginPageHoverText` 和 `pluginPageActivityPhase` 随现有列表、详情及 `local-db:sessions:patched` 同步。旧浏览端可忽略新增字段，旧回执无需回填。未读和共享授权复用现有通路，页面资源与安装批准的判据维持原契约。
+
+既有 `maker:mcp-apps:v1` 增量接受 `open-session`。调用的首参数是 Session ID，操作可带 `openId`、`sdkCacheHashes` 和显示环境。原提供端按账号库内的任务及回执解析已启用插件的获准具名视图。浏览端按当前任务的实际来源电脑转发。打开响应可带原提供端视图声明的 `readyWhen: "document-load"`，桌面沙箱描述符也保留该字段。文档模式等待当前资源完成加载，省略或不识别该字段时等待 SDK 初始化成功。旧卡片沿用原显示行为，安装批准和权限仍按原视图绑定执行。资源供给、上下文、标准 RPC、取消和关闭沿用已绑定 View 的协议及预算；开页和 poll 沿用不写共享结果缓存的选项。
+
+共享链接沿用现有成员及任务校验。页面打开和初始化须有该任务的 `history.read`，交互调用须有该任务的 `input.send`。回执沿 View 的 caller、Session 和账号代次校验。未授权访客的历史卡片仍只有旧摘要。执行端以 `MCP_APP_PLUGIN_DISABLED`、`MCP_APP_PLUGIN_UNINSTALLED` 分别报告缺少可运行插件的两种原因。
+
+作者用 `cindy.tasks.capabilities().operations` 探测 `createPage` 和 `updatePage`。已安装插件原批准按现有规则有效。旧客户端继续使用原 Session 和卡片协议。页面任务需查看端和原提供端均支持 `open-session`，旧执行端拒绝该操作时只影响该页。新增数据走已有 invoke/invoke-result 和 Session 事件，官方及自建中转透明转发。Mobile 使用既有 WebView 隔离与供片模块，原生接口未变化。
+
+实现位于 `mcp-apps/pluginSession.ts`、`mcp-apps/operations.ts`、`mcp-apps/remoteViews.ts`、`sharedTaskDispatch.ts` 与 Mobile `PluginSessionPage.tsx`。定向回归见 `pluginSession.test.ts`、`pluginServer.test.ts`、`remoteViews.test.ts`、`sharedTaskDispatch.test.ts` 和 Mobile `mcpAppCard.test.tsx`。
 
 ## 单卡页面状态
 
@@ -184,6 +208,15 @@ Desktop Main 和 Mobile JS 复用同一个引用缓存实现；Mobile 用已有�
 
 ## 卡片来源、宿主按钮与固定尺寸（2026-11-16）
 
+本机 composer 附件能力沿用现有本地沙箱和 `maker:mcp-apps:v1`，只在执行电脑本机 View 的
+初始化能力里可选声明 `cindy/composer-attachment`，不加入 device-link、relay 或手机协议。
+资源读取和落盘在执行端完成，远程查看端、手机、共享访客与 Node Host 不声明也不处理该能力。
+旧查看端忽略该可选能力，页面必须在动态导入失败或能力缺失时继续可用。
+macOS 与 Windows 的已验证组合（目前为 Electron 42）额外声明 `drag: {version: 1}`。本地页面通过
+`cindy/composer-attachment/drag-ticket` 为本卡已有资源申请 30 秒一次性票。每 View 每分钟
+最多申请 60 次。只有来源窗口中同任务的输入框可以兑换；挂起、关闭、文档替换和撤权均使票失效。
+兑换复用按钮的读取、校验、去重和限频。其它平台保留原按钮，旧插件无需改清单或重新批准。
+
 公开 `mcpAppHistory` version 1 增加可选 `plugin: {name,source?}` 与 `customMcp: {name}`。
 source 是宿主记录的生成时快照，只包含 `{kind: "official"|"organization"|"market"|"third-party"|"local"|"unknown"}`；
 同账号与共享访客历史均不发送 namespace，公开 organization 无 namespace 仍按市场来源显示。
@@ -207,3 +240,5 @@ Host 侧 installationSource 的 namespace 校验、插件详情与安装确认�
 页签及全屏使用标准 containerDimensions 的 `{width,height}` 分支；对话保持 `{width,maxHeight}`，
 尺寸变化沿原 context 操作发送，隐藏/零尺寸不发送。无存储迁移，不重新批准插件。
 Mobile 仅 JS/TS 展示与文案修改，无原生依赖、配置或接口变化，可随热更新交付；最终指纹仍以 CI 同环境比较为准。
+
+插件资源可声明可选的 `initialHeight`。新宿主将有限数字取整并限制在 80–720 CSS px，写入资源和生成时的卡片元数据 `cindy/initial-height`，公开历史 v1 只投影 `initialHeight`。新包声明非有限数字或非数字时校验失败。旧端忽略此字段，新端读取历史安装或历史卡片时只忽略无效高度，页面与原有批准仍然可用。导出已装插件会保留原始声明；将这份文件作为新包本地安装或重新提审时，作者须先修正无效高度。每台查看设备记下的实测宽高仅存本机，不经 device-link。此提示不提高插件最低宿主版本。

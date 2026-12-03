@@ -43,96 +43,105 @@ const toolError = (error: string, code: string): OrcaToolResult => ({
   isError: true,
 });
 
-export function createOrcaRemoteWorkerBridge(deps: OrcaRemoteWorkerBridgeDeps) {
-  const assertOwner = (owner: unknown) => {
-    if (owner !== deps.getOwnerToken())
-      throwIpcError('PERMISSION_DENIED', 'worker account changed');
+type OrcaRemoteWorkerForwardingDeps = Pick<OrcaRemoteWorkerBridgeDeps,
+  'getOwnerToken' | 'readSession' | 'remoteInvoke' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance'>;
+
+function assertWorkerBridgeOwner(deps: Pick<OrcaRemoteWorkerBridgeDeps, 'getOwnerToken'>, owner: unknown) {
+  if (owner !== deps.getOwnerToken())
+    throwIpcError('PERMISSION_DENIED', 'worker account changed');
+}
+
+export function createOrcaRemoteWorkerForwarder(deps: OrcaRemoteWorkerForwardingDeps) {
+  return async function forwardTool(
+    ctx: McpProviderContext,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<OrcaToolResult | null> {
+    if (!ctx.sessionId) return null;
+    // Local Workers keep their existing path, including its latency and DB reads.
+    if (ctx.vendorOptions?.orcaRole === 'worker' || ctx.vendorOptions?.orcaRole === 'lead')
+      return null;
+    // Freeze before any await: another input can be queued or start during the round trip.
+    // These IDs come from the execution host, never from model-supplied tool arguments.
+    const leadAssignedTurn = tool === 'send_to_lead'
+      && deps.getAcceptedInputProvenance?.(ctx.sessionId)?.originKind === 'orca';
+    const reportedInputClientIds = tool === 'send_to_lead'
+      ? [...(deps.getActiveInputClientIds?.(ctx.sessionId) ?? [])]
+        .filter(isOrcaRemoteWorkerSessionId).slice(-64)
+      : undefined;
+    const owner = deps.getOwnerToken();
+    const row = await deps.readSession(ctx.sessionId);
+    assertWorkerBridgeOwner(deps, owner);
+    const lead = row?.orcaRemoteLead;
+    if (!lead) return null;
+    if (row.status !== 'active' || lead.releasedAt !== undefined) {
+      return toolError('remote worker collaboration has ended', 'NOT_FOUND');
+    }
+    // Only the four allowlisted tools cross devices. Managing reports queued at the Lead is
+    // local-Worker only for now; say so instead of failing protocol validation.
+    if (!(ORCA_REMOTE_WORKER_BRIDGE_TOOLS as readonly string[]).includes(tool)) {
+      return toolError(
+        'This tool is not available to a Worker running on another computer yet.',
+        'REMOTE_WORKER_NOT_SUPPORTED',
+      );
+    }
+    // Provenance is checked on the execution device before crossing the device boundary.
+    if (tool === 'send_to_lead') {
+      const auth = authorizeSendToLeadCaller(ctx);
+      if (!auth.ok)
+        return { content: [{ type: 'text', text: JSON.stringify(auth.error) }], isError: true };
+      if (!leadAssignedTurn || !reportedInputClientIds?.length) {
+        return toolError(
+          'This turn was not assigned by the Lead. Reply in the execution-device task instead.',
+          'NOT_LEAD_ASSIGNED_TURN',
+        );
+      }
+    }
+    const request = parseOrcaRemoteWorkerBridgeRequest({
+      sessionId: ctx.sessionId,
+      leadSessionId: lead.leadSessionId,
+      tool,
+      args,
+      ...(reportedInputClientIds ? { reportedInputClientIds } : {}),
+    });
+    try {
+      const response = await deps.remoteInvoke(
+        lead.leadDeviceId,
+        ORCA_REMOTE_WORKER_BRIDGE_CHANNEL,
+        [request],
+      );
+      assertWorkerBridgeOwner(deps, owner);
+      if (response.ok) {
+        const result = response.result as Partial<OrcaToolResult> | null;
+        if (
+          !result ||
+          !Array.isArray(result.content) ||
+          typeof result.isError !== 'boolean' ||
+          result.content.some((item) => item?.type !== 'text' || typeof item.text !== 'string')
+        ) {
+          return toolError('invalid Lead bridge response', 'REMOTE_BRIDGE_UNAVAILABLE');
+        }
+        return result as OrcaToolResult;
+      }
+      return toolError(
+        'Lead bridge unavailable; finish with a final reply for automatic reporting.',
+        response.error.code,
+      );
+    } catch {
+      assertWorkerBridgeOwner(deps, owner);
+      // A timed-out report may already be queued. Never automatically replay a write.
+      return toolError(
+        'Lead bridge result unknown; do not resend. Finish with a final reply for automatic reporting.',
+        'REMOTE_BRIDGE_UNAVAILABLE',
+      );
+    }
   };
+}
+
+export function createOrcaRemoteWorkerBridge(deps: OrcaRemoteWorkerBridgeDeps) {
+  const assertOwner = (owner: unknown) => assertWorkerBridgeOwner(deps, owner);
   return {
-    async forwardTool(
-      ctx: McpProviderContext,
-      tool: string,
-      args: Record<string, unknown>,
-    ): Promise<OrcaToolResult | null> {
-      if (!ctx.sessionId) return null;
-      // Local Workers keep their existing path, including its latency and DB reads.
-      if (ctx.vendorOptions?.orcaRole === 'worker' || ctx.vendorOptions?.orcaRole === 'lead')
-        return null;
-      // Freeze before any await: another input can be queued or start during the round trip.
-      // These IDs come from the execution host, never from model-supplied tool arguments.
-      const leadAssignedTurn = tool === 'send_to_lead'
-        && deps.getAcceptedInputProvenance?.(ctx.sessionId)?.originKind === 'orca';
-      const reportedInputClientIds = tool === 'send_to_lead'
-        ? [...(deps.getActiveInputClientIds?.(ctx.sessionId) ?? [])]
-          .filter(isOrcaRemoteWorkerSessionId).slice(-64)
-        : undefined;
-      const owner = deps.getOwnerToken();
-      const row = await deps.readSession(ctx.sessionId);
-      assertOwner(owner);
-      const lead = row?.orcaRemoteLead;
-      if (!lead) return null;
-      if (row.status !== 'active' || lead.releasedAt !== undefined) {
-        return toolError('remote worker collaboration has ended', 'NOT_FOUND');
-      }
-      // Only the four allowlisted tools cross devices. Managing reports queued at the Lead is
-      // local-Worker only for now; say so instead of failing protocol validation.
-      if (!(ORCA_REMOTE_WORKER_BRIDGE_TOOLS as readonly string[]).includes(tool)) {
-        return toolError(
-          'This tool is not available to a Worker running on another computer yet.',
-          'REMOTE_WORKER_NOT_SUPPORTED',
-        );
-      }
-      // Provenance is checked on the execution device before crossing the device boundary.
-      if (tool === 'send_to_lead') {
-        const auth = authorizeSendToLeadCaller(ctx);
-        if (!auth.ok)
-          return { content: [{ type: 'text', text: JSON.stringify(auth.error) }], isError: true };
-        if (!leadAssignedTurn || !reportedInputClientIds?.length) {
-          return toolError(
-            'This turn was not assigned by the Lead. Reply in the execution-device task instead.',
-            'NOT_LEAD_ASSIGNED_TURN',
-          );
-        }
-      }
-      const request = parseOrcaRemoteWorkerBridgeRequest({
-        sessionId: ctx.sessionId,
-        leadSessionId: lead.leadSessionId,
-        tool,
-        args,
-        ...(reportedInputClientIds ? { reportedInputClientIds } : {}),
-      });
-      try {
-        const response = await deps.remoteInvoke(
-          lead.leadDeviceId,
-          ORCA_REMOTE_WORKER_BRIDGE_CHANNEL,
-          [request],
-        );
-        assertOwner(owner);
-        if (response.ok) {
-          const result = response.result as Partial<OrcaToolResult> | null;
-          if (
-            !result ||
-            !Array.isArray(result.content) ||
-            typeof result.isError !== 'boolean' ||
-            result.content.some((item) => item?.type !== 'text' || typeof item.text !== 'string')
-          ) {
-            return toolError('invalid Lead bridge response', 'REMOTE_BRIDGE_UNAVAILABLE');
-          }
-          return result as OrcaToolResult;
-        }
-        return toolError(
-          'Lead bridge unavailable; finish with a final reply for automatic reporting.',
-          response.error.code,
-        );
-      } catch {
-        assertOwner(owner);
-        // A timed-out report may already be queued. Never automatically replay a write.
-        return toolError(
-          'Lead bridge result unknown; do not resend. Finish with a final reply for automatic reporting.',
-          'REMOTE_BRIDGE_UNAVAILABLE',
-        );
-      }
-    },
+    forwardTool: createOrcaRemoteWorkerForwarder(deps),
 
     async handle(
       raw: unknown,
@@ -164,11 +173,8 @@ export function createOrcaRemoteWorkerBridge(deps: OrcaRemoteWorkerBridgeDeps) {
       ) {
         throwIpcError('PERMISSION_DENIED', 'remote worker does not belong to this active team');
       }
-      // 插件引擎 Worker 只在本机创建(docs/plans/acp-plugin-bridge.md)，不会经另一台电脑回报。
+      // 插件引擎 Worker 走与 acp-agent.ts 相同的 MCP 上下文口径('pi')，不再阻断远端协同回报。
       const workerAgentKind = worker.session.agentKind;
-      if (workerAgentKind === 'acp') {
-        throwIpcError('PERMISSION_DENIED', 'plugin engine workers run on this computer only');
-      }
       // The model cannot supply a local context or select an arbitrary Lead. Reuse local
       // schemas, sender labels, dispatch/queue semantics and manual-report settlement.
       const settle =
@@ -182,7 +188,7 @@ export function createOrcaRemoteWorkerBridge(deps: OrcaRemoteWorkerBridgeDeps) {
       const send = (reportClientId?: string, onReportRejected?: () => void) => deps.invokeTool(
         {
           sessionId: worker.sessionId,
-          agentKind: workerAgentKind,
+          agentKind: workerAgentKind === 'acp' ? 'pi' : workerAgentKind,
           workingDir: '',
           mcpCallerAttested: true,
           mcpCallerKind: 'root',

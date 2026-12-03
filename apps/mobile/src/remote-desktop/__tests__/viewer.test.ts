@@ -28,6 +28,7 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
     type: string;
     epoch: string;
     sequence: number;
+    fieldTap?: boolean;
     events?: Array<{ kind: string; code?: string; text?: string; down?: boolean }>;
   }> = [];
   const listeners: Record<string, (event: unknown) => void> = {};
@@ -73,9 +74,11 @@ function viewer(rtc = false, frameCallback = true, nativeMedia = false) {
           if (activeElement === this) activeElement = null;
         },
         setSelectionRange() {},
-        setAttribute() {},
+        attributes: new Set<string>(),
+        setAttribute(name: string) { this.attributes.add(name); },
         setPointerCapture() {},
-        removeAttribute() {},
+        removeAttribute(name: string) { this.attributes.delete(name); },
+        hasAttribute(name: string) { return this.attributes.has(name); },
         play: async () => {},
       },
     ]),
@@ -456,6 +459,7 @@ describe("remote desktop viewport", () => {
     v.send({ type: 'mouseButtons', native: true, enabled: true });
     v.send({ type: 'nativeMouse', control: 'left', event: 'pointerdown', id: 0, y: 100 });
     v.ack();
+    expect(v.messages.filter(m => m.type === 'input' && m.fieldTap)).toHaveLength(1);
     const beforeTap = v.messages.flatMap(m => m.events ?? []).length;
     v.send({ type: 'nativeTouchpad', tap: true });
     v.flush();
@@ -1824,6 +1828,10 @@ describe("remote desktop network status layer", () => {
     expect(v.elements.image.style.width).not.toBe(width);
     expect(status.style.clipPath.endsWith(hole())).toBe(true);
     expect(layoutReads).toBe(readsBeforePinch);
+    // The measured status must remain visible if native video fills this edge.
+    v.send({ type: "networkStatus", text: "1.4 FPS · Loss 0%", quality: true });
+    expect(status.textContent).toBe("1.4 FPS · Loss 0%");
+    expect(status.style.clipPath).toBe("");
     v.send({ type: "nativeVideo", epoch: "native", active: false });
     expect(status.style.clipPath).toBe("");
   });

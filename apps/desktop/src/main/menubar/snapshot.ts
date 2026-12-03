@@ -10,6 +10,8 @@
  * must not promise that the new task will use that particular account.
  */
 
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_LOGO } from './logos.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -22,6 +24,7 @@ import {
   type MenubarColor,
   type MenubarDetail,
   type MenubarDetailAction,
+  type MenubarDetailGroup,
   type MenubarFact,
   type MenubarGate,
   type MenubarLevel,
@@ -38,17 +41,26 @@ import {
   type MenubarView,
 } from '../../shared/menubarQuota.js';
 
-export type MenubarHarness = 'claude-code' | 'codex' | 'pi';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'shared';
+export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
-  kind: 'session' | 'week' | 'scoped' | 'period';
-  /** Model name for scoped windows ("Fable"). */
+  kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
+  /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
+  /** Plugin-provided display text kept verbatim after period classification (#14509). */
+  displayLabel?: string | null;
+  /** Plugin model IDs: omitted for a shared window, empty when it applies to no model. */
+  models?: readonly string[];
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
   windowMinutes: number;
+}
+
+export interface MenubarCurrencyBalance {
+  currency: string;
+  amount: number;
 }
 
 export interface MenubarSubscriptionInput {
@@ -59,6 +71,10 @@ export interface MenubarSubscriptionInput {
   logoSvg: string;
   /** Brand shown as the detail title: Claude, Codex, Grok. */
   brand: string;
+  /** Optional custom display name for this subscription source (account label or single-account provider name). */
+  label?: string | null;
+  /** Optional custom display name of the owning provider, used for provider-scoped actions. */
+  providerName?: string | null;
   /** Sharer display name, falling back to the provider label; never an account email or device name. */
   shared?: { label: string; note: string; ownerName?: string; highestWeekly?: boolean };
   /** Account email when the provider exposes one (Codex accounts). */
@@ -66,6 +82,8 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
+  /** Currency balances reported by a plugin engine (may accompany or replace percentage windows). */
+  balances?: readonly MenubarCurrencyBalance[];
   /** Codex extra credits; null when the account reports none. */
   credits: number | null;
   creditsUnlimited: boolean;
@@ -153,6 +171,7 @@ export interface MenubarTaskInput {
   sessionId: string;
   title: string;
   harness: MenubarHarness;
+  logoSvg?: string;
   model: string;
   tokensToday: number;
   valueToday: number;
@@ -174,6 +193,8 @@ export interface MenubarUsageDeviceInput {
 }
 
 export interface MenubarUsageScopeInput {
+  monthAmounts?: { recorded: number; estimated: number };
+  currency?: 'USD' | 'CNY';
   daily: MenubarUsageScopeData['daily'];
   models: MenubarUsageScopeData['models'];
   devices: MenubarUsageDeviceInput[];
@@ -225,14 +246,16 @@ const MIN_PACE_ELAPSED = 0.03;
 const ROOMY_CELL_LIMIT = 4;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, shared: 5 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
-  codex: ['codex'],
-  grok: ['fill'],
-  kimi: ['fill'],
-  'opencode-go': ['fill'],
-  shared: ['fill'],
+  codex: ['codex', 'codex2'],
+  grok: ['fill', 'fill2', 'fill3'],
+  kimi: ['fill', 'fill2', 'fill3'],
+  'opencode-go': ['fill', 'fill2', 'fill3'],
+  zhipu: ['fill', 'fill2', 'fill3'],
+  plugin: ['fill', 'fill2', 'fill3'],
+  shared: ['fill', 'fill2', 'fill3'],
 };
 const HARNESS_ORDER: MenubarHarness[] = ['claude-code', 'codex', 'pi'];
 
@@ -327,6 +350,76 @@ function levelColor(level: MenubarLevel): MenubarColor | null {
   return null;
 }
 
+interface GroupedWindowEntry {
+  periodRaw: string;
+  state: WindowState;
+}
+
+interface WindowPoolGroup {
+  id: string;
+  name: string;
+  entries: GroupedWindowEntry[];
+}
+
+function splitCustomWindowLabel(label: string | null | undefined): { groupName: string; periodRaw: string } | null {
+  const trimmed = label?.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(.+?)\s+[·•|]\s+(.+)$/);
+  if (!match) return null;
+  const groupName = match[1]!.trim();
+  const periodRaw = match[2]!.trim();
+  if (!groupName || !periodRaw) return null;
+  return { groupName, periodRaw };
+}
+
+function compactPoolLabel(raw: string): string {
+  const withoutSuffix = raw.replace(/\s+models$/i, '').trim() || raw.trim();
+  return withoutSuffix.replace(/\s+and\s+/gi, ' & ');
+}
+
+function periodSortRank(periodRaw: string, window: MenubarWindowInput): number {
+  if (window.kind === 'week') return 0;
+  if (window.kind === 'session') return 1;
+  const lower = periodRaw.trim().toLowerCase();
+  if (/^(weekly|week|7d)$/.test(lower)) return 0;
+  if (/^\d+\s*h(?:ours?)?$/.test(lower)) return 1;
+  if (window.windowMinutes >= 7 * 24 * 60) return 0;
+  if (window.windowMinutes > 0 && window.windowMinutes < 24 * 60) return 1;
+  return 2;
+}
+
+/**
+ * Splits multi-pool plugin windows ("Gemini Models · weekly", "Gemini Models · 5h",
+ * "Claude and GPT models · weekly", …) into per-pool ring groups once 3+ windows exist.
+ * Accepts classified plugin windows (`displayLabel` / `family === 'plugin'`) as well as
+ * `custom` windows, while leaving built-in harnesses (Claude, Codex, Kimi, …) untouched.
+ * Returns null unless every window carries a `<pool> · <period>` label and at least 2 pools appear.
+ */
+function groupPoolWindows(family: MenubarFamily, windows: WindowState[]): WindowPoolGroup[] | null {
+  if (windows.length < 3) return null;
+  const groups = new Map<string, WindowPoolGroup>();
+  for (const state of windows) {
+    const pluginLabeled = family === 'plugin' || state.window.kind === 'custom' || Boolean(state.window.displayLabel?.trim());
+    if (!pluginLabeled) return null;
+    const parts = splitCustomWindowLabel(state.window.displayLabel ?? state.window.label);
+    if (!parts) return null;
+    const id = parts.groupName.toLowerCase();
+    let group = groups.get(id);
+    if (!group) {
+      group = { id, name: compactPoolLabel(parts.groupName), entries: [] };
+      groups.set(id, group);
+    }
+    group.entries.push({ periodRaw: parts.periodRaw, state });
+  }
+  if (groups.size < 2) return null;
+  return [...groups.values()].map((group) => ({
+    ...group,
+    entries: [...group.entries].sort(
+      (a, b) => periodSortRank(a.periodRaw, a.state.window) - periodSortRank(b.periodRaw, b.state.window),
+    ),
+  }));
+}
+
 /** Ordered, visible sources. Pay-as-you-go connections start hidden until the user shows them. */
 export function orderSources<T extends { id: string; kind: string }>(
   sources: readonly T[],
@@ -402,6 +495,32 @@ class Builder {
     return `${currency === 'CNY' ? '¥' : '$'}${amount}`;
   }
 
+  /** Format an arbitrary ISO-4217 currency balance from a plugin engine. */
+  private currencyMoney(value: number, currency: string, exact = false): string {
+    if (currency === 'USD' || currency === 'CNY') {
+      return exact ? this.exactMoney(value, currency) : this.balanceMoney(value, currency);
+    }
+    try {
+      return new Intl.NumberFormat(this.input.locale, {
+        style: 'currency',
+        currency,
+        ...(exact
+          ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+          : { maximumFractionDigits: value >= 100 ? 0 : 2 }),
+      }).format(value);
+    } catch {
+      return `${currency} ${value.toFixed(2)}`;
+    }
+  }
+
+  private validBalances(source: MenubarSubscriptionInput): MenubarCurrencyBalance[] {
+    return (source.balances ?? []).filter((row) => typeof row.currency === 'string' && Number.isFinite(row.amount));
+  }
+
+  private primaryBalance(source: MenubarSubscriptionInput): MenubarCurrencyBalance | null {
+    return this.validBalances(source)[0] ?? null;
+  }
+
   private tokens(value: number): string {
     const millions = value / 1e6;
     if (millions >= 1000) return `${(millions / 1000).toFixed(1)}B`;
@@ -470,6 +589,9 @@ class Builder {
   }
 
   private windowLabel(window: MenubarWindowInput): string {
+    const pluginLabel = window.displayLabel?.trim();
+    if (pluginLabel) return pluginLabel;
+    if (window.kind === 'custom') return window.label?.trim() || this.t('window.week');
     if (window.kind === 'period') return this.t(window.label === 'limit_month_code' ? 'window.kimiMonthCode' : 'window.kimiMonthTotal');
     if (window.kind === 'session') return this.t('window.session', { hours: Math.round(window.windowMinutes / 60) });
     if (window.kind === 'scoped') return this.t('window.scoped', { model: window.label ?? '' });
@@ -499,10 +621,38 @@ class Builder {
     return this.input.settings.privacy ? { label: source.brand } : source.shared;
   }
 
-  /** Short name under a tube and in sentences: the other computer, else the account handle, else the brand. */
+  private maskCustomText(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!this.input.settings.privacy || !trimmed.includes('@')) return trimmed;
+    const [local, domain] = trimmed.split('@');
+    if (!local) return trimmed;
+    const masked = `${local[0]}•••${local.length > 1 ? local[local.length - 1] : ''}`;
+    return domain ? `${masked}@${domain}` : masked;
+  }
+
+  private customLabel(source: MenubarSubscriptionInput): string | null {
+    return source.label ? this.maskCustomText(source.label) : null;
+  }
+
+  private customProviderName(source: MenubarSubscriptionInput): string | null {
+    return source.providerName ? this.maskCustomText(source.providerName) : null;
+  }
+
+  /**
+   * Short name under a tube and in sentences: a chosen name, else the account handle, else the
+   * brand. A source read from another computer keeps that name and appends the computer once,
+   * so its tubes stay distinguishable without losing the name shown there.
+   */
   private baseName(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return this.sharedIdentity(source)?.label ??
-      (source.pooled ? this.handle(source) ?? source.device?.name : source.device?.name ?? this.handle(source)) ?? source.brand;
+    if (source.kind === 'subscription') {
+      const shared = this.sharedIdentity(source)?.label;
+      if (shared) return shared;
+      const name = this.customLabel(source) ?? this.handle(source) ?? source.brand;
+      if (!source.device) return name;
+      const suffix = ` · ${source.device.name}`;
+      return name.endsWith(suffix) ? name : `${name}${suffix}`;
+    }
     if (source.kind === 'balance') return this.t('balance.short');
     return source.name;
   }
@@ -556,7 +706,9 @@ class Builder {
           || FAMILY_ORDER[a.family] - FAMILY_ORDER[b.family],
       );
     if (subscriptions[0]) return subscriptions[0];
-    return this.visible.find((source) => source.kind === 'balance' && source.available > 0) ?? null;
+    const wallet = this.visible.find((source) => source.kind === 'balance' && source.available > 0);
+    if (wallet) return wallet;
+    return this.visibleSubscriptions().find((source) => !source.lastSeenAtMs && (this.primaryBalance(source)?.amount ?? 0) > 0) ?? null;
   }
 
   /** The subscription closest to empty that still has room. */
@@ -617,7 +769,7 @@ class Builder {
       // "Used up" is only true when something was actually measured empty.
       const measured =
         this.visible.some((source) => source.kind === 'balance')
-        || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
+        || this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null || (!source.lastSeenAtMs && this.primaryBalance(source) !== null));
       if (!measured) {
         const unread = this.visibleSubscriptions().length > 0;
         return unread
@@ -709,6 +861,29 @@ class Builder {
     const state = this.state(source);
     const name = this.who(source);
     if (!state.limit || state.remaining === null) {
+      const balance = this.primaryBalance(source);
+      if (balance) {
+        const seenAtMs = source.lastSeenAtMs ?? null;
+        const formatted = this.currencyMoney(balance.amount, balance.currency);
+        const level: MenubarLevel = balance.amount > 0 ? 'normal' : 'error';
+        const labelName = source.brand === name ? name : `${source.brand} ${name}`;
+        return {
+          ...base,
+          emphasized,
+          name,
+          value: formatted,
+          valueUnit: null,
+          valueLabel: null,
+          level,
+          fill: balance.amount > 0 ? 1 : 0,
+          reserve: false,
+          when: seenAtMs !== null ? this.ago(seenAtMs) : '',
+          whenLevel: 'normal',
+          resetsAtMs: null,
+          ...(seenAtMs !== null ? { stale: true } : {}),
+          accessibilityLabel: `${labelName} ${formatted}`,
+        };
+      }
       return {
         ...base,
         emphasized: false,
@@ -910,7 +1085,13 @@ class Builder {
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
     const ownerName = this.sharedIdentity(source)?.ownerName;
-    const title = ownerName ? `${ownerName} · ${source.brand}` : source.brand;
+    const custom = this.customLabel(source);
+    const providerName = this.customProviderName(source);
+    const title = ownerName
+      ? `${ownerName} · ${source.brand}`
+      : source.device && !source.shared
+        ? this.who(source)
+        : (custom ?? providerName ?? source.brand);
     // The detail page is about what actually limits the account, not the tube's weekly view.
     const limit = state.tightest;
     const handle = this.handle(source);
@@ -918,11 +1099,41 @@ class Builder {
     // An account on another computer runs there; this computer cannot start a task on it directly.
     let actionLabel = source.device || source.shared
       ? this.t('action.openApp')
-      : this.t('action.newTask', { name: source.pooled ? source.brand : handle ?? source.brand });
+      : this.t('action.newTask', {
+          name: source.pooled ? (providerName ?? source.brand) : (custom ?? handle ?? source.brand),
+        });
     let action: MenubarDetailAction = source.device || source.shared
       ? { kind: 'open-app' }
       : { kind: 'new-task', providerId: source.providerId };
     if (!limit) {
+      const balances = this.validBalances(source);
+      if (balances.length > 0) {
+        const primary = balances[0]!;
+        const updated = source.updatedAtMs ? this.t('fact.updatedAgo', { ago: this.ago(source.updatedAtMs) }) : '';
+        const balanceFacts: MenubarFact[] = balances.map((row, index) => ({
+          label: this.t('fact.balance'),
+          value: this.currencyMoney(row.amount, row.currency, true),
+          sub: index === 0 ? updated : row.currency,
+        }));
+        return {
+          id: source.id,
+          logoSvg: source.logoSvg,
+          title,
+          plan: source.plan ?? '',
+          rings: [{ fraction: primary.amount > 0 ? 1 : 0, color: primary.amount > 0 ? 'ink' : 'error' }],
+          bigValue: this.currencyMoney(primary.amount, primary.currency),
+          bigUnit: null,
+          bigColor: null,
+          bigCompact: true,
+          bigCaption: this.t('detail.balanceCaption'),
+          legend: [],
+          sayPrimary: this.t('say.balance'),
+          saySecondary: null,
+          facts: [...balanceFacts, ...this.accountFacts(source)],
+          actionLabel,
+          action,
+        };
+      }
       return {
         id: source.id,
         logoSvg: source.logoSvg,
@@ -942,9 +1153,13 @@ class Builder {
         action,
       };
     }
+    const colors = FAMILY_COLORS[source.family];
+    const poolGroups = groupPoolWindows(source.family, state.windows);
+    if (poolGroups) {
+      return this.groupedSubscriptionDetail(source, title, poolGroups, colors, resets, actionLabel, action);
+    }
     const remaining = limit.remaining;
     const level = levelOf(remaining);
-    const colors = FAMILY_COLORS[source.family];
     const multi = state.windows.length > 1;
     const ringColor = levelColor(level) ?? colors[0]!;
     const rings = multi
@@ -958,37 +1173,11 @@ class Builder {
       .filter((window) => window.window.resetsAtMs !== null)
       .map((window) => this.t('say.windowRefresh', { window: this.windowLabel(window.window), at: this.at(window.window.resetsAtMs!) }))
       .join(this.t('headline.joiner'));
-    const resetAt = limit.window.resetsAtMs !== null ? this.at(limit.window.resetsAtMs) : null;
     const credits = source.credits ?? 0;
-    const creditsLabel = source.creditsUnlimited ? this.t('fact.unlimited') : this.grouped(credits);
-    let sayPrimary: string;
-    let saySecondary: string | null = null;
-    if (remaining <= 0) {
-      sayPrimary = this.t('say.usedUp', { window: this.windowLabel(limit.window) });
-      if (source.creditsUnlimited || credits > 0) {
-        saySecondary = resetAt
-          ? this.t('say.usedUpWithCredits', { at: resetAt, credits: creditsLabel })
-          : this.t('say.creditsOnly', { credits: creditsLabel });
-      } else if (resets > 0 && !source.device) {
-        saySecondary = this.t('say.usedUpWithResets', { count: resets, n: resets });
-        // Resets are spent from Settings, next to the account.
-        actionLabel = this.t('action.useReset');
-        action = { kind: 'open-settings' };
-      } else if (resetAt) {
-        saySecondary = this.t('say.resetsAt', { at: resetAt });
-      }
-    } else if (limit.etaMs !== null) {
-      sayPrimary = this.t('say.emptyIn', { duration: this.duration(limit.etaMs) });
-      saySecondary = this.t('say.beforeReset', { duration: this.duration(limit.leftMs - limit.etaMs) });
-    } else if (remaining >= 99.5) {
-      sayPrimary = this.t('say.full');
-      saySecondary = refreshList ? this.t('headline.sentence', { text: refreshList }) : null;
-    } else if (limit.pace !== null && limit.pace < -3) {
-      sayPrimary = this.t('say.relaxed');
-      saySecondary = refreshList ? this.t('headline.sentence', { text: refreshList }) : null;
-    } else {
-      sayPrimary = this.t('say.onPace');
-      saySecondary = refreshList ? this.t('headline.sentence', { text: refreshList }) : null;
+    const say = this.subscriptionSay(source, limit, this.windowLabel(limit.window), refreshList, resets);
+    if (say.useResetAction) {
+      actionLabel = this.t('action.useReset');
+      action = { kind: 'open-settings' };
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
@@ -1027,20 +1216,7 @@ class Builder {
         sub: source.creditsUnlimited || credits > 0 ? this.t('fact.creditsUsedAfter') : this.t('fact.noCredits'),
       });
     }
-    if (resets > 0) {
-      const expiry = source.resetCredits?.earliestExpiryMs ?? null;
-      facts.push({
-        label: this.t('fact.resetCredits'),
-        value: this.t('fact.resetCount', { count: resets, n: resets }),
-        sub: expiry !== null
-          ? this.t('fact.resetExpires', { date: this.dateFormat.format(expiry) })
-          : this.t('fact.resetAtLimit'),
-      });
-    }
-    if (source.prepaidUsd !== null) {
-      facts.push({ label: this.t('fact.prepaid'), value: `$${source.prepaidUsd.toFixed(2)}`, sub: this.t('fact.xaiAccount') });
-    }
-    facts.push(...this.accountFacts(source));
+    facts.push(...this.subscriptionExtraFacts(source, resets), ...this.accountFacts(source));
     return {
       id: source.id,
       logoSvg: source.logoSvg,
@@ -1055,14 +1231,212 @@ class Builder {
       legend: multi
         ? state.windows.map((window, index) => ({
             label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,
-            color: colors[index % colors.length]!,
+            color: rings[index]?.color ?? colors[index % colors.length]!,
           }))
         : [],
-      sayPrimary,
-      saySecondary: source.shared?.note ?? saySecondary,
+      sayPrimary: say.primary,
+      saySecondary: source.shared?.note ?? say.secondary,
       facts,
       actionLabel,
       action,
+    };
+  }
+
+  private subscriptionSay(
+    source: MenubarSubscriptionInput,
+    limit: WindowState,
+    limitLabel: string,
+    refreshList: string,
+    resets: number,
+  ): { primary: string; secondary: string | null; useResetAction: boolean } {
+    const remaining = limit.remaining;
+    const resetAt = limit.window.resetsAtMs !== null ? this.at(limit.window.resetsAtMs) : null;
+    const credits = source.credits ?? 0;
+    const creditsLabel = source.creditsUnlimited ? this.t('fact.unlimited') : this.grouped(credits);
+    if (remaining <= 0) {
+      const primary = this.t('say.usedUp', { window: limitLabel });
+      if (source.creditsUnlimited || credits > 0) {
+        return {
+          primary,
+          secondary: resetAt
+            ? this.t('say.usedUpWithCredits', { at: resetAt, credits: creditsLabel })
+            : this.t('say.creditsOnly', { credits: creditsLabel }),
+          useResetAction: false,
+        };
+      }
+      if (resets > 0 && !source.device) {
+        // Resets are spent from Settings, next to the account.
+        return {
+          primary,
+          secondary: this.t('say.usedUpWithResets', { count: resets, n: resets }),
+          useResetAction: true,
+        };
+      }
+      return { primary, secondary: resetAt ? this.t('say.resetsAt', { at: resetAt }) : null, useResetAction: false };
+    }
+    if (limit.etaMs !== null) {
+      return {
+        primary: this.t('say.emptyIn', { duration: this.duration(limit.etaMs) }),
+        secondary: this.t('say.beforeReset', { duration: this.duration(limit.leftMs - limit.etaMs) }),
+        useResetAction: false,
+      };
+    }
+    const secondary = refreshList ? this.t('headline.sentence', { text: refreshList }) : null;
+    if (remaining >= 99.5) return { primary: this.t('say.full'), secondary, useResetAction: false };
+    if (limit.pace !== null && limit.pace < -3) return { primary: this.t('say.relaxed'), secondary, useResetAction: false };
+    return { primary: this.t('say.onPace'), secondary, useResetAction: false };
+  }
+
+  private subscriptionExtraFacts(source: MenubarSubscriptionInput, resets: number): MenubarFact[] {
+    const facts: MenubarFact[] = [];
+    if (resets > 0) {
+      const expiry = source.resetCredits?.earliestExpiryMs ?? null;
+      facts.push({
+        label: this.t('fact.resetCredits'),
+        value: this.t('fact.resetCount', { count: resets, n: resets }),
+        sub: expiry !== null
+          ? this.t('fact.resetExpires', { date: this.dateFormat.format(expiry) })
+          : this.t('fact.resetAtLimit'),
+      });
+    }
+    if (source.prepaidUsd !== null) {
+      facts.push({ label: this.t('fact.prepaid'), value: `$${source.prepaidUsd.toFixed(2)}`, sub: this.t('fact.xaiAccount') });
+    }
+    for (const row of this.validBalances(source)) {
+      facts.push({
+        label: this.t('fact.balance'),
+        value: this.currencyMoney(row.amount, row.currency, true),
+        sub: source.brand,
+      });
+    }
+    return facts;
+  }
+
+  private periodLabel(periodRaw: string): string {
+    const trimmed = periodRaw.trim();
+    if (/^(weekly|week|7d)$/i.test(trimmed)) return this.t('window.week');
+    const hours = trimmed.match(/^(\d+)\s*h(?:ours?)?$/i);
+    if (hours) return this.t('window.session', { hours: Number(hours[1]) });
+    return trimmed;
+  }
+
+  private groupedFootnote(source: MenubarSubscriptionInput): string | undefined {
+    const updated = source.updatedAtMs ? this.t('fact.updatedAgo', { ago: this.ago(source.updatedAtMs) }) : '';
+    const shared = this.sharedIdentity(source);
+    const parts: string[] = [];
+    if (shared) {
+      parts.push(shared.ownerName ? this.t('shared.from', { name: shared.ownerName }) : shared.label);
+    } else if (source.device) {
+      parts.push(this.t('fact.fromDevice', { name: source.device.name }));
+    } else if (source.account) {
+      parts.push(this.email(source));
+    }
+    if (updated) parts.push(updated);
+    return parts.length > 0 ? parts.join(' · ') : undefined;
+  }
+
+  private groupedSubscriptionDetail(
+    source: MenubarSubscriptionInput,
+    title: string,
+    poolGroups: WindowPoolGroup[],
+    colors: MenubarColor[],
+    resets: number,
+    actionLabel: string,
+    action: MenubarDetailAction,
+  ): MenubarDetail {
+    const extraFacts = this.subscriptionExtraFacts(source, resets);
+    const builtGroups = poolGroups.map((group) => {
+      const entries = group.entries;
+      const groupLimit = entries.reduce((tightest, entry) =>
+        entry.state.remaining < tightest.state.remaining ? entry : tightest,
+      );
+      const remaining = groupLimit.state.remaining;
+      const level = levelOf(remaining);
+      const multi = entries.length > 1;
+      const rings = entries.map((entry, index) => ({
+        fraction: clamp(entry.state.remaining / 100, 0, 1),
+        color: levelColor(levelOf(entry.state.remaining)) ?? colors[index % colors.length]!,
+      }));
+      const limitPeriod = this.periodLabel(groupLimit.periodRaw);
+      const refreshList = entries
+        .filter((entry) => entry.state.window.resetsAtMs !== null)
+        .map((entry) => this.t('say.windowRefresh', {
+          window: this.periodLabel(entry.periodRaw),
+          at: this.at(entry.state.window.resetsAtMs!),
+        }))
+        .join(this.t('headline.joiner'));
+      const say = this.subscriptionSay(source, groupLimit.state, limitPeriod, refreshList, resets);
+      const facts: MenubarFact[] = [];
+      for (const entry of entries) {
+        const shortPeriod = this.periodLabel(entry.periodRaw);
+        if (entry.state.window.resetsAtMs !== null) {
+          facts.push({
+            label: entry.state.remaining <= 0
+              ? this.t('fact.resetsFull')
+              : this.t('fact.windowResets', { window: shortPeriod }),
+            value: this.at(entry.state.window.resetsAtMs),
+            sub: this.t('fact.timeLeft', { duration: this.duration(entry.state.leftMs) }),
+          });
+        } else if (entry.state.remaining >= 99.5) {
+          facts.push({
+            label: this.t('fact.windowResets', { window: shortPeriod }),
+            value: this.t('fact.full'),
+            sub: this.t('fact.notStarted'),
+          });
+        }
+      }
+      facts.push(...extraFacts);
+      const built: MenubarDetailGroup = {
+        id: group.id,
+        label: group.name,
+        value: `${Math.round(remaining)}%`,
+        level,
+        rings,
+        bigValue: String(Math.round(remaining)),
+        bigUnit: '%',
+        bigColor: levelColor(level),
+        bigCompact: multi,
+        bigCaption: this.t('detail.windowLeft', { window: limitPeriod }),
+        legend: multi
+          ? entries.map((entry, index) => ({
+              label: `${this.periodLabel(entry.periodRaw)} ${Math.round(entry.state.remaining)}%`,
+              color: rings[index]!.color,
+            }))
+          : [],
+        sayPrimary: say.primary,
+        saySecondary: source.shared?.note ?? say.secondary,
+        facts,
+      };
+      return { built, remaining, useResetAction: say.useResetAction };
+    });
+
+    const groups = builtGroups.map((item) => item.built);
+    const defaultItem = builtGroups.reduce((tightest, item) =>
+      item.remaining < tightest.remaining ? item : tightest,
+    );
+    const selected = defaultItem.built;
+    const useReset = defaultItem.useResetAction;
+    const footnote = this.groupedFootnote(source);
+    return {
+      id: source.id,
+      logoSvg: source.logoSvg,
+      title,
+      plan: source.plan ?? '',
+      rings: selected.rings,
+      bigValue: selected.bigValue,
+      bigUnit: selected.bigUnit,
+      bigColor: selected.bigColor,
+      bigCompact: selected.bigCompact,
+      bigCaption: selected.bigCaption,
+      legend: selected.legend,
+      sayPrimary: selected.sayPrimary,
+      saySecondary: selected.saySecondary,
+      facts: selected.facts,
+      groups,
+      defaultGroupId: selected.id,
+      ...(footnote ? { footnote } : {}),
+      actionLabel: useReset ? this.t('action.useReset') : actionLabel,
+      action: useReset ? { kind: 'open-settings' } : action,
     };
   }
 
@@ -1095,7 +1469,7 @@ class Builder {
           sessionId: task.sessionId,
           title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness) }) : task.title,
           harness: task.harness,
-          logoSvg: this.input.harnessLogos[task.harness],
+          logoSvg: task.logoSvg ?? (isAntigravityProviderId(task.providerId) ? ANTIGRAVITY_LOGO : this.input.harnessLogos[task.harness]),
           value: task.valueToday,
           tokens: task.tokensToday,
           running: task.running,
@@ -1108,6 +1482,7 @@ class Builder {
   }
 
   private harnessName(harness: MenubarHarness): string {
+    if (harness === 'acp') return 'ACP';
     return this.t(`harness.${harness}`);
   }
 
@@ -1117,7 +1492,15 @@ class Builder {
     const scopes = {} as Record<MenubarUsageScope, MenubarUsageScopeData>;
     for (const scope of ['local', 'all'] as const) {
       const data = this.input.usage.scopes[scope];
-      scopes[scope] = { daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices) };
+      const amount = (value: number | undefined) => value === undefined ? '—'
+        : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
+      scopes[scope] = {
+        daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
+        monthSummary: [
+          this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
+          this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
+        ],
+      };
     }
     return { days: this.input.usage.days, scopes };
   }
@@ -1162,7 +1545,9 @@ class Builder {
       .join(' + ');
     const subtitle = source.family === 'codex'
       ? `Codex${plan}`
-      : this.t('manage.subscription', { plan: source.plan ?? source.brand, windows: windows || '—' });
+      : !windows && this.primaryBalance(source)
+        ? this.t('manage.balance')
+        : this.t('manage.subscription', { plan: source.plan ?? source.brand, windows: windows || '—' });
     return source.device ? this.t('manage.onDevice', { name: source.device.name, subtitle }) : subtitle;
   }
 
@@ -1170,9 +1555,17 @@ class Builder {
     if (source.kind === 'balance') return this.balanceMoney(source.available, source.currency);
     if (source.kind === 'payg') return '—';
     const remaining = this.remaining(source);
-    if (remaining === null) return '—';
+    if (remaining === null) {
+      const balance = this.primaryBalance(source);
+      return balance ? this.currencyMoney(balance.amount, balance.currency) : '—';
+    }
     if (remaining <= 0 && (source.creditsUnlimited || (source.credits ?? 0) > 0)) return this.t('cell.credits');
     return `${Math.round(remaining)}%`;
+  }
+
+  private taskMoneySymbol(): string {
+    const currency = this.input.usage.scopes.local.currency;
+    return currency ? (currency === 'CNY' ? '¥' : '$') : this.input.moneySymbol;
   }
 
   private statusTexts(): Record<MenubarStatusTextMode, string | null> {
@@ -1185,7 +1578,7 @@ class Builder {
       icon: null,
       lowest: tightest ? `${Math.round(this.remaining(tightest) ?? 0)}%` : hasSubscriptions ? '0%' : null,
       today: today ? this.money(today.money.reduce((sum, value) => sum + value, 0)) : null,
-      task: running.length ? this.money(running.reduce((sum, task) => sum + task.valueToday, 0)) : null,
+      task: running.length ? this.money(running.reduce((sum, task) => sum + task.valueToday, 0), this.taskMoneySymbol()) : null,
     };
   }
 
@@ -1195,6 +1588,7 @@ class Builder {
     return {
       locale: this.input.locale,
       moneySymbol: this.input.moneySymbol,
+      taskMoneySymbol: this.taskMoneySymbol(),
       strings: this.input.uiStrings,
       statusTextByMode: this.input.gate ? { icon: null, lowest: null, today: null, task: null } : this.statusTexts(),
       updatedAtMs: this.input.updatedAtMs,
@@ -1226,7 +1620,16 @@ class Builder {
       }
       if (source.kind !== 'subscription') continue;
       const remaining = this.usableRemaining(source);
-      if (remaining === null) continue;
+      if (remaining === null) {
+        if (!source.lastSeenAtMs) {
+          const balance = this.primaryBalance(source);
+          if (balance) {
+            known += 1;
+            if (balance.amount > 0) return false;
+          }
+        }
+        continue;
+      }
       known += 1;
       if (remaining > QUOTA_CRIT_REMAINING_PERCENT) return false;
     }

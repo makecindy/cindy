@@ -1,19 +1,22 @@
 /** Real transport -> proxy -> Session regression; only peer IO is in memory. */
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { Session, type AgentEvent } from '@cindy/maker-core';
+import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
+import { AgentNotAuthenticatedError, Session, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
-import { createRemoteAgentHandle, type RemoteAgentHandleController } from '../controller/proxyHandle';
-import { RemoteAgentRunClient } from '../controller/runClient';
+import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
+import { createRemoteAgentHandle, type RemoteAgentHandleController, type RemoteAgentLink } from '../controller/proxyHandle';
+import { RemoteAgentRemoteError, RemoteAgentRunClient } from '../controller/runClient';
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
+import { snapshotHandleState } from '../host/runHost';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 
-function fixture(agentKind: 'codex' | 'claude-code' = 'codex') {
-  let controller!: RemoteAgentHandleController;
+function fixture(agentKind: 'codex' | 'claude-code' = 'codex', startupError?: Error) {
   const restartRecovery = vi.fn();
   const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
-  const invoke = vi.fn(async (args: unknown[]) => {
+  const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+    options?.beforeDispatch?.();
     const request = args[0] as { op: string; callId: string };
     if (request.op === 'call') deliver({ t: 'result', callId: request.callId, ok: true });
     if (request.op === 'close') deliver({ t: 'closed', reason: 'closed' });
@@ -24,14 +27,18 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex') {
   } as unknown as RemoteAgentPoller, {
     onEvent: event => controller.onEvent(event), onState: state => controller.onState(state),
     onClosed: (reason, error) => {
-      if (reason === 'provider-restarting') controller.onInterrupted(restartRecovery);
+      if (reason === 'provider-restarting') controller.onInterrupted({ reason, runId: client.runId }, restartRecovery);
       else controller.onClosed(reason, error?.message, client.runId);
     },
     onRequest: async () => ({ type: 'callback' }), onWs() {},
   }, randomUUID);
   const dispose = vi.fn(async () => undefined);
-  controller = createRemoteAgentHandle({ client,
-    started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: [], state: {} },
+  const link: RemoteAgentLink | undefined = startupError ? {
+    live: async () => client, begin: () => () => {}, ensure: async () => { throw startupError; },
+    close: (mode, reason) => client.close(mode, reason),
+  } : undefined;
+  const controller: RemoteAgentHandleController = createRemoteAgentHandle({ client, link,
+    started: { id: 'sdk-fixture', agentKind, model: 'fixture', shadowDir: '', methods: ['setExtraDirs'], state: {} },
     workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
     recordApproval() {}, newId: randomUUID, dispose,
   });
@@ -48,6 +55,40 @@ function fixture(agentKind: 'codex' | 'claude-code' = 'codex') {
 }
 
 describe('remote stream close settles the product turn', () => {
+  // #12612 unit: the existing offer/auth/compatibility owners need the original
+  // semantic failure. These are not transport timeouts or generic refusals.
+  it.each([
+    new RemoteAgentRemoteError({ code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
+      name: 'AgentStartupStoppedError', message: 'confirmed stopped startup' }, 'start'),
+    new AgentNotAuthenticatedError('codex'),
+    new Error('[REMOTE_AGENT_PEER_TOO_OLD] upgrade required'),
+  ])('preserves semantic preparation rejection identity ($message)', async error => {
+    const f = fixture('codex', error);
+    try {
+      await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  // #11644 unit: unlike a failed caps handshake, a written send may have been
+  // accepted. Preserve the original error and one RPC, without replaying input.
+  it('keeps an in-flight send timeout ambiguous instead of reporting an undispatched input', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    try {
+      const timeout = Object.assign(new Error('[INVOKE_TIMEOUT] send result unknown'),
+        { code: 'INVOKE_TIMEOUT', inFlight: true });
+      f.invoke.mockRejectedValueOnce(timeout);
+      const outcome = expect(f.session.send('possibly accepted')).rejects.toBe(timeout);
+      await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+      await outcome;
+      expect(f.invoke.mock.calls.filter(([args]) => (args[0] as { method?: string }).method === 'send')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await f.session.close();
+    }
+  });
+
   it('reuses Session after an explicit remote preflight refusal without a stale tail fence', async () => {
     const f = fixture();
     try {
@@ -333,7 +374,7 @@ describe('remote stream close settles the product turn', () => {
     const f = fixture();
     try {
       await f.session.send('work');
-      f.controller.onInterrupted(f.restartRecovery);
+      f.controller.onInterrupted({ reason: 'provider-restarting', runId: f.client.runId }, f.restartRecovery);
       f.controller.onClosed('ended', undefined, f.client.runId);
       await f.finish();
       expect(f.seen.filter(e => e.type === 'error')).toEqual([
@@ -566,5 +607,302 @@ describe('remote stream close settles the product turn', () => {
         expect.objectContaining({ data: expect.objectContaining({ reason: 'remote_agent_closed' }) }),
       ]);
     } finally { await f.session.close(); }
+  });
+});
+
+// #14187 unit: an invoke timeout can leave a write running after rollback.
+it('resends extraDirs after an unconfirmed write finishes behind its rollback', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const f = fixture();
+  try {
+    const setExtraDirs = f.controller.handle.setExtraDirs!;
+    const previousRoot = os.tmpdir();
+    let remoteRoot: string | null = previousRoot;
+    const timeout = Object.assign(new Error('[INVOKE_TIMEOUT] directory result unknown'), { code: 'INVOKE_TIMEOUT' });
+    const invoke = f.invoke.getMockImplementation()!;
+    f.invoke.mockImplementation(async (args, options) => {
+      const request = args[0] as { method?: string; payload: { json: [string[], string | null] } };
+      if (request.method === 'setExtraDirs') remoteRoot = request.payload.json[1];
+      return invoke(args, options);
+    });
+    const lateWrite = Promise.withResolvers<() => Promise<unknown>>();
+    f.invoke.mockImplementationOnce(async (args, options) => {
+      options?.beforeDispatch?.();
+      lateWrite.resolve(() => f.invoke(args));
+      throw timeout;
+    });
+
+    const outcome = expect(setExtraDirs([], null)).rejects.toBe(timeout);
+    const finishOldWrite = await lateWrite.promise;
+    await vi.advanceTimersByTimeAsync(REMOTE_AGENT_INVOKE_TIMEOUT_MS);
+    await outcome;
+
+    await setExtraDirs([], previousRoot, undefined, { rollback: true });
+    expect(remoteRoot).toBe(previousRoot);
+    await finishOldWrite();
+    expect(remoteRoot).toBeNull();
+
+    await setExtraDirs([], previousRoot);
+    expect(remoteRoot).toBe(previousRoot);
+  } finally {
+    vi.useRealTimers();
+    await f.session.close();
+  }
+});
+
+// Remote ACP plugin engines implement getPlanMode() without getExecutionPlanMode().
+// Without falling back when executionPlanMode is omitted, Session.stablePlanModeState
+// stays null and scheduled heartbeats silently defer every 90s in routinePermissionSnapshot.
+describe('remote Plan execution state across proxyHandle and runHost', () => {
+  const planSupportedCaps = {
+    permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }, { id: 'plan' }],
+    planMode: { supported: true },
+  } as unknown as Capabilities;
+
+  function remotePlanSession(
+    state: Record<string, unknown>,
+    opts?: { methods?: string[]; standby?: boolean },
+  ) {
+    const client = new RemoteAgentRunClient(randomUUID(), {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const link: RemoteAgentLink | undefined = opts?.standby ? {
+      live: async () => null,
+      begin: () => () => {},
+      ensure: async () => client,
+      close: async () => undefined,
+    } : undefined;
+    const controller = createRemoteAgentHandle({
+      client,
+      link,
+      started: {
+        id: 'sdk-acp',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        shadowDir: '',
+        methods: opts?.methods ?? [],
+        state: { ...state, negotiatedCapabilities: planSupportedCaps },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      dispose: async () => undefined,
+    });
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({
+      id: randomUUID(),
+      agentKind: 'acp',
+      workDir: os.tmpdir(),
+      permissionMode: 'bypassPermissions',
+      handle: controller.handle,
+      capabilities: planSupportedCaps,
+      logger,
+      turnStallMs: 0,
+    });
+    return { controller, session };
+  }
+
+  it.each([
+    { label: 'omitted executionPlanMode falls back to planMode=false (remote ACP on older host)',
+      state: { planMode: false }, expectedPlan: false, matchesSavedOff: true },
+    { label: 'omitted executionPlanMode falls back to planMode=true',
+      state: { planMode: true }, expectedPlan: true, matchesSavedOff: false },
+    { label: 'explicit executionPlanMode=true overrides planMode=false (one-shot Plan turn)',
+      state: { planMode: false, executionPlanMode: true }, expectedPlan: true, matchesSavedOff: false },
+    { label: 'explicit executionPlanMode=null stays fail-closed instead of falling back to planMode',
+      state: { planMode: false, executionPlanMode: null }, expectedPlan: null, matchesSavedOff: false },
+    { label: 'missing both planMode and executionPlanMode stays fail-closed',
+      state: {}, expectedPlan: null, matchesSavedOff: false },
+  ])('$label', async ({ state, expectedPlan, matchesSavedOff }) => {
+    const { session } = remotePlanSession(state);
+    try {
+      expect(session.stablePlanModeState?.enabled ?? null).toBe(expectedPlan);
+      expect(routinePermissionSnapshot(session, { permissionMode: 'bypassPermissions', planModeEnabled: false }))
+        .toEqual(matchesSavedOff ? { permissionMode: 'bypassPermissions', planMode: false } : null);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('updates executionPlanMode alongside planMode when setPlanMode runs in standby', async () => {
+    const { session } = remotePlanSession(
+      { planMode: false, executionPlanMode: false },
+      { methods: ['setPlanMode'], standby: true },
+    );
+    try {
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      await session.setPlanMode(true);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    { label: 'handle without getExecutionPlanMode mirrors getPlanMode into executionPlanMode',
+      handle: { id: 'acp-1', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false },
+      expected: { planMode: false, executionPlanMode: false } },
+    { label: 'handle with getExecutionPlanMode=true preserves execution authority over planMode=false',
+      handle: { id: 'cc-1', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false, getExecutionPlanMode: () => true },
+      expected: { planMode: false, executionPlanMode: true } },
+    { label: 'handle with getExecutionPlanMode=null preserves explicit unknown state (fail-closed)',
+      handle: { id: 'cc-2', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false, getExecutionPlanMode: () => null },
+      expected: { planMode: false, executionPlanMode: null } },
+    { label: 'handle whose getExecutionPlanMode throws fails closed to null instead of falling back',
+      handle: { id: 'cc-3', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        getPlanMode: () => false, getExecutionPlanMode: () => { throw new Error('boom'); } },
+      expected: { planMode: false, executionPlanMode: null } },
+  ])('snapshotHandleState: $label', ({ handle, expected }) => {
+    const snap = snapshotHandleState(handle as unknown as AgentSessionHandle);
+    expect({ planMode: snap.planMode, executionPlanMode: snap.executionPlanMode }).toEqual(expected);
+  });
+});
+
+// 2026-12-02 回归（控制端本地 cindy_exec 后台任务可见性 + 重连一次性说明 + 不阻断远端名额让出）：
+// - 依据：远程 ACP 的 cindy_exec 后台命令跑在控制端本机，handle.listBackgroundTasks() 此前只看远端 state，
+//   导致更新重启/闲置释放守卫看不到活跃本机命令；同时远端 15m idleReclaim 重连后，引擎自带的
+//   "server restart" 提示误导模型重跑仍在本机存活的命令。
+// - 覆盖缺口：proxyHandle 测试此前未覆盖 listLocalBackgroundTasks / stopLocalBackgroundTask /
+//   takeReconnectLocalBackgroundJobsNote 与 isQuiet() 的解耦契约。
+// - 最小失败输入：ACP handle 只有本地 cindy_exec 作业、远端 methods 不含 stopBackgroundTask、重连后首条 send。
+// - tier：unit（内存 client，无子进程或真实等待）。
+describe('controller-local cindy_exec background tasks on proxyHandle', () => {
+  it('merges local tasks into listBackgroundTasks without blocking isQuiet(), stops local tasks directly, and attaches one-shot reconnect note only once', async () => {
+    const sentPayloads: Array<{ content: unknown }> = [];
+    let pendingNote: string | undefined = '[Note: local bash_11112222 (running)]';
+    let localTasks = [
+      { taskId: 'bash_11112222', taskType: 'local_bash', backgroundCommandKind: 'work' as const, title: 'pnpm test' },
+      { taskId: 'remote-dup', taskType: 'local_bash', backgroundCommandKind: 'work' as const, title: 'dup' },
+    ];
+    const stoppedLocal: string[] = [];
+
+    const deliver = (item: unknown) => client.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
+    const invoke = vi.fn(async (args: unknown[]) => {
+      const req = args[0] as { op: string; callId: string; method?: string; payload?: { json?: Array<{ content?: unknown }> } };
+      if (req.op === 'call') {
+        if (req.method === 'send' && req.payload?.json?.[0]) {
+          sentPayloads.push({ content: req.payload.json[0].content });
+        }
+        deliver({ t: 'result', callId: req.callId, ok: true });
+      }
+      if (req.op === 'close') deliver({ t: 'closed', reason: 'closed' });
+      return {};
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), {
+      invoke,
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent: (event) => controller.onEvent(event),
+      onState: (state) => controller.onState(state),
+      onClosed: (reason, error) => controller.onClosed(reason, error?.message, client.runId),
+      onRequest: async () => ({ type: 'callback' }),
+      onWs() {},
+    }, randomUUID);
+
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'acp-sdk',
+        agentKind: 'acp',
+        model: 'agy',
+        shadowDir: '',
+        methods: [],
+        state: { backgroundTasks: [{ taskId: 'remote-dup', taskType: 'local_agent' }] },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      dispose: async () => undefined,
+      listLocalBackgroundTasks: () => localTasks,
+      stopLocalBackgroundTask: (taskId) => {
+        const before = localTasks.length;
+        localTasks = localTasks.filter((t) => t.taskId !== taskId);
+        if (localTasks.length < before) {
+          stoppedLocal.push(taskId);
+          return true;
+        }
+        return false;
+      },
+      peekReconnectLocalBackgroundJobsNote: () => (pendingNote
+        ? {
+            note: pendingNote,
+            consume: () => {
+              pendingNote = undefined;
+            },
+          }
+        : undefined),
+    });
+
+    try {
+      // listBackgroundTasks 合并远端与本机（按 taskId 去重）。
+      expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['remote-dup', 'bash_11112222']);
+      // 远端后台任务清零后，即使本机仍有 cindy_exec 作业，isQuiet() 仍为 true（不阻断远端 agy 闲置回收）。
+      controller.onState({ backgroundTasks: [] });
+      expect(controller.handle.listBackgroundTasks?.().map((t) => t.taskId)).toEqual(['bash_11112222', 'remote-dup']);
+      expect(controller.isQuiet()).toBe(true);
+
+      // stopBackgroundTask 直接在控制端结束本机作业，不发远端 RPC；未知 taskId 在远端不支持时抛 NotSupportedError。
+      await controller.handle.stopBackgroundTask?.('bash_11112222');
+      expect(stoppedLocal).toEqual(['bash_11112222']);
+      expect(invoke).not.toHaveBeenCalled();
+      await expect(controller.handle.stopBackgroundTask?.('unknown-remote')).rejects.toMatchObject({
+        name: 'NotSupportedError',
+      });
+
+      // emitLocalEvent 将控制端本机后台任务生命周期推入事件流（不经远端路径反投影）。
+      const iterator = controller.handle.events()[Symbol.asyncIterator]();
+      controller.emitLocalEvent({
+        type: 'agent_task_update',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+      const nextEvent = await iterator.next();
+      expect(nextEvent.value).toEqual({
+        type: 'agent_task_update',
+        data: { provider: 'claude-code', taskId: 'bash_11112222', taskType: 'local_bash', status: 'stopped' },
+      });
+
+      // 首条 send 被拒（TURN_DISPATCH_REJECTED）时不得消费重连说明；后续成功 send 仍附带，之后零额外开销。
+      invoke.mockImplementationOnce(async (args: unknown[]) => {
+        const req = args[0] as { callId: string };
+        deliver({
+          t: 'result',
+          callId: req.callId,
+          ok: false,
+          error: { code: 'TURN_DISPATCH_REJECTED', name: 'TurnDispatchRejectedError', message: 'busy' },
+        });
+        return {};
+      });
+      await expect(controller.handle.send({ type: 'user', content: 'rejected first' })).rejects.toThrow('busy');
+      expect(pendingNote).toBe('[Note: local bash_11112222 (running)]');
+
+      await controller.handle.send({ type: 'user', content: 'continue task' });
+      expect(pendingNote).toBeUndefined();
+      controller.onEvent({ type: 'done', source: 'acp', data: {} });
+      await controller.handle.send({ type: 'user', content: 'second turn' });
+
+      // 支持内容块数组格式。
+      pendingNote = '[Note: local bash_33334444 (completed, exit code 0)]';
+      controller.onEvent({ type: 'done', source: 'acp', data: {} });
+      await controller.handle.send({ type: 'user', content: [{ type: 'text', text: 'check output' }] });
+
+      expect(sentPayloads).toEqual([
+        { content: 'continue task\n\n[Note: local bash_11112222 (running)]' },
+        { content: 'second turn' },
+        {
+          content: [
+            { type: 'text', text: 'check output' },
+            { type: 'text', text: '[Note: local bash_33334444 (completed, exit code 0)]' },
+          ],
+        },
+      ]);
+    } finally {
+      await controller.handle.close();
+    }
   });
 });

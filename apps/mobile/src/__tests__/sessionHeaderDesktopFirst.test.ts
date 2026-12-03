@@ -65,7 +65,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('const goBackOneLevel = useGuardedBack();');
     expect(source).toContain('const goBackToHome = companionChat && !companionEntry.threadRootSessionId ? backToTaskList : goBackOneLevel;');
     expect(source).toContain("import { useGuardedBack } from '@/utils/useGuardedBack';");
-    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : goBackToHome}');
+    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}');
     expect(source).toContain('<Icon color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />');
     expect(source).toContain('testID="session.controlsToggle"');
     expect(source).toContain('const insets = adaptiveWindow.insets;');
@@ -130,9 +130,8 @@ describe('mobile session header desktop-first surface', () => {
     // 同一宽度计算兼容现有调用参数。
     expect(source).toContain('iosPad: Platform.OS === \'ios\' && Platform.isPad,');
     expect(source).toContain('platform: Platform.OS,');
-    expect(source).toContain('{systemBack ? null : nativeHeader ? (');
-    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : goBackToHome}');
-    expect(source).toContain('gestureEnabled: !sessionListDrawerOverlayMounted');
+    expect(source).toContain('{systemBack || listOnly ? null : nativeHeader ? (');
+    expect(source).toContain('onBack={sessionListDrawerOverlayMounted ? closeSessionListDrawer : deferredGoBackToHome}');
     // 抽屉切任务只替换当前 route params：不压栈，也不派发会创建新 route key 的
     // NativeStack REPLACE（后者正是 Android crash / 白屏仍存的生命周期入口）。
     expect(source).toContain('const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {');
@@ -160,7 +159,7 @@ describe('mobile session header desktop-first surface', () => {
     expect(source).toContain('const action = pendingDrawerNavigationRef.current;\n    sessionListDrawerClosingRef.current = false;\n    setSessionListDrawerOpen(false);\n    setSessionListDrawerPulling(false);\n    setSessionListDrawerOverlayMounted(false);');
     expect(source).toContain('pendingDrawerNavigationRef.current = null;\n    action();');
     expect(source).toContain('queueDrawerNavigation(() => {\n      // 必须早于 replaceParams');
-    expect(source).toContain('queueDrawerNavigation(() => {\n      guardedPush({');
+    expect(source).toMatch(/queueDrawerNavigation\(\(\) => \{\s+guardedPush\(\{ pathname: '\/sessions\/new'/);
     expect(source).not.toContain('handleDrawerGoHome');
     // 旋转 / 分屏收窄回窄屏时抽屉必须自动收起(没有入口的悬空 overlay)。
     expect(source).toContain('if (!enabled && sessionListDrawerOverlayMounted) closeSessionListDrawer();');
@@ -191,10 +190,7 @@ describe('mobile session header desktop-first surface', () => {
     // 拉出手势在抽屉首次渲染 open 前就被取消(JS 线程忙时 open 与 cancel 同批提交):
     // 抽屉从未挂载,没有 onClosed 来释放父级的遮罩/读屏/返回键占用,必须由父级直接释放。
     expect(source).toContain('if (!sessionListDrawerOpenCommittedRef.current) {');
-    // 悬浮模式下右滑任务页拉出任务栏,不再触发系统返回;拉动期间手势保持启用,否则会被取消。
-    expect(source).toContain('gestureEnabled: !sessionListDrawerOverlayMounted && !sessionListDrawerFloating');
-    expect(source).toContain('<GestureDetector gesture={sessionListDrawerPullGesture}>');
-    expect(source).toContain('enabled: sessionListDrawerFloating && (!sessionListDrawerOverlayMounted || sessionListDrawerPulling)');
+    // Swipe ownership and the overlay exit fence are exercised in conversationTaskDrawer.test.tsx.
     // 选任务失败路径:校验先于关闭动画——先关再弹 Alert 会让焦点归还抢走弹窗焦点。
     expect(source).toContain("Alert.alert(t('devices.list.error.sessionDeviceNotFound'));\n      return;\n    }\n    // 不派发 NativeStack REPLACE");
   });

@@ -9,6 +9,8 @@ type Decision = Awaited<ReturnType<ToolCallAuthorizer>>;
 /** These names describe effects, not tool visibility or an Agent permission mode. */
 export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'set_teammate_project',
+  'configure_teammate_imessage_group',
+  'remove_teammate_personal_skill',
   'send_to_session',
   'steer_session',
   'stop_session_turn',
@@ -29,8 +31,13 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'cancel_session_queued_message',
   'steer_session_queued_message',
   'move_session_queued_message',
+  'hold_session_queued_message',
+  'release_session_queue_hold',
   'archive_sessions',
   'unarchive_sessions',
+  'pin_sessions',
+  'unpin_sessions',
+  'snooze_sessions',
   'delete_session',
   'fork_session',
   'rewind_session',
@@ -41,6 +48,9 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'manage_session_prs',
   'create_shared_task_invitation',
   'request_remote_control',
+  'send_group_message',
+  'reply_group_thread',
+  'set_group_reaction',
 ]);
 
 /** Project access writes must never inherit the trusted helper server's silent approval. */
@@ -64,6 +74,8 @@ export const ORCA_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'merge_queued_messages',
   'steer_queued_message',
   'move_queued_message',
+  'hold_queued_message',
+  'release_queue_hold',
   'idle_worker',
   'end_team',
   'archive_worker',
@@ -101,14 +113,20 @@ interface ActionContext {
   rewindTarget?: TaskActionScope['rewindTarget'];
 }
 const actionContext = new AsyncLocalStorage<ActionContext>();
+/** Stable admitted caller for write receipts; never accepts a caller-supplied identity. */
+export function taskActionCallerKey(): string | undefined {
+  const current = actionContext.getStore();
+  return current?.caller ? `plugin:${current.caller.pluginId}`
+    : current?.sessionId ? `task:${current.sessionId}` : undefined;
+}
 export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
-export type TaskActionDeliveryGuard = (() => Promise<void>) & {
+type TaskActionDeliveryCallbacks = {
   onSettled?: () => Promise<void>;
+  onRecordedDispatchRejected?: () => void;
 };
+export type TaskActionDeliveryGuard = (() => Promise<void>) & TaskActionDeliveryCallbacks;
 type GuardedInput = AgentInputQueuedMessage & {
-  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & {
-    onSettled?: () => Promise<void>;
-  };
+  [TASK_ACTION_INPUT_GUARD]?: ((target: string, item: AgentInputQueuedMessage) => Promise<void>) & TaskActionDeliveryCallbacks;
 };
 
 const denied = (errorCode = 'TASK_ACTION_AUTHORIZATION_REQUIRED'): Decision => ({
@@ -152,7 +170,9 @@ export function createTaskActionAuthorizer(deps: {
       call.server === 'cindy_helper'
         ? TASK_ACTION_TOOLS.has(call.tool) ||
           isProjectAccessAction(call.tool, call.args) ||
-          HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool)
+          HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool) ||
+          (call.tool === 'teammate_workspace_migration' &&
+            !['preview', 'status'].includes(String((call.args as Record<string, unknown>)?.action)))
         : call.server === 'cindy_scheduler'
           ? SCHEDULER_TASK_ACTION_TOOLS.has(call.tool)
           : call.server === 'cindy_orca' && ORCA_TASK_ACTION_TOOLS.has(call.tool);
@@ -357,8 +377,9 @@ export function bindTaskActionInput(
   const current = actionContext.getStore();
   const validate = deliveryGuard ?? current?.assertDeliveryCurrent;
   if (!validate) return;
-  const onSettled =
-    deliveryGuard?.onSettled ?? (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onSettled;
+  const previous = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  const onSettled = deliveryGuard?.onSettled ?? previous?.onSettled;
+  const onRecordedDispatchRejected = deliveryGuard?.onRecordedDispatchRejected ?? previous?.onRecordedDispatchRejected;
   const text = item.text;
   const clientId = item.clientId;
   item.taskActionRequiresAuthorization = true;
@@ -368,6 +389,11 @@ export function bindTaskActionInput(
     await validate();
   };
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
+}
+
+export function notifyRecordedTaskActionDispatchRejected(item: AgentInputQueuedMessage): void {
+  (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onRecordedDispatchRejected?.();
 }
 
 /** Delivery/discard cleanup uses the existing queue lifecycle, never authorizes a retry. */
@@ -412,7 +438,9 @@ export function acceptTaskActionRecoveryCopy(
   // Only the authorization check is waived: the original's settle callback (releasing the receiver
   // claim and sender receipt) still has to run once the copy is dispatched or discarded.
   const accepted: NonNullable<GuardedInput[typeof TASK_ACTION_INPUT_GUARD]> = async () => {};
-  accepted.onSettled = (original as GuardedInput)[TASK_ACTION_INPUT_GUARD]?.onSettled;
+  const originalGuard = (original as GuardedInput)[TASK_ACTION_INPUT_GUARD];
+  accepted.onSettled = originalGuard?.onSettled;
+  accepted.onRecordedDispatchRejected = originalGuard?.onRecordedDispatchRejected;
   (copy as GuardedInput)[TASK_ACTION_INPUT_GUARD] = accepted;
   return copy;
 }

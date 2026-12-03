@@ -22,13 +22,14 @@ function udpCredentialsAllowed(wsUrl: string): boolean {
   return /^wss:\/\//i.test(wsUrl) || /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(wsUrl);
 }
 /** A malformed credential only disables UDP for this session; it never fails the handshake. */
-function udpCredentials(value: unknown): { session: Uint8Array; key: Uint8Array } | null {
+function udpCredentials(value: unknown): { session: Uint8Array; key: Uint8Array; probe?: boolean } | null {
   if (!value || typeof value !== 'object') return null;
-  const { session, key } = value as { session?: unknown; key?: unknown };
+  const { session, key, probe } = value as { session?: unknown; key?: unknown; probe?: unknown };
   if (typeof session !== 'string' || typeof key !== 'string') return null;
   try {
-    const credentials = { session: fromBase64Url(session), key: fromBase64Url(key) };
-    return credentials.session.length === 8 && credentials.key.length === 32 ? credentials : null;
+    const sessionBytes = fromBase64Url(session), keyBytes = fromBase64Url(key);
+    if (sessionBytes.length !== 8 || keyBytes.length !== 32) return null;
+    return probe === true ? { session: sessionBytes, key: keyBytes, probe: true } : { session: sessionBytes, key: keyBytes };
   } catch { return null; }
 }
 
@@ -38,8 +39,31 @@ export interface AgentNetSigner {
   random(): Promise<string>;
 }
 export class PortableAgentNetClientError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code); }
+  constructor(readonly status: number, readonly code: string, readonly retryDelayMs?: number) { super(code); }
 }
+
+function requestError(response: Response, result: unknown, fallback: string): PortableAgentNetClientError {
+  const code = (result as { error?: { code?: unknown } } | null)?.error?.code;
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  let delay: number | undefined;
+  if (retryAfter && (response.status === 429 || response.status === 503)) {
+    const serverTime = Date.parse(response.headers.get('date') ?? '');
+    const ms = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000
+      : Date.parse(retryAfter) - (Number.isFinite(serverTime) ? serverTime : Date.now());
+    if (Number.isFinite(ms)) delay = Math.min(1500, Math.max(200, ms));
+  }
+  return new PortableAgentNetClientError(response.status, typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : fallback, delay);
+}
+
+function waitForChunkRetry(delay: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(new Error('MEDIA_CANCELLED')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, delay);
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+interface ChunkReceipt { received: number; complete: boolean }
 export interface BinarySocket {
   readyState: number;
   bufferedAmount: number;
@@ -70,6 +94,14 @@ export interface PortableClientOptions {
 const STORAGE_UNREACHABLE = Symbol('storage unreachable');
 /** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
+/**
+ * Matches Desktop's `DatagramSendQueue` (1 s) and `AGENT_NET_UPLINK_KEEPALIVE.timeoutMs` (45 s): React Native's WebSocket
+ * exposes `bufferedAmount` without a control-frame `ping`. Once outbound bytes sit undrained past `RELAY_QUEUE_STALL_MS`,
+ * new relayed datagrams are dropped instead of piling up; if the send buffer never drains and nothing arrives for
+ * `RELAY_SEND_DEAD_MS`, the half-open WebSocket is closed so `AgentNetSocket` reconnects it.
+ */
+const RELAY_QUEUE_STALL_MS = 1_000;
+const RELAY_SEND_DEAD_MS = 45_000;
 export class PortableAgentNetClient implements SocketClient {
   readonly base: string;
   readonly identity: AgentNetSigner['identity'];
@@ -127,22 +159,23 @@ export class PortableAgentNetClient implements SocketClient {
     return (this.delegation ? 'AgentNetGuest ' : 'AgentNet ') + toBase64Url(utf8(JSON.stringify({
       ...(this.delegation ? { networkId: this.delegation.networkId, delegationId: this.delegation.id } : { certificate: this.certificate }), proof: { ...plain, signature } })));
   }
-  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
+  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; assertCurrent?(): void }): Promise<T> {
     const path = this.path(resource), body = input === undefined ? '' : JSON.stringify(input);
     const authorization = await this.header(method, path, body);
     this.options.assertCurrent();
+    options?.assertCurrent?.();
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 10_000);
     const abort = () => controller.abort();
     if (options?.signal?.aborted) controller.abort();
     else options?.signal?.addEventListener('abort', abort, { once: true });
-    const readTransport = async <R>(read: () => Promise<R>, status?: number): Promise<R> => {
+    const readTransport = async <R>(read: () => Promise<R>, response?: Response): Promise<R> => {
       try { return await read(); }
       catch (error) {
         this.options.assertCurrent();
         // Only Fetch/body transport errors are transient. Caller cancellation,
         // invalid JSON and authenticated server rejections keep their meaning.
         if (!options?.signal?.aborted) {
-          if (status && status >= 400) throw new PortableAgentNetClientError(status, 'AGENT_NET_REQUEST_FAILED');
+          if (response && !response.ok) throw requestError(response, undefined, 'AGENT_NET_REQUEST_FAILED');
           if (controller.signal.aborted) throw new PortableAgentNetClientError(0, 'AGENT_NET_REQUEST_TIMEOUT');
           if (error instanceof TypeError || (error as { name?: unknown } | null)?.name === 'AbortError') {
             throw new PortableAgentNetClientError(0, 'AGENT_NET_NETWORK_ERROR');
@@ -157,11 +190,9 @@ export class PortableAgentNetClient implements SocketClient {
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
       this.options.assertCurrent();
-      const result = await readTransport(() => response.json(), response.status) as { error?: { code?: unknown } };
+      const result: unknown = await readTransport(() => response.json(), response);
       this.options.assertCurrent();
-      if (!response.ok) throw new PortableAgentNetClientError(response.status,
-        typeof result.error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(result.error.code)
-          ? result.error.code : 'AGENT_NET_REQUEST_FAILED');
+      if (!response.ok) throw requestError(response, result, 'AGENT_NET_REQUEST_FAILED');
       return result as T;
     } finally {
       clearTimeout(timer); options?.signal?.removeEventListener('abort', abort);
@@ -174,7 +205,7 @@ export class PortableAgentNetClient implements SocketClient {
         && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
     }) && delegations.every(delegation => this.options.verifyDelegation?.(this.rootPublicKey, delegation)
       && delegation.networkId === this.certificate.networkId && delegationVisibleTo(delegation, this.identity, this.delegation))
-      && requests.length <= 128 && (!this.delegation || requests.length === 0)
+      && requests.length <= 512 && (!this.delegation || requests.length === 0)
       && requests.every(request => delegationRequestPolicyValid(request, this.certificate));
   }
   /**
@@ -191,9 +222,10 @@ export class PortableAgentNetClient implements SocketClient {
     return result.devices;
   }
   private async mediaRequest<T>(method: string, resource: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, body?: Uint8Array, range?: string, signal?: AbortSignal,
-    extraHeaders: Record<string, string> = {}): Promise<T> {
+    extraHeaders: Record<string, string> = {}, beforeSend?: () => void): Promise<T> {
     const path = this.path(resource), authorization = await this.header(method, path, body);
     this.options.assertCurrent();
+    beforeSend?.();
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), 60_000);
     const onByteProgress = (bytes: number) => {
@@ -207,7 +239,12 @@ export class PortableAgentNetClient implements SocketClient {
         ...(body ? { 'content-type': 'application/octet-stream', 'x-agent-net-content-sha256': this.options.sha256(body) } : {}),
         ...(range ? { range } : {}), ...extraHeaders }, ...(body ? { body: new Uint8Array(body) } : {}), redirect: 'error', signal: controller.signal });
       this.options.assertCurrent();
-      if (!response.ok) throw new PortableAgentNetClientError(response.status, 'AGENT_NET_MEDIA_REQUEST_FAILED');
+      if (!response.ok) {
+        const errorBody: unknown = await response.json().catch(() => undefined);
+        this.options.assertCurrent();
+        if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+        throw requestError(response, errorBody, 'AGENT_NET_MEDIA_REQUEST_FAILED');
+      }
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
     } finally {
       clearTimeout(timer); signal?.removeEventListener('abort', abort);
@@ -245,7 +282,9 @@ export class PortableAgentNetClient implements SocketClient {
     signal?: AbortSignal): Promise<T | typeof STORAGE_UNREACHABLE> {
     this.options.assertCurrent();
     const controller = new AbortController();
-    let timer = setTimeout(() => controller.abort(), 60_000);
+    // A range read can switch to the relay quickly. Uploads and a progressing response body keep the full idle budget.
+    const reading = target.method === 'GET' && !body;
+    let timer = setTimeout(() => controller.abort(), reading ? 6_000 : 60_000);
     const onByteProgress = (bytes: number) => {
       if (controller.signal.aborted || !Number.isFinite(bytes) || bytes <= 0) return;
       clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000);
@@ -262,34 +301,77 @@ export class PortableAgentNetClient implements SocketClient {
         this.options.assertCurrent(); return STORAGE_UNREACHABLE;
       }
       this.options.assertCurrent();
+      if (reading) { clearTimeout(timer); timer = setTimeout(() => controller.abort(), 60_000); }
       const result = await consume(response, onByteProgress); this.options.assertCurrent(); return result;
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); controller.abort(); }
   }
-  private async putDirectMediaChunk(id: string, offset: number, body: Uint8Array, signal?: AbortSignal): Promise<{ received: number; complete: boolean }> {
+  private async putDirectMediaChunk(id: string, offset: number, body: Uint8Array, signal: AbortSignal | undefined,
+    guard: () => void): Promise<ChunkReceipt | PortableAgentNetClientError | typeof STORAGE_UNREACHABLE> {
     const resource = '/media/' + encodeURIComponent(id);
     const md5 = toBase64Url(this.options.md5!(body)).replace(/-/g, '+').replace(/_/g, '/') + '==';
-    const target = this.directRequest((await this.request<{ request: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal })).request);
-    // A lost reply does not mean a lost write: the relay reads the stored length from the storage.
-    let rejected: number | undefined, unreachable = false;
+    let target: DirectMediaRequest;
     try {
-      const stored = await this.storageRequest(target, async response => { await response.body?.cancel().catch(() => undefined); return response.ok ? undefined : response.status; }, body, undefined, signal);
+      const grant = await this.request<{ request: unknown }>('POST', resource + '/upload', { offset, size: body.length, md5 }, { signal, assertCurrent: guard });
+      target = this.directRequest(grant.request);
+    } catch (error) {
+      if (error instanceof PortableAgentNetClientError && (error.status === 429 || error.status === 503)) return error;
+      throw error;
+    }
+    guard();
+    // A lost reply does not mean a lost write: the relay reads the stored length from the storage.
+    let rejected: PortableAgentNetClientError | undefined, unreachable = false;
+    try {
+      const stored = await this.storageRequest(target, async response => {
+        await response.body?.cancel().catch(() => undefined);
+        return response.ok ? undefined : requestError(response, undefined, 'MEDIA_STORAGE_REJECTED');
+      }, body, undefined, signal);
       if (stored === STORAGE_UNREACHABLE) unreachable = true; else rejected = stored;
     } catch (error) { if (signal?.aborted) throw error; this.options.assertCurrent(); }
-    const result = await this.request<{ received: number; complete: boolean }>('POST', resource + '/commit', undefined, { signal });
+    guard();
+    const result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
+    guard();
     if (unreachable && result.received === offset) {
       // Nothing landed: the rest of this upload goes through the relay.
       this.directUploads.delete(id); this.directUnreachable();
-      return this.putMediaChunk(id, offset, body, signal);
+      return STORAGE_UNREACHABLE;
     }
-    if (result.received !== offset + body.length) throw new PortableAgentNetClientError(rejected ?? 0, rejected ? 'MEDIA_STORAGE_REJECTED' : 'MEDIA_OFFSET_MISMATCH');
+    if (result.received === offset && (rejected?.status === 429 || rejected?.status === 503)) return rejected;
+    if (result.received !== offset + body.length) throw rejected ?? new PortableAgentNetClientError(0, 'MEDIA_OFFSET_MISMATCH');
     if (result.complete) this.directUploads.delete(id);
     return result;
   }
-  async putMediaChunk(id: string, offset: number, body: Uint8Array, signal?: AbortSignal): Promise<{ received: number; complete: boolean }> {
+  async putMediaChunk(id: string, offset: number, body: Uint8Array, signal?: AbortSignal, assertCurrent?: () => void): Promise<ChunkReceipt> {
     if (!Number.isSafeInteger(offset) || offset < 0 || body.length < 1 || body.length > MAX_MEDIA_BINARY_CHUNK_BYTES) throw new Error('INVALID_MEDIA_CHUNK');
-    if (this.directUploads.has(id)) return this.putDirectMediaChunk(id, offset, body, signal);
-    return this.mediaRequest('PUT', '/media/' + encodeURIComponent(id) + '?offset=' + offset,
-      response => response.json(), body, undefined, signal);
+    const guard = () => {
+      this.options.assertCurrent();
+      assertCurrent?.();
+      if (signal?.aborted) throw new Error('MEDIA_CANCELLED');
+    };
+    const write = async (): Promise<ChunkReceipt | PortableAgentNetClientError> => {
+      guard();
+      if (this.directUploads.has(id)) {
+        const result = await this.putDirectMediaChunk(id, offset, body, signal, guard);
+        if (result !== STORAGE_UNREACHABLE) return result;
+      }
+      try {
+        return await this.mediaRequest<ChunkReceipt>('PUT', '/media/' + encodeURIComponent(id) + '?offset=' + offset,
+          response => response.json(), body, undefined, signal, {}, guard);
+      } catch (error) {
+        // Storage/state failures and a lost replica response can follow append(). Only these admission errors precede it.
+        if (error instanceof PortableAgentNetClientError &&
+          ((error.status === 429 && (error.code === 'MEDIA_UPLOAD_BUSY' || error.code === 'TOO_MANY_REQUESTS'))
+          || (error.status === 503 && error.code === 'SERVER_CLOSING'))) return error;
+        throw error;
+      }
+    };
+    const first = await write();
+    guard();
+    if (!(first instanceof PortableAgentNetClientError)) return first;
+    await waitForChunkRetry(first.retryDelayMs ?? 200, signal);
+    const second = await write();
+    guard();
+    if (second instanceof PortableAgentNetClientError) throw second;
+    return second;
   }
   /** Consume the body within this scope so abort/timeout outlive the headers. */
   async withMediaResponse<T>(id: string, range: string, consume: (response: Response, onByteProgress?: (bytes: number) => void) => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -332,28 +414,87 @@ export class PortableAgentNetClient implements SocketClient {
   }
 }
 
+function bufferedBytes(ws: BinarySocket): number {
+  return typeof ws.bufferedAmount === 'number' && Number.isFinite(ws.bufferedAmount) && ws.bufferedAmount > 0 ? ws.bufferedAmount : 0;
+}
+
+const RELAY_PROBE_TIMEOUT_MS = 15_000;
+
 class PortableUplink extends SocketEvents implements SocketUplink {
   readonly kind = 'agent-net';
   devices: DeviceView[] = [];
   delegations: Delegation[] = [];
   delegationRequests: DelegationRequest[] = [];
   notifications = false;
+  private supportsRelayProbe = false;
+  private probeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastProbeAt = -Infinity;
+
+  probeRelay(): void {
+    const now = performance.now();
+    if (!this.supportsRelayProbe || this.closed || this.probeTimer || now - this.lastProbeAt < RELAY_PROBE_TIMEOUT_MS) return;
+    this.lastProbeAt = now;
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null;
+      // The app may have been suspended. A delayed JS timer is not a failed round trip.
+      if (performance.now() - now > 2 * RELAY_PROBE_TIMEOUT_MS) return;
+      this.close();
+      this.emitClose(1006);
+    }, RELAY_PROBE_TIMEOUT_MS);
+    try { this.ws.send('{"type":"relay-probe"}'); } catch { this.close(); this.emitClose(1006); }
+  }
+  private clearProbe(): void {
+    if (this.probeTimer !== null) clearTimeout(this.probeTimer);
+    this.probeTimer = null;
+  }
   /** This session's relay UDP credentials when the relay offered them; null keeps every relayed datagram on the WebSocket. */
-  udp: { session: Uint8Array; key: Uint8Array } | null = null;
+  udp: { session: Uint8Array; key: Uint8Array; probe?: boolean } | null = null;
   private receiver: ((deviceId: string, data: Uint8Array) => void) | null = null;
   private pending: [string, Uint8Array][] = [];
   private pendingBytes = 0;
   private queues = new Map<string, Uint8Array[]>();
   private queuedBytes = 0;
   private scheduled: ReturnType<typeof setTimeout> | null = null;
+  private stallSince: number | null = null;
+  private deadTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private closeEmitted = false;
   private constructor(private ws: BinarySocket) { super(); }
+  private emitClose(code: number): void {
+    if (this.closeEmitted) return;
+    this.closeEmitted = true;
+    this.emit('close', code);
+  }
+  private clearStall(): void {
+    this.stallSince = null;
+    if (this.deadTimer) { clearTimeout(this.deadTimer); this.deadTimer = null; }
+  }
+  private armDeadCheck(): void {
+    if (this.deadTimer || this.closed) return;
+    this.deadTimer = setTimeout(() => {
+      this.deadTimer = null;
+      if (this.closed || this.stallSince === null) return;
+      if (bufferedBytes(this.ws) === 0) { this.stallSince = null; return; }
+      const elapsed = performance.now() - this.stallSince;
+      if (elapsed >= RELAY_SEND_DEAD_MS) {
+        this.close();
+        this.emitClose(1006);
+        return;
+      }
+      this.armDeadCheck();
+    }, Math.max(50, RELAY_SEND_DEAD_MS - (this.stallSince === null ? 0 : performance.now() - this.stallSince)));
+  }
   static open(ws: BinarySocket, client: PortableAgentNetClient, askUdp = false): Promise<PortableUplink> {
     const uplink = new PortableUplink(ws);
     return new Promise((resolve, reject) => {
       let established = false, receivedHello = false;
       const timer = setTimeout(() => fail(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')), 10_000);
-      const fail = (error: Error) => { clearTimeout(timer); if (!established) reject(error); uplink.close(); };
+      const fail = (error: Error) => {
+        clearTimeout(timer);
+        if (!established) reject(error);
+        uplink.close();
+        if (established && ws.readyState === 3) queueMicrotask(() => uplink.emitClose(1006));
+      };
       let chain = Promise.resolve(), waiting = 0;
       ws.onerror = event => {
         const status = typeof event.message === 'string' ? /\b(401|403)\b/.exec(event.message)?.[1] : undefined;
@@ -361,18 +502,25 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       };
       ws.onclose = event => {
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + event.code));
+        uplink.clearProbe();
         uplink.closed = true;
-        uplink.emit('close', event.code);
+        uplink.clearStall();
+        if (established) uplink.emitClose(event.code);
       };
       ws.onmessage = event => {
         if (uplink.closed) return;
+        if (bufferedBytes(ws) === 0) uplink.clearStall();
         if (++waiting > 512) { fail(new Error('AGENT_NET_RECEIVE_BACKPRESSURE')); return; }
         const receive = async () => {
           if (uplink.closed) return;
           client.options.assertCurrent();
           if (typeof event.data === 'string') {
             if (utf8(event.data).length > MAX_CONTROL_BYTES) throw new Error('INVALID_CONTROL');
-            const message = JSON.parse(event.data) as { type: string; deviceId: string; protocolVersion?: number; notifications?: boolean; devices: DeviceView[]; delegations: Delegation[]; delegationRequests?: DelegationRequest[] };
+            const message = JSON.parse(event.data) as { type: string; deviceId: string; protocolVersion?: number; notifications?: boolean; relayProbe?: boolean; devices: DeviceView[]; delegations: Delegation[]; delegationRequests?: DelegationRequest[] };
+            if (message.type === 'relay-pong' && receivedHello && uplink.supportsRelayProbe) {
+              uplink.clearProbe();
+              return;
+            }
             const requests = message.delegationRequests ?? [];
             if (!['hello', 'directory'].includes(message.type) || !Array.isArray(message.devices) || !Array.isArray(message.delegations)
               || !Array.isArray(requests) || !client.trustedDirectory(message.devices, message.delegations, requests)) throw new Error('UNTRUSTED_DIRECTORY');
@@ -382,6 +530,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             if (message.type === 'hello') {
               if (receivedHello || message.protocolVersion !== 2
                 || message.deviceId !== (client.delegation ? 'guest:' + client.delegation.id : client.identity.deviceId)) throw new Error('INVALID_HELLO');
+              uplink.supportsRelayProbe = !client.delegation && message.relayProbe === true;
               uplink.notifications = message.notifications === true;
               uplink.udp = askUdp ? udpCredentials((message as { udp?: unknown }).udp) : null;
               receivedHello = true; established = true; clearTimeout(timer); resolve(uplink);
@@ -428,8 +577,25 @@ class PortableUplink extends SocketEvents implements SocketUplink {
       for (const [id, packets] of queues) {
         let batch: Uint8Array[] = [], size = 2 + id.length;
         const flush = () => {
-          if (batch.length && !this.closed && this.ws.readyState === 1 && this.ws.bufferedAmount <= 1024 * 1024) {
-            try { this.ws.send(encodeDatagrams(id, batch)); } catch { /* Core retransmits dropped datagrams. */ }
+          if (batch.length && !this.closed && this.ws.readyState === 1) {
+            const bufferedBefore = bufferedBytes(this.ws);
+            if (bufferedBefore === 0) this.clearStall();
+            else if (this.stallSince === null) { this.stallSince = performance.now(); this.armDeadCheck(); }
+            else if (performance.now() - this.stallSince >= RELAY_SEND_DEAD_MS) {
+              this.close();
+              this.emitClose(1006);
+              return;
+            }
+            const stalled = this.stallSince !== null && performance.now() - this.stallSince >= RELAY_QUEUE_STALL_MS;
+            if (!stalled && bufferedBefore <= 1024 * 1024) {
+              try {
+                this.ws.send(encodeDatagrams(id, batch));
+                if (bufferedBytes(this.ws) > 0 && this.stallSince === null) {
+                  this.stallSince = performance.now();
+                  this.armDeadCheck();
+                }
+              } catch { /* Core retransmits dropped datagrams. */ }
+            }
           }
           batch = []; size = 2 + id.length;
         };
@@ -443,11 +609,14 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   }
   presence(remoteControlEnabled: boolean, capabilities: readonly string[], metadata: import('@cindy/agent-net-protocol').DeviceMetadata = {}): void {
     if (!this.closed && this.ws.readyState === 1) this.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled, capabilities,
-      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName }));
+      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName,
+      ...(typeof metadata.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: metadata.remoteDesktopEnabled } : {}) }));
   }
   close(): void {
+    this.clearProbe();
     if (this.closed) return;
     this.closed = true;
+    this.clearStall();
     if (this.scheduled) clearTimeout(this.scheduled); this.scheduled = null;
     this.pending = []; this.pendingBytes = 0; this.queues.clear(); this.queuedBytes = 0;
     this.ws.close();

@@ -239,8 +239,9 @@ describe('passive shared-userData instance auth isolation', () => {
   });
 
   it('启动期共享 Skill 投影通过 owner 边界保护入口执行', () => {
+    // Background warm-up: the first window does not wait, but it still goes through the guarded entry.
     expect(bootstrapSource).toContain(
-      'await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();',
+      'void desktopClaudeAuthAdapter.ensureSharedGlobalSkills().catch(',
     );
     expect(bootstrapSource).not.toContain('prepareBuiltInSkills({');
     expect(bootstrapSource).not.toContain('await prepareSharedGlobalSkillLinks();');
@@ -248,7 +249,7 @@ describe('passive shared-userData instance auth isolation', () => {
 
     // The body moved unchanged into the shared core (release table row 25, 25b); the adapter delegates.
     expect(authAdapterSource).toContain('await this.sharedGlobalSkills.ensureSharedGlobalSkills();');
-    const start = sharedSkillsCoreSource.indexOf('async function runEnsureSharedGlobalSkills(ownerId:');
+    const start = sharedSkillsCoreSource.indexOf('async function runEnsureSharedGlobalSkills(');
     const end = sharedSkillsCoreSource.indexOf('\n  return { ensureSharedGlobalSkills };', start);
     expect(start).toBeGreaterThan(-1);
     const body = sharedSkillsCoreSource.slice(start, end);

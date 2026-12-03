@@ -35,6 +35,7 @@ import {
   __getWorkerProjectionOwnerCountForTest,
   __setWorkerProjectionCoalesceMsForTest,
   getAllWorkerProjectionVersion,
+  getWorkerProjectionSnapshot,
   listRetainedWorkerProjections,
   retainWorkerProjection,
   revalidateActiveWorkerSettings,
@@ -238,7 +239,7 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLeads).toHaveBeenCalledOnce();
     expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-3']);
     expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledOnce();
-    expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledWith('lead-3', expect.any(Function));
+    expect(mocks.subscribeOrcaWorkerChanged).toHaveBeenCalledWith('lead-3', expect.any(Function), expect.any(Function));
     expect(callbacks.has('lead-1')).toBe(false);
     expect(callbacks.has('lead-2')).toBe(true);
     expect(callbacks.has('lead-3')).toBe(true);
@@ -432,6 +433,7 @@ describe('useWorkers / worker projection store', () => {
     });
     expect(mocks.listWorkersByLead).toHaveBeenCalledWith('dev-sticky', 'remote-sticky');
     expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    expect(getWorkerProjectionSnapshot('remote-sticky').leadDeviceId).toBe('dev-sticky');
   });
 
   it('keeps old attention when a changed lead refresh fails', async () => {

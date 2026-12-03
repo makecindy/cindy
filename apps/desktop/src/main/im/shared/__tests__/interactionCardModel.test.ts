@@ -431,6 +431,31 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     ]);
   });
 
+  // PR #12731 (2026-11-25): the plugin install card carries the Host's source identity for controllers to
+  // verify. IM and official-hook cards show the repository but not the opaque sourceId in their parameter
+  // preview; the decision path keeps the original request.
+  it('插件安装确认卡的参数预览不显示来源标识', () => {
+    const request: PermissionRequest = {
+      kind: 'permission',
+      requestId: 'req-plugin-install',
+      toolName: 'cindy.plugin.install',
+      input: { ghost_id: 'weather', version: '1.0.0', operation: 'update', origin: 'custom-market',
+        source: { kind: 'git', repository: 'github.com/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+        originSourceChanged: true },
+      description: 'v1.0.0 · From custom market Acme · Repository github.com/acme/plugins',
+      metadata: { hostOwnedConfirmation: 'plugin_install' },
+    };
+    const im = cards.buildPermissionCard(request);
+    const hook = composeInteractionCard(request);
+    for (const body of [im.body, hook?.card.body]) {
+      expect(body).toContain('github.com/acme/plugins');
+      expect(body).not.toContain('AbCdEfGhIjKlMnOpQrStUv');
+      // The source-change flag is an ordinary parameter and stays visible.
+      expect(body).toContain('originSourceChanged');
+    }
+    expect(request.input.source).toHaveProperty('sourceId');
+  });
+
   it('AI ask 的富卡片写明审阅原因，且只能允许这一次', () => {
     const request = {
       ...PERMISSION_RICH,
@@ -444,6 +469,18 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(hook?.card.body).toContain('自动审批需要你决定：');
     expect(hook?.card.buttons.map((b) => b.id)).toEqual(['perm:allow', 'perm:deny']);
     expect(hook?.decisions.has('perm:always')).toBe(false);
+  });
+
+  // PR #11758 / unit: a local executor fallback has no session grant. The existing
+  // auto-review and MCP App cases do not cover an ordinary request marked once-only.
+  it('offers only one approval for a local executor fallback in IM and Hook', () => {
+    const request: PermissionRequest = { ...PERMISSION_RICH, metadata: { permissionScope: 'once' } };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(hook?.decisions.has('perm:always')).toBe(false);
+    expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
   it('安全默认: IM cancelPending 与 hook defaultDecision 同形(只有 reason 由渠道给)', async () => {

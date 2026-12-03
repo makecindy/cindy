@@ -1,4 +1,4 @@
-import { readGroupHistoryImage } from '../im/shared/groupHistoryImages';
+import { readGroupHistoryImage } from '../im/shared/groupHistoryImages.desktop';
 import { receivedImageRefs } from '../im/shared/receivedImageHistory';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../im/accountBoundary';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemotePluginUiEnablePrompt } from '@/components/new-chat/RemotePluginUiEnablePrompt';
-import { RemotePluginPage } from '../RemotePluginPage';
+import { RemotePluginCatalogSource as RemotePluginPage } from '../RemotePluginCatalogSource';
 import { resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { projectPluginUiConsent } from '../../../../shared/pluginUiConsent';
-import { ghostInstallApprovalToken } from '../../../../shared/ghost';
+import { ghostInstallApprovalToken, ghostPermissionItems } from '../../../../shared/ghost';
+import type { PluginMarketItem } from '../../../../shared/pluginMarket';
 const { invoke, confirm, localGhosts, notices, directoryMode } = vi.hoisted(() => ({
   directoryMode: { real: false },
   notices: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
@@ -49,18 +51,32 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
   ),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === 'settings.ghosts.remote.updateRequired'
+        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.` : key,
+    i18n: { language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm }),
 }));
+vi.mock('../PluginShareButton', () => ({ PluginShareButton: () => null }));
 vi.mock('../GhostPluginPage', () => ({
-  GhostPluginCard: ({ item, onManage }: { item: { name: string }; onManage(): void }) => (
-    <button onClick={onManage}>{item.name}</button>
+  GhostPluginCard: ({ item, onManage, updateVersion, onUpdate }: {
+    item: { name: string };
+    onManage(): void;
+    updateVersion?: string;
+    onUpdate?: () => void;
+  }) => (
+    <>
+      <button onClick={onManage}>{item.name}</button>
+      {updateVersion && onUpdate ? <button onClick={onUpdate}>Update to {updateVersion}</button> : null}
+    </>
   ),
-  MarketPluginCard: ({ item }: { item: { name: string } }) => <output>{item.name}</output>,
+  MarketPluginCard: ({ item, onSelect }: { item: { name: string }; onSelect(): void }) => <button onClick={onSelect}>{item.name}</button>,
 }));
 vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../GhostPluginDetailView')>()),
@@ -68,6 +84,8 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     toggleDisabled: boolean;
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
+    remoteFileUpdate?: boolean;
+    onUpdateFromFile(): void;
     onBack(): void;
     detail: { enabled: boolean };
   }) => (
@@ -78,6 +96,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
       </button>
       {props.remoteConfiguration}
       <button onClick={props.onBack}>Back</button>
+      {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
     </>
   ),
 }));
@@ -168,6 +187,7 @@ const configurationResource = (state = 'configured', id = 'weather') => ({
 beforeEach(() => {
   resetPluginCatalogMemoryForTest();
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  Element.prototype.scrollIntoView = vi.fn();
   // Supply the actual scroller geometry omitted by jsdom now that only real
   // virtual rows are rendered.
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
@@ -209,7 +229,102 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(key: string) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' }))
+    .getByRole('radio', { name: new RegExp(`^${key.replaceAll('.', '\\.')}\\d*$`) });
+}
+
 describe('selected plugin host', () => {
+  it('updates the installed row from its matching update after a conflicting custom market', async () => {
+    const normal = invoke.getMockImplementation()!;
+    const ownSnapshot = snapshot('Computer weather');
+    const conflict: PluginMarketItem = {
+      pluginId: 'conflicting-weather', ghostId: 'weather', namespace: null, name: 'Weather', description: null,
+      author: null, scope: 'public', organizationId: null, defaultInstall: false, releaseId: 'different-release',
+      version: '3.0.0', publishedAt: '2026-11-25T00:00:00Z', icon: null, installState: 'conflict',
+      sourceType: 'git-market', sourceMarketName: 'Other market', enabled: true,
+    };
+    const update: PluginMarketItem = {
+      ...conflict, pluginId: 'installed-weather-update', releaseId: 'matching-release',
+      version: '2.0.0', installState: 'update-available', sourceMarketName: 'Installed market',
+    };
+    invoke.mockImplementation(async (device, channel, args) => {
+      if (args?.[0]?.actionId === 'management:snapshot' && !args[0].input?.read) {
+        return { effects: [], result: { ...ownSnapshot, market: { ...ownSnapshot.market, items: [conflict, update] } } };
+      }
+      return normal(device, channel, args);
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+    await screen.findByText('Computer weather');
+    fireEvent.click(screen.getByRole('button', { name: 'Update to 2.0.0' }));
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.actionId === 'management:market-detail')
+      .map(call => call[2][0].input.pluginId)).toEqual([update.pluginId]);
+  });
+
+  it('previews the selected computer version and checks the original submission after a lost reply', async () => {
+    const normal = invoke.getMockImplementation()!;
+    const selectedVersion = '2.0.0';
+    const selected = snapshot('Weather on B');
+    const installed = {
+      ...selected.ghosts[0],
+      namespaceState: 'confirmed',
+      publishingSource: { kind: 'local', source: 'manual' },
+      manifest: { ...selected.ghosts[0].manifest, version: selectedVersion },
+    };
+    const submitted = vi.fn();
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args[0];
+      if (request?.actionId === 'management:snapshot' && request.input?.read !== 'capabilities' && device === 'computer-b')
+        return { effects: [], result: { ...selected, communityPublication: true, ghosts: [installed] } };
+      if (request?.actionId === 'management:publish-prepare') {
+        const at = new Date().toISOString();
+        return { effects: [], result: { preview: {
+          preparedId: 'preview-b', instanceId: 'weather', pluginId: null, ghostId: 'weather', name: 'Weather on B',
+          description: 'From B', version: selectedVersion, sha256: 'a'.repeat(64), sizeBytes: 42, expiresAt: at,
+          permissionLabels: ghostPermissionItems({ ...selected.ghosts[0].manifest, agent: { hostTools: ['history'] } } as Parameters<typeof ghostPermissionItems>[0]).map(item => item.labelKey), preflight: {
+            subject: { authority: 'https://example.com', membershipId: 'member' }, queriedAt: at, policyVersion: 2,
+            target: { pluginId: null, ghostId: 'weather', version: selectedVersion, expectedRelease: null },
+            pendingRelease: null, blockers: [], actions: { canSubmit: true },
+          },
+        } } };
+      }
+      if (request?.actionId === 'management:publish-submit') {
+        submitted(device, request.input);
+        throw new Error('The reply was lost');
+      }
+      if (request?.actionId === 'management:publish-status') return { effects: [], result: { stage: 'submitted' } };
+      if (request?.actionId === 'management:publish-discard') return { effects: [], result: { discarded: false } };
+      return normal(device, channel, args);
+    });
+    const view = (deviceId: string) => <MemoryRouter>
+      <RemotePluginPage key={deviceId} device={{ deviceId, name: deviceId === 'computer-a' ? 'A' : 'B' }} online />
+    </MemoryRouter>;
+    const ui = render(view('computer-a'));
+    await screen.findByText('computer-a');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.contribution.myPlugins' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.remote.publishOnTarget')).toBeTruthy();
+
+    ui.rerender(view('computer-b'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.contribution.myPlugins' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Weather on B · 2.0.0 · weather' }));
+    const submit = await screen.findByRole('button', { name: 'settings.ghosts.contribution.submitVersion' });
+    expect(screen.getByText('From B')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.perm.hostTools_history')).toBeTruthy();
+    expect(invoke).toHaveBeenCalledWith('computer-b', 'maker:remote-resources:invoke', [expect.objectContaining({
+      actionId: 'management:publish-prepare',
+      input: { expectedInstalledApproval: ghostInstallApprovalToken(installed.approval), expectedVersion: selectedVersion },
+      resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'weather' },
+    })]);
+    fireEvent.click(submit);
+    await waitFor(() => expect(notices.success).toHaveBeenCalledWith('settings.ghosts.contribution.pendingVersion'));
+    expect(submitted).toHaveBeenCalledExactlyOnceWith('computer-b', { preparedId: 'preview-b' });
+    expect(invoke).toHaveBeenCalledWith('computer-b', 'maker:remote-resources:invoke', [expect.objectContaining({
+      actionId: 'management:publish-status', input: { preparedId: 'preview-b' },
+    })]);
+    expect(localGhosts).not.toHaveBeenCalled();
+  });
+
   // Unit / review finding 4: old Host snapshots were covered, but their finished
   // recommendation placeholder was not. Keep three slots while capabilities
   // are unknown, then remove them for either supported version-1 fallback.
@@ -225,8 +340,9 @@ describe('selected plugin host', () => {
       return normal(device, channel, args);
     });
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     const pending = screen.getByText('settings.ghosts.page.todayRecommendations').closest('section')!;
-    expect(pending.querySelectorAll('[aria-hidden="true"]')).toHaveLength(3);
+    expect(pending.querySelectorAll('[data-recommendation-placeholder][aria-hidden="true"]')).toHaveLength(3);
     await act(async () => { finish(); });
     await screen.findByText('computer-a');
     expect(screen.queryByText('settings.ghosts.page.todayRecommendations')).toBeNull();
@@ -247,18 +363,63 @@ describe('selected plugin host', () => {
     });
     render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
     await screen.findByText('computer-a');
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     const section = screen.getByText('settings.ghosts.page.todayRecommendations').closest('section')!;
-    expect(section.querySelectorAll('[aria-hidden="true"]')).toHaveLength(3);
+    expect(section.querySelectorAll('[data-recommendation-placeholder][aria-hidden="true"]')).toHaveLength(3);
     const items = Array.from({ length: 3 }, (_, index) => ({ pluginId: `rec-${index}`, ghostId: `rec-${index}`, name: `Recommendation ${index}`,
-      scope: 'public', publisherKind: 'official', releaseId: `release-${index}`, installState: 'not-installed' }));
+      scope: 'public', publisherKind: 'official', sourceType: 'server', releaseId: `release-${index}`, installState: 'not-installed' }));
     await act(async () => {
       if (outcome === 'success') finish(items);
       else fail(new Error('recommendations unavailable'));
     });
     if (outcome === 'success') {
       expect(screen.getByText('Recommendation 0')).toBeTruthy();
-      expect(section.querySelectorAll('[aria-hidden="true"]')).toHaveLength(0);
+      expect(section.querySelectorAll('[data-recommendation-placeholder]')).toHaveLength(0);
     } else expect(screen.queryByText('settings.ghosts.page.todayRecommendations')).toBeNull();
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.input?.read === 'recommendations').map(call => call[2][0].input))
+      .toEqual([{ read: 'recommendations', query: { publishers: 'public' } }]);
+  });
+
+  // Unit: the remote page's real detail action must use the candidate's target
+  // release and Host only. A fixture with three eligible cards plus one installed
+  // catches both official-only filtering and a bypass of the existing install RPC.
+  it('opens and installs a community recommendation on the selected Host', async () => {
+    const normal = invoke.getMockImplementation()!;
+    const community: PluginMarketItem = {
+      pluginId: 'community-market', ghostId: 'community-notes', namespace: null, name: 'Community Notes',
+      description: null, author: 'Community', publisherKind: 'personal', scope: 'public', organizationId: null,
+      defaultInstall: false, releaseId: 'community-release', version: '1.0.0', publishedAt: '2026-11-26T00:00:00.000Z',
+      icon: null, installState: 'not-installed', enabled: null, sourceType: 'server', sourceMarketName: null,
+    };
+    const pool: PluginMarketItem[] = [community,
+      { ...community, pluginId: 'official-market', name: 'Official Notes', publisherKind: 'official' },
+      { ...community, pluginId: 'legacy-market', name: 'Legacy Notes', publisherKind: null },
+      { ...community, pluginId: 'installed-market', name: 'Installed Notes', installState: 'installed' },
+    ];
+    const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: community.ghostId,
+      name: community.name, version: community.version, kind: 'chip', entry: 'main.js' };
+    invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0]?.input?.read === 'capabilities') return { effects: [], result: { catalogPaging: true } };
+      if (args[0]?.input?.read === 'recommendations') return { effects: [], result: pool };
+      if (args[0]?.actionId === 'management:market-detail') return { effects: [], result: { ...community, manifest } };
+      return normal(device, channel, args);
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
+    const card = await screen.findByRole('button', { name: community.name });
+    expect(screen.queryByText('Installed Notes')).toBeNull();
+    fireEvent.click(card);
+    const install = await screen.findByRole('button', { name: 'settings.ghosts.market.install' });
+    fireEvent.click(install);
+    await waitFor(() => expect(notices.success).toHaveBeenCalledWith('settings.ghosts.remote.success'));
+    expect(invoke).toHaveBeenCalledWith('computer-a', 'maker:remote-resources:invoke', [expect.objectContaining({
+      actionId: 'management:begin', input: expect.objectContaining({
+        kind: 'install', pluginId: community.pluginId, expectedReleaseId: community.releaseId,
+        expectedManifest: expect.objectContaining({ id: community.ghostId }),
+      }),
+    })]);
+    expect(invoke.mock.calls.filter(call => call[2]?.[0]?.input?.read === 'recommendations')).toHaveLength(1);
+    expect(localGhosts).not.toHaveBeenCalled();
   });
 
   // Unit / Codex 4583060230: cached paging capability made a hidden/offline
@@ -268,7 +429,7 @@ describe('selected plugin host', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000);
     const normal = invoke.getMockImplementation()!;
     const items = Array.from({ length: 3 }, (_, index) => ({ pluginId: `rec-${index}`, ghostId: `rec-${index}`, name: `Recommendation ${index}`,
-      scope: 'public', publisherKind: 'official', releaseId: `release-${index}`, installState: 'not-installed' }));
+      scope: 'public', publisherKind: 'official', sourceType: 'server', releaseId: `release-${index}`, installState: 'not-installed' }));
     let fail = false;
     const recommendations = vi.fn(async () => {
       if (fail) throw new Error('Host unavailable');
@@ -282,11 +443,14 @@ describe('selected plugin host', () => {
     const view = (readable: boolean) => <RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }}
       active={blocked !== 'hidden' || readable} online={blocked !== 'offline' || readable} />;
     const warm = render(view(true));
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     await screen.findByText('Recommendation 0');
     warm.unmount();
     clock.mockReturnValue(41_000);
     fail = true;
     const mounted = render(view(false));
+    expect(screen.getByRole('tab', { name: /^settings.ghosts.page.installedSection/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     await act(async () => {});
     expect(recommendations).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Recommendation 0')).toBeTruthy();
@@ -332,6 +496,7 @@ describe('selected plugin host', () => {
     clock.mockReturnValue(131_000);
     vi.useFakeTimers();
     const mounted = render(view(false));
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(catalog).not.toHaveBeenCalled();
     name = 'Fresh remote market';
@@ -409,6 +574,7 @@ describe('selected plugin host', () => {
     const mounted = render(view(true));
     await screen.findByText('computer-a');
     fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
+    fireEvent.click(sourceChoice('settings.ghosts.page.filterAll'));
     await screen.findByText('Old market release');
     mounted.rerender(view(false));
     marketName = 'New market release';
@@ -680,6 +846,18 @@ describe('selected plugin host', () => {
     await screen.findByTestId('original-settings');
     expect((screen.getByText('Disable') as HTMLButtonElement).disabled).toBe(false);
   });
+  // A page fixed to a computer it already names (cloud settings) leaves out only the
+  // plain 「正在管理」 notice; what this page alone knows still shows here.
+  it('leaves the plain managing notice to the hosting page and keeps offline', async () => {
+    projects();
+    const device = { deviceId: 'computer-a', name: 'A' };
+    const ui = render(<RemotePluginPage device={device} online hideManagingNotice />);
+    await screen.findByText('computer-a');
+    expect(screen.queryByText('settings.ghosts.remote.managingDescription')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    ui.rerender(<RemotePluginPage device={device} online={false} hideManagingNotice />);
+    expect(screen.getByText('settings.ghosts.remote.offlineNotice')).toBeTruthy();
+  });
   it('project read failure retains the target with retry and blocks project actions', async () => {
     projects();
     const normal = invoke.getMockImplementation()!;
@@ -715,9 +893,9 @@ describe('selected plugin host', () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
     await screen.findByText('computer-b');
     expect(screen.queryByText('settings.ghosts.remote.import')).toBeNull();
-    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), {
-      key: 'ArrowDown',
-    });
+    const add = screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' });
+    expect(add.textContent).toBe('settings.ghosts.page.addPlugin');
+    fireEvent.keyDown(add, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
     await waitFor(() => expect(pick).toHaveBeenCalledWith('computer-b'));
     await waitFor(() =>
@@ -731,6 +909,106 @@ describe('selected plugin host', () => {
       kind: 'install-file',
       attachment: 'sandbox-transferred-package',
     });
+  });
+  // Codex P1 on PR #12731 (unit, real RemotePluginPage confirmation path): when the target Host forces an update
+  // confirmation because the custom-market source changed, a Desktop managing it remotely must show the same
+  // warning. The repository text alone may not change (only the SSH user or port differ). Before this change the
+  // remote dialog never received the flag. Minimum input: one confirmation receipt with originSourceChanged.
+  it('warns in the remote confirmation when the Host reports a changed custom-market source', async () => {
+    const pick = vi.fn(async () => ({ attachment: 'sandbox-transferred-package' }));
+    Object.assign(window.electronAPI.deviceLink, { pickPluginPackage: pick });
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args?.[0];
+      if (request?.actionId === 'management:begin' || request?.actionId === 'management:operation')
+        return { effects: [], result: { operationId: request.input.operationId, phase: 'confirmation', consent: {
+          requestId: 'source-switch', initiator: 'user', origin: 'custom-market', originLabel: 'Acme',
+          originSource: { kind: 'git', repository: 'git.example.test/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+          originSourceChanged: true,
+          facts: { kind: 'update', ghostId: 'weather', name: 'Weather', version: '2.0.0', previousVersion: '1.0.0',
+            added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false },
+        } } };
+      return normal(device, channel, args);
+    });
+    confirm.mockResolvedValue(false);
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    const [options] = confirm.mock.calls[0] as unknown as [{ content: Parameters<typeof render>[0] }];
+    const { unmount } = render(options.content);
+    expect(screen.getByText('settings.ghosts.installConsent.originSourceChanged')).toBeTruthy();
+    unmount();
+  });
+  // Production picker/transfer entry: an interrupted WebRTC upload must report an action failure,
+  // not tell the user that the installed-plugin list could not be read (#13918 live acceptance).
+  it('reports a failed file transfer as an action failure', async () => {
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => { throw new Error('FILE_PEER_CANCELLED'); }),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.updateFromFile' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'settings.ghosts.remote.actionFailed', expect.objectContaining({ action: expect.any(Object) }),
+    ));
+    expect(notices.error).not.toHaveBeenCalledWith(
+      'settings.ghosts.remote.readFailed', expect.anything(),
+    );
+    expect(invoke.mock.calls.some((call) => call[2][0].actionId === 'management:begin')).toBe(false);
+  });
+  // Renderer unit regression: the target explicitly reports no secure file receiver.
+  it('keeps installed plugins visible with guidance while hiding file install and file update', async () => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? Promise.resolve({ effects: [], result: { ...snapshot(device), installFile: false } })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.remote.fileInstallUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.updateFromFile' })).toBeNull();
+  });
+  // Unit: a slow snapshot must leave the ordinary target's add control in place, then hide it for installFile:false.
+  it('reserves the add control while file-install capability is loading', async () => {
+    const normal = invoke.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? new Promise(resolve => { finish = resolve; })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    const add = screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    await act(async () => finish({ effects: [], result: { ...snapshot('computer-b'), installFile: false } }));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+  });
+  // These Host receipts used to show the generic remote failure after file delivery.
+  it.each([
+    ['GHOST_REINSTALL_CLEANUP_PENDING', 'reinstallCleanupPending'],
+    ['GHOST_REINSTALL_STARTUP_CLEANUP_PENDING', 'reinstallStartupCleanupPending'],
+  ])('shows %s on the existing file install entry', async (errorCode, key) => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) =>
+      args[0]?.actionId === 'management:begin'
+        ? { effects: [], result: { operationId: args[0].input.operationId, phase: 'failed', errorCode } }
+        : normal(device, channel, args),
+    );
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => ({ attachment: 'sandbox-transferred-package' })),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(`settings.ghosts.errors.${key}`));
   });
   it('keeps add-plugin disabled while offline', async () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online={false} />);
@@ -1000,6 +1278,17 @@ describe('selected plugin host', () => {
     expect(screen.getByText('settings.ghosts.remote.unsupported')).toBeTruthy();
     expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(false);
   });
+  // Unit: an old target rejects the remote manifest channel; retry cannot add that channel.
+  it('asks to update an old computer instead of offering a futile refresh', async () => {
+    invoke.mockRejectedValue(new Error(
+      "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:manifest' not allowed remotely",
+    ));
+    render(<RemotePluginPage device={{ deviceId: 'old', name: 'Old' }} online />);
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'Update Cindy on Old to read its plugins.',
+      { action: undefined },
+    ));
+  });
   const legacyItem = {
     ref: { collectionId: 'plugins', kind: 'plugin', id: '_ns__team__notes' },
     revision: 'r1',
@@ -1043,10 +1332,14 @@ describe('selected plugin host', () => {
     render(<RemotePluginPage device={{ deviceId: 'old-a', name: 'A' }} online />);
     fireEvent.click(await screen.findByText('Team notes'));
     await screen.findByText('Full description from A');
-    expect(screen.getByRole('heading', { name: 'Team notes' })).toBeTruthy();
-    expect(screen.getByText('v1.2.3')).toBeTruthy();
-    expect(screen.getByText('Example Team')).toBeTruthy();
-    expect(screen.getByText('read_notes')).toBeTruthy();
+    const hero = screen.getByRole('heading', { name: 'Team notes' }).closest('header')!;
+    expect(within(hero).getByText('Example Team')).toBeTruthy();
+    const summary = screen.getByText('settings.ghosts.detail.infoTitle');
+    fireEvent.click(summary);
+    const facts = within(summary.closest('details')!);
+    expect(facts.getByText('v1.2.3')).toBeTruthy();
+    expect(facts.getByText('Example Team')).toBeTruthy();
+    expect(facts.getByText('read_notes')).toBeTruthy();
     expect(screen.getByText('Access notes service')).toBeTruthy();
     expect(screen.queryByRole('switch')).toBeNull();
     expect(screen.queryByText('settings.ghosts.remote.configure')).toBeNull();
@@ -1586,11 +1879,12 @@ it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpi
   render(<RemotePluginPage device={{ deviceId: 'computer-a', name: 'A' }} online />);
   await screen.findByText('computer-a');
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
-  const radio = await screen.findByRole('radio', { name: /settings.ghosts.page.origin.public/ });
-  const marker = radio.closest('[role="radiogroup"]')!.parentElement!.parentElement!.previousElementSibling!;
+  const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
+  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
-  root.scrollTop = 50; fireEvent.click(radio);
+  root.scrollTop = 50; fireEvent.click(option);
   expect(root.scrollTop).toBe(expected);
 });

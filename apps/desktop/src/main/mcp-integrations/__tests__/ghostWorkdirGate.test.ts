@@ -21,6 +21,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AttachmentGrantDeps } from '../../cindy-brain/attachmentGrant';
+import { executePluginSettings, type AgentPluginOperation } from '../../cindy-brain/agentPluginManagement';
+import { GhostCardService } from '../../cindy-brain/cardService';
+import type { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher';
 import type {
   GhostSetupEnsureRequest,
   GhostSetupEnsureResult,
@@ -33,6 +36,7 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
+import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
 
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-workdir-gate-'));
@@ -59,6 +63,7 @@ const {
   releaseForgePackStagingMock,
   startPluginPublishMock,
   currentPublisherIdentityMock,
+  currentPublishTargetsMock,
 } = vi.hoisted(() => ({
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
@@ -70,6 +75,7 @@ const {
     orgSlug: 'acme',
     orgName: 'Acme',
   })),
+  currentPublishTargetsMock: vi.fn<() => Array<'organization' | 'public'> | null>(() => ['organization', 'public']),
 }));
 const handoffHolder = vi.hoisted(() => ({ store: null as unknown }));
 const releaseMutationMock = vi.fn();
@@ -114,6 +120,9 @@ const ledgerAddRefMock = vi.fn(async (params: TestLedgerRef) => {
   ledgerRefs.push({ ...params });
   return `ref-${ledgerRefs.length}`;
 });
+const githubConnectMock = vi.fn();
+const instanceConfigMock = vi.fn<() => object | null>(() => null);
+vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: instanceConfigMock }));
 const callCindyMediaMock = vi.fn();
 const callEvaluateMock = vi.fn();
 const readEvaluationImageFileMock = vi.fn();
@@ -123,6 +132,7 @@ const saveDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'save-ticket'
 const liveGrantStateMock = vi.fn();
 const alsSessionContextMock = vi.fn();
 const cardRegisterMock = vi.hoisted(() => vi.fn());
+const cardFinalizeMock = vi.hoisted(() => vi.fn<(callId: string) => boolean>(() => false));
 const resolvedAttachmentOrigins: Array<'user' | 'tool' | undefined> = [];
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpUserData } }));
@@ -179,7 +189,7 @@ const findInstalledInstanceMock = vi.fn((id: string) =>
   listMock().find(ghost => installedGhostStoragePart(ghost as InstalledGhost) === id));
 const approvedReceiptMock = vi.fn<(...args: unknown[]) => { manifest: InstalledGhost["manifest"] } | null>(() => null);
 const activeSessionAvailableMock = vi.fn<(ghostId: string) => boolean>(() => true);
-const dispatchMock = vi.fn(async () => ({ ok: true as const, result: 'done' }));
+const dispatchMock = vi.fn<GhostPipeDispatcher['callGhostTool']>(async () => ({ ok: true, result: 'done' }));
 const setupAssessmentMock = vi.fn((_ghostId: string): GhostSetupAssessment => {
   void _ghostId;
   return {
@@ -209,6 +219,7 @@ const sessionSnapshotMock = vi.fn(async (): Promise<{
   remoteHostId: null,
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  connectGhostGithubAccount: githubConnectMock,
   getGhostManager: () => ({ list: listInstalledMock,
     findInstalledInstance: findInstalledInstanceMock,
     readApprovedInstallReceipt: approvedReceiptMock, managedRootDirs: () => [] }),
@@ -220,8 +231,12 @@ vi.mock('../../cindy-brain/index.js', () => ({
   captureGhostMutationOwnerForMcp: captureMutationOwnerMock,
   acquireGhostMutationLeaseForMcp: acquireMutationLeaseMock,
   installOrUpdateLocalGhostPackageFromForge: forgeInstallPackageMock,
+  executeAgentPluginOperation: (ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean,
+    call = dispatchMock) => request.kind === 'settings'
+    ? executePluginSettings(ghost, request.operation, current, call)
+    : Promise.resolve({ ok: false }),
   getGhostPipeDispatcher: () => ({ callGhostTool: dispatchMock }),
-  getGhostCardService: () => ({ registerCall: cardRegisterMock, finalizeCall: () => null, isTurnEnd: () => false }),
+  getGhostCardService: () => ({ registerCall: cardRegisterMock, finalizeCall: cardFinalizeMock, isTurnEnd: () => false }),
   getGhostSetupAssessment: setupAssessmentMock,
   isGhostAvailableForActiveSession: activeSessionAvailableMock,
   getGhostHandoffStore: () => handoffHolder.store,
@@ -251,7 +266,9 @@ vi.mock('../../cindy-brain/ghostGrantConfirmBridge.js', () => ({
 vi.mock('../../cindy-brain/ghostLocalPathGrant.js', () => ({
   classifyLocalAttachmentPath: classifyLocalAttachmentPathMock,
 }));
-vi.mock('../../cindy-brain/cardService.js', () => ({ withCardToken: (r: unknown) => r }));
+vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../cindy-brain/cardService.js')>(), withCardToken: (r: unknown) => r,
+}));
 vi.mock('../../cindy-brain/forge.js', () => ({
   FORGE_GUIDE: 'guide',
   packGhostDir: packGhostDirMock,
@@ -271,6 +288,7 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
 }));
 vi.mock('../../plugin-publisher/host.js', () => ({
   currentPublisherIdentity: currentPublisherIdentityMock,
+  currentPublishTargets: currentPublishTargetsMock,
   getPluginPublisherOrchestrator: vi.fn(),
   startPluginPublish: startPluginPublishMock,
 }));
@@ -306,11 +324,44 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
 }));
 
 const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
+const { publishTargetsFromPort } = await import('../ghost');
+const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
+  await import('../hostMcpPresentationStore');
 const { createCindyGhostsMcpServer, handleGhostList, handleGhostInfo, handleGhostCall, handleGhostManual } = await import('cindy-tools');
 const chatAttachments = await import('../../cindy-media/chatAttachments');
 const { setGhostDisabledForWorkdir, listDisabledGhostIdsForWorkdir, isGhostDisabledForWorkdir } =
   await import('../../cindy-brain/ghostWorkdirPrefs');
 import type { LiziMcpSessionContext } from '@cindy/mcps';
+
+it.each(['local', 'remote'] as const)('retires the only Claude ghost_call presentation receipt (%s)', async (route) => {
+  const sessionId = 'claude-presentation-' + route;
+  const context = { agentKind: 'claude-code', workingDir: WORKDIR, sessionId };
+  const remote = route === 'remote';
+  const deps = getCindyGhostsMcpDeps(remote ? {
+    agentKind: 'codex', workingDir: '',
+    getSessionContext: () => ({ ...context, remoteHostId: 'ssh-test' }),
+  } : context);
+  const input = { ghost_id: 'art', tool: 'run', args: {} };
+  const toolUseId = 'toolu_first';
+  const recover = (id: string) => recoverHostMcpPresentationResult({
+    sessionId, toolUseId: id, toolName: 'mcp:cindy:ghost_call', input, content: '<persisted-output/>',
+  });
+  try {
+    const result = await handleGhostCall({
+      ...deps, callGhostTool: async () => ({ ok: true, result: { xdt_card_id: 'first-card' } }),
+    }, input, toolUseId);
+    const block = result.content[0];
+    expect(block.type).toBe('text');
+    if (block.type !== 'text') throw new Error('Expected a text receipt');
+    if (remote) recordHostMcpPresentationReceipt({
+      sessionId, serverName: 'cindy', toolName: 'ghost_call', input, fullText: block.text,
+    });
+    expect(recover(toolUseId)).toBe(block.text);
+    expect(recover('toolu_next')).toBeNull();
+  } finally {
+    clearHostMcpPresentationReceipts(sessionId);
+  }
+});
 
 function chipGhost(
   id: string,
@@ -398,6 +449,8 @@ beforeEach(() => {
   listInstalledMock.mockClear();
   listInstalledAsyncMock.mockClear();
   findInstalledInstanceMock.mockClear();
+  githubConnectMock.mockReset();
+  instanceConfigMock.mockReturnValue(null);
   listMock.mockReset();
   listMock.mockReturnValue([chipGhost('art'), chipGhost('other')]);
   activeSessionAvailableMock.mockReset();
@@ -544,6 +597,8 @@ beforeEach(() => {
   });
   releaseForgePackStagingMock.mockClear();
   startPluginPublishMock.mockClear();
+  currentPublishTargetsMock.mockReset();
+  currentPublishTargetsMock.mockReturnValue(['organization', 'public']);
   currentPublisherIdentityMock.mockReset();
   currentPublisherIdentityMock.mockReturnValue({
     membershipId: 'member-1',
@@ -661,6 +716,7 @@ describe('Forge session workdir gate', () => {
       action: 'installed',
       id: 'demo',
       enabled: true,
+      publishTargets: ['organization', 'public'],
     });
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
@@ -684,6 +740,7 @@ describe('Forge session workdir gate', () => {
 
   it('does not suggest organization publishing to a personal account after default pack', async () => {
     currentPublisherIdentityMock.mockReturnValueOnce(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
     packGhostDirMock.mockResolvedValueOnce({
       ok: true,
       buf: Buffer.from('packed'),
@@ -699,6 +756,8 @@ describe('Forge session workdir gate', () => {
     expect(result.note).not.toContain("intent='publish'");
     // Default packaging remains independent from publisher identity.
     expect(result).not.toHaveProperty('publishToken');
+    // MagicLizi review on #12495: pack reports the launcher's publish targets, not a guess.
+    expect(result).toMatchObject({ publishTargets: ['public'] });
   });
 
   it('returns the one-shot token for publish intent', async () => {
@@ -712,11 +771,13 @@ describe('Forge session workdir gate', () => {
       dir: path.join(WORKDIR, 'plugin-src'),
       intent: 'publish',
     });
-    expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1' });
+    expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
   });
 
   it('consumes the publish token and binds publisher input to ticket id, SHA and cleanup', async () => {
-    const result = await makeDeps().forgePublish({ token: 'publish-token-1' });
+    // #1541: the audience the user named in the conversation reaches the confirmation screen.
+    const audienceHint = { departments: ['技术部'], members: ['王一鸣'] };
+    const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceHint });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1', uploadId: null });
     expect(publishTicketConsumeMock).toHaveBeenCalledWith('publish-token-1');
     expect(startPluginPublishMock).toHaveBeenCalledWith(
@@ -727,6 +788,7 @@ describe('Forge session workdir gate', () => {
         packageSha256: 'a'.repeat(64),
         onTerminal: expect.any(Function),
       }),
+      audienceHint,
     );
     const binding = (
       startPluginPublishMock.mock.calls as unknown as Array<[
@@ -737,6 +799,23 @@ describe('Forge session workdir gate', () => {
     )[0]?.[2];
     binding?.onTerminal();
     expect(releaseForgePackStagingMock).toHaveBeenCalledWith('/host/staging/demo.cindy');
+  });
+
+  // MagicLizi review on #12495: without an organization identity, only an explicit personal identity
+  // is told to use the public market; an unknown one (signed out, unusable namespace) is not.
+  it('sends only an explicit personal identity to the public market when organization publishing is unavailable', async () => {
+    currentPublisherIdentityMock.mockReturnValue(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
+    const personal = await makeDeps().forgePublish({ token: 'publish-token-1' });
+    expect(personal).toMatchObject({ ok: false, errorCode: 'NOT_ORG_MEMBER' });
+    currentPublishTargetsMock.mockReturnValue(null);
+    const unknown = await makeDeps().forgePublish({ token: 'publish-token-1' });
+    expect(unknown).toMatchObject({ ok: false, errorCode: 'PUBLISHER_IDENTITY_UNAVAILABLE' });
+    if (unknown.ok) throw new Error('unknown identity unexpectedly published');
+    expect(unknown.message).not.toContain('个人身份');
+    expect(unknown.message).toContain('不要改为发布到公开市场');
+    expect(startPluginPublishMock).not.toHaveBeenCalled();
+    expect(releaseForgePackStagingMock).toHaveBeenCalledTimes(2);
   });
 
   it('explains that an invalid publish token must come from a publish-intent pack', async () => {
@@ -1407,6 +1486,24 @@ describe('connect_account ordinary task entry', () => {
     expect(ensureReadyMock).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
   });
+  // Rule: the GitHub device login helper ships only in the managed cloud image, so only a cloud instance
+  // takes that path; every other desktop keeps Cindy's GitHub sign-in. Minimal input: a signed-out gh-cli
+  // GitHub plugin whose device login answers as it does without the helper, with and without an instance
+  // configuration (unit).
+  it.each([
+    ['an ordinary desktop', null, { errorCode: 'GITHUB_SIGN_IN_REQUIRED', signInOpened: true }],
+    ['a managed cloud instance', { deviceId: 'cloud-device-test' }, { errorCode: 'GITHUB_LOGIN_UNAVAILABLE' }],
+  ])('connects GitHub on %s through the login that machine has', async (_machine, instanceConfig, expected) => {
+    instanceConfigMock.mockReturnValue(instanceConfig);
+    githubConnectMock.mockResolvedValue({ ok: false, errorCode: 'GITHUB_LOGIN_UNAVAILABLE', ghostId: 'cindy-github' });
+    listMock.mockReturnValue([chipGhost('cindy-github', ['tool'], {
+      network: { secrets: [{ key: 'my_token', label: 'GitHub', source: 'gh-cli' }] },
+    })]);
+    githubSignIn.read.mockResolvedValueOnce({ status: 'missing' });
+    expect(await makeDeps().connectAccount!({ kind: 'plugin', id: 'cindy-github', reauthorize: true }))
+      .toMatchObject({ ok: false, ...expected });
+    expect(githubConnectMock).toHaveBeenCalledTimes(instanceConfig ? 1 : 0);
+  });
   it('blocks disabled GitHub before offering its existing connection method', async () => {
     listMock.mockReturnValue([chipGhost('cindy-github')]);
     setGhostDisabledForWorkdir(WORKDIR, 'cindy-github', true);
@@ -1805,6 +1902,37 @@ describe('花名册 / ghost_list 过滤', () => {
     });
   });
 
+  it.each([
+    ['cindy-helper', 'cindy_helper'],
+    ['cindy_helper', 'cindy_helper'],
+    ['cindy-scheduler', 'cindy_scheduler'],
+    ['cindy_scheduler', 'cindy_scheduler'],
+    ['cindy', 'cindy_helper'],
+  ])('ghost_info 对内置 MCP 名 %s 返回精准纠偏而非市场搜索', async (requestedId, expectedServer) => {
+    const result = await makeDeps().getAwakeGhost(requestedId);
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'GHOST_NOT_FOUND',
+      message: expect.stringContaining(expectedServer),
+    });
+    if (!result.ok) {
+      expect(result.message).toContain('not an installed plugin');
+      expect(result.message).not.toContain('Plugins settings link for the task computer');
+    }
+  });
+
+  it('ghost_info 不把 Object.prototype 属性名误判为内置 MCP 提示', async () => {
+    const result = await makeDeps().getAwakeGhost('constructor');
+    expect(result).toEqual({
+      ok: false,
+      errorCode: 'GHOST_NOT_FOUND',
+      message: expect.stringContaining('Plugins settings link for the task computer'),
+    });
+    if (!result.ok) {
+      expect(result.message).not.toContain('function Object');
+    }
+  });
+
   it('ghost_info 对未启用目标返回 GHOST_ASLEEP', async () => {
     listMock.mockReturnValue([
       { ...(chipGhost('sleeping') as Record<string, unknown>), enabled: false },
@@ -2036,6 +2164,56 @@ describe('Manual-only Ghost discovery and read gates', () => {
 });
 
 describe('ghost_call 兜底拒绝', () => {
+  // Unit: existing workdir cases only exercise progressive discovery. A
+  // retained alias must still reject the smallest stale input, a new receipt
+  // revision for the same enabled plugin and tool.
+  it('pins the startup tool to its enabled installation and revokes it before dispatch', async () => {
+    const ghost: InstalledGhost = {
+      ...chipGhost('library', ['tool'], { tools: [
+        ...['recent', 'genres', 'authors'].map(name => ({
+          name, description: 'Query with a referenced schema', exposure: 'startup',
+          parameters: { type: 'object', $ref: '#/$defs/query' },
+        })),
+        { name: 'find', description: 'Find books', exposure: 'startup' },
+        { name: 'list', description: 'List books' },
+      ] }) as InstalledGhost,
+      dir: path.join(tmpUserData, 'library'),
+      approval: { state: 'approved', revision: 'first-revision' },
+    };
+    listMock.mockReturnValue([ghost]);
+    const ctx: LiziMcpSessionContext = {
+      agentKind: 'claude-code', sessionId: 's1', sessionInstanceId: 's1-instance', workingDir: WORKDIR,
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+    };
+    const live = vi.fn(() => true);
+    const deps = getCindyGhostsMcpDeps(ctx, { isStartupToolSessionCurrent: live });
+    expect(deps.startupTools?.map(tool => tool.tool)).toEqual(['find']);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    const { name: startupToolName, ghostId, namespace, tool } = deps.startupTools![0];
+    const request = { ghostId, namespace, tool, args: { query: 'atlas' }, startupToolName };
+    await expect(deps.callGhostTool(request)).resolves.toMatchObject({ ok: true });
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: installedGhostStoragePart(ghost), tool: 'find', args: { query: 'atlas' },
+    }));
+    expect(cardRegisterMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ startupToolName }));
+    expect(live).toHaveBeenCalledWith('s1', 's1-instance', WORKDIR);
+    dispatchMock.mockClear();
+    for (const installed of [
+      [{ ...ghost, approval: { state: 'approved', revision: 'second-revision' } }],
+      [{ ...ghost, enabled: false }], [],
+    ]) {
+      listMock.mockReturnValue(installed);
+      await expect(deps.callGhostTool(request)).resolves.toMatchObject({ ok: false });
+    }
+    expect(deps.startupTools?.map(tool => tool.name)).toEqual([startupToolName]);
+    const reopened = getCindyGhostsMcpDeps({ ...ctx }, { isStartupToolSessionCurrent: live });
+    expect(reopened.startupTools?.map(tool => tool.name)).toEqual([startupToolName]);
+    const nextTask = getCindyGhostsMcpDeps({ ...ctx, sessionId: 's2', sessionInstanceId: 's2-instance',
+      vendorOptions: { ...ctx.vendorOptions } }, { isStartupToolSessionCurrent: live });
+    expect(nextTask.startupTools).toBeUndefined();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
   it('不存在优先于未登录与残留目录偏好返回 GHOST_NOT_FOUND', async () => {
     listMock.mockReturnValue([]);
     activeSessionAvailableMock.mockReturnValue(false);
@@ -2450,6 +2628,30 @@ describe('Cindy media 本机路径揭示', () => {
     const handoff = await deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {}, dir });
     expect(handoff).toMatchObject({ ok: false, message: expect.stringContaining(reason) });
     expect(JSON.stringify([media, handoff])).toContain('并非用户手动拒绝');
+  });
+
+  // 复盘(2026-11):主人在手机上点不了只在电脑上出现的确认卡,超时被报成 DENIED 且叫 Agent
+  // 「提醒用户后重试」,伙伴连等 4 轮。超时要有独立错误码,并说清是没人确认、别自动重试。
+  it('确认卡超时与用户拒绝区分开,并告诉 Agent 不要自动重试', async () => {
+    const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    callCindyMediaMock.mockResolvedValue({ ok: true, url, local_path: process.execPath, mime_type: 'image/png' });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'timeout' });
+    const deps = makeDeps('claude-code', 'confirm-timeout');
+    const media = await deps.callMedia?.({ action: 'resolve_local_path', url });
+    expect(media).toMatchObject({ ok: false, errorCode: 'LOCAL_PATH_REVEAL_TIMEOUT' });
+    expect(media).not.toHaveProperty('local_path');
+    const dir = path.join(outsideDir, 'confirm-timeout');
+    fs.mkdirSync(dir, { recursive: true });
+    const handoff = await deps.callGhostTool({ ghostId: 'art', tool: 'run', args: {}, dir });
+    expect(handoff).toMatchObject({ ok: false });
+    for (const result of [media, handoff]) {
+      const message = String((result as { message?: unknown }).message);
+      expect(message).toContain('这不是用户拒绝');
+      expect(message).toContain('不要自动重试');
+      // 超时后旧卡已撤下:恢复顺序只能是用户就位后重新调用、确认新卡,不能叫用户先去点旧卡。
+      expect(message).toContain('新的确认卡');
+      expect(message).not.toContain('后重试');
+    }
   });
 
   it('用户拒绝或调用缺少会话语境时不把路径放进工具结果', async () => {
@@ -3784,7 +3986,30 @@ describe('personal contribution account surface', () => {
     communityReadMock.mockResolvedValueOnce({ plugins: [] });
     liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null,
       isCurrent: () => true, contributionAccountAllowed: async () => true });
-    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({ ok: true, result: { plugins: [] } });
+    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
+      ok: true, result: { plugins: [] }, publishTargets: ['organization', 'public'],
+    });
+    // #1541: a personal identity only has the public market, so the Agent must not ask.
+    currentPublisherIdentityMock.mockReturnValue(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
+    communityReadMock.mockResolvedValueOnce({ plugins: [] });
+    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
+      ok: true, result: { plugins: [] }, publishTargets: ['public'],
+    });
+    // MagicLizi review on #12495: no organization identity is not the same as personal — signed out
+    // or an unusable organization identity is unknown (null), and the Agent asks.
+    currentPublishTargetsMock.mockReturnValue(null);
+    communityReadMock.mockResolvedValueOnce({ plugins: [] });
+    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
+      ok: true, result: { plugins: [] }, publishTargets: null,
+    });
+  });
+
+  // MagicLizi review on #12495: a Host without the launcher port (the headless Node Host) cannot
+  // tell the identity apart and reports null, never public-only.
+  it('reports unknown publish targets when the Host has no publish-target port', () => {
+    expect(publishTargetsFromPort(undefined)).toBeNull();
+    expect(publishTargetsFromPort(() => ['public'])).toEqual(['public']);
   });
 
   it('returns a known publishing precondition so the author can fix the original package', async () => {
@@ -4164,6 +4389,95 @@ describe('plugin page audience and shared tool execution', () => {
     setGhostDisabledForWorkdir(WORKDIR, grant.instance, true);
     expect(await call()).toMatchObject({ ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Unit, PR #14384: use the production settings gateway and strict call registry.
+// The dispatcher fixture only returns values when the capability lookup sees the
+// same local task and plugin, which the previous settings-only dispatcher skipped.
+describe('local plugin settings task authorization', () => {
+  const target = { ghostId: 'art', namespace: 'org-settings' };
+  const owner = { sessionId: 'settings-task', sessionInstanceId: 'settings-instance' };
+  const read = { action: 'get', key: 'digest' } as const;
+
+  function fixture() {
+    const ghost: InstalledGhost = {
+      ...manualOnlyGhost(), namespace: target.namespace, namespaceState: 'confirmed',
+      manifest: { ...manualOnlyGhost().manifest, id: target.ghostId, manual: undefined,
+        tools: [{ name: 'read_digest', description: 'Read' }, { name: 'write_digest', description: 'Update' }],
+        agentSettings: [{ key: 'digest', scope: 'device', readTool: 'read_digest', updateTool: 'write_digest' }],
+      },
+    };
+    listMock.mockReturnValue([ghost]);
+    const instance = installedGhostStoragePart(ghost);
+    const cards = new GhostCardService({
+      hasCardSlot: () => false, sanitize: () => ({ ok: true, html: '' }),
+      persist: async () => {}, broadcast: () => {},
+    });
+    cardRegisterMock.mockImplementation(cards.registerCall.bind(cards));
+    cardFinalizeMock.mockImplementation(cards.finalizeCall.bind(cards));
+    const deps = getCindyGhostsMcpDeps({ ...owner, agentKind: 'claude-code', workingDir: WORKDIR }, {
+      pluginDevices: {
+        getLocalDeviceId: () => 'test-device', deviceLabel: id => id,
+        captureCaller: () => () => {}, captureTarget: () => () => {},
+        invoke: async () => { throw new Error('Local settings must not use device transport'); },
+        withAccountAccess: (_sessionId, work) => work(),
+      },
+      getLiveSessionGrantState: liveGrantStateMock,
+    });
+    return { cards, instance, settings: deps.pluginSettings! };
+  }
+
+  afterEach(() => {
+    cardRegisterMock.mockReset();
+    cardFinalizeMock.mockReset();
+    dispatchMock.mockReset();
+  });
+
+  it.each(['get', 'update'] as const)('binds local %s to the approved task only while each plugin call runs', async action => {
+    const { cards, instance, settings } = fixture();
+    const seen: string[] = [];
+    const dispatch: GhostPipeDispatcher['callGhostTool'] = async ({ ghostId, callId, tool }) => {
+      const binding = callId ? cards.inFlightCallInfoOf(callId) : null;
+      if (!callId || binding?.ghostId !== instance || ghostId !== instance || binding.sessionId !== owner.sessionId ||
+          binding.sessionInstanceId !== owner.sessionInstanceId || binding.remoteHostId !== null) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'No active task binding' };
+      }
+      for (const previous of seen) expect(cards.inFlightCallInfoOf(previous)).toBeNull();
+      seen.push(callId);
+      return { ok: true, result: tool === 'read_digest' ? { value: 'before', revision: 'r1' }
+        : { ok: true, value: 'after', revision: 'r2' } };
+    };
+    dispatchMock.mockImplementationOnce(dispatch).mockImplementationOnce(dispatch);
+    const operation = action === 'get' ? read : { action, key: 'digest', value: 'after', revision: 'r1' } as const;
+    await expect(settings(target, operation)).resolves.toMatchObject(action === 'get'
+      ? { ok: true, value: 'before', revision: 'r1' } : { ok: true, value: 'after', revision: 'r2' });
+    expect(new Set(seen).size).toBe(action === 'get' ? 1 : 2);
+    for (const id of seen) expect(cards.inFlightCallInfoOf(id)).toBeNull();
+  });
+
+  it('ends task authority on cancellation while the settings tool is still pending', async () => {
+    const { cards, settings } = fixture();
+    const stop = new AbortController();
+    let started!: (id: string | undefined) => void;
+    const dispatched = new Promise<string | undefined>(resolve => { started = resolve; });
+    let finish!: () => void;
+    const settled = new Promise<void>(resolve => { finish = resolve; });
+    dispatchMock.mockImplementationOnce(async request => {
+      started(request.callId);
+      await settled;
+      return { ok: true, result: { value: 'before', revision: 'r1' } };
+    });
+    const pending = settings(target, read, stop.signal);
+    try {
+      const id = await Promise.race([dispatched, pending.then(() => undefined)]);
+      expect(cards.inFlightCallInfoOf(id ?? '')).toMatchObject(owner);
+      stop.abort();
+      expect(cards.inFlightCallInfoOf(id!)).toBeNull();
+    } finally {
+      finish();
+      await pending;
+    }
   });
 });
 

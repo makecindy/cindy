@@ -16,6 +16,15 @@ import {
 } from '@cindy/model-providers';
 import type { ByokConnection } from './byokSync.js';
 
+/** Display metadata shared by connected and pending BYOK suppliers. */
+export function byokProviderPresentation(provider: ByokConnection['provider']) {
+  return {
+    id: provider.id,
+    name: provider.name,
+    ...(provider.icon ? { customIcon: provider.icon } : {}),
+  };
+}
+
 /** Project trusted directory metadata into the existing routing/catalog shape. No secrets. */
 export function buildByokProvider({ provider, credential }: ByokConnection): Provider {
   const inferenceBase = credential.endpoint.replace(/\/+$/, '').replace(/\/v1$/, '');
@@ -110,6 +119,13 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       }
       resolved.defaultEnabled = (defaults.defaultEnabled ?? model.defaultEnabled ?? true) &&
         nativeModelAgents({ id: provider.id, routing }, { [agent]: resolved }).includes(agent);
+      if (provider.upstreamAccess) {
+        // The supplier's upstream has not approved this member. Reuse the paid-lock state so
+        // the route guard, new-task defaults and the mobile projection exclude the model exactly
+        // like requires_payment; `upstreamAccess` switches the copy and click to "apply".
+        resolved.availability = 'requires_payment';
+        resolved.upstreamAccess = { ...provider.upstreamAccess };
+      }
       return resolved;
     });
   }
@@ -125,8 +141,7 @@ export function buildByokProvider({ provider, credential }: ByokConnection): Pro
       defaultEnabled: model.defaultEnabled ?? true,
     }));
   return {
-    id: provider.id,
-    name: provider.name,
+    ...byokProviderPresentation(provider),
     source: 'organization',
     auth: { method: 'managed' },
     access: { kind: 'managed' },

@@ -1,3 +1,4 @@
+import { normalizeRealtimeVoicePreferences, type RealtimeVoiceSelection } from './realtimeVoice.js';
 import { normalizeVoiceConversationPreferences, normalizeVoiceConversationSelection, normalizeSentencePlaybackOverrides, type VoiceConversationSelection } from './voiceConversation';
 import type {
   DictationDictionaryAdviceInput,
@@ -96,6 +97,8 @@ export interface VoiceInputSettings {
   conversationSelection?: VoiceConversationSelection | null;
   /** Per-companion overrides; absence inherits the default without copying it. */
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
+  realtimeSelections?: Record<string, RealtimeVoiceSelection>;
+  previousRealtimeSelections?: Record<string, RealtimeVoiceSelection>;
   /** Missing entries follow the enabled default; false waits for the complete reply. */
   conversationSentencePlayback?: Record<string, boolean>;
   language: VoiceInputLanguage;
@@ -144,6 +147,16 @@ export interface VoiceInputSettings {
   speakerFilterStrictness: SpeakerGateStrictness;
   /** 用户对灵敏度的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。 */
   speakerFilterStrictnessOverride?: SpeakerGateStrictness | null;
+  /**
+   * 离线语音识别:打开后下载 Cindy 选定的本机识别模型;云端识别连不上或不可用时
+   * 自动改用本机识别。模型未下载完时不生效。按设备、按账号保存,不跨设备同步。
+   */
+  offlineAsrEnabled: boolean;
+  /**
+   * 始终用本机识别(需 {@link offlineAsrEnabled} 且模型就绪):语音不离开这台电脑。
+   * 用 Cindy 官方服务时这种模式不做云端润色;自带凭证的润色不受影响。
+   */
+  offlineAsrAlwaysLocal: boolean;
   dictionaryEntries: VoiceInputDictionaryEntry[];
   dictionaryCandidates: VoiceInputDictionaryCandidate[];
   suppressedAutomaticDictionaryTexts: string[];
@@ -153,6 +166,8 @@ export interface VoiceInputSettings {
 export interface VoiceInputHistoryEntry {
   id: string;
   text: string;
+  /** Local-only raw ASR transcript before refinement, when different from `text`. Never sent to refiner or cloud. */
+  rawText?: string;
   createdAt: number;
 }
 
@@ -538,6 +553,8 @@ export function getDefaultVoiceInputSettings(
     composerLongPressEnabled: DEFAULT_COMPOSER_LONG_PRESS_ENABLED,
     speakerFilterEnabled: false,
     speakerFilterStrictness: DEFAULT_SPEAKER_GATE_STRICTNESS,
+    offlineAsrEnabled: false,
+    offlineAsrAlwaysLocal: false,
     dictionaryEntries: [],
     dictionaryCandidates: [],
     suppressedAutomaticDictionaryTexts: [],
@@ -554,6 +571,8 @@ export function normalizeVoiceInputSettings(
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
   const conversationSelections = normalizeVoiceConversationPreferences(candidate.conversationSelections);
+  const realtimeSelections = normalizeRealtimeVoicePreferences(candidate.realtimeSelections);
+  const previousRealtimeSelections = normalizeRealtimeVoicePreferences(candidate.previousRealtimeSelections);
   const conversationSentencePlayback = normalizeSentencePlaybackOverrides(candidate.conversationSentencePlayback);
   const legacyPlayStartSound = (candidate as { playStartSound?: unknown }).playStartSound;
   const shortcut =
@@ -564,6 +583,8 @@ export function normalizeVoiceInputSettings(
     ...(normalizeVoiceConversationSelection(candidate.conversationSelection)
       ? { conversationSelection: normalizeVoiceConversationSelection(candidate.conversationSelection) } : {}),
     ...(Object.keys(conversationSelections).length ? { conversationSelections } : {}),
+    ...(Object.keys(realtimeSelections).length ? { realtimeSelections } : {}),
+    ...(Object.keys(previousRealtimeSelections).length ? { previousRealtimeSelections } : {}),
     ...(Object.keys(conversationSentencePlayback).length ? { conversationSentencePlayback } : {}),
     language: isVoiceInputLanguage(candidate.language) ? candidate.language : defaults.language,
     microphoneDeviceId:
@@ -606,6 +627,14 @@ export function normalizeVoiceInputSettings(
         ? candidate.speakerFilterEnabled
         : defaults.speakerFilterEnabled,
     ...normalizeSpeakerFilterStrictnessOverride(candidate),
+    offlineAsrEnabled:
+      typeof candidate.offlineAsrEnabled === 'boolean'
+        ? candidate.offlineAsrEnabled
+        : defaults.offlineAsrEnabled,
+    offlineAsrAlwaysLocal:
+      typeof candidate.offlineAsrAlwaysLocal === 'boolean'
+        ? candidate.offlineAsrAlwaysLocal
+        : defaults.offlineAsrAlwaysLocal,
     dictionaryEntries: normalizeVoiceInputDictionaryEntries(
       candidate.dictionaryEntries ?? (candidate as { customDictionary?: unknown }).customDictionary,
     ),
@@ -965,12 +994,18 @@ export function normalizeVoiceInputHistory(raw: unknown): VoiceInputHistoryEntry
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export function createVoiceInputHistoryEntry(text: string, timestamp = Date.now()): VoiceInputHistoryEntry | null {
+export function createVoiceInputHistoryEntry(
+  text: string,
+  timestamp = Date.now(),
+  rawText?: string,
+): VoiceInputHistoryEntry | null {
   const normalizedText = text.trim();
   if (!normalizedText) return null;
+  const normalizedRaw = typeof rawText === 'string' ? rawText.trim() : '';
   return {
     id: createId('voice', timestamp),
     text: normalizedText,
+    ...(normalizedRaw && normalizedRaw !== normalizedText ? { rawText: normalizedRaw } : {}),
     createdAt: timestamp,
   };
 }
@@ -1338,9 +1373,11 @@ function normalizeVoiceInputHistoryEntry(raw: unknown): VoiceInputHistoryEntry |
   const text = typeof candidate.text === 'string' ? candidate.text.trim() : '';
   const createdAt = Number(candidate.createdAt);
   if (!text || !Number.isFinite(createdAt) || createdAt <= 0) return null;
+  const rawText = typeof candidate.rawText === 'string' ? candidate.rawText.trim() : '';
   return {
     id: typeof candidate.id === 'string' && candidate.id.trim() ? candidate.id : createId('voice'),
     text,
+    ...(rawText && rawText !== text ? { rawText } : {}),
     createdAt,
   };
 }

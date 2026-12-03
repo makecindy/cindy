@@ -100,6 +100,24 @@ describe('payloadSummary', () => {
       command: 'pnpm --filter mobile test -- --runInBand --very-long-argument',
     })).toBe('Bash(pnpm --filter mobile test -- --runInBand --very-long-argu...)');
     expect(formatPayloadToolUseSummary('UnknownTool', { value: 'x' })).toBe('UnknownTool()');
+    expect(
+      formatPayloadToolUseSummary('collab:wait', {
+        senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+        receiverThreadIds: [],
+      }),
+    ).toBe('');
+    expect(
+      formatPayloadToolUseSummary('collab:wait', {
+        targets: ['scout', 'reviewer'],
+        targetCount: 2,
+      }),
+    ).toBe('scout, reviewer');
+    expect(
+      formatPayloadToolUseSummary('collab:sendInput', {
+        targets: ['scout'],
+        prompt: 'Verify the build',
+      }),
+    ).toBe('Verify the build');
 
     expect(buildPayloadToolDiff('Edit', {
       file_path: '/repo/app.ts',
@@ -534,6 +552,17 @@ describe('payloadSummary', () => {
       xdt_image_url: 'xdt-image://hidden.png',
     }))).toEqual([]);
     expect(extractPayloadToolResultMedia('not json xdt_image_url')).toEqual([]);
+  });
+
+  it('does not expose nested inline media as standalone cards, but keeps explicit and ordinary media', () => {
+    const nested = { xdt_image_url: 'xdt-image://nested.png', xdt_video_url: 'xdt-video://nested.mp4' };
+    const explicit = 'xdt-image://explicit.png';
+    expect(extractPayloadToolResultMedia(JSON.stringify({
+      ok: true, result: { ...nested, xdt_media_inline: true }, xdt_image_url: explicit,
+    })).map(({ url }) => url)).toEqual([explicit]);
+    expect(extractPayloadToolResultMedia(JSON.stringify({
+      ok: true, result: nested,
+    })).map(({ url }) => url)).toEqual([nested.xdt_image_url, nested.xdt_video_url]);
   });
 
   it('extracts ghost-world audio tracks (xdt_audio_tracks + cindy-media,意识 xd-mivo 链路)', () => {

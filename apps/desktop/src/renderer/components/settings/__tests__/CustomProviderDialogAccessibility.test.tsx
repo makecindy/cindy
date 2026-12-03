@@ -6,7 +6,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
 import { customProviderModelConfigFromCatalogModel } from '@/lib/customProviders';
 
+import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
+import { fetchProviderModels as fetchModelsThroughMain } from '../../../../main/maker-host/provider-model-fetch';
 
 const customProviderMocks = vi.hoisted(() => ({
   readCustomProviderKey: vi.fn(),
@@ -55,13 +57,66 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+// #14714: changing the endpoint drops saved credentials but still needs the preset's manifest.
+it.each([
+  ['claude-code', undefined, 'https://new.example.test/v1'],
+  ['pi', 'https://old.example.test/v1/models?client_version=0.147.0', 'https://old.example.test/team/v1'],
+  ['codex', 'https://old.example.test/v1/models?client_version=0.147.0', 'https://new.example.test/v1'],
+] as const)('discovers the Sub2API manifest after editing the %s endpoint', async (agent, modelsUrl, newBase) => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'sub2api')!;
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  customProviderMocks.readCustomProviderKey.mockResolvedValue('old-test-key');
+  const transport = vi.fn<typeof fetch>(async url => {
+    const current = String(url) === `${newBase}/models?client_version=${codexPackage.version}`;
+    return new Response(JSON.stringify({ data: [{ id: current ? 'new-model' : 'old-model' }] }));
+  });
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  render(<ProviderConnectionDialog initial={{ id: 'edited-sub2api', name: 'Sub2API', runtimes: {
+    [agent]: { ...preset.runtimes[agent]!, modelsUrl, catalogPresetId: preset.id, baseUrl: 'https://old.example.test/v1' },
+  } }} focusAgent={agent} onClose={vi.fn()} onSaved={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.change(screen.getByDisplayValue('https://old.example.test/v1'), { target: { value: newBase } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+  await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+  expect(screen.getAllByText('new-model').length).toBeGreaterThan(0);
+  expect(transport).toHaveBeenCalledOnce();
+  expect(new Headers(transport.mock.calls[0][1]?.headers).has('authorization')).toBe(false);
+  expect(vi.mocked(window.electronAPI.maker.fetchProviderModels).mock.calls[0][0].savedProviderId).toBeUndefined();
+  for (const box of screen.getAllByRole('checkbox')) {
+    if (!(box as HTMLInputElement).checked) fireEvent.click(box);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+  const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0].runtimes[agent];
+  expect(saved.baseUrl).toBe(newBase);
+  expect(saved.catalogPresetId).toBe('sub2api');
+  expect(saved.modelsUrl).toBeUndefined();
+});
+
+it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;
+  const initial: CustomProviderConfig = { id: 'tokenrhythm-saved-test', name: 'Token Rhythm', runtimes: structuredClone(preset.runtimes) };
+  customProviderMocks.readCustomProviderKey.mockImplementation(async (_id, agent) => `fake-${agent}-key`);
+  const transport = vi.fn<typeof fetch>(async () => new Response('{"data":[{"id":"future-account-model"}]}'));
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  render(<ProviderConnectionDialog initial={initial} onClose={vi.fn()} onSaved={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.click(screen.getByRole('tab', { name: 'settings.providers.custom.protocol.codex' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+  await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+  expect(transport).toHaveBeenCalledOnce();
+  expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', apiKey: 'fake-codex-key', savedProviderId: initial.id }));
+  expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer fake-codex-key');
+});
+
 // Model selection is now explicit; auth/metadata tests below still exercise their
 // original contract after choosing the fixture's models through the real picker.
 async function selectDiscoveredModels() {
   fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
   await act(async () => {});
   for (const checkbox of screen.getAllByRole('checkbox')) {
-    if (checkbox.getAttribute('aria-checked') !== 'true') fireEvent.click(checkbox);
+    if (!(checkbox as HTMLInputElement).checked) fireEvent.click(checkbox);
   }
   fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
   await act(async () => {});
@@ -1918,15 +1973,15 @@ describe('DS-6 field errors and save ownership', () => {
     );
     await waitForInitialDialogFocus();
 
-    // Tip 经 Portal 渲染到 body,默认 z-[60] 会被 z-[10000] 模态层盖住;
-    // 弹窗内必须把提示抬到 z-[10001](review P2)。Radix Tooltip 1.2 的
+    // Tip 经 Portal 渲染到 body;默认在 tooltip 层(10011),高于 modal 层(10000/10001),
+    // 弹窗内不需要再抬层级(DESIGN.md §6 层级刻度,review P2)。Radix Tooltip 1.2 的
     // role="tooltip" 挂在 Content 内的 sr-only 副本上,带 z class 的可见层
     // 是它的父节点(Popper.Content)。
     const eye = screen.getByRole('button', { name: 'settings.apiKey.showKey' });
     await user.hover(eye);
     const eyeTip = await screen.findByRole('tooltip');
     expect(eyeTip.textContent).toBe('settings.apiKey.showKey');
-    expect(eyeTip.parentElement!.className).toContain('z-[10001]');
+    expect(eyeTip.parentElement!.className).toContain('z-tooltip');
     // 模态 open 时 Radix 会把 body 置 pointer-events:none,userEvent.unhover 的
     // 交互前检查会拒绝;直接派发 pointerleave 关闭提示(Radix 监听 pointer 事件)。
     fireEvent.pointerLeave(eye);
@@ -2333,7 +2388,7 @@ describe('new-connection identification', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
     await act(async () => {});
     expect(screen.getAllByRole('checkbox')).toHaveLength(84);
-    expect(screen.getAllByRole('checkbox').every(row => row.getAttribute('aria-checked') === 'false')).toBe(true);
+    expect(screen.getAllByRole('checkbox').every(row => !(row as HTMLInputElement).checked)).toBe(true);
     expect(fetchProviderModels).toHaveBeenCalledOnce();
   });
   it.each([
@@ -2986,13 +3041,16 @@ describe('Magpie source metadata through the connection form', () => {
     expect(entries.map(entry => entry.capabilities[agent]!.wireModelId)).toEqual(discovered.map(model => model.id));
   });
 
-  it('clears a disappeared source on successful refresh while retaining opaque identity and unlisted manual rows', async () => {
+  it('clears a disappeared source and stale discoveredCost on successful refresh while retaining opaque identity and unlisted manual rows', async () => {
     customProviderMocks.readCustomProviderKey.mockResolvedValue(null);
     window.electronAPI.maker.fetchProviderModels = vi.fn().mockResolvedValue({ ok: true, models: [
       { id: 'foo', name: 'foo', discoverySnapshotId: 'snapshot-no-source' },
     ] });
     const initial: CustomProviderConfig = { id: 'magpie-form', name: 'Magpie', auth: { method: 'none' }, runtimes: {
-      codex: { baseUrl: 'http://127.0.0.1:1234/v1', models: [discovered[1], { ...discovered[0], name: 'Manual override' }] },
+      codex: { baseUrl: 'http://127.0.0.1:1234/v1', models: [
+        { ...discovered[1], discoveredCost: { input: 2, output: 8 } },
+        { ...discovered[0], name: 'Manual override', discoveredCost: { input: 1, output: 4 } },
+      ] },
     } };
     render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
     await waitFor(() => expect(customProviderMocks.readCustomProviderKey).toHaveBeenCalled());
@@ -3004,7 +3062,10 @@ describe('Magpie source metadata through the connection form', () => {
     const models = customProviderMocks.updateCustomProvider.mock.calls[0][0].runtimes.codex.models;
     expect(models.find((model: { id: string }) => model.id === 'foo')).toMatchObject({ opaqueModelId: true, discoverySnapshotId: 'snapshot-no-source' });
     expect(models.find((model: { id: string }) => model.id === 'foo').discoveredSource).toBeUndefined();
-    expect(models.find((model: { id: string }) => model.id === 'chatgpt/foo')).toMatchObject({ ...discovered[0], name: 'Manual override' });
+    expect(models.find((model: { id: string }) => model.id === 'foo').discoveredCost).toBeUndefined();
+    expect(models.find((model: { id: string }) => model.id === 'chatgpt/foo')).toMatchObject({
+      ...discovered[0], name: 'Manual override', discoveredCost: { input: 1, output: 4 },
+    });
   });
 });
 
@@ -3086,7 +3147,7 @@ describe('model summary and explicit model selection', () => {
     expect(screen.getByText(`${availableLabel}:84`)).toBeTruthy();
     fireEvent.click(fetchButton());
     const reopened = await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
-    expect(within(reopened).getAllByRole('checkbox').every(row => row.getAttribute('aria-checked') === 'false')).toBe(true);
+    expect(within(reopened).getAllByRole('checkbox').every(row => !(row as HTMLInputElement).checked)).toBe(true);
     fireEvent.click(within(reopened).getByRole('checkbox', { name: /summary-1$/ }));
     fireEvent.click(within(reopened).getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' })).toBeNull());
@@ -3101,7 +3162,7 @@ describe('model summary and explicit model selection', () => {
     expect(screen.getByText(`${selectedLabel}:1`)).toBeTruthy();
     fireEvent.click(fetchButton());
     const picker = await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
-    expect(within(picker).getByRole('checkbox', { name: /summary-0$/ }).getAttribute('aria-checked')).toBe('true');
+    expect((within(picker).getByRole('checkbox', { name: /summary-0$/ }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(within(picker).getByRole('checkbox', { name: /summary-1$/ }));
     fireEvent.click(within(picker).getByRole('button', { name: 'settings.providers.custom.cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' })).toBeNull());

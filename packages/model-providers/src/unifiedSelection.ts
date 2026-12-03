@@ -577,6 +577,8 @@ export interface UnifiedModelEntry {
   icon?: string;
   /** 服务端 v5 下发的个人模型可用性；requires_payment 只展示，不可作为新路由。 */
   availability?: CatalogModel['availability'];
+  /** 组织供应商的上游要求成员本人申请(BYOK v3)；与 requires_payment 同锁，只换文案与点击动作。 */
+  upstreamAccess?: CatalogModel['upstreamAccess'];
   /** 候选引擎,按 `UNIFIED_AGENT_PRIORITY` 序。恒 ≥1。 */
   candidates: AgentKind[];
   /** 推荐引擎,恒 ∈ candidates。 */
@@ -606,6 +608,8 @@ export interface UnifiedModelEntriesOptions {
    * 注意:传进来的 `model` 是**该引擎下的目录条目**(wire id 形态),不是行的归一化 id。
    */
   isVisible?: (providerId: string, model: CatalogModel, agent: AgentKind) => boolean;
+  /** 保留用户整家隐藏的供应商(见 deriveModelList.includeHiddenProviders);缺省 false。 */
+  includeHiddenProviders?: boolean;
   /** 整供应商排除(SSH 远程排除 chat-bridged Codex 源等)。 */
   excludeProvider?: (provider: ProviderView, agent: AgentKind) => boolean;
   /** 单模型排除(SSH 远程排除订阅直连前缀等)。 */
@@ -796,6 +800,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
         ? { keepSelected: { providerId: keepModel.providerId, modelId: keepModel.modelId } }
         : {}),
       includePaymentRequired,
+      ...(opts.includeHiddenProviders ? { includeHiddenProviders: true } : {}),
     });
     for (const row of rows) {
       // Gateway prefixes identify distinct routes, not Cindy bridge wrappers.
@@ -880,6 +885,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
       ...(display?.sortOrder !== undefined ? { sortOrder: display.sortOrder } : {}),
       ...(display?.icon !== undefined ? { icon: display.icon } : {}),
       ...(display?.availability !== undefined ? { availability: display.availability } : {}),
+      ...(display?.upstreamAccess !== undefined ? { upstreamAccess: display.upstreamAccess } : {}),
       candidates,
       recommended,
       nativeAgent: nativeAgentForProviderModel(provider, draft.keyModelId),

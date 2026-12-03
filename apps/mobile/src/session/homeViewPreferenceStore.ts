@@ -1,15 +1,20 @@
+import { parsePluginSessionFilter, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { HomeListSortBy, HomeStatusFilter } from './homeListPriority';
 import type { HomeProjectOrder } from './homeProjectOrder';
 import {
   DEFAULT_HOME_TASK_INFO_FIELDS,
+  HOME_IDENTITY_FIELDS,
+  type HomePinnedView,
+  type HomePinnedSort,
   DEFAULT_HOME_FILTERS,
   normalizeLastActivityFilter,
   normalizeProjectFilter,
   normalizeTaskInfoFields,
   normalizeVendorFilter,
   normalizeViewMode,
+  serializeVendorFilter,
   type HomeFilterSelection,
   type HomeModeDisplayPreferences,
   type HomeLastActivityFilter,
@@ -27,6 +32,10 @@ export interface HomeViewPreferences {
   groupByProject: boolean;
   /** 缺省关:老首页是项目 folder + 对话按时间混排,不是桌面现在的「对话归组」。 */
   groupDialogue: boolean;
+  groupDevice: boolean;
+  pinnedView: HomePinnedView;
+  pinnedSort: HomePinnedSort;
+  pinnedOrder: string[];
   /** 缺省关,与手机端「对话」同一默认:自动化运行的任务收进「自动化」目录。 */
   groupAutomation: boolean;
   sortBy: HomeListSortBy;
@@ -38,11 +47,13 @@ export interface HomeViewPreferences {
   projectFilter: HomeProjectFilter;
   teammateFilter: HomeTeammateFilter;
   teammateFilterOwner: string;
+  pluginFilter?: PluginSessionFilter;
   /** 保存项目筛选时的账号身份(homeNavigationOwner);读取时与当前身份不符则视为不筛选。 */
   projectFilterOwner: string;
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideTaskCreated?: boolean;
   /** 旧记录的顶层筛选属于普通任务列表；收件箱的选择单独保存。 */
   inboxFilters?: HomeModeDisplayPreferences;
   taskListMode?: 'tasks' | 'inbox';
@@ -57,6 +68,10 @@ export interface HomeViewPreferences {
 export interface HomeViewPreferencePatch {
   groupByProject?: boolean;
   groupDialogue?: boolean;
+  groupDevice?: boolean;
+  pinnedView?: HomePinnedView;
+  pinnedSort?: HomePinnedSort;
+  pinnedOrder?: { owner: string; keys: string[] };
   groupAutomation?: boolean;
   sortBy?: HomeListSortBy;
   statusFilter?: HomeStatusFilter;
@@ -65,9 +80,11 @@ export interface HomeViewPreferencePatch {
   /** 写项目筛选必须同时给 owner,否则无法判断它属于哪个账号。 */
   projectFilter?: { owner: string; value: HomeProjectFilter };
   teammateFilter?: { owner: string; value: HomeTeammateFilter };
+  pluginFilter?: { owner: string; value: PluginSessionFilter };
   vendorFilter?: HomeVendorFilter;
   lastActivityFilter?: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideTaskCreated?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode?: HomeListViewMode;
   taskInfoFields?: HomeTaskInfoField[];
@@ -115,6 +132,12 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   const assign = (field: string, value: unknown) => {
     if (value !== undefined) record[field] = value;
   };
+  assign('groupDevice', patch.groupDevice);
+  assign('pinnedView', patch.pinnedView);
+  assign('pinnedSort', patch.pinnedSort);
+  if (patch.pinnedOrder) {
+    record.pinnedOrders = { ...readRecord(record.pinnedOrders), [patch.pinnedOrder.owner]: patch.pinnedOrder.keys };
+  }
   assign('groupByProject', patch.groupByProject);
   assign('groupDialogue', patch.groupDialogue);
   assign('groupAutomation', patch.groupAutomation);
@@ -125,7 +148,10 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   assign('taskListMode', patch.taskListMode);
   const filters = filterMode === 'inbox' ? { ...readRecord(record.inboxFilters) } : record;
   if (patch.viewMode !== undefined) filters.viewMode = patch.viewMode;
-  if (patch.taskInfoFields !== undefined) filters.taskInfoFields = [...patch.taskInfoFields];
+  if (patch.taskInfoFields !== undefined) {
+    filters.taskInfoFields = [...patch.taskInfoFields];
+    filters.taskInfoVersion = 2;
+  }
   for (const field of ['projectFilter', 'teammateFilter'] as const) {
     const filter = patch[field];
     if (!filter) continue;
@@ -137,14 +163,28 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
       filters[`${field}Owner`] = filter.owner;
     }
   }
-  for (const field of ['vendorFilter', 'lastActivityFilter'] as const) {
-    const value = patch[field];
-    if (value === undefined) continue;
-    if (value === 'all') delete filters[field];
-    else filters[field] = value;
+  if (patch.pluginFilter) {
+    if (patch.pluginFilter.value === 'all') {
+      delete filters.pluginFilter;
+      delete filters.pluginFilterOwner;
+    } else {
+      filters.pluginFilter = patch.pluginFilter.value;
+      filters.pluginFilterOwner = patch.pluginFilter.owner;
+    }
   }
-  if (patch.hideAutomations === true) filters.hideAutomations = true;
-  if (patch.hideAutomations === false) delete filters.hideAutomations;
+  if (patch.vendorFilter !== undefined) {
+    const serialized = serializeVendorFilter(patch.vendorFilter);
+    if (serialized === undefined) delete filters.vendorFilter;
+    else filters.vendorFilter = serialized;
+  }
+  if (patch.lastActivityFilter !== undefined) {
+    if (patch.lastActivityFilter === 'all') delete filters.lastActivityFilter;
+    else filters.lastActivityFilter = patch.lastActivityFilter;
+  }
+  for (const field of ['hideAutomations', 'hideTaskCreated'] as const) {
+    if (patch[field] === true) filters[field] = true;
+    if (patch[field] === false) delete filters[field];
+  }
   if (filterMode === 'inbox') {
     if (Object.keys(filters).length) record.inboxFilters = filters;
     else delete record.inboxFilters;
@@ -179,6 +219,10 @@ export async function clearHomeViewPreferences(): Promise<void> {
 function emptyPreferences(): HomeViewPreferences {
   return {
     groupByProject: true,
+    groupDevice: true,
+    pinnedView: 'list',
+    pinnedSort: 'manual',
+    pinnedOrder: [],
     groupDialogue: false,
     groupAutomation: false,
     selectedDevice: null,
@@ -201,10 +245,19 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
   return {
     projectFilter: sameProjectOwner ? normalizeProjectFilter(record.projectFilter) : 'all',
     teammateFilter: teammate === 'none' ? 'none' : normalizeProjectFilter(teammate),
+    ...(owner && readString(record.pluginFilterOwner) === owner
+      ? { pluginFilter: parsePluginSessionFilter(record.pluginFilter) } : {}),
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
     lastActivityFilter: normalizeLastActivityFilter(record.lastActivityFilter),
     ...(record.hideAutomations === true ? { hideAutomations: true } : {}),
+    ...(record.hideTaskCreated === true ? { hideTaskCreated: true } : {}),
   };
+}
+
+function readTaskInfo(record: Record<string, unknown>): HomeTaskInfoField[] {
+  const fields = normalizeTaskInfoFields(record.taskInfoFields);
+  if (record.taskInfoVersion === 2 || !Array.isArray(record.taskInfoFields)) return fields;
+  return [...new Set([...fields, ...HOME_IDENTITY_FIELDS])];
 }
 
 function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPreferences {
@@ -217,6 +270,10 @@ function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPref
     groupByProject: typeof record.groupByProject === 'boolean'
       ? record.groupByProject
       : true,
+    groupDevice: record.groupDevice !== false,
+    pinnedView: record.pinnedView === 'card' ? 'card' : normalizeViewMode(record.pinnedView),
+    pinnedSort: record.pinnedSort === 'activity' ? 'activity' : 'manual',
+    pinnedOrder: readStringList(readRecord(record.pinnedOrders)?.[owner]),
     groupDialogue: record.groupDialogue === true,
     groupAutomation: record.groupAutomation === true,
     selectedDevice: deviceId
@@ -234,11 +291,11 @@ function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPref
     ...(inbox ? { inboxFilters: {
       ...readFilters(inbox, owner),
       viewMode: normalizeViewMode(inbox.viewMode),
-      taskInfoFields: normalizeTaskInfoFields(inbox.taskInfoFields),
+      taskInfoFields: readTaskInfo(inbox),
     } } : {}),
     taskListMode: record.taskListMode === 'inbox' ? 'inbox' : 'tasks',
     viewMode: normalizeViewMode(record.viewMode),
-    taskInfoFields: normalizeTaskInfoFields(record.taskInfoFields),
+    taskInfoFields: readTaskInfo(record),
   };
 }
 
@@ -286,11 +343,15 @@ export interface LastTeammateIdentity {
   resourceKind: 'bot';
   resourceId: string;
 }
+export type HomeTeammatesViewMode = 'list' | 'icons';
+
 export interface HomeNavigationPreferences {
   /** Preselects the computer when creating another teammate; launch never reopens it. */
   lastTeammate?: LastTeammateIdentity;
   /** The task home's teammate section: expanded rows or collapsed header. */
   teammatesCollapsed?: boolean;
+  /** The task home's teammate presentation: list rows or horizontal avatar strip. */
+  teammatesViewMode?: HomeTeammatesViewMode;
   /** Explicit account override; absent defaults to showing the collapsed avatar strip. */
   showCollapsedTeammateAvatars?: boolean;
   inboxShowCollapsedTeammateAvatars?: boolean;
@@ -304,10 +365,14 @@ export function normalizeHomeNavigationPreferences(value: unknown): HomeNavigati
   const identityFields = ['deviceId', 'collectionId', 'resourceId'] as const;
   const validLast = last?.resourceKind === 'bot' && identityFields.every((field) =>
     typeof last[field] === 'string' && last[field].trim().length > 0 && last[field].length <= 256);
+  const teammatesViewMode = record.teammatesViewMode === 'icons' || record.teammatesViewMode === 'list'
+    ? record.teammatesViewMode
+    : undefined;
   // The retired tasks/teammates `mode` is dropped here, so the next write clears it.
   return {
     ...(typeof record.inboxShowCollapsedTeammateAvatars === 'boolean' ? { inboxShowCollapsedTeammateAvatars: record.inboxShowCollapsedTeammateAvatars } : {}),
     ...(typeof record.showCollapsedTeammateAvatars === 'boolean' ? { showCollapsedTeammateAvatars: record.showCollapsedTeammateAvatars } : {}),
+    ...(teammatesViewMode ? { teammatesViewMode } : {}),
     ...(typeof record.teammatesCollapsed === 'boolean' ? { teammatesCollapsed: record.teammatesCollapsed } : {}),
     ...(validLast ? { lastTeammate: {
       deviceId: last!.deviceId as string,

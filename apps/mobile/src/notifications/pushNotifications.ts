@@ -111,6 +111,60 @@ let pushMutationTail: Promise<void> = Promise.resolve();
 let pushLifecycleGeneration = 0;
 // Memory-only lease: rotation events cannot create a subscription during logout or bootstrap.
 let eventRegistration: { generation: number; owner: MobileAuthOwnerGeneration; token: string } | null = null;
+/**
+ * Cooldown for automatic foreground/profile recovery after persistent server-side
+ * push configuration rejections (never falls back to unencrypted device-link push).
+ */
+const PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS = 15 * 60_000;
+const PUSH_FAILURE_CODES = new Set([
+  'AGENT_NET_NOT_READY',
+  'AGENT_NET_OWNER_CHANGED',
+  'AGENT_NET_PUSH_STATE_CHANGED',
+  'AGENT_NET_NATIVE_BINARY_REQUIRED',
+  'AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED',
+  'NOTIFICATION_PROVIDER_NOT_CONFIGURED',
+  'INVALID_PUSH_REGISTRATION',
+]);
+const PERSISTENT_PUSH_CONFIG_FAILURE_CODES = new Set([
+  'AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED',
+  'NOTIFICATION_PROVIDER_NOT_CONFIGURED',
+]);
+let persistentConfigFailure: {
+  generation: number;
+  owner: MobileAuthOwnerGeneration;
+  code: string;
+  until: number;
+} | null = null;
+
+function extractAllowedPushFailureCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const rawCode = 'code' in error ? (error as { code?: unknown }).code : undefined;
+  if (typeof rawCode === 'string' && PUSH_FAILURE_CODES.has(rawCode)) return rawCode;
+  if (error instanceof Error && PUSH_FAILURE_CODES.has(error.message)) return error.message;
+  return undefined;
+}
+
+function rememberPersistentPushConfigFailure(error: unknown, generation: number, owner: MobileAuthOwnerGeneration): void {
+  const code = extractAllowedPushFailureCode(error);
+  if (code && PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
+    && generation === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)) {
+    persistentConfigFailure = {
+      generation, owner, code, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS,
+    };
+  }
+}
+
+/** Directory refresh is automatic recovery too; Settings retries intentionally bypass this check. */
+export function shouldDeferAutomaticPushRegistration(): boolean {
+  return !!persistentConfigFailure
+    && persistentConfigFailure.generation === pushLifecycleGeneration
+    && isMobileAuthOwnerCurrent(persistentConfigFailure.owner)
+    && Date.now() < persistentConfigFailure.until;
+}
+
+export function noteAutomaticPushRegistrationFailure(error: unknown): void {
+  rememberPersistentPushConfigFailure(error, pushLifecycleGeneration, getMobileAuthOwner());
+}
 
 function runPushMutation<T>(operation: () => Promise<T>): Promise<T> {
   const result = pushMutationTail.then(operation, operation);
@@ -448,7 +502,9 @@ async function syncPushRegistrationInternal(
       && isMobileAuthOwnerCurrent(eventRegistration.owner) && eventRegistration.token === opts.deviceToken.data;
     if (registered) return 'skipped';
   }
-  if (!opts.enabled) eventRegistration = null;
+  // A new registration or opt-out supersedes the previous successful state.
+  // Until it succeeds, recovery must retry even when initiated outside the bridge.
+  eventRegistration = null;
 
   if (!opts.enabled) {
     const registeredRealms = await readPushRealms(
@@ -557,6 +613,7 @@ async function syncPushRegistrationInternal(
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
   eventRegistration = { generation: lifecycleGeneration, owner, token: body.token };
+  persistentConfigFailure = null;
   // Both services must explicitly report configured cloud delivery before auto
   // mode may stop the shared native fallback. Registration alone is insufficient.
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
@@ -569,12 +626,25 @@ export function syncPushRegistration(opts: {
   enabled: boolean;
   apiFetch: AuthedApiFetch;
   deviceToken?: Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
+  /** Profile/foreground recovery can reuse a confirmed registration for this owner. */
+  skipConfirmed?: boolean;
   /** Android settings opt-in, after system permission and before token acquisition. */
   onPermissionGranted?: () => Promise<void>;
 }): Promise<PushSyncResult> {
   const lifecycleGeneration = pushLifecycleGeneration;
   const owner = getMobileAuthOwner();
   return runPushMutation(async () => {
+    if (opts.enabled && opts.skipConfirmed) {
+      // A Settings opt-out may have run while this recovery was queued.
+      if (!await readPushEnabled()) return 'skipped';
+      if (lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)
+        && eventRegistration?.generation === lifecycleGeneration && isMobileAuthOwnerCurrent(eventRegistration.owner)) {
+        return 'registered';
+      }
+      if (shouldDeferAutomaticPushRegistration()) {
+        return 'skipped';
+      }
+    }
     const scope = capturePushStateScope(getActiveMobileSessionRealm());
     const registration: PushRegistrationStatus = { version: 1, at: Date.now(), realm: scope.legacyRealm, stage: 'starting' };
     // A token-listener callback that dedupes or is fenced must not replace the evidence
@@ -586,14 +656,18 @@ export function syncPushRegistration(opts: {
       const result = await syncPushRegistrationInternal(opts, lifecycleGeneration, registration, scope, owner);
       advanced ||= registration.stage !== 'starting';
       registration.stage = result;
+      if (!opts.enabled) persistentConfigFailure = null;
       return result;
     } catch (error: unknown) {
       advanced ||= registration.stage !== 'starting';
       const status = httpErrorStatus(error);
+      const code = extractAllowedPushFailureCode(error);
+      if (opts.enabled) rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner);
       registration.stage = `failed:${registration.stage}`;
       // Only structured, non-secret diagnostics. Never log a token, request body or raw error.
       mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed',
-        ...(typeof status === 'number' ? { status } : {}) });
+        ...(typeof status === 'number' ? { status } : {}),
+        ...(code ? { code } : {}) });
       throw error;
     } finally {
       if (opts.enabled && advanced) await saveRegistrationStatus({ ...registration, at: Date.now() }, scope);
@@ -658,6 +732,7 @@ export function unregisterPushTokenBestEffort(
   if (isPushSupported()) void clearNotificationBadge().catch(() => undefined);
   clearMobileAgentNetPush();
   eventRegistration = null;
+  persistentConfigFailure = null;
   if (Platform.OS === 'android') setAndroidPushAvailability('unknown');
   for (const listener of pushPreferenceListeners) listener(true);
   // 不进入 pushMutationTail：当前 tail 可能正在 apiFetch → terminal handler →
@@ -671,28 +746,31 @@ export function unregisterPushTokenBestEffort(
  */
 async function retryPendingUnregisterInternal(
   apiFetch: AuthedApiFetch,
-): Promise<void> {
-  if (!isPushSupported()) return;
+): Promise<boolean> {
+  if (!isPushSupported()) return true;
   const realm = getActiveMobileSessionRealm();
   const stateScope = capturePushStateScope(realm);
   const pendingRealms = await readPushRealms(
     PUSH_PENDING_UNREGISTER_KEY,
     stateScope,
   );
-  if (!pendingRealms.has(realm)) return;
+  if (!pendingRealms.has(realm)) return true;
+  eventRegistration = null;
 
   try {
     const token = await getNativeDeviceTokenBestEffort();
     await mutatePushTokens(apiFetch, realm, 'DELETE', pushDeleteBody(token));
     await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
     await removePushRealm(PUSH_REGISTERED_KEY, realm, stateScope);
+    return true;
   } catch {
-    // 仍失败：保留当前区域标记，下次同区登录继续补偿。
+    // 保留标记，通知调用方在同区域恢复连接时补偿。
+    return false;
   }
 }
 
 export function retryPendingUnregister(
   apiFetch: AuthedApiFetch,
-): Promise<void> {
+): Promise<boolean> {
   return runPushMutation(() => retryPendingUnregisterInternal(apiFetch));
 }

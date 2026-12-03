@@ -39,10 +39,12 @@ import { installedGhostStoragePart } from '../shared/pluginIdentity';
 import { getActiveAppSession, type AppSessionMode } from './appSessionState.js';
 import {
   matchesElectronInput,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
 } from '../shared/appShortcuts';
 import { getAppShortcutStore } from './app-shortcuts/index.js';
+import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
   handleGhostExternalLinkNavigation,
   handleGhostPreviewNavigation,
@@ -366,12 +368,14 @@ export type RsbBrowserCommand =
   | 'reload'
   | 'close-tab'
   | 'right-tab-prev'
-  | 'right-tab-next';
+  | 'right-tab-next'
+  | 'app-shortcut';
 
 /** guest before-input-event 命中后的动作。 */
 export type RsbGuestShortcutAction =
   | { kind: 'focus-url-bar' }
-  | { kind: 'command'; command: RsbBrowserCommand };
+  | { kind: 'command'; command: Exclude<RsbBrowserCommand, 'app-shortcut'> }
+  | { kind: 'app-shortcut'; shortcutId: AppShortcutId };
 
 interface GuestKeyInput {
   code?: string;
@@ -388,13 +392,32 @@ const GUEST_KEY_ALIASES_BY_CODE: Partial<Record<string, readonly string[]>> = {
   PageUp: ['PageUp'],
   PageDown: ['PageDown'],
   Tab: ['Tab'],
+  Slash: ['/', '?'],
+  Backquote: ['`', '~'],
+  ArrowUp: ['ArrowUp'],
+  ArrowDown: ['ArrowDown'],
 };
+
+/** guest 内需转发给主窗口处理的高频应用级快捷键（零系统权限，避免焦点落在网页内失灵）。 */
+const GUEST_FORWARDED_APP_SHORTCUTS: ReadonlyArray<AppShortcutId> = [
+  'command-palette',
+  'command-palette-commands',
+  'toggle-sidebar',
+  'toggle-right-sidebar',
+  'open-terminal',
+  'archive-or-complete-task',
+  'focus-composer',
+  'shortcut-cheatsheet',
+  'session-prev',
+  'session-next',
+];
 
 /** 按键 → 动作的顺序表。数组顺序即匹配优先级: close-tab-or-window 必须排在
  *  浏览器动作之前 —— 它不可改绑, 而 browser-* 系列可改绑, 存量用户可能在本
  *  版本之前就把某个浏览器动作 override 到 Ctrl+W (load 归一化不清洗历史冲突,
  *  冲突只在新写入时校验)。撞键时保留键 (mod+W) 的关 tab 语义必须胜出, 否则
- *  guest 内 Ctrl+W 会变成 reload / 导航而不是关 tab。 */
+ *  guest 内 Ctrl+W 会变成 reload / 导航而不是关 tab。浏览器自身键排在应用级
+ *  转发键之前，保证网页内操作优先。 */
 const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   id: AppShortcutId;
   action: RsbGuestShortcutAction;
@@ -406,6 +429,10 @@ const GUEST_SHORTCUT_ACTIONS: ReadonlyArray<{
   { id: 'browser-back', action: { kind: 'command', command: 'go-back' } },
   { id: 'browser-forward', action: { kind: 'command', command: 'go-forward' } },
   { id: 'browser-reload', action: { kind: 'command', command: 'reload' } },
+  ...GUEST_FORWARDED_APP_SHORTCUTS.map((id) => ({
+    id,
+    action: { kind: 'app-shortcut' as const, shortcutId: id },
+  })),
 ];
 
 /**
@@ -836,10 +863,10 @@ export function installBrowserGuestHandlers(
   // ordinary webviews and adopted popup WebContents.
   guestContents.on('before-input-event', (event, input) => {
     if (!isGuestShortcutKeyDownType(input.type)) return;
-    const store = getAppShortcutStore();
-    const action = resolveGuestShortcutAction(input, (id) =>
-      store.getEffectiveCombos(id),
-    );
+    const voiceShortcut = voiceInputDataStore.getLoadedShortcut();
+    const voiceCombo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
+    const bindings = getAppShortcutStore().getEffectiveMap(voiceCombo ? [voiceCombo] : []);
+    const action = resolveGuestShortcutAction(input, (id) => bindings.get(id) ?? []);
     if (!action) return;
     event.preventDefault();
     let target: WebContents | null = null;
@@ -852,6 +879,8 @@ export function installBrowserGuestHandlers(
     if (target.isDestroyed()) return;
     if (action.kind === 'focus-url-bar') {
       target.send(RSB_BROWSER_FOCUS_URL_BAR_CHANNEL, null);
+    } else if (action.kind === 'app-shortcut') {
+      target.send(RSB_BROWSER_COMMAND_CHANNEL, { command: 'app-shortcut', shortcutId: action.shortcutId });
     } else {
       target.send(RSB_BROWSER_COMMAND_CHANNEL, { command: action.command });
     }

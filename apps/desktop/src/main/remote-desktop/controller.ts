@@ -137,6 +137,11 @@ const HANDOFF_WINDOW_OPS = new Set([
   'frame',
 ]);
 
+export interface DesktopOfferIceContext {
+  peerDeviceId: string;
+  region?: string;
+}
+
 export interface DesktopControllerDeps {
   /** Optional host setup before allocating the first lease or temporary output. */
   prepare?(current: () => boolean): Promise<void>;
@@ -185,7 +190,7 @@ export interface DesktopControllerDeps {
     open(plugin: string, id: string, ended: () => void, identity?: string): Promise<DesktopLiveScreen>;
     close(): void;
   };
-  input(events: DesktopInput[]): void;
+  input(events: DesktopInput[]): void | Promise<boolean>;
   stopInput(): void;
   releaseInput?(): Promise<void>;
   stopVideo(): void;
@@ -231,8 +236,10 @@ export interface DesktopControllerDeps {
     settings?: RemoteDesktopVideoSettings,
     cursorOverlay?: boolean,
     attemptId?: string,
+    ice?: DesktopOfferIceContext,
   ): Promise<string>;
   ice?(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   displayModes?(displayId: string): Promise<RemoteDesktopDisplayMode[]>;
   /** Local hardware presence; must not hide displays when remote access is revoked. */
   displayPresent?(displayId: string): boolean | Promise<boolean>;
@@ -299,6 +306,12 @@ export class RemoteDesktopController {
           stopReason?: DesktopStopReason;
         };
         sequence: number;
+        lastClick?: {
+          x: number;
+          y: number;
+          generation: number;
+          delivered: Promise<boolean>;
+        };
         authenticationSession: string | undefined;
         backgroundViewing?: boolean;
         mediaHeartbeatAt?: number;
@@ -976,7 +989,17 @@ export class RemoteDesktopController {
     if (sequence <= active.sequence) return; // never replay a click after retries/reconnect
     active.sequence = sequence;
     const generation = this.controlGeneration;
-    this.deps.input(request.events);
+    const delivered = this.deps.input(request.events);
+    const last = request.events.at(-1);
+    active.lastClick =
+      this.deps.editableAt && last?.kind === 'button' && last.button === 0 && !last.down
+        ? {
+            x: last.x,
+            y: last.y,
+            generation,
+            delivered: Promise.resolve(delivered).then((value) => value !== false),
+          }
+        : undefined;
     // Release-only cleanup is generated automatically and is not human activity.
     if (request.events.some((event) => event.kind !== 'release'))
       active.lastInputAt = this.idleNow();
@@ -1007,7 +1030,7 @@ export class RemoteDesktopController {
         ...caps,
         displays: publicDisplays,
         automaticReconnect: true,
-        idleLock: Boolean(this.deps.lockScreen),
+        idleLock: Boolean(this.deps.lockScreen && caps.lockOnExit !== false),
         ...(this.deps.lockScreen && this.deps.hostIdle?.() ? { hostIdle: true } : {}),
         // Only hosts that offer a privacy screen say how they protect, so viewers can
         // suggest turning it on; others keep the plain lock wording.
@@ -1016,6 +1039,7 @@ export class RemoteDesktopController {
           : {}),
         connectionTakeover: true,
         autoControl: caps.canControl === true,
+        ...(this.deps.editableAt ? { editableClick: true } : {}),
         resolutionRestore: Boolean(
           caps.displayModes && this.deps.resolution && this.deps.displayModes,
         ),
@@ -1605,6 +1629,29 @@ export class RemoteDesktopController {
           this.clipboardPending = false;
         }
       }
+      case 'editableClick': {
+        if (!active.controlling) throw new Error('DESKTOP_VIEW_ONLY');
+        const click = active.lastClick;
+        if (
+          !click ||
+          click.generation !== this.controlGeneration ||
+          request.sequence !== active.sequence ||
+          !this.deps.editableAt
+        ) return { editable: false };
+        active.lastClick = undefined; // Each delivered click can start at most one hit test.
+        const display = active.display;
+        const isCurrent = () =>
+          this.active === active &&
+          active.controlling &&
+          active.sequence === request.sequence &&
+          click.generation === this.controlGeneration &&
+          active.display === display &&
+          !this.displayChanging;
+        if (!(await click.delivered) || !isCurrent()) return { editable: false };
+        const editable = await this.deps.editableAt(display.id, click.x, click.y);
+        this.require(peer, request.lease);
+        return { editable: editable && isCurrent() };
+      }
       case 'input':
         this.input(request.lease, request.sequence, request.events);
         return { ok: true };
@@ -1706,6 +1753,7 @@ export class RemoteDesktopController {
           request.settings,
           request.cursorOverlay,
           request.attemptId,
+          { peerDeviceId: active.peer, region: request.iceRegion },
         );
         this.require(peer, request.lease);
         return { sdp };

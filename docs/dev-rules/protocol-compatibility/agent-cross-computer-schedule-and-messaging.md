@@ -18,6 +18,17 @@
 显式带 `timeoutMs`（数值，或 `null` 表示不限时，后者发送为不带 `timeoutMs` 的整对象），否则报 `INVALID_PARAMS`（省略会清成不限时，发起端先读后写又会覆盖并发修改）。被控端不认识这些 channel（早于完整控制面的旧版本）时
 返回 `CHANNEL_NOT_ALLOWED`，发起端报 `REMOTE_UNSUPPORTED`。
 
+**定时任务的桌面通知。** 沿用创建前已有的 `maker:get-capabilities` 查询。Desktop 返回可选的
+`supportsScheduleDesktopNotification: true`，Node Host 返回 `false`。旧 Desktop 省略字段，
+因此缺省沿用 Desktop 原有的开启默认值。Node Host 明确返回 `false`，让控制端能区分这两种情况。
+`schedule_create` 未指定 `notify.desktop` 时按执行设备补默认值，移动插件草稿也使用同样的判据。
+用户显式选择始终保留。新旧控制端向 Node Host 显式发送 `notify.desktop: true` 时，Host 在写入前通过
+已有的 `IPC_ERROR` 回执返回 `[INVALID_PARAMS]` 和本地化原因。旧版桌面 Agent 已识别这一拒绝码，
+可以报告明确失败。计划的其他不受支持的字段在这道写入前校验中也使用 `INVALID_PARAMS`。
+超时、在途断连、账号代次变化和不能证实发生在写入前的 IPC 错误仍保持已有的结果未知语义。
+兼容验证见 Host 的 `device-link.test.mjs` WebSocket 回环及 Desktop 的 `schedulerDevices.test.ts`。
+能力位只在原有 invoke 结果内传递，中转原样转发，无需升级自建中转。没有新增查询或重试。
+
 **发消息新增 `maker:session:handoff`。** `send_to_session` 的 `target_session_id` 传
 `deviceId::sessionId` 时，发起端向目标电脑发一次请求
 `{ sessionId, message, sender: { sessionId, title? } }`；目标电脑用本机 `send_to_session` 的同一条
@@ -77,6 +88,17 @@ allowlist、数据库 migration 或第三台电脑转发。复合 ID 不交给�
 远程按输入顺序执行，首次失败停止，无回滚、无自动重放。失败 `data` 中 `changed` 为已确认完成项，
 `failed_session_id` 为失败或结果未知项，`remaining_session_ids` 为未执行项；各 ID 保留设备前缀。
 `partial` 表示已有确认完成项或失败项结果未知，不能把整个远程批次当作事务。
+
+`snooze_sessions`（2026-11-22，稍后处理 / 取回）沿用同一拆批与批次合同。远程调用目标电脑界面已在用的
+`local-db:sessions:patch-meta(id, { snoozedUntil })`，回执行的 `snoozedUntil` 与请求值（工具已规范为
+ISO 毫秒时间、无限期哨兵或 `null`）一致才算完成，否则按结果未知停止。本机先确认整批存在且未删除，再逐个走
+`patchSessionMetaInDb`；中途失败同样返回已完成项，不回滚。没有新 channel、allowlist 或字段；与归档同属
+`TASK_ACTION_TOOLS`，本机与跨电脑调用都交给任务权限档。
+
+`pin_sessions` / `unpin_sessions` 使用同一权限档与逐项回执。远程先从已有
+`local-db:sessions:get` 查回置顶状态；已经满足请求的项无需写入，否则用
+`patch-meta` 写 `pinnedAt`。取消置顶同时清除卡片摘要。列表和单任务摘要返回
+`pinned`；旧版远端列表没有该字段时以单任务摘要查回，缺少字段不推断为未置顶。
 
 沿用同账号远控、双方允许控制、owner 检查与目标可见性。跨电脑写入进入当前任务权限档，
 本机操作保持原样。离线、禁用、撤权、不支持分别明确返回；旧宿主拒绝 `patch-meta` 时返回

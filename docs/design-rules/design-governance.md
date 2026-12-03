@@ -3,7 +3,8 @@
 > 状态：治理正本（2026-08-29 起生效）
 > 角色：本文件规定设计系统的**治理流程**——真相源边界、兼容红线、证据要求、PR 风险分类与
 > 存量门禁处置。**视觉规则本身**（颜色、排版、组件、交互）一律以
-> [`DESIGN.md`](./DESIGN.md) 为准；两者冲突时，视觉判断以 `DESIGN.md` 为准，流程判断以本文为准。
+> [`DESIGN.md`](./DESIGN.md) 及其专题文件、例外登记为准（三者的关系见 §2「规则真相」）；与本文冲突时，
+> 视觉判断以它们为准，流程判断以本文为准。
 > 方法论先例：同套治理已在 `xindong/mivo-canvas-plugin` 仓完整试点并被 review 流程接受
 > （治理合同 #191、单一台账 #233/#237、Token 单一权威 #332/#341、最小试点 #343）。
 >
@@ -48,7 +49,7 @@ Cindy 的新界面大量由非设计师贡献。本合同要达成的状态：
 - CINDY 文字墨水阶梯（`DESIGN.md §15.16`；2026-10-22 用户裁决以它取代已退役的 U2 二级信息色
   例外 §15.5，原「never darken unilaterally」保护随之延续到整条阶梯）：任一档透明度改值须新的
   用户裁决，冻结测试 `cindyThemes.test.ts` 组⑦ 会在缺裁决或退回实色灰时拦下基线变更；
-- `annotation-accent`（`DESIGN.md §15.4`）：图片标注烧录墨色，exempt, do not change
+- `annotation-accent`（[exceptions/color.md](./exceptions/color.md#154-cross-theme-exemptions-not-covered-by-cindy-overrides) §15.4）：图片标注烧录墨色，exempt, do not change
   ——与烧进位图的笔迹恒一致，改它就是改已发布图片的外观合同。
 
 **守卫红灯不是禁令，是提醒走合法路径**：改数值真相源 → 同一 PR 更新对应守卫快照 /
@@ -63,10 +64,18 @@ Process gates 要求）仍走 §11 登记的 `hardcoded-color-exemptions.json` �
 
 | 真相 | 载体 | 负责 | 不负责 |
 | --- | --- | --- | --- |
-| 规则真相 | [`DESIGN.md`](./DESIGN.md) | 设计原则、MUST/SHOULD/NEVER、组件使用时机、豁免登记 | 不再人工维护精确数值总表（见 §11 处置表对 `DESIGN.md §10 Tier-1` 表与 `§16.1` 表的过渡安排） |
+| 规则真相 | [`DESIGN.md`](./DESIGN.md)，及阅读路由列出的专题文件与 [`exceptions/`](./exceptions/) 下的例外登记 | 设计原则、MUST/SHOULD/NEVER、组件使用时机、豁免登记 | 不再人工维护精确数值总表（见 §11 处置表对 `DESIGN.md §10 Tier-1` 表与 `§16.1` 表的过渡安排） |
 | 数值真相 | Desktop 已接管族：`packages/design-tokens/src/{reference,semantic,component,themes}` DTCG；`desktop-bindings.json` 登记输出与保留边界。Mobile 未接管族、运行期计算和用户主题仍沿原权威 | Terrazzo 2.7.1 生成颜色/内置覆盖、通用排版/间距/圆角/尺寸/动效、shared 默认字号与背板、DESIGN 精确摘要 | 不决定新观感、不改变用户配置或 Mobile 方案 |
 | 台账真相 | `docs/design-rules/design-inventory.md`（DS-2a 已建立，schema 见 §2.1；Mobile 入口已由 DS-7 纳入） | 生产可达 UI 范围、每个 surface 的迁移状态与保护标签 | 不保存截图与历史日志（证据外置，见 §6） |
 | 视觉真相 | 真实运行的 Desktop / Mobile 截图 | 视觉验收的唯一依据 | SSR / 静态渲染样张（含 UI 设计哨兵产物）不得充当 |
+
+规则真相分三类文件，规范效力相同，按范围分工、不互相覆盖：
+
+- **`DESIGN.md`**：所有界面都适用的全局规则，以及指向下面两类文件的阅读路由。
+- **专题文件**：只对某一个功能成立的界面规格（某个弹窗、页面或动效），由阅读路由列出。`DESIGN.md` 原位置只留一行入口。
+- **例外登记**（`exceptions/*.md`）：只对某个组件或位置成立、偏离全局规则的窄例外（颜色、排版、间距与内容形状、动效、品牌界面）。例外只在它点名的范围内成立，范围以外仍按 `DESIGN.md`。
+
+同一条参数只写在其中一处，其他地方用一句话加链接指过去。如果发现两处写的取值不一样，这是登记错误，不按文件先后取舍：先对照代码和[决策日志](./design-decision-log.md)确认哪处对，定不了的交给负责人裁决，再改成只留一处。
 
 Desktop 颜色的数值编辑源是 `packages/design-tokens`（DTCG）；`colors.ts` 是注册 API 与
 生成默认值的消费入口，不再手改数值。已合并的 DS-8 已建立 DTCG→Terrazzo→Desktop 生产链；fixture 仅作独立预期。实际范围、保留项与验证状态见 Token README 和唯一主计划。接管按族登记：DS-8 交付 Desktop 的颜色与非颜色生成消费链，Mobile 独立阶段再接管；未切换族继续沿用原权威，不可提前宣称已统一。完整转换与双端样本合同见 [Token README](../../packages/design-tokens/README.md)。
@@ -148,8 +157,8 @@ Primitive 与 Pattern 默认只绑定 semantic 角色。只有品牌表达、兼
 2. **用户主题只允许加载期内存兼容**（`local-themes-normalize` 一类），不自动改写磁盘文件；
    任何兼容转换必须幂等（重复执行结果相同）；
 3. 生成物正式接管任何消费点之前，必须保留与切换前的逐值对比；任一不一致即不得切换；
-4. Mobile 侧任何会改变原生 runtime fingerprint 的方案必须另立高风险 PR 并按
-   `docs/dev-rules/mobile-development.md` 冷更边界获得明确批准；
+4. Mobile 侧若因体验或能力需要改变原生 runtime fingerprint，按
+   `docs/dev-rules/mobile-development.md` 的「冷更边界」做好旧原生包兼容并在 PR 中写明影响平台与旧包表现；
 5. `DESIGN.md §10` 外部主题导入的豁免族与保护 Token 机制不受治理工作影响。
 
 ## 5. 工具决定（单选，一次定案）
@@ -332,7 +341,7 @@ ls apps/desktop/src/renderer/themes/builtin/*.ts | wc -l
 
 **DS-6 已批准、验收另记（2026-09-08）**：D1 soft/50% 输入焦点环，亮暗/错误/旧主题可辨识是验收前提；不通过须提供实际对照再讨论该项。D2 elevated 默认＋用途明确的 ivory，保留局部覆盖。D3 普通确认保留反相中性主按钮、轮廓次/第三按钮、主→第三→取消排列、默认 Cancel / 显式主按钮 / typed 输入优先分支及 default/destructive；仅指定两处删除入口 opt-in，授权不迁。D4 原必填/格式规则转字段错误并定位首错，服务失败保留 Toast。D5 仅实际保存禁止重复提交及 Cancel/Esc/遮罩关闭，成功关闭/失败恢复，不锁独立测试连接/获取模型，不改业务语义。实现与实际证据见 [DS-6 索引](../design-evidence/2026-09-08/ds6-forms.md)，未验证不记通过。D3 的按钮排列与「仅两处 opt-in」已被 2026-11-11 维护者裁决 C-01 / C-02 取代（取消在左、主操作在右，标准按钮为唯一呈现），现行规则见 `DESIGN.md §4`。
 
-**DS-9 Desktop Permission 已裁决（2026-09-11）**：真实组件对照后用户选择允许一次突出、保持中性、沿用当前密度；适用边界见 DESIGN §4「Desktop chat and operation authorization」及 decision-log 同日条目。下表 Permission 行保留来源比较：Desktop 已关闭，Mobile 保持后续待决。工程实现、用户最终视觉验收分别登记。
+**DS-9 Desktop Permission 已裁决（2026-09-11）**：真实组件对照后用户选择允许一次突出、保持中性、沿用当前密度；适用边界见 [chat-surfaces.md](./chat-surfaces.md#desktop-chat-and-operation-authorization)「Desktop chat and operation authorization」及 decision-log 同日条目。下表 Permission 行保留来源比较：Desktop 已关闭，Mobile 保持后续待决。工程实现、用户最终视觉验收分别登记。
 
 ### 待决与已关闭范围
 

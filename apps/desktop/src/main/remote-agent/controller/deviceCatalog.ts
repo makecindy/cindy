@@ -19,7 +19,7 @@ type RemoteInvoke = (
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { liveProviderMetadata?: true },
+  options?: { liveProviderMetadata?: true; ownFreshness?: true },
 ) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,14 +73,17 @@ export interface DeviceProviderCatalogRead {
 export async function readDeviceProviderCatalog(
   invoke: RemoteInvoke,
   deviceId: string,
-  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean } = {},
+  /** `ownFreshness`: the caller caches the result itself and needs each read to reach the host. */
+  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean } = {},
 ): Promise<DeviceProviderCatalogRead> {
   const args = [
     { capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2] },
   ];
   const result = options.live
     ? await invoke(deviceId, 'maker:provider:list', args, { liveProviderMetadata: true })
-    : await invoke(deviceId, 'maker:provider:list', args);
+    : options.ownFreshness
+      ? await invoke(deviceId, 'maker:provider:list', args, { ownFreshness: true })
+      : await invoke(deviceId, 'maker:provider:list', args);
   if (!result.ok) {
     throw Object.assign(new Error(result.error?.message ?? 'provider list unavailable'), { code: result.error?.code });
   }
@@ -110,7 +113,7 @@ export async function readDeviceProviderCatalog(
 export async function readDeviceProviderViews(
   invoke: RemoteInvoke,
   deviceId: string,
-  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean } = {},
+  options: { visibleOnly?: boolean; groupMember?: boolean; live?: boolean; ownFreshness?: boolean } = {},
 ): Promise<ProviderView[]> {
   return (await readDeviceProviderCatalog(invoke, deviceId, options)).views;
 }
@@ -130,14 +133,14 @@ export function resolveDeviceHandoffWindow(
 }
 
 /** 与普通任务共用授权目录；失败不回落到本机的同名供应商。 */
-export async function readRemoteProviderRoute(route: {
+interface RemoteProviderRoute {
   agentDeviceId: string;
   agentKind: AgentKind;
   providerId: string | null;
   model: string;
-}) {
-  const { remoteBackgroundInvoke } = await import('../../device-link');
-  const catalog = await readDeviceProviderCatalog(remoteBackgroundInvoke, route.agentDeviceId);
+}
+
+export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: DeviceProviderCatalogRead) {
   const providers = catalog.views;
   // 已有远程任务可以未指定来源；只在执行端授权目录内按原生默认规则解析。
   // 显式来源失效仍拒绝，不换到另一个同名模型账号。
@@ -151,4 +154,8 @@ export async function readRemoteProviderRoute(route: {
     provider, model,
     verifiedContextWindow: resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, providerId),
   };
+}
+
+export async function readRemoteProviderRoute(route: RemoteProviderRoute, invoke: RemoteInvoke) {
+  return resolveRemoteProviderRoute(route, await readDeviceProviderCatalog(invoke, route.agentDeviceId));
 }

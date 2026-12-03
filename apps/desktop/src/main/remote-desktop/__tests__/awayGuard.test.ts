@@ -10,7 +10,7 @@
  *   在已锁屏时启动（2026-11-06 实测：没有锁屏事件，测试版在锁屏后面一直常亮）。
  * - tier：unit，内存 fake，无 Electron / 原生进程。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AWAY_GUARD_PREVIEW_MS,
   AWAY_GUARD_RETRY_MS,
@@ -35,15 +35,12 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
     events: [] as string[],
     showFails: false,
     lockFails: false,
-    /** An Agent task is running (or a scheduled one is about to start). */
-    working: true,
   };
   const deps: AwayGuardDeps = {
     enabled: () => state.enabled,
     screenLocked: () => state.locked,
     msSinceOwnerInput: () => state.sinceOwner,
     awayAfterMs: () => AWAY_MS,
-    needsDisplay: () => state.working,
     keepDisplayAwake: (awake) => {
       state.awake = awake;
     },
@@ -60,6 +57,7 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
       state.events.push('hide');
     },
     now: () => state.now,
+    notifyFailure: () => {},
     log: () => {},
     ...overrides,
   };
@@ -74,9 +72,6 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
 }
 
 describe('AwayGuardController', () => {
-  // User decision 2026-11-14 (docs/product-rules/privacy-screen.md, 只在需要时常亮): an LCD
-  // backlight stays lit behind a black cover, so without work the display is left to the
-  // system. Before this, the guard held the display on around the clock while enabled.
   // Real-device test 2026-11-14: the owner pressed the Touch ID key on the black cover
   // (which locks the Mac) and unlocked 1.6 s later, before the next tick; the cover was
   // still there and needed another touch, lock and unlock. A system lock now drops it.
@@ -93,31 +88,26 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('holds the display only while work needs it, and keeps a cover until the lock', async () => {
+  // User decision 2026-12-01 (docs/product-rules/privacy-screen.md): while the privacy
+  // screen is enabled, keep the display awake and cover after absence even with no task
+  // running so the OS never auto-locks; remote exit covers stay awake until a lock too.
+  it('keeps the display awake and covers after absence even with no task running', async () => {
     const { state, guard, away } = setup();
-    state.working = false;
-    await away(AWAY_MS * 3);
-    expect(state.awake).toBe(false);
+    await away(AWAY_MS - 1_000);
+    expect(state.awake).toBe(true);
     expect(state.events).toEqual([]);
-    // Work starts while the owner is away: awake and covered at once.
-    state.working = true;
     await away(1_000);
     expect(state.awake).toBe(true);
     expect(state.events).toEqual(['show']);
-    // Work ends: the cover stays (never uncover an unlocked desktop) and the display is
-    // released so the system sleeps and locks by itself.
-    state.working = false;
-    await away(1_000);
-    expect(state.awake).toBe(false);
     expect(guard.masked).toBe(true);
-    // A remote exit cover follows the same rule.
-    state.working = true;
-    await guard.coverRemoteExit();
-    await away(1_000);
+    // Long idle after covering still keeps the display awake and covered.
+    await away(AWAY_MS * 3);
     expect(state.awake).toBe(true);
-    state.working = false;
-    await away(1_000);
-    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(true);
+    // A remote exit cover also stays awake until the system locks.
+    await guard.coverRemoteExit();
+    await away(AWAY_MS);
+    expect(state.awake).toBe(true);
     expect(guard.masked).toBe(true);
   });
   it('keeps the display awake while on and covers only after the chosen away time', async () => {
@@ -150,6 +140,27 @@ describe('AwayGuardController', () => {
     expect(state.events).toEqual(['show']);
     expect(state.awake).toBe(true);
     expect(guard.masked).toBe(true);
+  });
+
+  // Unit: background denial previously retried every minute with only a log entry.
+  it('notifies once per background failure and re-arms after a successful cover', async () => {
+    const notifyFailure = vi.fn();
+    let denied = true;
+    const { guard, away, state } = setup({
+      notifyFailure,
+      showMasks: async () => { if (denied) throw new Error('DESKTOP_ACCESSIBILITY_REQUIRED'); },
+    });
+    await away(AWAY_MS);
+    await away(AWAY_GUARD_RETRY_MS);
+    expect(notifyFailure.mock.calls).toEqual([['permission']]);
+    expect(state.awake).toBe(false);
+    denied = false;
+    await away(AWAY_GUARD_RETRY_MS);
+    expect(guard.inputShielded).toBe(true);
+    guard.masksEnded();
+    denied = true;
+    await away(AWAY_MS);
+    expect(notifyFailure.mock.calls).toEqual([['permission'], ['permission']]);
   });
 
   it('falls back to the system lock when the masks cannot start', async () => {

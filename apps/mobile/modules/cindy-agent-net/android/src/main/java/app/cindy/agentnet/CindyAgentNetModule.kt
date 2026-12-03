@@ -9,6 +9,10 @@ import java.util.concurrent.Executors
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.UUID
 
 class CindyAgentNetModule : Module() {
@@ -19,6 +23,7 @@ class CindyAgentNetModule : Module() {
   private val lan = mutableMapOf<String, AgentNetLan>()
   private external fun nativeCreate(input: ByteArray): Long
   private external fun nativeCommand(id: Long, input: ByteArray): String?
+  private external fun nativeIo(id: Long, input: ByteArray): ByteArray?
   private external fun nativeDestroy(id: Long)
   private external fun nativePump(id: Long): Long
   private external fun nativeWaiter(id: Long): Long
@@ -61,8 +66,11 @@ class CindyAgentNetModule : Module() {
       work = false
       had
     }
+    /** A waiting call returns now and reads (`binary-io`: JS needs to be back sooner than that call's limit). */
+    fun kick() = synchronized(signal) { work = true; signal.notifyAll() }
   }
-  private val pumps = mutableMapOf<String, Pump>()
+  /** Changed under `lock`; `kick` reads it from the JS thread without taking `lock`, which a long command may hold. */
+  private val pumps = java.util.concurrent.ConcurrentHashMap<String, Pump>()
   /** `wait` blocks for up to its limit: its own threads, so it holds up neither Expo's shared function queue nor `command`. */
   private val waitThreads = Executors.newCachedThreadPool()
   private fun waitForWork(id: String, maxMs: Int): Boolean {
@@ -83,6 +91,23 @@ class CindyAgentNetModule : Module() {
       }
     }
     return ready || pump.await(maxMs)
+  }
+  /**
+   * `binary-io` (engine.rs `io`): one frame in, one out. With `waitMs` it first waits as `wait` does and reads only once the
+   * engine has something for JS (an empty result otherwise), so the answer to a request comes back in the call that waited
+   * for it. `kick`: the engine takes a turn after this call, and a waiting call reads if there is something for JS (what
+   * this call wrote may have left a datagram for the relay WebSocket, which no packet on the socket would announce).
+   */
+  private fun io(id: String, input: ByteArray, waitMs: Int, kick: Boolean): ByteArray {
+    if (input.size > 4 * 1024 * 1024) failure("AGENT_NET_COMMAND_TOO_LARGE")
+    if (waitMs > 0 && !waitForWork(id, waitMs)) return ByteArray(0)
+    return synchronized(lock) {
+      if (destroyed) failure("AGENT_NET_ENGINE_CLOSED")
+      val handle = handles[id] ?: failure("AGENT_NET_ENGINE_CLOSED")
+      val output = nativeIo(handle, input) ?: failure("AGENT_NET_COMMAND_FAILED")
+      if (kick && nativePump(handle).let { it >= 0 && it and 1L == 1L }) pumps[id]?.kick()
+      output
+    }
   }
   private fun failure(code: String): Nothing = throw CodedException(code, code, null)
   private fun input(value: String): ByteArray = value.toByteArray(Charsets.UTF_8).also {
@@ -111,6 +136,12 @@ class CindyAgentNetModule : Module() {
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("updateLan") { id: String, raw: String -> lan[id]?.update(lanText(raw)); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopLan") { id: String -> lan.remove(id)?.close(); Unit }.runOnQueue(Queues.MAIN)
+    AsyncFunction("localIpAddresses") { promise: Promise ->
+      waitThreads.execute { promise.resolve(enumerateLocalIpAddresses()) }
+    }
+    AsyncFunction("resolveHost") { host: String, promise: Promise ->
+      waitThreads.execute { promise.resolve(resolveIpv4Host(host)) }
+    }
     AsyncFunction("create") { options: String ->
       synchronized(lock) {
         if (destroyed || handles.size >= 16) failure("AGENT_NET_ENGINE_LIMIT")
@@ -133,6 +164,16 @@ class CindyAgentNetModule : Module() {
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
       }
     }
+    AsyncFunction("io") { id: String, input: ByteArray, waitMs: Int, kick: Boolean, promise: Promise ->
+      val run = Runnable {
+        try { promise.resolve(io(id, input, waitMs, kick)) }
+        catch (error: CodedException) { promise.reject(error) }
+        catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
+      }
+      // A waiting call blocks for up to its limit: on the wait threads, like `wait`.
+      if (waitMs > 0) waitThreads.execute(run) else run.run()
+    }
+    Function("kick") { id: String -> pumps[id]?.kick(); Unit }
     AsyncFunction("destroy") { id: String ->
       synchronized(lock) { pumps.remove(id)?.closed = true; handles.remove(id)?.let { nativeDestroy(it) }; Unit }
     }
@@ -156,6 +197,47 @@ class CindyAgentNetModule : Module() {
       val value = json.get(key)
       if (key.length > 8 || value !is String || value.length > 200 || value.any { it.code > 127 }) failure("AGENT_NET_INVALID_DISCOVERY_RECORD")
       value
+    }
+  }
+  private fun enumerateLocalIpAddresses(): List<String> {
+    val results = ArrayList<String>()
+    val seen = HashSet<String>()
+    try {
+      val interfaces = NetworkInterface.getNetworkInterfaces() ?: return results
+      while (interfaces.hasMoreElements()) {
+        val iface = interfaces.nextElement()
+        val usable = try { iface.isUp && !iface.isLoopback } catch (_: Throwable) { false }
+        if (!usable) continue
+        val addrs = iface.inetAddresses
+        while (addrs.hasMoreElements()) {
+          val addr = addrs.nextElement()
+          if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) continue
+          val raw = addr.hostAddress ?: continue
+          val ip = raw.substringBefore('%')
+          val ok = when (addr) {
+            is Inet4Address -> ip != "0.0.0.0" && !ip.startsWith("127.") && !ip.startsWith("169.254.")
+            is Inet6Address -> {
+              val lower = ip.lowercase()
+              lower != "::" && lower != "::1" && !lower.startsWith("::ffff:") && !lower.startsWith("ff")
+                && !lower.startsWith("fe8") && !lower.startsWith("fe9") && !lower.startsWith("fea") && !lower.startsWith("feb")
+            }
+            else -> false
+          }
+          if (ok && seen.add(ip)) {
+            results.add(ip)
+            if (results.size >= 16) return results
+          }
+        }
+      }
+    } catch (_: Throwable) { /* Relay remains available without a local candidate. */ }
+    return results
+  }
+  private fun resolveIpv4Host(host: String): String? {
+    if (host.isEmpty() || host.length > 253) return null
+    return try {
+      InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
+    } catch (_: Throwable) {
+      null
     }
   }
 }

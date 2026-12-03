@@ -1,6 +1,7 @@
 /** Ordinary task creation, shared by local IPC and authenticated Host clients.
  * Entry adapters validate caller identity; this service owns identical task data,
  * draft lifecycle, directory grants and model admission on every launcher. */
+import { isAbsolute } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../client/current.js';
 import { sessions } from '../schema.js';
@@ -11,10 +12,10 @@ import { ensureDialogueWorkspaceDir } from '../dialogueWorkspace.js';
 import { resolveBusinessSessionId } from '../../sessionIds.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { isRetainableProjectSession } from '../../../shared/sessionSource.js';
-import { throwIpcError } from '../../utils/ipcValidate.js';
+import { requireObject, requireString, throwIpcError } from '../../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
-import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import { assertRendererSessionSourceAllowed } from './sessionSourceGuard.js';
 import { consumeWritableDirectoryPickerGrants, WritableDirectoryPickerGrantError } from '../../maker-ipc/writableDirectoryPickerGrant.js';
 import { forgetProvisionalSession, isProvisionalSession, markProvisionalSession } from '../provisionalSessions.js';
@@ -22,12 +23,32 @@ import { touchRecentWorkdir } from './recentWorkdirsCore.js';
 import { managedWorktreeRoot } from '../../worktree/managedResourcePath.js';
 import { withWorktreeResourceLocks } from '../../worktree/resourceLock.js';
 import { createLogger } from '../../logger.js';
+import { withSessionRouteLock } from '../sessionRouteLock.js';
+import type { CreateWorktreeReq, CreateWorktreeResp } from '../../worktree/types.js';
 
 const log = createLogger('local-db-sessions');
+// Tracks in-flight localPluginWorktree creations per DB owner snapshot so duplicate
+// concurrent creates for the same session id are rejected immediately without holding
+// the short-lived per-session send/route lock across a multi-minute Git/Multibox checkout.
+const inflightLocalPluginWorktreeCreates = new WeakMap<object, Set<string>>();
+
+function getInflightLocalPluginWorktreeCreates(owner: object): Set<string> {
+  let set = inflightLocalPluginWorktreeCreates.get(owner);
+  if (!set) {
+    set = new Set<string>();
+    inflightLocalPluginWorktreeCreates.set(owner, set);
+  }
+  return set;
+}
+
 export interface UserSessionCreatePorts {
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
+  localPluginWorktrees?: {
+    create(request: CreateWorktreeReq, assertCurrent: () => void): Promise<CreateWorktreeResp>;
+    discard(sessionId: string, path: string, canRemove: () => Promise<boolean>): Promise<unknown>;
+  };
 }
 
 export async function withWorktreeMutation<T>(resources: string[], task: () => Promise<T>): Promise<T> {
@@ -56,7 +77,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const id = resolveBusinessSessionId(bodyObj.id);
     // 未发送任务（新建页开始输入时先建出来，见 provisionalSessions.ts）：只给本机普通任务，
     // 延后的创建副作用在第一次发送转正时补做。
-    const { provisional: provisionalFlag, ...bodyWithoutProvisional } = bodyObj;
+    const { provisional: provisionalFlag, localPluginWorktree, ...sessionBody } = bodyObj;
     const provisional = provisionalFlag === true;
     if (provisional && (
       bodyObj.remoteHostId || bodyObj.agentDeviceId || bodyObj.orcaRole || bodyObj.source !== undefined
@@ -64,7 +85,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     )) {
       throwIpcError('INVALID_PARAMS', 'only ordinary local tasks can be opened before the first send');
     }
-    const createBody = bodyWithoutProvisional as Parameters<typeof sessionCreateToRow>[1];
+    const createBody = sessionBody as Parameters<typeof sessionCreateToRow>[1];
     // M16: agentKind 白名单校验（防止 renderer 传非法值）
     const ALLOWED_AGENT_KINDS = new Set<string>(['cc', 'codex', 'pi', 'acp']);
     if (bodyObj.agentKind !== undefined && !ALLOWED_AGENT_KINDS.has(bodyObj.agentKind as string)) {
@@ -82,8 +103,10 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
         throwIpcError('INVALID_PARAMS', 'plugin engine tasks do not run in SSH workspaces');
       }
       if (bodyObj.agentDeviceId !== undefined && bodyObj.agentDeviceId !== null
-        && (typeof bodyObj.agentDeviceId !== 'string' || isProviderShareAgentDeviceId(bodyObj.agentDeviceId))) {
-        throwIpcError('INVALID_PARAMS', 'plugin engines are only offered by your own computers');
+        && (typeof bodyObj.agentDeviceId !== 'string'
+          || isSharedTaskPeer(bodyObj.agentDeviceId)
+          || Boolean(parseProviderSharePeer(bodyObj.agentDeviceId)))) {
+        throwIpcError('INVALID_PARAMS', 'invalid agentDeviceId for plugin engine task');
       }
     }
     if (
@@ -121,6 +144,23 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
       normalizeWorkingDirForStorage(
         typeof createBody?.workingDir === 'string' ? createBody.workingDir : null,
       ) ?? undefined;
+    const worktrees = ports.localPluginWorktrees;
+    let worktreeRequest: CreateWorktreeReq | undefined;
+    if (localPluginWorktree !== undefined) {
+      if (!worktrees || bodyObj.agentKind !== 'acp' || requestedKind !== 'project' ||
+        provisional || bodyObj.source !== undefined || bodyObj.orcaRole ||
+        !explicitWorkingDir || !isAbsolute(explicitWorkingDir) || explicitWorkingDir.includes('\0') ||
+        explicitWorkingDir.length > 4096) {
+        throwIpcError('INVALID_PARAMS', 'Worktree creation requires an ordinary local plugin engine project task');
+      }
+      const request = requireObject(localPluginWorktree, 'localPluginWorktree');
+      const name = requireString(request.name, 'worktree.name');
+      const sourceBranch = requireString(request.sourceBranch, 'worktree.sourceBranch');
+      if (name.length > 20 || sourceBranch.length > 1024 || sourceBranch.startsWith('-') || sourceBranch.includes('\0')) {
+        throwIpcError('INVALID_PARAMS', 'Invalid worktree name or source branch');
+      }
+      worktreeRequest = { sessionId: id, baseRepo: explicitWorkingDir, name, sourceBranch };
+    }
     assertRendererSessionSourceAllowed({
       source: bodyObj.source,
       workingDir: explicitWorkingDir,
@@ -181,8 +221,66 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     try {
       ({ row: insertRow } = await openSession({ id, now, assertCurrent: assertOwner,
         body: { ...createBody, ...membership, workspaceKind, workingDir },
-        ...(provisional ? { deferGitInit: true } : {}),
+        ...(provisional || worktreeRequest ? { deferGitInit: true } : {}),
       }, async (prepared, assertCurrent) => {
+        if (worktreeRequest && worktrees) {
+          // Do not publish a base-repo task while checkout is still in flight, and
+          // do not hold the per-session send/route lock across a potentially
+          // multi-minute Git/Multibox checkout (sendToSessionLock warns at 30s and
+          // bails out at 5 min, which would drop protection before the DB insert).
+          const request = worktreeRequest;
+          const ownerInflight = getInflightLocalPluginWorktreeCreates(owner!);
+          const isUnclaimed = async () => {
+            assertCurrent();
+            const [existing] = await db.select({ id: sessions.id }).from(sessions)
+              .where(eq(sessions.id, id)).limit(1);
+            assertCurrent();
+            return !existing;
+          };
+          await withSessionRouteLock(id, async () => {
+            assertCurrent();
+            if (ownerInflight.has(id) || !(await isUnclaimed())) {
+              throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+            }
+            ownerInflight.add(id);
+          }, undefined, () => 'createUserSession:reserve');
+          try {
+            const result = await worktrees.create(request, assertCurrent);
+            if (!result.ok) throwIpcError('PRECONDITION_FAILED', 'Could not create the task worktree');
+            const worktreePath = normalizeWorkingDirForStorage(result.meta.path)!;
+            const isWorktreeUnclaimed = async () => {
+              assertCurrent();
+              const [existing] = await db.select({
+                id: sessions.id,
+                workingDir: sessions.workingDir,
+                worktreePath: sessions.worktreePath,
+              }).from(sessions).where(eq(sessions.id, id)).limit(1);
+              assertCurrent();
+              if (!existing) return true;
+              return existing.workingDir !== worktreePath && existing.worktreePath !== worktreePath;
+            };
+            try {
+              await withSessionRouteLock(id, async () => {
+                await withWorktreeMutation([worktreePath], async () => {
+                  assertCurrent();
+                  if (!(await isUnclaimed())) {
+                    throwIpcError('PRECONDITION_FAILED', 'The task already exists');
+                  }
+                  await db.insert(sessions).values({ ...prepared, workingDir: worktreePath, worktreePath });
+                });
+              }, undefined, () => 'createUserSession:commit');
+            } catch (error) {
+              // A committed row using this worktree or an unavailable owner/DB is never safe to discard.
+              await worktrees.discard(id, result.meta.path, isWorktreeUnclaimed).catch(() => {
+                log.warn('Could not discard an unclaimed plugin task worktree', { sessionId: id });
+              });
+              throw error;
+            }
+          } finally {
+            ownerInflight.delete(id);
+          }
+          return;
+        }
         const resource = !prepared.remoteHostId && prepared.workingDir
           ? managedWorktreeRoot(prepared.workingDir) : null;
         const insert = async () => { assertCurrent(); await db.insert(sessions).values(prepared); };

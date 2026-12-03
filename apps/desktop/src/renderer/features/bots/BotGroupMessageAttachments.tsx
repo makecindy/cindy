@@ -16,6 +16,8 @@ import { useTranslation } from 'react-i18next';
 
 import { ChatImageView } from '@/components/chat/ChatImageView';
 import { ImageMissingPlaceholder } from '@/components/chat/ImageMissingPlaceholder';
+import { openHtmlFileByPreference } from '@/components/chat/messageLinkActions';
+import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { UserAttachmentChip } from '@/components/chat/UserAttachmentChip';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -31,10 +33,13 @@ import {
 export function BotGroupMessageAttachments({
   attachments,
   align,
+  onRetryAttachment,
 }: {
   attachments: readonly BotGroupAttachment[];
   /** `end` under the user's own bubble; `start` beside an avatar. */
   align: 'start' | 'end';
+  /** Re-triggers a failed remote attachment download without reloading the whole room. */
+  onRetryAttachment?: (attachment: BotGroupAttachment) => void;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState<{ path: string; name: string } | null>(null);
@@ -61,6 +66,7 @@ export function BotGroupMessageAttachments({
           key={slot.attachment.id}
           filename={name}
           status={slot.state}
+          onRetry={slot.state === 'unavailable' && onRetryAttachment ? () => onRetryAttachment(slot.attachment) : undefined}
           className="w-[280px] max-w-full"
         />
       ) : (
@@ -72,6 +78,10 @@ export function BotGroupMessageAttachments({
         key={slot.attachment.id}
         file={{ name, path: slot.path }}
         onOpenTextPreview={(chip) => {
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(slot.path)) {
+            void openHtmlFileByPreference('', slot.path, t, undefined, 'external');
+            return;
+          }
           chipRef.current = chip;
           setTextPreview({ path: slot.path, name });
         }}
@@ -159,7 +169,7 @@ function PendingAttachmentChip({
       data-state={state}
       className={cn(
         'inline-flex h-7 min-w-0 max-w-[min(280px,100%)] items-center gap-1.5 px-2.5 py-1.5',
-        'rounded-[9999px] border border-dashed border-[var(--msg-user-border)] bg-[var(--surface-chip)]',
+        'rounded-full border border-dashed border-[var(--msg-user-border)] bg-[var(--surface-chip)]',
         'text-13 font-medium text-[var(--text-secondary)]',
       )}
     >

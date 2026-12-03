@@ -7,70 +7,22 @@
  * 它只从伙伴进入, 不作为普通项目出现在选择里。
  */
 
-import path from 'node:path';
-
-import { desc } from 'drizzle-orm';
 import { BrowserWindow } from 'electron';
-import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
-import { listProjectAliases } from '../localDb/ipc/projectAliases.js';
 import { upsertRecentWorkdir } from '../localDb/ipc/recentWorkdirs.js';
-import { recentWorkdirs } from '../localDb/schema.js';
 import {
   validateExistingLocalProjectDirectory,
   validateLocalProjectDirectory,
 } from '../mcp-integrations/createProject.js';
 import { loadSidebarSettingsSnapshot, restoreLocalProjectVisibility } from '../sidebarSettingsStore.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
+import { readImProjectCatalog } from './projectCatalogCore.js';
 import type { ProjectCatalogSnapshot } from './projectWorkspaceSync.js';
 
-const identity = (directory: string): string | null =>
-  projectKeyComparisonKey(`local:${directory}`, process.platform);
-
-/** 读当前账号的侧栏本机项目(最近使用在前); 存储没就绪或账号正在切换时返回 null。 */
-export async function loadImProjectCatalog(): Promise<ProjectCatalogSnapshot | null> {
-  const client = tryGetDbClient();
-  if (!client || isAppSessionBoundaryPending()) return null;
-  const owner = getActiveDataOwnerPushStamp();
-  const isCurrent = (): boolean => {
-    const current = getActiveDataOwnerPushStamp();
-    return (
-      !isAppSessionBoundaryPending() &&
-      tryGetDbClient() === client &&
-      current.dataOwnerId === owner.dataOwnerId &&
-      current.ownerGeneration === owner.ownerGeneration
-    );
-  };
-  const [rows, aliases] = await Promise.all([
-    client.drizzle
-      .select({ path: recentWorkdirs.path, lastUsedAt: recentWorkdirs.lastUsedAt })
-      .from(recentWorkdirs)
-      .orderBy(desc(recentWorkdirs.lastUsedAt)),
-    listProjectAliases(client),
-  ]);
-  if (!isCurrent()) return null;
-  const hidden = new Set(
-    loadSidebarSettingsSnapshot().hiddenProjectKeys.map((key) =>
-      projectKeyComparisonKey(key, process.platform),
-    ),
-  );
-  const names = new Map<string | null, string>();
-  // 名字按新到旧返回; 同一项目留最新的一个(与 list_projects 相同)。
-  for (const row of aliases) {
-    const key = projectKeyComparisonKey(row.projectKey, process.platform);
-    if (!names.has(key)) names.set(key, row.alias);
-  }
-  const projects = rows
-    .filter((row) => !hidden.has(identity(row.path)) && !isTeammateProjectPath(row.path))
-    .map((row) => ({
-      path: row.path,
-      name: names.get(identity(row.path)) ?? (path.basename(row.path) || row.path),
-      lastUsedAtMs: row.lastUsedAt,
-    }));
-  return { projects, isCurrent, isRemoved: (directory) => hidden.has(identity(directory)) };
+export function loadImProjectCatalog(): Promise<ProjectCatalogSnapshot | null> {
+  return readImProjectCatalog(() => loadSidebarSettingsSnapshot().hiddenProjectKeys);
 }
 
 export type RegisterImProjectResult =
@@ -79,7 +31,7 @@ export type RegisterImProjectResult =
 
 /**
  * 把一个本机目录登记成项目(侧栏与 IM 机器人共用的那一份); 之前移除过的恢复显示。
- * 不能是对话的托管目录、任务 worktree 或伙伴的项目。默认要求目录存在; 升级迁移传
+ * 不能是对话的托管目录、任务 worktree。默认要求目录存在; 升级迁移传
  * `requireExisting: false`, 暂时不在的目录(外接盘没插)也登记。
  */
 export async function registerImProjectDirectory(
@@ -88,9 +40,6 @@ export async function registerImProjectDirectory(
 ): Promise<RegisterImProjectResult> {
   const lexical = validateLocalProjectDirectory(directory);
   if (!lexical.ok) return lexical;
-  if (isTeammateProjectPath(lexical.workingDir)) {
-    return { ok: false, errorCode: 'INVALID_ARGS', message: 'Teammate projects are opened from the teammate.' };
-  }
   const client = tryGetDbClient();
   if (!client || isAppSessionBoundaryPending()) {
     return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Cindy project storage is not ready.' };

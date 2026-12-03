@@ -33,12 +33,15 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface VideoLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   kind?: 'video' | 'audio';
@@ -53,7 +56,7 @@ export function VideoLightbox(props: VideoLightboxProps) {
       items={items}
       source={props.src}
       onClose={props.onClose}
-      initial={<VideoLightboxContent {...props} />}
+      initial={<VideoLightboxContent {...props} trackPresence={false} />}
     />
   ) : (
     <VideoLightboxContent {...props} />
@@ -70,12 +73,14 @@ export function VideoLightbox(props: VideoLightboxProps) {
  * currentTime there, so callers that need the position must read it first).
  */
 function releaseMediaElement(el: HTMLMediaElement | null): void {
-  if (!el) return;
+  // The close handler or playback bus may already have released the source.
+  if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
   try {
     el.pause();
   } catch {
     /* 元素已 detach — 静默 */
   }
+  if (el.srcObject) el.srcObject = null;
   el.removeAttribute('src');
   el.load();
 }
@@ -84,19 +89,18 @@ function VideoLightboxContent({
   src,
   filename,
   kind = 'video',
-  initialTime = 0, onClose }: VideoLightboxProps) {
+  initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const isClosingRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  useLightboxLayerPresence(trackPresence);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(videoRef, src);
   const lastMenuCloseAt = useRef(0);
-  // Effect 重放时要补回被摘掉的源,而重放的 effect 不该跟着 src 重新订阅。
-  const srcRef = useRef(src);
-  srcRef.current = src;
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
@@ -108,25 +112,18 @@ function VideoLightboxContent({
     setTimeout(() => onClose(time), 200);
   }, [onClose]);
 
-  // 全局媒体互斥:lightbox autoPlay 起播时 bus 会自动 pause 其它正在
-  // 播放的 audio/video;反过来,其它媒体起播时也会 pause 这里的视频。
-  // 合集预览关闭或切换时会直接卸载本组件而不经过 handleClose,卸载时
-  // 同样要释放源,否则脱离 DOM 的媒体会在后台继续发声。
   useEffect(() => {
     const el = videoRef.current;
-    if (!el) return;
-    // Effect replay (StrictMode in dev, Vite Fast Refresh in the app) runs the
-    // cleanup above on this same DOM node: the release detaches the source, and
-    // React does not write the unchanged JSX `src` back, so the still-open
-    // preview would sit there empty. Restore it during setup, as WallpaperVideo
-    // does for its playback loop.
-    if (el.getAttribute('src') === null) el.setAttribute('src', srcRef.current);
+    if (!el || isClosingRef.current) return;
+    // Chromium can autoplay a detached element. Attach the source only after
+    // React commits the preview, so a discarded render cannot start playback.
     const unregister = registerMedia(el);
+    el.setAttribute('src', src);
     return () => {
       unregister();
       releaseMediaElement(el);
     };
-  }, []);
+  }, [kind, src]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -135,8 +132,21 @@ function VideoLightboxContent({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape' || document.fullscreenElement) return;
+      if (
+        e.defaultPrevented ||
+        e.key !== 'Escape' ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        document.fullscreenElement
+      ) {
+        return;
+      }
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', handler);
@@ -198,10 +208,12 @@ function VideoLightboxContent({
       }}
     >
     <div
+      ref={overlayRef}
+      data-lightbox-layer
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: 9999,
+        zIndex: Z_INDEX_LAYERS.fullscreen,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -260,7 +272,6 @@ function VideoLightboxContent({
         {/* biome-ignore lint/a11y/useMediaCaption: user-provided local videos do not include caption tracks. */}
       <Media
           ref={videoRef}
-        src={src}
         controls
         autoPlay
         loop={kind !== 'audio'}
@@ -341,7 +352,7 @@ function VideoLightboxContent({
             />
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            align="start" sideOffset={2} className="z-[10000]"
+            align="start" sideOffset={2}
             portalContainer={portalContainer}
             style={portalContainer ? { pointerEvents: 'auto' } : undefined}
             onCloseAutoFocus={restoreVideoFocus}

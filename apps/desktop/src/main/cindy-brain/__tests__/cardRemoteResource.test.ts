@@ -377,8 +377,15 @@ describe('plugin-card-rich projection', () => {
     expect((data.items as Array<Record<string, unknown>>).slice(1)).toEqual([
       { id: 'pr:ready', label: '转为正式 PR', disabled: false, primary: true },
       { id: 'prset:rename', label: '关闭「自动改名」', disabled: false, toggle: { on: true, title: '自动改名', hint: '改成 PR 号' } },
-      { id: 'prset:model', label: '指定模型（当前）', disabled: false },
-      { id: 'prset:modelPick', label: '更换模型（当前：Opus）', disabled: false },
+      { id: 'prset:model', label: '指定模型（当前）', disabled: false, displayParts: ['指定模型'] },
+      { id: 'prset:modelPick', label: '更换模型（当前：Opus）', disabled: false, displayParts: ['Opus', '高'] },
+    ]);
+    // Redundant inner text identical to aria-label (e.g. an unselected segment) and empty icon spans omit displayParts.
+    const redundantHtml = '<button data-ghost-action="prset:modelTask" aria-label="跟随当前任务">跟随当前任务</button>'
+      + '<button data-ghost-action="prui:settings" aria-label="PR 设置"><span data-ghost-icon="settings"><span></span></span></button>';
+    expect(projectGhostCardActions(redundantHtml, false, projectRichCardParts(redundantHtml))).toEqual([
+      { id: 'prset:modelTask', label: '跟随当前任务', disabled: false },
+      { id: 'prui:settings', label: 'PR 设置', disabled: false },
     ]);
   });
 
@@ -435,11 +442,167 @@ describe('plugin-card-rich projection', () => {
     expect(await omitEndedPrOpenOnly(html, ended)).toBe('<div data-ghost-pr-open-only="o/r#1">one end1</div><p>tail</p>');
     expect(await omitEndedPrOpenOnly(html, async () => true)).toBe('<p>tail</p>');
   });
-});
 
+  it('projects a merge-ready button to mobile only when live status is open and CLEAN', async () => {
+    const dormantCard = '<div><div data-ghost-pr-open-only="O/R#9"><button style="display:none" data-ghost-action="pr:merge" data-ghost-pr-merge-ready="O/R#9" aria-label="合并"></button></div></div>';
+    const activeCard = '<div><div data-ghost-pr-open-only="O/R#9"><button style="display:inline-flex" data-ghost-action="pr:merge" data-ghost-pr-merge-ready="O/R#9" aria-label="合并"></button></div></div>';
+    const projected = async (card: string, prStatus?: Record<string, unknown>) => {
+      const resource = await createGhostCardRemoteProvider({
+        readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html: card, v: 2, height: 100 }),
+        authorize: async () => {}, captureScope: () => () => true,
+        prStatus: prStatus ? async () => prStatus as never : undefined,
+        interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
+      }).get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
+      return (resource.blocks?.find(block => block.id === 'actions')?.data as Record<string, unknown>).items;
+    };
+    expect(await projected(dormantCard, { ok: true, owner: 'o', repo: 'r', prNumber: 9, status: 'open', mergeState: 'BLOCKED', title: '', htmlUrl: '', branch: '' })).toEqual([]);
+    expect(await projected(dormantCard, { ok: true, owner: 'o', repo: 'r', prNumber: 9, status: 'open', mergeState: 'CLEAN', title: '', htmlUrl: '', branch: '' })).toMatchObject([{ id: 'pr:merge', label: '合并' }]);
+    expect(await projected(dormantCard, undefined)).toEqual([]);
+    expect(await projected(activeCard, { ok: true, owner: 'o', repo: 'r', prNumber: 9, status: 'open', mergeState: 'DIRTY', title: '', htmlUrl: '', branch: '' })).toEqual([]);
+    expect(await projected(activeCard, undefined)).toMatchObject([{ id: 'pr:merge', label: '合并' }]);
+  });
 
-it('projects an in-card task link to mobile without turning it into a plugin action', () => {
-  const html = '<a data-ghost-link="cindy://session/task-42">打开原任务</a>';
-  expect(projectGhostCardActions(html, true)).toEqual([{ id: 'link:0', label: '打开原任务', url: 'cindy://session/task-42', disabled: false }]);
-  expect(projectGhostCardActions(html, false)).toEqual([]);
+  // Regression (Greptile P2 on #12991): a single remote get() with open-only, merge-ready, status
+  // slot, archive button and PR link must query prStatus at most once per PR key.
+  it('deduplicates prStatus lookups across open-only, merge-ready, status slot, archive and links in one get', async () => {
+    const card = '<div><a data-ghost-link="https://github.com/o/r/pull/9">#9 Fix</a>'
+      + '<div data-ghost-pr-status="O/R#9">snapshot</div>'
+      + '<div data-ghost-pr-open-only="O/R#9"><button style="display:none" data-ghost-action="pr:merge" data-ghost-pr-merge-ready="O/R#9" aria-label="合并"></button></div>'
+      + '<button data-ghost-task-archive="O/R#9" aria-label="归档任务"></button></div>';
+    const lookup = vi.fn(async () => ({ ok: true, owner: 'o', repo: 'r', prNumber: 9, status: 'open', mergeState: 'CLEAN', title: '', htmlUrl: '', branch: '' }) as never);
+    const resource = await createGhostCardRemoteProvider({
+      readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html: card, v: 2, height: 100 }),
+      authorize: async () => {}, captureScope: () => () => true,
+      prStatus: lookup,
+      taskArchive: async () => ({ allMerged: false, attached: false }),
+      interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
+    }).get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
+    const items = (resource.blocks?.find(block => block.id === 'actions')?.data as Record<string, unknown>).items;
+    expect(items).toMatchObject([{ url: 'https://github.com/o/r/pull/9', prState: 'open' }, { id: 'pr:merge', label: '合并' }]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+  it('projects an in-card task link to mobile without turning it into a plugin action', () => {
+    const html = '<a data-ghost-link="cindy://session/task-42">打开原任务</a>';
+    expect(projectGhostCardActions(html, true)).toEqual([{ id: 'link:0', label: '打开原任务', url: 'cindy://session/task-42', disabled: false }]);
+    expect(projectGhostCardActions(html, false)).toEqual([]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果: createGhostCardRemoteProvider().get() 在冷 PR 态立即返回插件快照,并在后台预热完成后最多推送一次
+  //   notifyChanged;切换账号(scope 失效)或被取代的隐藏卡(supersededBy)不触发推送。
+  // - Bug/规则依据: 电脑端冷 PR 状态阻塞手机首屏 1~2s,且后台回调必须遵守 owner 作用域围栏。
+  // - 现有覆盖缺口: 原有用例均同步返回 prStatus,未覆盖 onWarmed 回调、去重与作用域围栏。
+  // - 最小失败输入: 含两个冷 PR 槽位的卡片在 get() 立刻返回后各自触发 onWarmed,断言只发 1 次 notifyChanged。
+  // - tier: unit (纯内存 provider,无 Electron/外网)。
+  it('returns snapshot immediately on cold PR status and emits one scoped notifyChanged when warmed', async () => {
+    const multiCard = '<div><div data-ghost-pr-status="o/r#1">snapshot 1</div><div data-ghost-pr-status="o/r#2">snapshot 2</div></div>';
+    const callbacks: Array<() => void> = [];
+    let scopeCurrent = true;
+    const notifyChanged = vi.fn();
+    const provider = createGhostCardRemoteProvider({
+      readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html: multiCard, v: 2, height: 100 }),
+      authorize: async () => {},
+      captureScope: () => () => scopeCurrent,
+      notifyChanged,
+      prStatus: async (_sessionId, _key, options) => {
+        if (options?.onWarmed) callbacks.push(options.onWarmed);
+        return undefined;
+      },
+      interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
+    });
+    const resource = await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
+    expect((resource.blocks?.find(b => b.primitive === 'plugin-card-actions')?.data as Record<string, unknown>).prStatus).toEqual([
+      { key: 'o/r#1', fallback: ['snapshot 1'] },
+      { key: 'o/r#2', fallback: ['snapshot 2'] },
+    ]);
+    expect(callbacks).toHaveLength(2);
+    // Both cold PR warms coalesce to a single push per get().
+    callbacks[0]();
+    callbacks[1]();
+    expect(notifyChanged).toHaveBeenCalledTimes(1);
+    expect(notifyChanged).toHaveBeenCalledWith('s', 'c');
+
+    // A scope change before warming completes suppresses the push completely.
+    callbacks.length = 0;
+    notifyChanged.mockClear();
+    await provider.get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
+    scopeCurrent = false;
+    callbacks.forEach((cb) => cb());
+    expect(notifyChanged).not.toHaveBeenCalled();
+
+    // A superseded card skips PR lookup/warming for modern clients that hide it.
+    const supersededPrStatus = vi.fn(async () => undefined);
+    const supersededProvider = createGhostCardRemoteProvider({
+      readCard: async () => ({
+        sessionId: 's', callId: 'c', ghostId: 'github',
+        html: '<div data-cindy-superseded-by="new" hidden></div><div data-ghost-pr-open-only="o/r#1">old</div>',
+        v: 2, height: 100,
+      }),
+      authorize: async () => {},
+      captureScope: () => () => true,
+      notifyChanged,
+      prStatus: supersededPrStatus,
+      interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
+    });
+    await supersededProvider.get!(context, { ...request, client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] } });
+    expect(supersededPrStatus).not.toHaveBeenCalled();
+  });
+
+  // Scoped PR settings projection + model clear action invocation over remote device-link.
+  // Minimal sanitized card markup with data-ghost-pr-settings, data-ghost-selected and clear-action.
+  it('projects scoped PR settings cleanly and allows invoking declared model clear actions', async () => {
+    const html = [
+      '<div>#42 Fix</div>',
+      '<div>o/r</div>',
+      '<div data-ghost-pr-settings="PR 设置">',
+      '<div>生效范围</div>',
+      '<button data-ghost-selected="" data-ghost-action="prset:scope:pr" aria-label="本 PR（当前）"><span>本 PR</span></button>',
+      '<button data-ghost-action="prset:scope:repo" aria-label="本仓库"><span>本仓库</span></button>',
+      '<div>仅对 #42 生效</div>',
+      '<button data-ghost-action="prset:modelPick" data-ghost-model-select="{&quot;agentKind&quot;:&quot;codex&quot;,&quot;providerId&quot;:&quot;openai&quot;,&quot;model&quot;:&quot;m&quot;,&quot;effort&quot;:&quot;high&quot;,&quot;fastMode&quot;:false}" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务" aria-label="跟进模型"><span>m</span></button>',
+      '</div>',
+    ].join('');
+    const dispatch = vi.fn(async () => true);
+    const provider = createGhostCardRemoteProvider({
+      readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'cindy-github', html, v: 2, height: 220 }),
+      authorize: async () => {},
+      captureScope: () => () => true,
+      interactions: { externalLinks: () => true, dispatch },
+    });
+    const richClient = { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] };
+    const res = await provider.get!(context, { ...request, client: richClient });
+    const textBlock = res.blocks?.find(b => b.id === 'text')?.fallbackMarkdown ?? '';
+    expect(textBlock).toContain('PR 设置');
+    expect(textBlock).not.toContain('仅对 #42 生效');
+    const actionsData = res.blocks?.find(b => b.id === 'actions')?.data as {
+      prSettings?: { title?: string; lines: string[] };
+      items: Array<{ id: string; selected?: boolean; clearAction?: { id: string; label: string; selected: boolean } }>;
+    };
+    expect(actionsData.prSettings).toEqual({ title: 'PR 设置', lines: ['生效范围', '仅对 #42 生效'] });
+    expect(actionsData.items.find(i => i.id === 'prset:scope:pr')?.selected).toBe(true);
+    expect(actionsData.items.find(i => i.id === 'prset:scope:repo')?.selected).toBeUndefined();
+    expect(actionsData.items.find(i => i.id === 'prset:modelPick')?.clearAction).toEqual({
+      id: 'prset:modelTask', label: '跟随当前任务', selected: false,
+    });
+    await provider.invoke!(context, {
+      client: richClient,
+      collectionId: 'plugin-results',
+      resourceRef: request.ref,
+      actionId: 'prset:modelTask',
+      input: { revision: res.revision, pageId: 'page' },
+    });
+    expect(dispatch).toHaveBeenCalledWith('c', 'prset:modelTask', undefined, 'page', 'cindy-github', context.controllerDeviceId, undefined);
+    // Clear action must not accept a modelSelection payload.
+    await expect(provider.invoke!(context, {
+      client: richClient,
+      collectionId: 'plugin-results',
+      resourceRef: request.ref,
+      actionId: 'prset:modelTask',
+      input: {
+        revision: res.revision,
+        pageId: 'page',
+        modelSelection: { agentKind: 'codex', providerId: 'openai', model: 'm', effort: 'high', fastMode: false },
+      },
+    })).rejects.toThrow();
+  });
 });

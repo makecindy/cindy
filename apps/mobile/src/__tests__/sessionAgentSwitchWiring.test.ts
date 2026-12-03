@@ -30,18 +30,36 @@ describe('new task remote Agent wiring', () => {
     )).toHaveLength(3);
     expect(source).toContain('confirmUnauthenticated: effectiveDraft.agentDeviceId');
     expect(source).toContain("agentAuthVerdict === 'unauthenticated' || remoteAgentPick");
-    // 恢复的远程位置拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
-    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份。
-    expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,/);
+    // 恢复的远程位置与插件引擎拆分行为由 newSessionDraftRecovery.test.ts 直接调用生产
+    // restoreNewSessionDraft 覆盖；这里保留页面接入，防止恢复时漏掉被控电脑身份或插件引擎状态。
+    expect(source).toMatch(/restoreNewSessionDraft\(\s*\{\s*setRemoteAgentChoice,\s*setPluginEngineChoice,/);
   });
 });
 
 describe('session Agent switch UI wiring', () => {
+  // L342 protocol/ordering guard. Dropping a screen call site's protection
+  // lets an older host patch replace a newer in-flight pick. The real frame
+  // and pending-write behavior are covered in historyViewProvider.test.tsx.
+  it('protects both model pickers until their optimistic settings writes settle', () => {
+    const source = readSource('app/sessions/[sessionId].tsx');
+    const routeControls = source.slice(source.indexOf('const runControlAction = useCallback'),
+      source.indexOf('const writeSessionAgentSwitchIntent = useCallback'));
+    expect(routeControls).toMatch(/if \(opts\?\.protectModelSelection\) \{\s*releaseModelWrite = sessionPendingWrites\.track\(sessionId, Object\.keys\(optimisticPatch\)\);/);
+    expect(routeControls).toMatch(/finally \{\s*releaseModelWrite\?\.\(\);/);
+    for (const [picker, next] of [
+      ['selectComposerModelRow', 'selectUnifiedComposerModel'],
+      ['selectUnifiedComposerModel', 'selectComposerPluginEngine'],
+    ]) {
+      const start = source.indexOf(`const ${picker} = useCallback`);
+      const end = source.indexOf(`const ${next} = useCallback`, start);
+      expect(source.slice(start, end)).toContain("}, { recover: 'refetch', protectModelSelection: true });");
+    }
+  });
+
   it('locks guest model controls while preserving message and stop controls', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
     const modelAccess = source.slice(source.indexOf('const canConfigureSessionModel'), source.indexOf('// 共享模型自造'));
     expect(modelAccess).toContain('canUseRemoteSessionControls');
-    expect(modelAccess).toContain('!sessionManagedByHost');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
     expect(source).toContain('disabled={controlBusy || !canConfigureSessionModel}');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
@@ -291,10 +309,9 @@ it('hides host-owned settings while preserving permission controls and the compo
     expect(source).toContain('{renderSessionPermissionButton()}');
     expect(source).toContain('currentSession && runtimeOptions ? (');
     expect(source).not.toContain('!sessionManagedByHost ? renderSessionPermissionButton() : null');
-    expect(source).toContain('{!sessionManagedByHost && composerRuntimeSummary ? (');
+    expect(source).toContain('{composerRuntimeSummary ? (');
     const modelAccess = source.slice(source.indexOf('const canConfigureSessionModel'), source.indexOf('// 共享模型自造'));
     expect(modelAccess).toContain('canUseRemoteSessionControls');
-    expect(modelAccess).toContain('!sessionManagedByHost');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
     const modelPicker = source.slice(source.indexOf('const toggleComposerModelPicker'), source.indexOf('// 账号限额按需拉取'));
     expect(modelPicker).toContain('if (!canConfigureSessionModel)');

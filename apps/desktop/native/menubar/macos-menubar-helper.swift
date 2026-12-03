@@ -24,6 +24,7 @@ struct MBSettings: Codable, Equatable {
   var lowAlert: Bool
   var privacy: Bool
   var scope: String
+  var currency: String?
 }
 
 struct MBCell: Decodable, Identifiable, Equatable {
@@ -66,7 +67,37 @@ struct MBLegend: Decodable, Equatable, Hashable {
   let color: String
 }
 
-struct MBDetail: Decodable, Equatable {
+protocol MBDetailContent {
+  var rings: [MBRing] { get }
+  var bigValue: String { get }
+  var bigUnit: String? { get }
+  var bigColor: String? { get }
+  var bigCompact: Bool { get }
+  var bigCaption: String { get }
+  var legend: [MBLegend] { get }
+  var sayPrimary: String { get }
+  var saySecondary: String? { get }
+  var facts: [MBFact] { get }
+}
+
+struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
+  let id: String
+  let label: String
+  let value: String
+  let level: String
+  let rings: [MBRing]
+  let bigValue: String
+  let bigUnit: String?
+  let bigColor: String?
+  let bigCompact: Bool
+  let bigCaption: String
+  let legend: [MBLegend]
+  let sayPrimary: String
+  let saySecondary: String?
+  let facts: [MBFact]
+}
+
+struct MBDetail: Decodable, Equatable, MBDetailContent {
   let id: String
   let logoSvg: String
   let title: String
@@ -81,6 +112,9 @@ struct MBDetail: Decodable, Equatable {
   let sayPrimary: String
   let saySecondary: String?
   let facts: [MBFact]
+  let groups: [MBDetailGroup]?
+  let defaultGroupId: String?
+  let footnote: String?
   let actionLabel: String
   let action: MBAction
 }
@@ -106,6 +140,17 @@ struct MBModelUsage: Decodable, Equatable {
   let tokens: Double
 }
 
+extension MBModelUsage {
+  /// The usage page's model list: valued models first, then models with tokens only. Plugin
+  /// engines record tokens without a value (and another currency's value is not converted), so a
+  /// value-only filter hid models the user did use; they show "—" in the value column instead.
+  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
+    Array(models.filter { $0.money > 0 || $0.tokens > 0 }
+      .sorted { $0.money != $1.money ? $0.money > $1.money : $0.tokens > $1.tokens }
+      .prefix(limit))
+  }
+}
+
 struct MBActivity: Decodable, Identifiable, Equatable {
   var id: String { sessionId }
   let sessionId: String
@@ -127,6 +172,7 @@ struct MBDaily: Decodable, Equatable {
 }
 
 struct MBScopeData: Decodable, Equatable {
+  let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
   let note: String
@@ -162,6 +208,7 @@ enum PanelDesign {
 struct MBView: Decodable, Equatable {
   let presentation: MBPanelDesign?
   let locale: String
+  let taskMoneySymbol: String?
   let moneySymbol: String
   let strings: [String: String]
   let statusTextByMode: [String: String?]
@@ -269,6 +316,7 @@ enum Palette {
   static var ink5: Color { shared("ink5", neutral(0.05, 0.05)) }
   static var line: Color { shared("line", neutral(0.08, 0.07)) }
   static var tile: Color { shared("tile", dynamic(NSColor(white: 1, alpha: 0.45), hex(warmWhite, 0.05))) }
+  static var segmentThumb: Color { shared("segmentThumb", dynamic(NSColor(white: 1, alpha: 0.90), hex(warmWhite, 0.16))) }
   static var edge: Color { shared("edge", dynamic(NSColor(white: 1, alpha: 0.8), hex(warmWhite, 0.09))) }
   /// Solid fill for the primary pill: it is the one control that must read at full contrast.
   static var cta: Color { shared("cta", dynamic(hex(0x1F1E1C), hex(warmWhite))) }
@@ -277,8 +325,10 @@ enum Palette {
   // full tubes do not read as hard black or white bars.
   /// One flat tone, no gradient: warm black (Light) or warm white (Dark) at an opacity.
   static var liquid: Color { shared("liquid", neutral(0.46, 0.72)) }
-  /// Neutral ring arcs (Grok, a balance) share the liquid's color.
+  /// Neutral ring arcs (Grok, a balance) share the liquid's color; nested neutral rings step down.
   static var fill: Color { shared("fill", neutral(0.42, 0.80)) }
+  static var fill2: Color { shared("fill2", neutral(0.24, 0.36)) }
+  static var fill3: Color { shared("fill3", neutral(0.14, 0.21)) }
   /// Text on an `ink` pill.
   static var onInk: Color { shared("onInk", dynamic(hex(0xFFFFFF), hex(0x0E0E0D))) }
   /// Warm tint and glows laid over the popover material.
@@ -303,6 +353,7 @@ enum Palette {
   static var claude2: Color { shared("claude2", Color(nsColor: hex(0xE8A184))) }
   static var claude3: Color { shared("claude3", Color(nsColor: hex(0xF2C9B6))) }
   static var codex: Color { shared("codex", Color(nsColor: hex(0x7A9DFF))) }
+  static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
 
   static func named(_ name: String?) -> Color {
@@ -310,12 +361,15 @@ enum Palette {
     case "ink2": return ink2
     case "ink3": return ink3
     case "fill": return fill
+    case "fill2": return fill2
+    case "fill3": return fill3
     case "warn": return warn
     case "error": return error
     case "claude": return claude
     case "claude2": return claude2
     case "claude3": return claude3
     case "codex": return codex
+    case "codex2": return codex2
     case "pi": return pi
     default: return ink
     }
@@ -353,7 +407,10 @@ enum Fmt {
   /// Currency symbol of the usage ledger ($ on Global, ¥ in mainland China); set by main.
   @MainActor static var symbol = "$"
 
-  @MainActor static func money(_ value: Double) -> String {
+  @MainActor static var taskSymbol = "$"
+
+  @MainActor static func money(_ value: Double, symbol override: String? = nil) -> String {
+    let symbol = override ?? Self.symbol
     if value >= 10_000 { return symbol + String(format: "%.1fk", value / 1000) }
     if value >= 100 { return symbol + grouped(value.rounded()) }
     return symbol + String(format: "%.2f", value)
@@ -648,6 +705,7 @@ final class MenubarStore: ObservableObject {
 
   func apply(_ next: MBView) {
     Fmt.symbol = next.moneySymbol
+    Fmt.taskSymbol = next.taskMoneySymbol ?? next.moneySymbol
     PanelDesign.current = next.presentation
     view = next
     if refreshing { refreshing = false }
@@ -2620,7 +2678,7 @@ struct TaskTotal: View {
           .foregroundStyle(Palette.ink3)
           .monospacedDigit()
       }
-      CountUpText(text: Fmt.money(money), font: NumFont.font(19), replayToken: replayToken)
+      CountUpText(text: Fmt.money(money, symbol: Fmt.taskSymbol), font: NumFont.font(19), replayToken: replayToken)
         .foregroundStyle(Palette.ink)
     }
     .lineLimit(1)
@@ -2656,7 +2714,7 @@ struct TaskList: View {
       if !rest.isEmpty {
         MoreRow(
           label: store.s("moreTasks", ["n": String(rest.count)]),
-          value: Fmt.money(rest.reduce(0) { $0 + $1.value })
+          value: Fmt.money(rest.reduce(0) { $0 + $1.value }, symbol: Fmt.taskSymbol)
         ) {
           store.usageList = .tasks
           store.go(.usage)
@@ -2688,7 +2746,7 @@ struct TaskRow: View {
               .tracking(-0.1)
               .lineLimit(1)
               .frame(maxWidth: .infinity, alignment: .leading)
-            CountUpText(text: Fmt.money(task.value), font: NumFont.font(14), replayToken: store.fillToken, delay: 0.12)
+            CountUpText(text: Fmt.money(task.value, symbol: Fmt.taskSymbol), font: NumFont.font(14), replayToken: store.fillToken, delay: 0.12)
               .fixedSize()
           }
           HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2710,7 +2768,7 @@ struct TaskRow: View {
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .help(task.title)
-    .accessibilityLabel("\(task.title), \(Fmt.money(task.value))")
+    .accessibilityLabel("\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
   }
 
   private var shareBar: some View {
@@ -2857,7 +2915,6 @@ struct MonthCard: View {
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
     let last = Array((data?.daily ?? []).suffix(30))
     let days = Array(view.usage.days.suffix(30))
-    let total = last.reduce(0) { $0 + $1.money.reduce(0, +) }
     Button {
       store.usageList = .models
       store.go(.usage)
@@ -2867,12 +2924,14 @@ struct MonthCard: View {
           Text(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
             .font(.system(size: 10.5))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
-          CountUpText(text: Fmt.money(total), font: NumFont.font(22), replayToken: store.fillToken, delay: 0.2)
-            .lineLimit(1)
+          ForEach(data?.monthSummary ?? [], id: \.self) { line in
+            Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+          }
         }
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
         UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
+          .frame(minWidth: 40)
           .frame(height: 28)
         HStack(spacing: 4) {
           Text(store.s("expand")).lineLimit(1)
@@ -3096,6 +3155,62 @@ struct RingsView: View {
   }
 }
 
+struct DetailGroupPicker: View {
+  let groups: [MBDetailGroup]
+  let selectedId: String
+  let onSelect: (String) -> Void
+  @Namespace private var pillSpace
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(groups) { group in
+        let active = group.id == selectedId
+        Button {
+          guard !active else { return }
+          if reduceMotion {
+            onSelect(group.id)
+          } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+              onSelect(group.id)
+            }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(group.label)
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(active ? Palette.ink : Palette.ink2)
+              .lineLimit(1)
+            Text(group.value)
+              .font(.system(size: 11.5, weight: .semibold))
+              .monospacedDigit()
+              .foregroundStyle(Palette.level(group.level) ?? (active ? Palette.ink2 : Palette.ink3))
+              .lineLimit(1)
+              .fixedSize()
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 6)
+          .padding(.horizontal, 6)
+          .background {
+            if active {
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Palette.segmentThumb)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line, lineWidth: 0.5))
+                .shadow(color: Color.black.opacity(0.08), radius: 2, y: 1)
+                .matchedGeometryEffect(id: "detail-group-thumb", in: pillSpace)
+            }
+          }
+          .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+      }
+    }
+    .padding(3)
+    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.ink5))
+  }
+}
+
 struct DetailPage: View {
   @ObservedObject var store: MenubarStore
   let detail: MBDetail
@@ -3104,9 +3219,33 @@ struct DetailPage: View {
   @State private var contentHeight: CGFloat = 0
   @State private var headerHeight: CGFloat = 0
   @State private var footerHeight: CGFloat = 0
+  @State private var selectedGroupId: String?
+  @State private var groupFillToken: Int = 0
+
+  private var poolGroups: [MBDetailGroup] {
+    guard let groups = detail.groups, groups.count >= 2 else { return [] }
+    return groups
+  }
+
+  private var activeGroup: MBDetailGroup? {
+    let groups = poolGroups
+    guard !groups.isEmpty else { return nil }
+    if let selected = selectedGroupId, let match = groups.first(where: { $0.id == selected }) {
+      return match
+    }
+    if let fallback = detail.defaultGroupId, let match = groups.first(where: { $0.id == fallback }) {
+      return match
+    }
+    return groups.first
+  }
 
   /// Back and the action stay put; only the body between them scrolls when the screen is short.
   var body: some View {
+    let group = activeGroup
+    let content: any MBDetailContent = group ?? detail
+    let grouped = group != nil
+    let fillToken = store.fillToken + groupFillToken
+
     VStack(spacing: 0) {
     HStack(spacing: 6) {
       IconButton(systemName: "chevron.left", label: store.s("back")) { store.go(.main) }
@@ -3125,45 +3264,45 @@ struct DetailPage: View {
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
 
-        let ring: CGFloat = store.short ? PanelDesign.metric("ringShort", 160) : PanelDesign.metric("ringTall", 188)
+        if let active = group {
+          DetailGroupPicker(groups: poolGroups, selectedId: active.id) { nextId in
+            selectedGroupId = nextId
+            groupFillToken += 1
+          }
+          .padding(EdgeInsets(top: 2, leading: 14, bottom: 10, trailing: 14))
+        }
+
+        let baseRing: CGFloat = store.short ? PanelDesign.metric("ringShort", 160) : PanelDesign.metric("ringTall", 188)
+        let ring: CGFloat = grouped ? (store.short ? min(baseRing, 152) : min(baseRing, 176)) : baseRing
+        let ringLineWidth: CGFloat = (ring * (content.rings.count > 1 ? 0.06 : 0.068)).rounded()
+        let innerDiameter = max(56, ring - 2 * (3 + CGFloat(content.rings.count) * (ringLineWidth + 3)) - 8)
         ZStack {
-          RingsView(rings: detail.rings, fillToken: store.fillToken, size: ring)
+          RingsView(rings: content.rings, fillToken: fillToken, size: ring)
           VStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-              CountUpText(text: detail.bigValue, font: NumFont.font((detail.bigCompact ? 48 : 68) * ring / 188, .medium), replayToken: store.fillToken)
+              CountUpText(text: content.bigValue, font: NumFont.font((content.bigCompact ? 48 : 68) * ring / 188, .medium), replayToken: fillToken)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-              if let unit = detail.bigUnit {
+                .minimumScaleFactor(0.6)
+              if let unit = content.bigUnit {
                 Text(unit).font(NumFont.font(24 * ring / 188, .medium)).foregroundStyle(Palette.ink3)
               }
             }
             .monospacedDigit()
-            .foregroundStyle(detail.bigColor.map(Palette.named) ?? Palette.ink)
-            Text(detail.bigCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1)
+            .foregroundStyle(content.bigColor.map(Palette.named) ?? Palette.ink)
+            Text(content.bigCaption).font(.system(size: 11)).foregroundStyle(Palette.ink3).lineLimit(1).minimumScaleFactor(0.85)
           }
-          .frame(maxWidth: ring - 44)
+          .frame(maxWidth: innerDiameter)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
 
-        if !detail.legend.isEmpty {
-          HStack(spacing: 12) {
-            ForEach(detail.legend, id: \.self) { item in
-              HStack(spacing: 5) {
-                Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
-                Text(item.label).lineLimit(1)
-              }
-            }
-          }
-          .font(.system(size: 11))
-          .foregroundStyle(Palette.ink2)
-          .monospacedDigit()
-          .frame(maxWidth: .infinity)
-          .padding(.horizontal, 16)
-          .padding(.top, 10)
+        if !content.legend.isEmpty {
+          legendView(content.legend)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
         }
 
-        sayText
+        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
           .font(.system(size: 15.5, weight: .semibold))
           .tracking(-0.3)
           .lineSpacing(2)
@@ -3171,11 +3310,21 @@ struct DetailPage: View {
           .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-          ForEach(detail.facts, id: \.self) { fact in
+          ForEach(content.facts, id: \.self) { fact in
             FactCard(fact: fact)
           }
         }
-        .padding(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
+        .padding(EdgeInsets(top: 14, leading: 14, bottom: detail.footnote == nil ? 14 : 10, trailing: 14))
+
+        if let footnote = detail.footnote, !footnote.isEmpty {
+          Text(footnote)
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity)
+            .padding(EdgeInsets(top: 0, leading: 16, bottom: 12, trailing: 16))
+        }
 
         }
         .frame(width: store.narrowWidth, alignment: .leading)
@@ -3194,6 +3343,7 @@ struct DetailPage: View {
         })
     }
     .frame(maxHeight: .infinity, alignment: .top)
+    .onChange(of: detail.id) { selectedGroupId = detail.defaultGroupId }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: footerHeight) { report() }
@@ -3205,10 +3355,35 @@ struct DetailPage: View {
     if abs(store.detailContentHeight - natural) > 0.5 { store.detailContentHeight = natural }
   }
 
+  @ViewBuilder
+  private func legendView(_ items: [MBLegend]) -> some View {
+    if items.count <= 3 {
+      HStack(spacing: 12) {
+        ForEach(items, id: \.self) { item in legendItem(item) }
+      }
+      .frame(maxWidth: .infinity)
+    } else {
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 6) {
+        ForEach(items, id: \.self) { item in legendItem(item) }
+      }
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func legendItem(_ item: MBLegend) -> some View {
+    HStack(spacing: 5) {
+      Circle().fill(Palette.named(item.color)).frame(width: 7, height: 7)
+      Text(item.label).lineLimit(1)
+    }
+    .font(.system(size: 11))
+    .foregroundStyle(Palette.ink2)
+    .monospacedDigit()
+  }
+
   /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private var sayText: Text {
-    var text = Text(detail.sayPrimary)
-    if let secondary = detail.saySecondary {
+  private func sayText(primary: String, secondary: String?) -> Text {
+    var text = Text(primary)
+    if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)
     }
@@ -3446,7 +3621,7 @@ struct UsagePage: View {
 
   @ViewBuilder
   private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = models.filter { $0.money > 0 }.sorted { $0.money > $1.money }.prefix(5)
+    let rows = MBModelUsage.listed(models)
     VStack(spacing: 0) {
       if rows.isEmpty {
         emptyRow(store.s("noUsage"))
@@ -3455,7 +3630,7 @@ struct UsagePage: View {
         HStack(spacing: 8) {
           Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
           Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-          Text(Fmt.money(model.money)).fontWeight(.semibold)
+          Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
         }
         .font(.system(size: 12))
         .monospacedDigit()
@@ -3512,7 +3687,7 @@ struct UsageTaskRow: View {
           Circle().fill(Palette.harness(task.harness)).frame(width: 6, height: 6)
         }
         Text(task.title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-        Text(Fmt.money(task.value)).fontWeight(.semibold)
+        Text(Fmt.money(task.value, symbol: Fmt.taskSymbol)).fontWeight(.semibold)
       }
       .font(.system(size: 12))
       .monospacedDigit()
@@ -3525,8 +3700,8 @@ struct UsageTaskRow: View {
     .onHover { hovering in withAnimation(Motion.quick) { self.hovering = hovering } }
     .help(task.title)
     .accessibilityLabel(task.running
-      ? "\(task.title), \(runningLabel), \(Fmt.money(task.value))"
-      : "\(task.title), \(Fmt.money(task.value))")
+      ? "\(task.title), \(runningLabel), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))"
+      : "\(task.title), \(Fmt.money(task.value, symbol: Fmt.taskSymbol))")
   }
 }
 
@@ -3636,6 +3811,15 @@ struct ManagePage: View {
           settingRow(store.s("privacy"), nil) {
             Toggle("", isOn: Binding(get: { view.settings.privacy }, set: { Bridge.emitSettings(["privacy": $0]) }))
               .toggleStyle(.switch).controlSize(.small).labelsHidden()
+          }
+          Hairline()
+          settingRow(store.s("usageCurrency"), nil) {
+            Picker("", selection: Binding(get: { view.settings.currency ?? "auto" },
+                                         set: { Bridge.emitSettings(["currency": $0]) })) {
+              Text(store.s("automaticCurrency")).tag("auto")
+              Text("USD").tag("USD")
+              Text("CNY").tag("CNY")
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
           }
           Hairline()
           // The picker moves under its title when the two labels don't fit beside it.

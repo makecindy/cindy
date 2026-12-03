@@ -8,6 +8,7 @@ mountPage({
     let saved = false;
     const connections = ctx.data.imessage ? [{ id: 'aabbccddeeff', botId: 'fixture-cindy', channel: 'imessage',
       createdAt: 1, status: { kind: 'connected', appId: 'fixture' }, identity: { username: null, ownerUserId: null },
+      ...(ctx.data.denied ? { health: { uncertainInputs: 0, uncertainSends: 1, automationDenied: true } } : {}),
       ...(ctx.data.groupEdit ? { botContextId: 'fixture' } : {}) }] : [];
     return {
     botImConnection: {
@@ -22,6 +23,15 @@ mountPage({
         setGroupActivation: forbid('botImConnection.setGroupActivation'),
       } : {}),
       listAdoptable: async () => ({ bots: [] }),
+      feishuRegistrationBegin: async () => ({
+        ok: true,
+        userCode: 'ABCD-EFGH',
+        verificationUrl: 'https://open.feishu.cn/page/cli?user_code=ABCD-EFGH',
+        expiresIn: 600,
+        runId: 1,
+      }),
+      feishuRegistrationCancel: async () => ({ ok: true }),
+      onFeishuRegistrationStatus: subscription('feishuRegistration'),
       onChanged: subscription('connections'),
       add: forbid('botImConnection.add'),
       adopt: forbid('botImConnection.adopt'),

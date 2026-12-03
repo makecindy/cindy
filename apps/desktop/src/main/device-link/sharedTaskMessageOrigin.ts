@@ -4,7 +4,7 @@ import { projectMcpAppHistory } from '../mcp-apps/history.js';
 
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
 
-const GUEST_HIDDEN_META_KEYS = ['autoReviewUserText', 'botTaskCoordinationInput', 'agentFacingWireContent', 'sourceDevice', 'sourcePlugin', 'sourceGroup'] as const;
+const GUEST_HIDDEN_META_KEYS = ['autoReviewUserText', 'botTaskCoordinationInput', 'agentFacingWireContent', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute'] as const;
 
 function redactOriginForSharedGuest(origin: Record<string, unknown>): Record<string, unknown> | null {
   if (origin.kind === 'session') return { kind: 'session' };
@@ -58,9 +58,20 @@ export function redactMessageRowForSharedGuest<T>(message: T): T {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
   const record = message as Record<string, unknown>;
   let agentMeta = redactMessageOriginForSharedGuest(record.agentMeta);
-  const content = projectMcpAppHistory(record.content,
+  let content = projectMcpAppHistory(record.content,
     !!record.agentMeta && typeof record.agentMeta === 'object' &&
     (record.agentMeta as Record<string, unknown>).mcpApp === true);
+  if (record.role === 'agent_switch') {
+    const serialized = typeof content === 'string';
+    let parsed: unknown = content;
+    if (serialized) {
+      try { parsed = JSON.parse(content as string); } catch { parsed = null; }
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'attribution' in parsed) {
+      const { attribution: _privateAttribution, ...visible } = parsed as Record<string, unknown>;
+      content = serialized ? JSON.stringify(visible) : visible;
+    }
+  }
   // Preserve independent reply visibility without disclosing source identity
   // or sealing unrelated prose in the canonical model turn.
   if (record.role === 'assistant' && readMessageSourceGroup(record.agentMeta)) {
@@ -144,8 +155,9 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
 export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return projection;
   const record = projection as Record<string, unknown>;
-  let changed = false;
+  let changed = 'unsentInputs' in record;
   const next: Record<string, unknown> = { ...record };
+  delete next.unsentInputs;
   if (Array.isArray(record.pendingQueue)) {
     const pendingQueue = record.pendingQueue.map((item: unknown) =>
       redactQueueItemForSharedGuest(item),
@@ -167,9 +179,42 @@ export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   return changed ? (next as T) : projection;
 }
 
+/** Strip private session-level provenance (originating task / remote Orca Lead / smart routing / route history) for shared-task guests. */
+export function redactSessionRowForSharedGuest<T>(session: T): T {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return session;
+  const record = session as Record<string, unknown>;
+  const hasOrigin = record.createdBySession != null;
+  const hasOrcaLead = record.orcaRemoteLead != null;
+  const hasModelGroupBinding = 'modelGroupBinding' in record;
+  const hasLastRouteChange = 'runtimeLastRouteChange' in record;
+  if (!hasOrigin && !hasOrcaLead && !hasModelGroupBinding && !hasLastRouteChange) return session;
+  const next: Record<string, unknown> = { ...record };
+  if (hasOrigin) next.createdBySession = null;
+  if (hasOrcaLead) next.orcaRemoteLead = null;
+  if (hasModelGroupBinding) delete next.modelGroupBinding;
+  if (hasLastRouteChange) delete next.runtimeLastRouteChange;
+  return next as T;
+}
+
 /** 推往共享任务访客的单帧 payload：按 channel 套用对应的来源脱敏。 */
 export function redactSharedGuestPush(channel: string, payload: unknown): unknown {
   if (channel === 'maker:input:projection') return redactInputProjectionForSharedGuest(payload);
+  if (channel === 'local-db:sessions:created' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if ('session' in record) {
+      const redacted = redactSessionRowForSharedGuest(record.session);
+      return redacted === record.session ? payload : { ...record, session: redacted };
+    }
+    return redactSessionRowForSharedGuest(payload);
+  }
+  if (channel === 'local-db:sessions:patched' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if ('patch' in record) {
+      const redacted = redactSessionRowForSharedGuest(record.patch);
+      return redacted === record.patch ? payload : { ...record, patch: redacted };
+    }
+    return payload;
+  }
   if (
     channel !== 'local-db:messages:created' ||
     !payload ||

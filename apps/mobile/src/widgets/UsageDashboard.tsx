@@ -146,7 +146,9 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
         <View style={s.spark}><HistoryBars snapshot={state.snapshot} small /></View>
       </View>
     </View> : null}
-    {!snapshot ? <Text style={s.meta}>{t('session.menu.usage.quotaUnavailable')}</Text> : null}
+    {!snapshot ? <Text style={s.meta}>
+      {t(state?.kind === 'update-desktop' ? 'devices.usageUpdateDesktop' : 'devices.usageWaiting')}
+    </Text> : null}
   </Pressable>;
 }
 
@@ -203,7 +205,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
 }
 
 const styles = (c: ThemeColors) => StyleSheet.create({
-  card: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, padding: spacing.xl, gap: spacing.lg },
+  card: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.lg },
   drawer: { backgroundColor: c.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, padding: spacing.lg, gap: spacing.md },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   scope: { flexShrink: 1, textAlign: 'right' },

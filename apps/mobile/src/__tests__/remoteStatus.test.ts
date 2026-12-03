@@ -5,15 +5,21 @@ import {
   connectionIssueHint,
   connectionIssueTitle,
   describeRemoteComposerBlockingError,
+  describeNewSessionError,
   describeRemoteError,
+  describeOutboxEnqueueRefusal,
   formatRemoteError,
   humanizeRemoteError,
   isAutoRecoveringRemoteError,
   isSessionRunningRemoteError,
+  newSessionErrorFromOutbox,
+  newSessionErrorFromRoute,
+  newSessionErrorFromSubmit,
   relayStatusHint,
   relayStatusLabel,
 } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
@@ -41,6 +47,21 @@ describe('remoteStatus', () => {
     expect(connectionRecoverySyncRetryDelayMs(20)).toBe(30_000);
   });
 
+  it('names known enqueue refusals and keeps an unknown write result ambiguous', () => {
+    expect(describeOutboxEnqueueRefusal(new Error('session is not active'))).toBe('这个任务当前无法接收消息。');
+    expect(describeOutboxEnqueueRefusal(new Error('[NOT_FOUND] Session task-1 not found')))
+      .toBe(i18n.t('deviceLink.remoteError.notFound'));
+    expect(describeOutboxEnqueueRefusal(new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support teammate tasks')))
+      .toBe('这台电脑暂不支持向这个任务发送这类消息。');
+    expect(describeOutboxEnqueueRefusal(new Error('[INVALID_PARAMS] invalid files')))
+      .toBe('这条消息有无效内容，电脑未接收。');
+    expect(describeOutboxEnqueueRefusal(new Error('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED: stale')))
+      .toBe('任务已清空或正在清空，消息仍保存在本机。');
+    expect(describeOutboxEnqueueRefusal(new Error('[NOT_FOUND] Session does not exist'))).toBeUndefined();
+    expect(describeOutboxEnqueueRefusal(new DeviceLinkError('ACCESS_REVOKED', 'access changed'))).toBeUndefined();
+    expect(describeOutboxEnqueueRefusal(new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost'))).toBeUndefined();
+  });
+
   it('labels relay status', () => {
     expect(relayStatusLabel('online')).toBe('Relay 已连接');
     expect(relayStatusLabel('connecting')).toBe('正在连接 Relay');
@@ -62,6 +83,13 @@ describe('remoteStatus', () => {
     expect(describeRemoteError('REMOTE_WORKDIR_NOT_FOUND missing folder')).not.toBe(i18n.t('deviceLink.remoteError.notFound'));
   });
 
+  // #4841 (unit): the existing banner cases only cover stable codes, not a
+  // direct Expo Android DNS error that has bypassed the API wrapper.
+  it('describes Expo Android DNS failure in the connection banner language', () => {
+    const error = 'fetch failed: java.net.UnknownHostException: Unable to resolve host "relay.example.invalid": No address associated with hostname';
+    expect(describeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.transient'));
+  });
+
   it('preserves structured remote error codes for banner classification', () => {
     const text = formatRemoteError(new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device'));
     expect(text).toBe('[ACCESS_REVOKED] access revoked by target device');
@@ -71,6 +99,93 @@ describe('remoteStatus', () => {
       '[REMOTE_DISABLED] remote disabled',
     );
     expect(formatRemoteError(new Error('[NOT_CONNECTED] offline'))).toBe('[NOT_CONNECTED] offline');
+  });
+
+  // Production create-failure formatter, unit: maker:create-session refuses
+  // with binary_not_ready inside the existing precondition envelope. Other
+  // preconditions must still use their original copy.
+  it('renders the no-engine refusal in the current language, including after restoring draft state', async () => {
+    const error = new DeviceLinkError('IPC_ERROR' as never, '[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available');
+    const raw = formatRemoteError(error);
+    const recovered = { creationError: raw };
+    const previousLanguage = i18n.language;
+    try {
+      for (const language of ['zh-CN', 'en']) {
+        await i18n.changeLanguage(language);
+        const description = i18n.t('deviceLink.agentAuth.engineMissing');
+        expect(describeNewSessionError(raw)).toBe(description);
+        expect(describeNewSessionError(recovered)).toBe(i18n.t('session.screen.createFailedNotice', { message: description }));
+        expect(humanizeRemoteError(error)).toBe(description);
+      }
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+    const otherPrecondition = '[PRECONDITION_FAILED] another precondition';
+    expect(describeNewSessionError(otherPrecondition)).toBe(otherPrecondition);
+  });
+
+  // #13990 follow-up (unit): #13990 only exercised the formatter with an
+  // already-chosen name. Exercise the form's inputs, where the original route
+  // and saved draft can identify different computers from the latest submit.
+  it('uses the failed request’s computer from the route, saved draft or submit', () => {
+    const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] binary_not_ready: No engine';
+    const route = newSessionErrorFromRoute({
+      creationError: [creationError], deviceId: 'route-host', deviceName: 'Route Tower',
+    });
+    const restored = newSessionErrorFromOutbox({
+      error: creationError, deviceId: 'saved-host', creation: { deviceName: 'Saved Tower' },
+    });
+    const submitted = newSessionErrorFromSubmit(
+      Object.assign(new Error('[PRECONDITION_FAILED] binary_not_ready: No engine'), { code: 'IPC_ERROR' }),
+      'active-host', 'Submit Tower',
+    );
+    const expected = (name: string) => i18n.t('deviceLink.agentAuth.engineMissingOnDevice', { deviceName: name });
+    expect(describeNewSessionError(route!)).toBe(
+      i18n.t('session.screen.createFailedNotice', { message: expected('Route Tower') }),
+    );
+    expect(describeNewSessionError(restored!)).toBe(
+      i18n.t('session.screen.createFailedNotice', { message: expected('Saved Tower') }),
+    );
+    expect(describeNewSessionError(submitted)).toBe(expected('Submit Tower'));
+  });
+
+  // #13990 follow-up (unit): a saved draft may carry an unnamed label from a
+  // different locale. Previous formatter tests never passed a picker label or ID.
+  it('only uses a known computer name in remote guidance', () => {
+    const otherLocaleLabel = i18n.getResource('ja', 'common', 'devices.cloudCompanion.unknownDevice');
+    expect(typeof otherLocaleLabel).toBe('string');
+    for (const label of [null, '  ', ' fixture-host ', 'another computer', otherLocaleLabel]) {
+      expect(knownMobileDeviceName('fixture-host', label)).toBeUndefined();
+    }
+    expect(knownMobileDeviceName('fixture-host', ' Fixture Tower ')).toBe('Fixture Tower');
+  });
+
+  it('shows general Pi recovery and identifies the menu as a desktop app option', async () => {
+    await i18n.changeLanguage('en');
+    try {
+      const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] pi_selection_invalid: Could not create the task.';
+      const text = describeNewSessionError({ creationError, deviceName: 'Fixture Tower', recovered: false });
+      expect(text).toContain('The selected Pi version is unavailable on Fixture Tower');
+      expect(text).toContain('Restore a working Pi version on that computer.');
+      expect(text).toContain('In the desktop app, use Settings → About → Manage Pi version.');
+      expect(text).not.toContain('Install an engine');
+      expect(describeNewSessionError({ creationError, deviceName: 'Fixture Tower' }))
+        .toBe(i18n.t('session.screen.createFailedNotice', { message: text }));
+      const unnamed = describeNewSessionError(creationError);
+      expect(unnamed).toContain('on the remote computer');
+      expect(unnamed).toContain('In the desktop app, use Settings → About → Manage Pi version.');
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+    }
+  });
+
+  it.each([
+    '[NOT_CONNECTED] offline',
+    '[IPC_ERROR] [PRECONDITION_FAILED] Agent runtime is not ready',
+    '[IPC_ERROR] [PRECONDITION_FAILED] MODEL_VISIBILITY_NOT_READY',
+    '[IPC_ERROR] [PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP',
+  ])('leaves the non-engine refusal unchanged: %s', error => {
+    expect(describeNewSessionError({ creationError: error, deviceName: 'Fixture Tower', recovered: false })).toBe(error);
   });
 
   it('recognizes a host refusal because the task is still running', () => {
@@ -146,9 +261,15 @@ describe('remoteStatus', () => {
       expect(connectionIssueHint('version-mismatch')).toContain('Update to the latest version');
       expect(connectionIssueTitle('unstable')).toBe('Connection keeps dropping');
       expect(connectionIssueTitle('device-removed')).toBe('Device removed');
-      expect(connectionIssueHint('device-removed')).toContain('Sign out');
+      // Official removal: the phone rejoins with one tap (2026-11-23), no sign-out.
+      expect(connectionIssueHint('device-removed')).toContain('Rejoin');
     } finally {
       await i18n.changeLanguage(previousLanguage);
     }
   });
+});
+
+it('old phone localizes the precondition sent in the existing IPC_ERROR envelope', () => {
+  const error = new DeviceLinkError('IPC_ERROR' as never, '[PRECONDITION_FAILED] synthetic diagnostic');
+  expect(humanizeRemoteError(error)).toBe(i18n.t('deviceLink.remoteError.preconditionFailed'));
 });

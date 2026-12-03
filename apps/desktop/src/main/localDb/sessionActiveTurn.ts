@@ -29,16 +29,16 @@
  *
  * 写序:started / ended 都是 fire-and-forget 异步写,per-session 一条极简
  * promise 链保证落库顺序(极短 turn 的 ended 不会先于 started 落库,否则会
- * 留下 startedAt > endedAt 的假中断)。链上只有 UPDATE,无读改写。
+ * 留下 startedAt > endedAt 的假中断)。普通写为 UPDATE；桌面静默续跑读旧值后
+ * 条件推进 started，未派发时才按所写的值撤销。
  *
  * ended 落库后广播(2026-07-07 假阳性修复):renderer 的 session 快照(serverSession /
  * sessions 列表缓存)可能是在 turn 飞行中或「done → ended 落库」的空窗里取的,天然
  * 呈 startedAt > endedAt;此前只有用户点「忽略」的 ack 路径会广播 lastTurnEndedAt
  * patch,正常收尾是静默写 —— 快照永不纠正,导致任务正常结束后切回会话仍弹「应用
- * 退出中断」。现在每次 ended 真正落库后经注入的回调广播 sessions:patched
- * (localDb/ipc/sessions.ts 注入,避免反向 import 成环),renderer 合并后判定自动
- * 熄灭。started 故意**不**广播:它只会把"飞行中"状态推给 renderer 制造更多疑似
- * 中断快照,而真正的中断检测只发生在重启后的全量读,不需要实时 started。
+ * 退出中断」。结束时间落库后由注入的回调发出 sessions:patched，使用同一行的
+ * 开始和结束时间校正缓存中的中断状态与旧自动化告警。轮次开始时无需单独推送，
+ * 真正的中断检测在重启后的全量读取中完成。
  *
  * 写入范围:本机与 SSH remote(session.remoteHostId 非空)会话都写 —— 后者
  * session 行在本地 DB、事件流走本进程,只是 agent 跑在远端;device-link 被控
@@ -49,9 +49,11 @@
  * durable 启动入口把本次失败返回调用方,用于在 provider 启动前确认落盘。
  */
 
+import type { AgentEvent } from '@cindy/maker-core';
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 
-import { getDbClient } from './client/current';
+import type { DbClient } from './client/DbClient.js';
+import { getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
 import {
   getSessionInterruptionBootAt,
@@ -113,14 +115,19 @@ export function isEndedWriteSuppressed(): boolean {
  * 因为 ipc/sessions.ts 已 import 本模块(ack 路径),反向依赖会成环;注入也让单测
  * 无需 mock electron。回调异常吞掉,绝不影响写链。
  */
-let _onTurnEndedPersisted:
-  | ((sessionId: string, endedAt: number, context: unknown) => void)
-  | null = null;
+const turnTimingFields = {
+  activeTurnStartedAt: sessions.activeTurnStartedAt,
+  lastTurnEndedAt: sessions.lastTurnEndedAt,
+};
+type PersistedTurnTiming = { activeTurnStartedAt: number | null; lastTurnEndedAt: number | null };
+type TurnEndedListener = (sessionId: string, patch: PersistedTurnTiming & { lastTurnEndedAt: number }, context: unknown) => void;
+
+let _onTurnEndedPersisted: TurnEndedListener | null = null;
 let _captureTurnEndedPersistedContext: (() => unknown) | null = null;
 
 /** 注入 ended 落库后的广播回调(传 null 清除;测试与 registerSessionIpc 用)。 */
 export function setOnSessionTurnEndedPersisted(
-  fn: ((sessionId: string, endedAt: number, context: unknown) => void) | null,
+  fn: TurnEndedListener | null,
   captureContext: (() => unknown) | null = null,
 ): void {
   _onTurnEndedPersisted = fn;
@@ -138,10 +145,13 @@ function captureTurnEndedPersistedContext(): unknown {
   }
 }
 
-function notifyTurnEndedPersisted(sessionId: string, endedAt: number, context: unknown): void {
-  if (!_onTurnEndedPersisted) return;
+function notifyTurnEndedPersisted(sessionId: string, row: PersistedTurnTiming | undefined, context: unknown): void {
+  if (!_onTurnEndedPersisted || row?.lastTurnEndedAt == null) return;
   try {
-    _onTurnEndedPersisted(sessionId, endedAt, context);
+    _onTurnEndedPersisted(sessionId, {
+      activeTurnStartedAt: row.activeTurnStartedAt,
+      lastTurnEndedAt: row.lastTurnEndedAt,
+    }, context);
   } catch (notifyErr) {
     log.warn('onTurnEndedPersisted notify failed', {
       sessionId,
@@ -150,12 +160,42 @@ function notifyTurnEndedPersisted(sessionId: string, endedAt: number, context: u
   }
 }
 
-/** started / ended 的 per-session 写链:只做 UPDATE 排队保序,无读改写。 */
+/** 按任务串行化起止标记和静默续跑的条件撤销。 */
 const _writeChains = new Map<string, Promise<void>>();
 // Captured synchronously at the running edge, before either durable queue can
 // stall. Notification delivery uses this turn boundary when its DB preview is
 // unavailable; a later turn must never inherit the previous turn's dedupe key.
-const _notificationTurns = new Map<string, { startedAt: number; sequence: number; endedAt?: number }>();
+interface NotificationTurn {
+  startedAt: number;
+  sequence: number;
+  endedAt?: number;
+}
+
+interface SilentContinuationMarker {
+  instanceId: string;
+  generation: number;
+  getOwnerDb(): DbClient | null;
+  writtenDb: DbClient;
+  startedAt: number;
+  previousStartedAt: number | null;
+  logicalStartedAt: number | null;
+  logicalEndedAt: number | null;
+  product: NotificationTurn | undefined;
+  endedAt?: number;
+  hideProjection?: boolean;
+  locallySettled?: boolean;
+  previous?: SilentContinuationMarker;
+  stopRollbackRetry?: () => void;
+}
+const continuationMarkers = new Map<string, SilentContinuationMarker>();
+type MarkerTerminal = Pick<AgentEvent, 'sessionInstanceId' | 'sessionTurnGeneration' | 'turnScope'>;
+
+function retireContinuationMarker(sessionId: string): void {
+  continuationMarkers.get(sessionId)?.stopRollbackRetry?.();
+  continuationMarkers.delete(sessionId);
+}
+
+const _notificationTurns = new Map<string, NotificationTurn>();
 let _notificationTurnSequence = 0;
 
 export function getSessionNotificationTurnSignal(sessionId: string): { id: string; fallbackEventId: string; ended: boolean } | undefined {
@@ -213,6 +253,7 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean): Promise<v
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
+  retireContinuationMarker(sessionId);
   _notificationTurns.set(sessionId, { startedAt, sequence: ++_notificationTurnSequence });
   return chainWrite(sessionId, async () => {
     try {
@@ -234,6 +275,172 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean): Promise<v
 }
 
 /**
+ * Record a new durable segment without allocating a product notification turn.
+ * Only an UPDATE that actually lands yields a receipt for conditional undo.
+ */
+export async function markSessionSilentContinuationStarted(
+  sessionId: string,
+  instanceId: string,
+  generation: number,
+  getOwnerDb: () => DbClient | null,
+  isCurrent: () => boolean,
+  warn: (error: unknown) => void,
+): Promise<(() => void) | undefined> {
+  if (isEndedWriteSuppressed()) return;
+  const startedAt = Date.now();
+  const product = _notificationTurns.get(sessionId);
+  let marker: SilentContinuationMarker | undefined;
+  await chainWrite(sessionId, async () => {
+    try {
+      const db = getOwnerDb();
+      if (!db || !isCurrent() || _notificationTurns.get(sessionId) !== product) return;
+      const [prior] = await db.drizzle.select({
+        start: sessions.activeTurnStartedAt, end: sessions.lastTurnEndedAt,
+      }).from(sessions).where(eq(sessions.id, sessionId));
+      const current = getOwnerDb();
+      if (!current || !isCurrent() || _notificationTurns.get(sessionId) !== product) return;
+      if (!prior) {
+        warn('marker row not available');
+        return;
+      }
+      const result = await current.drizzle.update(sessions)
+        .set({ activeTurnStartedAt: startedAt })
+        .where(and(
+          eq(sessions.id, sessionId),
+          sql`${sessions.activeTurnStartedAt} IS ${prior.start}`,
+          sql`${sessions.lastTurnEndedAt} IS ${prior.end}`,
+          lt(sql`COALESCE(${sessions.activeTurnStartedAt}, 0)`, startedAt),
+          lt(sql`COALESCE(${sessions.lastTurnEndedAt}, 0)`, startedAt),
+        )).run();
+      if (result.changes !== 1) {
+        warn('marker row did not advance');
+        return;
+      }
+      const activeDb = getOwnerDb();
+      if (!activeDb || _notificationTurns.get(sessionId) !== product) return;
+      const previous = continuationMarkers.get(sessionId);
+      const sameProduct = previous?.instanceId === instanceId && previous.product === product
+        && previous.startedAt === prior.start && previous.getOwnerDb() === activeDb;
+      const logicalEndedAt = (prior.end ?? 0) >= (prior.start ?? 0) ? prior.end : product?.endedAt ?? prior.end;
+      marker = {
+        instanceId, generation, getOwnerDb, writtenDb: current, startedAt, previousStartedAt: prior.start, product,
+        logicalStartedAt: sameProduct ? previous.logicalStartedAt : prior.start,
+        logicalEndedAt: sameProduct ? previous.logicalEndedAt : logicalEndedAt,
+        hideProjection: !isCurrent(),
+        previous: sameProduct && previous.endedAt !== undefined && !previous.hideProjection ? previous : undefined,
+      };
+      retireContinuationMarker(sessionId);
+      continuationMarkers.set(sessionId, marker);
+    } catch (error) {
+      warn(error);
+    }
+  });
+
+  const written = marker;
+  if (!written) return;
+  const restore = () => {
+    void chainWrite(sessionId, async () => {
+      if (continuationMarkers.get(sessionId) !== written || written.endedAt !== undefined) return;
+      const db = written.getOwnerDb();
+      if (!db) return; // The receipt remains eligible when this account's connection returns.
+      try {
+        const result = await db.drizzle.update(sessions)
+          .set({ activeTurnStartedAt: written.previousStartedAt })
+          .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, written.startedAt))).run();
+        if (continuationMarkers.get(sessionId) !== written) return;
+        retireContinuationMarker(sessionId);
+        if (result.changes === 1 && written.previous) {
+          written.previous.locallySettled = true;
+          continuationMarkers.set(sessionId, written.previous);
+        }
+      } catch (error) {
+        log.warn('silent continuation marker restore failed', {
+          sessionId, error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  };
+  return () => {
+    if (continuationMarkers.get(sessionId) !== written || written.endedAt !== undefined) return;
+    written.stopRollbackRetry ??= onCurrentDbClientInstalled(restore);
+    restore();
+  };
+}
+
+export function noteSilentContinuationSettled(sessionId: string, instanceId: string, generation: number): void {
+  const marker = continuationMarkers.get(sessionId);
+  if (marker?.instanceId === instanceId && marker.generation === generation) marker.locallySettled = true;
+}
+
+export function forgetSilentContinuationProjection(sessionId: string, instanceId: string): void {
+  const marker = continuationMarkers.get(sessionId);
+  if (marker?.instanceId !== instanceId) return;
+  if (marker.endedAt !== undefined) {
+    retireContinuationMarker(sessionId);
+  } else {
+    // Keep the rollback receipt if the failed Session closes before reporting its result.
+    marker.hideProjection = true;
+    marker.previous = undefined;
+  }
+}
+
+export function clearSilentContinuationMarkers(): void {
+  for (const marker of continuationMarkers.values()) marker.stopRollbackRetry?.();
+  continuationMarkers.clear();
+}
+
+export function getSilentContinuationTiming(
+  sessionId: string, persistedStart: number | null, client: DbClient,
+): { startedAt: number | null; endedAt: number | null; settledEndAt?: number | null } | undefined {
+  const marker = continuationMarkers.get(sessionId);
+  if (marker && !marker.hideProjection && marker.startedAt === persistedStart &&
+    marker.getOwnerDb() === client && _notificationTurns.get(sessionId) === marker.product) {
+    const endedAt = marker.logicalEndedAt ?? marker.product?.endedAt ?? null;
+    return { startedAt: marker.logicalStartedAt, endedAt, ...(marker.locallySettled && { settledEndAt: endedAt }) };
+  }
+}
+
+/** Only the exact Session terminal may complete the extra recovery segment. */
+function endSilentContinuation(
+  sessionId: string, event: MarkerTerminal | undefined, observedAt: number,
+  barrier: Promise<unknown>, notifyContext: unknown,
+): boolean {
+  const marker = continuationMarkers.get(sessionId);
+  if (!marker || !event || event.turnScope === 'background' || marker.instanceId !== event.sessionInstanceId ||
+    marker.generation !== event.sessionTurnGeneration) return false;
+  const admittedDb = marker.getOwnerDb() ?? marker.writtenDb;
+  if (marker.endedAt !== undefined) return true;
+  const endedAt = Math.max(observedAt, marker.startedAt);
+  marker.endedAt = endedAt;
+  marker.previous = undefined;
+  marker.stopRollbackRetry?.();
+  // Advertise this write immediately to the existing notification drain. Only
+  // the marked segment waits inside the chain; ordinary terminals retain their order.
+  void chainWrite(sessionId, async () => {
+    await barrier.catch(() => undefined);
+    // A genuine end admitted before teardown may finish on its original file,
+    // like an ordinary end. A replacement connection is usable only for the same account.
+    const db = marker.getOwnerDb() ?? admittedDb;
+    if (_notificationTurns.get(sessionId) !== marker.product) return;
+    try {
+      const [row] = await db.drizzle.update(sessions)
+        .set({ lastTurnEndedAt: sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
+        .where(and(
+          eq(sessions.id, sessionId),
+          eq(sessions.activeTurnStartedAt, marker.startedAt),
+          lt(sql`COALESCE(${sessions.lastTurnEndedAt}, 0)`, marker.startedAt),
+        )).returning(turnTimingFields);
+      if (marker.getOwnerDb()) notifyTurnEndedPersisted(sessionId, row, notifyContext);
+    } catch (error) {
+      log.warn('silent continuation marker end failed', {
+        sessionId, error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+  return true;
+}
+
+/**
  * turn 正常收尾 / 用户确认继续或忽略中断提示:写 last_turn_ended_at。幂等,
  * fire-and-forget。frozen 后 no-op(见 _quitFrozen)。
  *
@@ -247,10 +454,12 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean): Promise<v
  * 在重启后误判为中断。只允许时间戳前进。已完成的当前轮次保留首次结束时刻，
  * 后续重复终态或空闲关闭不会把空闲时间计入本轮耗时；显式确认仍走 MAX 语义。
  */
-export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number): void {
+export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number, event?: MarkerTerminal): void {
   if (isEndedWriteSuppressed()) return;
   const notifyContext = captureTurnEndedPersistedContext();
-  const endedAt = captureSessionTurnEnd(sessionId, Math.min(endedAtOverride ?? Date.now(), Date.now()));
+  const observedAt = Math.min(endedAtOverride ?? Date.now(), Date.now());
+  const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  if (event && endSilentContinuation(sessionId, event, observedAt, Promise.resolve(), notifyContext)) return;
   enqueueEndedWrite(
     sessionId,
     endedAt,
@@ -269,10 +478,14 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
  * freeze 已置位,在调用时刻即被挡,不会经 barrier 漏进来 —— 与文件头「冻结只在
  * 入队时刻判定」的语义一致(barrier 版的"入队时刻"= 本函数调用时刻)。
  */
-export function markSessionTurnEndedAfterBarrier(sessionId: string, barrier: Promise<unknown>): void {
+export function markSessionTurnEndedAfterBarrier(
+  sessionId: string, barrier: Promise<unknown>, event?: MarkerTerminal,
+): void {
   if (isEndedWriteSuppressed()) return;
-  const endedAt = captureSessionTurnEnd(sessionId, Date.now());
+  const observedAt = Date.now();
+  const endedAt = captureSessionTurnEnd(sessionId, observedAt);
   const notifyContext = captureTurnEndedPersistedContext();
+  if (endSilentContinuation(sessionId, event, observedAt, barrier, notifyContext)) return;
   const db = captureMarkerDb();
   void barrier.then(
     () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
@@ -329,19 +542,14 @@ export async function ackSessionTurnEndedIfUnchanged(
         .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, expectedStartedAt)));
       // 读回校验:CAS 未命中(新 turn 已启动)或写失败都算未处置,调用方据此回报 failed。
       const [row] = await db
-        .select({
-          startedAt: sessions.activeTurnStartedAt,
-          endedAt: sessions.lastTurnEndedAt,
-        })
+        .select(turnTimingFields)
         .from(sessions)
         .where(eq(sessions.id, sessionId));
       landed =
-        row?.startedAt === expectedStartedAt &&
-        row.endedAt != null &&
-        row.endedAt >= expectedStartedAt;
-      if (landed && _onTurnEndedPersisted && row?.endedAt != null) {
-        notifyTurnEndedPersisted(sessionId, row.endedAt, notifyContext);
-      }
+        row?.activeTurnStartedAt === expectedStartedAt &&
+        row.lastTurnEndedAt != null &&
+        row.lastTurnEndedAt >= expectedStartedAt;
+      if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (err) {
       log.warn('ackSessionTurnEndedIfUnchanged failed', {
         sessionId,
@@ -370,16 +578,13 @@ function enqueueEndedWrite(
           : sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
         .where(eq(sessions.id, sessionId));
       if (_onTurnEndedPersisted) {
-        // 广播值必须**读回生效值**:MAX 守卫可能保留了比本次 endedAt 更新的已有值
-        // (延后定格写晚入队的场景),盲播本次入参会把 renderer 快照的 ended 回退,
-        // 复活假中断。每 turn 一次的 SELECT,不在事件热路径(规则 10 无影响)。
+        // 读取同一快照中的两个时间戳。MAX 可能保留更新的结束时间，
+        // 侧栏也需要实际的开始时间来判断缓存里的旧自动化失败是否已恢复。
         const [row] = await db
-          .select({ endedAt: sessions.lastTurnEndedAt })
+          .select(turnTimingFields)
           .from(sessions)
           .where(eq(sessions.id, sessionId));
-        if (row?.endedAt != null) {
-          notifyTurnEndedPersisted(sessionId, row.endedAt, notifyContext);
-        }
+        notifyTurnEndedPersisted(sessionId, row, notifyContext);
       }
     } catch (err) {
       log.warn('markSessionTurnEnded failed', {
@@ -735,6 +940,9 @@ function summarizeRecoveryContent(raw: string): string {
 /** 测试专用:重置模块内存态。 */
 export function _resetSessionActiveTurnStateForTests(): void {
   _writeChains.clear();
+  _notificationTurns.clear();
+  clearSilentContinuationMarkers();
+  _notificationTurnSequence = 0;
   _quitFrozen = false;
   _endedWriteSuppressions = 0;
   _onTurnEndedPersisted = null;

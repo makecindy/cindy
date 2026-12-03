@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {sdkSupported,nativeIdentity,detachRuntime,personalBundleId,preparePersonalInput} from '../personal-build/native-capabilities.mjs';
+import {sdkSupported,nativeIdentity,detachRuntime,personalBundleId,preparePersonalInput,preparePersonalCredentials} from '../personal-build/native-capabilities.mjs';
 test('Live Activity SDK gate rejects old/invalid SDKs and accepts newer SDKs',()=>{
  for(const v of ['27.0','27.2','26.9','','invalid']) assert.equal(sdkSupported(v),false,v);
  for(const v of ['27.3','27.3.1','28.0']) assert.equal(sdkSupported(v),true,v);
@@ -87,12 +87,49 @@ test('fixed installation reuses its path and resumes a failed switch with old ru
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'personal-fixed-install-'));
  try {
   const prepare=(v,identity='fixture')=>prepareRuntime({store:path.join(dir,'store'),inputs:{bundleId:'personal-test',version:v},signingIdentity:identity,
-   build:app=>{fs.mkdirSync(app);fs.writeFileSync(path.join(app,'binary'),v);},verifySignature:()=>{}});
+   build:app=>{
+    fs.mkdirSync(app);
+    const binary = path.join(app, 'binary');
+    fs.writeFileSync(binary, v);
+    fs.chmodSync(binary, 0o755);
+   },verifySignature:()=>{}});
   const first=prepare('one'), second=prepare('two');
   const app=path.join(fs.realpathSync(dir),'Applications','Cindy Personal.app');
   const options={isRunning:()=>false,verifySignature:()=>{}};
-  installFixedRuntime(first,app,options);
+  // A supervisor protects its logs and backups with umask 077. The signed copy
+  // must still match the reviewed bundle at both preflight and installation.
+  const previousMask = process.umask();
+  try {
+    if (process.platform === 'darwin') process.umask(0o077);
+    assert.deepEqual(preflightFixedRuntime(first,app,options), {installed:false});
+    assert.equal(fs.existsSync(app), false);
+    installFixedRuntime(first,app,options);
+    if (process.platform === 'darwin') assert.equal(process.umask(), 0o077);
+  } finally { if (process.platform === 'darwin') process.umask(previousMask); }
   assert.deepEqual(preflightFixedRuntime(second,app,{...options,requirement:()=> 'same designated requirement'}),{installed:true,sameRequirement:true});
+  // Only the staged copy fails signature verification. Reject it during the real
+  // restart preflight and leave the running app and install receipt intact.
+  const {restartWithSupervisorLock} = await import('../personal-build/automatic.mjs');
+  const receiptBefore = fs.readFileSync(app+'.personal-install.json');
+  const entriesBefore = fs.readdirSync(path.dirname(app)).sort();
+  const phases = [];
+  let stopped = false, activated = false;
+  await assert.rejects(restartWithSupervisorLock(path.join(dir,'supervisor.lock'),42,{
+    prepare: () => preflightFixedRuntime(second,app,{
+      requirement: () => 'same',
+      verifySignature: candidate => {
+        if (candidate !== app && candidate !== path.join(second.directory,'Cindy.app')) throw Error('candidate copy rejected');
+      },
+    }),
+    observe: () => ({ready:true, pid:42}), stop: () => {stopped=true;},
+    activate: () => {activated=true;}, record: state => phases.push(state.phase),
+  }), /candidate copy rejected/);
+  assert.equal(phases.at(-1),'blocked-before-stop');
+  assert.equal(stopped,false);
+  assert.equal(activated,false);
+  assert.equal(fs.readFileSync(path.join(app,'binary'),'utf8'),'one');
+  assert.deepEqual(fs.readFileSync(app+'.personal-install.json'),receiptBefore);
+  assert.deepEqual(fs.readdirSync(path.dirname(app)).sort(),entriesBefore);
   // Same certificate/bundle ID is insufficient: reject changed designated requirements before quit.
   assert.throws(()=>preflightFixedRuntime(second,app,{...options,requirement:where=>where === app ? 'old' : 'new'}),/signing requirement changed/);
   assert.equal(fs.lstatSync(app).isSymbolicLink(),false);
@@ -201,6 +238,29 @@ test('personal preparation embeds the input helper and propagates build failure'
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
+// Filesystem integration: the input-only fixture cannot catch a Personal runtime
+// that omits the signed caller variant or SwiftPM's labels for the credential prompt.
+test('stages the Personal credential helper together with its localized resources', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-credentials-build-'));
+  try {
+    const app = path.join(root, 'Cindy.app');
+    const binary = 'cindy-macos-remote-credentials';
+    const label = 'CindyRemoteCredentials_CindyRemoteCredentials.bundle/Contents/Resources/labels.json';
+    preparePersonalCredentials(root, app, (cmd, args) => {
+      assert.equal(cmd, 'xcrun');
+      assert.ok(args.includes('-DDESKTOP_INPUT_PERSONAL'));
+      assert.equal(args[args.indexOf('--product') + 1], binary);
+      const output = path.join(args[args.indexOf('--scratch-path') + 1], 'release');
+      fs.mkdirSync(path.dirname(path.join(output, label)), { recursive: true });
+      fs.writeFileSync(path.join(output, binary), 'compiled fixture', { mode: 0o755 });
+      fs.writeFileSync(path.join(output, label), 'labels fixture');
+    });
+    const staged = path.join(app, 'Contents/Resources/tools/remote-desktop');
+    fs.accessSync(path.join(staged, binary), fs.constants.X_OK);
+    assert.equal(fs.readFileSync(path.join(staged, label), 'utf8'), 'labels fixture');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 // Registration is not filesystem retention: even a renamed .bundle can remain registered.
 // Exercise exact bundle-ID selection and the production unregister/register order without system writes.
 test('LaunchServices retirement removes the old path then re-registers the stable installation',async()=>{
@@ -248,6 +308,105 @@ test('registry repair retires managed ad-hoc copies and missing entries without 
  assert.deepEqual(removed,['/state/old.bundle','/missing.app']);
  assert.equal(result.results.filter(r=>r.state==='retained').length,3);
  assert.equal(result.ok,false);
+});
+
+// Regression (2026-11): identical CFBundleVersion across personal builds let PlugInKit keep
+// a retired legacy backup's CindyAgentActivity.appex active over the updated fixed app.
+test('PlugInKit registration parses duplicates, unregisters retired extensions and stops stale widget processes',async()=>{
+ const {parseRegisteredExtensions,appRegistry,reconcileRegistrations,stopExtensionProcesses}=await import('../personal-build/app-registry.mjs');
+ const extId='app.cindy.personal.fixture.agent-activity';
+ const out=[
+  `     ${extId}(42.11.12)\tUUID-1\t2026-11-25 12:56:27 +0000\t/Users/me/Applications/Cindy Personal.app/Contents/PlugIns/CindyAgentActivity.appex`,
+  ` +   ${extId}(42.11.12)\tUUID-2\t2026-11-25 12:28:07 +0000\t/Users/me/Applications/.Cindy Personal.app.previous-old/Contents/PlugIns/CindyAgentActivity.appex`,
+  '     com.other.activity(1.0)\tUUID-3\t2026-11-25 12:00:00 +0000\t/Applications/Other.app/Contents/PlugIns/Other.appex',
+  ' (3 plug-ins)',
+ ].join('\n');
+ assert.deepEqual(parseRegisteredExtensions(out,extId),[
+  '/Users/me/Applications/Cindy Personal.app/Contents/PlugIns/CindyAgentActivity.appex',
+  '/Users/me/Applications/.Cindy Personal.app.previous-old/Contents/PlugIns/CindyAgentActivity.appex',
+ ]);
+ const lsCalls=[], pkCalls=[], stopped=[];
+ const reg=appRegistry(args=>lsCalls.push(args),{
+  runPlugin:args=>{
+   pkCalls.push(args);
+   if(args[0]==='-r' && args[1].includes('already-gone'))throw Object.assign(Error('pluginkit'),{stderr:'remove: no plugin at '+args[1]});
+  },
+  listExtensions:app=>[path.join(app,'Contents/PlugIns/CindyAgentActivity.appex')],
+  stopExtension:ext=>{stopped.push(ext);return [];},
+ });
+ reg.retire('/tmp/old.bundle','/tmp/Personal.app',{refreshExtensions:true});
+ assert.deepEqual(lsCalls,[['-u','/tmp/old.bundle'],['-f','/tmp/Personal.app']]);
+ assert.deepEqual(pkCalls,[
+  ['-r','/tmp/old.bundle/Contents/PlugIns/CindyAgentActivity.appex'],
+  ['-a','/tmp/Personal.app/Contents/PlugIns/CindyAgentActivity.appex'],
+ ]);
+ assert.deepEqual(stopped,[
+  '/tmp/old.bundle/Contents/PlugIns/CindyAgentActivity.appex',
+  '/tmp/Personal.app/Contents/PlugIns/CindyAgentActivity.appex',
+ ]);
+ assert.doesNotThrow(()=>reg.unregisterExtension('/tmp/already-gone.bundle/Contents/PlugIns/CindyAgentActivity.appex'));
+ // Failure in one OS registration subsystem must not skip the other (unregister, register, retire).
+ const partialLs=[], partialPk=[], partialStopped=[];
+ const partial=appRegistry(args=>{
+  partialLs.push(args);
+  if(args[0]==='-f')throw Error('lsregister register failed');
+ },{
+  runPlugin:args=>{
+   partialPk.push(args);
+   if(args[0]==='-r')throw Error('pluginkit timeout');
+  },
+  listExtensions:app=>[path.join(app,'Contents/PlugIns/CindyAgentActivity.appex')],
+  stopExtension:ext=>{partialStopped.push(ext);return [];},
+ });
+ assert.throws(()=>partial.unregister('/tmp/old.bundle'),/pluginkit timeout/);
+ assert.deepEqual(partialLs,[['-u','/tmp/old.bundle']]);
+ assert.deepEqual(partialStopped,['/tmp/old.bundle/Contents/PlugIns/CindyAgentActivity.appex']);
+ assert.throws(()=>partial.register('/tmp/Personal.app',{refreshExtensions:true}),/lsregister register failed/);
+ assert.deepEqual(partialPk,[
+  ['-r','/tmp/old.bundle/Contents/PlugIns/CindyAgentActivity.appex'],
+  ['-a','/tmp/Personal.app/Contents/PlugIns/CindyAgentActivity.appex'],
+ ]);
+ assert.deepEqual(partialStopped,[
+  '/tmp/old.bundle/Contents/PlugIns/CindyAgentActivity.appex',
+  '/tmp/Personal.app/Contents/PlugIns/CindyAgentActivity.appex',
+ ]);
+ assert.throws(()=>partial.retire('/tmp/old.bundle','/tmp/Personal.app'),/pluginkit timeout; lsregister register failed/);
+ const killed=[];
+ const pids=stopExtensionProcesses('/apps/.old/Contents/PlugIns/CindyAgentActivity.appex',{
+  listProcesses:()=>[
+   '  101 /apps/.old/Contents/PlugIns/CindyAgentActivity.appex/Contents/MacOS/CindyAgentActivity',
+   '  202 /apps/Cindy Personal.app/Contents/PlugIns/CindyAgentActivity.appex/Contents/MacOS/CindyAgentActivity',
+   '  303 /usr/bin/grep /apps/.old/Contents/PlugIns/CindyAgentActivity.appex',
+  ].join('\n'),
+  kill:(pid,sig)=>killed.push([pid,sig]),
+ });
+ assert.deepEqual(pids,[101]);
+ assert.deepEqual(killed,[[101,'SIGTERM']]);
+ const extRemoved=[], appRegistered=[];
+ const reconciled=reconcileRegistrations('/fixed.app',{
+  paths:[],
+  extensionPaths:[
+   '/fixed.app/Contents/PlugIns/CindyAgentActivity.appex',
+   '/state/old.bundle/Contents/PlugIns/CindyAgentActivity.appex',
+   '/missing.app/Contents/PlugIns/CindyAgentActivity.appex',
+   '/foreign.app/Contents/PlugIns/CindyAgentActivity.appex',
+   '/running.app/Contents/PlugIns/CindyAgentActivity.appex',
+  ],
+  listExtensions:app=>[path.join(app,'Contents/PlugIns/CindyAgentActivity.appex')],
+  canonical:p=>{if(p.startsWith('/missing.app'))throw Object.assign(Error('missing'),{code:'ENOENT'});return p;},
+  managed:copy=>copy.startsWith('/state/'),
+  sameBundle:copy=>copy!=='/foreign.app',
+  isRunning:copy=>copy==='/running.app',
+  verify:copy=>{if(copy!=='/fixed.app')throw Error('certificate differs');},
+  registry:{unregister:()=>{},unregisterExtension:ext=>extRemoved.push(ext),register:app=>appRegistered.push(app)},
+ });
+ assert.deepEqual(extRemoved,[
+  '/state/old.bundle/Contents/PlugIns/CindyAgentActivity.appex',
+  '/missing.app/Contents/PlugIns/CindyAgentActivity.appex',
+ ]);
+ assert.deepEqual(appRegistered,['/fixed.app']);
+ assert.equal(reconciled.results.filter(r=>r.kind==='extension' && r.state==='retained').length,2);
+ assert.equal(reconciled.ok,false);
 });
 
 test('late Forge build cannot open a fixed app after its waiter or supervisor gave up', async t => {

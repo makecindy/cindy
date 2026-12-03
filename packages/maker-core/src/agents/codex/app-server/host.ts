@@ -26,9 +26,10 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
-import type { CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
+import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
 import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
+import type { CodexResponseTiming } from './response-timing.js';
 import type { Transport } from './transport.js';
 import {
   Method,
@@ -105,6 +106,10 @@ const SUBSCRIBED_METHODS = [
   'item/autoApprovalReview/started',
   'item/autoApprovalReview/completed',
   'guardianWarning',
+  // One per model response, sent as the response completes and before any tool it
+  // called runs: the only end-of-response boundary on every thread (raw response events
+  // only reach threads started with them). Read for the speed clock; the payload is unused.
+  'turn/moderationMetadata',
   'warning',                         // thread 级提示 (如 WebSocket 回退到 HTTPS)
   'error',
 ] as const;
@@ -115,7 +120,6 @@ const NOTIFICATIONS_TO_OPT_OUT = [
   'item/fileChange/outputDelta',
   // 以下高频通知全仓无消费方 (client 只会落一条 unhandled notification 日志, 实测合计
   // ~2万条/天)。要消费其中任一项时, 先从这里移除再加进 SUBSCRIBED_METHODS。
-  'turn/moderationMetadata',
   'mcpServer/startupStatus/updated',
   'remoteControl/status/changed',
   'item/commandExecution/terminalInteraction',
@@ -131,6 +135,12 @@ const TURN_STATUSES: ReadonlySet<string> = new Set<TurnStatus>(['completed', 'in
  * 工具生命周期, 不能当它没发生过。
  */
 export const ITEM_OMITTED_METHOD = 'cindy/item/omitted';
+
+/**
+ * Cindy 本地合成的通知: 一次模型响应由服务端报告的生成耗时, 读自 Codex 的计时 trace 行
+ * (见 response-timing.ts)。只用于显示速度。
+ */
+export const RESPONSE_TIMING_METHOD = 'cindy/response/timing';
 
 export interface ItemOmittedParams {
   threadId: string;
@@ -174,6 +184,10 @@ export interface ThreadEventHandlers {
   itemCompleted?: (params: ItemCompletedNotification['params']) => void;
   /** item/* 通知因超过单行上限被丢弃正文, 见 ITEM_OMITTED_METHOD。 */
   itemOmitted?: (params: ItemOmittedParams) => void;
+  /** A model response completed (`turn/moderationMetadata`); only its turn is read. */
+  responseCompleted?: (params: { threadId: string; turnId: string }) => void;
+  /** Server-reported generation time of one response, see RESPONSE_TIMING_METHOD. */
+  responseTiming?: (params: CodexResponseTiming) => void;
   /** 正文的逐段增量；item/completed 仍会下发最终全文做权威校准。 */
   agentMessageDelta?: (params: AgentMessageDeltaNotification['params']) => void;
   /** Codex native update_plan snapshots. */
@@ -269,6 +283,8 @@ export interface ThreadSubscription {
 }
 
 export interface AppServerHostOptions {
+  /** Prepare the catalog immediately before each concrete local launch. */
+  prepareNativeRequestCatalog?: () => Promise<CodexNativeRequestCatalog>;
   /** Applied before the host becomes ready, and reapplied after every transport restart. */
   externalAuth?: CodexExternalAuth;
   /** Required for every cross-home runtime, including gateway-only routes. */
@@ -278,7 +294,7 @@ export interface AppServerHostOptions {
    * 本地 codex 用 `createStdioTransport({binaryPath, cwd, env, extraArgs})`,
    * 远端 codex 用 `createSshDaemonTransport({remoteHost, ...})` (P2)。
    */
-  createTransport: (modelProvider?: string) => Transport;
+  createTransport: (modelProvider?: string, catalogArgs?: string[]) => Transport;
   /** Local proxy hosts can align the process default with their task's provider. */
   supportsModelProviderSelection?: boolean;
   defaultModelProviderId?: string;
@@ -399,6 +415,7 @@ export class AppServerHost {
   /** 同次 ensureStarted 并发调用共享一个 init Promise (避免重复 spawn)。 */
   private startPromise: Promise<InitializeResponse> | null = null;
   private modelProvider: string | undefined;
+  private nativeRequestCatalog?: { client: AppServerClient; catalog: CodexNativeRequestCatalog };
   private nativeInitializationEpoch = 0;
 
   private readonly subscribers = new Map<string, ThreadEventHandlers>();
@@ -460,6 +477,12 @@ export class AppServerHost {
 
   isCodexProxyActive(): boolean {
     return this.opts.codexProxyActive === true;
+  }
+
+  getNativeRequestCatalog(): CodexNativeRequestCatalog {
+    const binding = this.nativeRequestCatalog;
+    return binding && binding.client === this.client && !this.shuttingDown
+      ? binding.catalog : { kind: 'unconfirmed' };
   }
 
   getDefaultModelProviderId(): string | undefined {
@@ -726,13 +749,19 @@ export class AppServerHost {
     nativeAttempt = 0,
     nativeEpoch = this.nativeInitializationEpoch,
   ): Promise<InitializeResponse> {
+    let catalog: CodexNativeRequestCatalog = { kind: 'unconfirmed' };
     const client = new AppServerClient({
-      createTransport: () => this.opts.createTransport(this.modelProvider),
+      createTransport: () => catalog.kind === 'pinned'
+        ? this.opts.createTransport(this.modelProvider, catalog.extraArgs)
+        : this.opts.createTransport(this.modelProvider),
       logger: this.opts.logger,
       onTransportError: (err) => {
         // Keep the shared startPromise while recovering this one pre-protocol
         // failure. Every other transport error retains the normal host lifecycle.
         if (!client.nativeSqliteInitializationFailed()) this.handleTransportError(err);
+      },
+      onResponseTiming: (timing) => {
+        if (this.client === client) this.routeNotification(RESPONSE_TIMING_METHOD, timing);
       },
       onOversizedNotification: (notification) => {
         const handled = this.handleOversizedNotification(notification);
@@ -743,6 +772,7 @@ export class AppServerHost {
       captureCredentialGeneration: this.opts.captureCredentialGeneration,
     });
     this.client = client;
+    this.nativeRequestCatalog = undefined;
 
     if (this.externalAuth) {
       client.setRequestHandler(CODEX_EXTERNAL_AUTH_REFRESH, async (params) => {
@@ -924,6 +954,17 @@ export class AppServerHost {
       }
     });
 
+    if (this.opts.prepareNativeRequestCatalog) {
+      try {
+        catalog = await this.opts.prepareNativeRequestCatalog() ?? { kind: 'unconfirmed' };
+      } catch {
+        // Catalog evidence is optional for ordinary native startup.
+      }
+      if (this.client !== client || this.retired || this.shuttingDown) {
+        throw new Error('Codex catalog preparation finished after app-server shutdown');
+      }
+    }
+
     // start() = create transport + wire onLine/onStderr/onClose. 必须在所有
     // onNotification/setRequestHandler 之后, 在 initialize() 之前。等价于原版
     // 的 client.spawnProcess()。
@@ -958,6 +999,22 @@ export class AppServerHost {
       await this.externalAuth.authenticate((method, params) => client.request(method, params, { timeoutMs: 10_000 }));
       if (this.client !== client || this.shuttingDown || this.retired) {
         throw new Error('Codex account authentication host has retired');
+      }
+    }
+    if (catalog.kind !== 'unconfirmed') {
+      try {
+        // Check native configuration once at startup. A later config/read
+        // cannot turn missing launch evidence into an attested default.
+        const { config } = await client.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { includeLayers: false }, { timeoutMs: 5_000 },
+        );
+        const expectedPath = catalog.kind === 'pinned' ? catalog.catalogPath : null;
+        if (config?.model_catalog_json === expectedPath
+          && this.client === client && !this.shuttingDown && !this.retired) {
+          this.nativeRequestCatalog = { client, catalog };
+        }
+      } catch {
+        // Leave the startup catalog unconfirmed.
       }
     }
     this.logger.info('shared app-server up', {
@@ -1972,6 +2029,8 @@ export class AppServerHost {
       case 'item/updated': fn = handlers.itemUpdated as (p: never) => void; break;
       case 'item/completed': fn = handlers.itemCompleted as (p: never) => void; break;
       case ITEM_OMITTED_METHOD: fn = handlers.itemOmitted as (p: never) => void; break;
+      case 'turn/moderationMetadata': fn = handlers.responseCompleted as (p: never) => void; break;
+      case RESPONSE_TIMING_METHOD: fn = handlers.responseTiming as (p: never) => void; break;
       case 'item/agentMessage/delta': fn = handlers.agentMessageDelta as (p: never) => void; break;
       case 'turn/plan/updated': fn = handlers.turnPlanUpdated as (p: never) => void; break;
       case 'item/reasoning/summaryTextDelta': fn = handlers.reasoningSummaryTextDelta as (p: never) => void; break;
