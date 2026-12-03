@@ -142,6 +142,23 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalledOnce();
   });
 
+  it('defers an immediate retirement when only background work is running (no turn guard to rely on)', async () => {
+    const { session, handle, queue, seen, idle } = liveTurn();
+    let backgroundTasks: unknown[] = [{ id: 'bg-cross-turn' }];
+    (handle as { listBackgroundTasks: () => unknown[] }).listBackgroundTasks = () => backgroundTasks;
+    await session.send('turn that already ended');
+    idle();
+    queue.push({ type: 'done', data: { status: 'completed' }, source: 'pi' });
+    // 等终态被消费（回合真正收口），这才会走进立即关停分支；用 seen 计数作信号，
+    // status==='active' 恒真不能当收口证据。
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(handle.close).not.toHaveBeenCalled();
+    backgroundTasks = [];
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(handle.close).toHaveBeenCalledOnce();
+  });
+
   it('keeps a failed tool caller alive until its reply and product terminal are consumed', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     await session.send('update and report', { turnAttemptToken: 7 });

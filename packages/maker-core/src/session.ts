@@ -1865,7 +1865,11 @@ export class Session {
     }
     if (this.hasUnsettledTurn() || this.sendReservation !== null
       || this.hostTurnLeases.size > 0
-      || this.retirementContinuationGeneration === this.turnGeneration) {
+      || this.retirementContinuationGeneration === this.turnGeneration
+      // 后台任务/待唤醒续延在跑时同样延后：立即关停分支不得绕过后台守卫，
+      // 否则回合已收口但后台仍在跑的会话会被 close() 终止在跑工作。
+      || this.listBackgroundTasks().length > 0
+      || this.countPendingWakeContinuations() > 0) {
       return 'deferred';
     }
     await this.close();
