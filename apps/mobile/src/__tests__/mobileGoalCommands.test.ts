@@ -146,9 +146,6 @@ function existingHarness(args = 'target') {
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
-    readSendButtonOrigin: () => null, sendButtonRef: { current: null },
-    inboxCelebrationRowKey: noop, markInboxDisposition: noop, trackMobileOutboxReplyDisposition: noop,
-    armReplyInboxClearWatch: noop, settleMobileOutboxReplyDisposition: noop,
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });

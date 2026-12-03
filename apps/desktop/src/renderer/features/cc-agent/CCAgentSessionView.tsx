@@ -263,7 +263,6 @@ import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
-import type { InboxClearOrigin } from './sidebar/inboxClearCelebration';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
 import { resolveSessionInterruptCandidate } from './sessionInterruptBannerModel';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
@@ -2024,7 +2023,6 @@ function CCAgentSessionContent({
     onDeferredAccepted?: () => void;
     literalText?: boolean;
     resolveSubmission?: (accepted: boolean) => void;
-    sendOrigin?: InboxClearOrigin;
   } | null>(null);
 
   useEffect(() => () => {
@@ -4818,14 +4816,10 @@ function CCAgentSessionContent({
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined ||
               pending.onRemoteOptimisticFailure !== undefined ||
-              pending.onDeferredAccepted !== undefined ||
-              pending.sendOrigin !== undefined
+              pending.onDeferredAccepted !== undefined
               ? {
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
-                  ...(pending.deliveryMode !== 'steer' && session?.status !== 'archived' && pending.sendOrigin
-                    ? { sendOrigin: pending.sendOrigin }
-                    : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -5066,7 +5060,6 @@ function CCAgentSessionContent({
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
-        sendOrigin?: InboxClearOrigin;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -5395,7 +5388,6 @@ function CCAgentSessionContent({
             ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
             : {}),
           ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
-          ...(opts?.sendOrigin ? { sendOrigin: opts.sendOrigin } : {}),
         };
         setFolderPickerOpen(true);
         return submission;
@@ -5492,9 +5484,6 @@ function CCAgentSessionContent({
           ? { onRemoteOptimisticFailure: opts.onRemoteOptimisticFailure }
           : {}),
         ...(opts?.onDeferredAccepted ? { onDeferredAccepted: opts.onDeferredAccepted } : {}),
-        ...(deliveryMode !== 'steer' && session.status !== 'archived' && opts?.sendOrigin
-          ? { sendOrigin: opts.sendOrigin }
-          : {}),
         // 输入框在返回 false 时会原样恢复草稿:标注烧录失败可安全中止(见 SendMessageOpts)。
         ...(opts?.annotationBurnFailure
           ? { annotationBurnFailure: opts.annotationBurnFailure }

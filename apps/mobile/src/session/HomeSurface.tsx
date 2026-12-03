@@ -2,24 +2,15 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { projectOrcaQuestionRows, useOrcaQuestionRows } from './orcaQuestionRows';
+import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
 import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
-import { ConfettiBurst } from '@/components/ConfettiBurst';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
-import {
-  clearMobileInboxCelebrationContext,
-  observeInboxClear,
-  publishMobileInboxCelebrationContext,
-  subscribeInboxDispositions,
-  type InboxClearOrigin,
-  type InboxDisposition,
-} from './inboxClearCelebration';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
@@ -484,7 +475,6 @@ function estimateHomeProjectChildHeight(
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
 type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
 const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
-const EMPTY_INBOX_PENDING_KEYS: readonly string[] = [];
 
 type ProjectHeaderLayout = { height: number; key: string; y: number };
 
@@ -2920,10 +2910,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       : null),
     [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys],
   );
-  const inboxPendingKeys = useMemo(
-    () => inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.map(row => row.key) ?? EMPTY_INBOX_PENDING_KEYS,
-    [inboxSectionsRaw],
-  );
+  const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
     () => {
       const regular = buildHomeSections(filteredHome, groupByProject, pinnedCollapsed, {
@@ -4140,167 +4127,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     ? nativeHeaderHeight + (headerHeight ?? 0)
     : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
-  const inboxPendingHeaderRef = useRef<ViewInstance>(null);
   const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
-  const inboxBaseEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxNarrowFiltered;
-  const inboxCelebrationEligible = inboxBaseEligible && screenFocused && active && homeAppActive;
-  const liveInboxPendingInputsRef = useRef({
-    deviceModels,
-    selectedDeviceId,
-    projectAliases,
-    scheduleIndex,
-    ownedSharedTasks,
-    contentFilters,
-    orcaLeadFollowingKeys,
-    unnamedLabel: t('session.menu.unnamedTitle'),
-  });
-  liveInboxPendingInputsRef.current = {
-    deviceModels,
-    selectedDeviceId,
-    projectAliases,
-    scheduleIndex,
-    ownedSharedTasks,
-    contentFilters,
-    orcaLeadFollowingKeys,
-    unnamedLabel: t('session.menu.unnamedTitle'),
-  };
-  const readLiveInboxPendingKeys = useCallback((): readonly string[] => {
-    const inputs = liveInboxPendingInputsRef.current;
-    const now = Date.now();
-    const liveSessions = remoteSessionStore.getHomeSessions();
-    const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(liveSessions, remoteSessionStore);
-    const liveHomeSessions = excludeOrcaWorkerSessions(liveSessions, visibleWorkers);
-    const liveActivities = new Map<string, RemoteSessionLiveActivity>();
-    const liveRunningIds = new Set<string>();
-    for (const session of liveHomeSessions) {
-      const activity = remoteSessionStore.getSessionLiveActivity(session.id);
-      if (activity) liveActivities.set(session.id, activity);
-      if (remoteSessionStore.isSessionRunning(session.id)
-        || activity?.phase === 'running'
-        || inputs.scheduleIndex.get(session.id)?.running) {
-        liveRunningIds.add(session.id);
-      }
-    }
-    const presentation = buildMobileHomePresentation({
-      inboxMode: true,
-      projectAliases: inputs.projectAliases,
-      devices: inputs.deviceModels,
-      liveActivityIndex: liveActivities,
-      messagePreviewIndex: new Map<string, string>(),
-      pendingInteractionIndex: pendingCounts,
-      scheduleIndex: inputs.scheduleIndex,
-      searchQuery: '',
-      selectedDeviceId: inputs.selectedDeviceId,
-      sessions: liveHomeSessions,
-      statusFilter: 'all',
-      unnamedLabel: inputs.unnamedLabel,
-    });
-    const livePriorityItems = mobileHomeSessionItems(presentation);
-    const livePriorityContext = collectInboxHomePriorityContext(
-      livePriorityItems,
-      liveRunningIds,
-      homeViewedPriorityHold,
-    );
-    const liveSharedGroup = splitSharedHomeGroup(presentation, inputs.ownedSharedTasks, {
-      sessions: liveHomeSessions,
-      searchQuery: '',
-      statusFilter: 'all',
-    });
-    const liveFilteredHome = applyHomeContentFilters(liveSharedGroup.home, inputs.contentFilters, now);
-    const sections = buildInboxHomeSections(
-      liveFilteredHome,
-      EMPTY_INBOX_COLLAPSED,
-      livePriorityContext,
-      now,
-      inputs.orcaLeadFollowingKeys,
-    );
-    return sections.find(section => section.key === 'inbox-inbox')?.data.map(row => row.key) ?? EMPTY_INBOX_PENDING_KEYS;
-  }, []);
-  const inboxCelebrationTokenRef = useRef<symbol | null>(null);
-  if (!inboxCelebrationTokenRef.current) inboxCelebrationTokenRef.current = Symbol('HomeSurface');
-  const inboxCelebrationScope = JSON.stringify([
-    selectedDeviceId,
-    preferenceOwner,
-    accountGeneration,
-    hideAutomations,
-    hideTaskCreated,
-    effectiveTeammateFilter === 'none',
-    inboxCelebrationEligible,
-  ]);
-  useLayoutEffect(() => {
-    publishMobileInboxCelebrationContext(inboxCelebrationTokenRef.current!, {
-      accountGeneration,
-      eligible: inboxBaseEligible,
-      homeObserving: inboxCelebrationEligible,
-      readLivePendingKeys: readLiveInboxPendingKeys,
-    });
-  }, [accountGeneration, inboxBaseEligible, inboxCelebrationEligible, inboxCelebrationScope, readLiveInboxPendingKeys]);
-  useEffect(() => {
-    const token = inboxCelebrationTokenRef.current!;
-    return () => clearMobileInboxCelebrationContext(token);
-  }, []);
-  const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
-  const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
-  const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());
-  const [inboxDispositionRevision, setInboxDispositionRevision] = useState(0);
+  const lastInboxPendingCountRef = useRef(inboxPendingCount);
   const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
-  const [inboxCelebration, setInboxCelebration] = useState<{
-    scope: string; nonce: number; origin: InboxClearOrigin;
-  } | null>(null);
-  const inboxCelebrationFallbackRef = useRef({ screenWidth, screenHeight, chromeHeight });
-  inboxCelebrationFallbackRef.current = { screenWidth, screenHeight, chromeHeight };
-  useEffect(() => subscribeInboxDispositions(() => setInboxDispositionRevision(value => value + 1)), []);
   useLayoutEffect(() => {
-    const scopeChanged = lastInboxCelebrationScopeRef.current !== inboxCelebrationScope;
-    if (scopeChanged || !inboxCelebrationEligible) {
-      lastInboxCelebrationScopeRef.current = inboxCelebrationScope;
-      lastInboxPendingKeysRef.current = inboxPendingKeys;
-      inboxDeparturesRef.current.clear();
-      if (scopeChanged) setInboxCelebration(null);
-      return;
-    }
-    const previousKeys = lastInboxPendingKeysRef.current;
-    if (inboxPendingKeys.length > 0 && previousKeys.length === 0) {
+    if (inboxPendingCount > 0 && lastInboxPendingCountRef.current === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the RPC settles.
       setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    lastInboxPendingKeysRef.current = inboxPendingKeys;
-    const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
-    if (clear?.status !== 'success') return;
-    const launch = (origin: InboxClearOrigin) => {
-      if (!clear.skipCelebrationHaptic) playHaptic('success');
-      setInboxCelebration(previous => ({ scope: inboxCelebrationScope, nonce: (previous?.nonce ?? 0) + 1, origin }));
-    };
-    if (clear.origin) {
-      launch(clear.origin);
-      return;
-    }
-    let cancelled = false;
-    const { screenWidth: width, screenHeight: height, chromeHeight: topChrome } = inboxCelebrationFallbackRef.current;
-    const fallbackOrigin: InboxClearOrigin = { x: width / 2, y: Math.min(height * 0.3, topChrome + 80) };
-    const headerNode = inboxPendingHeaderRef.current;
-    if (headerNode?.measureInWindow) {
-      headerNode.measureInWindow((x, y, headerWidth, headerHeight) => {
-        if (cancelled) return;
-        launch(
-          headerWidth > 0 && headerHeight > 0
-            ? { x: x + headerWidth / 2, y: y + headerHeight / 2 }
-            : fallbackOrigin,
-        );
-      });
-    } else {
-      launch(fallbackOrigin);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    inboxCelebrationEligible,
-    inboxCelebrationScope,
-    inboxDispositionRevision,
-    inboxPendingKeys,
-  ]);
+    lastInboxPendingCountRef.current = inboxPendingCount;
+  }, [inboxPendingCount]);
   const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
@@ -4484,8 +4321,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           if (section.key.startsWith('inbox-')) {
             const closed = inboxCollapsed.has(section.key);
             return <Pressable
-              ref={section.key === 'inbox-inbox' ? inboxPendingHeaderRef : undefined}
-              collapsable={section.key === 'inbox-inbox' ? false : undefined}
               testID={`home.${section.key}`}
               accessibilityRole="button"
               accessibilityState={{ expanded: !closed }}
@@ -4664,14 +4499,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         <HomeNewTaskButton bottomInset={insets.bottom} disabled={newSessionDisabled} morph
           onPress={(origin) => openNewSession(undefined, undefined, undefined, origin)} />
       )}
-
-      {inboxCelebrationEligible && inboxCelebration?.scope === inboxCelebrationScope ? (
-        <ConfettiBurst
-          key={inboxCelebration.nonce}
-          origin={inboxCelebration.origin}
-          onDone={() => setInboxCelebration(current => current === inboxCelebration ? null : current)}
-        />
-      ) : null}
 
   </>);
   return (
