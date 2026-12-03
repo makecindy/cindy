@@ -162,7 +162,8 @@ export function useRemoteBotSync(): void {
       const host = byId.get(deviceId);
       if (!host?.online || !relayAvailable || !current()) return;
       if (refreshTasks) taskRefreshes.add(deviceId);
-      const schedule = rosterRefreshes.get(deviceId) ?? createCoalescedRefresh<void>();
+      const existingSchedule = rosterRefreshes.get(deviceId);
+      const schedule = typeof existingSchedule === 'function' ? existingSchedule : createCoalescedRefresh<void>();
       rosterRefreshes.set(deviceId, schedule);
       // A newer invalidation supersedes the active round before it can start attribution reads.
       const epoch = (generations.get(deviceId) ?? 0) + 1;
