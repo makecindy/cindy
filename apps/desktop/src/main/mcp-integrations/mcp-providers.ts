@@ -1298,6 +1298,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return surface;
       },
       sessionQueue: {
+        readExpiredSessionInput: async (id, clientId, senderId) => {
+          const service = tryGetOrcaCollabService();
+          if (!service) throw new Error('Session queue is unavailable');
+          return service.readExpiredSessionInput(id, clientId, senderId);
+        },
         listSessionQueue: async (sessionId: string, callerSessionId?: string) => {
           const target = splitControlTarget(sessionId);
           if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
@@ -1698,6 +1703,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : {}),
       sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
       sendToSession: async ({
+        expiresAtMs,
         device,
         targetSessionId,
         message,
@@ -1793,6 +1799,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             || fast !== undefined;
           const recordCreation = targetSessionId ? null : await captureBotCreatedTaskResponsibility(dispatcherSessionId);
           const result = await svc.sendToSession({
+            ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,
             dispatcherSessionId,

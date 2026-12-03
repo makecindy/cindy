@@ -124,6 +124,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
   return explicitPorts<AgentInputCoordinatorDeps>({
+    now: Date.now,
     mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
