@@ -10010,6 +10010,7 @@
         "deleteDone": "Dados de trabalho movidos para a lixeira",
         "deleteFailed": "Falha ao excluir",
         "pickFailed": "O local selecionado não pode ser usado",
+        "noFileIdentity": "Este disco não fornece identificadores de arquivo, então a biblioteca não pode ser lida nem gravada aqui de forma confiável. Selecione um local em uma unidade local (NTFS / APFS).",
         "installLocationLabel": "Local de armazenamento da biblioteca",
         "installLocationDefault": "Padrão (local gerenciado pelo Cindy)",
         "installLocationPickedPrefix": "Selecionado:",

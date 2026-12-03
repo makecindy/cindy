@@ -9888,6 +9888,7 @@
         "deleteDone": "작업 데이터를 휴지통으로 옮겼습니다",
         "deleteFailed": "삭제 실패",
         "pickFailed": "선택한 위치를 사용할 수 없습니다",
+        "noFileIdentity": "이 디스크는 파일 ID를 제공하지 않아 이곳에서는 라이브러리를 안정적으로 읽고 쓸 수 없습니다. 로컬 드라이브의 위치(NTFS / APFS)를 선택해 주세요.",
         "installLocationLabel": "라이브러리 저장 위치",
         "installLocationDefault": "기본(Cindy 관리 위치)",
         "installLocationPickedPrefix": "선택됨:",

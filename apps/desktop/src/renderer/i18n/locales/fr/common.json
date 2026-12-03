@@ -10010,6 +10010,7 @@
         "deleteDone": "Données de travail déplacées vers la corbeille",
         "deleteFailed": "Échec de la suppression",
         "pickFailed": "L'emplacement sélectionné n'est pas utilisable",
+        "noFileIdentity": "Ce disque ne fournit pas d'identifiants de fichier : la bibliothèque ne peut pas y être lue ou écrite de façon fiable. Choisissez un emplacement sur un disque local (NTFS / APFS).",
         "installLocationLabel": "Emplacement de stockage de la bibliothèque",
         "installLocationDefault": "Par défaut (emplacement géré par Cindy)",
         "installLocationPickedPrefix": "Sélectionné :",

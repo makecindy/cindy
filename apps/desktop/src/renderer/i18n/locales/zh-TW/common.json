@@ -9888,6 +9888,7 @@
         "deleteDone": "作品資料已移入回收站",
         "deleteFailed": "刪除失敗",
         "pickFailed": "所選位置不可用",
+        "noFileIdentity": "此磁碟不提供檔案身分資訊，作品庫無法在這裡可靠讀寫；請選擇本機硬碟上的目錄（NTFS / APFS）",
         "installLocationLabel": "作品庫儲存位置",
         "installLocationDefault": "預設（Cindy 管理的位置）",
         "installLocationPickedPrefix": "已選擇：",

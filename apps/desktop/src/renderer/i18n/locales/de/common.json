@@ -9932,6 +9932,7 @@
         "deleteDone": "Arbeitsdaten in den Papierkorb verschoben",
         "deleteFailed": "Löschen fehlgeschlagen",
         "pickFailed": "Der ausgewählte Speicherort ist nicht nutzbar",
+        "noFileIdentity": "Dieser Datenträger stellt keine Datei-IDs bereit, daher kann die Bibliothek hier nicht zuverlässig gelesen und geschrieben werden. Wähle einen Speicherort auf einem lokalen Laufwerk (NTFS / APFS).",
         "installLocationLabel": "Speicherort der Bibliothek",
         "installLocationDefault": "Standard (von Cindy verwalteter Speicherort)",
         "installLocationPickedPrefix": "Ausgewählt:",
