@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { BotGroupChangedPayload, BotGroupSummary } from '../../../../shared/botGroupChat';
-import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups } from '../botGroupStore';
+import type { BotGroupChangedPayload, BotGroupDetail, BotGroupSummary } from '../../../../shared/botGroupChat';
+import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests, startBotGroupSync, subscribeBotGroups, syncBotGroupSummaryFromDetail } from '../botGroupStore';
 import { getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotLastReadAt, markBotRead, resetBotReadStateForTests, startBotReadStateSync, getBotReadStateSyncStatus } from '../botReadState';
@@ -269,6 +269,63 @@ describe('group list mirror', () => {
     refreshBotGroups();
     await vi.advanceTimersByTimeAsync(0);
     expect(getBotGroupListSnapshot().groups[0]!.name).toBe('周末出游');
+    stop();
+  });
+
+  // Regression: when main reports a 429 cooldown deadline (retryAt), sidebar list retries
+  // and passive push bursts must wait until that deadline instead of hammering listBotGroups.
+  it('waits until retryAt when listBotGroups fails with a rate-limit deadline', async () => {
+    const retryAt = Date.now() + 60_000;
+    listBotGroups
+      .mockResolvedValueOnce({ ok: false, errorCode: 'CHAT_UNAVAILABLE', message: '', retryAt })
+      .mockResolvedValueOnce({ ok: true, groups: [summary('恢复后群聊')] });
+    const stop = startBotGroupSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+    push({ groupId: 'g1', change: 'messages' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(54_999);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(listBotGroups).toHaveBeenCalledTimes(2);
+    expect(getBotGroupListSnapshot().groups[0]!.name).toBe('恢复后群聊');
+    stop();
+  });
+
+  // Regression: cold-started archived groups carry empty members from listGroups(); opening one
+  // hydrates its summary from getBotGroup() detail so BotGroupSettingsDrawer shows owner/unarchive controls.
+  it('hydrates an archived group summary from loaded detail without leaking detail-only fields', async () => {
+    listBotGroups.mockResolvedValueOnce({
+      ok: true,
+      groups: [{ ...summary('已归档群'), serverBacked: true, archived: true, members: [] }],
+    });
+    const stop = startBotGroupSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupListSnapshot().groups[0]!.members).toEqual([]);
+
+    const detail: BotGroupDetail = {
+      ...summary('已归档群'),
+      serverBacked: true,
+      archived: true,
+      selfActorId: 'self-1',
+      members: [{
+        botId: 'self-1', actorId: 'self-1', actorKind: 'human', isSelf: true, role: 'owner',
+        name: 'Me', avatar: '', avatarColor: 'violet', status: 'active',
+      }],
+      messages: [],
+      hasMoreBefore: false,
+      plans: [],
+      round: { status: 'idle', speakers: [], canContinue: false },
+    };
+    syncBotGroupSummaryFromDetail(detail);
+
+    const hydrated = getBotGroupListSnapshot().groups[0]!;
+    expect(hydrated.members).toHaveLength(1);
+    expect(hydrated.members[0]!.role).toBe('owner');
+    expect('messages' in hydrated).toBe(false);
+    expect('plans' in hydrated).toBe(false);
+    expect('round' in hydrated).toBe(false);
     stop();
   });
 });

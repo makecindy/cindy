@@ -6100,6 +6100,212 @@ describe('Chat Server result delivery and refresh', () => {
     expect(attempts).toBe(2);
   });
 
+  // Regression: dissolved/archived rooms must stay searchable from GET /conversations metadata
+  // without issuing per-room /snapshot, /executions, /plans or WS subscribe traffic; opening
+  // one on demand (or its thread) must hydrate members without subscribing, and failing active
+  // rooms must still return retryAt instead of masking the error behind inactive rows.
+  it('skips per-room summary reads and WS subscriptions for dissolved and archived rooms', async () => {
+    const activeId = roomId;
+    const dissolvedId = '10000000-0000-4000-8000-0000000000d1';
+    const archivedId = '10000000-0000-4000-8000-0000000000a1';
+    const threadRootId = '10000000-0000-4000-8000-0000000000f1';
+    let throttleActive = false;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) {
+        return {
+          body: [
+            room(activeId),
+            { ...room(dissolvedId), name: 'Dissolved QA', archived: true, dissolved_at: '2026-12-01T10:00:00Z' },
+            { ...room(archivedId), name: 'Archived QA', archived: true },
+          ],
+        };
+      }
+      if (throttleActive && route === `/conversations/${activeId}/snapshot`) {
+        return { status: 429, headers: { 'retry-after': '45' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      if (route === `/conversations/${dissolvedId}/snapshot`) {
+        return {
+          body: {
+            room: { ...room(dissolvedId), name: 'Dissolved QA', archived: true, dissolved_at: '2026-12-01T10:00:00Z' },
+            members: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }],
+            messages: [],
+            cursor: '5',
+          },
+        };
+      }
+      if (route === `/conversations/${dissolvedId}/members`) {
+        return { body: [{ id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }] };
+      }
+      if (route === `/conversations/${dissolvedId}/messages/${threadRootId}`) {
+        return {
+          body: {
+            id: threadRootId, seq: '1', conversationId: dissolvedId, authorId: selfId,
+            author: { id: selfId, kind: 'human', name: 'Me' }, origin: 'user',
+            content: [{ type: 'text', text: 'Historical topic' }], threadRootId: null,
+            createdAt: '2026-12-01T09:00:00Z',
+          },
+        };
+      }
+      if (route.startsWith(`/conversations/${dissolvedId}/messages?`)) {
+        return { body: [] };
+      }
+      return response(route);
+    });
+    const listed = await service.listGroups();
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.groups.map(g => ({ id: g.id, archived: g.archived, dissolvedAt: g.dissolvedAt }))).toEqual([
+        { id: activeId, archived: false, dissolvedAt: null },
+        { id: dissolvedId, archived: true, dissolvedAt: '2026-12-01T10:00:00Z' },
+        { id: archivedId, archived: true, dissolvedAt: null },
+      ]);
+    }
+    const inactiveCalls = fixture.handle.mock.calls.filter(([route]) => route.includes(dissolvedId) || route.includes(archivedId));
+    expect(inactiveCalls).toEqual([]);
+
+    // Opening a dissolved room on demand reads its snapshot/messages without /executions or empty /plans.
+    const opened = await service.getGroup(dissolvedId);
+    expect(opened).toMatchObject({ ok: true, group: { id: dissolvedId, archived: true, dissolvedAt: '2026-12-01T10:00:00Z' } });
+    expect(fixture.handle.mock.calls.some(([route]) => route.includes(`${dissolvedId}/executions`))).toBe(false);
+    expect(fixture.handle.mock.calls.some(([route]) => route.includes(`${dissolvedId}/plans`))).toBe(false);
+
+    // Subsequent listGroups reuses the in-memory summary (preserving members for settings drawer) with zero extra HTTP.
+    const dissolvedCallsAfterOpen = fixture.handle.mock.calls.filter(([route]) => route.includes(dissolvedId)).length;
+    const relisted = await service.listGroups();
+    expect(relisted.ok).toBe(true);
+    if (relisted.ok) {
+      const dissolvedSummary = relisted.groups.find(g => g.id === dissolvedId);
+      expect(dissolvedSummary?.members).toEqual([expect.objectContaining({ actorId: selfId, role: 'owner' })]);
+    }
+    expect(fixture.handle.mock.calls.filter(([route]) => route.includes(dissolvedId)).length).toBe(dissolvedCallsAfterOpen);
+
+    // Opening a thread inside a dissolved room must not subscribe it on WS or fetch /executions.
+    const thread = await service.chatServer!.thread!({ groupId: dissolvedId, rootId: threadRootId });
+    expect(thread).toMatchObject({ ok: true });
+    expect(fixture.handle.mock.calls.some(([route]) => route.includes(`${dissolvedId}/executions`))).toBe(false);
+
+    // WS reconnect must subscribe only the active room, never the dissolved/archived rooms.
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const subscribedScopes = sendMock.mock.calls
+      .map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string })
+      .filter(frame => frame.type === 'subscribe')
+      .map(frame => frame.scope);
+    expect(subscribedScopes).toContain(`conversation:${activeId}`);
+    expect(subscribedScopes).not.toContain(`conversation:${dissolvedId}`);
+    expect(subscribedScopes).not.toContain(`conversation:${archivedId}`);
+
+    // If all active rooms fail with 429, listGroups fails with retryAt instead of returning only inactive rows.
+    throttleActive = true;
+    const failed = await service.listGroups();
+    expect(failed).toMatchObject({ ok: false, retryAt: expect.any(Number) });
+  });
+
+  // Regression: dissolving a followed room sends an immediate WS unsubscribe and skips reconnect subscribe,
+  // and a 429 on mentions/read pauses background refreshes and logs a readable route template.
+  it('stops following a room after dissolve and backs off background listGroups after mentions/read 429', async () => {
+    deps.log = { warn: vi.fn() };
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupLifecycleVersion: 1, personalMask: 1 } } };
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { ...response(route).body, members: [{ id: selfId, ownerActorId: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' }] } };
+      }
+      if (route === `/conversations/${roomId}/dissolve` && method === 'POST') {
+        return { body: { revision: 2, dissolvedAt: '2026-12-03T06:00:00Z', dissolvedBy: selfId } };
+      }
+      if (route === `/conversations/${roomId}/mentions/read` && method === 'POST') {
+        return { status: 429, headers: { 'retry-after': '45' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      if (route.startsWith('/conversations?')) return { body: [] };
+      return response(route);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+
+    expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } })).toMatchObject({ ok: true });
+    const immediateFrames = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(immediateFrames).toContainEqual({ type: 'unsubscribe', scope: `conversation:${roomId}` });
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const scopesAfterDissolve = sendMock.mock.calls
+      .map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string })
+      .filter(frame => frame.type === 'subscribe')
+      .map(frame => frame.scope);
+    expect(scopesAfterDissolve).not.toContain(`conversation:${roomId}`);
+
+    const mentionRes = await service.chatServer!.mentions!({ groupId: roomId, readIds: [execution.source_message_id], operationId: 'op-429-read' });
+    expect(mentionRes).toMatchObject({ ok: false });
+    expect(deps.log.warn).toHaveBeenCalledWith('Chat request failed', expect.objectContaining({
+      route: '/conversations/:id/mentions/read',
+      method: 'POST',
+      status: 429,
+      code: 'RATE_LIMITED',
+    }));
+    const listBefore = fixture.handle.mock.calls.filter(([route]) => route.startsWith('/conversations?')).length;
+    const deferred = await service.listGroups();
+    expect(deferred).toMatchObject({ ok: false, retryAt: expect.any(Number) });
+    expect(fixture.handle.mock.calls.filter(([route]) => route.startsWith('/conversations?')).length).toBe(listBefore);
+  });
+
+  // Regression: WS RESET_REQUIRED for a room archived offline must unsubscribe instead of re-subscribing,
+  // while a batch containing archived:true followed by archived:false keeps the room subscribed.
+  it('unsubscribes inactive rooms on WS RESET_REQUIRED and honors final archived state in a changes batch', async () => {
+    let archivedOffline = false;
+    fixture.handle.mockImplementation(route => {
+      if (route === `/conversations/${roomId}/snapshot`) {
+        return { body: { ...response(route).body, room: { ...room(roomId), archived: archivedOffline } } };
+      }
+      return response(route);
+    });
+    expect((await service.getGroup(roomId)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0]!;
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const sendMock = vi.mocked(socket.send);
+    sendMock.mockClear();
+
+    // Archive followed by unarchive in the same batch must keep the subscription active.
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `conversation:${roomId}`,
+      cursor: '12',
+      changes: [
+        { type: 'conversation.updated', entityId: roomId, data: { archived: true } },
+        { type: 'conversation.updated', entityId: roomId, data: { archived: false } },
+      ],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const batchFrames = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(batchFrames.some(f => f.type === 'unsubscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
+
+    // RESET_REQUIRED reading an archived snapshot must unsubscribe and never re-subscribe.
+    archivedOffline = true;
+    sendMock.mockClear();
+    socket.emit('message', JSON.stringify({
+      type: 'scope_error',
+      scope: `conversation:${roomId}`,
+      error: { code: 'RESET_REQUIRED' },
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    const resetFrames = sendMock.mock.calls.map(([raw]) => JSON.parse(String(raw)) as { type?: string; scope?: string });
+    expect(resetFrames).toContainEqual({ type: 'unsubscribe', scope: `conversation:${roomId}` });
+    expect(resetFrames.some(f => f.type === 'subscribe' && f.scope === `conversation:${roomId}`)).toBe(false);
+  });
+
   it('reads subsequent group pages even when the first page contains only invitations', async () => {
     const firstPage = Array.from({ length: 100 }, (_, i) => ({ ...room(`60000000-0000-4000-8000-${String(i).padStart(12, '0')}`), state: 'invited' }));
     fixture.handle.mockImplementation(route => {

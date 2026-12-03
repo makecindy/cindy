@@ -22,6 +22,7 @@ import {
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import type {
+  BotGroupDetail,
   BotGroupMutationResult,
   BotGroupPlanAction,
   BotGroupPlanActionInput,
@@ -48,6 +49,7 @@ let inFlight: Promise<void> | null = null;
 let refreshQueued = false;
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryDeadline = 0;
 let readFailures = 0;
 let syncUsers = 0;
 let hydratedOwner = '';
@@ -79,6 +81,7 @@ function ensureOwner(): void {
   refreshQueued = false;
   cancelPushRefresh();
   cancelRetryRefresh();
+  retryDeadline = 0;
   readFailures = 0;
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();
@@ -95,11 +98,17 @@ function cancelRetryRefresh(): void {
 }
 
 /** A failed final push must recover even when the room has no more activity. */
-function scheduleRetryRefresh(): void {
+function scheduleRetryRefresh(retryAt?: number): void {
   if (syncUsers === 0 || retryTimer !== null) return;
   const requestOwner = owner;
   const requestGeneration = generation;
-  const delay = Math.min(30000, 1000 * 2 ** Math.min(readFailures++, 5));
+  const backoff = Math.min(30000, 1000 * 2 ** Math.min(readFailures++, 5));
+  const now = Date.now();
+  if (typeof retryAt === 'number' && Number.isFinite(retryAt) && retryAt > now) {
+    retryDeadline = Math.max(retryDeadline, Math.min(now + 300_000, retryAt));
+  }
+  const serverDelay = Math.max(0, retryDeadline - now);
+  const delay = Math.max(backoff, serverDelay);
   retryTimer = setTimeout(() => {
     retryTimer = null;
     if (syncUsers === 0 || requestGeneration !== generation || !isDataOwnerGenerationCurrent(requestOwner)) return;
@@ -110,6 +119,9 @@ function scheduleRetryRefresh(): void {
 /** A push changed something: read the list once the burst has settled. */
 function schedulePushRefresh(): void {
   if (pushTimer !== null) return;
+  // During an explicit server rate-limit cooldown, keep the scheduled retry deadline
+  // instead of firing redundant IPC calls on every push burst.
+  if (retryTimer !== null && Date.now() < retryDeadline) return;
   pushTimer = setTimeout(() => {
     pushTimer = null;
     refreshBotGroups();
@@ -119,6 +131,51 @@ function schedulePushRefresh(): void {
 function applySnapshot(next: BotGroupListSnapshot): void {
   snapshot = next;
   emit();
+}
+
+function summaryFromDetail(detail: BotGroupDetail): BotGroupSummary {
+  const {
+    metadataRetryAt: _metadataRetryAt,
+    historyRevision: _historyRevision,
+    messageUpdates: _messageUpdates,
+    reactionRevision: _reactionRevision,
+    reactionRevisions: _reactionRevisions,
+    messages: _messages,
+    executionFailures: _executionFailures,
+    threadShareUpdates: _threadShareUpdates,
+    threadShareVersion: _threadShareVersion,
+    hasMoreBefore: _hasMoreBefore,
+    forwardCursor: _forwardCursor,
+    pageOldestSequence: _pageOldestSequence,
+    pageNewestSequence: _pageNewestSequence,
+    round: _round,
+    plans: _plans,
+    threads: _threads,
+    readSequence: _readSequence,
+    threadsSyncing: _threadsSyncing,
+    threadsReady: _threadsReady,
+    ...summary
+  } = detail;
+  return summary;
+}
+
+/**
+ * Hydrate an archived/dissolved group's list summary from a freshly loaded `getBotGroup()`
+ * detail so `BotGroupSettingsDrawer` has authoritative members/roles (unarchive, leave,
+ * members tab) even after cold start when `listGroups()` skips per-room snapshot reads.
+ */
+export function syncBotGroupSummaryFromDetail(detail: BotGroupDetail): void {
+  ensureOwner();
+  if (detail.conversationKind === 'direct') return;
+  const index = snapshot.groups.findIndex(group => group.id === detail.id);
+  if (index < 0) return;
+  const current = snapshot.groups[index]!;
+  if (!detail.archived && !detail.dissolvedAt && !(current.members.length === 0 && detail.members.length > 0)) return;
+  const nextSummary = summaryFromDetail(detail);
+  if (JSON.stringify(current) === JSON.stringify(nextSummary)) return;
+  const groups = snapshot.groups.slice();
+  groups[index] = nextSummary;
+  applySnapshot({ ...snapshot, groups });
 }
 
 function persistList(): void {
@@ -159,8 +216,8 @@ export function refreshBotGroups(): void {
       // Every change kind re-reads the list, including 'plan' (open-plan status in the row).
       const result = await api.listBotGroups();
       if (!isCurrent()) return;
-      if (result.ok) { readFailures = 0; listReadVersion++; }
-      else scheduleRetryRefresh();
+      if (result.ok) { readFailures = 0; retryDeadline = 0; listReadVersion++; }
+      else scheduleRetryRefresh(result.retryAt);
       if (result.ok) seedBotGroupReadState(visibleGroups(result.groups));
       if (result.ok && snapshot.loaded) {
         const listed = new Map(visibleGroups(result.groups).map(group => [group.id, group]));
@@ -178,12 +235,13 @@ export function refreshBotGroups(): void {
       // An unchanged list keeps its snapshot: subscribers (sidebar, Dock badge) do not re-render.
       if (result.ok && snapshot.loaded && JSON.stringify(visibleGroups(result.groups)) === JSON.stringify(snapshot.groups)) return;
       // 失败时保留上一份列表：侧栏不因一次读失败把所有群清空。
+      if (!result.ok && snapshot.loaded) return;
       applySnapshot(result.ok ? { groups: visibleGroups(result.groups), loaded: true } : { ...snapshot, loaded: true });
       if (result.ok) persistList();
     } catch {
       if (isCurrent()) {
         scheduleRetryRefresh();
-        applySnapshot({ ...snapshot, loaded: true });
+        if (!snapshot.loaded) applySnapshot({ ...snapshot, loaded: true });
       }
     }
   })();
@@ -322,6 +380,7 @@ export function resetBotGroupStoreForTests(): void {
   refreshQueued = false;
   cancelPushRefresh();
   cancelRetryRefresh();
+  retryDeadline = 0;
   readFailures = 0;
   owner = getDataOwnerGeneration();
   snapshot = EMPTY_SNAPSHOT;
