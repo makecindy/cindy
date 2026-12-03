@@ -225,6 +225,41 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["Foo_(bar)", "Foo_\\(bar\\)"])("keeps the complete %s destination together", async (destination) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = "x".repeat(3400);
+    const link = `[docs](https://example.com/${destination}?query=${"q".repeat(200)})`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: prefix + link, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toEqual([prefix, link]);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["# heading ", "> quote ", "- item ", "1. item "])("does not pair emphasis across the %s block boundary", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `*${"a".repeat(2000)}\n${prefix}${"b".repeat(2000)}*`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.join("")).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it.each([["*", "_"], ["_", "*"]])("keeps the crossed %s and %s markers literal", async (outer, inner) => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

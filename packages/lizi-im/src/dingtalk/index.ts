@@ -1207,12 +1207,28 @@ function findMarkdownChunkSpans(text: string): {
   const code = markdownCodeRanges(text);
   const syntax = maskMarkdownCode(text, code);
   const linksFound: MarkdownChunkSpan[] = [];
-  const links = /(?<![!\\])\[([^[\]\r\n]{1,512})\]\(https?:\/\/[^\s)]{1,2048}\)/g;
+  const links = /(?<![!\\])\[([^[\]\r\n]{1,512})\]\(https?:\/\//g;
   for (const match of syntax.matchAll(links)) {
     const start = match.index;
+    const destinationStart = start + match[0].indexOf("](") + 2;
+    let end = start + match[0].length;
+    let depth = 0;
+    for (; end - destinationStart <= 2048 && end < syntax.length; end += 1) {
+      const char = syntax[end];
+      if (/\s/.test(char)) break;
+      if (char === "\\" && end + 1 < syntax.length) {
+        end += 1;
+      } else if (char === "(") {
+        depth += 1;
+      } else if (char === ")") {
+        if (depth === 0) break;
+        depth -= 1;
+      }
+    }
+    if (syntax[end] !== ")" || depth !== 0 || end - destinationStart > 2048) continue;
     linksFound.push({
       start,
-      end: start + match[0].length,
+      end: end + 1,
       opening: "",
       closing: "",
       atomic: true,
@@ -1236,8 +1252,13 @@ function findMarkdownChunkSpans(text: string): {
       linkIndex += 1;
       continue;
     }
-    if (text[index] === "\n" && /^[ \t]*\r?\n/.test(text.slice(index + 1))) {
-      active.clear();
+    if (text[index] === "\n") {
+      const previousLineStart = text.lastIndexOf("\n", index - 1) + 1;
+      if (/^[ \t]*\r?\n/.test(text.slice(index + 1)) ||
+        markdownBlockPrefix(text.slice(index + 1)) ||
+        /^ {0,3}#{1,6}[ \t]+/.test(text.slice(previousLineStart, index))) {
+        active.clear();
+      }
       continue;
     }
     const marker = text[index];
