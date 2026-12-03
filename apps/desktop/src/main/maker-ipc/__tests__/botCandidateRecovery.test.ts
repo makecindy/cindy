@@ -524,6 +524,7 @@ describe('model group failure handling', () => {
     ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
+    ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],
     ['Pi giving up after its own retries', { reason: 'pi-gateway-drop' }, 'model'],
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
     ['a prompt too long for any source', { errorStatus: 400, message: 'prompt too long' }, null],

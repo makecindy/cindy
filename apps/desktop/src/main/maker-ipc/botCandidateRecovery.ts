@@ -172,7 +172,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     ['invalid_request', 'invalid_request_error', 'context_length_exceeded', 'content_filter'].includes(tag) ||
     isProviderSafetyRefusalError(input.message ?? '', reason)) return null;
   if (reason === 'acp-usage-limit') return 'connection';
-  if (isRemoteAgentRouteLostReason(reason)) return 'model';
+  if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   // Only provider/agent failure envelopes can use the unknown-error default.
   // A distinct host/control reason (Stop, tool loop, preparation, etc.) keeps its existing owner.
@@ -266,7 +266,8 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
-  if (isRemoteAgentRouteLostReason(signals.reason) || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
+  if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
+    || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || tag === 'model_not_found') return 'unavailable';
   return 'failed';
 }
