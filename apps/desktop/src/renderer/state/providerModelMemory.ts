@@ -46,7 +46,9 @@ const STORAGE_KEY = 'xdt:providerModelMemory:v2';
 /** 历史单槽版本 key —— 冷启动迁移源(只读,不再写)。 */
 const LEGACY_STORAGE_KEY_V1 = 'xdt:providerModelMemory:v1';
 /** v2 schema 内的保留来源 id:同一 agent 下跨真实 provider 共享的模型级预设槽。 */
-export const MODEL_PRESET_SLOT_ID = '*';
+// 定义在 modelConfigCopy(配置副本的归一化要拒绝它),这里 re-export 给既有消费方。
+import { MODEL_PRESET_SLOT_ID } from './modelConfigCopy';
+export { MODEL_PRESET_SLOT_ID };
 
 let activeDataOwnerId: string | null = null;
 
@@ -66,7 +68,7 @@ function storageKey(): string {
 interface ProviderMemory {
   lastModel: string;
   effortByModel: Record<string, Effort>;
-  fastByModel: Record<string, boolean>;
+  fastByModel: Record<string, boolean | 'ultrafast'>;
   thinkingByModel: Record<string, boolean>;
 }
 
@@ -106,7 +108,7 @@ function agentOfSlotKey(key: string): AgentKind | undefined {
  */
 function backfillGlobalPresets(map: Record<string, ProviderMemory>): Record<string, ProviderMemory> {
   const presetEffort = new Map<string, Record<string, Effort>>();
-  const presetFast = new Map<string, Record<string, boolean>>();
+  const presetFast = new Map<string, Record<string, boolean | 'ultrafast'>>();
   const presetThinking = new Map<string, Record<string, boolean>>();
   for (const [key, slot] of Object.entries(map)) {
     const agent = agentOfSlotKey(key);
@@ -147,7 +149,7 @@ function backfillGlobalPresets(map: Record<string, ProviderMemory>): Record<stri
   for (const [presetKey, effort] of presetEffort) {
     const existing = out[presetKey];
     const nextEffort: Record<string, Effort> = { ...(existing?.effortByModel ?? {}) };
-    const nextFast: Record<string, boolean> = { ...(existing?.fastByModel ?? {}) };
+    const nextFast: Record<string, boolean | 'ultrafast'> = { ...(existing?.fastByModel ?? {}) };
     const nextThinking: Record<string, boolean> = { ...(existing?.thinkingByModel ?? {}) };
     // 三个维度必须**逐个**合并:写成 `merge(a) || merge(b) || merge(c)` 会因为短路
     // 在第一个命中后就跳过剩下的 —— 只回填 effort 而漏掉 fast / thinking,与回填本身
@@ -198,10 +200,10 @@ function sanitize(raw: unknown): Record<string, ProviderMemory> {
         if (mid && typeof eff === 'string' && eff.length > 0) effortByModel[mid] = eff as Effort;
       }
     }
-    const fastByModel: Record<string, boolean> = {};
+    const fastByModel: Record<string, boolean | 'ultrafast'> = {};
     if (rec.fastByModel && typeof rec.fastByModel === 'object' && !Array.isArray(rec.fastByModel)) {
       for (const [mid, fb] of Object.entries(rec.fastByModel as Record<string, unknown>)) {
-        if (mid && typeof fb === 'boolean') fastByModel[mid] = fb;
+        if (mid && (typeof fb === 'boolean' || fb === 'ultrafast')) fastByModel[mid] = fb;
       }
     }
     const thinkingByModel: Record<string, boolean> = {};
@@ -297,10 +299,11 @@ type ProviderMemoryOp =
       effort: Effort;
     }
   | { kind: 'set-last-model'; agent: AgentKind; providerId: string; model: string }
-  | { kind: 'set-fast'; agent: AgentKind; providerId: string; model: string; enabled: boolean }
+  | { kind: 'set-fast'; agent: AgentKind; providerId: string; model: string; enabled: boolean | 'ultrafast' }
   | { kind: 'set-thinking'; agent: AgentKind; providerId: string; model: string; enabled: boolean }
   | { kind: 'clear-effort'; agent: AgentKind; providerId: string; model: string }
-  | { kind: 'clear-fast'; agent: AgentKind; providerId: string; model: string };
+  | { kind: 'clear-fast'; agent: AgentKind; providerId: string; model: string }
+  | { kind: 'clear-thinking'; agent: AgentKind; providerId: string; model: string };
 
 interface PendingProviderMemoryOp {
   op: ProviderMemoryOp;
@@ -380,7 +383,8 @@ function clearedSourceValues(
   /** 槽 key → 删之前的旧值(供写盘失败重放时判断别窗有没有改过它)。 */
   values: Record<string, Effort | boolean | undefined>;
 } {
-  const field = op.kind === 'clear-effort' ? 'effortByModel' : 'fastByModel';
+  const field = op.kind === 'clear-thinking' ? 'thinkingByModel'
+    : op.kind === 'clear-effort' ? 'effortByModel' : 'fastByModel';
   const presetKey = presetKeyOf(op.agent);
   const nextSlots: Record<string, ProviderMemory> = {};
   const values: Record<string, Effort | boolean | undefined> = {};
@@ -472,7 +476,8 @@ function applyProviderMemoryOp(
     };
   }
 
-  const field = op.kind === 'clear-effort' ? 'effortByModel' : 'fastByModel';
+  const field = op.kind === 'clear-thinking' ? 'thinkingByModel'
+    : op.kind === 'clear-effort' ? 'effortByModel' : 'fastByModel';
   const presetKey = presetKeyOf(op.agent);
   const nextProvider = withoutModelKey(provider, field, op.model);
   const nextPreset = withoutModelKey(map[presetKey], field, op.model);
@@ -492,7 +497,7 @@ function applyProviderMemoryOp(
 
 function opDimension(op: ProviderMemoryOp): 'effort' | 'fast' | 'thinking' | 'last-model' {
   if (op.kind === 'set-last-model') return 'last-model';
-  if (op.kind === 'set-thinking') return 'thinking';
+  if (op.kind === 'set-thinking' || op.kind === 'clear-thinking') return 'thinking';
   if (op.kind === 'set-fast' || op.kind === 'clear-fast') return 'fast';
   return 'effort';
 }
@@ -521,14 +526,14 @@ function captureOpConflictBaseline(
   // clear 的写集是「权威槽 + 所有来源副本」,基线也要这么多值:只取 providerValue +
   // presetValue 的话,别的窗口改了第三个来源时这两个都没变,旧清除按陈旧快照重放会把
   // 它刚写的新值一并删掉(Greptile 二审 finding)。
-  if (op.kind === 'clear-effort' || op.kind === 'clear-fast') {
+  if (op.kind === 'clear-effort' || op.kind === 'clear-fast' || op.kind === 'clear-thinking') {
     return {
       providerValue: undefined,
       lastModel: provider?.lastModel ?? '',
       // 权威槽的值仍要单独比:clearedSourceValues 为保持「只扫来源副本」的语义刻意跳过
       // 权威槽,所以它的变化只能在这里被发现。少了这一项,另一窗口写权威槽、来源值都没
       // 变时,旧清除会按陈旧快照重放,把那个新预设删回默认值(Greptile 三审 finding)。
-      presetValue: op.kind === 'clear-fast'
+      presetValue: op.kind === 'clear-thinking' ? preset?.thinkingByModel[op.model] : op.kind === 'clear-fast'
         ? preset?.fastByModel[op.model]
         : preset?.effortByModel[op.model],
       clearedSlots: clearedSourceValues(map, op).values,
@@ -569,7 +574,8 @@ function matchesOpConflictBaseline(
   if (baseline.clearedSlots) {
     for (const [key, value] of Object.entries(baseline.clearedSlots)) {
       const slot = map[key];
-      const field = op.kind === 'clear-effort' ? 'effortByModel' : 'fastByModel';
+      const field = op.kind === 'clear-thinking' ? 'thinkingByModel'
+        : op.kind === 'clear-effort' ? 'effortByModel' : 'fastByModel';
       if (slot?.[field][op.model] !== value) return false;
     }
   }
@@ -699,9 +705,12 @@ function getVersion(): number {
   return version;
 }
 /** React hook —— 订阅 providerModelMemory 变更版本号(useSyncExternalStore)。 */
-export function useProviderModelMemoryVersion(): number {
-  return useSyncExternalStore(subscribe, getVersion, getVersion);
+export function useProviderModelMemoryVersion(enabled = true): number {
+  // Another computer's settings page keeps the hook order but never subscribes to this computer's store.
+  return useSyncExternalStore(enabled ? subscribe : subscribeNowhere, enabled ? getVersion : noVersion, enabled ? getVersion : noVersion);
 }
+const subscribeNowhere = (): (() => void) => () => undefined;
+const noVersion = (): number => 0;
 /** 订阅 providerModelMemory 变更(非 React,如 App.tsx 把快照镜像给 main)。 */
 export function subscribeProviderModelMemory(listener: () => void): () => void {
   return subscribe(listener);
@@ -850,7 +859,7 @@ export function getProviderModelFast(
   agent: AgentKind,
   providerId: string,
   model: string,
-): boolean | undefined {
+): boolean | 'ultrafast' | undefined {
   if (!providerId || !model) return undefined;
   const map = load();
   return (
@@ -865,7 +874,7 @@ export function setProviderModelFast(
   agent: AgentKind,
   providerId: string,
   model: string,
-  enabled: boolean,
+  enabled: boolean | 'ultrafast',
 ): void {
   if (!providerId || providerId === MODEL_PRESET_SLOT_ID || !model) return;
   const map = freshMap();
@@ -902,6 +911,16 @@ export function setProviderModelThinking(
   persist(next, [op], map);
 }
 
+/** Follow the default again, clearing the global value and source fallback copies. */
+export function clearProviderModelThinking(agent: AgentKind, providerId: string, model: string): void {
+  if (!providerId || providerId === MODEL_PRESET_SLOT_ID || !model) return;
+  const map = freshMap();
+  const op: ProviderMemoryOp = { kind: 'clear-thinking', agent, providerId, model };
+  const next = applyProviderMemoryOp(map, op);
+  if (next === map) return;
+  persist(next, [op], map);
+}
+
 /**
  * 把某个模型键写进指定槽(一般为 `${agent}:*` 权威槽);槽不存在则新建。
  * 只返回需要覆盖的那个键,调用方展开进整表 —— 与 clear 侧只清点名槽同一形状。
@@ -921,7 +940,7 @@ function withModelKey<K extends 'effortByModel' | 'fastByModel' | 'thinkingByMod
     [slotKey]: {
       lastModel: slot?.lastModel ?? '',
       effortByModel: field === 'effortByModel' ? (nextField as Record<string, Effort>) : slot?.effortByModel ?? {},
-      fastByModel: field === 'fastByModel' ? (nextField as Record<string, boolean>) : slot?.fastByModel ?? {},
+      fastByModel: field === 'fastByModel' ? (nextField as Record<string, boolean | 'ultrafast'>) : slot?.fastByModel ?? {},
       thinkingByModel:
         field === 'thinkingByModel' ? (nextField as Record<string, boolean>) : slot?.thinkingByModel ?? {},
     },
@@ -934,7 +953,7 @@ function withModelKey<K extends 'effortByModel' | 'fastByModel' | 'thinkingByMod
  */
 function withoutModelKey(
   slot: ProviderMemory | undefined,
-  field: 'effortByModel' | 'fastByModel',
+  field: 'effortByModel' | 'fastByModel' | 'thinkingByModel',
   model: string,
 ): ProviderMemory | null {
   if (!slot || !(model in slot[field])) return null;
@@ -978,6 +997,21 @@ export function clearProviderModelFast(agent: AgentKind, providerId: string, mod
   if (next === map) return;
   persist(next, [op], map);
 }
+
+/** Group preference edits preserve the existing global/source layering and do not touch lastModel. */
+export function editProviderModelMemoryBatch(ops: readonly ProviderModelMemoryEdit[]): boolean {
+  if (ops.some((op) => !op.providerId || op.providerId === MODEL_PRESET_SLOT_ID || !op.model)) return false;
+  const next = ops.reduce(applyProviderMemoryOp, freshMap());
+  const key = storageKey();
+  try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { return false; }
+  pendingOpsByStorageKey.delete(key);
+  cache = next;
+  emit();
+  return true;
+}
+
+export type ProviderModelMemoryEdit = Extract<ProviderMemoryOp,
+  { kind: 'set-effort' | 'set-fast' | 'clear-effort' | 'clear-fast' }>;
 
 /**
  * 快照当前全部槽的 (effortByModel, fastByModel, thinkingByModel)(丢弃 lastModel)。
@@ -1029,3 +1063,6 @@ export function __resetForTest(): void {
 
 export const __STORAGE_KEY = STORAGE_KEY;
 export const __LEGACY_STORAGE_KEY_V1 = LEGACY_STORAGE_KEY_V1;
+
+/** Owner token for async alias edits; never carry a pending write into another account. */
+export function getProviderModelMemoryOwner(): string | null { return activeDataOwnerId; }

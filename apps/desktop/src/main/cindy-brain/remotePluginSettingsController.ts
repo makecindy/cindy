@@ -26,6 +26,8 @@ import {
 import {
   REMOTE_PLUGIN_SETTINGS_PARTITION,
   REMOTE_PLUGIN_SETTINGS_DIRECTORY,
+  REMOTE_PLUGIN_SETTINGS_STATUS,
+  type RemotePluginSettingsStatus,
   type RemotePluginSettingsTarget,
   type RemotePluginSettingsView,
 } from '../../shared/remotePluginSettings.js';
@@ -36,7 +38,7 @@ import { handleAssistPluginOauth, type LocalOauthDeps } from '../plugin-oauth/lo
 import { GHOST_HTML_CSP, registerGhostWebContents } from './runtime/electronSandboxAdapter.js';
 import { remoteSettingsBroadcastScript } from './remoteSettingsBroadcast.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 
 interface SettingsDocument {
   pageId: string;
@@ -103,6 +105,7 @@ interface View {
   attach(guest: WebContents): void;
   close(): void;
   answerDirectory(requestId: string, path: string | null): Promise<void>;
+  answerModelPicker(requestId: string, route: import('@cindy/device-link').PluginModelSelection | null): Promise<unknown>;
 }
 const views = new Map<string, View>();
 
@@ -144,6 +147,19 @@ export async function answerRemotePluginSettingsDirectory(
   await view.answerDirectory(answer.requestId, answer.path);
 }
 
+export async function answerRemotePluginSettingsModelPicker(host: WebContents, raw: unknown): Promise<unknown> {
+  const answer = raw as { viewId?: unknown; requestId?: unknown; route?: unknown } | null;
+  if (!answer || typeof answer.viewId !== 'string') throw unavailable();
+  const parsed = parsePluginSettingsRequest({ op: 'settings', id: 'local', command: {
+    kind: 'answer-model-picker', requestId: answer.requestId, route: answer.route,
+  } });
+  if (!parsed || parsed.command.kind !== 'answer-model-picker') throw unavailable();
+  const view = [...views.values()].find(v => v.id === answer.viewId && v.host === host);
+  if (!view) throw unavailable();
+  view.current();
+  return view.answerModelPicker(parsed.command.requestId, parsed.command.route);
+}
+
 /** Main owns the encrypted exchange and the isolated page session. No values enter the app Renderer. */
 export async function openRemotePluginSettings(
   host: WebContents,
@@ -178,7 +194,7 @@ export async function openRemotePluginSettings(
       collectionId: 'plugins',
       actionId: 'settings:open',
       resourceRef: { collectionId: 'plugins', kind: 'plugin', id: input.instanceId },
-      input: { expectedInstalledApproval: input.expectedInstalledApproval },
+      input: { expectedInstalledApproval: input.expectedInstalledApproval, modelPickerRemoteSources: true },
     },
   ]);
   assertCurrent();
@@ -189,6 +205,15 @@ export async function openRemotePluginSettings(
   );
   const id = randomUUID(),
     partition = REMOTE_PLUGIN_SETTINGS_PARTITION + id;
+  const reportStatus = (status: RemotePluginSettingsStatus['status']) => {
+    if (closed || host.isDestroyed() || deps.owner() !== owner) return;
+    const value: RemotePluginSettingsStatus = { viewId: id, status };
+    try {
+      host.send(REMOTE_PLUGIN_SETTINGS_STATUS, value, getSafeDataOwnerPushStamp());
+    } catch {
+      // The app renderer may be exiting. Reporting must not stop lease cleanup.
+    }
+  };
   const origin = 'cindy-ghost://' + doc.manifestId;
   const src = origin + '/' + doc.entry;
   const internal = '/__cindy_remote_settings_' + randomUUID();
@@ -196,6 +221,7 @@ export async function openRemotePluginSettings(
   let renew: Promise<void> | undefined,
     renewedAt = 0,
     sent = 0;
+  let pendingWrites = 0;
   const connect = async () => {
     assertCurrent();
     const target = await deps.identity(input.deviceId, assertCurrent);
@@ -231,13 +257,30 @@ export async function openRemotePluginSettings(
     }
     assertCurrent();
     sent++;
-    return exchange!({ op: 'settings', id: doc.pageId, command });
+    const mutation =
+      command.kind === 'post' ||
+      command.kind === 'authorization-result' ||
+      (command.kind === 'fetch' && !['GET', 'HEAD'].includes(command.method));
+    if (mutation) pendingWrites++;
+    try {
+      return await exchange!({ op: 'settings', id: doc.pageId, command });
+    } catch (error) {
+      if (mutation) reportStatus('write-unconfirmed');
+      throw error;
+    } finally {
+      if (mutation) pendingWrites--;
+    }
   };
   await connect();
   assertCurrent();
   const ses = session.fromPartition(partition);
   let guest: WebContents | undefined;
   const confirmations = new Set<string>();
+  const modelPickers = new Set<string>();
+  const dismissModelPicker = (requestId: string) => {
+    modelPickers.delete(requestId);
+    if (!host.isDestroyed()) host.send('ghosts:model-picker:dismissed', { requestId }, getSafeDataOwnerPushStamp());
+  };
   const prompt = (options: MessageBoxOptions) => {
     assertCurrent();
     const parent = BrowserWindow.fromWebContents(host);
@@ -270,6 +313,15 @@ export async function openRemotePluginSettings(
   const poll = async (after: number) => {
     const result = (await send({ kind: 'poll', after })) as PluginPagePoll;
     for (const item of result.confirms) void confirm(item);
+    for (const requestId of modelPickers) {
+      if (!result.modelPickers?.some(value => value.requestId === requestId)) dismissModelPicker(requestId);
+    }
+    for (const request of result.modelPickers ?? []) {
+      assertCurrent();
+      if (modelPickers.has(request.requestId)) continue;
+      modelPickers.add(request.requestId);
+      host.send('ghosts:model-picker:request', { ...request, deviceId: input.deviceId, remoteViewId: id }, getSafeDataOwnerPushStamp());
+    }
     for (const request of result.directories ?? []) {
       assertCurrent();
       host.send(
@@ -286,7 +338,7 @@ export async function openRemotePluginSettings(
         getSafeDataOwnerPushStamp(),
       );
     }
-    return { ...result, directories: undefined };
+    return { ...result, directories: undefined, modelPickers: undefined };
   };
   const fetchSettings = async (
     path: string,
@@ -413,14 +465,34 @@ export async function openRemotePluginSettings(
       response.headers.set('Cache-Control', 'no-store');
       return response;
     } catch {
+      if (request.method === 'GET' && request.url === src) reportStatus('unavailable');
       return failure();
     }
   });
-  const keepAlive = setInterval(() => {
-    void poll(0).catch(() => view.close());
-  }, 30_000);
-  keepAlive.unref();
-  const attachDeadline = setTimeout(() => view.close(), 30_000);
+  const retireUnavailable = () => {
+    if (pendingWrites) reportStatus('write-unconfirmed');
+    reportStatus('unavailable');
+    view.close();
+  };
+  let keepAlive: ReturnType<typeof setTimeout> | undefined;
+  const scheduleKeepAlive = (retry = false) => {
+    keepAlive = setTimeout(async () => {
+      try {
+        await poll(0);
+      } catch {
+        if (closed) return;
+        if (!retry) {
+          scheduleKeepAlive(true);
+          return;
+        }
+        retireUnavailable();
+        return;
+      }
+      if (!closed) scheduleKeepAlive();
+    }, retry ? 2_000 : 30_000);
+    keepAlive.unref();
+  };
+  const attachDeadline = setTimeout(retireUnavailable, 30_000);
   attachDeadline.unref();
   const view: View = {
     id,
@@ -431,11 +503,19 @@ export async function openRemotePluginSettings(
     answerDirectory: async (requestId, path) => {
       await send({ kind: 'answer-directory', requestId, path });
     },
+    answerModelPicker: async (requestId, route) => {
+      if (!modelPickers.has(requestId)) throw unavailable();
+      const result = await send({ kind: 'answer-model-picker', requestId, route }) as { handled: boolean; accepted: boolean };
+      if (result.accepted || !result.handled) dismissModelPicker(requestId);
+      return result;
+    },
     close: () => {
       if (closed) return;
-      void send({ kind: 'close' }).catch(() => {});
+      // Best-effort with the existing key. Starting a renewal here would outlive the local view.
+      void exchange?.({ op: 'settings', id: doc.pageId, command: { kind: 'close' } }).catch(() => {});
       closed = true;
-      clearInterval(keepAlive);
+      for (const requestId of [...modelPickers]) dismissModelPicker(requestId);
+      clearTimeout(keepAlive);
       clearTimeout(attachDeadline);
       views.delete(partition);
       host.removeListener('destroyed', view.close);
@@ -487,6 +567,7 @@ export async function openRemotePluginSettings(
   };
   views.set(partition, view);
   host.once('destroyed', view.close);
+  scheduleKeepAlive();
   return { id, partition, src };
 }
 

@@ -52,6 +52,8 @@ export const MANAGEMENT_KIND_ORDER = [
   'stt',
   'realtime',
   'embedding',
+  'decision',
+  'rerank',
   'compression',
   'other',
 ] as const;

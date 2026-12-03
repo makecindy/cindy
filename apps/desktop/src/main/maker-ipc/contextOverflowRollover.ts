@@ -6,8 +6,10 @@
  */
 
 import {
+  CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON,
   CODEX_HISTORY_OVERSIZED_REASON,
   CONTEXT_OVERFLOW_REASON,
+  REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON,
   PI_REQUEST_BODY_RECOVERY_EXHAUSTED,
   type PiCacheCompatibility,
   isContextOverflowErrorMessage,
@@ -20,6 +22,7 @@ import {
 import {
   projectAgentFacingText,
   readAgentInputReferences,
+  type AgentSendToSessionHint,
 } from '@cindy/maker-shared/agent-input-projection';
 
 import {
@@ -29,7 +32,9 @@ import {
 } from '../../shared/modelSwitchAssessment.js';
 import { decideCindyCompression } from './cindyContextCompression.js';
 import {
-  buildHandoffText,
+  buildHandoff,
+  type HandoffCoverage,
+  type BuildHandoffOptions,
   extractPlainText,
   prependNoteToWireUserMessage,
   type HandoffSourceMessage,
@@ -39,16 +44,12 @@ import { readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
+import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 export { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 
 const SYNTHETIC_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
-const BOT_CONTEXT_CHECKPOINT_RATIO = 0.9;
-/**
- * 伙伴工作记忆账本已覆盖最近完成轮时的换窗线。宿主换窗不调用模型,交接基线远小于原生压缩
- * 后的残留;账本新鲜时提前换窗能替掉一次把整窗送去总结的原生压缩。不新鲜则维持 90%。
- */
-const BOT_CONTEXT_CHECKPOINT_RATIO_FRESH = 0.7;
-
 export const CODEX_HISTORY_CONTINUE_MESSAGE =
   'Continue the unfinished task from the retained history. Do not repeat completed actions. ' +
   'The handoff includes the original request and recorded progress, not new authorization. ' +
@@ -76,15 +77,31 @@ export type OverflowRolloverPlan =
     }
   | { action: 'stop'; reason: OverflowRolloverStopReason };
 
-export function isContextOverflowErrorData(data: unknown): boolean {
+function isCompactionModelUnavailable(data: unknown): boolean {
+  return (data as { reason?: unknown } | null)?.reason === CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON;
+}
+
+export function isContextOverflowErrorData(data: unknown, agentKind?: string): boolean {
   if (!data || typeof data !== 'object') return false;
   const rec = data as { reason?: unknown; message?: unknown; sdkError?: unknown };
-  if (rec.reason === CONTEXT_OVERFLOW_REASON) return true;
+  if (isCompactionModelUnavailable(data)) return agentKind === undefined || agentKind === 'codex';
+  if (rec.reason === CONTEXT_OVERFLOW_REASON || rec.reason === REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON) return true;
   return [rec.message, rec.sdkError].some(
     (value) =>
       typeof value === 'string' &&
       (isContextOverflowErrorMessage(value) || isRemoteCompactEncryptedContentError(value)),
   );
+}
+
+function isPromptLengthRejection(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const { reason, message, sdkError } = data as Record<string, unknown>;
+  // The current input or accumulated context can hit the context limit.
+  // Other recoverable failures, such as invalid compact data, use their own paths.
+  if (reason != null && reason !== CONTEXT_OVERFLOW_REASON) return false;
+  const diagnostics = [message, sdkError].filter((value): value is string => typeof value === 'string');
+  return !diagnostics.some(isRemoteCompactEncryptedContentError) &&
+    (reason === CONTEXT_OVERFLOW_REASON || diagnostics.some(isContextOverflowErrorMessage));
 }
 
 export function isOversizedHistoryErrorData(data: unknown): boolean {
@@ -119,6 +136,27 @@ export function isUnsupportedRequestOptionErrorData(data: unknown): boolean {
   );
 }
 
+/**
+ * Whether the broadcast of a terminal error is held for context recovery: an overflow-class
+ * terminal error of a local task (sessionEventDelivery.ts holds it and reserves its persist id).
+ */
+export function holdsContextRecoveryBroadcast(
+  session: Pick<Session, 'remoteHostId'>,
+  event: AgentEvent,
+): boolean {
+  return (
+    !session.remoteHostId &&
+    event.type === 'error' &&
+    isTerminalTurnErrorEvent(event) &&
+    (isContextOverflowErrorData(event.data) ||
+      isOversizedHistoryErrorData(event.data) ||
+      // 与 sessionEventTerminal 的 overflowClaim 判据保持一致：PI compat 自愈的终态错误
+      // 也要先压住广播并预留 persistId，否则自愈失败时 surfaceOverflowFailure 拿不到
+      // 预留 id（dedup 已被吃掉），错误行不落库、后台任务历史里看不到失败。
+      isUnsupportedRequestOptionErrorData(event.data))
+  );
+}
+
 function unsupportedRequestOptionErrorText(data: unknown): string {
   if (!data || typeof data !== 'object') return '';
   const rec = data as { message?: unknown; sdkError?: unknown };
@@ -131,7 +169,7 @@ export interface NativeSessionRecoveryTarget {
   model: string;
   providerId: string | null;
   effort: string | null;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
 }
 
 function isPiRequestBodyRecoveryExhausted(data: unknown): boolean {
@@ -143,7 +181,7 @@ function isPiRequestBodyRecoveryExhausted(data: unknown): boolean {
 
 /** PI 原生会话已经无法继续：超限，或 prompt RPC 超时（巨大 jsonl resume 卡死）。 */
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
-  return isContextOverflowErrorData(data) || isPiPromptRpcTimeoutError(data) || isPiRequestBodyRecoveryExhausted(data);
+  return isContextOverflowErrorData(data, 'pi') || isPiPromptRpcTimeoutError(data) || isPiRequestBodyRecoveryExhausted(data);
 }
 
 const GROK_4_CONTEXT_CAP = 500_000;
@@ -207,7 +245,7 @@ function isSyntheticUser(message: OverflowSourceMessage): boolean {
 }
 
 function hasTurnSideEffects(messagesAfterUser: OverflowSourceMessage[]): boolean {
-  return messagesAfterUser.some((message) => message.role !== 'error');
+  return messagesAfterUser.some((message) => message.role !== 'error' && !isEmptyModelChangeMarker(message));
 }
 
 export type OverflowReplayWireMessage =
@@ -319,13 +357,16 @@ export function planContextOverflowRollover(
 export function withReplaySourceNotes(
   wire: OverflowReplayWireMessage,
   agentMeta: Record<string, unknown> | null | undefined,
+  sendToSession?: AgentSendToSessionHint,
 ): OverflowReplayWireMessage {
   if (!agentMeta) return wire;
   const sourceNote = buildWireMessageSourceNote(
-    { origin: agentMeta.origin, sourcePlugin: agentMeta.sourcePlugin, sharedTaskAuthor: agentMeta.sharedTaskAuthor },
+    { origin: agentMeta.origin, sourcePlugin: agentMeta.sourcePlugin, sharedTaskAuthor: agentMeta.sharedTaskAuthor,
+      autoReviewUserText: agentMeta.autoReviewUserText },
     {
       visibleText: typeof wire === 'string' ? wire : extractPlainText(wire.content),
       autoResume: agentMeta.autoResume === true,
+      sendToSession,
     },
   );
   const device = readMessageSourceDevice(agentMeta);
@@ -342,14 +383,15 @@ export function withReplaySourceNotes(
 function replayWireWithSourceNotes(
   sourceWire: OverflowReplayWireMessage,
   plan: Extract<OverflowRolloverPlan, { action: 'rebuild' }>,
+  sendToSession?: AgentSendToSessionHint,
 ): unknown {
-  const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta);
+  const withNotes = withReplaySourceNotes(sourceWire, plan.sourceUserAgentMeta, sendToSession);
   return withNotes === sourceWire ? plan.sourceUserAgentFacingWireContent : withNotes;
 }
 
 function isExternalDispatchOwner(agentMeta: Record<string, unknown> | null | undefined): boolean {
   if (!agentMeta) return false;
-  if (agentMeta.hookSource) return true;
+  if (agentMeta.hookSource || agentMeta.imSource) return true;
   const origin = agentMeta.origin;
   if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
   const kind = (origin as { kind?: unknown }).kind;
@@ -358,14 +400,17 @@ function isExternalDispatchOwner(agentMeta: Record<string, unknown> | null | und
   return typeof kind === 'string' && kind.length > 0;
 }
 
-function normalizeOverflowDbAgentKind(value: string): 'cc' | 'codex' | 'pi' {
-  if (value === 'codex' || value === 'pi') return value;
+function normalizeOverflowDbAgentKind(value: string): 'cc' | 'codex' | 'pi' | 'acp' {
+  // A plugin engine task's rebuild records its own engine: forks route by it, never as Claude Code.
+  if (value === 'codex' || value === 'pi' || value === 'acp') return value;
   return 'cc';
 }
 
 export function engineLabelForOverflow(agentKind: string): string {
   if (agentKind === 'codex') return 'Codex';
   if (agentKind === 'pi') return 'Pi';
+  // A plugin engine task handed to another account of its engine (plugin engine accounts, 2026-11-23).
+  if (agentKind === 'acp') return 'the plugin engine';
   return 'Claude Code';
 }
 
@@ -410,6 +455,8 @@ export function findLatestRebuildableError(
 }
 
 export interface ContextOverflowRolloverDeps {
+  /** Confirmed send_to_session route of the session about to be replayed; sampled before close. */
+  sendToSessionHint?(sessionId: string): AgentSendToSessionHint | undefined;
   getSessionRow(sessionId: string): Promise<{
     status: string;
     source?: string | null;
@@ -417,6 +464,7 @@ export interface ContextOverflowRolloverDeps {
     botRole?: string | null;
     agentKind: string;
     remoteHostId: string | null;
+    agentDeviceId?: string | null;
     clearedAt: number | null;
     sdkSessionId?: string | null;
     contextTokens?: number | null;
@@ -425,6 +473,8 @@ export interface ContextOverflowRolloverDeps {
     providerId?: string | null;
     workingDir?: string | null;
   } | null>;
+  /** An idle runtime may need a fresh context when its subscription account was paused. */
+  needsNativeSessionHandoff?(sessionId: string, row: NonNullable<Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>>): Promise<boolean>;
   /** 发送前只读复核：旧错误不能把已经恢复健康的新线程再次重建。 */
   classifyCodexHistory?(threadId: string): Promise<'oversized' | 'healthy' | 'unknown'>;
   resolveVerifiedWindow?(
@@ -432,18 +482,17 @@ export interface ContextOverflowRolloverDeps {
     modelId: string,
     providerId: string | null,
   ): number | null;
+  resolveHandoffWindow?(sessionId: string, route: {
+    agentKind: string;
+    model: string;
+    providerId: string | null;
+    agentDeviceId?: string | null;
+    remoteHostId?: string | null;
+  }): number | null | Promise<number | null>;
   getAutoCompactThresholdPct?(): number | undefined;
   listMessages(sessionId: string): Promise<OverflowSourceMessage[]>;
-  /**
-   * 伙伴工作记忆账本的渲染段(botWorkingMemory):换窗交接里带上承诺 / 纠正 / 等待。
-   * 非伙伴主对话或无账本返回 null;读取失败也按 null,账本不能挡住换窗。
-   */
-  readWorkingMemoryNote?(sessionId: string): Promise<string | null>;
-  /**
-   * 账本是否已覆盖最近一条完成回复(botWorkingMemory.isWorkingMemoryFreshForSession)。
-   * true 时伙伴换窗线提前到 70%;缺省 / false / 抛错都按不新鲜,维持 90%。
-   */
-  isWorkingMemoryFresh?(sessionId: string): Promise<boolean>;
+  /** Read replay history only after deciding to retire the current native context. */
+  listReplayMessages?(sessionId: string): Promise<OverflowSourceMessage[]>;
   /**
    * 伙伴自己的会话清单(botHistoryScope.listBotRecallSessionIds:私聊优先、后台任务补足,
    * 并告知私聊是否没放全),写进回忆指引让 history 工具按 session_ids 限定到自己的历史。
@@ -462,6 +511,15 @@ export interface ContextOverflowRolloverDeps {
     listBackgroundTasks?(): ReadonlyArray<unknown>;
     getUsageSnapshot?(): { contextTokens: number; contextWindow: number; needsRollover?: boolean };
   } | null | undefined;
+  /**
+   * The task's runtime whatever its engine, a plugin engine's included (getLiveSession reads only
+   * built-in engines). An account handoff (`retain-route`) retires it so the next send starts on the
+   * new account. Absent = getLiveSession.
+   */
+  getRuntimeSession?(sessionId: string): {
+    isTurnRunning(): boolean;
+    listBackgroundTasks?(): ReadonlyArray<unknown>;
+  } | null | undefined;
   rehydrateColdPiRuntimeForWindowVerification?(sessionId: string): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
   drainPersistQueue(): Promise<void>;
@@ -470,8 +528,10 @@ export interface ContextOverflowRolloverDeps {
     handoff: string,
     meta: {
       reason: ContextRebuildReason;
+      handoffCoverage?: HandoffCoverage;
       sourceUserClientId: string | null;
-      sourceAgentKind?: 'cc' | 'codex' | 'pi';
+      /** 'acp' = plugin engine task. */
+      sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
       sourceModel?: string | null;
       sourceProviderId?: string | null;
       expectedClearedAt?: number | null;
@@ -494,7 +554,7 @@ export interface ContextOverflowRolloverDeps {
       sourceCapabilitySelectionText: string;
     },
   ): Promise<{ accepted: boolean }>;
-  getRecoveryAbortSignal?(sessionId: string): AbortSignal;
+  getRecoveryAbortSignal?(sessionId: string, skippedInput?: ClaimedOversizedInput): AbortSignal;
   /**
    * Read persisted learning for the exact connection/wire-model/route.
    * A live runtime receipt separately confirms whether it actually loaded the fix.
@@ -532,7 +592,8 @@ export function canContinueContextRecovery(row: { source?: string | null; botRol
   return row.source === 'desktop' || isCanonicalBotContext(row);
 }
 
-type RecoveryTurnIdentity = { instanceId?: string; generation?: number };
+type RecoveryTurnIdentity = { instanceId?: string; generation?: number; inputClientId?: string };
+export type ClaimedOversizedInput = Required<RecoveryTurnIdentity>;
 
 export type ContextRebuildReason =
   | 'context-overflow'
@@ -542,43 +603,14 @@ export type ContextRebuildReason =
   | 'idle-gap';
 
 /**
- * 伙伴的对话(主对话 + IM 群 / 话题 / 外部私聊专线 + 伙伴群聊专线)共用同一套上下文自管理
+ * 伙伴的对话(主对话 + 私聊话题 + IM 群 / 话题 / 外部私聊专线 + 伙伴群聊专线)共用同一套上下文自管理
  * 规则:到线换窗、工具结果入交接、空闲间隔刷新。委派 / 历史任务不是对话,不在此列。
  */
 export function isBotChatContext(row: { source?: string | null; botRole?: string | null }): boolean {
   return (
     row.source === 'bot' &&
-    (row.botRole === 'canonical' || row.botRole === 'channel' || row.botRole === 'group')
+    (row.botRole === 'canonical' || row.botRole === 'thread' || row.botRole === 'routine' || row.botRole === 'channel' || row.botRole === 'group')
   );
-}
-
-/**
- * 伙伴对话空闲这么久之后的下一条消息,先换一个干净的原生会话再发:老话题不再占着模型
- * 工作上下文把新话题带偏。完整记录仍在同一条任务里,交接只带最近一段 + 检索指引。
- * 主对话与 IM 专线同一条线,不按渠道各设一套。
- */
-export const BOT_IDLE_GAP_REBUILD_MS = 12 * 60 * 60 * 1000;
-
-/**
- * 空闲间隔 = 上一次活动到本次发送之间的时长。本次要发的 user 若已落库(IM 群预落库、
- * 桌面先写后发),它自己不算活动,基准取它的落库时刻;否则基准取现在。createdAt 缺失 /
- * 非正数的记录不参与(老数据或测试桩),算不出就不触发。
- */
-export function measureIdleGap(
-  source: ReadonlyArray<Pick<OverflowSourceMessage, 'createdAt'>>,
-  pendingUserIndex: number,
-  now: number,
-): number | null {
-  const activity = pendingUserIndex >= 0 ? source.slice(0, pendingUserIndex) : source;
-  let latest = 0;
-  for (const message of activity) {
-    if (Number.isFinite(message.createdAt) && message.createdAt > latest) latest = message.createdAt;
-  }
-  if (latest <= 0) return null;
-  const pending = pendingUserIndex >= 0 ? source[pendingUserIndex] : undefined;
-  const reference =
-    pending && Number.isFinite(pending.createdAt) && pending.createdAt > 0 ? pending.createdAt : now;
-  return Math.max(0, reference - latest);
 }
 
 export type OverflowClaimResult = 'claimed' | 'in-flight' | 'idle';
@@ -622,6 +654,20 @@ export function shouldRebuildForModelWindowSwitch(input: {
   );
 }
 
+interface ModelWindowSwitchTarget {
+  contextWindow: number;
+  verifiedHandoffWindow?: number | null;
+  nextInputChars?: number;
+  recheckTargetPressure?: boolean;
+  confirmedTargetPressure?: boolean;
+  onConfirmationRequired?: (contextTokens: number) => void;
+  assertCanCommit?: () => void;
+  beforeClose?: () => void;
+  /** A host can commit the new route and retire the old native ID atomically. */
+  replacementRoute?: NativeSessionRecoveryTarget;
+  signal?: AbortSignal;
+}
+
 export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps): {
   claim(sessionId: string, turnIdentity?: RecoveryTurnIdentity, recoverable?: boolean): OverflowClaimResult;
   cancelRecovery(sessionId: string): void;
@@ -629,26 +675,21 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     sessionId: string,
     errorData: unknown,
     /** 产生该终态错误的 turn 身份：区分「同一轮的重复投递」与「重放后的新一轮失败」。 */
-    turnIdentity?: { instanceId?: string; generation?: number },
+    turnIdentity?: RecoveryTurnIdentity,
   ): Promise<boolean>;
   prepareUnhealthySession(sessionId: string): Promise<boolean>;
   prepareNativeSessionRecovery(
     sessionId: string,
-    // null is an explicit Bot restart: keep its route, including before the first native handle.
-    target: NativeSessionRecoveryTarget | null,
+    // null is an explicit Bot restart. retain-route carries an ordinary task to a
+    // different subscription account without changing its model or replaying input.
+    target: NativeSessionRecoveryTarget | 'retain-route' | null,
     assertCanCommit: () => void,
     signal?: AbortSignal,
+    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
   ): Promise<void>;
   prepareModelWindowSwitch(
     sessionId: string,
-    target: {
-      contextWindow: number;
-      recheckTargetPressure?: boolean;
-      confirmedTargetPressure?: boolean;
-      onConfirmationRequired?: (contextTokens: number) => void;
-      assertCanCommit?: () => void;
-      beforeClose?: () => void;
-    },
+    target: ModelWindowSwitchTarget,
   ): Promise<ModelWindowSwitchPreparationResult>;
 } {
   const inFlight = new Map<string, AbortController | undefined>();
@@ -664,21 +705,6 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
    */
   const rebuiltWithLearnedCompat = new Set<string>();
 
-  // 账本是增强:读不到、抛错都按没有,绝不挡住换窗。
-  const readWorkingMemoryNote = async (sessionId: string): Promise<string | null> => {
-    try {
-      return (await deps.readWorkingMemoryNote?.(sessionId)) ?? null;
-    } catch {
-      return null;
-    }
-  };
-  const isWorkingMemoryFresh = async (sessionId: string): Promise<boolean> => {
-    try {
-      return (await deps.isWorkingMemoryFresh?.(sessionId)) === true;
-    } catch {
-      return false;
-    }
-  };
   // 伙伴自有会话清单同样是增强:非伙伴不查,读不到按只认当前对话。
   const companionRecall = async (
     sessionId: string,
@@ -693,6 +719,25 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       return none;
     }
   };
+  const rebuildWindow = async (
+    sessionId: string,
+    row: NonNullable<Awaited<ReturnType<ContextOverflowRolloverDeps['getSessionRow']>>>,
+    target?: { model: string; providerId: string | null },
+    liveWindow?: number,
+  ) => {
+    const model = target?.model ?? row.model;
+    if (!model || row.remoteHostId) return null;
+    const providerId = target ? target.providerId : row.providerId ?? null;
+    const verified = deps.resolveHandoffWindow
+      ? await deps.resolveHandoffWindow(sessionId, { agentKind: row.agentKind, model, providerId, agentDeviceId: row.agentDeviceId })
+      : row.agentDeviceId ? null : lookupVerifiedContextWindow(deps.resolveVerifiedWindow, model, providerId, row.agentKind);
+    if (verified === null || target) return verified;
+    // Same-route measurements can tighten a proven limit. A snapshot or
+    // persisted default alone does not establish the destination's capacity.
+    return Math.min(verified, ...[liveWindow, row.contextWindow].filter(
+      (window): window is number => typeof window === 'number' && Number.isFinite(window) && window > 0,
+    ));
+  };
   const runRecover = async (
     sessionId: string,
     errorData: unknown,
@@ -702,6 +747,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
   ): Promise<boolean> => {
     if (signal?.aborted) return true;
     const oversized = isOversizedHistoryErrorData(errorData);
+    const checkExternalOwner = oversized || isCompactionModelUnavailable(errorData);
     const unsupportedOption = isUnsupportedRequestOptionErrorData(errorData);
     if (!isContextOverflowErrorData(errorData) && !oversized && !unsupportedOption) return false;
     await deps.drainPersistQueue();
@@ -713,11 +759,23 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     // compat 自愈只服务本机桌面会话（与 replayUserMessage 的 continueFromHistory 一致）：
     // 外部派单方有自己的重试语义，canonical bot 的派单走 owner 路径，不在这里代播。
     if (unsupportedOption && (sessionRow.source !== 'desktop' || sessionRow.agentKind !== 'pi')) return false;
-    if (oversized && (!canContinueContextRecovery(sessionRow) || sessionRow.agentKind !== 'codex')) return false;
+    if (checkExternalOwner && sessionRow.agentKind !== 'codex') return false;
+    if (oversized && !canContinueContextRecovery(sessionRow)) return false;
+    // A plugin engine cannot shrink its own history; the task continues in a fresh session on the same
+    // engine with a handoff (docs/plans/acp-plugin-bridge.md). getLiveSession hides plugin engine
+    // runtimes, so the busy check and the retirement read the runtime itself; without that reader
+    // nothing is rebuilt (a rebuild beside a still-open runtime would hand over into the old session).
+    const pluginEngine = sessionRow.agentKind === 'acp';
+    if (pluginEngine && !deps.getRuntimeSession) return false;
+    // The IM owner supplies approval during its own send; generic replay cannot restore that policy.
+    if (pluginEngine && (externalOwnerAtFailure || deps.hasExternalRecoveryOwner?.(sessionId))) return false;
 
     return deps.withCloseSuppressed(sessionId, async () => {
       const live = deps.getLiveSession(sessionId);
-      if (live?.isTurnRunning() || (live?.listBackgroundTasks?.().length ?? 0) > 0) {
+      const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
+      // Sampled while the source runtime is still live; the replay below goes through the send transaction.
+      const sendToSession = deps.sendToSessionHint?.(sessionId);
+      if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
         deps.log.warn('context overflow rollover skipped: turn still running', { sessionId });
         return false;
       }
@@ -729,6 +787,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       // 不再带该字段），并重放同一轮用户消息。只做一次：已学过的 (provider, model)
       // 再失败就交给常规错误面，绝不循环重试。
       if (unsupportedOption) {
+        // Native provider recovery owns this failure, including the decision
+        // not to retry. Never stack a legacy process rebuild on top of it.
+        if ((errorData as { piCacheRecoveryHandled?: boolean }).piCacheRecoveryHandled) return false;
         if (!live && turnIdentity?.instanceId) return false;
         const compat = unsupportedRequestOptionCompatOverride(
           unsupportedRequestOptionErrorText(errorData),
@@ -820,7 +881,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         const replay = await deps.replayUserMessage(
           sessionId,
           plan.sourceUserContent,
-          replayWireWithSourceNotes(sourceWire, plan),
+          replayWireWithSourceNotes(sourceWire, plan, sendToSession),
           {
             signal,
             // 保留同一 Pi 会话历史：失败轮的 error assistant 会被 pi-ai 序列化时
@@ -863,7 +924,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       if (action !== 'rebuild') return false;
       const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
       const [source, rebuildMeta] = await Promise.all([
-        deps.listMessages(sessionId),
+        (deps.listReplayMessages ?? deps.listMessages)(sessionId),
         deps.findLatestRebuildMeta(sessionId),
       ]);
       signal?.throwIfAborted();
@@ -886,29 +947,35 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         return false;
       }
 
-      if (oversized) {
+      if (checkExternalOwner) {
         if (plan.skipGenericReplay || deps.hasExternalRecoveryOwner?.(sessionId)) return false;
         if (continuedInputs.get(sessionId) === plan.sourceUserClientId) return false;
         // Claim the input before any destructive recovery step, even if commit/send fails.
         continuedInputs.set(sessionId, plan.sourceUserClientId);
       }
 
-      if (live) await deps.closeSession(sessionId);
+      if (runtime) await deps.closeSession(sessionId);
       signal?.throwIfAborted();
-      if (oversized && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
+      if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
+      const sourceWire = persistedUserContentToWireMessage(
+        plan.sourceUserAgentFacingWireContent ?? plan.sourceUserContent,
+      );
+      const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
       const label = engineLabelForOverflow(sessionRow.agentKind);
-      const handoff = buildHandoffText(plan.handoffMessages, {
+      const { handoff, handoffCoverage } = buildHandoff(plan.handoffMessages, {
         fromLabel: label,
         toLabel: label,
         sessionId,
+        targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, live?.getUsageSnapshot?.().contextWindow),
+        nextInputChars: oversized ? CODEX_HISTORY_CONTINUE_MESSAGE.length : extractPlainText(sourceText).length,
         reason: oversized ? 'native-session-recovery' : 'context-overflow',
-        includeToolResults: oversized || isBotChatContext(sessionRow),
         companion: isBotChatContext(sessionRow),
         ...(await companionRecall(sessionId, isBotChatContext(sessionRow))),
-        workingMemory: await readWorkingMemoryNote(sessionId),
       });
+      signal?.throwIfAborted();
       await deps.commitRebuild(sessionId, handoff, {
         reason: 'context-overflow',
+        handoffCoverage,
         sourceUserClientId: plan.sourceUserClientId,
         sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
         sourceModel: sessionRow.model ?? null,
@@ -917,22 +984,18 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       }, signal);
       signal?.throwIfAborted();
       deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
-      if (plan.skipGenericReplay) {
+      if (plan.skipGenericReplay || (pluginEngine && deps.hasExternalRecoveryOwner?.(sessionId))) {
         deps.log.info('overflow rebuilt; external owner must retry send', {
           sessionId,
           sourceUserClientId: plan.sourceUserClientId,
         });
         return true;
       }
-      if (oversized && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
-      const sourceWire = persistedUserContentToWireMessage(
-        plan.sourceUserAgentFacingWireContent ?? plan.sourceUserContent,
-      );
-      const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
+      if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
       const replay = await deps.replayUserMessage(
         sessionId,
         oversized ? CODEX_HISTORY_CONTINUE_MESSAGE : plan.sourceUserContent,
-        oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan),
+        oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession),
         oversized ? {
           signal,
           continueFromHistory: true,
@@ -961,20 +1024,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
 
   const runPrepareModelWindowSwitch = async (
     sessionId: string,
-    target: {
-      contextWindow: number;
-      recheckTargetPressure?: boolean;
-      confirmedTargetPressure?: boolean;
-      onConfirmationRequired?: (contextTokens: number) => void;
-      assertCanCommit?: () => void;
-      beforeClose?: () => void;
-    },
+    target: ModelWindowSwitchTarget,
   ): Promise<ModelWindowSwitchPreparationResult> => {
+    target.signal?.throwIfAborted();
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
     if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
       return 'not-needed';
     }
+    // Native Codex can compact with the previous model before the smaller turn.
+    // This direct entry also serves automatic/Orca switches outside the UI gate.
+    if (sessionRow.agentKind === 'codex') return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1051,7 +1111,6 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             reportedCurrentWindow,
             verifiedCurrentWindow,
           );
-    if (contextTokens > 0 && currentContextWindow <= 0) return 'unknown-context';
     const targetPressureRequiresRebuild =
       target.recheckTargetPressure === true &&
       shouldHandoffAfterContextAssessment(
@@ -1061,6 +1120,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
         }),
       );
+    // Missing old-route metadata cannot block a switch. If target pressure is
+    // known, use the existing durable handoff; otherwise try native continuation.
+    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
     if (
       !targetPressureRequiresRebuild &&
       !shouldRebuildForModelWindowSwitch({
@@ -1078,7 +1140,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       return 'confirmation-required';
     }
 
-    const source = (await deps.listMessages(sessionId)).filter(
+    const source = (await (deps.listReplayMessages ?? deps.listMessages)(sessionId)).filter(
       (message) => message.role !== 'error',
     );
     const latestUser =
@@ -1087,27 +1149,36 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       null;
     const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
     target.assertCanCommit?.();
+    target.signal?.throwIfAborted();
     target.beforeClose?.();
     if (live) await deps.closeSession(sessionId);
     target.assertCanCommit?.();
     const label = engineLabelForOverflow(sessionRow.agentKind);
-    const handoff = buildHandoffText(source, {
+    const { handoff, handoffCoverage } = buildHandoff(source, {
       fromLabel: label,
       toLabel: label,
       sessionId,
+      targetContextWindow: target.verifiedHandoffWindow == null
+        ? null : Math.min(target.contextWindow, target.verifiedHandoffWindow),
+      nextInputChars: target.nextInputChars,
       reason: 'model-window-switch',
       companion: isBotChatContext(sessionRow),
       ...(await companionRecall(sessionId, isBotChatContext(sessionRow))),
-      workingMemory: await readWorkingMemoryNote(sessionId),
     });
+    target.assertCanCommit?.();
+    target.signal?.throwIfAborted();
     await deps.commitRebuild(sessionId, handoff, {
       reason: 'model-window-switch',
+      handoffCoverage,
       sourceUserClientId: latestUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
-    });
+      ...(target.replacementRoute ? {
+        replacementRoute: { ...target.replacementRoute, expectedSdkSessionId: sessionRow.sdkSessionId },
+      } : {}),
+    }, ...(target.signal ? [target.signal] : []));
     deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
     deps.onRebuilt?.(sessionId);
     deps.log.info('model window shrink rebuilt native context before runtime switch', {
@@ -1126,10 +1197,19 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     if (!sessionRow || sessionRow.status === 'deleted') return false;
     // SSH only; device-link 会话在被控桌面是本地 session,继续换窗。
     if (sessionRow.remoteHostId) return false;
-    if (!sessionRow.sdkSessionId) return false;
+    // Same plugin engine rule as runRecover: busy check and retirement read the runtime itself.
+    const pluginEngine = sessionRow.agentKind === 'acp';
+    if (pluginEngine && !deps.getRuntimeSession) return false;
     const live = deps.getLiveSession(sessionId);
-    if (live?.isTurnRunning() || (live?.listBackgroundTasks?.().length ?? 0) > 0) return false;
-    // 伙伴的 IM 专线与主对话同一套规则:到线换窗、带工具结果、空闲间隔刷新。
+    const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
+    if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) return false;
+    // A cold session with no native id has no native history left to hand off; repeated
+    // pre-send probes before bootstrap must not append duplicate context rebuild cards.
+    if (!sessionRow.sdkSessionId && !runtime) return false;
+    const accountHandoff = await deps.needsNativeSessionHandoff?.(sessionId, sessionRow) ?? false;
+    if (!sessionRow.sdkSessionId && !accountHandoff) return false;
+    // All companion lanes use the ordinary Session recovery boundary. Healthy
+    // contexts stay with the harness; age and companion identity do not rotate them.
     const botChat = isBotChatContext(sessionRow);
     const source = await deps.listMessages(sessionId);
     const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat);
@@ -1156,51 +1236,19 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sessionRow.agentKind,
     );
     const window = effectiveContextWindow(sessionRow.model, reportedWindow, verified);
-    // At a send boundary, checkpoint a pressured companion before the next turn
-    // enters native compaction. Native compaction remains enabled within a turn.
-    // 账本新鲜(复盘已覆盖最近完成轮)时线提前到 70%;不新鲜维持 90%,免得换窗丢掉还没进
-    // 账本的内容。只有落在 70%–90% 之间才去读账本;提前换窗必须拿到渲染好的账本段并原样
-    // 带进交接——同一个快照只读一次,免得判新鲜之后第二次读取失败,交接反而没带账本。
-    let earlyWorkingMemory: string | undefined;
-    const pressure = botChat
-      ? shouldRebuildForContextPressure(usedTokens, window * BOT_CONTEXT_CHECKPOINT_RATIO) ||
-        (shouldRebuildForContextPressure(usedTokens, window * BOT_CONTEXT_CHECKPOINT_RATIO_FRESH) &&
-          (await isWorkingMemoryFresh(sessionId)) &&
-          (earlyWorkingMemory = (await readWorkingMemoryNote(sessionId)) ?? undefined) !== undefined)
-      : shouldRebuildForContextPressure(usedTokens, window);
+    // Native compaction owns healthy contexts. Keep the existing full-window
+    // recovery guard shared with ordinary Sessions (Codex manages its own limit).
+    const pressure = sessionRow.agentKind !== 'codex' && shouldRebuildForContextPressure(usedTokens, window);
     const compactFailed = liveUsage?.needsRollover === true;
     const piByteRecoveryFailed = sessionRow.agentKind === 'pi' && isPiRequestBodyRecoveryExhausted(lastError);
-    // 空闲间隔:伙伴对话隔了半天以上再开口,先换干净的原生会话,老话题不带偏新话题。
-    // 本次要发的 user 已落库时它自己不算活动(见 measureIdleGap);同一条消息因发送失败
-    // 重试时,上一次已按空闲间隔重建过就不再重建。
-    let pendingUserIndexForGap = -1;
-    for (let i = source.length - 1; i >= 0; i -= 1) {
-      const message = source[i];
-      if (message && message.role === 'user' && !isSyntheticUser(message)) {
-        if (source.slice(i + 1).every((later) => later.role === 'error')) pendingUserIndexForGap = i;
-        break;
-      }
-    }
-    const idleGapMs = botChat ? measureIdleGap(source, pendingUserIndexForGap, Date.now()) : null;
-    let idleGap = idleGapMs !== null && idleGapMs >= BOT_IDLE_GAP_REBUILD_MS;
-    if (idleGap && pendingUserIndexForGap >= 0) {
-      const previous = await deps.findLatestRebuildMeta(sessionId);
-      if (
-        previous?.reason === 'idle-gap' &&
-        previous.sourceUserClientId === source[pendingUserIndexForGap]?.clientId
-      ) {
-        idleGap = false;
-      }
-    }
     const tokenViolated =
-      isContextOverflowErrorData(lastError) ||
+      isContextOverflowErrorData(lastError, sessionRow.agentKind) ||
       isPiPromptRpcTimeoutError(lastError) ||
       pressure ||
       compactFailed ||
-      idleGap ||
       (botChat && isCompanionCompactFailure(lastError));
     const oversized = isOversizedHistoryErrorData(lastError);
-    const historyHealth = (oversized || botChat) && sessionRow.agentKind === 'codex'
+    const historyHealth = oversized && sessionRow.agentKind === 'codex' && sessionRow.sdkSessionId
       ? await deps.classifyCodexHistory?.(sessionRow.sdkSessionId)
       : undefined;
     const action = decideCindyCompression({
@@ -1208,7 +1256,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       bytes: piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
-    if (action !== 'rebuild') return false;
+    if (action !== 'rebuild' && !accountHandoff) return false;
     let lastUser: OverflowSourceMessage | undefined;
     let lastUserIndex = -1;
     for (let i = source.length - 1; i >= 0; i -= 1) {
@@ -1223,56 +1271,46 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       lastUser = (await deps.findLatestUser?.(sessionId)) ?? undefined;
       lastUserIndex = -1;
     }
-    if (!lastUser) return false;
-    const otherTrigger =
-      isContextOverflowErrorData(lastError) ||
-      isPiPromptRpcTimeoutError(lastError) ||
-      pressure ||
-      compactFailed ||
-      (botChat && isCompanionCompactFailure(lastError)) ||
-      piByteRecoveryFailed ||
-      historyHealth === 'oversized' ||
-      oversized;
-    const rebuildReason: ContextRebuildReason = isPiPromptRpcTimeoutError(lastError)
+    if (!lastUser && (!accountHandoff || (!sessionRow.sdkSessionId && usedTokens === 0 && source.length === 0))) return false;
+    const rebuildReason: ContextRebuildReason = accountHandoff ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
       ? 'pi-prompt-timeout'
-      : idleGap && !otherTrigger
-        ? 'idle-gap'
-        : 'context-overflow';
+      : 'context-overflow';
     // 待发出/失败的 user 还会由本次 send 或 Retry 再 wire 一次，交接里不能带。
     // 已完成的最后一轮（后面有非 error）要留在交接里。
     // lastUser 若不在 handoff 窗口里（index < 0），窗口全是其后的 tool/assistant，算已完成。
     const pendingOutbound =
       lastUserIndex >= 0 &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
-    const handoffMessages = (
-      pendingOutbound && lastUserIndex >= 0 ? source.slice(0, lastUserIndex) : source
-    ).filter((message) => message.role !== 'error');
     const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
+    const replaySource = await deps.listReplayMessages?.(sessionId) ?? source;
+    const pendingIndex = pendingOutbound
+      ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
+      : -1;
+    // The same pending input will be sent normally. An input that is no longer
+    // in the durable history cannot authorize replay of a newer suffix.
+    if (pendingOutbound && pendingIndex < 0) return false;
+    const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
+      .filter((message) => message.role !== 'error');
     // 关掉当前 live handle。调用方必须在解析发送目标之前调用 prepare,
     // 再 getSession / createSession;peek 之后对旧对象 send 会打到已关闭实例。
     signal.throwIfAborted();
-    if (live) await deps.closeSession(sessionId);
+    if (runtime) await deps.closeSession(sessionId);
     signal.throwIfAborted();
     const label = engineLabelForOverflow(sessionRow.agentKind);
-    const handoff = buildHandoffText(handoffMessages, {
+    const { handoff, handoffCoverage } = buildHandoff(handoffMessages, {
       fromLabel: label,
       toLabel: label,
       sessionId,
-      reason:
-        rebuildReason === 'idle-gap'
-          ? 'idle-gap'
-          : botChat || isOversizedHistoryErrorData(lastError)
-            ? 'native-session-recovery'
-            : rebuildReason,
-      ...(rebuildReason === 'idle-gap' && idleGapMs !== null ? { idleGapMs } : {}),
-      includeToolResults: botChat || isOversizedHistoryErrorData(lastError),
+      targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, liveUsage?.contextWindow),
+      reason: botChat || isOversizedHistoryErrorData(lastError) ? 'native-session-recovery' : rebuildReason,
       companion: botChat,
       ...(await companionRecall(sessionId, botChat)),
-      workingMemory: earlyWorkingMemory ?? (await readWorkingMemoryNote(sessionId)),
     });
+    signal.throwIfAborted();
     await deps.commitRebuild(sessionId, handoff, {
       reason: rebuildReason,
-      sourceUserClientId: lastUser.clientId,
+      handoffCoverage,
+      sourceUserClientId: lastUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
@@ -1284,71 +1322,91 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     deps.log.info('unhealthy native session rebuilt before send; skip compact/resume', {
       sessionId,
       reason: rebuildReason,
-      ...(rebuildReason === 'idle-gap' ? { idleGapMs } : {}),
-      sourceUserClientId: lastUser.clientId,
+      sourceUserClientId: lastUser?.clientId ?? null,
     });
     return true;
   };
 
   return {
-    async prepareNativeSessionRecovery(sessionId, target, assertCanCommit, signal) {
+    async prepareNativeSessionRecovery(sessionId, target, assertCanCommit, signal, retry) {
       if (inFlight.has(sessionId)) throw new Error('Native session recovery is already in progress');
-      inFlight.set(sessionId, undefined);
+      const controller = target === 'retain-route' ? new AbortController() : undefined;
+      if (controller) signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      inFlight.set(sessionId, controller);
+      const assertReady = () => { signal?.throwIfAborted(); assertCanCommit(); };
       try {
         await deps.withCloseSuppressed(sessionId, async () => {
           await deps.drainPersistQueue();
           const row = await deps.getSessionRow(sessionId);
           if (!row || row.status === 'deleted' ||
-              (target ? (!row.sdkSessionId || row.remoteHostId) : (row.source !== 'bot' || row.status !== 'active'))) {
+              (target === 'retain-route' ? !!row.remoteHostId
+                : target ? (!row.sdkSessionId || row.remoteHostId) : (row.source !== 'bot' || row.status !== 'active'))) {
             throw new Error('Native session recovery source is unavailable');
           }
           const generation = deps.readPendingHandoffGeneration?.(sessionId);
-          let source = (await deps.listMessages(sessionId)).filter((message) => message.role !== 'error');
+          const listReplay = deps.listReplayMessages ?? deps.listMessages;
+          let source = (await listReplay(sessionId)).filter((message) => message.role !== 'error');
           if (source.length === 0 && row.contextTokens !== 0) {
             throw new Error('Cindy history is unavailable for native session recovery');
           }
-          assertCanCommit();
+          assertReady();
           const live = deps.getLiveSession(sessionId);
-          if (target && live?.isTurnRunning()) {
-            throw new Error('Native session recovery cannot interrupt a running turn');
+          // An account handoff retires the task's runtime whatever its engine (plugin engine accounts).
+          const runtime = target === 'retain-route' && deps.getRuntimeSession ? deps.getRuntimeSession(sessionId) : live;
+          if (target && (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0)) {
+            throw new Error('Native session recovery cannot interrupt a running turn or background task');
           }
           // Manual restart closes the broken runtime without asking it to compact.
-          if (live) await deps.closeSession(sessionId);
-          assertCanCommit();
+          if (runtime) await deps.closeSession(sessionId);
+          assertReady();
           if (!target) {
             // Include any last output persisted while the old runtime was stopping.
             await deps.drainPersistQueue();
-            assertCanCommit();
-            source = (await deps.listMessages(sessionId)).filter((message) => message.role !== 'error');
-            assertCanCommit();
+            assertReady();
+            source = (await listReplay(sessionId)).filter((message) => message.role !== 'error');
+            assertReady();
           }
+          // A first dispatch may change accounts before a native thread or transcript exists.
+          if (target === 'retain-route' && !row.sdkSessionId && row.contextTokens === 0 && source.length === 0) return;
           // 显式重启(target=null)对伙伴的每段对话一视同仁: 主任务与 IM / 群专线按空闲间隔
           // 刷新同一口径写交接(isBotChatContext)。换路由恢复仍只认主任务。
           const companionChat = target ? isCanonicalBotContext(row) : isBotChatContext(row);
-          const handoff = buildHandoffText(source, {
+          const handoffOptions: BuildHandoffOptions = {
             fromLabel: engineLabelForOverflow(row.agentKind),
             toLabel: engineLabelForOverflow(row.agentKind),
             sessionId,
+            targetContextWindow: await rebuildWindow(
+              sessionId, row, target && target !== 'retain-route' ? target : undefined, live?.getUsageSnapshot?.().contextWindow,
+            ),
             reason: 'native-session-recovery',
-            includeToolResults: !target || isCanonicalBotContext(row),
             companion: companionChat,
             ...(await companionRecall(sessionId, companionChat)),
-            workingMemory: await readWorkingMemoryNote(sessionId),
-          });
+          };
+          const { handoff, handoffCoverage } = buildHandoff(source, handoffOptions);
+          // Keep the full recovery record for cancellation, restart and later inputs.
+          // Only this retry is about to supply the same accepted user input itself.
+          const retrySource = target === 'retain-route' && retry
+            ? source.find(message => message.role === 'user' && message.clientId === retry.userClientId)
+            : undefined;
+          const retryHandoff = retrySource ? buildHandoff(source.filter(message => message !== retrySource), handoffOptions).handoff : undefined;
+          assertReady();
           // Durable handoff, SDK reset and complete target route succeed or fail together.
           // No user turn or tool call is replayed by this control-plane operation.
           const commitArgs: Parameters<ContextOverflowRolloverDeps['commitRebuild']> = [sessionId, handoff, {
             reason: 'native-session-recovery',
+            handoffCoverage,
             sourceUserClientId: [...source].reverse().find((message) => message.role === 'user')?.clientId ?? null,
             sourceAgentKind: normalizeOverflowDbAgentKind(row.agentKind),
             sourceModel: row.model ?? null,
             sourceProviderId: row.providerId ?? null,
             expectedClearedAt: row.clearedAt,
-            ...(target ? { replacementRoute: { ...target, expectedSdkSessionId: row.sdkSessionId! } } : {}),
+            ...(target && target !== 'retain-route' ? { replacementRoute: { ...target, expectedSdkSessionId: row.sdkSessionId! } } : {}),
           }];
+          if (target === 'retain-route') assertReady();
           if (signal) commitArgs[3] = signal;
           await deps.commitRebuild(...commitArgs);
           deps.setPendingHandoff(sessionId, handoff, generation);
+          if (retryHandoff !== undefined) retry?.onHandoff(handoff, retryHandoff);
           deps.onRebuilt?.(sessionId);
         });
       } finally {
@@ -1392,21 +1450,29 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     async tryRecover(
       sessionId: string,
       errorData: unknown,
-      turnIdentity?: { instanceId?: string; generation?: number },
+      turnIdentity?: RecoveryTurnIdentity,
     ): Promise<boolean> {
       let signal: AbortSignal | undefined;
       try {
         // IM may not persist this input (protected content), and an attached IM
         // turn can outlive its binding. Check live ownership before any await.
-        if (isOversizedHistoryErrorData(errorData) && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
+        if ((isOversizedHistoryErrorData(errorData) || isCompactionModelUnavailable(errorData))
+          && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
         // Terminal subscribers may release a headless/IM marker immediately.
         // Keep learning, but never take over that turn's replay after an await.
-        const externalOwnerAtFailure = isUnsupportedRequestOptionErrorData(errorData)
+        const externalOwnerAtFailure = (isUnsupportedRequestOptionErrorData(errorData) || isContextOverflowErrorData(errorData))
           && (deps.hasExternalRecoveryOwner?.(sessionId) ?? false);
         const claim = inFlight.get(sessionId) ?? new AbortController();
         inFlight.set(sessionId, claim);
-        if (turnIdentity && !claimTurns.has(claim)) claimTurns.set(claim, turnIdentity);
-        const inputSignal = deps.getRecoveryAbortSignal?.(sessionId);
+        const claimed = claimTurns.get(claim);
+        if (turnIdentity && !claimed) claimTurns.set(claim, turnIdentity);
+        const skippedInput = !claim.signal.aborted && claimed?.inputClientId && claimed.instanceId &&
+          claimed.generation !== undefined && claimed.inputClientId === turnIdentity?.inputClientId &&
+          claimed.instanceId === turnIdentity.instanceId && claimed.generation === turnIdentity.generation &&
+          isPromptLengthRejection(errorData)
+          ? { inputClientId: claimed.inputClientId, instanceId: claimed.instanceId, generation: claimed.generation }
+          : undefined;
+        const inputSignal = deps.getRecoveryAbortSignal?.(sessionId, skippedInput);
         signal = inputSignal ? AbortSignal.any([claim.signal, inputSignal]) : claim.signal;
         if (deps.withSessionLock) {
           return await deps.withSessionLock(sessionId, () =>

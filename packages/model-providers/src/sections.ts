@@ -11,6 +11,7 @@
  */
 
 import type { AgentKind, CatalogModel, Effort } from './types.js';
+import { isProviderConnectionIcon, isProviderConnectionImage } from './providerBranding.js';
 import type { ProviderView } from './registry.js';
 import { isAgentSelectableModel } from './classification.js';
 import { deriveModelList, deriveModelSections } from './modelList.js';
@@ -38,6 +39,7 @@ export interface SectionModel {
   defaultEffort: Effort | null;
   effortDisplayNames?: Record<string, string>;
   supportsFastMode?: boolean;
+  supportsUltrafastMode?: boolean;
   thinkingToggle?: boolean;
   /** 区域门控后的新对话默认标记；仅由可信的模型访问响应投影。 */
   newSessionDefault?: CatalogModel['newSessionDefault'];
@@ -47,6 +49,8 @@ export interface SectionModel {
   /** 展示图标 id(AI Gateway / 目录设定,见 CatalogModel.icon);缺省回落来源供应商标。 */
   icon?: string;
   availability?: CatalogModel['availability'];
+  /** Supplier-side lock reason; see CatalogModel.upstreamAccess. */
+  upstreamAccess?: CatalogModel['upstreamAccess'];
 }
 
 export interface ProviderSection {
@@ -54,7 +58,7 @@ export interface ProviderSection {
   models: SectionModel[];
 }
 
-/** 客户端有资产可渲染的模型厂牌图标种类(桌面 AnthropicMark / OpenAIMark / XDIncMark,手机同源厂牌 path)。 */
+/** 客户端有资产可渲染的模型厂牌图标种类(桌面 AnthropicMark / OpenAIMark / CindyMark,手机同源厂牌 path)。 */
 export type ModelIconKind = 'claude' | 'codex' | 'cindy';
 
 /**
@@ -64,8 +68,9 @@ export type ModelIconKind = 'claude' | 'codex' | 'cindy';
  * 缺省 / 未知值返回 null:渲染层回落该行来源供应商标(ProviderMark),
  * 网关先于客户端登记新图标时优雅降级、不会渲染错图。
  */
-export function resolveModelIconKind(icon: string | undefined): ModelIconKind | null {
-  if (!icon) return null;
+export function resolveModelIconKind(icon: string | undefined, providerLogoKind?: string, artwork?: string): ModelIconKind | null {
+  // A user-selected connection mark distinguishes identical models from different accounts.
+  if (!icon || isProviderConnectionIcon(providerLogoKind) || isProviderConnectionImage(artwork)) return null;
   switch (icon.trim().toLowerCase()) {
     case 'claude':
     case 'anthropic':
@@ -185,6 +190,7 @@ export function buildProviderSections(args: {
       if (m.description !== undefined) sm.description = m.description;
       if (m.effortDisplayNames !== undefined) sm.effortDisplayNames = m.effortDisplayNames;
       if (m.supportsFastMode !== undefined) sm.supportsFastMode = m.supportsFastMode;
+      if (m.supportsUltrafastMode !== undefined) sm.supportsUltrafastMode = m.supportsUltrafastMode;
       if (m.thinkingToggle !== undefined) sm.thinkingToggle = m.thinkingToggle;
       if (m.newSessionDefault !== undefined) sm.newSessionDefault = m.newSessionDefault;
       if (m.codexCompatibilityWireProtocol !== undefined) {
@@ -192,6 +198,7 @@ export function buildProviderSections(args: {
       }
       if (m.icon !== undefined) sm.icon = m.icon;
       if (m.availability !== undefined) sm.availability = m.availability;
+      if (m.upstreamAccess !== undefined) sm.upstreamAccess = m.upstreamAccess;
       return sm;
     }),
   }));

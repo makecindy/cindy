@@ -90,6 +90,69 @@ export const stripToolUseProviderSpecificFields: RequestTransform = (body) => {
   return deepDeleteToolUseProviderSpecificFields(body) > 0 ? body : null;
 };
 
+/** Only lower protocol content, never tool input or schema objects with similar shapes. */
+export function lowerToolReferencesFromBody(rawBody: Buffer): Buffer | null {
+  let body: unknown;
+  try { body = JSON.parse(rawBody.toString('utf8')); } catch { return null; }
+  if (!isPlainObject(body) || !Array.isArray(body.messages)) return null;
+  let changed = false;
+  for (const message of body.messages) {
+    if (!isPlainObject(message) || !Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (!isPlainObject(block) || block.type !== 'tool_result' || !Array.isArray(block.content)) continue;
+      block.content = block.content.map((item: unknown) => {
+        if (!isPlainObject(item) || item.type !== 'tool_reference' || typeof item.tool_name !== 'string') return item;
+        changed = true;
+        return { type: 'text', text: `Available tool: ${item.tool_name}` };
+      });
+    }
+  }
+  return changed ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+}
+
+/** Retry only after the selected upstream explicitly rejects native tool references. */
+export function createToolReferenceRecoveryRule(): RecoveryRule {
+  return {
+    id: 'unsupported_tool_reference',
+    enabled: () => true,
+    matches: text => /content type tool_reference requires a native Anthropic Messages target/i.test(text),
+    strip: lowerToolReferencesFromBody,
+    applyOnUnmatchedRetry: false,
+  };
+}
+
+function lowerNativeMcpHistory(rawBody: Buffer): Buffer | null {
+  let body: unknown;
+  try { body = JSON.parse(rawBody.toString('utf8')); } catch { return null; }
+  if (!isPlainObject(body) || !Array.isArray(body.messages)) return null;
+  let changed = false;
+  for (const message of body.messages) {
+    if (!isPlainObject(message) || !Array.isArray(message.content)) continue;
+    message.content = message.content.map((block: unknown) => {
+      if (!isPlainObject(block)) return block;
+      const label = block.type === 'mcp_tool_use' ? 'Historical MCP call'
+        : block.type === 'mcp_tool_result' ? 'Historical MCP result' : null;
+      if (!label) return block;
+      // Keep native IDs and the result's error flag in the history. Turning these
+      // into client tool calls would introduce a tool the client may never have had.
+      changed = true;
+      return { type: 'text', text: `${label}: ${JSON.stringify(block)}` };
+    });
+  }
+  return changed ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+}
+
+export function createNativeMcpHistoryRecoveryRule(): RecoveryRule {
+  return {
+    id: 'unsupported_native_mcp_history',
+    enabled: () => true,
+    matches: text => /messages[.]\d+[.]content[.]\d+:\s*unsupported content type 'mcp_tool_(?:use|result)'/i.test(text),
+    strip: lowerNativeMcpHistory,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+  };
+}
+
 /**
  * Responses `input[]` 里的上下文压缩块 (OpenAI `/v1/responses/compact` 与 xAI 同名接口
  * 都回这个形态)。它的 `encrypted_content` 装的是**压缩 blob 本体** —— 压缩点之前的
@@ -262,6 +325,28 @@ export function stripEncryptedContentFromBody(rawBody: Buffer): Buffer | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * OpenAI rejects replayed raw reasoning content from providers such as DeepSeek.
+ * Drop only those protocol items, including their provider-bound blob: retaining
+ * the blob after deleting content would immediately cause another rejection.
+ * Ordinary messages, tool payloads and compacted context are never traversed.
+ */
+export function stripResponsesReasoningContentFromBody(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.input)) return null;
+  const input = parsed.input.filter((item) => !(
+    isPlainObject(item) && item.type === 'reasoning' && Array.isArray(item.content) &&
+    item.content.some((part) => isPlainObject(part) && part.type === 'reasoning_text')
+  ));
+  if (input.length === parsed.input.length) return null;
+  return Buffer.from(JSON.stringify({ ...parsed, input }), 'utf8');
 }
 
 function isImageGenerationType(type: unknown): boolean {
@@ -1538,6 +1623,8 @@ export function createActiveStripTransform(opts: {
   /** 对已标记 thread 主动剥离用的函数(与对应 recovery rule 的 strip 一致)。 */
   strip: (rawBody: Buffer) => Buffer | null;
   threadIdHeaders?: readonly string[];
+  /** Capability rejections apply only to the actual upstream that rejected them. */
+  scopeByUpstream?: boolean;
 }): RequestTransform {
   const threadIdHeaders = opts.threadIdHeaders ?? DEFAULT_THREAD_ID_HEADERS;
   return (body: unknown, ctx: RequestTransformCtx): unknown | null => {
@@ -1547,7 +1634,7 @@ export function createActiveStripTransform(opts: {
     const threadId = selectedHeaderValue(ctx.headers, threadIdHeaders);
     const model = body.model;
     if (!threadId || typeof model !== 'string' || model.length === 0) return null;
-    opts.controller.reconcile(threadId, model);
+    opts.controller.reconcile(threadId, model, opts.scopeByUpstream ? ctx.upstreamBase : undefined);
     if (!opts.controller.shouldStrip(threadId)) return null;
 
     const stripped = opts.strip(Buffer.from(JSON.stringify(body), 'utf8'));
@@ -1600,6 +1687,11 @@ const RESPONSES_ITEM_ID_PREFIX_RE =
 // 只匹配 `input[n].id` 的长度校验; `call_id` 或其他字段的长度错误不接管。
 const RESPONSES_ITEM_ID_LENGTH_RE =
   /input\[\d+\]\.id\\?["']?[\s\S]{0,120}?(?:string too long|string_above_max_length)|string_above_max_length[\s\S]{0,120}?input\[\d+\]\.id/i;
+
+// DeepSeek history resumed on OpenAI (2026-10-20): raw reasoning content is
+// output-only on that route. Do not treat other array limits as this repair.
+const RESPONSES_REASONING_CONTENT_RE =
+  /Invalid\s+\\?["']input\[\d+\]\.content\\?["']:\s*array too long\.\s*Expected an array with maximum length 0, but got an array with length [1-9]\d* instead\./i;
 
 // Azure/LiteLLM 400: "Image generation items without `id` are not supported for this request."
 const IMAGE_GENERATION_WITHOUT_ID_RE =
@@ -1660,6 +1752,62 @@ export function createEncryptedContentRecoveryRule(opts: {
     },
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,
+  };
+}
+
+/** Recover only after the target explicitly rejects raw reasoning content. */
+export function createResponsesReasoningContentRecoveryRule(opts: {
+  onRetry?: (threadId: string, model: string) => void;
+} = {}): RecoveryRule {
+  return {
+    id: 'responses_reasoning_content',
+    useUpstreamModel: true,
+    enabled: () => true,
+    matches: (text) => RESPONSES_REASONING_CONTENT_RE.test(text),
+    strip: stripResponsesReasoningContentFromBody,
+    // Raw reasoning is valid on its original provider. Neither apply this rule
+    // on unrelated errors nor let broad encrypted strips remove valid GPT state.
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+    onRetry: opts.onRetry,
+  };
+}
+
+/**
+ * Repair replayed tool audio only after the target rejects audio input (#11278).
+ * Tool arguments, string outputs, user attachments and other media are opaque:
+ * never recursively search them or rewrite the native transcript.
+ */
+export function stripResponsesToolAudioFromBody(rawBody: Buffer): Buffer | null {
+  let body: unknown;
+  try { body = JSON.parse(rawBody.toString('utf8')); } catch { return null; }
+  if (!isPlainObject(body) || !Array.isArray(body.input)) return null;
+  let changed = false;
+  for (const item of body.input) {
+    if (!isPlainObject(item)
+      || (item.type !== 'custom_tool_call_output' && item.type !== 'function_call_output')
+      || !Array.isArray(item.output)) continue;
+    item.output = item.output.map((part: unknown) => {
+      if (!isPlainObject(part) || part.type !== 'input_audio') return part;
+      changed = true;
+      return { type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' };
+    });
+  }
+  return changed ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+}
+
+export function createResponsesToolAudioRecoveryRule(opts: {
+  onRetry?: RecoveryRule['onRetry'];
+} = {}): RecoveryRule {
+  return {
+    id: 'responses_tool_audio',
+    enabled: () => true,
+    matches: text => /\bAudio input is not available\./i.test(text),
+    strip: stripResponsesToolAudioFromBody,
+    useUpstreamModel: true,
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
+    onRetry: opts.onRetry,
   };
 }
 
@@ -1839,5 +1987,27 @@ export function createToolExchangeAdjacencyRecoveryRule(opts: {
     strip: repairToolExchangeStructureFromBody,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,
+  };
+}
+
+/** Retry only after a gateway explicitly rejects the top-level context editor (#7041). */
+export function createAnthropicContextManagementRecoveryRule(): RecoveryRule {
+  return {
+    id: 'anthropic_context_management',
+    enabled: () => true,
+    matches: (text) => /(?:^|[\s"'])context_management\s*:\s*extra inputs are not permitted\b/i.test(text),
+    strip: (body) => {
+      try {
+        const parsed: unknown = JSON.parse(body.toString('utf8'));
+        if (!isPlainObject(parsed) || !Array.isArray(parsed.messages) || !('context_management' in parsed)) return null;
+        const next = { ...parsed };
+        delete next.context_management;
+        return Buffer.from(JSON.stringify(next), 'utf8');
+      } catch {
+        return null;
+      }
+    },
+    applyOnUnmatchedRetry: false,
+    allowExtraRules: false,
   };
 }

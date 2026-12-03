@@ -1,18 +1,35 @@
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { GitExecError, gitExec } from './gitExec';
+import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
+import {
+  buildMultiboxRestoreArgs,
+  isCarriedMultiboxConfig,
+  logMultiboxAddResult,
+  parseMultiboxAddResult,
+  shouldUseMultibox,
+} from './multibox';
+import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { extractRecoveryArchive, inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
-import { assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity } from './resourceSafety';
+import {
+  assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity,
+  formatDirectoryIdentity, formatLegacyDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+  isUnprovableLegacyDirectoryIdentity,
+} from './resourceSafety';
 import * as store from './worktreeStore';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
-import { readWorktreeHeadRef } from './contentSnapshot';
+import {
+  checkoutMissingSnapshotFiles, liveConflictStateMatches,
+  presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
+  restoreWorktreeConflictState, worktreeContentMatches,
+} from './contentSnapshot';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
   if (!path.isAbsolute(value)) return false;
@@ -25,11 +42,21 @@ function restoreCheckoutPathIsSafe(value: string): boolean {
     && parts[1] === 'checkout';
 }
 
-async function indexIsRestorable(worktreePath: string, indexTree: string): Promise<boolean> {
+async function indexIsRestorable(
+  worktreePath: string,
+  indexTree: string,
+  conflictTree?: string,
+  { allowPartialRestore = false }: { allowPartialRestore?: boolean } = {},
+): Promise<boolean> {
   const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
   try { await fs.lstat(stdout.trim()); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
     throw error;
+  }
+  if (conflictTree) {
+    return liveConflictStateMatches(worktreePath, indexTree, conflictTree, conflictTree.length, {
+      allowPartialRestore,
+    });
   }
   try {
     await gitExec(['diff', '--cached', '--quiet', indexTree, '--'], worktreePath, { extraEnv: { GIT_OPTIONAL_LOCKS: '0' } });
@@ -37,16 +64,114 @@ async function indexIsRestorable(worktreePath: string, indexTree: string): Promi
   } catch { return false; }
 }
 
-/** Restore new recovery records; return null to retain compatibility with older stash/branch recovery. */
+type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
+
+/** Recovery evidence is complete: older snapshots without untracked files also need their archive. */
+export function hasRecordedRecovery(record: RecycleRecord | null | undefined): record is RecycleRecord {
+  return Boolean(record?.snapshot && (record.archive || record.snapshot.untracked));
+}
+
+/** The worktree holds the snapshot's content again; nothing can restore from it a second time. */
+async function releaseRestoredSnapshot(record: RecycleRecord): Promise<void> {
+  if (record.snapshot) await releaseSnapshotRef(record.meta.baseRepo, record.snapshot);
+}
+
+function restorableRecord(record: RecycleRecord | null): record is RecycleRecord {
+  return hasRecordedRecovery(record) && record.phase !== 'restored' && record.phase !== 'pending';
+}
+
+function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promise<boolean> {
+  return presentFilesMatchSnapshotTree(worktreePath, record.snapshot!.tree,
+    record.multiboxRestore
+      ? (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative)
+      : undefined);
+}
+
+// An explicit restore may use the legacy comparison with content checks. A rounded
+// identity still cannot authorize deletion or automatic retry.
+function matchesLegacyRestoreIdentity(recorded: string, stat: BigIntStats): boolean {
+  return isUnprovableLegacyDirectoryIdentity(recorded) && recorded === formatLegacyDirectoryIdentity(stat);
+}
+
+/** Clone at the final path so Multibox's cache path relocation remains valid. Only Git
+ * metadata changes afterwards; saved staged, unstaged and untracked files are not overwritten.
+ * The journal marker and directory identity allow a retry after either metadata step. */
+async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: string, guardHeld: () => boolean): Promise<boolean> {
+  const snapshot = record.snapshot!;
+  if (!(await gitMetadataUsable(worktreePath))) {
+    if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
+    await gitExec(['worktree', 'prune'], record.meta.baseRepo);
+    const { stdout } = await withMultiboxHeavyOpQueue(
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+      { baseRepo: record.meta.baseRepo },
+    );
+    const parsed = parseMultiboxAddResult(stdout);
+    logMultiboxAddResult(worktreePath, stdout, parsed);
+    if (parsed && Object.keys(parsed.environment).length > 0) {
+      record.meta = { ...record.meta, multibox: true, multiboxEnv: parsed.environment };
+    } else {
+      record.meta = { ...record.meta, multibox: true };
+    }
+    await writeRecycleRecord(record);
+  }
+  const identity = await fs.lstat(worktreePath, { bigint: true });
+  const currentIdentity = formatDirectoryIdentity(identity);
+  if (!identity.isDirectory() || identity.isSymbolicLink()
+    || !record.directoryIdentity
+    || (!matchesLegacyRestoreIdentity(record.directoryIdentity, identity)
+      && !(await isSameDirectoryIdentity(record.directoryIdentity, currentIdentity, record.meta.baseRepo)))) {
+    return false;
+  }
+  await assertWorktreeGitIdentity(record.meta);
+  if (!(await recordedFilesMatch(record, worktreePath))) return false;
+  let headRef = await readWorktreeHeadRef(worktreePath);
+  const { stdout: headOutput } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
+  const head = headOutput.trim();
+  if (headRef !== null && headRef !== snapshot.headRef) return false;
+  if (head !== snapshot.commit && head !== snapshot.head) return false;
+  const indexReadyForTarget = await indexIsRestorable(
+    worktreePath, snapshot.indexTree, snapshot.conflictTree, { allowPartialRestore: true },
+  );
+  if (!indexReadyForTarget && !(await indexIsRestorable(worktreePath, snapshot.tree))) return false;
+  if (!guardHeld()) return false;
+  if (head === snapshot.commit && snapshot.commit !== snapshot.head) {
+    if (headRef !== null || await readWorktreeHeadRef(worktreePath) !== null) return false;
+    // Never dereference a branch a user switched to after the probe. CAS rejects a
+    // changed commit; --no-deref guarantees this write cannot move any branch ref.
+    await gitExec(['update-ref', '--no-deref', 'HEAD', snapshot.head, snapshot.commit], worktreePath);
+  }
+  if (!indexReadyForTarget) {
+    await gitExec(['read-tree', snapshot.indexTree], worktreePath);
+  }
+  if (snapshot.headRef && headRef === null) {
+    // Cloning can take minutes. Recheck the original branch immediately before attach;
+    // switch to the same commit preserves WIP and Git still rejects an occupied branch.
+    const { stdout: branchHead } = await gitExec(['rev-parse', '--verify', `${snapshot.headRef}^{commit}`], record.meta.baseRepo);
+    if (branchHead.trim() !== snapshot.head || !guardHeld()) return false;
+    await gitExec(['switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath);
+    headRef = await readWorktreeHeadRef(worktreePath);
+  }
+  if (snapshot.headRef !== undefined && headRef !== snapshot.headRef) return false;
+  record.directoryIdentity = currentIdentity;
+  return true;
+}
+
+/**
+ * Restore recorded recycles; return null to retain compatibility with older stash/branch recovery.
+ * Records from older clients carry an encrypted archive; newer ones rebuild files from the Git
+ * snapshot, which holds tracked and new files but not ignored ones.
+ */
 export async function restoreRecordedWorktree(sessionId: string, worktreePath: string): Promise<boolean | null> {
   // Keep ordinary present/legacy lookups free of Windows helper processes.
   const pending = await readRecycleRecord(worktreePath, sessionId);
-  if (!pending?.archive || !pending.snapshot || pending.phase === 'restored' || pending.phase === 'pending') return null;
+  if (!restorableRecord(pending)) return null;
   return withWorktreeResourceLock(worktreePath, () => withLegacyWorktreeRuntimeGuard(async (legacyGuardHeld) => {
     const record = await readRecycleRecord(worktreePath, sessionId);
-    if (!record?.snapshot || !record.archive || record.phase === 'restored' || record.phase === 'pending') return null;
+    if (!record?.snapshot || !restorableRecord(record)) return null;
     if ([record.snapshot.head, record.snapshot.tree, record.snapshot.indexTree, record.snapshot.commit]
-      .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))) return false;
+      .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))
+      || (record.snapshot.conflictTree !== undefined
+        && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))) return false;
     const headRef = record.snapshot.headRef;
     if (headRef != null && (typeof headRef !== 'string' || !headRef.startsWith('refs/heads/'))) return false;
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
@@ -54,7 +179,9 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
       // Registration was the final mutation; finish a journal write interrupted by a crash.
       record.phase = 'restored';
+      delete record.multiboxRestore;
       await writeRecycleRecord(record);
+      await releaseRestoredSnapshot(record);
       return true;
     }
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
@@ -64,15 +191,24 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     }
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
+    let legacyIdentityMatched = false;
     try {
-      const stat = await fs.lstat(worktreePath);
+      const stat = await fs.lstat(worktreePath, { bigint: true });
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-      identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+      identity = formatDirectoryIdentity(stat);
+      legacyIdentityMatched = !!record.directoryIdentity && matchesLegacyRestoreIdentity(record.directoryIdentity, stat);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     const reservedRecoveryDirectory = record.phase === 'restoring' && record.directoryIdentity == null;
-    if (identity !== null && !reservedRecoveryDirectory && identity !== record.directoryIdentity) return false;
+    if (identity !== null && !reservedRecoveryDirectory
+      && !legacyIdentityMatched
+      && (!record.directoryIdentity || !(await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo)))) {
+      return false;
+    }
+    if (identity !== null && !reservedRecoveryDirectory && record.directoryIdentity && identity !== record.directoryIdentity) {
+      record.directoryIdentity = identity;
+    }
     if (identity !== null && reservedRecoveryDirectory) {
       // A crash may have happened after mkdir and before its identity was journaled.
       // Only an empty directory can be adopted; user bytes always stop recovery.
@@ -83,15 +219,29 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     if (identity !== null) {
       if (record.phase === 'snapshotted') {
         // Snapshotting never mutates the live checkout. Cancelling recycling needs no apply.
+        if (legacyIdentityMatched) {
+          // A rounded identity alone cannot authorize releasing the only saved copy.
+          await assertWorktreeGitIdentity(record.meta);
+          const sameContent = record.archive
+            ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+            : await worktreeContentMatches(worktreePath, record.snapshot);
+          if (!sameContent || !legacyGuardHeld()) return false;
+        }
         record.phase = 'restored';
         await writeRecycleRecord(record);
+        await releaseRestoredSnapshot(record);
         return true;
       }
       await assertManagedResourcePath(record.meta, [worktreePath]);
-      if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+      if (record.archive) {
+        if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+      } else if (await gitMetadataUsable(worktreePath)
+        && !(await recordedFilesMatch(record, worktreePath))) {
+        return false;
+      }
     }
     if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
-    await verifyRecoveryArchive(record.archive);
+    if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
       try {
@@ -108,26 +258,25 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     }
     if (!legacyGuardHeld()) return false;
     if (identity === null) {
+      await ensureManagedWorktreeExcluded(record.meta.baseRepo, worktreePath);
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
+      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
+        record.multiboxRestore = true;
+      }
       await writeRecycleRecord(record);
       await fs.mkdir(worktreePath, { recursive: false });
-      const stat = await fs.lstat(worktreePath);
-      record.directoryIdentity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+      const stat = await fs.lstat(worktreePath, { bigint: true });
+      record.directoryIdentity = formatDirectoryIdentity(stat);
     }
     record.phase = 'restoring';
     record.restoredGeneration ??= randomUUID();
     await writeRecycleRecord(record);
+    if (record.multiboxRestore && !(await restoreMultiboxSnapshot(record, worktreePath, legacyGuardHeld))) return false;
     const gitLink = path.join(worktreePath, '.git');
-    let gitLinkExists = true;
-    try {
-      await fs.lstat(gitLink);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      gitLinkExists = false;
-    }
-    if (!gitLinkExists || record.restoreCheckoutPath) {
+    // A gitfile left pointing at deleted metadata is repaired like a missing one.
+    if (!(await gitMetadataUsable(worktreePath)) || record.restoreCheckoutPath) {
       // Repair a partially deleted worktree without deleting any remaining user file.
       // Persist the temporary checkout before creating it so a crash after `worktree add`
       // can resume the same checkout instead of leaving its branch permanently occupied.
@@ -158,6 +307,8 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
         // Never delete or adopt an unexpected non-empty temporary directory.
         return false;
       }
+      // Only a link to removed metadata is replaced; it holds no user bytes.
+      if (!(await gitMetadataUsable(worktreePath))) await fs.rm(gitLink, { force: true });
       try {
         await fs.copyFile(path.join(checkout, '.git'), gitLink, constants.COPYFILE_EXCL);
       } catch (error) {
@@ -174,8 +325,15 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     const { stdout: head } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
     if (head.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
-    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree))) return false;
-    await extractRecoveryArchive(record.archive, worktreePath, true);
+    const allowPartialRestore = record.phase === 'restoring';
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
+    if (record.archive) {
+      await extractRecoveryArchive(record.archive, worktreePath, true);
+    } else {
+      // Recheck after the Git link was repaired: surviving files must still be snapshot bytes.
+      if (!(await recordedFilesMatch(record, worktreePath))) return false;
+      await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree);
+    }
     if (hasLiveSessionReference(record.meta, await loadLiveSessionPathKeys({ excludeSessionId: sessionId }))) return false;
     await assertManagedResourcePath(record.meta, [worktreePath]);
     await assertWorktreeGitIdentity(record.meta);
@@ -183,13 +341,19 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     const { stdout: currentHead } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
     if (currentHead.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
-    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree))) return false;
-    await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
+    if (record.snapshot.conflictTree) {
+      await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree);
+    } else {
+      await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
+    }
     await store.set(sessionId, { ...record.meta, sessionId,
       ...(headRef ? { branch: headRef.slice('refs/heads/'.length) } : {}),
       generation: record.restoredGeneration, quarantinePath: undefined });
     record.phase = 'restored';
+    delete record.multiboxRestore;
     await writeRecycleRecord(record);
+    await releaseRestoredSnapshot(record);
     return true;
   }));
 }

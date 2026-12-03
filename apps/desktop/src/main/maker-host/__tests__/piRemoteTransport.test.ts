@@ -176,10 +176,41 @@ describe('pi remote file ops command hygiene', () => {
       .rejects.toThrow(`remote stat failed (exit 1): ${code}`);
   });
 
+  it('stat keeps arbitrary remote stderr and private filenames out of errors', async () => {
+    const { host } = makeHostExec('', 1, 'EPRIVATE');
+    await expect(createRemotePiFileOps(host).stat('/private/report.md'))
+      .rejects.toThrow(/^remote stat failed \(exit 1\) while checking a remote path$/);
+  });
+
   it('stat rejects malformed successful responses without exposing command output', async () => {
     const { host } = fakeHost('unexpected remote output');
     await expect(createRemotePiFileOps(host).stat('/private/AGENTS.md'))
       .rejects.toThrow('remote stat returned an invalid response');
+  });
+
+  it('lstat classifies symlinks without following them', async () => {
+    const { calls, host } = fakeHost('SYMLINK\n');
+    const ops = createRemotePiFileOps(host);
+
+    await expect(ops.lstat!('/link')).resolves.toEqual({ isSymbolicLink: true });
+    expect(calls[0].cmd).not.toContain('stat -L');
+    expect(calls[0].cmd).toContain('%F');
+    expect(calls[0].cmd).toContain('-- "$P"');
+  });
+
+  it('lstat classifies real entries and missing paths', async () => {
+    const real = fakeHost('OTHER\n');
+    await expect(createRemotePiFileOps(real.host).lstat!('/dir'))
+      .resolves.toEqual({ isSymbolicLink: false });
+
+    const missing = fakeHost('MISSING\n');
+    await expect(createRemotePiFileOps(missing.host).lstat!('/gone')).resolves.toBeNull();
+  });
+
+  it('lstat rejects malformed successful responses', async () => {
+    const { host } = fakeHost('unexpected remote output');
+    await expect(createRemotePiFileOps(host).lstat!('/x'))
+      .rejects.toThrow('remote lstat returned an invalid response');
   });
 
   it('hashes the complete remote file in place without transferring its contents', async () => {

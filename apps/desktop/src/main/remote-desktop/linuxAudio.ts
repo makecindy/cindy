@@ -1,9 +1,41 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 
 const executable = '/usr/bin/pw-record';
 const bytesPerFrame = 8; // Stereo float32, 48 kHz.
 const maxBytes = 4800 * bytesPerFrame; // Never retain more than 100 ms.
+
+let rawFlag: string[] | undefined;
+const readHelp = () =>
+  new Promise<string>((resolve, reject) => {
+    execFile(executable, ['--help'], { encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024 }, (error, stdout) =>
+      error ? reject(error) : resolve(stdout),
+    );
+  });
+/** Newer PipeWire needs --raw to write bare PCM to stdout. PipeWire 1.0
+ * (Ubuntu 24.04) has no such option and already writes bare PCM for '-'.
+ * Probed once and asynchronously (from capabilities, before any offer), so
+ * starting audio never blocks the main process. */
+export async function probeRawOutputArgs(help: () => Promise<string> = readHelp): Promise<string[]> {
+  if (rawFlag) return rawFlag;
+  try {
+    rawFlag = /(^|\s)--raw\b/m.test(await help()) ? ['--raw'] : [];
+  } catch {
+    // Keep the long-standing flag when the probe itself fails.
+    rawFlag = ['--raw'];
+  }
+  return rawFlag;
+}
+
+/** Cached result; before the probe has run, keep the long-standing flag. */
+export function rawOutputArgs(): string[] {
+  return rawFlag ?? ['--raw'];
+}
+
+/** Test seam. */
+export function resetRawOutputArgsForTesting(): void {
+  rawFlag = undefined;
+}
 
 export function supportsLinuxAudio(): boolean {
   if (process.platform !== 'linux') return false;
@@ -31,7 +63,7 @@ export class LinuxDesktopAudio {
       spawn(
         executable,
         [
-          '--raw',
+          ...rawOutputArgs(),
           '--format',
           'f32',
           '--rate',

@@ -14,6 +14,11 @@
  * 这里取到的是最后一个文本块)。
  */
 
+import { imText } from './imText';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  projectOutboundImText,
+} from './outboundRichAnswer';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../../localDb/client/current';
@@ -73,7 +78,14 @@ export async function generateTakeoverSummary(sessionId: string): Promise<string
       return null;
     }
 
-    const text = extractAssistantText(rows[0].content);
+    const rawText = extractAssistantText(rows[0].content);
+    // Persisted assistant messages preserve raw cindy-ui for Cindy native clients;
+    // project to readable Markdown before echoing into external IM takeover briefs.
+    const text = projectOutboundImText(rawText, {
+      final: true,
+      capabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
+      hideLocalImages: true,
+    }).trim();
     if (!text) {
       log.info(
         `summary skipped (empty text) session=...${sessionId.slice(-8)} ` +
@@ -86,7 +98,7 @@ export async function generateTakeoverSummary(sessionId: string): Promise<string
       `summary done session=...${sessionId.slice(-8)} chars=${text.length} ` +
         `elapsed=${Date.now() - t0}ms`,
     );
-    return `最后一条处理的消息为:${text}`;
+    return imText('imBot.text.shared.takeover.lastMessage', { text });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.warn(

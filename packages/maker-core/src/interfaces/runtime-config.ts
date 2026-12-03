@@ -32,6 +32,11 @@ export interface AgentRuntimeConfig {
    */
   endpoint?: string;
 
+  /** Resolve the local managed request endpoint before materializing launch config.
+   * May wait for startup and reject; never used for native CLI auth or remote sessions.
+   * Read-only catalog/utility consumers keep using endpoint. */
+  resolveLocalEndpoint?: () => Promise<string>;
+
   /**
    * 远端（cc-mgr daemon）会话专用接入端点。
    *
@@ -58,6 +63,13 @@ export interface AgentRuntimeConfig {
    * 开启(issue #2929)。静态对象形态语义不变。
    */
   behaviorFlags?: Record<string, string> | ((ctx: BehaviorFlagsContext) => Record<string, string>);
+
+  /** Local Claude spawn policy for native Messages routes that reject system turns. */
+  needsClaudeMidConversationSystemFallback?: (opts: {
+    sessionId?: string;
+    providerId?: string | null;
+    wireModel: string;
+  }) => boolean | Promise<boolean>;
 
   /**
    * Variables for the commands the agent runs in one task (Cindy input handoff
@@ -131,6 +143,8 @@ export interface AgentRuntimeConfig {
 
   /**
    * Host-managed executable directories to prepend to agent subprocess PATH.
+   * On macOS/Linux, Codex restores the login shell environment, moving these after
+   * the user's PATH; only the Codex package's own codex-path stays at the front.
    *
    * Only agents whose executable lookup is safe for PATH-based discovery should consume this.
    * PI intentionally does not: Windows may resolve an executable from cwd before PATH.

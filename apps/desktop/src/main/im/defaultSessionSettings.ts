@@ -6,13 +6,17 @@
  * Slack、Discord 和 `/new` 都走这里，避免渠道之间借用同一份用户选择。
  */
 
-import type { AgentKind, Effort, PermissionMode } from '@cindy/maker-core';
+import { getImMaker as getMaker, listImProviders, readImDefaults as readImDefaultSettings, readImRuntimePorts } from './shared/runtimePorts.js';
+import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
+import { resolveAutomaticImSettings, resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
 import {
   chatEligibleSourcesForModel,
   connectedProvidersForAgent,
   effectiveSourceIdForModel,
   getModel,
   isModelSelectableForNewRoute,
+  isModelVisible,
+  movedCindyAutoSourceId,
   type ProviderView,
 } from '@cindy/model-providers';
 
@@ -23,31 +27,70 @@ import {
 } from '../maker-host/model-route-guard';
 
 import {
+  activeImDefaultAgentSettings,
   IM_DEFAULT_EFFORT_OVERRIDES,
+  IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
   IM_DEFAULT_SETTINGS,
+  type ImDefaultBuiltinAgentKind,
   type ImDefaultAgentSettings,
   type ImDefaultSettingsChannel,
+  type ImDefaultSettings,
+  isUnconditionalTurnPolicyChannel,
 } from '../../shared/imDefaultSettings.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { createLogger } from '../logger';
-import { getMaker } from '../maker-host';
-import { getDesktopProviderService } from '../maker-host/createDesktopProviderService';
-import { readImDefaultSettings } from './defaultSettingsStore';
-import { readImRemoteProviderRoute } from './remoteProviderRoute';
 import { fingerprintImDefaultSettings, type ImDefaultRoute } from './shared/channelDefaultRoute';
-import type { ImOrchestratorConfig } from './shared/types';
+import type { ImLaneRouteOverride, ImOrchestratorConfig } from './shared/types';
+import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { isImDefaultEffort } from '../../shared/imDefaultSettings.js';
 
 const log = createLogger('im:defaults');
 
+/** Read-only projection; never save the resolved automatic route back as a user preference. */
+export async function resolveImAutomaticDefaults<T extends ImDefaultSettings>(
+  raw: T,
+  channel?: ImDefaultSettingsChannel,
+  providerSnapshot?: ProviderView[] | null,
+  agentKind?: ImDefaultBuiltinAgentKind,
+): Promise<T | null> {
+  const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
+  if (!providers) return null;
+  const visibilityOverride = await readImRuntimePorts().prepareModelVisibility();
+  return resolveAutomaticImSettings(raw, providers, {
+    agentKind,
+    isModelEnabled: (agent, providerId, model) => isModelVisible(
+      visibilityOverride(agent, providerId, model.id), model.defaultEnabled),
+    allowAgent: channel && isUnconditionalTurnPolicyChannel(channel)
+      ? (agent) => getMaker().getCapabilities(agent).turnPermissionPolicy?.supported.supported === true
+      : undefined,
+  });
+}
+
+/** Resolve every automatic slot for settings/official workspace rows, using one catalog snapshot. */
+export async function projectImDefaultSettings<T extends ImDefaultSettings>(raw: T, channel?: ImDefaultSettingsChannel): Promise<T> {
+  const providers = await listProvidersForDefaults();
+  let view = usesAutomaticImModel(raw)
+    ? await resolveImAutomaticDefaults(raw, channel, providers) ?? raw : raw;
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    if (agent === view.agentKind || raw.agents[agent].model) continue;
+    const resolved = await resolveImAutomaticDefaults(raw, channel, providers, agent);
+    if (resolved) view = { ...view, agents: { ...view.agents, [agent]: resolved.agents[agent] } };
+  }
+  return view;
+}
+
 export interface ResolvedImSessionDefaults {
   agentDeviceId?: string | null;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   model: string;
-  effort: Effort;
+  effort: Effort | '';
   providerId: string | null;
   permissionMode: PermissionMode;
-  fastMode: boolean;
+  fastMode: boolean | 'ultrafast';
   /** 本次解析所读原始设置的指纹(与上面的值出自同一次读取), 写进任务的跟随记录。 */
   fingerprint: string;
+  /** 本次解析命中的智能路由启动凭据(非 dryRun 且选中路由时才有；建会话后 attach 绑定并持续托管)。 */
+  modelGroupStart?: string;
 }
 
 export function getImDefaultEffortFor(
@@ -65,15 +108,159 @@ export function getImDefaultEffortFor(
   return model?.defaultEffort ?? model?.efforts[0] ?? 'high';
 }
 
+/**
+ * 把路由键的固定路由(个人飞书 bot 的按群模型)叠到渠道设置上: 选中它的 Agent, 并用它
+ * 替换那个 Agent 的模型、来源、执行位置与推理强度。其余字段(权限档等)不动。
+ * 叠加后的设置照常走解析与指纹, 所以跟随记录能分辨「这个群换了模型」。
+ */
+export function applyImRouteOverride<T extends ImDefaultSettings>(
+  raw: T,
+  override: ImLaneRouteOverride | null | undefined,
+): T {
+  if (!override) return raw;
+  if (override.agentKind === 'acp') {
+    const next: T = {
+      ...raw,
+      agentKind: 'acp',
+      agents: {
+        ...raw.agents,
+        acp: {
+          providerId: override.providerId,
+          model: override.model,
+          effort: override.effort,
+          ...(override.agentDeviceId ? { agentDeviceId: override.agentDeviceId } : {}),
+        },
+      },
+    };
+    if (override.modelGroup) next.modelGroup = override.modelGroup;
+    else delete next.modelGroup;
+    return next;
+  }
+  const next: T = {
+    ...raw,
+    agentKind: override.agentKind,
+    agents: {
+      ...raw.agents,
+      [override.agentKind]: {
+        providerId: override.providerId,
+        model: override.model,
+        effort: isImDefaultEffort(override.effort) ? override.effort : raw.agents[override.agentKind].effort,
+        ...(override.agentDeviceId ? { agentDeviceId: override.agentDeviceId } : {}),
+      },
+    },
+  };
+  if (override.modelGroup) next.modelGroup = override.modelGroup;
+  else delete next.modelGroup;
+  return next;
+}
+
 export async function resolveImSessionDefaults(
   config: ImOrchestratorConfig,
   providerSnapshot?: ProviderView[] | null,
   channel?: ImDefaultSettingsChannel,
+  routeOverride?: ImLaneRouteOverride | null,
+  options?: { dryRun?: boolean },
 ): Promise<ResolvedImSessionDefaults> {
-  const raw = readImDefaultSettings(channel);
+  const raw = applyImRouteOverride(readImDefaultSettings(channel), routeOverride);
+  const groupBridge = raw.modelGroup ? getModelGroupStartBridge() : null;
+  if (raw.modelGroup && groupBridge) {
+    const keptModelName = activeImDefaultAgentSettings(raw).model || config.defaultModel;
+    const rejectPi = Boolean(channel && isUnconditionalTurnPolicyChannel(channel));
+    try {
+      const materializeGroupRoute = async (
+        route: {
+          agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+          model: string;
+          providerId: string;
+          effort?: string;
+          fastMode?: boolean | 'ultrafast';
+          agentDeviceId?: string | null;
+        },
+        modelGroupStart?: string,
+      ): Promise<ResolvedImSessionDefaults> => {
+        if (route.agentKind === 'acp') {
+          return {
+            agentKind: 'acp',
+            model: route.model,
+            effort: isImDefaultEffort(route.effort) ? route.effort : (raw.agents.acp?.effort ?? ''),
+            providerId: route.providerId,
+            ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+            permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
+            fastMode: false,
+            fingerprint: fingerprintImDefaultSettings(raw),
+            ...(modelGroupStart ? { modelGroupStart } : {}),
+          };
+        }
+        const agentKind: AgentKind = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
+        const providers = providerSnapshot === undefined ? await listProvidersForDefaults() : providerSnapshot;
+        const effort = isImDefaultEffort(route.effort)
+          ? route.effort
+          : resolveEffort(agentKind, route.model, raw.agents[agentKind]?.effort ?? 'high', config.effortOverrides, providers, route.providerId);
+        return {
+          agentKind,
+          model: route.model,
+          effort,
+          providerId: route.providerId,
+          ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+          permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
+          fastMode: route.fastMode ?? false,
+          fingerprint: fingerprintImDefaultSettings(raw),
+          ...(modelGroupStart ? { modelGroupStart } : {}),
+        };
+      };
+      if (options?.dryRun) {
+        const preview = await groupBridge.resolve({
+          selection: { type: 'route', id: raw.modelGroup },
+          dryRun: true,
+        });
+        if (preview.outcome === 'routed' && !(rejectPi && preview.route.agentKind === 'pi')) {
+          return await materializeGroupRoute(preview.route);
+        }
+      } else {
+        const prepared = await groupBridge.prepare(raw.modelGroup, { keptModelName });
+        const route = prepared?.route;
+        if (prepared && route && !(rejectPi && route.agentKind === 'pi')) {
+          return await materializeGroupRoute(route, prepared.token);
+        }
+      }
+    } catch (err) {
+      log.warn('im default model group unavailable; falling back to concrete route', {
+        modelGroup: raw.modelGroup,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  if (raw.agentKind === 'acp') {
+    const acp = raw.agents.acp ?? IM_DEFAULT_PLUGIN_ENGINE_SETTINGS;
+    if (!pluginEngineKeyFromProviderId(acp.providerId) || !acp.model.trim()) {
+      throw new Error('im default plugin engine route is incomplete; reselect a model in settings');
+    }
+    return {
+      ...(acp.agentDeviceId ? { agentDeviceId: acp.agentDeviceId } : {}),
+      agentKind: 'acp',
+      model: acp.model.trim(),
+      effort: acp.effort,
+      providerId: acp.providerId,
+      permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
+      fastMode: false,
+      fingerprint: fingerprintImDefaultSettings(raw),
+    };
+  }
+  if (usesAutomaticImModel(raw)) {
+    const resolved = await resolveImAutomaticDefaults(raw, channel, providerSnapshot);
+    if (!resolved) throw new Error('im default session has no available chat model; connect or enable a model in settings');
+    const resolvedSettings = activeImDefaultAgentSettings(resolved);
+    return {
+      agentKind: resolved.agentKind,
+      ...resolvedSettings,
+      permissionMode: raw.permissionMode ?? config.defaultPermissionMode,
+      fastMode: false,
+      fingerprint: resolvedImDefaultFingerprint(fingerprintImDefaultSettings(raw), resolved),
+    };
+  }
   const remote = raw.agents[raw.agentKind];
   if (remote.agentDeviceId) {
-    const { model } = await readImRemoteProviderRoute({ ...remote, agentDeviceId: remote.agentDeviceId, agentKind: raw.agentKind });
+    const { model } = await readImRuntimePorts().readRemoteProviderRoute({ ...remote, agentDeviceId: remote.agentDeviceId, agentKind: raw.agentKind });
     return {
       ...remote,
       agentKind: raw.agentKind,
@@ -121,9 +308,12 @@ export async function resolveImSessionDefaults(
   };
 }
 
-/** 渠道当前原始设置的指纹 —— 不读供应商列表, 供每条消息的廉价比对。 */
-export function readImDefaultSettingsFingerprint(channel?: ImDefaultSettingsChannel): string {
-  return fingerprintImDefaultSettings(readImDefaultSettings(channel));
+/** 渠道当前原始设置(叠上路由键的固定路由)的指纹 —— 不读供应商列表, 供每条消息的廉价比对。 */
+export function readImDefaultSettingsFingerprint(
+  channel?: ImDefaultSettingsChannel,
+  routeOverride?: ImLaneRouteOverride | null,
+): string {
+  return fingerprintImDefaultSettings(applyImRouteOverride(readImDefaultSettings(channel), routeOverride));
 }
 
 /**
@@ -136,13 +326,13 @@ export function readImDefaultSettingsFingerprint(channel?: ImDefaultSettingsChan
  */
 export function readImRawDefaultRoute(channel?: ImDefaultSettingsChannel): ImDefaultRoute {
   const raw = readImDefaultSettings(channel);
-  const settings = raw.agents[raw.agentKind];
+  const settings = activeImDefaultAgentSettings(raw);
   return {
     agentKind: raw.agentKind,
     model: settings.model,
     providerId: settings.providerId?.trim() || null,
     agentDeviceId: settings.agentDeviceId ?? null,
-    effort: settings.effort,
+    effort: settings.effort || null,
   };
 }
 
@@ -224,12 +414,7 @@ function pickModel(
     });
     return { agentKind: systemAgent, modelId: lenient.model };
   }
-  log.warn('im default: all model sources exhausted; using hardcoded system default', {
-    requestedAgent,
-    channelAgent: config.agentKind,
-    channelModel: config.defaultModel,
-  });
-  return { agentKind: systemAgent, modelId: systemFallbackModel };
+  throw new Error('im default session has no available chat model; connect or enable a model in settings');
 }
 
 function hasModel(
@@ -289,6 +474,12 @@ function resolveProviderId(
   modelId: string,
   providerId: string | null,
 ): string | null {
+  // 保存的 Auto 路由在使用时跟随服务端：Auto 被挪到另一家 Cindy 来源后改用新来源，
+  // 与新建任务同一规则；渠道设置里存的值不改写。
+  const movedAuto = providers
+    ? movedCindyAutoSourceId(providers, { agent: agentKind, model: modelId, providerId })
+    : null;
+  if (movedAuto) return movedAuto;
   if (!providerId) {
     if (!providers) return null;
     // 隐式默认(未选来源)同样过裁决:原生默认落点的拷贝被停用而有启用替代时,
@@ -350,7 +541,7 @@ function resolveProviderId(
 
 async function listProvidersForDefaults(): Promise<ProviderView[] | null> {
   try {
-    return await getDesktopProviderService().listProviders({ allowSideEffects: true });
+    return await listImProviders();
   } catch (err) {
     log.warn('im default provider catalog unavailable; falling back to maker capabilities', {
       error: err instanceof Error ? err.message : String(err),

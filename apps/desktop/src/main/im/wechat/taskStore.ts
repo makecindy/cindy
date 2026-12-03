@@ -71,6 +71,10 @@ export interface WechatOutboxRecord {
   chunkIndex: number;
   text: string;
   mediaJson: string;
+  createdAt: number;
+  /** Original platform message time, falling back to local ingestion for legacy rows. */
+  receivedAt: number;
+  taskPayloadJson: string;
   attempts: number;
   contextToken: string;
 }
@@ -85,6 +89,18 @@ interface WechatOutboxRow extends Omit<WechatOutboxRecord, 'contextToken'> {
   contextNonce: string;
   contextCiphertext: string;
   contextTag: string;
+}
+
+/** Queue metadata is available even when policy prevents loading credentials. */
+export async function countQueuedWechatTasks(db: DbClient, bindingEpoch: string): Promise<number> {
+  const row = await db.queryOne<{ count: number }>(
+    `SELECT COUNT(*) AS count
+     FROM wechat_inbox
+     WHERE binding_epoch = ?
+       AND status IN ('pending', 'dispatching', 'accepted_running', 'waiting_desktop')`,
+    [bindingEpoch],
+  );
+  return row?.count ?? 0;
 }
 
 export class WechatTaskStore {
@@ -194,15 +210,8 @@ export class WechatTaskStore {
     return next;
   }
 
-  async countQueuedTasks(bindingEpoch: string): Promise<number> {
-    const row = await this.#db.queryOne<{ count: number }>(
-      `SELECT COUNT(*) AS count
-       FROM wechat_inbox
-       WHERE binding_epoch = ?
-         AND status IN ('pending', 'dispatching', 'accepted_running', 'waiting_desktop')`,
-      [bindingEpoch],
-    );
-    return row?.count ?? 0;
+  countQueuedTasks(bindingEpoch: string): Promise<number> {
+    return countQueuedWechatTasks(this.#db, bindingEpoch);
   }
 
   activateBindingEpoch(args: {
@@ -396,6 +405,10 @@ export class WechatTaskStore {
          o.text,
          o.media_json AS mediaJson,
          o.attempts,
+         o.created_at AS createdAt,
+         CASE WHEN i.platform_created_at > 0
+           THEN i.platform_created_at ELSE i.received_at END AS receivedAt,
+         i.payload_json AS taskPayloadJson,
          i.context_nonce AS contextNonce,
          i.context_ciphertext AS contextCiphertext,
          i.context_tag AS contextTag

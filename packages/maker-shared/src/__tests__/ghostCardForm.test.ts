@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import { applyMailInlineEdits, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
+import { applyMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
 import {
+  ghostCardLinkOpensDirectly,
+  ghostCardSessionLinkId,
   parseGhostCardForm,
   parseGhostCardFormValues,
   readGhostCardForm,
@@ -35,6 +37,26 @@ describe("declarative card forms", () => {
     expect(nodes.find(n => n.tagName === 'div')?.attrs.find(a => a.name === 'style')?.value).toBe('background:none');
     const csp = nodes.find(n => n.tagName === 'meta' && n.attrs.some(a => a.name === 'http-equiv' && a.value === 'Content-Security-Policy'))!;
     expect(csp.attrs.find(a => a.name === 'content')?.value.split(';').map(s => s.trim())).toContain('img-src data: cindy-media:');
+    expect(applyMailInlineEdits(source, {})!.html).toBe(source);
+  });
+  // Unit: opt-in adds only validated image requests; it must not enable scripts,
+  // CSS tracking, forged attributes or local-file access in either client.
+  it('allows external image sources only with explicit consent while retaining the mail sandbox', () => {
+    const source = '<img src="https://images.example.test/a" onerror="evil()" referrerpolicy="unsafe-url"><img src="http://images.example.test/b"><img src="//images.example.test/c"><img src="file:///private/photo.png"><img src="javascript:evil()"><img src="https://user:password@images.example.test/d"><script>evil()</script><style>@import "https://images.example.test/style";p{background:url(https://images.example.test/bg)}</style>';
+    expect(hasMailExternalImages(source)).toBe(true);
+    expect(hasMailExternalImages('<template><img src="https://images.example.test/a"></template><img src="cid:photo">')).toBe(false);
+    const nodes = elements(parse(mailInlineDocument(source, [], true)));
+    const images = nodes.filter(n => n.tagName === 'img');
+    expect(images.every(n => !n.attrs.some(a => a.name === 'src'))).toBe(true);
+    expect(images.map(n => n.attrs.find(a => a.name === 'data-cindy-mail-external-src')?.value)).toEqual([
+      'https://images.example.test/a', 'http://images.example.test/b', 'https://images.example.test/c', undefined, undefined, undefined,
+    ]);
+    expect(images.slice(0, 3).every(n => n.attrs.some(a => a.name === 'referrerpolicy' && a.value === 'no-referrer'))).toBe(true);
+    const csp = nodes.find(n => n.tagName === 'meta' && n.attrs.some(a => a.name === 'http-equiv'))!.attrs.find(a => a.name === 'content')!.value;
+    expect(csp).toContain('img-src data: cindy-media: https: http:');
+    expect(csp).toContain("script-src 'none'");
+    expect(csp).toContain("default-src 'none'");
+    expect(mailInlineDocument(source, [], true)).not.toMatch(/evil|file:|@import|url\(|unsafe-url|password/);
     expect(applyMailInlineEdits(source, {})!.html).toBe(source);
   });
   it('omits legacy form nodes without joining malformed markup into executable tags', () => {
@@ -87,6 +109,17 @@ describe("declarative card forms", () => {
     expect(visibleMailAttachments({ ...values, bodyHtml: '' }).map(f => f.key)).toEqual(['body', 'unused', 'pdf']);
     expect(visibleMailAttachments({ ...values, bodyHtml: '', quoteHtml: '' })).toEqual(files);
   });
+  // Unit regression through insertMailImage: attachment-list coverage already checked CID
+  // prefixes, but insertion still used substring matching. `cid:photo-large` plus a `photo`
+  // attachment was the minimal input that incorrectly left the user's draft unchanged.
+  it('inserts an image when another inline CID only shares its prefix', () => {
+    const values = { bodyHtml: '<img src="cid:photo-large">', quoteHtml: '', attachmentItems: JSON.stringify([
+      { key: 'photo', filename: 'photo.png', mimeType: 'image/png', contentId: 'photo' },
+    ]) };
+    const next = insertMailImage(values, 'attachmentItems', 'photo');
+    expect(next.bodyHtml).toContain('<img src="cid:photo-large">');
+    expect(next.bodyHtml).toContain('<img src="cid:photo" alt="photo.png"');
+  });
   it('inserts existing image bytes with an unused CID and keeps preview addresses out of the authored HTML', () => {
     const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const values = { bodyHtml: '<html><head><style>img{width:200px}</style></head><body><p>Hi</p></body></html>', attachmentItems: JSON.stringify([
@@ -121,6 +154,12 @@ describe("declarative card forms", () => {
     const invalid: Record<string, string>[] = [{ '-1': 'x' }, { 999: 'x' }, { 0: 'x'.repeat(16001) }, { 0: '\0' }];
     for (const edits of invalid) expect(applyMailInlineEdits(html, edits)).toBeNull();
   });
+  it('preserves inline line breaks only for callers requesting multiline whitespace', () => {
+    const html = '<p><strong>first</strong>\r\n<em>last</em></p>\n<p>Next<br>line</p>';
+    expect(mailInlineRuns(html).map(run => run.text)).toEqual(['first', 'last', 'Next', '\n', 'line']);
+    expect(mailTextParagraphs(html, { preserveMultilineWhitespace: true }).map(paragraph => paragraph.text))
+      .toEqual(['first\nlast', 'Next\nline']);
+  });
   it('treats typed markup as text and allows adding words to an image-only draft', () => {
     const html = '<html><head><title>Not body text</title></head><body><img src="cid:card"></body></html>';
     expect(mailTextParagraphs(html).map(p => p.text)).toEqual(['']);
@@ -145,6 +184,10 @@ describe("declarative card forms", () => {
     expect(mailCardStatus(mail!, 12000)).toBe('0 秒后发送');
     expect(parseMailCard({ ...mail, state: 'sent' })).toBeNull();
     expect(parseMailCard({ ...mail, pendingSend: { ...mail!.pendingSend, deadline: 'soon' } })).toBeNull();
+    const { pendingSend: _, ...withoutCountdown } = mail!;
+    expect(parseMailCard({ ...withoutCountdown, cancelLabel: '撤销' })?.cancelLabel).toBe('撤销');
+    expect(parseMailCard({ ...mail, cancelLabel: '撤销' })).toBeNull();
+    expect(parseMailCard({ ...withoutCountdown, state: 'draft', cancelLabel: '撤销' })).toBeNull();
   });
   // Width-based overflow must not omit a recipient or split a quoted display
   // name into multiple people. Pure unit coverage shared by both renderers.
@@ -189,6 +232,7 @@ describe("declarative card forms", () => {
     resolve(false);
     expect(await pending).toBe(false);
     expect(await pendingGhostCardFormDelivery("task")).toBe(false);
+    expect(pendingGhostCardFormDelivery("task", "card")).toBeUndefined();
     trackGhostCardFormDelivery("task", "card", Promise.resolve(true));
     expect(await pendingGhostCardFormDelivery("task")).toBe(true);
     expect(pendingGhostCardFormDelivery("task")).toBeUndefined();
@@ -238,4 +282,23 @@ describe("declarative card forms", () => {
       expect(parseGhostCardFormValues(values)).toBeNull();
     expect(readGhostCardForm('<div data-ghost-form="[]"></div>')).toBeNull();
   });
+});
+
+// Rule (owner, 2026-11-03): GitHub links on plugin cards open without the confirmation; anything that
+// only looks like GitHub still asks.
+it('opens only real https GitHub pages without the link confirmation', () => {
+  for (const url of ['https://github.com/o/r/pull/9', 'https://www.github.com/o'])
+    expect(ghostCardLinkOpensDirectly(url)).toBe(true);
+  for (const url of ['http://github.com/o', 'https://github.com.evil.io/o', 'https://evil.io/github.com', 'https://user@github.com/o', 'https://github.com:8443/o', 'https://gist.github.com/o', 'not a url'])
+    expect(ghostCardLinkOpensDirectly(url)).toBe(false);
+});
+
+
+it('accepts only bounded navigation-only task IDs for card links', () => {
+  expect(ghostCardSessionLinkId('cindy://session/task_42-x')).toBe('task_42-x');
+  for (const value of ['', 'cindy://settings', 'cindy://session/', 'cindy://session/a?device=x',
+    'cindy://session/a#x', 'cindy://session/a/b', 'cindy://session/%2e%2e', 'cindy://session/a\n',
+    'cindy://session/' + 'a'.repeat(129), 'https://example.test']) {
+    expect(ghostCardSessionLinkId(value)).toBeNull();
+  }
 });

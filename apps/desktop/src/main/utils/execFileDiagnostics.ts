@@ -13,12 +13,12 @@ export type ExecFileDiagnosticSource =
   | 'worktree.git'
   | 'worktree.git.process-table';
 
-type DiagnosticFailureLevel = 'info' | 'warn';
+export type DiagnosticFailureLevel = 'info' | 'warn' | 'silent';
 
 export interface ExecFileDiagnosticSpan {
   readonly callId: number;
   succeed(): void;
-  fail(error: unknown): void;
+  fail(error: unknown, options?: { failureLevel?: DiagnosticFailureLevel }): void;
 }
 
 interface ExecFileDiagnosticSpanOptions {
@@ -63,16 +63,18 @@ export function beginExecFileDiagnostic(
       if (settled) return;
       settled = true;
     },
-    fail(error: unknown) {
+    fail(error: unknown, failOptions?: { failureLevel?: DiagnosticFailureLevel }) {
       if (settled) return;
       settled = true;
+      const level = failOptions?.failureLevel ?? options.failureLevel ?? 'warn';
+      if (level === 'silent') return;
       const metadata = {
         callId,
         source,
         durationMs: elapsedMs(startedAt, now()),
         ...safeErrorMetadata(error),
       };
-      if (options.failureLevel === 'info') {
+      if (level === 'info') {
         log.info('execFile call failed', metadata);
       } else {
         log.warn('execFile call failed', metadata);

@@ -1,3 +1,4 @@
+import { cloudManagementProviderRegistry } from '../host-settings/managementCalls.js';
 /**
  * apps/desktop/src/main/maker-ipc/auth.ts
  *
@@ -38,7 +39,7 @@ export function registerMakerAuthIpc(maker: Maker): void {
   log.info('registering maker:auth:* IPC handlers');
 
   registerMakerAuthHandlers(
-    createElectronIpcHandlerRegistry(),
+    cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()),
     maker,
     broadcast,
     readClaudeApiKey,
@@ -57,11 +58,10 @@ export function registerMakerAuthIpc(maker: Maker): void {
         }
         await refreshDiscoveredCodexModels(authenticated, isCurrent);
       }
-      // 走到这里若仍是「已登录 + 零模型」（live 没 applied 且 models_cache 也 miss，全新机器
-      // 首次登录的常态：codex CLI 只在跑过会话后才写 cache），补一次 live 拉取。必须放在上面
-      // 的 cache 回退**之后**：那次回退会以空快照收口，先补拉就会被它覆盖掉。
+      // 登录拿到实时清单后复用该结果，避免磁盘缓存尚未更新时重复补拉。
+      // 清单为空或回退到旧缓存时，仍在 cache 回退收口后补拉，避免新结果被回退覆盖。
       if (authenticated && isCurrent()) {
-        await requestCodexModelBackfill();
+        await requestCodexModelBackfill({ liveModelsApplied });
       }
       syncOpenAiMediaAfterCodexAuthChange();
     },

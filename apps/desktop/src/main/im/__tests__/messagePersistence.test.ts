@@ -7,7 +7,7 @@ vi.mock('../../localDb/ipc/messages', () => ({
   patchMessageAgentMeta: vi.fn(async () => true),
   broadcastMessageAgentMetaUpdate: vi.fn(async () => true),
 }));
-vi.mock('../../messagePersistBroadcaster', () => ({
+vi.mock('../../messagePersistBroadcaster.desktop', () => ({
   enqueueDurableWrite: vi.fn(async (_label, write) => write('captured-owner')),
 }));
 vi.mock('../../logger', () => ({
@@ -15,7 +15,7 @@ vi.mock('../../logger', () => ({
 }));
 
 import { buildPersistedUserContent, persistUserMessage } from '../messagePersistence';
-import { enqueueDurableWrite } from '../../messagePersistBroadcaster';
+import { enqueueDurableWrite } from '../../messagePersistBroadcaster.desktop';
 import {
   createMessage,
   patchMessageAgentMeta,
@@ -129,6 +129,45 @@ describe('shared IM context persistence', () => {
     expect(createMessage).not.toHaveBeenCalled();
     expect(patchMessageAgentMeta).not.toHaveBeenCalled();
     expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
+  });
+
+  // Regression: verified owner IM turns must persist autoReviewUserText + delivery:'turn'
+  // so cold resume / follow-up restore does not wipe Telegram owner authorization; guest/autoResume turns never do.
+  it('records autoReviewUserText and delivery only for verified owner IM turns', async () => {
+    await persistUserMessage({
+      sessionId: 'session',
+      text: '给 Ricky 发消息说方案确认了',
+      source: { im: 'telegram' },
+      autoReviewOwnerTurn: true,
+    });
+    expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
+      role: 'user',
+      content: '给 Ricky 发消息说方案确认了',
+      agentMeta: expect.objectContaining({
+        imSource: { im: 'telegram' },
+        autoReviewUserText: '给 Ricky 发消息说方案确认了',
+        delivery: 'turn',
+      }),
+    }));
+
+    await persistUserMessage({
+      sessionId: 'session',
+      text: 'guest message',
+      source: { im: 'telegram' },
+    });
+    expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
+      agentMeta: { imSource: { im: 'telegram' } },
+    }));
+
+    await persistUserMessage({
+      sessionId: 'session',
+      text: 'continue',
+      autoResume: true,
+      autoReviewOwnerTurn: true,
+    });
+    expect(createMessage).toHaveBeenLastCalledWith('session', expect.objectContaining({
+      agentMeta: { autoResume: true },
+    }));
   });
 });
 

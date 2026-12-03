@@ -26,6 +26,7 @@ export interface MenubarSettings {
   lowAlert: boolean;
   privacy: boolean;
   scope: MenubarUsageScope;
+  currency?: 'USD' | 'CNY' | 'auto';
 }
 
 export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
@@ -37,6 +38,7 @@ export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
   lowAlert: true,
   privacy: false,
   scope: 'all',
+  currency: 'auto',
 };
 
 export type MenubarSettingsPatch = Partial<MenubarSettings>;
@@ -47,12 +49,15 @@ export type MenubarColor =
   | 'ink2'
   | 'ink3'
   | 'fill'
+  | 'fill2'
+  | 'fill3'
   | 'warn'
   | 'error'
   | 'claude'
   | 'claude2'
   | 'claude3'
   | 'codex'
+  | 'codex2'
   | 'pi';
 
 export type MenubarLevel = 'normal' | 'warn' | 'error';
@@ -81,6 +86,12 @@ export interface MenubarSourceCell {
   active: boolean;
   when: string;
   whenLevel: MenubarLevel;
+  /** Reset of the window the tube shows; consumers that outlive the build keep `when` current. */
+  resetsAtMs?: number | null;
+  /** The reading is the last one from a computer that cannot be reached now; `when` says its age. */
+  stale?: boolean;
+  /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
+  unusedAtReset?: boolean;
   accessibilityLabel: string;
 }
 
@@ -103,6 +114,25 @@ export type MenubarDetailAction =
   | { kind: 'open-app' }
   | { kind: 'none' };
 
+export interface MenubarDetailGroup {
+  id: string;
+  /** Short model-pool label shown on the segmented switcher (e.g. "Gemini", "Claude & GPT"). */
+  label: string;
+  /** Tightest remaining percentage shown beside the label (e.g. "92%"). */
+  value: string;
+  level: MenubarLevel;
+  rings: MenubarRing[];
+  bigValue: string;
+  bigUnit: string | null;
+  bigColor: MenubarColor | null;
+  bigCompact: boolean;
+  bigCaption: string;
+  legend: { label: string; color: MenubarColor }[];
+  sayPrimary: string;
+  saySecondary: string | null;
+  facts: MenubarFact[];
+}
+
 export interface MenubarDetail {
   id: string;
   logoSvg: string;
@@ -119,6 +149,12 @@ export interface MenubarDetail {
   sayPrimary: string;
   saySecondary: string | null;
   facts: MenubarFact[];
+  /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
+  groups?: MenubarDetailGroup[];
+  /** Group selected initially (the tightest pool). */
+  defaultGroupId?: string;
+  /** Compact device / freshness line placed below the cards on grouped details. */
+  footnote?: string;
   actionLabel: string;
   action: MenubarDetailAction;
 }
@@ -126,7 +162,7 @@ export interface MenubarDetail {
 export interface MenubarTask {
   sessionId: string;
   title: string;
-  harness: 'claude-code' | 'codex' | 'pi';
+  harness: 'claude-code' | 'codex' | 'pi' | 'acp';
   logoSvg: string;
   /** Estimated value today, in the ledger currency. */
   value: number;
@@ -142,19 +178,36 @@ export interface MenubarTask {
 
 export interface MenubarModelUsage {
   name: string;
-  harness: 'claude-code' | 'codex' | 'pi';
+  harness: MenubarTask['harness'];
   money: number;
   tokens: number;
 }
 
+/** Live task/companion projection, independent of today's local usage ranking. */
+export interface MenubarActivity {
+  sessionId: string;
+  title: string;
+  logoSvg: string;
+  companion: boolean;
+  attention: boolean;
+  phase: 'running' | 'needs-interaction' | 'completed' | 'error';
+  preview: string;
+  status: string;
+  startedAtMs: number | null;
+  lastActivityAtMs: number;
+}
+
 export interface MenubarUsageScopeData {
+  monthSummary?: string[];
   /** One entry per day, oldest first, aligned with `MenubarUsage.days`. */
   daily: {
     /** Subscription-equivalent value by harness: claude-code, codex, pi. */
     money: [number, number, number];
+    acpEstimate?: number;
+    acpMissingPrice?: boolean;
     /** Actually paid (API) part of `money`, summed across harnesses. */
     paid: number;
-    tokens: [number, number, number];
+    tokens: [number, number, number, ...number[]];
   }[];
   /** Model totals for the last 7, 30 and 90 days. */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
@@ -182,13 +235,23 @@ export interface MenubarStrings {
 }
 
 export interface MenubarView {
+  /** Optional for old helper fixtures; current presenters receive the shared design. */
+  presentation?: import('./quotaPanelDesign.js').QuotaPanelDesign;
   /** BCP 47 locale for dates and numbers. */
   locale: string;
-  /** Symbol of the usage ledger currency: "$" on Global, "¥" in mainland China. */
+  /** Symbol of the selected native usage currency. */
   moneySymbol: string;
+  taskMoneySymbol?: string;
   strings: MenubarStrings;
   /** Text after the menu bar icon for each mode; the active one is `settings.statusText`. */
   statusTextByMode: Record<MenubarStatusTextMode, string | null>;
+  /** Same attention count as Agent Island, shown before the optional usage text. */
+  attentionCount?: number;
+  activities?: MenubarActivity[];
+  /** Same active-controller predicate as the in-app connection indicator. */
+  remotelyControlled?: boolean;
+  /** Live display names from the same controller set as the in-app indicator. */
+  remoteControllerNames?: string[];
   updatedAtMs: number | null;
   headlinePrimary: string;
   headlineSecondary: string | null;
@@ -220,6 +283,7 @@ export type MenubarHelperMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
+  | { type: 'open-remote-control-settings' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
 
 /** Settings → Window behavior toggle; only the local app renderer may call these. */

@@ -5,6 +5,7 @@ import type {
   RemoteScheduleStatus,
   RemoteTimestamp,
 } from './scheduleTypes';
+import { isAcpSignInRequiredStartupError, parseAgentErrorCode } from './errorRedaction.js';
 import {
   presentationDate,
   presentationText,
@@ -187,7 +188,7 @@ export function summarizeSchedule(
     detail: [
       describeScheduleTiming(schedule, localizer),
       describeRunSessionLabel(schedule, localizer),
-      humanizeAgentKind(schedule.agentKind),
+      humanizeAgentKind(schedule.agentKind, localizer),
       describeDestination(schedule, localizer),
     ].filter(Boolean).join(' · '),
     runSessionDetail: describeRunSessionDetail(schedule, localizer),
@@ -231,7 +232,15 @@ export function summarizeRun(
       : null,
     title: runStatusLabel(run.status, localizer),
     subtitle,
-    detail: error || previewText(result) || null,
+    detail: run.status === 'failed' && isScheduleActionExpired(error)
+      ? run.failureRecovered
+        ? presentationText(localizer, 'session.failedScheduleNotice.actionRecovered', '这次操作的授权已失效。同一自动化后来已成功运行。')
+        : presentationText(localizer, 'session.failedScheduleNotice.actionExpired', '这次操作的任务授权已失效。请查看自动化最近一次运行的结果。')
+      : run.status === 'failed' && isOneTimeModelRebuildFailure(error)
+        ? presentationText(localizer, 'session.failedScheduleNotice.modelRebuildRetry', '指令未发送。请在电脑端打开自动化，选择「立即运行」重试。')
+        : run.status === 'failed' && isScheduleModelOverloaded(error)
+          ? presentationText(localizer, 'session.failedScheduleNotice.modelOverloaded', '所选模型服务暂时满载，自动运行未能完成。')
+          : error || previewText(result) || null,
     markReadLabel: canMarkRead
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
@@ -348,6 +357,9 @@ function describeScheduleTiming(
   localizer?: PresentationLocalizer,
 ): string {
   if (schedule.manual) {
+    if (schedule.webhookTrigger) {
+      return presentationText(localizer, 'devices.automations.presentation.schedule.webhook', 'Webhook 触发');
+    }
     return presentationText(localizer, 'devices.automations.presentation.schedule.manual', '手动触发');
   }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
@@ -465,9 +477,15 @@ function formatRunDuration(ms: number, localizer?: PresentationLocalizer): strin
       });
 }
 
-function humanizeAgentKind(agentKind: RemoteSchedule['agentKind']): string {
+function humanizeAgentKind(
+  agentKind: RemoteSchedule['agentKind'],
+  localizer?: PresentationLocalizer,
+): string {
   if (agentKind === 'codex') return 'Codex';
   if (agentKind === 'pi') return 'Pi';
+  if (agentKind === 'acp') {
+    return presentationText(localizer, 'models.pluginEngines.genericName', '插件引擎');
+  }
   return 'Claude';
 }
 
@@ -602,14 +620,262 @@ function readString(value: Record<string, unknown>, key: string): string | null 
 /** Historical failure notices are independent of read receipts. */
 export type ScheduleFailureKind = 'precheck' | 'rate-limit' | 'execution';
 export interface FailedScheduleRunSnapshot {
+  /** Next scheduled fire of this failure's automation, if still active. */
+  nextFireAt?: number;
   runId: string;
   firedAt: number;
+  finishedAt?: number;
   scheduleId?: string;
   failureKind?: ScheduleFailureKind;
+  /** Only set when a stored hook result confirms that the run was blocked before execution. */
+  preRunBlocked?: true;
+  /** Optional on older hosts; error content is only disclosed on demand. */
+  errorMsg?: string;
+  /** The check script belongs to a plugin that is not installed or not enabled. */
+  missingPlugin?: ScheduleMissingPlugin;
+  prCheckDiagnosis?: PrCheckDiagnosis;
+}
+
+export interface PrCheckDiagnosis {
+  kind: 'dns' | 'timeout' | 'auth' | 'rate-limit' | 'unknown';
+  host?: string;
+  device: string;
+  failures: number;
+  retryAt: number;
+}
+
+/** Validate hook output and records from older or remote hosts before presenting them. */
+export function readPrCheckDiagnosis(raw: unknown): PrCheckDiagnosis | undefined {
+  if (!isRecord(raw)) return;
+  const { kind, host, device, failures, retryAt } = raw;
+  if (kind !== 'dns' && kind !== 'timeout' && kind !== 'auth' && kind !== 'rate-limit' && kind !== 'unknown') return;
+  if (typeof device !== 'string' || !device.trim() || device.length > 256) return;
+  if (typeof failures !== 'number' || !Number.isSafeInteger(failures) || failures < 1) return;
+  if (typeof retryAt !== 'number' || !Number.isSafeInteger(retryAt) || retryAt <= 0 || retryAt > 8640000000000000) return;
+  if (kind === 'dns') {
+    if (typeof host !== 'string' || !/^[a-z0-9.-]{1,253}$/i.test(host)) return;
+    return { kind, device, failures, retryAt, host };
+  }
+  return { kind, device, failures, retryAt };
+}
+
+export function scheduleFailureMessageParams(run: FailedScheduleRunSnapshot, locale?: string) {
+  const d = run.prCheckDiagnosis;
+  if (!d) return { name: run.missingPlugin?.name };
+  return { device: d.device, host: d.host, failures: d.failures,
+    retry: new Date(d.retryAt).toLocaleString(locale) };
+}
+
+/** Host diagnosis of a blocked check: its script belongs to an unavailable plugin. */
+export interface ScheduleMissingPlugin {
+  ghostId: string;
+  namespace?: string | null;
+  /** Market plugin id, when the plugin was installed from the market. */
+  pluginId?: string;
+  name?: string;
+  /** Installed but not enabled. */
+  installed?: boolean;
+}
+
+/** Accepts the host projection field or the stored check result; ignores malformed data. */
+export function scheduleRunMissingPlugin(run: {
+  missingPlugin?: unknown;
+  preRunHookResult?: { missingPlugin?: unknown };
+}): ScheduleMissingPlugin | undefined {
+  const raw = run.missingPlugin ?? run.preRunHookResult?.missingPlugin;
+  if (!isRecord(raw)) return undefined;
+  const ghostId = readString(raw, 'ghostId');
+  if (!ghostId) return undefined;
+  const namespace = readString(raw, 'namespace');
+  const pluginId = readString(raw, 'pluginId');
+  const name = readString(raw, 'name');
+  return {
+    ghostId,
+    ...(namespace ? { namespace } : {}),
+    ...(pluginId ? { pluginId } : {}),
+    ...(name ? { name } : {}),
+    ...(raw.installed === true ? { installed: true } : {}),
+  };
+}
+
+/** Only one-time failures carry this retry advice in the stored host diagnostic. */
+export function isOneTimeModelRebuildFailure(message?: string): boolean {
+  const detail = message?.replace(/^scheduled task auto-resume failed: /, '');
+  return !!detail?.startsWith('schedule model switch requires rebuilding the session before dispatch (model "')
+    && detail.endsWith('"). The prompt was not sent. Use Run now to retry the automation.');
+}
+
+/** Only recognize host error envelopes, not a code quoted in arbitrary script output. */
+export function isScheduleActionExpired(message?: string): boolean {
+  const detail = message?.replace(/^scheduled task auto-resume failed: /, '');
+  return detail === 'TASK_ACTION_AUTHORIZATION_EXPIRED';
+}
+
+/** Canonical structured prefix stored in `schedule_runs.error_msg` for upstream model overload. */
+export const SCHEDULE_UPSTREAM_OVERLOADED_CODE = 'UPSTREAM_OVERLOADED';
+
+const SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE = /^\[UPSTREAM_OVERLOADED\](?:\s|$)/;
+
+/**
+ * Legacy IM-localized overload headlines written into `schedule_runs.error_msg` by hosts
+ * before runner persistence switched to the structured `[UPSTREAM_OVERLOADED]` envelope.
+ * Anchored at the start of the stripped error detail so arbitrary script/tool output never matches.
+ */
+const LEGACY_LOCALIZED_OVERLOAD_PREFIXES: readonly string[] = [
+  '⚠️ 模型服务繁忙：',
+  '⚠️ 模型服務繁忙：',
+  '⚠️ The model service is busy',
+  '⚠️ Der Modelldienst ist ausgelastet',
+  '⚠️ El servicio del modelo está ocupado',
+  '⚠️ Le service du modèle est occupé',
+  '⚠️ モデルサービスが混雑しています',
+  '⚠️ 모델 서비스가 혼잡합니다',
+  '⚠️ O serviço do modelo está ocupado',
+];
+
+const BOUND_PLUGIN_ENGINE_REFUSAL_RE =
+  /^Scheduled tasks is not available for tasks running on a plugin engine(?:\.|$)/;
+
+const SCHEDULE_ROUTE_UNAVAILABLE_RE = /^schedule (?:route unavailable|remote route unavailable before dispatch):/;
+
+const PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES: ReadonlySet<string> = new Set([
+  'MODEL_CATALOG_UNCONFIRMED',
+  'MODEL_SELECTION_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
+  'SSH_HARNESS_SWITCH_UNSUPPORTED',
+  'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED',
+  'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
+  'SUBSCRIPTION_POOL_MODEL_LIMITED',
+  'SUBSCRIPTION_ACCOUNT_LIMITED',
+  'SUBSCRIPTION_ACCOUNTS_FULL',
+]);
+
+/** Format an upstream model overload error into the locale-independent `[UPSTREAM_OVERLOADED]` envelope. */
+export function formatScheduledUpstreamOverloadError(detail?: string, errorStatus?: number): string {
+  const trimmed = detail?.trim() ?? '';
+  if (trimmed && SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE.test(trimmed)) return trimmed;
+  const clean =
+    trimmed && !LEGACY_LOCALIZED_OVERLOAD_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
+      ? trimmed
+      : '';
+  const body =
+    clean ||
+    (typeof errorStatus === 'number'
+      ? `HTTP ${errorStatus} overloaded_error`
+      : 'Upstream model service is temporarily overloaded.');
+  return `[${SCHEDULE_UPSTREAM_OVERLOADED_CODE}] ${body}`;
+}
+
+/** Only classify host/provider overload details, not bare numeric tokens or pre-run hook output. */
+export function isScheduleModelOverloaded(message?: string): boolean {
+  const detail = message?.replace(/^scheduled task auto-resume failed: /, '').trim();
+  if (!detail || /^pre-run hook\b/i.test(detail) || SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return false;
+  if (SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE.test(detail)) return true;
+  if (LEGACY_LOCALIZED_OVERLOAD_PREFIXES.some((prefix) => detail.startsWith(prefix))) return true;
+  return (
+    /\bat capacity\b/i.test(detail) ||
+    /\bcurrently overloaded\b/i.test(detail) ||
+    /\boverloaded_error\b/i.test(detail) ||
+    // Collapse whitespace once so the status pattern never backtracks over whitespace runs.
+    /\b(?:HTTP|API Error:?|status(?: ?code)? ?[:=]?) ?529\b/i.test(detail.replace(/\s+/g, ' '))
+  );
+}
+
+/**
+ * Execution errors that reflect a schedule-specific authorization, model-config,
+ * plugin-engine admission, or account/quota blocker rather than a turn-scoped glitch.
+ * Subsequent ordinary turns on the bound session do not prove these blockers are resolved.
+ */
+export function isPersistentScheduleExecutionBlocker(message?: string): boolean {
+  if (!message) return false;
+  if (isScheduleActionExpired(message) || isOneTimeModelRebuildFailure(message)) return true;
+  const detail = message.replace(/^scheduled task auto-resume failed: /, '').trim();
+  if (!detail) return false;
+  if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
+  if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
+  if (isAcpSignInRequiredStartupError(detail)) return true;
+  const code = parseAgentErrorCode(detail)?.code;
+  return Boolean(code && PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES.has(code));
+}
+
+export interface ScheduleSessionProgress {
+  userSendAt?: RemoteTimestamp;
+  activeTurnStartedAt?: RemoteTimestamp;
+  lastTurnEndedAt?: RemoteTimestamp;
+  /** True when the session currently has an unresolved terminal error tail. */
+  hasErrorTail?: boolean;
+}
+
+/**
+ * True when a non-persistent execution failure on a bound session has already been
+ * superseded by strictly newer clean progress on that session:
+ * - A newer turn that started after `finishedAt` and ended without an active error tail
+ *   (applies to both direct scheduled execution runs and `scheduled task auto-resume failed` runs), OR
+ * - Strictly newer user input (`userSendAt > finishedAt`) for `scheduled task auto-resume failed`
+ *   runs (preserving compatibility with older hosts lacking turn timestamps).
+ *
+ * Precheck failures and persistent schedule-level blockers (auth expiry, unconfirmed/unavailable
+ * model, subscription pool limits, bound plugin-engine refusals) are never superseded here.
+ */
+export function isScheduleFailureSupersededBySession(
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind' | 'preRunBlocked'> | null | undefined,
+  session: ScheduleSessionProgress | null | undefined,
+): boolean {
+  if (!run?.finishedAt || !session) return false;
+  if (run.failureKind && run.failureKind !== 'execution') return false;
+  if (run.preRunBlocked === true) return false;
+  const raw = run.errorMsg ?? '';
+  if (/^pre-run hook\b/i.test(raw.trim())) return false;
+  if (isPersistentScheduleExecutionBlocker(raw)) return false;
+  if (session.hasErrorTail === true) return false;
+  const finishedAt = toMillis(run.finishedAt);
+  if (finishedAt <= 0) return false;
+  const startedAt = toMillis(session.activeTurnStartedAt);
+  const endedAt = toMillis(session.lastTurnEndedAt);
+  if (startedAt > finishedAt && endedAt >= startedAt) return true;
+  if (/^scheduled task auto-resume failed(?::|$)/.test(raw) && toMillis(session.userSendAt) > finishedAt) {
+    return true;
+  }
+  return false;
+}
+
+/** Backwards-compatible alias for callers expecting the previous name. */
+export const isAutoResumeFailureSupersededBySession = isScheduleFailureSupersededBySession;
+
+/** The run may be gone by the time a diagnosis task is opened. */
+export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
+  const date = new Date(run.firedAt);
+  return [
+    run.scheduleId && `scheduleId: ${run.scheduleId}`,
+    `runId: ${run.runId}`,
+    Number.isFinite(date.getTime()) && `firedAt: ${date.toISOString()}`,
+    run.errorMsg,
+  ].filter(Boolean).join('\n');
 }
 
 /** Old hosts can omit the classification; keep their warning generic. */
 export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): string {
+  if ((!run.failureKind || run.failureKind === 'execution') && isOneTimeModelRebuildFailure(run.errorMsg)) {
+    return 'modelRebuildRetry';
+  }
+  if ((!run.failureKind || run.failureKind === 'execution') &&
+    parseAgentErrorCode(run.errorMsg ?? '')?.code === 'MODEL_CATALOG_UNCONFIRMED') {
+    return 'modelCatalogUnconfirmed';
+  }
+  if (run.failureKind === 'precheck' && run.missingPlugin) {
+    const key = run.missingPlugin.installed ? 'pluginDisabled' : 'pluginMissing';
+    return run.missingPlugin.name ? key : `${key}Unnamed`;
+  }
+  if ((run.failureKind === 'precheck' || run.failureKind === 'rate-limit') && run.prCheckDiagnosis) {
+    return `prCheck_${run.prCheckDiagnosis.kind}`;
+  }
+  if ((!run.failureKind || run.failureKind === 'execution') && isScheduleActionExpired(run.errorMsg)) {
+    return run.nextFireAt && run.nextFireAt > Date.now() ? 'actionScheduled' : 'actionExpired';
+  }
+  if ((!run.failureKind || run.failureKind === 'execution') && isScheduleModelOverloaded(run.errorMsg)) {
+    return 'modelOverloaded';
+  }
   return run.failureKind === 'rate-limit' ? 'rateLimited'
     : run.failureKind === 'precheck' ? 'precheck' : 'text';
 }
@@ -620,6 +886,15 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
     return /rate limit/i.test(run.preRunHookResult.stderr ?? '') ? 'rate-limit' : 'precheck';
   }
   return run.errorMsg?.startsWith('pre-run hook') ? 'precheck' : 'execution';
+}
+
+function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
+  if (classifyScheduleFailure(run) !== 'execution') return true;
+  // An unbound script run can already be executing. Agent runs start with
+  // unavailable cost attribution; scripts start with zero before dispatch.
+  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && !run.preRunHookResult
+    && run.costAttribution === 'unavailable';
 }
 
 /** Full-history callers and lightweight host projections use the same recovery rule. */
@@ -640,7 +915,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
     const success = successes.get(run.scheduleId);
-    const check = classifyScheduleFailure(run) !== 'execution' ? checks.get(run.scheduleId) : undefined;
+    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered
       && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
   }).map((run) => run.id));
@@ -650,9 +925,19 @@ export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: Faile
 }
 export function shouldShowFailedScheduleNotice(state: {
   latestFailedRun?: FailedScheduleRunSnapshot | null;
+  userSendAt?: RemoteTimestamp;
+  activeTurnStartedAt?: RemoteTimestamp;
+  lastTurnEndedAt?: RemoteTimestamp;
   readOnly: boolean; tailError: boolean; interrupted: boolean; continuationPending: boolean;
   error: boolean; credentialWait: boolean; streaming: boolean; running: boolean;
 }): boolean {
-  return !!state.latestFailedRun && !state.readOnly && !state.tailError && !state.interrupted
+  const run = state.latestFailedRun;
+  if (isAutoResumeFailureSupersededBySession(run, {
+    userSendAt: state.userSendAt,
+    activeTurnStartedAt: state.activeTurnStartedAt,
+    lastTurnEndedAt: state.lastTurnEndedAt,
+    hasErrorTail: state.tailError || state.error,
+  })) return false;
+  return !!run && !state.readOnly && !state.tailError && !state.interrupted
     && !state.continuationPending && !state.error && !state.credentialWait && !state.streaming && !state.running;
 }

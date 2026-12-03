@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
   opts ? `${key}:${JSON.stringify(opts)}` : key;
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'fixture-owner' }), useOptionalAuthDeviceId: () => null }));
+// Creation tests supply a local-only location catalog; device presence is covered by the route hook tests.
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 
 const mocks = vi.hoisted(() => ({
@@ -50,54 +54,68 @@ vi.mock('../botStore', () => ({
     fastMode: false,
   }),
 }));
-vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({
-    unifiedAgents,
-    onUnifiedSelect,
-    disabled,
-    vendorKey,
-    onNavigateToProviders,
-  }: {
-    onNavigateToProviders?: () => void;
-    disabled: boolean;
-    vendorKey: string;
-    unifiedAgents: string[];
-    onUnifiedSelect: (selection: unknown) => void;
-  }) => (
-    <>
-      {onNavigateToProviders && (
-        <button type="button" onClick={onNavigateToProviders}>
-          connect-source
-        </button>
-      )}
-      <span data-testid="selected-engine">{vendorKey}</span>
-      {(['pi', 'codex'] as const)
-        .filter((engine) => unifiedAgents.includes(engine))
-        .map((engine) => (
-          <button
-            key={engine}
-            disabled={disabled}
-            type="button"
-            onClick={() =>
-              onUnifiedSelect({
-                engine,
-                providerId: 'custom',
-                modelId: 'custom-model',
-                effort: 'high',
-                fast: false,
-              })
-            }
-          >
-            {engine === 'pi' ? 'choose-custom-model' : 'choose-custom-codex-model'}
+vi.mock('@/components/new-chat/ModelSelector', async () => {
+  const { Popover, PopoverContent, PopoverTrigger } = await import('@/components/ui/popover');
+  return {
+    ModelSelector: ({
+      unifiedAgents,
+      onUnifiedSelect,
+      disabled,
+      vendorKey,
+      onNavigateToProviders,
+    }: {
+      onNavigateToProviders?: () => void;
+      disabled: boolean;
+      vendorKey: string;
+      unifiedAgents: string[];
+      onUnifiedSelect: (selection: unknown) => void;
+    }) => (
+      <>
+        {onNavigateToProviders && (
+          <button type="button" onClick={onNavigateToProviders}>
+            connect-source
           </button>
-        ))}
-    </>
-  ),
-}));
+        )}
+        <span data-testid="selected-engine">{vendorKey}</span>
+        {(['pi', 'codex'] as const)
+          .filter((engine) => unifiedAgents.includes(engine))
+          .map((engine) => (
+            <button
+              key={engine}
+              disabled={disabled}
+              type="button"
+              onClick={() =>
+                onUnifiedSelect({
+                  engine,
+                  providerId: 'custom',
+                  modelId: 'custom-model',
+                  effort: 'high',
+                  fast: false,
+                })
+              }
+            >
+              {engine === 'pi' ? 'choose-custom-model' : 'choose-custom-codex-model'}
+            </button>
+          ))}
+        <Popover>
+          <PopoverTrigger>open-model-panel</PopoverTrigger>
+          <PopoverContent>
+            <div data-testid="provider-list" style={{ overflowY: 'auto', height: 100 }}>
+              <button type="button">Provider row</button>
+            </div>
+            <div data-testid="model-list" style={{ overflowY: 'auto', height: 100 }}>
+              <button type="button">Model row</button>
+            </div>
+          </PopoverContent>
+        </Popover>
+      </>
+    ),
+  };
+});
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 
 vi.mock('../BotPortraitPicker', () => ({
-  BOT_PORTRAIT_COUNT: 17,
+  BOT_PORTRAIT_COUNT: 26,
   BotPortraitPicker: ({ value, onChange }: { value?: string; onChange: (value: string) => void }) => <button type="button" data-testid="portrait" onClick={() => onChange('data:image/png;base64,bWFudWFs')}>{value}</button>,
   galleryPortrait: mocks.galleryPortrait,
 }));
@@ -160,7 +178,7 @@ describe('name-only creation', () => {
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('');
   });
 
-  it('randomizes across all 17 portraits per new form, not by roster length', async () => {
+  it('randomizes across all 26 portraits per new form, not by roster length', async () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     const first = render(<BotRosterView inline />);
     await waitFor(() => expect(mocks.galleryPortrait).toHaveBeenCalledWith(0));
@@ -170,7 +188,7 @@ describe('name-only creation', () => {
     expect(mocks.galleryPortrait).toHaveBeenCalledTimes(1);
     first.unmount();
     render(<BotRosterView inline />);
-    await waitFor(() => expect(mocks.galleryPortrait).toHaveBeenLastCalledWith(16));
+    await waitFor(() => expect(mocks.galleryPortrait).toHaveBeenLastCalledWith(25));
   });
 
   it('does not replace a manual choice when the initial random image arrives late', async () => {
@@ -193,6 +211,47 @@ describe('name-only creation', () => {
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-new'));
     expect(mocks.addBotProfileAndWait).toHaveBeenCalledWith({ name: 'Mika', description: '', avatarImageBase64: 'cG9ydHJhaXQ=', prepareInvitation: true });
     expect(mocks.generateDraft).not.toHaveBeenCalled();
+  });
+
+  // #10298: creation publishes its own optimistic profile before the request settles.
+  // The existing immediate-success fixture never rendered this pending state.
+  it.each(['success', 'failure'] as const)('does not report its pending profile as a duplicate: %s', async outcome => {
+    let resolve!: (value: unknown) => void;
+    let reject!: (error: Error) => void;
+    const pending = new Promise((yes, no) => { resolve = yes; reject = no; });
+    const profile = { id: 'bot-pending', name: 'Mika', invitation: { stage: 'ready' } };
+    mocks.addBotProfileAndWait.mockImplementationOnce(() => {
+      mocks.profiles = [profile];
+      return pending;
+    });
+    render(<BotRosterView />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Mika' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    expect(submit.disabled).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+    // A programmatic second submit must still be blocked during the request.
+    fireEvent.submit(submit.closest('form')!);
+    expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      if (outcome === 'success') resolve(profile);
+      else {
+        mocks.profiles = []; // Production rolls back its optimistic projection on failure.
+        reject(new Error('Create failed'));
+      }
+    });
+    if (outcome === 'success') {
+      expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-pending');
+    } else {
+      expect(screen.getByRole('alert').textContent).toBe('bots.createWizard.createFailed');
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(submit.disabled).toBe(false);
+      expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Mika');
+      fireEvent.click(submit);
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-new'));
+      expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(2);
+    }
   });
 
   it.each([false, true])('keeps default-chain inheritance but saves only the visible explicit model: selected=%s', async selected => {
@@ -246,8 +305,43 @@ describe('name-only creation', () => {
     mocks.profiles = [{ id: 'existing', name: 'Mika', invitation: { stage: 'ready' } }];
     render(<BotRosterView inline />);
     expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Another buddy' } });
+    const submit = screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: ' Mika ' } });
-    expect((screen.getByRole('button', { name: 'bots.guided.generate' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(submit.disabled).toBe(true);
+    expect(screen.getByRole('alert').textContent).toBe('bots.guided.duplicateName');
+    fireEvent.submit(submit.closest('form')!);
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
+
+  it('allows wheel events in the portaled provider and model lists while locking the background', async () => {
+    render(<BotRosterView />);
+    await waitFor(() => expect(mocks.galleryPortrait).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'open-model-panel' }));
+    for (const id of ['provider-list', 'model-list']) {
+      const list = screen.getByTestId(id);
+      // jsdom has no layout; supply dimensions but let the real Dialog/Popover
+      // and react-remove-scroll decide whether to cancel the browser's wheel.
+      Object.defineProperties(list, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 100 },
+        scrollTop: { value: 400, writable: true },
+      });
+      expect(
+        screen.getByRole('button', { name: 'open-model-panel' }).closest('[role="dialog"]')?.contains(list),
+      ).toBe(false);
+    }
+    for (const name of ['Provider row', 'Model row']) {
+      for (const deltaY of [-50, 50]) {
+        const wheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY });
+        fireEvent(screen.getByRole('button', { name }), wheel);
+        expect(wheel.defaultPrevented).toBe(false);
+      }
+    }
+    const backgroundWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 50 });
+    fireEvent(document.body, backgroundWheel);
+    expect(backgroundWheel.defaultPrevented).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'bots.guided.title' })).toBeTruthy();
   });
 });

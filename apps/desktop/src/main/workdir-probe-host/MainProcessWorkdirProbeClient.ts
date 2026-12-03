@@ -51,15 +51,17 @@ interface ProbeEntry {
   kind: WorkdirProbeRequest['kind'];
   id: number;
   dir: string;
-  key: string;
+  key: string | symbol;
+  isCurrent?: () => boolean;
+  customWork?: () => Promise<unknown>;
   deadline: number;
   enqueuedAt: number;
   startedAt?: number;
-  resolve: (result: WorkdirProbeResult) => void;
+  resolve: (result: unknown) => void;
   reject: (error: Error) => void;
   queueTimer?: ReturnType<typeof setTimeout>;
   probeTimer?: ReturnType<typeof setTimeout>;
-  inFlightPromise?: Promise<WorkdirProbeResult>;
+  inFlightPromise?: Promise<unknown>;
   settled?: boolean;
 }
 
@@ -81,7 +83,7 @@ export class MainProcessWorkdirProbeClient {
   private readonly fs: MainProcessWorkdirProbeFs;
   private readonly queue: ProbeEntry[] = [];
   private readonly activeEntries = new Set<ProbeEntry>();
-  private readonly inFlightByPath = new Map<string, Promise<WorkdirProbeResult>>();
+  private readonly inFlightByPath = new Map<string | symbol, Promise<unknown>>();
   private active = 0;
   private nextId = 1;
   private disposed = false;
@@ -97,13 +99,16 @@ export class MainProcessWorkdirProbeClient {
     key: string,
     timeoutMs: number,
     kind: WorkdirProbeRequest['kind'] = 'probe',
+    isCurrent?: () => boolean,
   ): Promise<WorkdirProbeResult> {
     if (this.disposed) {
       return Promise.reject(this.unavailable('probe host is disposed', dir, kind, 'disposed'));
     }
-    const dedupeKey = `${kind}:${key}`;
+    // A guarded write belongs to one recovery generation. A later attempt must
+    // not inherit an earlier attempt's stale guard or already-dispatched write.
+    const dedupeKey = kind === 'mkdir' && isCurrent ? Symbol(key) : `${kind}:${key}`;
     const existing = this.inFlightByPath.get(dedupeKey);
-    if (existing) return existing;
+    if (existing) return existing as Promise<WorkdirProbeResult>;
     if (this.queue.length >= this.maxQueued) {
       return Promise.reject(this.unavailable('probe queue is full', dir, kind, 'queue-full'));
     }
@@ -116,9 +121,10 @@ export class MainProcessWorkdirProbeClient {
         id: this.nextId++,
         dir,
         key: dedupeKey,
+        isCurrent,
         deadline: enqueuedAt + timeoutMs,
         enqueuedAt,
-        resolve,
+        resolve: resolve as (result: unknown) => void,
         reject,
       };
       this.queue.push(entry);
@@ -127,6 +133,55 @@ export class MainProcessWorkdirProbeClient {
     });
     entry.inFlightPromise = promise;
     this.inFlightByPath.set(dedupeKey, promise);
+    return promise;
+  }
+
+  /**
+   * Run an arbitrary async filesystem check on the same bounded concurrency
+   * pool and deadline discipline as `probe()`. A timed-out call rejects its
+   * caller promptly while retaining its active slot until `work()` settles.
+   */
+  runBounded<T>(
+    dir: string,
+    key: string | symbol,
+    timeoutMs: number,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    if (this.disposed) {
+      return Promise.reject(this.unavailable('probe host is disposed', dir, 'probe', 'disposed'));
+    }
+    if (timeoutMs <= 0) {
+      return Promise.reject(this.timeout('directory probe deadline elapsed'));
+    }
+    const dedupeKey = typeof key === 'string' ? `custom:${key}` : key;
+    const existing = this.inFlightByPath.get(dedupeKey);
+    if (existing) return existing as Promise<T>;
+    if (this.queue.length >= this.maxQueued) {
+      return Promise.reject(this.unavailable('probe queue is full', dir, 'probe', 'queue-full'));
+    }
+
+    let entry!: ProbeEntry;
+    const promise = new Promise<T>((resolve, reject) => {
+      const enqueuedAt = Date.now();
+      entry = {
+        kind: 'probe',
+        id: this.nextId++,
+        dir,
+        key: dedupeKey,
+        customWork: work,
+        deadline: enqueuedAt + timeoutMs,
+        enqueuedAt,
+        resolve: resolve as (result: unknown) => void,
+        reject,
+      };
+      this.queue.push(entry);
+      this.armQueueTimer(entry);
+      this.drain();
+    });
+    entry.inFlightPromise = promise;
+    if (!entry.settled) {
+      this.inFlightByPath.set(dedupeKey, promise);
+    }
     return promise;
   }
 
@@ -181,7 +236,29 @@ export class MainProcessWorkdirProbeClient {
     }, remainingMs);
     entry.probeTimer.unref?.();
 
-    void this.execute(entry.kind, entry.dir).then(
+    if (entry.customWork) {
+      void Promise.resolve().then(entry.customWork).then(
+        (result) => {
+          if (!entry.settled) {
+            this.clearProbeTimer(entry);
+            entry.settled = true;
+            entry.resolve(result);
+          }
+          this.finishActive(entry);
+        },
+        (error) => {
+          if (!entry.settled) {
+            this.clearProbeTimer(entry);
+            entry.settled = true;
+            entry.reject(error instanceof Error ? error : new Error(String(error)));
+          }
+          this.finishActive(entry);
+        },
+      );
+      return;
+    }
+
+    void this.execute(entry.kind, entry.dir, entry.isCurrent).then(
       (result) => {
         if (!entry.settled) {
           this.clearProbeTimer(entry);
@@ -228,9 +305,13 @@ export class MainProcessWorkdirProbeClient {
   private async execute(
     kind: WorkdirProbeRequest['kind'],
     dir: string,
+    isCurrent?: () => boolean,
   ): Promise<WorkdirProbeResult> {
     try {
       if (kind === 'mkdir') {
+        // No await between the last owner/recovery check and the actual write.
+        // Node cannot cancel filesystem I/O once it has been dispatched.
+        if (isCurrent?.() === false) return { ok: false, code: 'WORKDIR_PROBE_UNAVAILABLE' };
         await this.fs.mkdir(dir);
         return { ok: true, isDirectory: true };
       }

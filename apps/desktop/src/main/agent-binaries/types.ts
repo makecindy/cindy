@@ -1,3 +1,6 @@
+import type { DownloadProgress } from '../../shared/downloadProgress.js';
+import type { Manifest } from '../manifestService.js';
+
 /**
  * apps/desktop/src/main/agent-binaries/types.ts
  *
@@ -50,19 +53,28 @@ export interface VendorRuntimeState {
   availableVersion?: string;
   binaryPath?: string;
   downloadProgress?: { received: number; total: number; speedBps: number };
+  /** Standard display progress (retrying / verifying / speed / time left); additive to v1.0. */
+  download?: DownloadProgress;
   error?: { code: string; message: string };
 }
 
 // ===== §5.2 BinaryProvisioner =====
 /** @frozen v1.0 */
 export interface BinaryProvisioner {
+  /** Download only; never selects a new runtime or removes the running version. */
+  prefetch(opts?: { manifest?: Manifest; signal?: AbortSignal }): Promise<boolean>;
+
   /** 不触发下载，仅返回当前状态。Renderer 用来决定是否需要触发 prepare */
   getState(): Promise<VendorRuntimeState>;
 
   /** 显式触发安装/升级流程；幂等：本地已有正确版本时立即返回 ready: true */
   prepare(opts?: {
+    /** Startup lookup: no network; may adopt an already downloaded, verified update. */
+    localOnly?: boolean;
     onProgress?: (p: VendorRuntimeState) => void;
     checkForUpdates?: boolean;
+    /** false when a usable Linux fallback only needs an already downloaded update. */
+    allowDownload?: boolean;
     /** 取消排队、下载或重试等待；已完成的本地命中不受影响。 */
     signal?: AbortSignal;
   }): Promise<{ ready: boolean; binaryPath: string; error?: string }>;
@@ -81,7 +93,11 @@ export interface BinaryProvisioner {
 // ── 上层包壳类型 (供 prepare(kind, opts) 使用) ──────────────────────────────
 
 export interface PrepareOpts {
+  /** Startup lookup: no network; may adopt an already downloaded, verified update. */
+  localOnly?: boolean;
   checkForUpdates?: boolean;
+  /** Internal cache adoption path; never prevents normal first-install repair. */
+  allowDownload?: boolean;
   /** D 场景顺序下载阶段标记，会写进 IPC payload 给 splash 显示 (x/y) 文案。 */
   step?: 1 | 2 | 3;
   /** D 场景 = 本次需要下载的 vendor 数(2 或 3);B/C 场景缺省。 */
@@ -118,6 +134,8 @@ export interface BinaryDownloadProgressPayload {
   totalSteps?: 2 | 3;
   reset?: boolean;
   vendor?: VendorKey;
+  /** Standard display progress for the splash status line; `progress` stays the bar value. */
+  download?: DownloadProgress;
 }
 
 /** 同步 binary 状态快查结果 (DropdownMenu / maker-host 用)。 */

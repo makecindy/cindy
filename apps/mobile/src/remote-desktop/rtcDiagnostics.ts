@@ -90,3 +90,51 @@ export function rtcDiagnosticSummary(message: Record<string, unknown>) {
       : "other";
   return result;
 }
+
+const ICE_ERROR_THROTTLE_MS = 5_000;
+const ICE_ERROR_MAX_TRACKED = 32;
+
+/**
+ * Deduplicates bursts of identical WebRTC `ice-error` diagnostics (e.g. cellular UDP STUN failures
+ * firing dozens of callbacks per candidate pair) while preserving the first error immediately,
+ * distinct error/server/transport combinations, and periodic summaries if errors persist.
+ */
+export function createRtcDiagnosticThrottle(
+  options: { now?: () => number; windowMs?: number } = {},
+) {
+  const now = options.now ?? Date.now;
+  const windowMs = options.windowMs ?? ICE_ERROR_THROTTLE_MS;
+  const seen = new Map<string, { lastLoggedAt: number; suppressed: number }>();
+  let lastAttempt: string | undefined;
+
+  return (
+    summary: Record<string, string | number | boolean> | null,
+  ): Record<string, string | number | boolean> | null => {
+    if (!summary) return null;
+    if (summary.stage !== "ice-error") return summary;
+    const attempt = typeof summary.attempt === "string" ? summary.attempt : undefined;
+    if (attempt !== lastAttempt) {
+      seen.clear();
+      lastAttempt = attempt;
+    }
+    const key = `${attempt ?? ""}:${summary.errorCode ?? ""}:${summary.serverKind ?? ""}:${summary.transportKind ?? ""}`;
+    const currentNow = now();
+    const existing = seen.get(key);
+    if (!existing) {
+      if (seen.size >= ICE_ERROR_MAX_TRACKED) {
+        const oldest = seen.keys().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
+      seen.set(key, { lastLoggedAt: currentNow, suppressed: 0 });
+      return summary;
+    }
+    if (currentNow - existing.lastLoggedAt < windowMs) {
+      existing.suppressed += 1;
+      return null;
+    }
+    const suppressed = existing.suppressed;
+    existing.lastLoggedAt = currentNow;
+    existing.suppressed = 0;
+    return suppressed > 0 ? { ...summary, suppressed } : summary;
+  };
+}

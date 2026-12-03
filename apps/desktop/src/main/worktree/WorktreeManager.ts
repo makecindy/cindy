@@ -1,3 +1,5 @@
+import { detectCwd } from './detectCwd.js';
+export { detectCwd } from './detectCwd.js';
 /**
  * worktree-parallel-sessions M1: 主入口。
  *
@@ -25,7 +27,7 @@ import {
   validateWorktreeName,
 } from './nameGenerator';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { createCwdProbeScheduler } from './cwdProbeScheduler';
+import { refreshSelectedDefaultSource } from './freshBase';
 import { classifyError, type ClassifyInput } from './errorClassifier';
 import {
   gitExec,
@@ -34,38 +36,67 @@ import {
   safeDirectorySpellings,
 } from './gitExec';
 import { gitPathOutput } from './gitPathOutput';
+import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
+import {
+  buildMultiboxAddArgs,
+  buildMultiboxRemoveArgs,
+  logMultiboxAddResult,
+  parseMultiboxAddResult,
+  parseMultiboxProgressLine,
+  probeMultiboxVersion,
+  shouldUseMultibox,
+  type MultiboxProgressUpdate,
+} from './multibox';
+import { maybeTriggerMultiboxAutoUpdate } from './multiboxAutoUpdate';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
-import { hasKeepSentinel, isManagedWorktreePath } from './safety';
+import { hasKeepSentinel } from './safety';
 import {
+  inspectWorktreeStatus,
+  isIncompleteCheckoutWorktreeDirty,
   isWorktreeDirty,
   listNonReproducibleIgnoredFiles,
 } from './dirty';
+import {
+  inspectGitOperationState,
+  inspectGitOperationStateInDir,
+  resolveWorktreeGitDirFast,
+  type GitOperationStateKind,
+} from './conflictSnapshot';
+import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
+import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
+import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
-import { recycleManagedWorktree } from './managedRecycle';
-import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
+import {
+  _clearAllBackgroundCheckoutFailuresForTests,
+  clearBackgroundCheckoutFailure,
+  getBackgroundCheckoutFailure,
+  recordBackgroundCheckoutFailure,
+} from './backgroundCheckoutFailure';
+import { withWorktreeResourceLock } from './resourceLock';
+import { withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
   releaseWorktreeRuntimeLease,
 } from './runtimeLeases';
-import * as store from './worktreeStore';
-import { assertPrecreatedSessionNotCancelled, sealPrecreatedSessionCancellation, withPrecreatedSessionOperationLock } from './precreatedCancellation';
+import * as store from './worktreeStore.js';
 import { createLogger } from '../logger';
 import { getDbClient } from '../localDb/client/current';
 import {
   getManagedWorktreeBasePath,
   MANAGED_WORKTREE_DIR_NAME,
 } from '../../shared/managedWorktreePaths';
+import type { PrecreatedWorktreePreserveReason } from '../../shared/remotePrecreatedWorktreeLedger.js';
 
 const log = createLogger('WorktreeManager');
 
 import type {
   CreateWorktreeReq,
   CreateWorktreeResp,
-  DetectCwdResp,
   ListBranchesResp,
   WorktreeMeta,
 } from './types';
@@ -101,6 +132,9 @@ async function pathExists(p: string): Promise<boolean> {
     return false;
   }
 }
+
+// Checkout and quarantine markers do not own the session's canonical path.
+const metadataOnlyWrite = { syncDb: false };
 
 function clearQuarantinePath(meta: WorktreeMeta): WorktreeMeta {
   const next = { ...meta };
@@ -339,34 +373,72 @@ async function timed<T>(label: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const createWorktreeQueues = new Map<string, Promise<void>>();
 const precreatedWorktreeOperationQueues = new Map<string, Promise<void>>();
+interface ActivePrecreatedCreate {
+  controller: AbortController;
+  recoveryKey?: string;
+  worktreePath?: string;
+}
+const activePrecreatedCreates = new Map<string, ActivePrecreatedCreate>();
+/** Bounded wait (< 60s device-link discard timeout) so a stuck create returns in-progress instead of timing out as offline. */
+const PRECREATED_QUEUE_WAIT_MS = 40_000;
+/** Wait briefly for Desktop's staged background checkout to release its lease before discarding. */
+const PRECREATED_CHECKOUT_WAIT_MS = 15_000;
 const MIN_RECOVERY_KEY_LENGTH = 16;
 const MAX_RECOVERY_KEY_LENGTH = 256;
 const RECOVERY_KEY_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-async function withCreateWorktreeQueue<T>(baseRepo: string, fn: () => Promise<T>): Promise<T> {
-  const key = path.resolve(baseRepo);
-  const previous = createWorktreeQueues.get(key) ?? Promise.resolve();
-  let releaseCurrent!: () => void;
-  const current = new Promise<void>((resolve) => {
-    releaseCurrent = resolve;
-  });
-  const queued = previous.then(
-    () => current,
-    () => current,
-  );
-  createWorktreeQueues.set(key, queued);
-
-  await previous.catch(() => {});
+async function awaitBounded(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
   try {
-    return await fn();
+    await Promise.race([
+      promise.catch(() => undefined).then(() => { settled = true; }),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    return settled;
   } finally {
-    releaseCurrent();
-    if (createWorktreeQueues.get(key) === queued) {
-      createWorktreeQueues.delete(key);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function matchesActivePrecreatedCreate(
+  active: ActivePrecreatedCreate,
+  locator: { path?: string; recoveryKey?: string },
+): boolean {
+  if (locator.recoveryKey !== undefined) {
+    return active.recoveryKey !== undefined && active.recoveryKey === locator.recoveryKey;
+  }
+  if (locator.path !== undefined) {
+    return (
+      active.worktreePath !== undefined
+      && path.resolve(active.worktreePath) === path.resolve(locator.path)
+    );
+  }
+  return false;
+}
+
+function throwIfCreateAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error('Worktree creation aborted');
+  }
+}
+
+async function isWorktreeDirectoryAbsentOnDisk(...candidates: Array<string | undefined>): Promise<boolean> {
+  const unique = [...new Set(candidates.filter((p): p is string => typeof p === 'string' && p.length > 0))];
+  if (unique.length === 0) return false;
+  for (const candidate of unique) {
+    try {
+      await fs.lstat(candidate);
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
     }
   }
+  return true;
 }
 
 /**
@@ -377,7 +449,14 @@ async function withCreateWorktreeQueue<T>(baseRepo: string, fn: () => Promise<T>
 async function withPrecreatedWorktreeOperationQueue<T>(
   sessionId: string,
   fn: () => Promise<T>,
+  options?: { waitMs?: number; onWaitTimeout?: () => T },
 ): Promise<T> {
+  if (options?.waitMs !== undefined && options.onWaitTimeout) {
+    const inFlight = precreatedWorktreeOperationQueues.get(sessionId);
+    if (inFlight && !(await awaitBounded(inFlight, options.waitMs))) {
+      return options.onWaitTimeout();
+    }
+  }
   const previous = precreatedWorktreeOperationQueues.get(sessionId) ?? Promise.resolve();
   let releaseCurrent!: () => void;
   const current = new Promise<void>((resolve) => {
@@ -391,7 +470,7 @@ async function withPrecreatedWorktreeOperationQueue<T>(
 
   await previous.catch(() => {});
   try {
-    return await withPrecreatedSessionOperationLock(sessionId, fn);
+    return await worktreeManagerPorts().withPrecreatedSessionOperationLock(sessionId, fn);
   } finally {
     releaseCurrent();
     if (precreatedWorktreeOperationQueues.get(sessionId) === queued) {
@@ -405,119 +484,6 @@ async function withPrecreatedWorktreeOperationQueue<T>(
 /**
  * 探测 cwd 状态: 是否 git repo / 是否在 worktree 内 / git 是否可用 / 当前分支 / repo root
  */
-export const detectCwd = createCwdProbeScheduler(detectCwdOnce);
-
-// 每条探测命令都有界；复用 gitExec 的整树清理后才释放 scheduler slot。
-const CWD_PROBE_GIT_OPTS = { timeoutMs: 10_000 };
-
-async function detectCwdOnce(cwd: string): Promise<DetectCwdResp> {
-  // One Git process returns the same snapshot that previously needed five.
-  // Unborn HEADs, older Git versions and newline-containing paths retain the
-  // individual-query fallback below rather than changing the IPC contract.
-  try {
-    const { stdout } = await gitExec(
-      ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD', '--git-dir', '--git-common-dir'],
-      cwd,
-      CWD_PROBE_GIT_OPTS,
-    );
-    const lines = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
-    if (lines.length === 4 && lines.every((line) => line.trim().length > 0)) {
-      const [root, branch, gitDir, commonDir] = lines;
-      return {
-        isGitRepo: true,
-        isInsideWorktree: path.resolve(cwd, gitDir) !== path.resolve(cwd, commonDir),
-        gitInstalled: true,
-        supportsRecoveryKeyDiscard: true,
-        repoRoot: path.resolve(root),
-        ...(branch !== 'HEAD' ? { currentBranch: branch.trim() } : {}),
-      };
-    }
-  } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
-    // Preserve the existing partial results and error classification.
-  }
-  const out: DetectCwdResp = {
-    isGitRepo: false,
-    isInsideWorktree: false,
-    gitInstalled: true,
-    supportsRecoveryKeyDiscard: true,
-  };
-  // 1. git --version 探测安装
-  try {
-    await gitExec(['--version'], undefined, CWD_PROBE_GIT_OPTS);
-  } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
-    if (err instanceof GitExecError && err.cause?.code === 'ENOENT') {
-      out.gitInstalled = false;
-      return out;
-    }
-    // 其他失败也视为不可用(极罕见)
-    out.gitInstalled = false;
-    return out;
-  }
-
-  // 2. rev-parse --show-toplevel: 拿 repo 根
-  try {
-    const { stdout } = await gitExec(['rev-parse', '--show-toplevel'], cwd, CWD_PROBE_GIT_OPTS);
-    const toplevel = gitPathOutput(stdout);
-    if (toplevel) {
-      out.isGitRepo = true;
-      out.repoRoot = path.resolve(toplevel);
-    }
-  } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
-    out.isGitRepo = false;
-  }
-
-  if (!out.isGitRepo) return out;
-
-  // 3. 当前分支
-  try {
-    const { stdout } = await gitExec(['rev-parse', '--abbrev-ref', 'HEAD'], cwd, CWD_PROBE_GIT_OPTS);
-    const branch = stdout.trim();
-    if (branch && branch !== 'HEAD') out.currentBranch = branch;
-  } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
-    // ignore — 分支信息不影响主流程
-  }
-
-  // 4. 是否在 linked worktree 内
-  // 权威判定: `git rev-parse --git-dir` 在 linked worktree 里指向 `.git/worktrees/<name>`,
-  // 而 `--git-common-dir` 始终指向主仓库的 `.git`。两者解析后的绝对路径不一致 → linked worktree。
-  // 这种判断是 git 自己用来区分主/linked worktree 的方式, 不依赖目录命名约定 ——
-  // 任何工具(CC Desktop / 手工 git worktree add 等) 创建的 worktree 都能被检出。
-  try {
-    // 任一命令失败后仍等另一条完成清理，不能提前释放目录探测槽位。
-    const results = await Promise.allSettled([
-      gitExec(['rev-parse', '--git-dir'], cwd, CWD_PROBE_GIT_OPTS),
-      gitExec(['rev-parse', '--git-common-dir'], cwd, CWD_PROBE_GIT_OPTS),
-    ]);
-    for (const result of results) {
-      if (result.status === 'rejected' && result.reason instanceof GitExecError && result.reason.timedOut) {
-        throw result.reason;
-      }
-    }
-    const [gitDirResult, commonDirResult] = results;
-    if (gitDirResult.status === 'rejected') throw gitDirResult.reason;
-    if (commonDirResult.status === 'rejected') throw commonDirResult.reason;
-    const gitDirRaw = gitDirResult.value.stdout;
-    const gitCommonDirRaw = commonDirResult.value.stdout;
-    const gitDir = path.resolve(cwd, gitPathOutput(gitDirRaw));
-    const gitCommonDir = path.resolve(cwd, gitPathOutput(gitCommonDirRaw));
-    if (gitDir && gitCommonDir && gitDir !== gitCommonDir) {
-      out.isInsideWorktree = true;
-    }
-  } catch (err) {
-    if (err instanceof GitExecError && err.timedOut) throw err;
-    // 解析失败 → 兜底走托管目录名启发式, 至少识别出 Cindy 自己创建的 worktree
-    const normalizedRepoRoot = out.repoRoot?.replace(/\\/g, '/');
-    if (normalizedRepoRoot && getManagedWorktreeBasePath(normalizedRepoRoot) != null) {
-      out.isInsideWorktree = true;
-    }
-  }
-
-  return out;
-}
 
 /**
  * 列出 baseRepo 的所有本地分支 + 当前分支。
@@ -563,6 +529,20 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
+  }
+  // Reserve names of in-progress/paused recycles and restorable removed snapshots so a new
+  // worktree does not collide with an archived worktree whose zero-commit branch was cleaned up.
+  try {
+    const resolvedBaseRepo = path.resolve(baseRepo);
+    for (const record of await listRecycleRecords()) {
+      if (record.phase === 'restored' || record.meta.ephemeral) continue;
+      if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
+      if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
+        taken.add(record.meta.name);
+      }
+    }
+  } catch {
+    // ignore — journal unavailable must not block worktree creation
   }
   // 本地与 origin tracking 分支都纳入占用判定：否则本地无 xdt/foo、
   // 远端尚有 origin/xdt/foo 时又新建 cindy/foo，回收后会出现双候选歧义。
@@ -623,104 +603,46 @@ export function getForSession(sessionId: string): WorktreeMeta | null {
   return store.get(sessionId);
 }
 
-/** Caller holds the session/resource locks. Unknown DB outcomes retain the intent. */
-async function reconcileSessionTransferLocked(meta: WorktreeMeta, beforeMutation?: () => Promise<void>): Promise<void> {
-  const transfer = meta.pendingSessionTransfer;
-  if (!transfer) return;
-  if (!transfer.sessionId || transfer.sessionId === meta.sessionId
-    || !transfer.delegationId || !transfer.requestingBotId) {
-    throw new Error('Invalid worktree transfer intent preserved');
-  }
-  const row = await getDbClient().queryOne<{
-    childSessionId: string; requestingBotId: string; worktreePath: string | null; persistedSessionId: string | null;
-    targetExists: number;
-  }>(`SELECT d.child_session_id AS childSessionId, d.requesting_bot_id AS requestingBotId,
-      s.worktree_path AS worktreePath, s.id AS persistedSessionId,
-      EXISTS(SELECT 1 FROM sessions WHERE id = ?) AS targetExists
-    FROM bot_delegations d LEFT JOIN sessions s ON s.id = d.child_session_id WHERE d.id = ?`,
-  [transfer.sessionId, transfer.delegationId]);
-  if (!row || !row.persistedSessionId || row.requestingBotId !== transfer.requestingBotId
-    // The previous registry is authoritative if its historical display snapshot
-    // is absent. A committed target must have the snapshot from the same DB tx.
-    || (row.childSessionId === transfer.sessionId && !row.worktreePath)
-    || (row.worktreePath && await physicalWorktreeKey(row.worktreePath) !== await physicalWorktreeKey(meta.path))
-    || (row.childSessionId !== transfer.sessionId
-      && (row.childSessionId !== meta.sessionId || row.targetExists))) {
-    throw new Error('Worktree ownership changed; pending transfer preserved for reconciliation');
-  }
-  const key = await physicalWorktreeKey(meta.path);
-  for (const other of store.getAll()) {
-    if (other.sessionId !== meta.sessionId && await physicalWorktreeKey(other.path) === key) {
-      throw new Error('Worktree ownership changed; another session owns this resource');
-    }
-  }
-  const next = { ...meta, sessionId: row.childSessionId };
-  delete next.pendingSessionTransfer;
-  await store.replace(meta.sessionId, next.sessionId, next, meta, beforeMutation);
-}
-
-/** Startup/dispatch/retry reconciliation, scoped to the affected execution only. */
-export async function reconcileSessionTransfer(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void> {
-  const pending = store.getAll().find(meta => meta.pendingSessionTransfer
-    && (meta.sessionId === sessionId || meta.pendingSessionTransfer.sessionId === sessionId));
-  if (!pending?.pendingSessionTransfer) return;
-  if (pending.pendingSessionTransfer.sessionId === pending.sessionId) throw new Error('Invalid worktree transfer intent preserved');
-  await withWorktreeRestoreMutation(pending.sessionId, () =>
-    withWorktreeRestoreMutation(pending.pendingSessionTransfer!.sessionId, () =>
-      withWorktreeResourceLock(pending.path, async () => {
-        const current = store.get(pending.sessionId);
-        if (current?.pendingSessionTransfer) await reconcileSessionTransferLocked(current, beforeMutation);
-      })));
-}
-
-/** Journal before the DB transaction; move registration only after authoritative readback. */
-export async function withTransferredSession<T extends { reopened: boolean }>(
-  previousSessionId: string,
-  sessionId: string,
-  worktreePath: string,
-  commit: () => Promise<T>,
-  identity: { delegationId: string; requestingBotId: string },
-): Promise<T> {
-  if (previousSessionId === sessionId) throw new Error('Worktree transfer requires a new session');
-  return withWorktreeRestoreMutation(previousSessionId, () =>
-    withWorktreeRestoreMutation(sessionId, () =>
-      withWorktreeResourceLock(worktreePath, async () => {
-        const previous = store.get(previousSessionId);
-        if (!previous || previous.pendingSessionTransfer || path.resolve(previous.path) !== path.resolve(worktreePath)
-          || store.get(sessionId)) {
-          throw new Error('Worktree ownership changed; restore the previous task before continuing');
-        }
-        const key = await physicalWorktreeKey(worktreePath);
-        for (const other of store.getAll()) {
-          if (other.sessionId !== previousSessionId && await physicalWorktreeKey(other.path) === key) {
-            throw new Error('Worktree ownership changed; another session owns this resource');
-          }
-        }
-        const pending = { ...previous, pendingSessionTransfer: { ...identity, sessionId } };
-        await store.replace(previousSessionId, previousSessionId, pending, previous);
-        try {
-          const result = await commit();
-          await reconcileSessionTransferLocked(pending);
-          return result;
-        } catch (error) {
-          // A rejected worker receipt is not proof of rollback. Never reverse a
-          // committed transfer; failed readback leaves durable retry evidence.
-          const current = store.get(previousSessionId);
-          if (JSON.stringify(current) === JSON.stringify(pending)) {
-            await reconcileSessionTransferLocked(pending).catch(reconcileError => {
-              log.warn('Worktree transfer reconciliation deferred', { sessionId: previousSessionId,
-                error: reconcileError instanceof Error ? reconcileError.message : String(reconcileError) });
-            });
-          }
-          throw error;
-        }
-      }),
-    ),
-  );
-}
-
 export function listAll(): WorktreeMeta[] {
   return store.getAll();
+}
+
+/**
+ * Look up Multibox-provided engine environment variables (e.g. `UNITY_PROJECT_PATH`)
+ * for a registered session worktree. Fail-soft when the store is not yet configured.
+ */
+export function getMultiboxEnvForSession(sessionId: string): Record<string, string> | undefined {
+  try {
+    const env = store.get(sessionId)?.multiboxEnv;
+    return env && Object.keys(env).length > 0 ? { ...env } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Look up Multibox-provided engine environment variables for a working directory
+ * equal to or inside any registered worktree. Fail-soft when the store is unavailable.
+ */
+export function getMultiboxEnvForWorkingDir(workingDir: string): Record<string, string> | undefined {
+  if (!workingDir) return undefined;
+  try {
+    const norm = (p: string) => {
+      const resolved = path.resolve(p);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const target = norm(workingDir);
+    for (const meta of store.getAll()) {
+      if (!meta.multiboxEnv || Object.keys(meta.multiboxEnv).length === 0) continue;
+      const wt = norm(meta.path);
+      if (target === wt || target.startsWith(`${wt}${path.sep}`)) {
+        return { ...meta.multiboxEnv };
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // ── 性能优化: deferred checkout (对齐 CC Desktop) ──────────────────────────
@@ -740,8 +662,12 @@ const STAGE_CHECKOUT_PATHS = [
   'CLAUDE.md',
   'CLAUDE.local.md',
   'AGENTS.md',
+  'AGENTS.override.md',
   '.claude',
   '.sivi',
+  '.agents',
+  '.codex',
+  '.pi',
   '.mcp.json',
 ] as const;
 
@@ -756,8 +682,11 @@ const STAGE_CHECKOUT_PATHS = [
 async function stageCheckout(
   worktreePath: string,
   onCheckoutChildSpawn?: (pid: number) => void,
+  signal?: AbortSignal,
+  strictSelectiveCheckout = false,
 ): Promise<{ fullCheckoutPromise: Promise<void> }> {
   const t0 = Date.now();
+  throwIfCreateAborted(signal);
 
   // 1. 找出白名单中实际存在于 HEAD 的路径(没的就跳过, 避免 git checkout 报错)。
   //    必须在 **worktree** 里解析 HEAD(= 新分支/sourceBranch 的树),不能用
@@ -769,13 +698,15 @@ async function stageCheckout(
     const { stdout } = await gitExec(
       ['ls-tree', '--name-only', 'HEAD', '--', ...STAGE_CHECKOUT_PATHS],
       worktreePath,
-      { onSpawn: onCheckoutChildSpawn },
+      { onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
     );
     existingPaths = stdout
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
   } catch (err) {
+    throwIfCreateAborted(signal);
+    if (strictSelectiveCheckout) throw err;
     // ls-tree 失败极罕见(空仓库才会), 直接跳过 stageCheckout
     log.warn(
       `[stageCheckout] ls-tree failed for ${worktreePath}, skipping selective checkout:`,
@@ -783,16 +714,23 @@ async function stageCheckout(
     );
   }
 
+  throwIfCreateAborted(signal);
+  // 新 worktree 还没有子模块的 gitdir。两个阶段都只检出父仓库，避免继承的
+  // submodule.recurse 在 Git 写完索引前中断 checkout。
   // 2. 选择性 checkout 白名单文件(同步, 用户可见)
   if (existingPaths.length > 0) {
     try {
-      await gitExec(['checkout', 'HEAD', '--', ...existingPaths], worktreePath, {
-        onSpawn: onCheckoutChildSpawn,
-      });
+      await gitExec(
+        ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...existingPaths],
+        worktreePath,
+        { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
+      );
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
     } catch (err) {
+      throwIfCreateAborted(signal);
+      if (strictSelectiveCheckout) throw err;
       log.warn(
         `[stageCheckout] selective checkout failed for ${worktreePath}:`,
         err instanceof Error ? err.message : String(err),
@@ -800,14 +738,22 @@ async function stageCheckout(
     }
   }
 
+  throwIfCreateAborted(signal);
   // 3. 后台跑全 checkout: 排除已 checkout 的目录避免重复 / 覆盖
   //    (单文件如 CLAUDE.md 即使重复 checkout 也无害, 不需要 exclude)
-  //    LC_ALL=C 让 git 报错文案一致, 便于解析。
+  //    LC_ALL=C 让 git 报错文案一致, 便于解析; GIT_TERMINAL_PROMPT=0 避免主进程无 TTY 时挂死。
   const bgT0 = Date.now();
   const fullCheckoutPromise = gitExec(
-    ['checkout', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
+    [
+      'checkout', '--no-recurse-submodules', 'HEAD', '--', '.',
+      ':(exclude).claude', ':(exclude).sivi',
+    ],
     worktreePath,
-    { extraEnv: { LC_ALL: 'C' }, onSpawn: onCheckoutChildSpawn },
+    {
+      extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+      onSpawn: onCheckoutChildSpawn,
+      ...(signal ? { signal } : {}),
+    },
   )
     .then(() => {
       log.info(
@@ -832,18 +778,70 @@ interface CreatedSnapshot {
   /** 已 mkdirp 的父目录(dirname). 若 worktree add 失败需要清理。 */
   parentEnsured?: string;
   /** git worktree add 已成功执行(此时 worktree path 真实存在)。 */
-  worktreeAdded?: { path: string; baseRepo: string };
+  worktreeAdded?: { path: string; baseRepo: string; multibox?: boolean };
+  /** Wait for writers before any failed-create rollback, even when metadata was never published. */
+  backgroundCheckout?: Promise<void>;
+  /** Abort an in-flight staged checkout during failed-create rollback so it does not stall cleanup. */
+  backgroundCheckoutAbort?: AbortController;
+  /** True once the staged full checkout completed cleanly. */
+  backgroundCheckoutCompleted?: boolean;
 }
 
 async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
+  // An unpublished record cannot be found by recovery-key discard later. Abort
+  // and wait for its checkout writer before the failed-create rollback returns.
+  snap.backgroundCheckoutAbort?.abort();
+  await snap.backgroundCheckout?.catch(() => undefined);
   // A failed create may already have launched checkout or acquired a task reference.
   if (snap.worktreeAdded) {
-    const { path: wp, baseRepo } = snap.worktreeAdded;
+    const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
     try {
       await withWorktreeResourceLock(wp, async () => {
         if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await loadLiveSessionPathKeys())) return;
-        if ((await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return;
-        await gitExec(['worktree', 'remove', wp], baseRepo);
+        // A Multibox worktree's ignored files were all cloned from the base checkout earlier in
+        // this same, never-published create (engine caches: often 100k+ files, tens of GB), so
+        // the byte-by-byte comparison would only hold this repository's create queue for hours.
+        if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return;
+        const incompleteCheckout = Boolean(snap.backgroundCheckout && !snap.backgroundCheckoutCompleted);
+        if (!multibox && incompleteCheckout) {
+          if (await isIncompleteCheckoutWorktreeDirty(wp)) return;
+          // Quarantine the worktree before `--force` removal so concurrent writes to
+          // the original path cannot race the final dirty check.
+          const quarantinePath = `${wp}.xdt-removing-${randomUUID()}`;
+          await gitExec(['worktree', 'move', wp, quarantinePath], baseRepo);
+          const restoreQuarantine = async (): Promise<void> => {
+            try {
+              await gitExec(['worktree', 'move', quarantinePath, wp], baseRepo);
+            } catch (restoreErr) {
+              log.warn(
+                `[worktree] failed to restore quarantined rollback worktree ${quarantinePath}:`,
+                restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+              );
+            }
+          };
+          try {
+            const liveKeys = await loadLiveSessionPathKeys();
+            if (
+              hasKeepSentinel(quarantinePath)
+              || hasLiveSessionReference({ path: wp, quarantinePath }, liveKeys)
+              || (await listNonReproducibleIgnoredFiles(baseRepo, quarantinePath)).length > 0
+              || (await isIncompleteCheckoutWorktreeDirty(quarantinePath))
+            ) {
+              await restoreQuarantine();
+              return;
+            }
+            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
+          } catch (quarantineErr) {
+            log.warn(
+              `[worktree] rollback quarantined remove failed for ${quarantinePath}:`,
+              quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr),
+            );
+            await restoreQuarantine();
+          }
+          return;
+        }
+        // Both forms refuse dirty worktrees without force.
+        await gitExec(multibox ? buildMultiboxRemoveArgs(wp) : ['worktree', 'remove', wp], baseRepo);
       });
     } catch (err) {
       log.warn(
@@ -854,13 +852,6 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
     }
   }
   // parentEnsured 不清理 — 托管 worktree 根目录本身留着没坏处, 下次复用
-}
-
-async function configureHooksPath(worktreePath: string, baseRepo: string): Promise<void> {
-  // 让 worktree 的 hooks 仍指向源 repo 的 .git/hooks(共享 husky / pre-commit 等)
-  // git config 的路径以正斜杠书写最稳妥(Windows 下反斜杠会被转义), 这里统一标准化
-  const hooksPath = path.join(baseRepo, '.git', 'hooks').replace(/\\/g, '/');
-  await gitExec(['-C', worktreePath, 'config', 'core.hooksPath', hooksPath]);
 }
 
 const CLAUDE_COPY_EXCLUDED_TOP_LEVEL_DIRS = new Set(['worktrees']);
@@ -890,6 +881,40 @@ function shouldCopyPath(srcRoot: string, srcPath: string, opts?: CopyDirOptions)
   return !excluded.has(topLevel);
 }
 
+async function copyRelocatedSymlink(
+  srcPath: string,
+  destPath: string,
+  repoRoot: string,
+): Promise<boolean> {
+  const target = await fs.readlink(srcPath);
+  if (path.isAbsolute(target)) return false;
+
+  const srcParent = path.dirname(srcPath);
+  const destParent = path.dirname(destPath);
+  const resolvedTarget = path.resolve(srcParent, target);
+  const repoRelativeTarget = path.relative(repoRoot, resolvedTarget);
+  const outsideRepo =
+    repoRelativeTarget === '..' ||
+    repoRelativeTarget.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(repoRelativeTarget);
+  const copiedTarget = outsideRepo ? resolvedTarget : path.relative(srcParent, resolvedTarget) || '.';
+  if (!outsideRepo && path.resolve(destParent, target) === path.resolve(destParent, copiedTarget)) {
+    return false;
+  }
+
+  const existing = await fs.lstat(destPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (existing?.isSymbolicLink()) {
+    if ((await fs.readlink(destPath)) === copiedTarget) return true;
+    await fs.unlink(destPath);
+  }
+  if (!existing) await fs.mkdir(destParent, { recursive: true });
+  await fs.symlink(copiedTarget, destPath);
+  return true;
+}
+
 export async function copyDirIfExists(
   src: string,
   dest: string,
@@ -901,27 +926,48 @@ export async function copyDirIfExists(
   } catch {
     return; // 不存在就跳过
   }
-  // dereference: false 保留软链(.claude/agents 里有人用软链); errorOnExist:false 允许覆盖
+  // Precompute ancestor directories of protected tracked paths so a non-directory entry
+  // (e.g. a baseRepo skill symlink `.claude/skills/foo -> ../../.agents/skills/foo`)
+  // never overwrites a tracked directory (`.claude/skills/foo/SKILL.md`) in the new worktree.
+  let skipAncestorDirs: Set<string> | undefined;
+  if (opts?.skipRepoRelPaths && opts.skipRepoRelPaths.size > 0) {
+    skipAncestorDirs = new Set<string>();
+    for (const protectedPath of opts.skipRepoRelPaths) {
+      let slash = protectedPath.indexOf('/');
+      while (slash !== -1) {
+        skipAncestorDirs.add(protectedPath.slice(0, slash));
+        slash = protectedPath.indexOf('/', slash + 1);
+      }
+    }
+  }
   await fs.cp(src, dest, {
     recursive: true,
     dereference: false,
+    verbatimSymlinks: true,
     errorOnExist: false,
     force: true,
     filter: async (srcPath, destPath) => {
       if (!shouldCopyPath(src, srcPath, opts)) return false;
+      let srcStat: Awaited<ReturnType<typeof fs.lstat>> | undefined;
       if (opts?.skipRepoRelPaths && opts.repoRoot) {
         const rel = path.relative(opts.repoRoot, srcPath).split(path.sep).join('/');
         if (opts.skipRepoRelPaths.has(rel)) return false;
+        if (skipAncestorDirs?.has(rel)) {
+          srcStat = await fs.lstat(srcPath);
+          if (!srcStat.isDirectory()) return false;
+        }
       }
-      if (opts?.overwriteExisting !== false) return true;
-      const srcStat = await fs.lstat(srcPath);
+      if (!opts?.repoRoot && opts?.overwriteExisting !== false) return true;
+      srcStat ??= await fs.lstat(srcPath);
       if (srcStat.isDirectory()) return true;
-      try {
-        await fs.lstat(destPath);
-        return false;
-      } catch {
-        return true;
+      if (opts?.overwriteExisting === false) {
+        const exists = await fs.lstat(destPath).then(() => true, () => false);
+        if (exists) return false;
       }
+      if (opts?.repoRoot && srcStat.isSymbolicLink()) {
+        return !(await copyRelocatedSymlink(srcPath, destPath, opts.repoRoot));
+      }
+      return true;
     },
   });
 }
@@ -1018,25 +1064,184 @@ export async function copyClaudeSiviDirs(
  *   4. mkdirp parent
  *   5. git worktree add -b cindy/<name> <path> <sourceBranch>
  *      失败时若 stderr 含 core.longpaths → 自动 git config --global core.longpaths true 重试一次
- *   6. configureHooksPath
- *   7. copyClaudeSiviDirs(跳过 .claude/worktrees 这类历史工作区状态)
- *   8. applyWorktreeIncludeFile
- *   9. worktreeStore.set(sessionId, meta) → 同步写 sessions.worktree_path
+ *   6. copyClaudeSiviDirs(跳过 .claude/worktrees 这类历史工作区状态)
+ *   7. applyWorktreeIncludeFile
+ *   8. worktreeStore.set(sessionId, meta) → 同步写 sessions.worktree_path
  *   (不再无条件写全局 safe.directory:dubious-ownership 时由 gitExec 幂等按需处理;
  *    删除/归档时由 removeWorktreeForSession 清理该 path 的条目, 见 #2627)
  */
-export async function createWorktree(req: CreateWorktreeReq): Promise<CreateWorktreeResp> {
-  const create = () => withCreateWorktreeQueue(req.baseRepo, () => {
-    assertPrecreatedSessionNotCancelled(req.sessionId);
-    return createWorktreeInner(req);
-  });
-  return withPrecreatedWorktreeOperationQueue(req.sessionId, create);
+interface ActiveBackgroundCheckout {
+  controller: AbortController;
+  path: string;
+  /** Resolves when background checkout finishes cleanly; rejects on checkout error. */
+  promise: Promise<void>;
+  /** Fail-soft settled promise (for awaiting lease release / abort completion). */
+  done: Promise<void>;
 }
 
-async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktreeResp> {
+const activeBackgroundCheckouts = new Map<string, ActiveBackgroundCheckout>();
+
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason;
+  const err = new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Operation aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {
+  await activeBackgroundCheckouts.get(sessionId)?.done;
+}
+
+/**
+ * Wait until a tracked background full checkout for `sessionId` finishes cleanly.
+ * Unlike `awaitBackgroundCheckout` (fail-soft for rollback), this propagates any
+ * checkout failure and falls back to persisted `meta.backgroundCheckoutPending`
+ * across process restarts / FIFO eviction so callers never inspect or run tools
+ * against a half-checked-out or broken tree.
+ */
+export async function ensureBackgroundCheckoutReady(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw createAbortError(signal.reason);
+  const active = activeBackgroundCheckouts.get(sessionId);
+  if (!active) {
+    const priorFailure = getBackgroundCheckoutFailure(sessionId);
+    if (priorFailure) throw priorFailure;
+    if (store.get(sessionId)?.backgroundCheckoutPending) {
+      throw new Error(
+        `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
+      );
+    }
+    return;
+  }
+  if (!signal) {
+    await active.promise;
+    return;
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      active.promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(createAbortError(signal.reason));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Test-only helper to simulate a process restart while keeping persisted worktreeStore entries intact. */
+export function _resetInMemoryBackgroundCheckoutStateForTests(): void {
+  activeBackgroundCheckouts.clear();
+  _clearAllBackgroundCheckoutFailuresForTests();
+}
+
+async function abortAndAwaitBackgroundCheckout(
+  sessionId: string,
+  expectedPath: string,
+  waitMs = PRECREATED_CHECKOUT_WAIT_MS,
+): Promise<boolean> {
+  const active = activeBackgroundCheckouts.get(sessionId);
+  if (!active || path.resolve(active.path) !== path.resolve(expectedPath)) return true;
+  active.controller.abort();
+  return awaitBounded(active.done, waitMs);
+}
+
+export interface CreateWorktreeOptions {
+  /** Internal opt-in to refresh a selected full remote default ref. */
+  refreshDefaultSource?: boolean;
+  /** Keep a handle on the background checkout so deferred readiness checks and failure compensation can wait for it. */
+  trackBackgroundCheckout?: boolean;
+  /**
+   * Propagate selective-checkout failures (e.g. missing rule files when a required smudge filter fails)
+   * instead of falling back to background checkout that excludes `.claude`/`.sivi`.
+   */
+  strictSelectiveCheckout?: boolean;
+  /**
+   * Return only after the whole tree is checked out, and fail (with rollback) if that checkout fails.
+   * For callers that hand the directory to a running agent, which must not see a half-written tree.
+   */
+  awaitFullCheckout?: boolean;
+  /** Host profile/owner fence, checked again immediately before metadata publication. */
+  assertWriteAllowed?: () => void;
+  /** Defer the denormalized session row update until the caller commits the session. */
+  deferDbSync?: boolean;
+  /** Local task creation can become stale while queued or while Git is running. */
+  assertCurrent?: () => void;
+  /** External abort signal (e.g. task deleted/archived during async provisioning). */
+  signal?: AbortSignal;
+  /** Optional stage updates while waiting in queue vs executing Git creation. */
+  onStageChange?: (stage: 'queued' | 'creating') => void;
+  /** Optional progress updates emitted during large Multibox clones. */
+  onProgress?: (progress: MultiboxProgressUpdate) => void;
+}
+
+export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
+  options?.assertWriteAllowed?.();
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(options?.signal?.reason);
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const normalizedRecoveryKey = typeof req.recoveryKey === 'string' && req.recoveryKey.trim()
+    ? req.recoveryKey.trim()
+    : undefined;
+  const activeEntry: ActivePrecreatedCreate = {
+    controller,
+    ...(normalizedRecoveryKey ? { recoveryKey: normalizedRecoveryKey } : {}),
+  };
+  activePrecreatedCreates.set(req.sessionId, activeEntry);
+  const create = async (): Promise<CreateWorktreeResp> => {
+    try {
+      return await withRepoWorktreeQueue(
+        req.baseRepo,
+        (releaseRepoQueue) => {
+          worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
+          return createWorktreeInner(req, options, releaseRepoQueue, activeEntry);
+        },
+        {
+          signal: controller.signal,
+          onQueueWaitStart: () => options?.onStageChange?.('queued'),
+          onQueueAcquired: () => options?.onStageChange?.('creating'),
+        },
+      );
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return { ok: false, error: classifyError(classifyAny(err)) };
+      }
+      throw err;
+    }
+  };
+  try {
+    return await withPrecreatedWorktreeOperationQueue(req.sessionId, create);
+  } finally {
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
+    if (activePrecreatedCreates.get(req.sessionId) === activeEntry) {
+      activePrecreatedCreates.delete(req.sessionId);
+    }
+  }
+}
+
+async function createWorktreeInner(
+  req: CreateWorktreeReq,
+  options: CreateWorktreeOptions | undefined,
+  releaseRepoQueue: () => void,
+  activeEntry?: ActivePrecreatedCreate,
+): Promise<CreateWorktreeResp> {
+  const signal = activeEntry?.controller.signal;
   const snap: CreatedSnapshot = {};
   const totalStartedAt = Date.now();
   try {
+    throwIfCreateAborted(signal);
     // 0. 防御性校验显式 worktree name(IPC 不可信, 调试 / 未来扩展 / 误用
     //    都可能传入非法值)。只有空白名是生成请求；包括 auto-* 在内的合法非空名
     //    都按显式名称保留。
@@ -1073,6 +1278,7 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
 
     // 1. detect
     const cwdInfo = await timed('detect cwd', () => detectCwd(req.baseRepo));
+    options?.assertCurrent?.();
     if (!cwdInfo.gitInstalled) {
       return {
         ok: false,
@@ -1093,23 +1299,34 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
     }
     const baseRepo = cwdInfo.repoRoot ?? path.resolve(req.baseRepo);
 
+    let sourceBranch = req.sourceBranch;
+    if (options?.refreshDefaultSource && sourceBranch?.startsWith('origin/')) {
+      // The new-task picker sends short local names and full remote refs.
+      const localRef = `refs/heads/${sourceBranch}`;
+      if (await revParseCommit(baseRepo, localRef)) sourceBranch = localRef;
+    }
+
     // 2. branches — sourceBranch 既可以是本地分支(常规 schedule),也可以是
     //    任意 commit-ish。
     //    本地分支命中优先,否则用 rev-parse 校验是不是合法 commit-ish。
     const { branches } = await timed('list branches', () => listBranches(baseRepo));
-    if (!branches.includes(req.sourceBranch)) {
+    if (!branches.includes(sourceBranch)) {
       try {
-        await gitExec(['rev-parse', '--verify', `${req.sourceBranch}^{commit}`], baseRepo);
+        await gitExec(['rev-parse', '--verify', `${sourceBranch}^{commit}`], baseRepo);
       } catch {
         return {
           ok: false,
           error: {
             kind: 'unknown',
-            message: `源分支 "${req.sourceBranch}" 不存在`,
+            message: `源分支 "${sourceBranch}" 不存在`,
             hint: '请刷新分支列表或选择其他源分支',
           },
         };
       }
+    }
+
+    if (options?.refreshDefaultSource) {
+      await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
 
     // 3. 路径冲突避让
@@ -1137,9 +1354,32 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
       worktreePath = path.join(baseRepo, MANAGED_WORKTREE_DIR_NAME, name);
       attempts += 1;
     }
+    if (activeEntry) activeEntry.worktreePath = worktreePath;
+
+    let bgFinished = false;
+    let publishedGeneration: string | null = null;
+    const clearBackgroundCheckoutPending = async (generation: string): Promise<void> => {
+      try {
+        await withWorktreeResourceLock(worktreePath, async () => {
+          const current = store.get(req.sessionId);
+          if (!current || current.generation !== generation || !current.backgroundCheckoutPending) return;
+          const next = { ...current };
+          delete next.backgroundCheckoutPending;
+          await store.set(req.sessionId, next, undefined, metadataOnlyWrite);
+        });
+      } catch (err) {
+        log.warn(
+          `[worktree] failed to clear backgroundCheckoutPending for ${worktreePath}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    };
 
     // 4. mkdirp parent
-    return await withWorktreeResourceLock(worktreePath, async (): Promise<CreateWorktreeResp> => {
+    const resp = await withWorktreeResourceLock(worktreePath, async (): Promise<CreateWorktreeResp> => {
+      options?.assertCurrent?.();
+      throwIfCreateAborted(signal);
+      await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
       const parentDir = path.dirname(worktreePath);
       await timed('ensure parent directory', () => fs.mkdir(parentDir, { recursive: true }));
       snap.parentEnsured = parentDir;
@@ -1147,57 +1387,179 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
       // 5. git worktree add(--no-checkout 跳过文件解压, 加速主流程; longpaths 自动重试)
       //    对齐 CC Desktop: 大型仓库的全 checkout 可能耗时数十秒, 改成只建 worktree 元数据,
       //    后续 stageCheckout 同步拉关键文件, 全 checkout 后台跑。
+      //    仓库使用 Multibox 时改走 git multibox add(见 ./multibox): 一次给出带引擎缓存的
+      //    完整目录, 不带 --no-checkout(带上会退回普通 worktree), 失败原样返回不改用 git 重试。
       const branch = getBranchName(name);
-      const addArgs = buildWorktreeAddArgs(branch, worktreePath, req.sourceBranch);
-      try {
-        await timed('git worktree add', () => gitExec(addArgs, baseRepo));
-      } catch (err) {
-        if (err instanceof GitExecError && /filename too long|core\.longpaths/i.test(err.stderr)) {
-          // 启用 core.longpaths 后重试一次
-          try {
-            await gitExec(['config', '--global', 'core.longpaths', 'true']);
-            await timed('git worktree add retry', () => gitExec(addArgs, baseRepo));
-          } catch (retryErr) {
-            return { ok: false, error: classifyError(classifyAny(retryErr)) };
+      const useMultibox = await timed('detect multibox', () => shouldUseMultibox(baseRepo, { purpose: 'create' }));
+      throwIfCreateAborted(signal);
+      const createGitOpts = signal ? { signal } : undefined;
+      let multiboxEnv: Record<string, string> | undefined;
+      if (useMultibox) {
+        try {
+          const multiboxGitOpts = options?.onProgress
+            ? {
+                ...(createGitOpts ?? {}),
+                onStderrLine: (line: string) => {
+                  const update = parseMultiboxProgressLine(line);
+                  if (update) {
+                    options.onProgress?.(update);
+                  }
+                },
+              }
+            : createGitOpts;
+          const added = await timed('git multibox add', () =>
+            withMultiboxHeavyOpQueue(
+              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, multiboxGitOpts),
+              {
+                baseRepo,
+                signal,
+                onQueueWaitStart: () => options?.onStageChange?.('queued'),
+                onQueueAcquired: () => options?.onStageChange?.('creating'),
+              },
+            ),
+          );
+          const parsedSummary = parseMultiboxAddResult(added.stdout);
+          logMultiboxAddResult(worktreePath, added.stdout, parsedSummary);
+          if (parsedSummary && Object.keys(parsedSummary.environment).length > 0) {
+            multiboxEnv = parsedSummary.environment;
           }
-        } else {
+          maybeTriggerMultiboxAutoUpdate();
+        } catch (err) {
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
+      } else {
+        const addArgs = buildWorktreeAddArgs(branch, worktreePath, sourceBranch);
+        try {
+          await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
+        } catch (err) {
+          if (err instanceof GitExecError && /filename too long|core\.longpaths/i.test(err.stderr)) {
+            // 启用 core.longpaths 后重试一次
+            try {
+              await gitExec(['config', '--global', 'core.longpaths', 'true']);
+              await timed('git worktree add retry', () => gitExec(addArgs, baseRepo, createGitOpts));
+            } catch (retryErr) {
+              return { ok: false, error: classifyError(classifyAny(retryErr)) };
+            }
+          } else {
+            return { ok: false, error: classifyError(classifyAny(err)) };
+          }
+        }
       }
-      snap.worktreeAdded = { path: worktreePath, baseRepo };
+      snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
+      throwIfCreateAborted(signal);
 
-      // 5b. stageCheckout: 同步拉 agent 启动必读文件(.claude/.sivi/CLAUDE.md/...),
-      //     后台跑全 checkout。fullCheckoutPromise 故意 fire-and-forget,
-      //     失败仅日志, 不阻塞 IPC 返回。
+      // Built-in task startup still gets the staged fast path. Callers that need
+      // the complete tree can check it out once, without the selective pass or
+      // its exclusions. Multibox already returns a complete tree.
+      //
+      // Once the branch and worktree directory exist (and the checkout lease is
+      // recorded for non-Multibox), release the repo-level create queue before
+      // running per-worktree checkout / copy / include / metadata work. That way
+      // a slow full checkout (e.g. huge repo or slow Git LFS download) never
+      // head-of-line blocks other worktree creations on the same repository, while
+      // `withWorktreeResourceLock(worktreePath)` keeps this checkout isolated.
       let bgPromise: Promise<void> | undefined;
-      const checkoutLease = await acquireWorktreeRuntimeLease(`checkout:${req.sessionId}`, worktreePath);
-      if (!checkoutLease) throw new Error('managed checkout runtime lease is missing');
-      try {
-        const stageRes = await timed('stage checkout', () => stageCheckout(
-          worktreePath,
-          (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
-        ));
-        bgPromise = stageRes.fullCheckoutPromise.finally(() => releaseWorktreeRuntimeLease(checkoutLease));
-      } catch (err) {
-        await releaseWorktreeRuntimeLease(checkoutLease);
-        // stageCheckout 内部已记 warn, 这里再保险记一条; 不视为致命
-        log.warn(
-          `[worktree] stageCheckout failed for ${worktreePath}:`,
-          err instanceof Error ? err.message : String(err),
-        );
+      let bgDone: Promise<void> | undefined;
+      let bgAbortController: AbortController | undefined;
+      let onCreateAbort: (() => void) | undefined;
+      if (useMultibox) {
+        releaseRepoQueue();
+      } else {
+        const checkoutLease = await acquireWorktreeRuntimeLease(`checkout:${req.sessionId}`, worktreePath);
+        if (!checkoutLease) throw new Error('managed checkout runtime lease is missing');
+        releaseRepoQueue();
+        try {
+          if (options?.awaitFullCheckout) {
+            await timed('full checkout', () => gitExec(
+              ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
+              worktreePath,
+              {
+                extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+                ...(signal ? { signal } : {}),
+                onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
+              },
+            ));
+          } else {
+            bgAbortController = new AbortController();
+            onCreateAbort = () => bgAbortController?.abort();
+            if (signal?.aborted) {
+              bgAbortController.abort();
+            } else {
+              signal?.addEventListener('abort', onCreateAbort, { once: true });
+            }
+            const stageRes = await timed('stage checkout', () => stageCheckout(
+              worktreePath,
+              (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
+              bgAbortController!.signal,
+              Boolean(options?.strictSelectiveCheckout),
+            ));
+            let bgCleanupUnconfirmed = false;
+            bgPromise = stageRes.fullCheckoutPromise
+              .then(async () => {
+                bgFinished = true;
+                snap.backgroundCheckoutCompleted = true;
+                if (publishedGeneration) {
+                  await clearBackgroundCheckoutPending(publishedGeneration);
+                }
+              })
+              .catch((err: unknown) => {
+                if (err instanceof GitExecError && err.cleanupUnconfirmed) {
+                  bgCleanupUnconfirmed = true;
+                }
+                throw err;
+              })
+              .finally(async () => {
+                if (onCreateAbort) signal?.removeEventListener('abort', onCreateAbort);
+                if (!bgCleanupUnconfirmed) {
+                  await releaseWorktreeRuntimeLease(checkoutLease);
+                }
+              });
+            clearBackgroundCheckoutFailure(req.sessionId);
+            bgDone = bgPromise.then(
+              () => {
+                clearBackgroundCheckoutFailure(req.sessionId);
+              },
+              (err: unknown) => {
+                recordBackgroundCheckoutFailure(req.sessionId, err);
+              },
+            );
+            snap.backgroundCheckout = bgDone;
+            snap.backgroundCheckoutAbort = bgAbortController;
+            const bgEntry: ActiveBackgroundCheckout = {
+              controller: bgAbortController,
+              path: worktreePath,
+              promise: bgPromise,
+              done: bgDone,
+            };
+            activeBackgroundCheckouts.set(req.sessionId, bgEntry);
+            void bgDone.finally(() => {
+              if (activeBackgroundCheckouts.get(req.sessionId) === bgEntry) {
+                activeBackgroundCheckouts.delete(req.sessionId);
+              }
+            });
+          }
+        } catch (err) {
+          if (options?.awaitFullCheckout || options?.strictSelectiveCheckout || signal?.aborted) throw err;
+          // Preserve the staged path's existing fail-soft behavior.
+          log.warn(
+            `[worktree] stageCheckout failed for ${worktreePath}:`,
+            err instanceof Error ? err.message : String(err),
+          );
+        } finally {
+          if (!bgPromise) {
+            if (onCreateAbort) signal?.removeEventListener('abort', onCreateAbort);
+            await releaseWorktreeRuntimeLease(checkoutLease);
+          }
+        }
       }
       // 防止 unhandled rejection(stageCheckout 已设 .catch 但再保险一次)
       bgPromise?.catch(() => {});
 
-      // 6. hooks
-      try {
-        await timed('configure hooks', () => configureHooksPath(worktreePath, baseRepo));
-      } catch (err) {
-        await rollbackPartialCreate(snap);
-        return { ok: false, error: classifyError(classifyAny(err)) };
-      }
+      // Git already shares default hooks. Preserve core.hooksPath (including
+      // inherited/relative settings); writing it here changes every checkout.
 
-      // 7. copy .claude / .sivi(目录不存在则跳过)
+      // 6. copy .claude / .sivi(目录不存在则跳过)
+      throwIfCreateAborted(signal);
       try {
         await timed('copy .claude/.sivi', () => copyClaudeSiviDirs(baseRepo, worktreePath));
       } catch (err) {
@@ -1208,10 +1570,14 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
         );
       }
 
-      // 8. include patterns
+      // 7. include patterns
+      //    Multibox 已按 .worktreeinclude 克隆过同一批文件(同盘为 reflink); 只补缺,
+      //    不用整份复制覆盖它们。
+      throwIfCreateAborted(signal);
       try {
-        const results = await timed('apply include file', () =>
-          applyWorktreeIncludeFile(baseRepo, worktreePath),
+        const results = await timed('apply include file', () => (useMultibox
+          ? applyWorktreeIncludeFile(baseRepo, worktreePath, { overwriteExisting: false })
+          : applyWorktreeIncludeFile(baseRepo, worktreePath)),
         );
         const failed = results.filter((r) => r.status === 'failed');
         if (failed.length > 0) {
@@ -1227,13 +1593,17 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
         );
       }
 
-      // 9. Recheck after asynchronous Git/setup work before publishing metadata.
+      // 8. Recheck after asynchronous Git/setup work before publishing metadata.
       // The profile/session lock also closes the check -> store.set window.
       try {
-        assertPrecreatedSessionNotCancelled(req.sessionId);
+        throwIfCreateAborted(signal);
+        options?.assertWriteAllowed?.();
+        worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
+        options?.assertCurrent?.();
       } catch (error) {
         // Rollback must not race our own background checkout writer.
-        await bgPromise?.catch(() => undefined);
+        bgAbortController?.abort();
+        await bgDone?.catch(() => undefined);
         throw error;
       }
       // store + DB
@@ -1243,20 +1613,47 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
         path: worktreePath,
         baseRepo,
         branch,
-        sourceBranch: req.sourceBranch,
+        sourceBranch,
         createdAt: nowIso(),
         generation: randomUUID(),
         ...(recoveryKey ? { recoveryKey } : {}),
+        ...(bgPromise && !bgFinished ? { backgroundCheckoutPending: true } : {}),
+        ...(useMultibox ? { multibox: true } : {}),
+        ...(multiboxEnv ? { multiboxEnv } : {}),
         ephemeral: req.ephemeral ?? false,
       };
-      await timed('persist metadata', () => store.set(req.sessionId, meta));
+      await timed('persist metadata', () => store.set(req.sessionId, meta, async () => {
+        // The registry lock wait is async too: recheck after acquiring it,
+        // immediately before the synchronous read/modify/write.
+        throwIfCreateAborted(signal);
+        options?.assertWriteAllowed?.();
+        worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
+        options?.assertCurrent?.();
+      }, { syncDb: !options?.deferDbSync }));
 
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
     });
+    if (resp.ok && resp.meta.generation) {
+      publishedGeneration = resp.meta.generation;
+      if (bgFinished && resp.meta.backgroundCheckoutPending) {
+        await clearBackgroundCheckoutPending(publishedGeneration);
+      }
+    }
+    return resp;
   } catch (err) {
+    // Release the repo-level create queue before waiting on checkout or rollback.
+    releaseRepoQueue();
+    snap.backgroundCheckoutAbort?.abort();
+    // Failed worker creation must also wait when metadata has not been published yet.
+    if (options?.trackBackgroundCheckout) {
+      await awaitBackgroundCheckout(req.sessionId);
+    }
     // 兜底: 任何未捕获的异常走 classifier + rollback
     await rollbackPartialCreate(snap);
+    if (!store.get(req.sessionId)) {
+      clearBackgroundCheckoutFailure(req.sessionId);
+    }
     log.warn(
       `[worktree:create] failed after ${Date.now() - totalStartedAt}ms:`,
       err instanceof Error ? err.message : String(err),
@@ -1266,22 +1663,121 @@ async function createWorktreeInner(req: CreateWorktreeReq): Promise<CreateWorktr
 }
 
 /**
- * 删除/归档确认框的 worktree 预检(P1):有没有会被回收的 worktree、是否有未提交
- * 更改。ephemeral(scheduler 池)不算——它不走删除回收。查询失败按最保守的
- * "有脏改动"报,确认文案宁可多提示。
+ * Bounded wall-clock budget for archive/delete preflight (`getRemovalPreview`).
+ * Measured on Windows NTFS against this monorepo: `git status --porcelain` takes
+ * ~200–520ms while direct `.git` + `lstat` gitdir inspection takes ~0.5–1ms.
+ * 2,000ms gives ~4x headroom on healthy repos while ensuring a slow/stalled Git
+ * process is cancelled via `OperationBudget` (with bounded tree cleanup) and
+ * immediately surfaces an honest confirmation prompt instead of hanging archive.
+ */
+export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+
+export interface RemovalPreviewOptions {
+  /** Override the preflight time budget (tests only; never exposed over IPC). */
+  budgetMs?: number;
+}
+
+function isPreviewTimeoutError(error: unknown): boolean {
+  if (error instanceof SnapshotOperationDeadlineError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { timedOut?: unknown; aborted?: unknown; name?: unknown; code?: unknown };
+  return (
+    candidate.timedOut === true
+    || candidate.aborted === true
+    || candidate.name === 'AbortError'
+    || candidate.code === 'ETIMEDOUT'
+  );
+}
+
+/**
+ * 删除/归档确认框的 worktree 预检(P1):区分真实文件改动、真实进行中 Git 操作/冲突、
+ * 孤立 REBASE_HEAD 历史标记与有界预算内的超时/检查失败。ephemeral(scheduler 池)不算——
+ * 它不走删除回收。超时/失败仍保留 `dirty: true` 供旧远端/手机端 fail-closed，但通过
+ * `state` 告知新端真实原因且不开放 `canDiscardChanges`。
  */
 export async function getRemovalPreview(
   sessionId: string,
-): Promise<{ hasWorktree: boolean; dirty: boolean }> {
+  options?: RemovalPreviewOptions,
+): Promise<WorktreeRemovalPreview> {
   const meta = store.get(sessionId);
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
+  const discardFlag = meta.quarantinePath ? {} : { canDiscardChanges: true as const };
+  const rawBudget = options?.budgetMs;
+  const budgetMs =
+    typeof rawBudget === 'number' && Number.isFinite(rawBudget) && rawBudget > 0
+      ? rawBudget
+      : REMOVAL_PREVIEW_BUDGET_MS;
+
   try {
-    await fs.access(worktreePath);
-  } catch {
-    return { hasWorktree: false, dirty: false };
+    return await new OperationBudget(budgetMs).run(async (): Promise<WorktreeRemovalPreview> => {
+      try {
+        await operationWait(fs.access(worktreePath));
+      } catch (error) {
+        if (isPreviewTimeoutError(error)) throw error;
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { hasWorktree: false, dirty: false };
+        }
+        return { hasWorktree: true, dirty: true, state: 'check-failed' };
+      }
+
+      // Fast path (~0.5-1ms): read `<worktreePath>/.git` and inspect operation markers
+      // directly before spawning `git status --porcelain`.
+      const fastGitDir = await operationWait(resolveWorktreeGitDirFast(worktreePath));
+      let gitOpState: GitOperationStateKind | null = null;
+      if (fastGitDir) {
+        gitOpState = await operationWait(inspectGitOperationStateInDir(fastGitDir));
+        if (gitOpState === 'active') {
+          return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+        }
+      }
+
+      const status = await inspectWorktreeStatus(worktreePath, { repairSafeDirectory: false });
+      if (status.status === 'timed-out') {
+        return { hasWorktree: true, dirty: true, state: 'timed-out' };
+      }
+      if (status.status === 'error') {
+        return { hasWorktree: true, dirty: true, state: 'check-failed' };
+      }
+      if (status.status === 'unmerged') {
+        return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+      }
+      if (status.status === 'dirty') {
+        if (gitOpState === null) {
+          const resolvedState = await operationWait(
+            inspectGitOperationState(worktreePath, {
+              repairSafeDirectory: false,
+            }),
+          );
+          if (resolvedState === 'active') {
+            return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+          }
+        }
+        return { hasWorktree: true, dirty: true, state: 'dirty', ...discardFlag };
+      }
+
+      // Working tree is clean: verify (or re-verify after `git status` to close concurrent
+      // rebase/merge start races) that no active Git operation exists.
+      const finalGitOpState = fastGitDir
+        ? await operationWait(inspectGitOperationStateInDir(fastGitDir))
+        : await operationWait(inspectGitOperationState(worktreePath, { repairSafeDirectory: false }));
+      if (finalGitOpState === 'active') {
+        return { hasWorktree: true, dirty: true, state: 'git-operation', ...discardFlag };
+      }
+      return {
+        hasWorktree: true,
+        dirty: false,
+        state: 'clean',
+        ...(finalGitOpState === 'orphan-rebase-head' ? { orphanRebaseHead: true as const } : {}),
+      };
+    });
+  } catch (error) {
+    if (isPreviewTimeoutError(error)) {
+      return { hasWorktree: true, dirty: true, state: 'timed-out' };
+    }
+    return { hasWorktree: true, dirty: true, state: 'check-failed' };
   }
-  return { hasWorktree: true, dirty: await isWorktreeDirty(worktreePath) };
 }
 
 // ── removeWorktreeForSession (无 IPC, 仅会话显式删除/归档路径调) ─────────────
@@ -1315,6 +1811,12 @@ export async function removeWorktreeForSession(
   sessionId: string,
   options: RemoveWorktreeOptions = {},
 ): Promise<void> {
+  // Wait for any tracked background checkout of this session so removal/discard
+  // does not race with our own `checkout:<sessionId>` runtime lease.
+  // Do NOT clear `backgroundCheckoutFailures` here: removal may preserve the
+  // directory (e.g. `.worktree-keep`, live session refs, dirty tree, or remove
+  // error), in which case callers restoring the session must still see the failure.
+  await awaitBackgroundCheckout(sessionId);
   if (!options.preserveDirty && !options.canRemove) {
     // Existing no-options callers are creation/import failure compensation.
     // They may discard an unclaimed clean checkout, but cannot authorize a
@@ -1330,9 +1832,12 @@ export async function removeWorktreeForSession(
   if (!options.preserveDirty) {
     const meta = store.get(sessionId);
     if (!meta) return;
-    await withWorktreeRestoreMutation(sessionId, () => recycleManagedWorktree(meta, {
+    await withWorktreeRestoreMutation(sessionId, () => worktreeManagerPorts().recycleManagedWorktree(meta, {
       ...options,
-      onRemoved: () => removeWorktreeSafeDirectory(meta.baseRepo, meta.path),
+      onRemoved: () => {
+        clearBackgroundCheckoutFailure(sessionId);
+        return removeWorktreeSafeDirectory(meta.baseRepo, meta.path);
+      },
     }));
     return;
   }
@@ -1353,16 +1858,43 @@ export async function removeWorktreeForSession(
   }
 }
 
+async function removePrecreatedWorktreeWithReason(
+  sessionId: string,
+  options: RemoveWorktreeOptions,
+): Promise<PrecreatedWorktreePreserveReason | null> {
+  let preserveReason: PrecreatedWorktreePreserveReason | null = null;
+  const previous = removeWorktreeQueues.get(sessionId) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const meta = store.get(sessionId);
+      if (meta) {
+        preserveReason = await withWorktreeResourceLock(meta.path, () =>
+          removeWorktreeForSessionInner(sessionId, options),
+        );
+      }
+    });
+  removeWorktreeQueues.set(sessionId, run);
+  try {
+    await run;
+  } finally {
+    if (removeWorktreeQueues.get(sessionId) === run) {
+      removeWorktreeQueues.delete(sessionId);
+    }
+  }
+  return preserveReason;
+}
+
 async function removeWorktreeForSessionInner(
   sessionId: string,
   options: RemoveWorktreeOptions,
-): Promise<void> {
+): Promise<PrecreatedWorktreePreserveReason | null> {
   let meta = store.get(sessionId);
-  if (!meta) return;
-  if (meta.pendingSessionTransfer) return;
+  if (!meta) return null;
+  if (meta.pendingSessionTransfer) return 'pending-transfer';
   if (meta.quarantinePath && !isExpectedQuarantinePath(meta, meta.quarantinePath)) {
     log.warn(`[worktree] preserved worktree at ${meta.path}: invalid persisted quarantine path`);
-    return;
+    return 'invalid-quarantine';
   }
   const hadPersistedQuarantine = Boolean(meta.quarantinePath);
   // A crash can happen after the quarantine marker is persisted but before Git moves
@@ -1373,13 +1905,13 @@ async function removeWorktreeForSessionInner(
     if (!quarantineExists && originalExists) {
       const repaired = clearQuarantinePath(meta);
       try {
-        await store.set(sessionId, repaired);
+        await store.set(sessionId, repaired, undefined, metadataOnlyWrite);
       } catch (err) {
         log.warn(
           `[worktree] failed to clear stale quarantine marker for ${meta.path}:`,
           err instanceof Error ? err.message : String(err),
         );
-        return;
+        return 'quarantine-failed';
       }
       meta = repaired;
     }
@@ -1392,7 +1924,7 @@ async function removeWorktreeForSessionInner(
   const guardedPaths = [...new Set([meta.path, worktreePath])];
   if (guardedPaths.some((candidate) => hasKeepSentinel(candidate))) {
     log.info(`[worktree] preserved worktree at ${worktreePath}: has ${'.worktree-keep'} sentinel`);
-    return;
+    return 'keep-sentinel';
   }
 
   // live-ref 守卫: worktree 路径仍被其它会话的 workingDir / worktreePath 指向时不删。
@@ -1422,7 +1954,7 @@ async function removeWorktreeForSessionInner(
     log.info(
       `[worktree] preserved worktree at ${worktreePath}: still referenced by another live session`,
     );
-    return;
+    return 'live-reference';
   }
 
   // Store 只持久化创建时的托管分支；若用户/Agent 后来切到其它分支或 detached
@@ -1433,21 +1965,33 @@ async function removeWorktreeForSessionInner(
       `[worktree] preserved worktree at ${worktreePath}: registered branch ${meta.branch} ` +
         `is not a managed branch for ${meta.name}`,
     );
-    return;
+    return 'branch-mismatch';
   }
   const attachedBranch = await readAttachedWorktreeBranch(worktreePath);
   if (!attachedBranch) {
+    // 若预创建目录已从磁盘彻底消失（ENOENT），不能因读不到 HEAD 分支而永久保留脏元数据，
+    // 否则远程控制端账本会被这条无效条目锁死 30 天。
+    if (removalOptions.preserveDirty && (await isWorktreeDirectoryAbsentOnDisk(worktreePath, meta.path))) {
+      if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) {
+        return 'claimed';
+      }
+      await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
+      await removeWorktreeSafeDirectory(meta.baseRepo, meta.path, meta.quarantinePath);
+      await store.del(sessionId);
+      log.info(`[worktree] pruned stale metadata for missing pre-created worktree at ${worktreePath}`);
+      return null;
+    }
     log.warn(
       `[worktree] preserved worktree at ${worktreePath}: cannot confirm an attached HEAD branch`,
     );
-    return;
+    return 'branch-mismatch';
   }
   if (attachedBranch !== meta.branch) {
     log.warn(
       `[worktree] preserved worktree at ${worktreePath}: HEAD branch ${attachedBranch} ` +
         `does not match registered branch ${meta.branch}`,
     );
-    return;
+    return 'branch-mismatch';
   }
 
   let changedIncludeFiles: Awaited<ReturnType<typeof listChangedWorktreeIncludeFiles>>;
@@ -1458,19 +2002,25 @@ async function removeWorktreeForSessionInner(
       `[worktree] preserve worktree at ${worktreePath}: include-file dirty check failed`,
       err instanceof Error ? err.message : String(err),
     );
-    return;
+    return 'include-files-changed';
   }
   if (changedIncludeFiles.length > 0) {
     log.warn(
       `[worktree] preserved worktree at ${worktreePath}: changed included local files`,
       changedIncludeFiles.slice(0, 10).map((f) => `${f.relpath}:${f.reason}`),
     );
-    return;
+    return 'include-files-changed';
   }
 
-  if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return;
+  if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
 
-  if (removalOptions.preserveDirty) {
+  // Multibox 仓库在创建时会从 base 克隆引擎缓存（可能数万忽略文件，见 rollbackPartialCreate），
+  // 跳过逐文件 ignored 比对，避免既误拦又在 60s 回收窗口内超时；git/multibox remove 仍不带 -f。
+  const useMultibox = meta.multibox
+    ? (await probeMultiboxVersion(meta.baseRepo)).available
+    : await shouldUseMultibox(meta.baseRepo, { purpose: 'remove' });
+
+  if (removalOptions.preserveDirty && !useMultibox) {
     let ignoredFiles: string[];
     try {
       ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, worktreePath);
@@ -1479,22 +2029,24 @@ async function removeWorktreeForSessionInner(
         `[worktree] preserve worktree at ${worktreePath}: ignored-file check failed`,
         err instanceof Error ? err.message : String(err),
       );
-      return;
+      return 'ignored-files';
     }
     if (ignoredFiles.length > 0) {
       log.warn(
         `[worktree] preserved worktree at ${worktreePath}: non-reproducible ignored files`,
         ignoredFiles.slice(0, 10),
       );
-      return;
+      return 'ignored-files';
     }
     // ignored-file 对比可能读盘；完成后再核对一次 ownership，避免检查期间晚到的
     // maker:create-session 已认领目录却仍继续删除。
-    if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return;
+    if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
   }
 
-  const finishRemoval = async (): Promise<void> => {
-    if (!(await canRemoveWorktree(removalOptions, activeWorktreePath(meta), sessionId))) return;
+  const finishRemoval = async (
+    useIncompleteCheckoutForce: boolean,
+  ): Promise<PrecreatedWorktreePreserveReason | null> => {
+    if (!(await canRemoveWorktree(removalOptions, activeWorktreePath(meta), sessionId))) return 'claimed';
 
     let removalPath = activeWorktreePath(meta);
     let quarantinePath: string | null = meta.quarantinePath ?? null;
@@ -1505,7 +2057,7 @@ async function removeWorktreeForSessionInner(
         await gitExec(['worktree', 'move', currentQuarantinePath, meta.path], meta.baseRepo);
         quarantinePath = null;
         try {
-          await store.set(sessionId, clearQuarantinePath(meta));
+          await store.set(sessionId, clearQuarantinePath(meta), undefined, metadataOnlyWrite);
         } catch (err) {
           log.warn(
             `[worktree] failed to clear persisted quarantine state for ${meta.path}:`,
@@ -1521,7 +2073,7 @@ async function removeWorktreeForSessionInner(
         // Preserve the actual path if the move-back itself fails; losing the
         // store entry would make the quarantined user data unreachable.
         try {
-          await store.set(sessionId, { ...meta, quarantinePath: currentQuarantinePath });
+          await store.set(sessionId, { ...meta, quarantinePath: currentQuarantinePath }, undefined, metadataOnlyWrite);
         } catch (storeErr) {
           log.error(
             `[worktree] failed to persist quarantined worktree ${currentQuarantinePath}:`,
@@ -1555,7 +2107,7 @@ async function removeWorktreeForSessionInner(
         // crash windows: after the marker is written but before the move, startup
         // can clear the stale marker because the original path still exists; after
         // the move, startup can continue from the persisted quarantine path.
-        await store.set(sessionId, { ...meta, quarantinePath: candidate });
+        await store.set(sessionId, { ...meta, quarantinePath: candidate }, undefined, metadataOnlyWrite);
         quarantinePath = candidate;
         removalPath = candidate;
         // Atomically move the registered worktree out of its user-visible path
@@ -1568,38 +2120,47 @@ async function removeWorktreeForSessionInner(
           err instanceof Error ? err.message : String(err),
         );
         await restoreQuarantine();
-        return;
+        return 'quarantine-failed';
       }
 
       // The move updates Git's worktree metadata, so both the final ownership
       // check and ignored-file scan can use the quarantined path.
       if (!(await canRemoveWorktree(removalOptions, removalPath, sessionId))) {
         await restoreQuarantine();
-        return;
+        return 'claimed';
       }
 
-      let ignoredFiles: string[];
-      try {
-        ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, removalPath);
-      } catch (err) {
-        log.warn(
-          `[worktree] preserve worktree at ${removalPath}: ignored-file check failed`,
-          err instanceof Error ? err.message : String(err),
-        );
-        await restoreQuarantine();
-        return;
+      if (!useMultibox) {
+        let ignoredFiles: string[];
+        try {
+          ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, removalPath);
+        } catch (err) {
+          log.warn(
+            `[worktree] preserve worktree at ${removalPath}: ignored-file check failed`,
+            err instanceof Error ? err.message : String(err),
+          );
+          await restoreQuarantine();
+          return 'ignored-files';
+        }
+        if (ignoredFiles.length > 0) {
+          log.warn(
+            `[worktree] preserved worktree at ${removalPath}: non-reproducible ignored files`,
+            ignoredFiles.slice(0, 10),
+          );
+          await restoreQuarantine();
+          return 'ignored-files';
+        }
       }
-      if (ignoredFiles.length > 0) {
-        log.warn(
-          `[worktree] preserved worktree at ${removalPath}: non-reproducible ignored files`,
-          ignoredFiles.slice(0, 10),
+      if (useIncompleteCheckoutForce && (await isIncompleteCheckoutWorktreeDirty(removalPath))) {
+        log.info(
+          `[worktree] preserved worktree at ${removalPath}: uncommitted changes appeared before removal`,
         );
         await restoreQuarantine();
-        return;
+        return 'dirty';
       }
       if (!(await canRemoveWorktree(removalOptions, removalPath, sessionId))) {
         await restoreQuarantine();
-        return;
+        return 'claimed';
       }
     }
 
@@ -1608,38 +2169,53 @@ async function removeWorktreeForSessionInner(
         `[worktree] preserved worktree at ${removalPath}: another session referenced it before removal`,
       );
       await restorePreservedWorktree();
-      return;
+      return 'live-reference';
     }
 
     try {
-      await gitExec(['worktree', 'remove', removalPath], meta.baseRepo);
+      // Multibox remove keeps the same dirty check without -f; --wait makes the lstat below meaningful.
+      // Incomplete staged checkouts (--no-checkout whose background checkout was aborted or failed)
+      // leave missing-from-checkout (` D`) entries that Git refuses to remove without --force, even
+      // after quarantine + temp-index verification proved zero user modifications or untracked files.
+      const removeArgs = useMultibox
+        ? buildMultiboxRemoveArgs(removalPath)
+        : useIncompleteCheckoutForce
+          ? ['worktree', 'remove', '--force', removalPath]
+          : ['worktree', 'remove', removalPath];
+      await gitExec(removeArgs, meta.baseRepo);
     } catch (error) {
       // A precreated compensation may never bypass Git's final dirty check.
       log.warn('[worktree] pre-created removal failed; preserving', error instanceof Error ? error.message : String(error));
       await restoreQuarantine();
-      return;
+      return 'remove-failed';
     }
     try {
       await fs.lstat(removalPath);
-      return;
+      return 'remove-failed';
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'remove-failed';
     }
     await removeWorktreeSafeDirectory(meta.baseRepo, meta.path, meta.quarantinePath, removalPath);
     await store.del(sessionId);
+    clearBackgroundCheckoutFailure(sessionId);
+    return null;
   };
 
+  let useIncompleteCheckoutForce = false;
   if (await isWorktreeDirty(worktreePath)) {
-    log.info(`[worktree] pre-created worktree at ${worktreePath} has uncommitted changes; preserving`);
-    return;
+    if (!meta.backgroundCheckoutPending || (await isIncompleteCheckoutWorktreeDirty(worktreePath))) {
+      log.info(`[worktree] pre-created worktree at ${worktreePath} has uncommitted changes; preserving`);
+      return 'dirty';
+    }
+    useIncompleteCheckoutForce = true;
   }
-  await finishRemoval();
+  return finishRemoval(useIncompleteCheckoutForce);
 }
 
 export type DiscardPrecreatedWorktreeResult =
   | { status: 'absent' }
   | { status: 'path-mismatch' }
-  | { status: 'preserved' }
+  | { status: 'preserved'; reason?: PrecreatedWorktreePreserveReason }
   | { status: 'discarded'; branchDeleted: boolean };
 
 /** Caller holds the session-create lock. Seal before deleting so a late create
@@ -1648,28 +2224,52 @@ export type DiscardPrecreatedWorktreeResult =
 export async function cancelPrecreatedWorktree(
   sessionId: string,
   locator: { path?: string; recoveryKey?: string },
-  options: Pick<RemoveWorktreeOptions, 'canRemove'>,
+  options: Pick<RemoveWorktreeOptions, 'canRemove' | 'reclaimOrphanedRuntimeLeases'>,
 ): Promise<DiscardPrecreatedWorktreeResult> {
-  return withPrecreatedWorktreeOperationQueue(sessionId, async () => {
-    const meta = store.get(sessionId);
-    if (meta && (locator.recoveryKey !== undefined
-      ? meta.recoveryKey !== locator.recoveryKey
-      : !locator.path || (path.resolve(meta.path) !== path.resolve(locator.path)
-        && (!meta.quarantinePath || path.resolve(meta.quarantinePath) !== path.resolve(locator.path))))) {
-      return { status: 'path-mismatch' };
+  const active = activePrecreatedCreates.get(sessionId);
+  if (active && matchesActivePrecreatedCreate(active, locator)) {
+    if (!options.canRemove || !(await options.canRemove())) {
+      return { status: 'preserved', reason: 'claimed' };
     }
-    if (meta?.ephemeral) return { status: 'preserved' };
-    if (!options.canRemove || !(await options.canRemove())) return { status: 'preserved' };
-    sealPrecreatedSessionCancellation(sessionId);
-    return meta
-      ? discardPrecreatedWorktree(sessionId, meta.path, {
-        ...options,
-        reclaimOrphanedRuntimeLeases: true,
-      })
-      : { status: 'absent' };
-  });
+    if (
+      activePrecreatedCreates.get(sessionId) === active
+      && matchesActivePrecreatedCreate(active, locator)
+    ) {
+      worktreeManagerPorts().sealPrecreatedSessionCancellation(sessionId);
+      active.controller.abort();
+    }
+  }
+  return withPrecreatedWorktreeOperationQueue(
+    sessionId,
+    async () => {
+      const meta = store.get(sessionId);
+      if (meta && (locator.recoveryKey !== undefined
+        ? meta.recoveryKey !== locator.recoveryKey
+        : !locator.path || (path.resolve(meta.path) !== path.resolve(locator.path)
+          && (!meta.quarantinePath || path.resolve(meta.quarantinePath) !== path.resolve(locator.path))))) {
+        return { status: 'path-mismatch' };
+      }
+      if (meta?.ephemeral) return { status: 'preserved', reason: 'ephemeral' };
+      if (!options.canRemove || !(await options.canRemove())) {
+        return { status: 'preserved', reason: 'claimed' };
+      }
+      worktreeManagerPorts().sealPrecreatedSessionCancellation(sessionId);
+      return meta
+        ? discardPrecreatedWorktree(sessionId, meta.path, {
+          ...options,
+          reclaimOrphanedRuntimeLeases: true,
+        })
+        : { status: 'absent' };
+    },
+    {
+      waitMs: PRECREATED_QUEUE_WAIT_MS,
+      onWaitTimeout: () => ({ status: 'preserved', reason: 'in-progress' }),
+    },
+  );
 }
-export { assertPrecreatedSessionNotCancelled } from './precreatedCancellation';
+export function assertPrecreatedSessionNotCancelled(sessionId: string): void {
+  worktreeManagerPorts().assertPrecreatedSessionNotCancelled(sessionId);
+}
 
 /**
  * 手机在 worktree:create 之前先持久化 sessionId + recoveryKey；若进程在 create
@@ -1681,14 +2281,35 @@ export async function discardPrecreatedWorktreeByRecoveryKey(
   recoveryKey: string,
   options: Pick<RemoveWorktreeOptions, 'canRemove' | 'reclaimOrphanedRuntimeLeases'> = {},
 ): Promise<DiscardPrecreatedWorktreeResult> {
-  return withPrecreatedWorktreeOperationQueue(sessionId, async () => {
-    const meta = store.get(sessionId);
-    if (!meta) return { status: 'absent' };
-    if (!meta.recoveryKey || meta.recoveryKey !== recoveryKey) {
-      return { status: 'path-mismatch' };
+  const active = activePrecreatedCreates.get(sessionId);
+  if (active && matchesActivePrecreatedCreate(active, { recoveryKey })) {
+    if (!options.canRemove || (await options.canRemove())) {
+      if (
+        activePrecreatedCreates.get(sessionId) === active
+        && matchesActivePrecreatedCreate(active, { recoveryKey })
+      ) {
+        active.controller.abort();
+      }
     }
-    return discardPrecreatedWorktree(sessionId, meta.path, options);
-  });
+  }
+  return withPrecreatedWorktreeOperationQueue(
+    sessionId,
+    async () => {
+      const meta = store.get(sessionId);
+      if (!meta) return { status: 'absent' };
+      if (!meta.recoveryKey || meta.recoveryKey !== recoveryKey) {
+        return { status: 'path-mismatch' };
+      }
+      return discardPrecreatedWorktree(sessionId, meta.path, {
+        ...options,
+        reclaimOrphanedRuntimeLeases: options.reclaimOrphanedRuntimeLeases ?? true,
+      });
+    },
+    {
+      waitMs: PRECREATED_QUEUE_WAIT_MS,
+      onWaitTimeout: () => ({ status: 'preserved', reason: 'in-progress' }),
+    },
+  );
 }
 
 /**
@@ -1715,13 +2336,31 @@ export async function discardPrecreatedWorktree(
   if (!matchesRegisteredPath) {
     return { status: 'path-mismatch' };
   }
-  if (meta.ephemeral) return { status: 'preserved' };
+  if (meta.ephemeral) return { status: 'preserved', reason: 'ephemeral' };
 
-  await removeWorktreeForSession(sessionId, {
+  if (activeBackgroundCheckouts.has(sessionId)) {
+    const guardedPaths = [...new Set([meta.path, activeWorktreePath(meta)])];
+    if (guardedPaths.some((candidate) => hasKeepSentinel(candidate))) {
+      return { status: 'preserved', reason: 'keep-sentinel' };
+    }
+    if (options.canRemove && !(await options.canRemove())) {
+      return { status: 'preserved', reason: 'claimed' };
+    }
+    if (!(await abortAndAwaitBackgroundCheckout(sessionId, meta.path, PRECREATED_CHECKOUT_WAIT_MS))) {
+      return { status: 'preserved', reason: 'in-progress' };
+    }
+  }
+
+  const preserveReason = await removePrecreatedWorktreeWithReason(sessionId, {
     ...options,
     preserveDirty: true,
   });
-  if (store.get(sessionId)) return { status: 'preserved' };
+  if (store.get(sessionId)) {
+    return {
+      status: 'preserved',
+      ...(preserveReason ? { reason: preserveReason } : {}),
+    };
+  }
 
   // 目录成功移除后再读分支，封住用户在 dirty check 与 worktree remove 之间刚完成
   // commit 的窗口。store 元数据损坏时也绝不删除非本记录自动推导出的分支。

@@ -9,6 +9,7 @@ import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { PROVIDER_GROUP_IPC } from '../../shared/providerGroup.js';
+import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../shared/providerShare.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { broadcast, remoteBackgroundInvoke } from '../device-link/index.js';
 import {
@@ -18,8 +19,7 @@ import {
 } from '../device-link/providerShareGuest.js';
 import { getProviderShareHostLoadedSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { createLogger } from '../logger.js';
-import { MAKER_PUSH } from '../maker-ipc/channels.js';
-import { pruneProviderGroupBindings } from './bindings.js';
+import { pruneProviderGroupBindings } from './bindings.desktop.js';
 import { pruneRemovedShareMembers, recordShareHosts } from './removedShares.js';
 import { createProviderGroupReshare, type ProviderGroupReshare } from './reshare.js';
 import { completeProviderGroupReshareCleanup, listProviderGroupReshareCleanups, listProviderGroups, updateProviderGroup, writeProviderGroup } from './store.js';
@@ -45,13 +45,21 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     if (!isCurrent()) throw new Error('The account changed');
     const reply = await remoteBackgroundInvoke(agentDeviceId, REMOTE_AGENT_CHANNEL, [request]);
     if (!isCurrent()) throw new Error('The account changed');
-    if (!reply.ok) throw new Error(reply.error.message || reply.error.code);
+    if (!reply.ok) throw Object.assign(new Error(reply.error.message || reply.error.code), { code: reply.error.code });
     return reply.result;
   };
   const reshare = createProviderGroupReshare({
     listGroups: () => (isCurrent() ? listProviderGroups() : {}),
     ownedShares: () => (isCurrent() ? getProviderShareHostLoadedSnapshot() : null),
     pendingCleanups: () => (isCurrent() ? listProviderGroupReshareCleanups() : {}),
+    shareAvailability: (agentDeviceId) => {
+      if (!isCurrent() || !agentDeviceId.startsWith(PROVIDER_SHARE_AGENT_DEVICE_PREFIX)) return 'unknown';
+      const shareId = agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length);
+      const share = getReceivedShares().find((item) => item.shareId === shareId);
+      if (share) return share.status === 'paused' ? 'paused' : share.hostOnline ? 'online' : 'offline';
+      const confirmed = getConfirmedReceivedShareIds();
+      return confirmed && !confirmed.has(shareId) ? 'removed' : 'unknown';
+    },
     completeCleanup: async (agentDeviceId, token) => {
       if (!isCurrent()) throw new Error('The account changed');
       await completeProviderGroupReshareCleanup(agentDeviceId, token);
@@ -61,9 +69,14 @@ function reshareForActiveOwner(): ProviderGroupReshare {
     invoke,
     changed: () => {
       if (!isCurrent()) return;
+      let changed = false;
       for (const [providerId, config] of Object.entries(listProviderGroups())) {
-        if (config.members.some((member) => member.kind === 'share')) broadcastChanged(providerId);
+        if (config.members.some((member) => member.kind === 'share')) {
+          broadcastChanged(providerId);
+          changed = true;
+        }
       }
+      if (changed) tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, {});
     },
     now: () => Date.now(),
     log,
@@ -87,8 +100,7 @@ let pruning: Promise<void> | null = null;
 
 function groupChanged(providerId: string): void {
   broadcastChanged(providerId);
-  // 同账号其他电脑的模型列表按本机目录里的组摘要收起组内电脑：组变化后让它们重读目录。
-  tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
+  tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, { refreshProviders: true });
 }
 
 function pruneSoon(): void {
