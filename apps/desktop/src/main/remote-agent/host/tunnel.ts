@@ -71,6 +71,7 @@ export interface RunTunnel {
   /** 这条隧道上的往来记录(见 linkActivity.ts)。 */
   linkActivity(): DeviceHostedLinkActivity;
   /** 本条隧道上各 `/mcp/<服务>` 握手请求（initialize / tools/list）的观测快照。 */
+  /** 结束启动观测并取出结果。每个 run 调用一次。 */
   mcpHandshakes(): McpHandshakeSnapshot;
   close(): Promise<void>;
 }
@@ -319,7 +320,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       ws.close();
     },
     linkActivity: () => activity.snapshot(),
-    mcpHandshakes: () => handshakes.snapshot(),
+    mcpHandshakes: () => handshakes.finish(),
     async close() {
       if (closed) return;
       closed = true;

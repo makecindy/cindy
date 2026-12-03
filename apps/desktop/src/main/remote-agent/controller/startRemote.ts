@@ -898,7 +898,9 @@ async function prepareAndStartRemoteAgentSession(
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
       const antigravity = isAntigravityProviderId(providerId);
       const prewarm = await prewarmStartupMcp({
-        servers: [CINDY_EXEC_MCP_SERVER, ...mcp.servers.keys()],
+        servers: [CINDY_EXEC_MCP_SERVER, ...[...mcp.servers]
+          .filter(([, target]) => target.localBridge)
+          .map(([name]) => name)],
         route: async (request, routeSignal) => {
           const reply = await router({
             method: request.method, path: request.path, headers: request.headers,
@@ -916,7 +918,7 @@ async function prepareAndStartRemoteAgentSession(
       });
       if (signal.aborted || opened) return { type: 'http', status: 409, headers: [] };
       for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
-        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed })('ok');
+        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
       }
       return {
         type: 'http', status: 200, headers: [['content-type', 'application/json']],
@@ -1006,14 +1008,14 @@ async function prepareAndStartRemoteAgentSession(
             const reqBody = request.body ? Buffer.from(request.body, 'base64') : undefined;
             const handshake = parseMcpHandshakeRequest(request.method, request.path, reqBody);
             if (handshake) {
-              const settle = startupHandshakes.begin(handshake);
+              const settle = startupHandshakes.begin(handshake, signal);
               try {
                 const reply = await router(request, signal);
-                settle(signal.aborted || reply.type !== 'http' ? 'failed'
+                settle?.(reply.type !== 'http' ? 'failed'
                   : mcpHandshakeOutcome(reply.status, reply.body ? Buffer.from(reply.body, 'base64') : undefined));
                 return reply;
               } finally {
-                settle('failed');
+                settle?.('failed');
               }
             }
           }
@@ -1133,7 +1135,7 @@ async function prepareAndStartRemoteAgentSession(
           fastMode: payload.options.fastMode ?? false,
         }, started.model);
       }
-      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.snapshot()) : [];
+      const unreadyMcp = pluginEngine ? unreadyStartupMcpServers(startupHandshakes.finish()) : [];
       if (unreadyMcp.length) {
         // 只记个数：自定义 MCP 的名字由用户起，不进日志。
         deps.log?.warn('remote agent: rejecting started plugin engine run without its MCP tools connected', {

@@ -46,6 +46,7 @@ import { createRemoteAgentHost, type HostedStartInput, type PluginEngineHostedSt
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { hostedStartOptions } from '../host/service';
+import { mcpTargets } from '../controller/localEnvironment';
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../../provider-group/service';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError,
   PROVIDER_GROUP_SUPERSEDED_ERROR } from '../../provider-group/failurePolicy';
@@ -3006,13 +3007,31 @@ describe('a plugin engine of another computer', () => {
   //   工具调用沿用同一会话回到任务所在电脑，引擎侧关闭预备会话不会连带关掉它。
   // - Bug／规则依据：2026-12-03 bd7b181d（#13143）：中继每次往返 7–19 秒，agy 预加载超时整批丢弃全部 MCP。
   // - 现有覆盖缺口：其余用例里每次握手都跨链路；没有用例约束握手次数、会话延续与 agy 目录身份。
+  //   #15191 review：外部 HTTP MCP 只支持旧版本时，应由引擎直接协商，且 DELETE 仍能到达该服务。
   // - 最小失败输入：agy 身份的 initialize（protocolVersion 2025-11-25）+ 有状态 MCP 的会话请求；修复前每一步
   //   都要往返一次（fetchMcp 收到引擎自己的握手）。
   // - tier：unit（进程内 fake ACP host，有状态 MCP 由注入的 fetchMcp 扮演）。
   it('answers the engine\'s startup MCP handshakes on the provider from handshakes the task computer prepared', async () => {
     const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const received: Array<{ method: string; session: string | null; client?: string }> = [];
-    const fetchMcp: typeof fetch = async (_url, init) => {
+    const externalRequests: string[] = [];
+    const fetchMcp: typeof fetch = async (url, init) => {
+      if (String(url) === 'https://external-mcp.test/mcp') {
+        if (init?.method === 'DELETE') {
+          externalRequests.push('DELETE');
+          return new Response(null, { status: 200 });
+        }
+        const message = JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8'));
+        externalRequests.push(message.method);
+        if (message.method === 'initialize') {
+          return Response.json({ jsonrpc: '2.0', id: message.id, result: {
+            protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'external', version: '1' },
+          } }, { headers: { 'mcp-session-id': 'sess-external' } });
+        }
+        if (message.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (message.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: message.id, result: { tools: [] } });
+        return new Response(null, { status: 400 });
+      }
       const headers = new Headers(init?.headers);
       const session = headers.get('mcp-session-id');
       if (init?.method === 'DELETE') {
@@ -3069,6 +3088,11 @@ describe('a plugin engine of another computer', () => {
           const called = await call('cindy', 'POST', { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'echo', arguments: {} } }, session);
           engineSaw.called = called.json?.result?.content?.[0]?.text;
           engineSaw.closed = (await call('cindy', 'DELETE', undefined, session)).status;
+          const external = await call('external', 'POST', { jsonrpc: '2.0', id: 5, method: 'initialize', params: {
+            protocolVersion: '2025-11-25', clientInfo: { name: 'antigravity-client', version: 'v1.0.0' },
+          } });
+          engineSaw.externalVersion = external.json?.result?.protocolVersion;
+          await call('external', 'DELETE', undefined, external.session);
           return { ...fakeHostedAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
         },
       },
@@ -3083,7 +3107,17 @@ describe('a plugin engine of another computer', () => {
         sessionId: 'plugin-mcp-prewarm', workingDir: project, model: 'default', providerId: AGY, permissionMode: 'default',
       }, {
         ...makeDeps(host),
-        prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+        prepareMcp: async () => ({
+          servers: mcpTargets({
+            mcpBridge: { token: '', servers: [
+              { name: 'cindy', url: 'http://cindy-mcp.test/mcp' },
+              { name: 'external', url: 'https://external-mcp.test/mcp', remote: {
+                headerEnvVars: {}, startupTimeoutMs: 1_000, requestTimeoutMs: 1_000,
+              } },
+            ] },
+          }),
+          dispose() {},
+        }),
         fetchMcp,
       });
       // cindy_exec is stateless: it answers discover with "method not found" and negotiates its own version.
@@ -3094,6 +3128,9 @@ describe('a plugin engine of another computer', () => {
         initialized: 202, stream: 405, tools: 1, listId: 3 });
       expect(engineSaw.called).toBe('echoed');
       expect(engineSaw.closed).toBe(200);
+      // External MCP keeps the engine's original negotiation and session termination.
+      expect(engineSaw.externalVersion).toBe('2025-06-18');
+      expect(externalRequests).toEqual(['initialize', 'DELETE']);
       // The task computer saw only its own preparation (with agy's catalog identity) and the real tool call.
       expect(received).toEqual([
         { method: 'server/discover', session: null },
@@ -3228,10 +3265,13 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
-  // 旧版对方电脑（如 0.1.156）自己不拦：控制端按到达本机的握手判定。第二格是 bd7b181d 的形态（#13143）：
+  // 旧版对方电脑（如 0.1.156）自己不拦：控制端按到达本机的握手判定。最小输入是在本机已经产生成功回包、
+  // 但对方还没收到时取消（#15191 review，unit 进程内生产控制端）。零握手是 bd7b181d 的形态（#13143）：
   // 对方一次都没连上本机工具就报启动成功；修复前控制端只在发生过 cindy_exec 握手时才检查，照样放行。
   it.each([
     ['after a cancelled cindy_exec handshake', 'cancelled'],
+    ['after cancellation during cindy_exec reply delivery', 'delivery-cancelled'],
+    ['after a cancelled reply RPC is acknowledged before the cancel frame arrives', 'late-cancel'],
     ['without any startup MCP handshake', 'none'],
   ] as const)('rejects an old host that emits started %s, closes it, and recovers on retry', async (_label, firstAttempt) => {
     const openedRuns: string[] = [];
@@ -3239,6 +3279,7 @@ describe('a plugin engine of another computer', () => {
     const streams = new Map<string, string[]>();
     const cursors = new Map<string, number>();
     const pendingReplies = new Map<string, () => void>();
+    let finishFirstReply: (() => void) | undefined;
     const rInit1 = randomUUID();
     const rInit2 = randomUUID();
     const rList2 = randomUUID();
@@ -3261,11 +3302,11 @@ describe('a plugin engine of another computer', () => {
           // Simulate an old host where agy aborted initialize during a link outage (or never reached this
           // computer's tools at all) and still emitted started.
           streams.set(req.runId, [
-            ...(firstAttempt === 'cancelled' ? [
+            ...(firstAttempt !== 'none' ? [
               JSON.stringify({ t: 'request', requestId: rInit1, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: initBody } }),
-              JSON.stringify({ t: 'cancel', requestId: rInit1 }),
             ] : []),
-            startedFrame('native-broken-1'),
+            ...(firstAttempt === 'cancelled' ? [JSON.stringify({ t: 'cancel', requestId: rInit1 })] : []),
+            ...(firstAttempt === 'cancelled' || firstAttempt === 'none' ? [startedFrame('native-broken-1')] : []),
           ]);
         } else {
           // Attempt 2 completes initialize -> tools/list -> started cleanly.
@@ -3277,7 +3318,19 @@ describe('a plugin engine of another computer', () => {
         return { ok: true };
       }
       if (req.op === 'reply' && req.runId && req.requestId) {
-        if (req.requestId === rInit2) {
+        if (req.requestId === rInit1 && firstAttempt === 'late-cancel') {
+          const runId = req.runId;
+          setImmediate(() => {
+            streams.get(runId)?.push(JSON.stringify({ t: 'cancel', requestId: rInit1 }), startedFrame('native-broken-1'));
+            pendingReplies.get(runId)?.();
+          });
+        } else if (req.requestId === rInit1 && firstAttempt === 'delivery-cancelled') {
+          streams.get(req.runId)?.push(JSON.stringify({ t: 'cancel', requestId: rInit1 }), startedFrame('native-broken-1'));
+          await new Promise<void>((resolve) => {
+            finishFirstReply = resolve;
+            pendingReplies.get(req.runId!)?.();
+          });
+        } else if (req.requestId === rInit2) {
           streams.get(req.runId)?.push(
             JSON.stringify({ t: 'request', requestId: rList2, request: { type: 'http', method: 'POST', path: '/mcp/cindy_exec', headers: [['content-type', 'application/json']], body: listBody } }),
           );
@@ -3290,6 +3343,7 @@ describe('a plugin engine of another computer', () => {
       }
       if (req.op === 'close' && req.runId) {
         closedRuns.push(req.runId);
+        finishFirstReply?.();
         streams.get(req.runId)?.push(JSON.stringify({ t: 'closed', reason: 'closed' }));
         pendingReplies.get(req.runId)?.();
         return { ok: true };

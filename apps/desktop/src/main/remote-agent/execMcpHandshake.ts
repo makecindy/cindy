@@ -137,43 +137,41 @@ export function mcpHandshakeOutcome(status: number, body: Buffer | undefined): M
 }
 
 /**
- * 启动期握手观测。`begin` 在请求发出时调用，返回的函数在拿到结果（或请求中途结束）时调用一次；
- * 未结束的请求只计入「尝试过」，在判定时按未就绪处理（Agent 收到回包之前不会答复启动）。
+ * 在放行时统一判定。控制端已生成的回包可能还在传输，供应端的取消仍能使它失效。
+ * 只有后续成功的 tools/list 能恢复一次失败，未完成的握手也按失败处理。
  */
 export function createMcpHandshakeTracker() {
-  const servers = new Map<string, McpServerHandshake>();
-  const entryFor = (server: string): McpServerHandshake => {
-    let entry = servers.get(server);
-    if (!entry) {
-      entry = { attempted: 0, failed: 0, initialized: false, toolsListAttempted: false, toolsListed: false };
-      servers.set(server, entry);
-    }
-    return entry;
-  };
+  type Attempt = { info: McpHandshakeRequestInfo; signal?: AbortSignal; outcome?: McpHandshakeOutcome };
+  let attempts: Attempt[] | undefined = [];
   return {
-    begin(info: McpHandshakeRequestInfo): (outcome: McpHandshakeOutcome) => void {
-      // 只有 discover 的请求是能力探测：对方答「不支持」时客户端改用 initialize，这次探测不留记录。
-      const probeOnly = !info.hasInitialize && !info.hasToolsList;
-      const entry = entryFor(info.server);
-      entry.attempted += 1;
-      if (info.hasToolsList) entry.toolsListAttempted = true;
-      let settled = false;
-      return (outcome) => {
-        if (settled) return;
-        settled = true;
-        if (outcome === 'ok') {
+    begin(info: McpHandshakeRequestInfo, signal?: AbortSignal): ((outcome: McpHandshakeOutcome) => void) | undefined {
+      if (!attempts) return undefined;
+      const attempt: Attempt = { info, signal };
+      attempts.push(attempt);
+      return (outcome) => { attempt.outcome ??= outcome; };
+    },
+    finish(): McpHandshakeSnapshot {
+      const servers = new Map<string, McpServerHandshake>();
+      for (const { info, signal, outcome } of attempts ?? []) {
+        const result = signal?.aborted ? 'failed' : outcome;
+        const probeOnly = !info.hasInitialize && !info.hasToolsList;
+        if (probeOnly && result === 'rpc-error') continue;
+        const entry = servers.get(info.server) ?? {
+          attempted: 0, failed: 0, initialized: false, toolsListAttempted: false, toolsListed: false,
+        };
+        servers.set(info.server, entry);
+        entry.attempted += 1;
+        if (info.hasToolsList) entry.toolsListAttempted = true;
+        if (result === 'ok') {
           if (info.hasInitialize || info.hasDiscover) entry.initialized = true;
           if (info.hasToolsList) entry.toolsListed = true;
-        } else if (probeOnly && outcome === 'rpc-error') {
-          entry.attempted -= 1;
-          if (entry.attempted === 0 && !entry.initialized && entry.failed === 0) servers.delete(info.server);
         } else {
           entry.failed += 1;
+          entry.toolsListed = false;
         }
-      };
-    },
-    snapshot(): McpHandshakeSnapshot {
-      return Object.fromEntries([...servers].map(([name, entry]) => [name, { ...entry }]));
+      }
+      attempts = undefined;
+      return Object.fromEntries(servers);
     },
   };
 }
