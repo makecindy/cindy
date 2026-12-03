@@ -297,6 +297,11 @@ describe('real setup-migration registration callbacks', () => {
     expect(withPending.pendingMigrationOffer).toBe(true);
     const withoutPending = normalize({ suggestionDismissed: true, pendingMigrationOffer: 'yes', lastRun: null });
     expect(withoutPending.pendingMigrationOffer).toBeUndefined();
+    const priorRun = { sourceName: 'Old computer', finishedAt: 1, checklist: [] };
+    expect(normalize({ lastRun: { ...priorRun, sourceDeviceId: 'old-id' } }).lastRun).toEqual({
+      ...priorRun, sourceDeviceId: 'old-id',
+    });
+    expect(normalize({ lastRun: { ...priorRun, sourceDeviceId: '' } }).lastRun).toEqual(priorRun);
 
     // looksNew tolerates a temporarily unavailable market catalog instead of misclassifying default plugins.
     h.ghosts.mockReturnValue([{ manifest: { id: 'cindy-web-search', name: 'Web Search', version: '1.0.0' }, namespace: null, enabled: true }]);

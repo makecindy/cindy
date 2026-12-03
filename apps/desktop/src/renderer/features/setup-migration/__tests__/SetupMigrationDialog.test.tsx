@@ -362,7 +362,7 @@ it('opens the get-started guide once after a sign-in, on the path Main decided',
   expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
 });
 
-it('preselects a single available source without auto-reading, and leaves multiple available sources unselected', async () => {
+it('preselects only on first load and never substitutes a source after refresh', async () => {
   const { setupMigration } = installApi();
   const available = (await setupMigration.sources())[0];
   setupMigration.sources.mockResolvedValue([available]);
@@ -372,6 +372,12 @@ it('preselects a single available source without auto-reading, and leaves multip
   expect((radio as HTMLInputElement).checked).toBe(true);
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(false);
   expect(setupMigration.preview).not.toHaveBeenCalled();
+
+  setupMigration.sources.mockResolvedValue([{ ...available, deviceId: 'd3', name: 'Studio' }]);
+  fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.refresh' }));
+  const replacement = await screen.findByRole('radio', { name: /Studio/ });
+  expect((replacement as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
 
   // With two available sources, neither is preselected.
   act(() => closeSetupMigration());
@@ -385,6 +391,34 @@ it('preselects a single available source without auto-reading, and leaves multip
   expect((radios[1] as HTMLInputElement).checked).toBe(false);
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
   expect(setupMigration.preview).not.toHaveBeenCalled();
+});
+
+it('reopens review with only failed connections and their keys selected after transfer refusal', async () => {
+  const { setupMigration } = installApi();
+  const retryPlan: SetupMigrationPlan = {
+    ...plan,
+    plugins: [],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'provider', ref: 'or', name: 'OpenRouter' }] },
+  };
+  setupMigration.preview.mockResolvedValueOnce(retryPlan).mockResolvedValueOnce({ ...retryPlan, planId: 'plan-2' });
+  setupMigration.apply.mockResolvedValueOnce({
+    results: [
+      { key: 'secrets', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'provider:or', outcome: 'failed', code: 'SETUP_TRANSFER_DECLINED' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ],
+    checklist: [],
+    handledKeys: ['provider:or'],
+  });
+  render(<SetupMigrationDialog />);
+  await openAndChooseSource();
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.done.retryFailed' }));
+  const retryStart = await screen.findByRole('button', { name: 'setupMigration.review.start' });
+  expect(setupMigration.apply).toHaveBeenCalledTimes(1);
+  fireEvent.click(retryStart);
+  await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(2));
+  expect(setupMigration.apply.mock.calls[1]?.[0]).toMatchObject({ planId: 'plan-2', keys: ['provider:or', 'secrets'] });
 });
 
 // Component tier: opening Settings must stay quiet, and cancelling an explicit
@@ -403,7 +437,7 @@ it('opens only from the Settings action and can cancel without reading a source'
   expect(setupMigration.preview).not.toHaveBeenCalled();
 });
 
-it('keeps Next disabled after a source-list failure until the user reloads', async () => {
+it('requires explicit selection after recovering from a source-list failure', async () => {
   const { setupMigration, deviceLink } = installApi();
   setupMigration.sources.mockRejectedValueOnce(new Error('directory unavailable'));
   deviceLink.listDevices.mockRejectedValueOnce(new Error('directory unavailable'));
@@ -413,8 +447,11 @@ it('keeps Next disabled after a source-list failure until the user reloads', asy
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
   expect(setupMigration.preview).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.reload' }));
-  await screen.findAllByRole('radio');
-  expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
+  const [choice] = await screen.findAllByRole('radio');
+  expect((choice as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(choice);
+  expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 // Two activations in one render turn must create only one preview plan. A slow

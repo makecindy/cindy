@@ -281,8 +281,20 @@ export async function finalizeSetupTransferStep(
   const { snapshot } = input;
 
   if (wantSecrets) {
-    const mcpFailures = new Map<string, string>();
-    const tokenWrites = { failed: false };
+    const connectionFailures = new Map<string, string>();
+    if (transferError) {
+      for (const item of providers) {
+        if (item.provider.auth !== 'apiKey' && !item.provider.urlSecretsRemoved) continue;
+        handledKeys.push(item.key);
+        connectionFailures.set(item.key, transferError);
+      }
+      for (const item of mcpServers) {
+        if (!item.server.hasToken) continue;
+        handledKeys.push(item.key);
+        connectionFailures.set(item.key, transferError);
+      }
+    }
+    const secretWrites = { failed: false };
     await run(SETUP_MIGRATION_SECRETS_KEY, async () => {
       if (!secretsRequest) return 'skipped';
       if (transferError) throw new StepError(transferError);
@@ -293,17 +305,16 @@ export async function finalizeSetupTransferStep(
         { providers, mcpServers },
         deps,
         handledKeys,
-        mcpFailures,
-        tokenWrites,
+        connectionFailures,
+        secretWrites,
         copiedMcpCredentials,
         copiedProviderConnections,
       );
-      if (tokenWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
+      if (secretWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
       return wrote ? 'done' : 'skipped';
     });
-    // Saved configuration is handled even when its credential or refresh failed.
     for (const key of handledKeys) await run(key, async () => {
-      const failure = mcpFailures.get(key);
+      const failure = connectionFailures.get(key);
       if (failure) throw new StepError(failure);
       return 'done';
     });
@@ -371,8 +382,8 @@ async function writeSecrets(
   },
   deps: SetupTransferApplyDeps,
   handledKeys: string[],
-  mcpFailures: Map<string, string>,
-  tokenWrites: { failed: boolean },
+  connectionFailures: Map<string, string>,
+  secretWrites: { failed: boolean },
   copiedMcpCredentials: string[],
   copiedProviderConnections: string[],
 ): Promise<boolean> {
@@ -401,9 +412,9 @@ async function writeSecrets(
       );
       handledKeys.push(item.key);
       if (mcpCredentialsCopied(item.server, copied, receipt)) copiedMcpCredentials.push(item.server.id);
-      if (receipt.token === 'failed') tokenWrites.failed = true;
+      if (receipt.token === 'failed') secretWrites.failed = true;
       const failure = receipt.refreshError ?? (receipt.token === 'failed' ? 'CREDENTIAL_STORAGE_FAILED' : null);
-      if (failure) mcpFailures.set(item.key, failure);
+      if (failure) connectionFailures.set(item.key, failure);
       // The secrets result must not infer new token success from an old readable file.
       if (receipt.token !== 'failed') wrote = true;
     } catch {
@@ -416,7 +427,10 @@ async function writeSecrets(
   }
   for (const entry of bundle.plugins) {
     const instanceKey = deps.pluginInstanceKey(entry.ghostId, entry.namespace);
-    if (!instanceKey) continue;
+    if (!instanceKey) {
+      secretWrites.failed = true;
+      continue;
+    }
     if (deps.storePluginSecrets(instanceKey, entry.secrets) > 0) wrote = true;
   }
   return wrote;

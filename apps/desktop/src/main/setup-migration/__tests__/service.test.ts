@@ -269,7 +269,11 @@ describe('setup migration service', () => {
     expect(state().pendingMigrationOffer).toBe(false);
   });
 
-  it('preserves unfinished Run 1 checklist items and manual done ticks when retrying from the same source', async () => {
+  it.each([
+    ['dev-old', 'Old name', true],
+    ['another-device', 'Mac mini', false],
+    [undefined, 'Mac mini', false],
+  ] as const)('merges the prior checklist only for the same device ID (%s, %s)', async (sourceDeviceId, sourceName, sameSource) => {
     const { service, state } = harness({
       invokeRemote: async (_deviceId, request) =>
         request.action === 'caps'
@@ -281,7 +285,8 @@ describe('setup migration service', () => {
     });
     // Seed Run 1's persisted state with a provider-sign-in item from Run 1 and a manual done tick.
     state().lastRun = {
-      sourceName: 'Mac mini',
+      sourceDeviceId,
+      sourceName,
       finishedAt: 1,
       checklist: [
         { id: 'provider-sign-in:custom-oauth', kind: 'provider-sign-in', label: 'Custom OAuth', ref: 'custom-oauth' },
@@ -293,9 +298,11 @@ describe('setup migration service', () => {
     const result = await service.apply({ planId: plan.planId, keys: ['skill:deploy'], approvedPluginKeys: [] }, 7, async () => true, () => {});
     // Unfinished provider-sign-in from Run 1 is preserved; manual done tick on telegram is preserved;
     // skill-manual:deploy is cleared because skill:deploy succeeded on retry.
-    expect(result.checklist.find((item) => item.id === 'provider-sign-in:custom-oauth')).toBeDefined();
-    expect(result.checklist.find((item) => item.id === 'im-channel:telegram')?.done).toBe(true);
+    expect(result.checklist.some((item) => item.id === 'provider-sign-in:custom-oauth')).toBe(sameSource);
+    expect(!!result.checklist.find((item) => item.id === 'im-channel:telegram')?.done).toBe(sameSource);
     expect(result.checklist.find((item) => item.id === 'skill-manual:deploy')).toBeUndefined();
+    expect(state().lastRun?.sourceDeviceId).toBe('dev-old');
+    expect(await service.state()).not.toHaveProperty('lastRun.sourceDeviceId');
   });
 
   it('records pendingMigrationOffer when all other desktops are unreachable and supports recheck, pendingOnly, and dismiss', async () => {

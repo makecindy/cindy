@@ -169,6 +169,9 @@ function normalizeState(raw: unknown): PersistedSetupMigrationState {
         }).slice(0, 200)
       : [];
     lastRun = {
+      ...(typeof lastRunRaw.sourceDeviceId === 'string' && lastRunRaw.sourceDeviceId.length > 0 && lastRunRaw.sourceDeviceId.length <= 512
+        ? { sourceDeviceId: lastRunRaw.sourceDeviceId }
+        : {}),
       sourceName: typeof lastRunRaw.sourceName === 'string' ? lastRunRaw.sourceName.slice(0, 200) : '',
       finishedAt: typeof lastRunRaw.finishedAt === 'number' ? lastRunRaw.finishedAt : 0,
       checklist,

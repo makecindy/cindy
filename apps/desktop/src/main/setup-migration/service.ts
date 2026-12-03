@@ -64,7 +64,7 @@ export interface SetupDeviceFact {
 }
 
 export interface PersistedSetupMigrationState {
-  lastRun: { sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[] } | null;
+  lastRun: { sourceDeviceId?: string; sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[] } | null;
   /**
    * The get-started guide was shown for this account on this computer (or an earlier version's
    * migration suggestion was answered). Never shown automatically again once true.
@@ -407,7 +407,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       // was already created in Run 1.
       const current = deps.ownerKey() === owner ? deps.readState() : null;
       const priorChecklist =
-        current?.lastRun && current.lastRun.sourceName === stored.plan.source.name
+        current?.lastRun?.sourceDeviceId === stored.plan.source.deviceId
           ? current.lastRun.checklist
           : [];
       const succeededKeys = new Set(
@@ -433,6 +433,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           ...current,
           pendingMigrationOffer: false,
           lastRun: {
+            sourceDeviceId: stored.plan.source.deviceId,
             sourceName: stored.plan.source.name,
             finishedAt: deps.now(),
             checklist,
@@ -468,7 +469,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const persisted = deps.readState();
     const lastRun = persisted.lastRun
       ? {
-          ...persisted.lastRun,
+          sourceName: persisted.lastRun.sourceName,
+          finishedAt: persisted.lastRun.finishedAt,
           checklist: await evaluateChecklist(persisted.lastRun.checklist),
         }
       : null;

@@ -215,8 +215,7 @@ function SetupMigrationDialogBody({
     ? deviceDisplayName(receiver.deviceId, receiver.name, displayDevices)
     : t('setupMigration.source.thisComputer');
 
-  const loadSources = useCallback((options?: { allowAutoSelect?: boolean }) => {
-    const allowAutoSelect = options?.allowAutoSelect ?? true;
+  const loadSources = useCallback((allowAutoSelect = false) => {
     const seq = ++loadSeqRef.current;
     setSources(null);
     setSourcesFailed(false);
@@ -226,8 +225,8 @@ function SetupMigrationDialogBody({
         if (!mountedRef.current || loadSeqRef.current !== seq) return;
         setSources(list);
         setDeviceId((current) => {
-          if (current && list.some((source) => source.deviceId === current && !source.unavailable)) {
-            return current;
+          if (current) {
+            return list.some((source) => source.deviceId === current && !source.unavailable) ? current : null;
           }
           if (allowAutoSelect) {
             const available = list.filter((source) => !source.unavailable);
@@ -289,7 +288,7 @@ function SetupMigrationDialogBody({
             // Main already checked the current directory. Only refresh on failure;
             // require another explicit choice and never substitute another device.
             setDeviceId(null);
-            loadSources({ allowAutoSelect: false });
+            loadSources();
           }
           setPhase('source');
         });
@@ -299,7 +298,7 @@ function SetupMigrationDialogBody({
 
   useEffect(() => {
     mountedRef.current = true;
-    loadSources();
+    loadSources(true);
     let cancelled = false;
     window.electronAPI.maker.plugins
       .list(undefined, true)
@@ -635,11 +634,15 @@ function SetupMigrationDialogBody({
         : next;
       const readyKeys = new Set(defaultSelection(nextPlan));
       const retryKeys = new Set([...failedKeys].filter((key) => readyKeys.has(key)));
-      if (retryKeys.size === 0) {
+      const retryingSecrets = retryKeys.has(SETUP_MIGRATION_SECRETS_KEY);
+      if (retryingSecrets && filterEffectiveSecrets(nextPlan, retryKeys).length === 0) {
+        retryKeys.delete(SETUP_MIGRATION_SECRETS_KEY);
+      }
+      if (retryingSecrets || retryKeys.size === 0) {
         busyRef.current = false;
         setRetryingFailed(false);
         setPlan(nextPlan);
-        setSelected(readyKeys);
+        setSelected(retryKeys);
         setSettingsExpanded(false);
         setPhase('review');
         return;
