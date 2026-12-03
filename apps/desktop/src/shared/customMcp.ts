@@ -45,7 +45,7 @@ export interface CustomMcpListResult {
   servers: CustomMcpListEntry[];
   /** Built-in catalog used to evaluate MCP and toolset availability. */
   agentKind?: AgentKind;
-  /** Actual next-turn engine when it differs from the MCP catalog (ACP uses Pi). */
+  /** Local skill discovery engine when it differs from the MCP catalog. */
   engineKind?: EngineKind;
 }
 

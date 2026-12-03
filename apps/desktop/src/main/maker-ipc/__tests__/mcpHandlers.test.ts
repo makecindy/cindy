@@ -209,6 +209,19 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.listMcpServers).toHaveBeenCalledWith({ agentKind: first === 'acp' ? 'pi' : 'codex' });
   });
 
+  // #15118: a manual remote ACP route can supersede a classic companion's built-in chain.
+  // The settings catalog still reads this computer's workspace, even with no local ACP plugin.
+  it('uses local Pi discovery for shared skills when the canonical ACP engine is on another device', async () => {
+    mountDb();
+    const ipc = new IpcHarness();
+    const deps = makeDeps({ resolveBotContext: async () => ({ agentKind: 'acp', agentDeviceId: 'other-computer' }) });
+    registerMcpHandlers(ipc, deps);
+    expect(await ipc.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST, {
+      agentKind: 'acp', botSessionId: 'canonical',
+      modelChain: [{ harness: 'codex', model: 'saved', providerId: null, effort: '', fastMode: false }],
+    })).toEqual({ agentKind: 'pi', servers: [] });
+  });
+
   it('does not fall back to a renderer hint for a missing canonical task', async () => {
     mountDb();
     const harness = new IpcHarness();

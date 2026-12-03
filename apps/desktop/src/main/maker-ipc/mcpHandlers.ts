@@ -39,7 +39,7 @@ export interface McpHandlerDeps {
   /** Same registered runtime catalog used by Bot capability tools and hydration. */
   listMcpServers(context: { agentKind: MakerAgentKindWire; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
   resolveBotContext(sessionId: string, chain?: BotModelRoute[]): Promise<{
-    agentKind: CustomMcpListContext['agentKind']; remoteHostId?: string;
+    agentKind: CustomMcpListContext['agentKind']; agentDeviceId?: string | null; remoteHostId?: string;
   } | null>;
   /** CRUD 成功后刷新 agent mcpProviders 数组（生产 = refreshCustomMcpProviders）。 */
   refreshProviders(): Promise<void>;
@@ -132,13 +132,15 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (!runtime) return { servers };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
-    const catalog = await deps.listMcpServers({ ...runtime, agentKind });
+    const catalog = await deps.listMcpServers({ agentKind, remoteHostId: runtime.remoteHostId });
     const available = new Set(catalog
       .filter((entry) => entry.source === 'custom' && entry.available !== false)
       .map((entry) => entry.name));
     return {
       agentKind,
-      ...(engineKind !== agentKind ? { engineKind } : {}),
+      // A peer can supply the engine while the companion's shared Skills belong to this
+      // computer. Only a local ACP route can use this computer's ACP skill discovery.
+      ...(engineKind === 'acp' && !runtime.agentDeviceId ? { engineKind } : {}),
       servers: servers.map((server) => ({ ...server, available: available.has(server.id) })),
     };
   });
