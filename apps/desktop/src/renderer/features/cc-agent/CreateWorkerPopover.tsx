@@ -220,6 +220,13 @@ export interface CreateWorkerPopoverProps {
    */
   leadAgentDeviceId?: string | null;
   /**
+   * 省略 agentDeviceId 时主进程实际会继承的 Lead 位置：string = 远端电脑或分享，
+   * null = 任务所在电脑，'unknown' = 尚未解析（不可假定等同宿主）。
+   * 目录降级（如旧宿主 Lead 在控制端本机或仅宿主收到的分享）时与 leadAgentDeviceId 可能不同，
+   * 插件引擎校验能否省略 agentDeviceId 提交时以它为准；缺省时回退到 leadAgentDeviceId ?? null。
+   */
+  actualLeadAgentDeviceId?: string | null | 'unknown';
+  /**
    * 可以放 Worker Agent 的其他电脑与分享(与任务输入框模型面板同一份候选，不含任务所在电脑)。
    * 传了且任务所在电脑支持时，模型面板左侧栏列出这些远程供应商；缺省 = 不提供(SSH 等)。
    */
@@ -246,6 +253,7 @@ export function CreateWorkerPopover({
   requireWorkerPermissionModeSupport = false,
   executionDevicesEnabled = false,
   leadAgentDeviceId,
+  actualLeadAgentDeviceId,
   remoteAgentDevices,
   catalogHostDeviceId,
   pluginEnginesEnabled = false,
@@ -398,11 +406,21 @@ export function CreateWorkerPopover({
     && sshRemote !== true
     && (!executionDeviceId || executionDevice?.supportsAgentDevice === true)
     && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerAgentDevice === true);
+  const inheritedLeadAgentDeviceId =
+    actualLeadAgentDeviceId !== undefined
+      ? actualLeadAgentDeviceId
+      : (leadAgentDeviceId ?? null);
+  const hostPluginEnginesAllowed =
+    agentLocationSelectable || !!executionDeviceId || inheritedLeadAgentDeviceId === null;
   const visiblePluginEngines = useMemo(
     () => (agentLocationSelectable
       ? pickerPluginEngines.engines
-      : pickerPluginEngines.engines.filter((engine) => !engine.deviceId)),
-    [agentLocationSelectable, pickerPluginEngines.engines],
+      : pickerPluginEngines.engines.filter((engine) =>
+          !engine.deviceId && (
+            hostPluginEnginesAllowed
+            || (pluginEngine !== null && !pluginEngine.deviceId && engine.providerId === pluginEngine.providerId)
+          ))),
+    [agentLocationSelectable, hostPluginEnginesAllowed, pickerPluginEngines.engines, pluginEngine],
   );
   const activePluginEngine = useMemo(
     () => (pluginEnginesAllowed ? resolveActivePluginEngine(visiblePluginEngines, pluginEngine) : null),
@@ -1180,11 +1198,17 @@ export function CreateWorkerPopover({
     [builtinRoleName, confirmDialog, leadDeviceId, listedRoles, selectRole, selectedRole, t],
   );
   // 选了 Lead 之外的位置、但任务所在电脑现在不能带这个字段(能力还在读 / 已降级)：不能悄悄按 Lead 的位置建。
+  // 插件引擎省略 agentDeviceId 时主进程继承真实 Lead 位置，须与 inheritedLeadAgentDeviceId（而非目录降级值）比对。
   const selectedAgentDeviceId = activePluginEngine
     ? (activePluginEngine.engine.deviceId ?? null)
     : agentDeviceId;
+  const inheritedAgentDeviceId = executionDeviceId
+    ? null
+    : activePluginEngine
+      ? inheritedLeadAgentDeviceId
+      : (leadAgentDeviceId ?? null);
   const agentLocationUnsendable =
-    !agentLocationSelectable && selectedAgentDeviceId !== (executionDeviceId ? null : leadAgentDeviceId ?? null);
+    !agentLocationSelectable && selectedAgentDeviceId !== inheritedAgentDeviceId;
   // Keep the remembered route intact; explain the blocked form only after its catalog settles.
   const savedModelUnavailable = !modelGroup && prefsRestored && !modelCatalogLoading
     && (activeCaps !== null || activeCapabilitiesState.error !== null)

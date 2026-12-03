@@ -334,6 +334,7 @@ export function OrcaWorkerPanel({
         executionDevicesEnabled={deviceId === null && !sshRemote}
         // Worker 的模型目录默认跟 Lead 的 Agent 所在电脑；远控时由任务所在电脑代读。
         leadAgentDeviceId={workerAgentDevices.leadAgentDeviceId}
+        actualLeadAgentDeviceId={agentDeviceId === undefined ? 'unknown' : agentDeviceId}
         remoteAgentDevices={workerAgentDevices.devices}
         catalogHostDeviceId={workerAgentDevices.catalogHostDeviceId}
         // 本机与 Device Link 远端 Lead 均可选插件引擎；未解析、SSH 与共享访客保持关闭。

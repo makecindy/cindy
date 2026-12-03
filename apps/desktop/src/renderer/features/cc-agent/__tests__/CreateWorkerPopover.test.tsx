@@ -513,6 +513,41 @@ describe('CreateWorkerPopover', () => {
     expect(onCreate).toHaveBeenCalledOnce();
     legacy.unmount();
 
+    // 旧宿主目录降级（useModelRouteDevices 把 leadAgentDeviceId 降成 null、devices=undefined），
+    // 但真实 Lead 位置在控制端本机/仅宿主分享或尚未解析：不得放行宿主 ACP，也不能静默用内置模型替提交。
+    const degradedProps = {
+      open: true,
+      pluginEnginesEnabled: true,
+      deviceId: 'host-b',
+      leadAgentDeviceId: null,
+      remoteAgentDevices: undefined,
+      onClose: vi.fn(),
+      onCreate,
+    };
+    const degradedOpen = render(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId="self-pc" />,
+    );
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('0');
+    degradedOpen.unmount();
+
+    const degradedAsync = render(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId={null} />,
+    );
+    expect(screen.getByTestId('model-selector').getAttribute('data-plugin-engines')).toBe('1');
+    await user.click(screen.getByTestId('pick-plugin-engine'));
+    degradedAsync.rerender(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId="share:only-host" />,
+    );
+    const degradedSubmit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
+    expect(degradedSubmit.disabled).toBe(true);
+    await user.click(degradedSubmit);
+    expect(onCreate).toHaveBeenCalledOnce();
+    degradedAsync.rerender(
+      <CreateWorkerPopover {...degradedProps} actualLeadAgentDeviceId="unknown" />,
+    );
+    expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
+    degradedAsync.unmount();
+
     // 共享任务访客：即使调用方传入 pluginEnginesEnabled，仍不得订阅或暴露宿主插件目录。
     mocks.pluginEngineCalls.length = 0;
     const sharedPeer = sharedTaskHostPeer('st-1', 'host-b');

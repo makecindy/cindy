@@ -385,11 +385,23 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     expect(mocks.workerAgentInput).toMatchObject({ controlledDeviceId: null, leadAgentDeviceId: 'agent-pc' });
     expect(mocks.createProps).toMatchObject({
       leadAgentDeviceId: 'agent-pc',
+      actualLeadAgentDeviceId: 'agent-pc',
       remoteAgentDevices: [{ deviceId: 'agent-pc', name: 'Agent PC' }],
     });
-    // Lead 的 Agent 位置还没解析时不按任何一台读候选。
+    // 目录降级时（如旧宿主 Lead 在控制端本机），leadAgentDeviceId 退回 null，actualLeadAgentDeviceId 保持真实位置。
+    const previousDevices = mocks.workerAgentDevices;
+    mocks.workerAgentDevices = { leadAgentDeviceId: null, devices: undefined };
+    rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId="self-pc" viewVisible />);
+    expect(mocks.createProps).toMatchObject({
+      leadAgentDeviceId: null,
+      actualLeadAgentDeviceId: 'self-pc',
+      remoteAgentDevices: undefined,
+    });
+    mocks.workerAgentDevices = previousDevices;
+    // Lead 的 Agent 位置还没解析时不按任何一台读候选，也不得假定等同宿主。
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" viewVisible />);
     expect(mocks.workerAgentInput).toMatchObject({ controlledDeviceId: undefined });
+    expect(mocks.createProps.actualLeadAgentDeviceId).toBe('unknown');
   });
 });
 
