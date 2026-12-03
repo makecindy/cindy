@@ -27,6 +27,7 @@ import type { Maker } from '@cindy/maker-core';
 import { hostedStartOptions } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
+import { getDeviceId } from '../../authManager.js';
 import { createLogger } from '../../logger.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -2148,7 +2149,8 @@ export function installRemoteAgentHost(options: {
   });
   const purgeMemberControllers = createProviderShareMemberPurger({
     userDataDir: options.userDataDir, usage, current,
-    ownerScope: providerShareOwnerKey, ownerDeviceId: getSelfDeviceId,
+    ownerScope: providerShareOwnerKey,
+    ownerDeviceId: () => getSelfDeviceId() ?? (getDeviceId() || null),
     isCurrent: () => host === current, hasAccess: (controller) => ownedProviderShareGuestAccess(controller) !== null,
   });
   stopFastPolicySync = startGroupFastPolicySync();
