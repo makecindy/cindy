@@ -26,16 +26,27 @@ export function canStartComposerScreenshot(): boolean {
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-async function waitForSuggestionPanelGone(): Promise<void> {
-  const startedAt = performance.now();
-  while (
-    document.querySelector(PANEL_SELECTOR) &&
-    performance.now() - startedAt < PANEL_CLOSE_LIMIT_MS
-  ) {
-    await nextFrame();
-  }
-  await nextFrame();
-  await nextFrame();
+/**
+ * 上限由计时器兜底, 不靠动画帧检查: 主窗被别的应用完全遮住时 rAF 会暂停 (后台节流),
+ * 只在帧回调里看时间会一直挂到用户切回 Cindy 才开始截图。
+ */
+function waitForSuggestionPanelGone(): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, PANEL_CLOSE_LIMIT_MS);
+    void (async () => {
+      while (!done && document.querySelector(PANEL_SELECTOR)) await nextFrame();
+      if (!done) await nextFrame();
+      if (!done) await nextFrame();
+      finish();
+    })();
+  });
 }
 
 /** 从输入框发起截图; 完成 (✓) 时截图添加回 `draftKey` 对应的输入框。 */
