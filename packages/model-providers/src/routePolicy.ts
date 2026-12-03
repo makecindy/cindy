@@ -182,6 +182,8 @@ export function arenaScoreFor(
   // 档位能对上就用那一行。对不上时只允许**保守**借用：本机档位不低于榜上档位
   // （例如本机 max、榜上是 High）时，用一个更弱配置的成绩垫底，质量下限只会上调
   // 不会漏过；本机档位更弱时借用更强的成绩会让路线"看起来达标"，直接判无分。
+  // 榜上那行没写档位，表示它在评的是模型本身而不是某个档位，因此对任何本机档位都不构成
+  // 「更强的成绩」；来源串也不带档位后缀，界面不会把它标成某个档的成绩。
   if (!exact && best !== null && wantedEffort !== null && best.effort !== null) {
     const rowRank = effortRank(best.effort.toLowerCase() as Effort);
     const columnRank = effortRank(effortForRank(wantedEffort));
@@ -418,7 +420,13 @@ export function selectRoute(
   return decision;
 }
 
-/** 派单的交付开销：交接一轮 + 执行轮次 + 验收（机器验收为 0）+ 失败率 × 返工。 */
+/**
+ * 派单的交付开销：交接一轮 + 执行轮次 + 验收（机器验收为 0）+ 失败率 × 返工。
+ *
+ * 没给 `handoffCents` 时，交接按「前台自己干一整轮的成本上限」算。这是一个**有意的上界**：
+ * 交接只写一份工单、比整轮便宜，用整轮顶替只会高估派单开销，不会把贵的方案说便宜。
+ * 拿到实测值后用 `handoffCents` 覆盖。
+ */
 export function deliveredForDispatch(
   candidate: RouteCandidate,
   frontTurnCents: number,

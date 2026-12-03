@@ -12,6 +12,7 @@ import {
   capabilitiesForRoute,
   inferTaskType,
   normalizeEffort,
+  planTask,
   type ProviderDirectoryEntry,
 } from '../index.js';
 
@@ -131,6 +132,27 @@ describe('分数与成本按档位/分榜取', () => {
     const document = arenaCostCentsFor('gpt-6.2-sol', 'max', 'document');
     const chat = arenaCostCentsFor('gpt-6.2-sol', 'max', 'qa');
     expect(new Set([code, document, chat]).size).toBe(3);
+  });
+});
+
+describe('试算的验收口径', () => {
+  it('界面给的一句话验收不会被当机器验收：验收成本要算进去', () => {
+    const providers = [{
+      id: 'opencode-go',
+      connected: true,
+      models: { pi: [{ id: 'deepseek-v4.1-flash', efforts: ['max'] }] },
+    }];
+    const human = planTask({
+      request: '写个去重函数', taskType: 'code', acceptance: '通过验收',
+      budgetCents: 100, frontDesk: ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'max'], providers,
+    });
+    const machine = planTask({
+      request: '写个去重函数', taskType: 'code', acceptance: '断言通过',
+      acceptanceMachineCheckable: true,
+      budgetCents: 100, frontDesk: ['pi', 'opencode-go', 'deepseek-v4.1-flash', 'max'], providers,
+    });
+    expect(human.economics?.machineCheckableAcceptance).toBe(false);
+    expect(machine.economics?.machineCheckableAcceptance).toBe(true);
   });
 });
 

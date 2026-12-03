@@ -162,7 +162,9 @@ export function planTask(input: PlanTaskInput): RouteDecision {
       requiredCapabilities: capabilitiesForTask(input.taskType),
       budgetCents: input.budgetCents,
       qualityGap: input.qualityGap ?? 20,
-      acceptanceMachineCheckable: input.acceptanceMachineCheckable ?? input.taskType === 'code',
+      // 只有调用方明确说“机器能验收”才免掉人工验收成本；试算界面的验收是一句话，
+      // 不能因为任务恰好是代码就当成自动通过。
+      acceptanceMachineCheckable: input.acceptanceMachineCheckable === true,
       ...(input.preferredRoute ? { preferredRoute: input.preferredRoute } : {}),
     },
     candidates,
