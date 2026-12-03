@@ -1245,6 +1245,7 @@
     "directConnection": "Direto para o computador",
     "videoRelay": "Relay de vídeo do servidor",
     "screenshotRelay": "Relay de capturas de ecrã do servidor",
+    "packetLoss": "Perda {{value}}",
     "shortcut": {
       "open": "Abrir ambiente de trabalho remoto",
       "checking": "A verificar o ambiente de trabalho remoto…",
@@ -1267,6 +1268,7 @@
       "controlMode": "Controlo",
       "settings": "Controlos",
       "sound": "Som",
+      "showConnectionInfo": "Mostrar informações da ligação sobre a imagem",
       "fullscreen": "Ecrã completo",
       "exitFullscreen": "Sair do ecrã completo",
       "fps": "Taxa de fotogramas",
@@ -4071,6 +4073,12 @@
           "createTitle": "Adicionar um fornecedor personalizado",
           "editTitle": "Editar definições da ligação",
           "desc": "Configure um fornecedor compatível com OpenAI / Anthropic."
+        },
+        "keySync": {
+          "title": "Atualizar também os outros motores desta ligação",
+          "sameKey": "Usava a mesma chave",
+          "differentKey": "Atualmente usa outra chave",
+          "help": "Ao guardar, apenas a chave de API é substituída. Os endereços e as definições dos modelos são mantidos."
         },
         "imageGenerationReload": {
           "title": "Recarregar Codex",

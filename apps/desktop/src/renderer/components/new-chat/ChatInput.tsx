@@ -292,6 +292,7 @@ import { getModelById, getModelsForVendor } from '@/lib/modelDefinitions';
 import {
   addPluginSkillSetupCommands,
   beginSlashCommandRosterLoad,
+  buddySkillLabel,
   EMPTY_SLASH_COMMANDS,
   failSlashCommandRosterLoad,
   filterSlashCommands,
@@ -308,6 +309,7 @@ import {
   leadingSlashInvocation,
   rebaseInlineRangesAfterSlashCommandRewrite,
   type PluginSkillSetupPaletteEntry,
+  type SlashCommandBuddy,
   type SlashCommandRosterState,
   type UnifiedCommand,
 } from '@/lib/slashCommands';
@@ -934,6 +936,7 @@ interface ChatInputProps {
    */
   hideRuntimeControls?: boolean;
   showBuddyNewHint?: boolean;
+  buddy?: SlashCommandBuddy;
   /**
    * 工具行采用更紧凑的视觉密度 (字号 -1px)。
    * 用于 doc rail 这种宽度受限的容器,与 compactToolbar (wrap 兜底) 正交:
@@ -1328,6 +1331,7 @@ export function ChatInput({
   narrowToolbar = false,
   hideRuntimeControls = false,
   showBuddyNewHint = false,
+  buddy,
   denseToolbar = false,
   visualVariant = 'default',
   middleToolbarSlot,
@@ -1766,8 +1770,10 @@ export function ChatInput({
   // 参与 diff,保证「+」打开后继续打字仍能触发 React 刷新(否则 gate 会把
   // trigger:none 的普通输入吞掉,面板不过滤)。锚点失效时返回哨兵 query,
   // 放行一次刷新让清锚点 effect 跑掉。
+  const slashBuddyNameRef = useRef(buddy?.name);
+  slashBuddyNameRef.current = buddy?.name;
   const composerTriggerSnapshotOf = (ed: Editor): TriggerState => {
-    const typed = detectTrigger(ed.state);
+    const typed = detectTrigger(ed.state, slashBuddyNameRef.current);
     if (typed.kind !== 'none') return typed;
     const anchor = syntheticAtAnchorRef.current;
     if (anchor != null) {
@@ -3213,7 +3219,7 @@ export function ChatInput({
           // active, the suppressed-at check keeps it closed.
           const ed = editorRef.current;
           if (!ed) return;
-          const t = detectTrigger(ed.state);
+          const t = detectTrigger(ed.state, slashBuddyNameRef.current);
           if (t.kind === 'slash') setSuppressedSlashAt(t.from);
           else if (t.kind === 'at') setSuppressedAtAt(t.from);
           // 合成打开的统一面板同样随失焦关闭(「+」按钮本身 mousedown
@@ -3397,7 +3403,7 @@ export function ChatInput({
   const installedGhosts = useInstalledGhosts(deviceLinkDeviceId === null);
   const installedGhostsRef = useRef(installedGhosts);
   installedGhostsRef.current = installedGhosts;
-  const trigger: TriggerState = editor ? detectTrigger(editor.state) : { kind: 'none' };
+  const trigger: TriggerState = editor ? detectTrigger(editor.state, buddy?.name) : { kind: 'none' };
   const pluginCompletionKey = pluginUiCandidates.completion.length && trigger.kind !== 'none' &&
     (trigger.kind === 'at' || trigger.sigil === '/') && !remoteHostId && !deviceLinkDeviceId
     ? JSON.stringify([storageKey, pluginCompletionAuthority, trigger.kind, trigger.from, trigger.query]) : '';
@@ -4959,14 +4965,18 @@ export function ChatInput({
   );
   // 面板显示与键盘导航共用同一份命令源:$ 只列意识,/ 只列技能/命令。
   const paletteCommands = isGhostSigil ? ghostCommandItems : slashPaletteCommands;
+  const slashPaletteBuddy = isGhostSigil ? undefined : buddy;
   const pluginSlashChoices = useMemo(() => trigger.kind === 'slash' && trigger.sigil === '/' && pluginCompletionItems
     ? pluginCompletionItems.map(item => ({ item, command: { kind: 'desktop' as const,
       name: `plugin-completion:${item.instanceId}:${item.providerId}:${item.id}`, label: item.label,
       description: item.description ?? '', meta: item.source } })) : [], [pluginCompletionItems, trigger.kind, isGhostSigil]);
   const pluginSlashCommands = useMemo(() => pluginSlashChoices.map(choice => choice.command), [pluginSlashChoices]);
   const filteredCommands = useMemo(
-    () => (trigger.kind === 'slash' ? [...filterSlashCommands(paletteCommands, trigger.query), ...pluginSlashCommands] : []),
-    [paletteCommands, trigger, pluginSlashCommands],
+    () => (trigger.kind === 'slash' ? [
+      ...filterSlashCommands(paletteCommands, trigger.query, undefined, slashPaletteBuddy),
+      ...pluginSlashCommands,
+    ] : []),
+    [paletteCommands, trigger, pluginSlashCommands, slashPaletteBuddy],
   );
 
   // At-panel scan state
@@ -5491,11 +5501,14 @@ export function ChatInput({
       }
       // Preserve any draft after the caret. Only consume a suffix when it
       // completes this exact command (e.g. `/compa|ct`) at a real boundary.
+      const replacementNames = commandPaletteReplacementNames(cmd);
+      const buddyLabel = buddySkillLabel(cmd, slashPaletteBuddy);
+      if (buddyLabel) replacementNames.push(buddyLabel);
       const runEnd = resolveSlashCommandRunEnd(
         editor.state.doc,
         from,
         trigger.query,
-        commandPaletteReplacementNames(cmd),
+        replacementNames,
       );
       const setupSkillName = pluginSkillSetupName(cmd);
       if (setupSkillName) {
@@ -5538,7 +5551,7 @@ export function ChatInput({
         planModeEntry?.onToggle(!planModeEntry.enabled);
       }
     },
-    [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey],
+    [editor, planModeCommandAvailable, planModeEntry, pluginSkillSetup, trigger, pluginSlashChoices, pluginCompletionKey, slashPaletteBuddy],
   );
 
   const resolveEffectiveAtRange = useCallback((): { from: number; to: number } | null => {
@@ -10764,6 +10777,7 @@ export function ChatInput({
               commands={paletteCommands}
               additionalCommands={pluginSlashCommands}
               showBuddyNewHint={showBuddyNewHint && trigger.sigil === '/' && trigger.query === 'new'}
+              buddy={slashPaletteBuddy}
               focusedIndex={slashFocus}
               onFocusedIndexChange={setSlashFocus}
               onSelect={(cmd) => insertSlashCommand(cmd)}

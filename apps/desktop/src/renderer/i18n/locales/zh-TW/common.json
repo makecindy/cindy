@@ -1216,6 +1216,7 @@
     "directConnection": "電腦直連",
     "videoRelay": "伺服器影片中繼",
     "screenshotRelay": "伺服器截圖中繼",
+    "packetLoss": "封包遺失 {{value}}",
     "shortcut": {
       "open": "開啟遠端桌面",
       "checking": "正在檢查遠端桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "控制",
       "settings": "操作",
       "sound": "聲音",
+      "showConnectionInfo": "在畫面上顯示連線資訊",
       "fullscreen": "全螢幕",
       "exitFullscreen": "結束全螢幕",
       "fps": "影格率",
@@ -3981,6 +3983,12 @@
           "createTitle": "新增自訂供應商",
           "editTitle": "編輯連線設定",
           "desc": "設定與 OpenAI / Anthropic 相容的供應商。"
+        },
+        "keySync": {
+          "title": "同時更新此連線的其他引擎",
+          "sameKey": "原先使用相同金鑰",
+          "differentKey": "目前使用不同金鑰",
+          "help": "儲存時僅替換 API 金鑰，保留位址與模型設定。"
         },
         "imageGenerationReload": {
           "title": "重新載入 Codex",

@@ -111,6 +111,7 @@ export async function createDiscordPlatformFixture() {
   let opens = 0;
   let resumes = 0;
   let proxy;
+  let nextGuildCreate;
   let previousSerial = 0;
   let nextId = 444444444444444444n;
 
@@ -177,7 +178,7 @@ export async function createDiscordPlatformFixture() {
     const dispatch = (t, d) => socket.send(JSON.stringify({ op: 0, t, s: ++previousSerial, d }));
     socket.once('close', () => sockets.delete(socket));
     socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }));
-    socket.on('message', raw => {
+    socket.on('message', async raw => {
       const frame = JSON.parse(raw);
       if (frame.op === 1) socket.send(JSON.stringify({ op: 11, d: null }));
       if (frame.op !== 2 && frame.op !== 6) return;
@@ -192,6 +193,9 @@ export async function createDiscordPlatformFixture() {
       opens++;
       dispatch('READY', { v: 10, session_id: 'fixture-' + opens, resume_gateway_url: resumeUrl,
         application: { id: bot.id, flags: 0 }, user: bot, guilds: [{ id: guildId, unavailable: true }] });
+      const pendingGuild = nextGuildCreate;
+      nextGuildCreate = undefined;
+      if (pendingGuild) await pendingGuild;
       dispatch('GUILD_CREATE', { id: guildId, name: 'Fixture Guild', unavailable: false, owner_id: owner.id,
         roles: [{ id: guildId, name: '@everyone', permissions: '8', position: 0 }],
         members: [{ ...member, user: bot }], channels: [allowed, blocked] });
@@ -211,6 +215,11 @@ export async function createDiscordPlatformFixture() {
       gatewayUrl = 'wss://' + proxy.initial + '/gateway';
       resumeUrl = 'wss://' + proxy.resume + '/gateway';
       return proxy;
+    },
+    holdNextGuildCreate() {
+      const gate = Promise.withResolvers();
+      nextGuildCreate = gate.promise;
+      return gate.resolve;
     },
     dropGateway() {
       for (const socket of sockets.keys()) socket.terminate();

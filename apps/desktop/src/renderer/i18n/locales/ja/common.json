@@ -1216,6 +1216,7 @@
     "directConnection": "パソコンに直接接続",
     "videoRelay": "サーバー経由の映像",
     "screenshotRelay": "サーバー経由のスクリーンショット",
+    "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
       "checking": "リモートデスクトップを確認中…",
@@ -1238,6 +1239,7 @@
       "controlMode": "操作",
       "settings": "操作",
       "sound": "音声",
+      "showConnectionInfo": "画面に接続情報を表示",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -3981,6 +3983,12 @@
           "createTitle": "カスタムプロバイダーを追加",
           "editTitle": "接続設定を編集",
           "desc": "OpenAI / Anthropic 互換のプロバイダーを設定します。"
+        },
+        "keySync": {
+          "title": "この接続の他のエンジンも更新",
+          "sameKey": "以前は同じキーを使用",
+          "differentKey": "現在は別のキーを使用",
+          "help": "保存時に API キーのみを置き換えます。アドレスとモデル設定は変更されません。"
         },
         "imageGenerationReload": {
           "title": "Codex を再読み込み",

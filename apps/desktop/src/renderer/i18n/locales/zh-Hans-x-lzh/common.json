@@ -1216,6 +1216,7 @@
     "directConnection": "直连此机",
     "videoRelay": "经服务器转影",
     "screenshotRelay": "经服务器转图",
+    "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "启远程桌面",
       "checking": "方察远程桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "操控",
       "settings": "操持",
       "sound": "声",
+      "showConnectionInfo": "于画面显连线之讯",
       "fullscreen": "满屏",
       "exitFullscreen": "出满屏",
       "fps": "帧率",
@@ -3979,6 +3981,12 @@
           "createTitle": "增自定供方",
           "editTitle": "修连接之设",
           "desc": "设与 OpenAI / Anthropic 兼容之供方。"
+        },
+        "keySync": {
+          "title": "并更此连接余引擎",
+          "sameKey": "原用同钥",
+          "differentKey": "今用异钥",
+          "help": "存时仅更 API 密钥，地址及模型设置仍旧。"
         },
         "imageGenerationReload": {
           "title": "重载 Codex",

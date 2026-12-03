@@ -1216,6 +1216,7 @@
     "directConnection": "电脑直连",
     "videoRelay": "服务器视频中转",
     "screenshotRelay": "服务器截图中转",
+    "packetLoss": "丢包 {{value}}",
     "shortcut": {
       "open": "打开远程桌面",
       "checking": "正在检查远程桌面…",
@@ -1238,6 +1239,7 @@
       "controlMode": "控制",
       "settings": "操作",
       "sound": "声音",
+      "showConnectionInfo": "在画面上显示连接信息",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -3981,6 +3983,12 @@
           "createTitle": "添加自定义供应商",
           "editTitle": "编辑连接设置",
           "desc": "配置与 OpenAI / Anthropic 兼容的供应商。"
+        },
+        "keySync": {
+          "title": "同时更新此连接的其他引擎",
+          "sameKey": "原来使用相同密钥",
+          "differentKey": "当前使用不同密钥",
+          "help": "保存时仅替换 API 密钥，保留地址和模型设置。"
         },
         "imageGenerationReload": {
           "title": "重新加载 Codex",
