@@ -26,7 +26,12 @@ import type { PrStatusResult } from '@/lib/gitContext.types';
 import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import type { BotGroupMemberView, BotGroupThreadCodeRef, BotGroupThreadSummary } from '../../../shared/botGroupChat';
+import {
+  mergeBotGroupServerThreadHeadPage,
+  type BotGroupMemberView,
+  type BotGroupThreadCodeRef,
+  type BotGroupThreadSummary,
+} from '../../../shared/botGroupChat';
 import {
   PR_STATUS_ICON,
   prStatusIconColor,
@@ -386,25 +391,27 @@ export function ChatThreadListPanel({
     status: 'idle' | 'loading' | 'ready' | 'error';
     refreshing: boolean;
     items: BotGroupThreadSummary[];
+    olderItems: BotGroupThreadSummary[];
     hasMore: boolean;
     nextBefore: string | null;
     loadingMore: boolean;
     loadMoreError: boolean;
   }>(() => {
     if (!serverIndexEnabled) {
-      return { status: 'idle', refreshing: false, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+      return { status: 'idle', refreshing: false, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
     }
     const cached = pageCache?.get(cacheKey);
     return cached
-      ? { status: 'ready', refreshing: true, items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
-      : { status: 'loading', refreshing: true, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+      ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+      : { status: 'loading', refreshing: true, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
   });
   const requestSeqRef = useRef(0);
+  const headInFlightRef = useRef(false);
+  const pendingLiveRefreshRef = useRef(false);
+  const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
   const liveThreadsSignature = useMemo(() => liveThreadsSignatureOf(threads), [threads]);
   const lastLiveSignatureRef = useRef(liveThreadsSignature);
-  const [liveRefreshNonce, setLiveRefreshNonce] = useState(0);
-  const loadedCountRef = useRef(0);
-  loadedCountRef.current = serverState.items.length;
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -415,12 +422,101 @@ export function ChatThreadListPanel({
     return () => { mountedRef.current = false; };
   }, []);
 
+  runHeadFetchRef.current = (mode: 'query' | 'live') => {
+    if (!serverIndexEnabled) return;
+    const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
+    if (!listThreads) return;
+    if (mode === 'live' && headInFlightRef.current) {
+      pendingLiveRefreshRef.current = true;
+      return;
+    }
+    const seq = mode === 'query' ? ++requestSeqRef.current : requestSeqRef.current;
+    headInFlightRef.current = true;
+    pendingLiveRefreshRef.current = false;
+    const keyForCache = `${groupId}:${filter}`;
+    if (mode === 'query') {
+      const cached = !debouncedQuery ? pageCache?.get(keyForCache) : undefined;
+      setServerState(cached
+        ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+        : { status: 'loading', refreshing: true, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    }
+    void (async () => {
+      try {
+        const result = await listThreads({
+          groupId,
+          scope: filter,
+          limit: SERVER_THREAD_PAGE_LIMIT,
+          ...(debouncedQuery ? { query: debouncedQuery } : {}),
+        });
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        headInFlightRef.current = false;
+        if (!result.ok) {
+          setServerState(previous => (mode === 'live' && previous.items.length > 0
+            ? previous
+            : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
+        } else {
+          if (!debouncedQuery && pageCache) {
+            pageCache.delete(keyForCache);
+            pageCache.set(keyForCache, { threads: result.threads, hasMore: result.hasMore, nextBefore: result.nextBefore });
+            while (pageCache.size > 24) {
+              const oldestKey = pageCache.keys().next().value;
+              if (oldestKey === undefined) break;
+              pageCache.delete(oldestKey);
+            }
+          }
+          if (mode === 'live') {
+            setServerState(previous => ({
+              ...previous,
+              status: 'ready',
+              refreshing: false,
+              ...mergeBotGroupServerThreadHeadPage(previous, result),
+            }));
+          } else {
+            setServerState({
+              status: 'ready',
+              refreshing: false,
+              items: result.threads,
+              olderItems: [],
+              hasMore: result.hasMore,
+              nextBefore: result.nextBefore,
+              loadingMore: false,
+              loadMoreError: false,
+            });
+          }
+        }
+        if (pendingLiveRefreshRef.current) {
+          pendingLiveRefreshRef.current = false;
+          runHeadFetchRef.current('live');
+        }
+      } catch {
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        headInFlightRef.current = false;
+        setServerState(previous => (mode === 'live' && previous.items.length > 0
+          ? previous
+          : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
+        if (pendingLiveRefreshRef.current) {
+          pendingLiveRefreshRef.current = false;
+          runHeadFetchRef.current('live');
+        }
+      }
+    })();
+  };
+
   useEffect(() => {
     if (!serverIndexEnabled) return;
     if (lastLiveSignatureRef.current === liveThreadsSignature) return;
     lastLiveSignatureRef.current = liveThreadsSignature;
-    const timer = setTimeout(() => setLiveRefreshNonce(n => n + 1), 150);
-    return () => clearTimeout(timer);
+    if (liveRefreshTimerRef.current) clearTimeout(liveRefreshTimerRef.current);
+    liveRefreshTimerRef.current = setTimeout(() => {
+      liveRefreshTimerRef.current = null;
+      runHeadFetchRef.current('live');
+    }, 150);
+    return () => {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+      }
+    };
   }, [liveThreadsSignature, serverIndexEnabled]);
 
   useEffect(() => {
@@ -433,65 +529,23 @@ export function ChatThreadListPanel({
     return () => clearTimeout(timer);
   }, [query, serverIndexEnabled]);
 
-  const prevFetchParamsRef = useRef({ groupId, filter, debouncedQuery, reloadNonce });
   useEffect(() => {
     if (!serverIndexEnabled) return;
-    const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
-    if (!listThreads) return;
-    const prev = prevFetchParamsRef.current;
-    const isLiveRefreshOnly = prev.groupId === groupId && prev.filter === filter
-      && prev.debouncedQuery === debouncedQuery && prev.reloadNonce === reloadNonce && liveRefreshNonce > 0;
-    prevFetchParamsRef.current = { groupId, filter, debouncedQuery, reloadNonce };
-    const seq = ++requestSeqRef.current;
-    const keyForCache = `${groupId}:${filter}`;
-    const cached = !debouncedQuery ? pageCache?.get(keyForCache) : undefined;
-    const limit = isLiveRefreshOnly
-      ? Math.min(50, Math.max(SERVER_THREAD_PAGE_LIMIT, loadedCountRef.current))
-      : SERVER_THREAD_PAGE_LIMIT;
-    if (isLiveRefreshOnly) {
-      setServerState(previous => ({ ...previous, refreshing: true, loadingMore: false }));
-    } else {
-      setServerState(cached
-        ? { status: 'ready', refreshing: true, items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
-        : { status: 'loading', refreshing: true, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    if (liveRefreshTimerRef.current) {
+      clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = null;
     }
-    void (async () => {
-      try {
-        const result = await listThreads({
-          groupId,
-          scope: filter,
-          limit,
-          ...(debouncedQuery ? { query: debouncedQuery } : {}),
-        });
-        if (!mountedRef.current || seq !== requestSeqRef.current) return;
-        if (!result.ok) {
-          setServerState(previous => ({ ...previous, status: 'error', refreshing: false, loadingMore: false }));
-          return;
-        }
-        if (!debouncedQuery && pageCache && limit === SERVER_THREAD_PAGE_LIMIT) {
-          pageCache.delete(keyForCache);
-          pageCache.set(keyForCache, { threads: result.threads, hasMore: result.hasMore, nextBefore: result.nextBefore });
-          while (pageCache.size > 24) {
-            const oldestKey = pageCache.keys().next().value;
-            if (oldestKey === undefined) break;
-            pageCache.delete(oldestKey);
-          }
-        }
-        setServerState({
-          status: 'ready',
-          refreshing: false,
-          items: result.threads,
-          hasMore: result.hasMore,
-          nextBefore: result.nextBefore,
-          loadingMore: false,
-          loadMoreError: false,
-        });
-      } catch {
-        if (!mountedRef.current || seq !== requestSeqRef.current) return;
-        setServerState(previous => ({ ...previous, status: 'error', refreshing: false, loadingMore: false }));
+    runHeadFetchRef.current('query');
+    return () => {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
       }
-    })();
-  }, [debouncedQuery, filter, groupId, liveRefreshNonce, pageCache, reloadNonce, serverIndexEnabled]);
+      requestSeqRef.current += 1;
+      headInFlightRef.current = false;
+      pendingLiveRefreshRef.current = false;
+    };
+  }, [debouncedQuery, filter, groupId, pageCache, reloadNonce, serverIndexEnabled]);
 
   const handleLoadMore = useCallback(async () => {
     if (!serverIndexEnabled || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
@@ -520,6 +574,7 @@ export function ChatThreadListPanel({
           ...previous,
           status: 'ready',
           items: [...previous.items, ...appended],
+          olderItems: [...previous.olderItems, ...appended],
           hasMore: result.hasMore,
           nextBefore: result.nextBefore,
           loadingMore: false,

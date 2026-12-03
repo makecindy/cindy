@@ -442,7 +442,67 @@ export interface BotGroupThreadSummary {
   responders?: BotGroupThreadResponder[];
   /** GitHub/GitLab PR/MR and Issue references found in this thread, newest-first. */
   refs?: BotGroupThreadCodeRef[];
+  /** Authoritative server sequence of the newest reply when loaded from `/threads`. */
+  lastReplySeq?: string;
   lastReply: { authorName: string; text: string; createdAt: number } | null;
+}
+
+const DECIMAL_SEQ = /^\d+$/;
+
+/**
+ * Merge a freshly fetched head page of server-indexed threads with already-loaded older pages
+ * so live updates never discard paginated history or rewind `nextBefore`.
+ */
+export function mergeBotGroupServerThreadHeadPage(
+  previous: {
+    items: readonly BotGroupThreadSummary[];
+    olderItems: readonly BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+  },
+  fresh: {
+    threads: readonly BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+  },
+): {
+  items: BotGroupThreadSummary[];
+  olderItems: BotGroupThreadSummary[];
+  hasMore: boolean;
+  nextBefore: string | null;
+} {
+  if (!fresh.hasMore || previous.olderItems.length === 0) {
+    return {
+      items: [...fresh.threads],
+      olderItems: [],
+      hasMore: fresh.hasMore,
+      nextBefore: fresh.nextBefore,
+    };
+  }
+  const freshIds = new Set(fresh.threads.map(item => item.rootId));
+  const olderIds = new Set(previous.olderItems.map(item => item.rootId));
+  const freshBoundary = fresh.nextBefore && DECIMAL_SEQ.test(fresh.nextBefore) ? BigInt(fresh.nextBefore) : null;
+  const preservedTail: BotGroupThreadSummary[] = [];
+  const seenTail = new Set<string>();
+  for (const item of previous.items) {
+    if (freshIds.has(item.rootId) || seenTail.has(item.rootId)) continue;
+    let keep = false;
+    if (freshBoundary !== null && item.lastReplySeq && DECIMAL_SEQ.test(item.lastReplySeq)) {
+      keep = BigInt(item.lastReplySeq) < freshBoundary;
+    } else {
+      keep = olderIds.has(item.rootId);
+    }
+    if (keep) {
+      seenTail.add(item.rootId);
+      preservedTail.push(item);
+    }
+  }
+  return {
+    items: [...fresh.threads, ...preservedTail],
+    olderItems: preservedTail,
+    hasMore: preservedTail.length > 0 ? previous.hasMore : fresh.hasMore,
+    nextBefore: preservedTail.length > 0 ? previous.nextBefore : fresh.nextBefore,
+  };
 }
 
 /** Spoken summaries and distinct responders have independent limits. */

@@ -7604,6 +7604,167 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(within(reopened).queryByTestId('bot-group-thread-load-more')).toBeNull());
   });
 
+  // Unit, PR #15099 Codex P2 (single-flight live refresh + preserve loaded older pages):
+  // Existing server thread tests only check initial page + single Load more. Minimal input:
+  // page 1 (2 items) + Load more page 2 (1 older item, cursor 40) + 2 live pushes while live refresh #1 is in flight.
+  it('coalesces live server-thread refreshes in flight and preserves already-loaded older pages and pagination cursor', async () => {
+    const headKeepId = '80000000-0000-4000-8000-000000000061';
+    const headDeleteId = '80000000-0000-4000-8000-000000000062';
+    const headBottomId = '80000000-0000-4000-8000-000000000065';
+    const page2Id = '80000000-0000-4000-8000-000000000063';
+    const page3Id = '80000000-0000-4000-8000-000000000064';
+    const now = Date.now();
+    const makeRow = (id: string, title: string, seq: string, createdAt: number) => ({
+      rootId: id,
+      rootAuthorName: 'Alice',
+      rootAuthorBotId: null,
+      rootText: title,
+      rootCreatedAt: createdAt - 60_000,
+      replyCount: 2,
+      following: true,
+      participated: true,
+      mentionedMe: false,
+      unread: { count: 0, mentioned: false },
+      lastReplySeq: seq,
+      lastReply: { authorName: 'Alice', text: `reply ${seq}`, createdAt },
+    });
+
+    let resolveLive1!: (value: unknown) => void;
+    let resolveLive2!: (value: unknown) => void;
+    const listThreadsCalls: Array<Record<string, unknown>> = [];
+    const listThreads = vi.fn().mockImplementation((input: Record<string, unknown>) => {
+      listThreadsCalls.push(input);
+      if (input.before === '90') {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(page2Id, 'Page 2 thread', '40', now - 20_000)],
+          hasMore: true,
+          nextBefore: '40',
+        });
+      }
+      if (input.before === '40') {
+        return Promise.resolve({
+          ok: true,
+          threads: [makeRow(page3Id, 'Page 3 thread', '10', now - 30_000)],
+          hasMore: false,
+          nextBefore: null,
+        });
+      }
+      const headCallIndex = listThreadsCalls.filter(call => !call.before).length;
+      if (headCallIndex === 1) {
+        return Promise.resolve({
+          ok: true,
+          threads: [
+            makeRow(headKeepId, 'Head thread v1', '100', now - 5_000),
+            makeRow(headDeleteId, 'Head deleted thread', '95', now - 8_000),
+            makeRow(headBottomId, 'Head bottom thread', '90', now - 10_000),
+          ],
+          hasMore: true,
+          nextBefore: '90',
+        });
+      }
+      if (headCallIndex === 2) {
+        return new Promise(resolve => { resolveLive1 = resolve; });
+      }
+      return new Promise(resolve => { resolveLive2 = resolve; });
+    });
+    Object.assign((window.electronAPI as unknown as { maker: { chatServer: Record<string, unknown> } }).maker.chatServer, { listThreads });
+
+    let currentGroup = detail({
+      serverBacked: true,
+      supportsGroupThreadIndex: true,
+      threads: [makeRow(headKeepId, 'Head thread v1', '100', now - 5_000)],
+    });
+    mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: currentGroup }));
+
+    renderView();
+    const headerBtn = await screen.findByTestId('bot-group-threads-button');
+    fireEvent.click(headerBtn);
+    const panel = await screen.findByTestId('bot-group-thread-list-panel');
+    await within(panel).findByText('Head thread v1');
+    await within(panel).findByText('Head deleted thread');
+
+    // Load page 2 (cursor '90' -> next cursor '40')
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Page 2 thread');
+
+    vi.useFakeTimers();
+    try {
+      // Trigger live push #1 -> after 150ms debounce, starts live head refresh #1 (in-flight).
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeRow(headKeepId, 'Head thread v2', '101', now - 2_000)],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(2);
+
+      // Load more stays enabled while background live refresh is in flight.
+      expect((within(panel).getByTestId('bot-group-thread-load-more') as HTMLButtonElement).disabled).toBe(false);
+
+      // Trigger live push #2 while live refresh #1 is STILL in flight -> must NOT launch a 3rd concurrent call.
+      currentGroup = detail({
+        serverBacked: true,
+        supportsGroupThreadIndex: true,
+        threads: [makeRow(headKeepId, 'Head thread v3', '102', now - 1_000)],
+      });
+      await act(async () => {
+        for (const push of mocks.pushes) push({ groupId: 'g1', change: 'messages' });
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(2);
+
+      // Resolve live refresh #1: headDeleteId (seq 95 >= 90) is evicted, page2Id (seq 40 < 90) is preserved,
+      // AND exactly one coalesced trailing refresh (#3) starts.
+      await act(async () => {
+        resolveLive1({
+          ok: true,
+          threads: [
+            makeRow(headKeepId, 'Head thread v2', '101', now - 2_000),
+            makeRow(headBottomId, 'Head bottom thread', '90', now - 10_000),
+          ],
+          hasMore: true,
+          nextBefore: '90',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(listThreadsCalls.filter(call => !call.before)).toHaveLength(3);
+      expect(within(panel).queryByText('Head deleted thread')).toBeNull();
+      expect(within(panel).getByText('Page 2 thread')).toBeTruthy();
+
+      await act(async () => {
+        resolveLive2({
+          ok: true,
+          threads: [
+            makeRow(headKeepId, 'Head thread v3', '102', now - 1_000),
+            makeRow(headBottomId, 'Head bottom thread', '90', now - 10_000),
+          ],
+          hasMore: true,
+          nextBefore: '90',
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(panel).getByText('Head thread v3')).toBeTruthy();
+      expect(within(panel).getByText('Page 2 thread')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Pagination cursor '40' remained intact: clicking Load more fetches page 3 instead of rewinding to '95'.
+    fireEvent.click(within(panel).getByTestId('bot-group-thread-load-more'));
+    await within(panel).findByText('Page 3 thread');
+    expect(listThreadsCalls.some(call => call.before === '40')).toBe(true);
+  });
+
   // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
   // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
   it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {

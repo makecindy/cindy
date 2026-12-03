@@ -2897,6 +2897,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           ...(lastMention ? { lastMention } : {}),
           ...(responders.length ? { responders } : {}),
           ...(refs.length ? { refs } : {}),
+          ...(row.lastReplySeq ? { lastReplySeq: String(row.lastReplySeq) } : {}),
           lastReply,
         });
       }

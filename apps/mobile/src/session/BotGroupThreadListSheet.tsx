@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import type { BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
+import { mergeBotGroupServerThreadHeadPage, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
 import type { ChatThreadListOptions, ChatThreadListPage } from '@/chat/chatServerClient';
 import {
   botGroupCodeRefLabel,
@@ -224,26 +224,108 @@ export function BotGroupThreadListSheet({
   const serverIndexEnabled = typeof listThreads === 'function';
   const pageCacheRef = useRef<Map<string, ChatThreadListPage>>(new Map());
   const requestSeqRef = useRef(0);
+  const headControllerRef = useRef<AbortController | null>(null);
   const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const headInFlightRef = useRef(false);
+  const pendingLiveRefreshRef = useRef(false);
+  const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
   const [serverState, setServerState] = useState<{
     status: 'idle' | 'loading' | 'ready' | 'error';
     refreshing: boolean;
     items: BotGroupThreadSummary[];
+    olderItems: BotGroupThreadSummary[];
     hasMore: boolean;
     nextBefore: string | null;
     loadingMore: boolean;
     loadMoreError: boolean;
-  }>({ status: 'idle', refreshing: false, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+  }>({ status: 'idle', refreshing: false, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
   const liveThreadsSignature = useMemo(() => liveThreadsSignatureOf(threads), [threads]);
   const lastLiveSignatureRef = useRef(liveThreadsSignature);
-  const [liveRefreshNonce, setLiveRefreshNonce] = useState(0);
-  const loadedCountRef = useRef(0);
-  loadedCountRef.current = serverState.items.length;
 
   useEffect(() => {
     setQuery('');
     setDebouncedQuery('');
   }, [groupId]);
+
+  runHeadFetchRef.current = (mode: 'query' | 'live') => {
+    if (!visible || !serverIndexEnabled || !listThreads) return;
+    if (mode === 'live' && headInFlightRef.current) {
+      pendingLiveRefreshRef.current = true;
+      return;
+    }
+    if (mode === 'query') {
+      headControllerRef.current?.abort();
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = null;
+    }
+    const seq = mode === 'query' ? ++requestSeqRef.current : requestSeqRef.current;
+    const controller = new AbortController();
+    headControllerRef.current = controller;
+    headInFlightRef.current = true;
+    pendingLiveRefreshRef.current = false;
+    const cacheKey = `${groupId ?? ''}:${filter}`;
+    if (mode === 'query') {
+      const cached = !debouncedQuery ? pageCacheRef.current.get(cacheKey) : undefined;
+      setServerState(cached
+        ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+        : { status: 'loading', refreshing: true, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    }
+    void listThreads({
+      scope: filter,
+      limit: SERVER_THREAD_PAGE_LIMIT,
+      ...(debouncedQuery ? { query: debouncedQuery } : {}),
+    }, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        headInFlightRef.current = false;
+        if (headControllerRef.current === controller) headControllerRef.current = null;
+        if (!debouncedQuery) {
+          pageCacheRef.current.delete(cacheKey);
+          pageCacheRef.current.set(cacheKey, result);
+          while (pageCacheRef.current.size > 24) {
+            const oldestKey = pageCacheRef.current.keys().next().value;
+            if (oldestKey === undefined) break;
+            pageCacheRef.current.delete(oldestKey);
+          }
+        }
+        if (mode === 'live') {
+          setServerState(previous => ({
+            ...previous,
+            status: 'ready',
+            refreshing: false,
+            ...mergeBotGroupServerThreadHeadPage(previous, result),
+          }));
+        } else {
+          setServerState({
+            status: 'ready',
+            refreshing: false,
+            items: result.threads,
+            olderItems: [],
+            hasMore: result.hasMore,
+            nextBefore: result.nextBefore,
+            loadingMore: false,
+            loadMoreError: false,
+          });
+        }
+        if (pendingLiveRefreshRef.current) {
+          pendingLiveRefreshRef.current = false;
+          runHeadFetchRef.current('live');
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
+        headInFlightRef.current = false;
+        if (headControllerRef.current === controller) headControllerRef.current = null;
+        setServerState(previous => (mode === 'live' && previous.items.length > 0
+          ? previous
+          : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
+        if (pendingLiveRefreshRef.current) {
+          pendingLiveRefreshRef.current = false;
+          runHeadFetchRef.current('live');
+        }
+      });
+  };
 
   useEffect(() => {
     if (!visible || !serverIndexEnabled) {
@@ -252,8 +334,17 @@ export function BotGroupThreadListSheet({
     }
     if (lastLiveSignatureRef.current === liveThreadsSignature) return;
     lastLiveSignatureRef.current = liveThreadsSignature;
-    const timer = setTimeout(() => setLiveRefreshNonce(n => n + 1), 150);
-    return () => clearTimeout(timer);
+    if (liveRefreshTimerRef.current) clearTimeout(liveRefreshTimerRef.current);
+    liveRefreshTimerRef.current = setTimeout(() => {
+      liveRefreshTimerRef.current = null;
+      runHeadFetchRef.current('live');
+    }, 150);
+    return () => {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+      }
+    };
   }, [liveThreadsSignature, serverIndexEnabled, visible]);
 
   useEffect(() => {
@@ -266,67 +357,39 @@ export function BotGroupThreadListSheet({
     return () => clearTimeout(timer);
   }, [query, serverIndexEnabled]);
 
-  const prevFetchParamsRef = useRef({ visible, groupId, filter, debouncedQuery, reloadNonce });
   useEffect(() => {
-    loadMoreControllerRef.current?.abort();
-    loadMoreControllerRef.current = null;
-    const seq = ++requestSeqRef.current;
+    if (liveRefreshTimerRef.current) {
+      clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = null;
+    }
     if (!visible || !serverIndexEnabled || !listThreads) {
-      prevFetchParamsRef.current = { visible, groupId, filter, debouncedQuery, reloadNonce };
+      headControllerRef.current?.abort();
+      headControllerRef.current = null;
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = null;
+      requestSeqRef.current += 1;
+      headInFlightRef.current = false;
+      pendingLiveRefreshRef.current = false;
       setServerState(previous => (previous.refreshing || previous.loadingMore
         ? { ...previous, refreshing: false, loadingMore: false }
         : previous));
       return;
     }
-    const prev = prevFetchParamsRef.current;
-    const isLiveRefreshOnly = prev.visible && prev.groupId === groupId && prev.filter === filter
-      && prev.debouncedQuery === debouncedQuery && prev.reloadNonce === reloadNonce && liveRefreshNonce > 0;
-    prevFetchParamsRef.current = { visible, groupId, filter, debouncedQuery, reloadNonce };
-    const controller = new AbortController();
-    const cacheKey = `${groupId ?? ''}:${filter}`;
-    const cached = !debouncedQuery ? pageCacheRef.current.get(cacheKey) : undefined;
-    const limit = isLiveRefreshOnly
-      ? Math.min(50, Math.max(SERVER_THREAD_PAGE_LIMIT, loadedCountRef.current))
-      : SERVER_THREAD_PAGE_LIMIT;
-    if (isLiveRefreshOnly) {
-      setServerState(previous => ({ ...previous, refreshing: true, loadingMore: false }));
-    } else {
-      setServerState(cached
-        ? { status: 'ready', refreshing: true, items: cached.threads, hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
-        : { status: 'loading', refreshing: true, items: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
-    }
-    void listThreads({
-      scope: filter,
-      limit,
-      ...(debouncedQuery ? { query: debouncedQuery } : {}),
-    }, controller.signal)
-      .then(result => {
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        if (!debouncedQuery && limit === SERVER_THREAD_PAGE_LIMIT) {
-          pageCacheRef.current.delete(cacheKey);
-          pageCacheRef.current.set(cacheKey, result);
-          while (pageCacheRef.current.size > 24) {
-            const oldestKey = pageCacheRef.current.keys().next().value;
-            if (oldestKey === undefined) break;
-            pageCacheRef.current.delete(oldestKey);
-          }
-        }
-        setServerState({
-          status: 'ready',
-          refreshing: false,
-          items: result.threads,
-          hasMore: result.hasMore,
-          nextBefore: result.nextBefore,
-          loadingMore: false,
-          loadMoreError: false,
-        });
-      })
-      .catch(() => {
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        setServerState(previous => ({ ...previous, status: 'error', refreshing: false, loadingMore: false }));
-      });
-    return () => { controller.abort(); };
-  }, [debouncedQuery, filter, groupId, listThreads, liveRefreshNonce, reloadNonce, serverIndexEnabled, visible]);
+    runHeadFetchRef.current('query');
+    return () => {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+      }
+      headControllerRef.current?.abort();
+      headControllerRef.current = null;
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = null;
+      requestSeqRef.current += 1;
+      headInFlightRef.current = false;
+      pendingLiveRefreshRef.current = false;
+    };
+  }, [debouncedQuery, filter, groupId, listThreads, reloadNonce, serverIndexEnabled, visible]);
 
   const handleLoadMore = useCallback(() => {
     if (!serverIndexEnabled || !listThreads || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
@@ -351,6 +414,7 @@ export function BotGroupThreadListSheet({
             ...previous,
             status: 'ready',
             items: [...previous.items, ...appended],
+            olderItems: [...previous.olderItems, ...appended],
             hasMore: result.hasMore,
             nextBefore: result.nextBefore,
             loadingMore: false,
@@ -364,7 +428,10 @@ export function BotGroupThreadListSheet({
       });
   }, [debouncedQuery, filter, listThreads, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore, serverState.refreshing]);
 
-  useEffect(() => () => { loadMoreControllerRef.current?.abort(); }, []);
+  useEffect(() => () => {
+    headControllerRef.current?.abort();
+    loadMoreControllerRef.current?.abort();
+  }, []);
 
   const options = useMemo<readonly FileBrowserSegmentOption<BotGroupThreadFilter>[]>(() => [
     { value: 'mine', label: t(key('filterMine')), testID: 'botGroup.threadIndex.filter.mine' },

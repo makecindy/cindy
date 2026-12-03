@@ -2002,6 +2002,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           } : {}),
           ...(responders.length > 0 ? { responders } : {}),
           ...(refs.length > 0 ? { refs } : {}),
+          ...(row.lastReplySeq ? { lastReplySeq: String(row.lastReplySeq) } : {}),
           lastReply: latest ? { authorName: authorName(latest), text: snippetFor(latest), createdAt: Date.parse(latest.createdAt) } : null,
         });
       }
