@@ -238,32 +238,33 @@ function getPublicIndex(officialCatalog: Catalog = BUNDLED_CATALOG): PublicCatal
   return index;
 }
 
+function matchPublicCatalog(index: PublicCatalogIndex, candidates: Iterable<string>): string | undefined {
+  let listed: string | undefined;
+  for (const candidate of candidates) {
+    const key = candidate.toLowerCase();
+    const exactListed = index.models.get(candidate);
+    const preserveListedSpelling = candidate !== key && exactListed && !index.exactRoutes.has(candidate);
+    const registered = preserveListedSpelling ? undefined : index.registeredModels.get(key);
+    if (registered) return registered;
+    listed ??= exactListed ?? index.modelsLower.get(key);
+  }
+  return listed;
+}
+
 export function publicModel(raw: string, officialCatalog: Catalog = BUNDLED_CATALOG): string {
   raw = raw.trim();
   if (!raw || raw.toLowerCase() === 'unknown') return 'unknown';
   if (BYOK_PREFIX.test(raw)) return 'byok';
   const index = getPublicIndex(officialCatalog);
-  const exact = raw.toLowerCase();
-  const registered = (raw !== exact && !index.exactRoutes.has(raw) && index.models.has(raw))
-    ? undefined : index.registeredModels.get(exact);
-  if (registered) return registered;
+  // Resolve directory entries and equivalent route aliases before stripping edition suffixes.
+  const exact = matchPublicCatalog(index, modelCandidates([raw], 'aliases'));
+  if (exact) return exact;
   const candidates = [...modelCandidates([raw])];
-  let listed: string | undefined;
-  for (const candidate of candidates) {
-    const key = candidate.toLowerCase();
-    const match = candidate === raw ? registered : index.registeredModels.get(key);
-    if (match) return match;
-    listed ??= index.models.get(candidate) ?? index.modelsLower.get(key);
-  }
-  if (listed) return listed;
+  const variant = matchPublicCatalog(index, candidates);
+  if (variant) return variant;
   const fallback = candidates.map(candidate => candidate.replace(LAST_RESORT_TIER, ''))
     .filter((candidate, position) => candidate !== candidates[position]);
-  for (const candidate of modelCandidates(fallback)) {
-    const key = candidate.toLowerCase();
-    const match = index.registeredModels.get(key) ?? index.models.get(candidate) ?? index.modelsLower.get(key);
-    if (match) return match;
-  }
-  return 'other';
+  return matchPublicCatalog(index, modelCandidates(fallback)) ?? 'other';
 }
 
 export function inferPublicModelFamily(rawModel: string): ModelFamily {

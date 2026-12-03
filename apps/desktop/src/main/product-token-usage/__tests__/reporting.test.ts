@@ -148,6 +148,13 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
     await captureModelChoice('byok-private-organization/deepseek-v4p1-flash-1017', 'codex')?.();
     await captureModelChoice('byok-private-organization/gpt-6.2-sol', 'codex')?.();
     await captureModelChoice('byok-second-organization/gpt-6.2-sol', 'codex')?.();
+    // DB tier, PR #14779: the public provider catalog has two independently priced editions.
+    // Exercise both wire sections and deduplicate a context-marked alias of the free choice.
+    record(start, 13, 0, { model: 'minimax/minimax-m2.7' });
+    record(start, 17, 0, { model: 'minimax/minimax-m2.7:free' });
+    await captureModelChoice('minimax/minimax-m2.7', 'codex')?.();
+    await captureModelChoice('minimax/minimax-m2.7:free', 'codex')?.();
+    await captureModelChoice('minimax/minimax-m2.7:free[1m]', 'codex')?.();
     db.prepare(
       'INSERT INTO auxiliary_usage_receipts(recorded_at,day,provider_id,model,harness,input_tokens,output_tokens,cache_read_tokens,cache_create_tokens) VALUES(?,?,?,?,?,?,?,?,?)',
     ).run(Date.now(), day, 'private-origin.invalid', 'private-customer', 'auxiliary', 2, 0, 1, null);
@@ -169,6 +176,8 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
         { day, model: 'other', harness: 'plugin:other', modelFamily: 'mistral' },
         { day, model: 'byok', harness: 'codex', modelFamily: 'deepseek' },
         { day, model: 'byok', harness: 'codex', modelFamily: 'openai' },
+        { day, model: 'minimax/minimax-m2.7', harness: 'codex', modelFamily: 'minimax' },
+        { day, model: 'minimax/minimax-m2.7:free', harness: 'codex', modelFamily: 'minimax' },
       ],
       cells: expect.arrayContaining([
         expect.objectContaining({
@@ -194,6 +203,8 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
           modelFamily: 'mistral', billing: 'unknown', counts: [7, 0, 0, 0],
         }),
         expect.objectContaining({ model: 'byok', modelFamily: 'deepseek', counts: [11, 0, 0, 0] }),
+        expect.objectContaining({ model: 'minimax/minimax-m2.7', counts: [13, 0, 0, 0] }),
+        expect.objectContaining({ model: 'minimax/minimax-m2.7:free', counts: [17, 0, 0, 0] }),
       ]),
     });
     expect(JSON.stringify(state.calls)).not.toMatch(/private-origin|private-customer|private-model-label|private-organization|second-organization|member/);
@@ -257,7 +268,8 @@ it.each([
   ['global.anthropic.claude-opus-5-5', 'anthropic/claude-opus-5-5'],
   ['gemini-4-neon-xhigh', 'google/gemini-4-neon'],
   ['xai/grok-4.7-build-fast', 'xai/grok-4.7-build-fast'],
-  ['deepseek-v4p1-flash-1017', 'deepseek/deepseek-v4.1-flash'],
+  // The provider catalog lists 1017 separately; the full-date alias below remains a fallback.
+  ['deepseek-v4p1-flash-1017', 'deepseek-v4.1-flash-1017'],
   ['US.anthropic.claude-opus-5.5-v1:0[1m]', 'anthropic/claude-opus-5-5'],
   ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek/deepseek-v4.1-flash'],
 ])('normalizes the public model variant %s', (raw, expected) => {
