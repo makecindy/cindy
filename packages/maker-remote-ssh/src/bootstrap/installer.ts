@@ -105,6 +105,13 @@ fi
 if [ ! -x "$BIN_PATH" ] && [ ! -f "$INSTALL_DIR/.installed-pi" ]; then
   PATH_BIN="$(command -v pi 2>/dev/null || true)"
   if [ -n "$PATH_BIN" ]; then
+    # 解析真实分发路径:Pi 按二进制父目录找 examples/extensions 资源,shim/符号链接会落空。
+    REAL_BIN="$(readlink -f "$PATH_BIN" 2>/dev/null || true)"
+    [ -n "$REAL_BIN" ] && PATH_BIN="$REAL_BIN"
+    if command -v mise >/dev/null 2>&1; then
+      MISE_BIN="$(mise which pi 2>/dev/null || true)"
+      [ -n "$MISE_BIN" ] && PATH_BIN="$MISE_BIN"
+    fi
     V="$("$PATH_BIN" --version 2>/dev/null | head -1 || true)"
     if [ -n "$V" ]; then printf 'PATH_READY %s\t%s\n' "$PATH_BIN" "$V"; exit 0; fi
   fi
@@ -253,6 +260,14 @@ HAS_MANAGED=0
 if [ "$AGENT_KIND" != "codex" ] && [ "$HAS_MANAGED" = "0" ]; then
   PATH_BIN="$(command -v "$BIN_NAME" 2>/dev/null || true)"
   if [ -n "$PATH_BIN" ]; then
+    # 解析真实分发路径(#14881 review):符号链接用 readlink -f;mise shim 是 exec 包装,
+    # 用 mise which 拿真实二进制,否则 Pi 按入口父目录找扩展资源会落空。
+    REAL_BIN="$(readlink -f "$PATH_BIN" 2>/dev/null || true)"
+    [ -n "$REAL_BIN" ] && PATH_BIN="$REAL_BIN"
+    if command -v mise >/dev/null 2>&1; then
+      MISE_BIN="$(mise which "$BIN_NAME" 2>/dev/null || true)"
+      [ -n "$MISE_BIN" ] && PATH_BIN="$MISE_BIN"
+    fi
     V="$("$PATH_BIN" --version 2>/dev/null | head -1 || true)"
     if [ -n "$V" ]; then printf 'PATH_READY %s\t%s\n' "$PATH_BIN" "$V"; exit 0; fi
   fi

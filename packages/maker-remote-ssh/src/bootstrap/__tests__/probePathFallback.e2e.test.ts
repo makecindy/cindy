@@ -4,7 +4,7 @@
  * codex 故意不认 PATH（daemon 链要求隔离 CODEX_HOME 托管布局），断言 NOT_INSTALLED。
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, chmodSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -57,14 +57,14 @@ describe('#14881 探针脚本 PATH 识别（外部进程层）', () => {
   itPosix('claude：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
     const { home, binDir } = stubEnv('claude');
     const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, binDir);
-    expect(out).toContain(`PATH_READY ${path.join(binDir, 'claude')}\tclaude 9.9.9`);
+    expect(out).toContain(`PATH_READY ${realpathSync(path.join(binDir, 'claude'))}\tclaude 9.9.9`);
     expect(out).not.toContain('NOT_INSTALLED');
   });
 
   itPosix('pi：托管缺失但 PATH 有用户自装 → PATH_READY', () => {
     const { home, binDir } = stubEnv('pi');
     const out = runProbe(extractScript('const PI_PROBE_SH = String.raw`'), ['v1', '9.9.9'], home, binDir);
-    expect(out).toContain(`PATH_READY ${path.join(binDir, 'pi')}\tpi 9.9.9`);
+    expect(out).toContain(`PATH_READY ${realpathSync(path.join(binDir, 'pi'))}\tpi 9.9.9`);
   });
 
   itPosix('codex：即使 PATH 有自装也 NOT_INSTALLED（daemon 链要求托管布局）', () => {
@@ -100,6 +100,6 @@ describe('#14881 探针脚本 PATH 识别（外部进程层）', () => {
     chmodSync(stub, 0o755);
     writeFileSync(path.join(home, '.profile'), `export PATH="${spaced}:$PATH"\n`);
     const out = runProbe(extractScript('const probeScript = String.raw`'), ['claude-code', 'v1', '9.9.9', '9.9.9'], home, spaced);
-    expect(out).toContain(`PATH_READY ${stub}\tclaude 9.9.9`);
+    expect(out).toContain(`PATH_READY ${realpathSync(stub)}\tclaude 9.9.9`);
   });
 });

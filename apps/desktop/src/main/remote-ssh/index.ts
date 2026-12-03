@@ -1955,6 +1955,9 @@ export function registerRemoteSshIpc(): void {
     }
     // 装好后清 cache, 下次 maker:send 前置检查会重 stat 一次确认。
     remoteAgentInstalledCache.get(host.id)?.delete(agentKind);
+    // #14881:安装来源可能从 PATH 自装切到托管(或反之),pi 二进制路径缓存必须同步失效,
+    // 否则重新安装后新会话仍跑旧入口。
+    invalidateRemotePiPathCaches(host.id);
 
     try {
       // claude-code 远端走 cc-mgr daemon —— 装完 CLI 顺手把 cc-mgr.mjs bundle 也
