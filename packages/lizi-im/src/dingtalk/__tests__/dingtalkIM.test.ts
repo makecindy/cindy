@@ -225,6 +225,78 @@ function directMessage(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DingTalkIM", () => {
+  it.each(["> ", "- ", "> - "])("preserves image examples in a %s container fence", async (prefix) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const continuation = prefix.replace(/- /g, "  ");
+    const text = `# Result\n${prefix}~~~\n${continuation}![alt](url)\n${continuation}~~~`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const request = fetcher.mock.calls.find(([url]) => String(url).endsWith("/oToMessages/batchSend"));
+      const body = JSON.parse(String(request?.[1]?.body));
+      expect(body.msgKey).toBe("sampleMarkdown");
+      expect(JSON.parse(body.msgParam).text).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("does not pair emphasis across a fenced block", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const text = `# Result\n*${"a".repeat(2000)}\n~~~\ncode\n~~~\n${"b".repeat(2000)}*`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks.join("")).toBe(text);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("preserves emphasis across a lazy quoted list continuation", async () => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `> - **${"a".repeat(2000)}\n> ${"b".repeat(2000)}**`, terminal: "done" });
+      const chunks = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(JSON.parse(String(init?.body)).msgParam).text as string);
+      expect(chunks).toEqual([`> - **${"a".repeat(2000)}**`, `\n> **${"b".repeat(2000)}**`]);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each([false, true])("recognizes a link after an escaped backslash with long prefix %s", async (long) => {
+    const { host } = makeHost();
+    const fetcher = outboundImageFetcher();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+    const prefix = long ? `# Result\n${"x".repeat(3390)}` : "";
+    const link = `[docs](https://example.com/?query=${"q".repeat(200)})`;
+    try {
+      await im.init();
+      await im.commitFinal({ userId: "owner-1", text: `${prefix}\\\\${link}`, terminal: "done" });
+      const bodies = fetcher.mock.calls
+        .filter(([url]) => String(url).endsWith("/oToMessages/batchSend"))
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(bodies.every((body) => body.msgKey === "sampleMarkdown")).toBe(true);
+      const chunks = bodies.map((body) => JSON.parse(body.msgParam).text as string);
+      expect(chunks.at(-1)?.endsWith(link)).toBe(true);
+      expect(chunks.join("")).toBe(`${prefix}\\\\${link}`);
+    } finally {
+      await im.dispose();
+    }
+  });
+
   it("preserves strong emphasis across continuation lines of one quote", async () => {
     const { host } = makeHost();
     const fetcher = outboundImageFetcher();

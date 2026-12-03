@@ -1208,9 +1208,10 @@ function findMarkdownChunkSpans(text: string): {
   const code = markdownCodeRanges(text);
   const syntax = maskMarkdownCode(text, code);
   const linksFound: MarkdownChunkSpan[] = [];
-  const links = /(?<![!\\])\[([^[\]\r\n]{1,512})\]\(https?:\/\//g;
+  const links = /\[([^[\]\r\n]{1,512})\]\(https?:\/\//g;
   for (const match of syntax.matchAll(links)) {
     const start = match.index;
+    if (markdownEscaped(text, start) || (text[start - 1] === "!" && !markdownEscaped(text, start - 1))) continue;
     const destinationStart = start + match[0].indexOf("](") + 2;
     let end = start + match[0].length;
     let depth = 0;
@@ -1243,6 +1244,7 @@ function findMarkdownChunkSpans(text: string): {
   for (let index = 0; index < text.length; index += 1) {
     while (code[codeIndex] && code[codeIndex].end <= index) codeIndex += 1;
     if (code[codeIndex] && code[codeIndex].start <= index) {
+      if (code[codeIndex].block) active.clear();
       index = code[codeIndex].end - 1;
       codeIndex += 1;
       continue;
@@ -1260,11 +1262,9 @@ function findMarkdownChunkSpans(text: string): {
       const quotePrefix = /^(?: {0,3}>[ \t]?)+$/;
       const previousQuote = previousPrefix.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? "";
       const previousBlock = previousPrefix.slice(previousQuote.length);
-      const nextIndent = text.slice(index + 1 + nextPrefix.length).match(/^[ \t]*/)?.[0].length ?? 0;
       const continuesQuote = previousQuote && quotePrefix.test(nextPrefix) &&
         previousQuote.replace(/[^>]/g, "") === nextPrefix.replace(/[^>]/g, "") &&
-        !/^ {0,3}#{1,6}[ \t]+/.test(previousBlock) &&
-        (!previousBlock || nextIndent >= previousBlock.length);
+        !/^ {0,3}#{1,6}[ \t]+/.test(previousBlock);
       if (/^[ \t]*\r?\n/.test(text.slice(index + 1)) ||
         (nextPrefix && !continuesQuote) ||
         /^ {0,3}#{1,6}[ \t]+/.test(text.slice(previousLineStart, index))) {
@@ -1352,19 +1352,21 @@ function markdownEscaped(text: string, index: number): boolean {
   return slashes % 2 === 1;
 }
 
-function markdownCodeRanges(text: string): Array<{ start: number; end: number }> {
-  const ranges: Array<{ start: number; end: number }> = [];
-  let fence: { start: number; marker: string; length: number } | undefined;
-  const fences = /^ {0,3}(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm;
+function markdownCodeRanges(text: string): Array<{ start: number; end: number; block?: boolean }> {
+  const ranges: Array<{ start: number; end: number; block?: boolean }> = [];
+  let fence: { start: number; marker: string; length: number; quoteDepth: number } | undefined;
+  const fences = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:(?:[-+*]|\d+\.)[ \t]+)?)(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm;
   for (const match of text.matchAll(fences)) {
+    const quoteDepth = match[1].replace(/[^>]/g, "").length;
     if (!fence) {
-      fence = { start: match.index, marker: match[1][0], length: match[1].length };
-    } else if (match[1][0] === fence.marker && match[1].length >= fence.length && !match[2].trim()) {
-      ranges.push({ start: fence.start, end: match.index + match[0].length });
+      if (match[2][0] === "`" && match[3].includes("`")) continue;
+      fence = { start: match.index, marker: match[2][0], length: match[2].length, quoteDepth };
+    } else if (quoteDepth === fence.quoteDepth && match[2][0] === fence.marker && match[2].length >= fence.length && !match[3].trim()) {
+      ranges.push({ start: fence.start, end: match.index + match[0].length, block: true });
       fence = undefined;
     }
   }
-  if (fence) ranges.push({ start: fence.start, end: text.length });
+  if (fence) ranges.push({ start: fence.start, end: text.length, block: true });
 
   const ticks = [...text.matchAll(/`+/g)].filter((match) =>
     !ranges.some((range) => range.start <= match.index && match.index < range.end),
@@ -1409,12 +1411,14 @@ function escapeMarkdownImages(text: string): string {
 }
 
 function hasSupportedMarkdown(text: string): boolean {
-  const hasEmphasis = findMarkdownChunkSpans(text).formatting.length > 0;
+  const spans = findMarkdownChunkSpans(text);
+  const hasEmphasis = spans.formatting.length > 0;
+  const hasLink = spans.links.some((span) => text[span.start] === "[");
   text = maskMarkdownCode(text, markdownCodeRanges(text));
   return (
     /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
     hasEmphasis ||
-    /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/.test(text)
+    hasLink
   );
 }
 
