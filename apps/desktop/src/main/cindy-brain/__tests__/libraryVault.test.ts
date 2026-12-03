@@ -2278,6 +2278,42 @@ describe('LibraryVault', () => {
       expect(await fs.promises.readFile(target, 'utf8')).toBe('v2-user-save');
     });
 
+    it('win32 首次覆盖 rename 的用量脏标记落盘退避期间源被换成链接时中止，不覆盖目标', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const seed = makeVault();
+      await seed.open();
+      await seed.write({ path: 'mv/src.txt', content: 'src' });
+      await seed.write({ path: 'mv/dst.txt', content: 'keep-dst' });
+      await seed.invalidate();
+      const vault = makeVault();
+      await vault.open();
+
+      const outside = path.join(tmpRoot, 'outside-secret.txt');
+      await fs.promises.writeFile(outside, 'secret');
+      const src = path.join(libraryRoot, 'mv', 'src.txt');
+      const dst = path.join(libraryRoot, 'mv', 'dst.txt');
+      const usageFile = path.join(libraryRoot, '.cindy-library', 'usage.json');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let usageAttempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (String(to) === usageFile && usageAttempts === 0) {
+          usageAttempts += 1;
+          await fs.promises.unlink(src);
+          await fs.promises.symlink(outside, src);
+          throw errno('EPERM', 'usage ledger lock');
+        }
+        await realRename(from, to);
+      });
+      const res = await driveFakeRetryTimers(() =>
+        vault.rename({ from: 'mv/src.txt', to: 'mv/dst.txt', overwrite: true }),
+      );
+      expect(usageAttempts).toBe(1);
+      expect(res).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+      expect((await fs.promises.lstat(dst)).isFile()).toBe(true);
+      expect(await fs.promises.readFile(dst, 'utf8')).toBe('keep-dst');
+    });
+
     it('win32 atomicWrite(ifNotExists link) 与非递归 delete(rmdir) 遇瞬时锁后退避恢复', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');

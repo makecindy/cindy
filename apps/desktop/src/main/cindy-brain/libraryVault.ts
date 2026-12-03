@@ -2133,15 +2133,25 @@ export class LibraryVault {
       const identity = { dev: st.dev, ino: st.ino };
       let linked = false;
       let sourceChanged = false;
+      const isSourceIdentityCurrent = async (): Promise<boolean> => {
+        const currentSrc = await this.lstatTargetBigInt(src.target);
+        return currentSrc !== null && currentSrc.isFile()
+          && isSameLibraryFileObject(expectedSrc, toLibraryFileIdentity(currentSrc));
+      };
       const assertSourceIdentityCurrent = async (): Promise<boolean> => {
         if (!(await guard.assertCurrent())) return false;
-        const currentSrc = await this.lstatTargetBigInt(src.target);
-        if (!currentSrc || !currentSrc.isFile() || !isSameLibraryFileObject(expectedSrc, toLibraryFileIdentity(currentSrc))) {
+        if (!(await isSourceIdentityCurrent())) {
           sourceChanged = true;
           return false;
         }
         return true;
       };
+      // 检查点(usage.json 脏标记)落盘可能经历 Win32 退避;首次 link/rename 不走
+      // 重试回调,须在此复验源仍是当初那个普通文件,否则会把替换物覆到目标上。
+      // (会话/祖先边界已由检查点复验,这里只补源本体身份。)
+      if (!(await isSourceIdentityCurrent())) {
+        return fail('INTERNAL', '源文件在等待期间已变更，重命名已中止');
+      }
       try {
         await fs.promises.mkdir(path.dirname(dst.target), { recursive: true });
         if (req.overwrite === true) {
