@@ -3176,8 +3176,10 @@ it('persists the default, carries explicit permissions across harnesses, isolate
   m.setNewMakerDraftOwner('permission-owner');
   expect(m.getDraft().newChatDefaultPermissionMode).toBe('bypassPermissions');
   expect(m.getDraft().permissionMode).toBe('acceptEdits');
+  expect(m.getDraftPermissionPreference(m.getDraft())).toBe('bypassPermissions');
   m.setNewChatDefaultPermissionMode(null);
   expect(m.getDraft().newChatDefaultPermissionMode).toBeNull();
+  expect(m.getDraftPermissionPreference(m.getDraft())).toBe('acceptEdits');
   expect(m.getDraft().lastByVendor.cc.permissionMode).toBe('acceptEdits');
 });
 

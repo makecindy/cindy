@@ -1109,9 +1109,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     unsubscribeTaskActivity?.();
     taskActivityPublisher.dispose();
   });
-  remoteCredentialHost.currentToken = () => {
-    const membership = authManager.getCurrentUserId(), token = authManager.getAccessToken();
-    return membership && token ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId(), token } : null;
+  remoteCredentialHost.currentIdentity = () => {
+    const membership = authManager.getCurrentUserId();
+    return membership ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId() } : null;
   };
   const accountToken = async (): Promise<string | null> => {
     const token = authManager.getAccessToken();

@@ -52,7 +52,9 @@ export function buildNewMakerDraftMirrorPayload(options: {
     payload: {
       ...(options.appDefaultModelRequestId ? { appDefaultModelRequestId: options.appDefaultModelRequestId } : {}),
       ownerStamp: options.ownerStamp,
-      selectedPluginEngine: draft.pluginEngine ?? undefined,
+      selectedPluginEngine: draft.pluginEngine && draft.newChatDefaultPermissionMode
+        ? { ...draft.pluginEngine, permissionMode: draft.newChatDefaultPermissionMode }
+        : draft.pluginEngine ?? undefined,
       selectedModelGroup: draft.modelGroup ?? undefined,
       permissionMode: getDraftPermissionPreference(draft),
       selectedRoute: localSelectedRoute,
@@ -62,19 +64,19 @@ export function buildNewMakerDraftMirrorPayload(options: {
         cc: {
           model: draft.lastByVendor.cc.model,
           effort: draft.lastByVendor.cc.effort,
-          permissionMode: draft.lastByVendor.cc.permissionMode,
+          permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.cc.permissionMode,
           providerId: draft.lastByVendor.cc.providerId ?? null,
         },
         codex: {
           model: draft.lastByVendor.codex.model,
           effort: draft.lastByVendor.codex.effort,
-          permissionMode: draft.lastByVendor.codex.permissionMode,
+          permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.codex.permissionMode,
           providerId: draft.lastByVendor.codex.providerId ?? null,
         },
         pi: {
           model: draft.lastByVendor.pi.model,
           effort: draft.lastByVendor.pi.effort,
-          permissionMode: draft.lastByVendor.pi.permissionMode,
+          permissionMode: draft.newChatDefaultPermissionMode ?? draft.lastByVendor.pi.permissionMode,
           providerId: draft.lastByVendor.pi.providerId ?? null,
         },
       },

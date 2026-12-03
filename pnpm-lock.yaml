@@ -733,6 +733,9 @@ importers:
         specifier: ^8.18.0
         version: 8.21.1
     devDependencies:
+      '@noble/hashes':
+        specifier: ^1.8.0
+        version: 1.8.0
       esbuild:
         specifier: ^0.28.1
         version: 0.28.1

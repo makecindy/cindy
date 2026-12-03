@@ -492,13 +492,16 @@ describe('Host copies of desktop expressions', () => {
       '26b5e363262ad7e18d1b5f2cc350fe39a6b158ea4af6519ae54e7a290e1f887e');
   });
 
-  // 规则：Host 的 Pi 持久子代理入口与桌面入口逐行相同，只有 ready 帧的发法、断开通道和父进程监视不同。
-  // 失效后果：Host 上的 runner 行为与桌面分叉（P4、m1-cp18c 审核方定乙）。
-  it('starts the Pi subagent runner with the desktop entry, except the ready frame, the channel and the watchdog', () => {
+  // 规则：Host 的 Pi 持久子代理入口与桌面入口逐行相同，只有 ready 帧的发法、断开通道、父进程监视，
+  // 以及桌面独有的空闲退出不同（utilityProcess 事件循环清空后不会自行退出，Node fork 会）。
+  // 失效后果：Host 上的 runner 行为与桌面分叉（P4、m1-cp18c 审核方定乙）；桌面丢掉空闲退出时，
+  // 旧版 runner.cjs 结束后会留下常驻 utilityProcess（2026-12 Mac mini 631 个 NodeService 事故）。
+  it('starts the Pi subagent runner with the desktop entry, except the ready frame, the channel, the watchdog and the idle exit', () => {
     const lines = (file: string) => read(file).split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('//'));
     const desktop = lines(path.join(desktopMain, 'cindy-brain/piSubagentRunnerProcess.ts'));
     const host = lines(path.join(hostAgent, 'pi-subagent-runner-process.cts'));
     assert.deepEqual(desktop.filter(line => !host.includes(line)), [
+      "import { exitWhenEventLoopIdle } from './utilityProcessIdleExit.js';",
       'interface ParentPortLike {',
       'postMessage(message: unknown): void;',
       'const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;',
@@ -509,6 +512,7 @@ describe('Host copies of desktop expressions', () => {
       'configurable: true,',
       'value: undefined,',
       '} catch {',
+      'exitWhenEventLoopIdle();',
     ]);
     assert.deepEqual(host.filter(line => !desktop.includes(line)), [
       "import { startParentWatchdog } from './pi-subagent-parent-watchdog.cjs';",
