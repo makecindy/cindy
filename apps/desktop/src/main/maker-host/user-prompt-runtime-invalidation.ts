@@ -80,6 +80,49 @@ export async function invalidateLocalUserPromptRuntimes(
   const candidates = maker
     .listActiveSessions()
     .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind));
+  // 冷 Codex 会话（无活运行时）：DB 的 product-prompt 标记仍为 true，原生
+  // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型。
+  // 清扫 promise 必须在元数据等待之前发布：admit 读行值前要等到的是「本次」
+  // 清扫落定；若等 eligibleFlags 之后再赋值，与保存并发的冷恢复会拿到上一轮
+  // 已 resolved 的旧 promise，读到仍旧 true 的标记（评审 R4791929131）。
+  // 活运行时由下方逐会话退役路径清，跳过 live 集避免与在途退役写竞争；
+  // live 集在元数据批次之后才知道，用 deferred 在清扫内部等它。
+  const markerFailures = new Set<string>();
+  let liveIds = new Set<string>();
+  let eligibilityResolve!: (ids: Set<string>) => void;
+  const eligibilityReady = new Promise<Set<string>>((resolve) => {
+    eligibilityResolve = resolve;
+  });
+  let coldMarkersCleared = 0;
+  const markerSweep = (async () => {
+    try {
+      const markerCandidates = await listCodexSessionsWithProductPromptMarker();
+      liveIds = await eligibilityReady;
+      for (const id of markerCandidates) {
+        if (liveIds.has(id)) continue;
+        try {
+          const meta = await maker.getSessionMeta(id);
+          if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
+            await writeCodexHistoryHasProductPrompt(id, false);
+            coldMarkersCleared += 1;
+          }
+        } catch (error) {
+          // 清除失败必须可见：标记留在 true 会让下一次原生 resume 静默跳过
+          // developerInstructions，对话停留在旧提示词且无任何痕迹
+          // （评审 R4791929158）。计入 failedSessionIds 随结果返回。
+          markerFailures.add(id);
+          console.warn(
+            `[user-prompt] failed to clear cold codex product-prompt marker for ${id}`,
+            error,
+          );
+        }
+      }
+    } catch {
+      /* 标记清单读取失败不阻塞退役结果 */
+    }
+  })();
+  // 在任何元数据等待之前发布本轮清扫 promise。
+  lastColdMarkerSweep = markerSweep;
   const eligibleFlags = await Promise.all(
     candidates.map(async (session: Session) => {
       try {
@@ -93,34 +136,7 @@ export async function invalidateLocalUserPromptRuntimes(
   );
   const eligible = candidates.filter((_, index) => eligibleFlags[index]);
   const requestedSessionIds = eligible.map((session: Session) => session.id);
-  const markerFailures = new Set<string>();
-  // 冷 Codex 会话（无活运行时）：DB 的 product-prompt 标记仍为 true，原生
-  // resume 会跳过 developerInstructions 投递，请求自带的新值到不了模型。
-  // 先启动清扫并发布 promise，再做关闭等待 —— 与保存并发的冷恢复要等到的
-  // 是「最新」一轮清扫（含本次），而不是关闭批次开始前的旧 promise（评审
-  // Xa26）；活运行时由下方逐会话退役路径清，跳过 live 集避免与在途退役写竞争。
-  const liveIds = new Set(requestedSessionIds);
-  let coldMarkersCleared = 0;
-  const markerSweep = (async () => {
-    try {
-      const markerCandidates = await listCodexSessionsWithProductPromptMarker();
-      for (const id of markerCandidates) {
-        if (liveIds.has(id)) continue;
-        try {
-          const meta = await maker.getSessionMeta(id);
-          if (meta && !meta.remoteHostId && !meta.agentDeviceId && !meta.reviewMode) {
-            await writeCodexHistoryHasProductPrompt(id, false);
-            coldMarkersCleared += 1;
-          }
-        } catch {
-          /* 边界未知不越界 */
-        }
-      }
-    } catch {
-      /* 标记清扫失败不阻塞退役结果 */
-    }
-  })();
-  lastColdMarkerSweep = markerSweep;
+  eligibilityResolve(new Set(requestedSessionIds));
   const outcomes = await Promise.allSettled(
     eligible.map(async (session: Session) => {
       if (session.agentKind === 'codex') {
@@ -154,7 +170,7 @@ export async function invalidateLocalUserPromptRuntimes(
         ? [requestedSessionIds[index]!]
         : [],
     ),
-    failedSessionIds: requestedSessionIds.filter((id) => failures.has(id)),
+    failedSessionIds: [...failures],
     coldMarkersCleared,
   };
 }

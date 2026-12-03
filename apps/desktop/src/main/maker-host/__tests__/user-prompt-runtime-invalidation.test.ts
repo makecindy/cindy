@@ -5,7 +5,10 @@ import {
   listCodexSessionsWithProductPromptMarker,
   writeCodexHistoryHasProductPrompt,
 } from '../session-storage.js';
-import { invalidateLocalUserPromptRuntimes } from '../user-prompt-runtime-invalidation.js';
+import {
+  invalidateLocalUserPromptRuntimes,
+  whenColdCodexMarkerSweepSettled,
+} from '../user-prompt-runtime-invalidation.js';
 
 vi.mock('../session-storage.js', () => ({
   listCodexSessionsWithProductPromptMarker: vi.fn(async () => []),
@@ -192,5 +195,16 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     const clearedIds = writeCodexMarker.mock.calls.map((call) => call[0]).sort();
     expect(clearedIds).toEqual(['cold-local', 'still-live']);
     expect(result.coldMarkersCleared).toBe(1);
+  });
+
+  it('发布清扫 promise 早于元数据批次：admit 边界等待到的是本轮清扫', async () => {
+    const previous = await whenColdCodexMarkerSweepSettled();
+    const maker = fakeMaker([fakeSession('live', 'pi')]);
+    const runPromise = invalidateLocalUserPromptRuntimes(maker);
+    const during = whenColdCodexMarkerSweepSettled();
+    // 同一调用周期内，admit 拿到的必须是本轮清扫 promise 而不是上一轮已落定的。
+    expect(during).not.toBe(previous);
+    await runPromise;
+    await during;
   });
 });

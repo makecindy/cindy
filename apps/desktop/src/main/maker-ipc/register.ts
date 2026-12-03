@@ -9961,11 +9961,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           hostStartupPreferences: { userPrompt?: string };
           startupUserPromptGeneration?: number;
         };
-        if (typeof fresh.userPrompt === 'string' && fresh.userPrompt !== mutable.userPrompt) {
-          mutable.userPrompt = fresh.userPrompt;
-          mutable.hostStartupPreferences.userPrompt = fresh.userPrompt;
+        // 代数只与真正读到的正文配对安装：读取失败（userPrompt 为 undefined）时
+        // 不得把旧正文配上当代数——那会让发布点栅栏误判「已最新」而放过陈旧
+        // 运行时（评审 R4791929146）。
+        if (typeof fresh.userPrompt === 'string') {
+          if (fresh.userPrompt !== mutable.userPrompt) {
+            mutable.userPrompt = fresh.userPrompt;
+            mutable.hostStartupPreferences.userPrompt = fresh.userPrompt;
+          }
+          mutable.startupUserPromptGeneration = fresh.generation;
         }
-        mutable.startupUserPromptGeneration = fresh.generation;
       } catch { /* 预检快照兜底；代数未捕获则栅栏不命中，但终读仍在 */ }
     }
     const bootstrapUserPromptBase = o.userPrompt;
